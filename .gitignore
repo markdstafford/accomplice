@@ -1,0 +1,36 @@
+# Working notes (roadmapping and planning), local only
+/context-human/notes/
+
+# Real Slack sample data and derived files; never commit
+/data/
+
+# Throwaway prototype lab
+/lab/
+
+# Local embedding environment
+/.venv-embed/
+
+# Dependencies and build output
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+target/
+
+# Environment and secrets
+.env
+.env.local
+.env.*.local
+
+# Local state
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# OS and editors
+.DS_Store
+.vscode/
+.idea/
+
+# Logs
+*.log

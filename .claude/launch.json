@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "lab",
+      "runtimeExecutable": "/bin/zsh",
+      "runtimeArgs": ["-c", "eval \"$(fnm env --shell zsh)\" && cd lab && npm run dev"],
+      "port": 5173
+    }
+  ]
+}

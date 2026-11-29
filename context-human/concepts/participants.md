@@ -176,7 +176,7 @@ its origin.
 
 ## Importance of a participant
 
-Each participant has an importance to the user: low, normal, or high. It is personal. The computed
+Each participant has an importance to the user: low, medium, or high. It is personal. The computed
 value comes from:
 
 - **Relationships**: a Manager or VIP label starts high. A VIP counts once, whether it came from Slack

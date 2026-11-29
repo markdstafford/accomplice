@@ -50,8 +50,8 @@ even when that source isn't connected or the target can't be seen.
 A reference **resolves for one user** only when that user's own connector for the target's source
 confirms the user can see that specific target. Until then, and if access is denied or later
 withdrawn, the user sees only what the visible message showed, never details fetched from the target
-(its title, state, or assignee). The same link can resolve for Enzo, whose team owns the issue, and stay unresolved for Curtis, who
-has no access to that Linear team.
+(its title, state, or assignee). The same link can resolve for Enzo, whose team owns the issue, and
+stay unresolved for Curtis, who has no access to that Linear team.
 
 Each record keeps its source identity (source, identifier, link) so the user can always open the
 original.

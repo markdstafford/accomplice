@@ -36,8 +36,9 @@ We will build the Mac client with **Tauri 2**, and its interface with **React**,
 stable versions at scaffold time, recorded in the repository.
 
 - **Tauri 2** provides the native window and app shell, using the system's web view. Its Rust layer is
-  kept thin: windowing, the menu bar, keychain access for the client's connection secret, and starting
-  the service if it isn't running. No product logic lives in Rust.
+  kept thin: windowing, the menu bar, keychain access for the client's connection secret, and asking
+  the operating system's supervisor to start the service if it isn't answering (ADR-003). No product
+  logic lives in Rust.
 - **React** with **Vite** for the interface and its build.
 - **Tailwind CSS** for styling, with design tokens for themes.
 - **Radix** primitives for accessible controls: menus, dialogs, popovers, and similar parts it

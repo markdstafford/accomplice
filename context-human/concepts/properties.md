@@ -9,7 +9,7 @@ roadmap: foundation
 
 How every item in Accomplice describes itself. An **item** is anything Accomplice keeps and shows: a
 conversation, a participant, a topic, and later decisions, commitments, and other kinds of signal. Each
-item carries **properties**, named values such as a conversation's summary, its level, or its last
+item carries **properties**, named values such as a conversation's summary, its attention, or its last
 activity. This concept owns what a property is: its kind, where its value comes from, who it applies
 to, how it records its origin and stays current, and what views and search can do with it. It does not
 own which properties each kind of item has (that list is the property schema, kept in
@@ -44,7 +44,7 @@ Free text doesn't, however useful it is to read.
 
 | Kind | Holds | Example | Filter | Sort | Group | Search |
 | --- | --- | --- | --- | --- | --- | --- |
-| Choice | one value from a fixed, ordered set | level: nothing, attention, input | yes | by the set's order | yes | no |
+| Choice | one value from a fixed, ordered set | attention: none, watch, input | yes | by the set's order | yes | no |
 | Labels | any number of values from a fixed set | a participant's relationship to you: manager, team, VIP | yes | no | yes, one group per label | no |
 | Flag | true or false | muted | yes | yes | yes | no |
 | Reference | one or more other items | participants, topics | yes, by item | no | yes, by item | by the item's name |
@@ -74,17 +74,17 @@ Every property has one origin, which decides who may change its value and when i
 | Model | an AI task, run through the configured provider and model for that task | its inputs change, after a pause (see Freshness) | summary, ask, outcome |
 | User | the user, directly | the user changes it | a topic's owner, a note on a correction |
 
-Some properties are judgments the user can correct, such as a conversation's level. For these, the
+Some properties are judgments the user can correct, such as a conversation's attention. For these, the
 computed value and the user's value are kept side by side. **The user's value wins** wherever the
 property is shown or used, and the computed value is kept so Accomplice can explain the difference and
 learn from it. A correction stays in force until the user removes it or the item changes in a way the
-owning concept defines as starting fresh; `attention` defines that for level and importance.
+owning concept defines as starting fresh; `attention` defines that for attention and importance.
 
 ## Scope
 
 - A **shared** property has the same value for every user who can see the same material. A
   conversation's summary and participants are shared.
-- A **personal** property belongs to one user. Level, importance, and the ask of you are personal: the
+- A **personal** property belongs to one user. Attention, importance, and the ask of you are personal: the
   same conversation can need one person's input and ask nothing of another.
 
 Values are computed only from material the user can see. When two users can see different parts of an
@@ -142,7 +142,7 @@ Stale values and view operations:
   sorting, and grouping; then the item is treated as pending for those operations until the value is
   recomputed.
 - The concept that owns each judgment updates it as soon as it can. In Priya's rollout conversation, she answers in Slack; once `attention` recognizes that her
-answer resolved the request, her level drops from input and the row leaves To do, even if the old ask
+answer resolved the request, her attention drops from input and the row leaves To do, even if the old ask
 text is still visible in a preview. The ask regenerates to empty after the pause. Importance stays high
 throughout.
 
@@ -162,7 +162,7 @@ move, arrive, and leave as properties change.
 
 - `conversations`, `participants`, `topics` — define their items' properties using this contract, and
   own how their own source, rule, and model values are computed.
-- `attention` — owns the personal judgments (level, importance, the ask of you), the user's corrections
+- `attention` — owns the personal judgments (attention, importance, the ask of you), the user's corrections
   to them, and when a correction lapses.
 - `lifecycle` — owns lifecycle and outcome status, which are rule-origin choice properties.
 - `views` — owns view definitions, pinning, and ordering; consumes the kind rules and value-change
@@ -194,6 +194,6 @@ move, arrive, and leave as properties change.
   origin and the existing kinds; adding them changes no rule here.
 - **Choice properties the user extends**, such as adding a value to a set, are not defined yet.
 - **History of values** beyond the current value and its provenance (for example, charting how a
-  conversation's level changed over a week) can build on the value-change events.
+  conversation's attention changed over a week) can build on the value-change events.
 - **Regeneration budgets**: how aggressively to regenerate model values for low-importance items is a
   tuning question, not a contract change.

@@ -13,7 +13,7 @@ discussion that moves from a channel to a direct message, into an Amp thread, an
 owns what a conversation is, how messages are formed into conversations, how conversations keep a
 stable identity as that grouping changes, how conversations link to each other, what each user sees of
 that grouping, and the properties a conversation carries about itself. It does not own anything
-personal to a user: what a conversation asks of the user, its level and importance, and the user's done
+personal to a user: what a conversation asks of the user, its attention and importance, and the user's done
 or mute choices belong to `attention`; where it is in its life (active, inactive, complete; outcome status)
 belongs to `lifecycle`.
 
@@ -178,7 +178,7 @@ property schema; the main ones are:
 - **From a model**: title, summary, state (where it stands, in a line), mover (who is moving it),
   outcome (what it is trying to achieve), and progress (how far along it is).
 
-All of these are shared: the same for everyone who sees the same messages. The ask of the user, level,
+All of these are shared: the same for everyone who sees the same messages. The ask of the user, attention,
 and importance are personal and belong to `attention`; outcome status and lifecycle belong to
 `lifecycle`.
 

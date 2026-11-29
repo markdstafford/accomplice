@@ -12,7 +12,7 @@ many accounts it has across sources: Enzo is one participant whether he writes i
 Linear, or reviews in GitHub. This concept owns what a participant is, how accounts are joined into
 participants, what each user may see of a participant, the user's relationships to them, and how much
 each one matters to the user. It does not own what participants said or did (`conversations`, and the
-records in `sources`), how participant importance feeds a conversation's level and importance
+records in `sources`), how participant importance feeds a conversation's attention and importance
 (`attention`), or who owns a topic (`topics`).
 
 ## What a participant is
@@ -198,7 +198,7 @@ its "why," like every other judgment.
   user's corrections win; values and explanations follow current permissions.
 - `conversations` — shows who said what, using the participant behind each account.
 - `attention` — uses who is asking, their relationship and importance, and an agent's initiator for
-  specific work, as signals for a conversation's level and importance.
+  specific work, as signals for a conversation's attention and importance.
 - `topics` — uses participants as topic owners and members.
 
 ## Constraints and decisions

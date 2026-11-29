@@ -11,7 +11,7 @@ The subjects a user's work is about. A **topic** is a named subject that convers
 can belong to: a feature, a project, a launch, a customer account, a hiring effort. Topics are items in
 their own right, with properties (see `properties`). This concept owns what a topic is, its status, the
 user's relationship to it, how conversations are assigned to topics, and a topic's weight as a signal.
-It does not own how that signal turns into a conversation's level or importance (`attention`), how
+It does not own how that signal turns into a conversation's attention or importance (`attention`), how
 views group by topic (`views`; topic membership is an ordinary reference property), or how
 conversations themselves form (`conversations`).
 
@@ -153,9 +153,9 @@ value, which may or may not change it (Priya's owned redesign goes from high to 
 upcoming hiring topic stays low), and preserves any weight the user set: if Priya has set her redesign
 to high, it stays high until she changes it.
 
-Weight is a signal, not a level. For each conversation, `attention` receives every topic it belongs to,
+Weight is a signal, not an attention value. For each conversation, `attention` receives every topic it belongs to,
 with that topic's effective weight and the user's relationship. A conversation about both the MCP
-endpoint and docs passes both. `attention` decides how they combine into the conversation's level and
+endpoint and docs passes both. `attention` decides how they combine into the conversation's attention and
 importance. That is how Priya's untagged rollout discussion reaches her: the thread belongs to the
 launch she owns, which weighs high, so `attention` considers it even though nobody tagged her; the open
 decision in it is what makes it input. When Enzo follows his upcoming hiring topic, a conversation about
@@ -200,7 +200,7 @@ description.
 - `sources` — supplies the places, groupings, and work items that mappings point at, and the source
   records that qualify an indirect reference.
 - `attention` — receives each conversation's topics with their effective weights and the user's
-  relationship, and decides level and importance.
+  relationship, and decides attention and importance.
 - `views` — groups and filters by topic through the membership reference.
 
 ## Constraints and decisions

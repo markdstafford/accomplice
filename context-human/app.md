@@ -28,13 +28,14 @@ Accomplice follows it across all of those places and shows it as one row.
 
 Each conversation carries what you need to judge it at a glance: a short summary, where it stands,
 what is being asked of you and by whom, who is moving it, and how it ends. Accomplice also makes two
-separate judgments. **Importance** is how much the conversation matters to you. **Level** is what it
-asks of you right now: nothing, your attention, or your input. Input means someone needs you to answer,
-decide, or act. Attention means you should know about it, but nobody is waiting on you. A launch you
-own can be highly important and ask only for your attention today; it rises to input when someone
-needs your decision, and drops back once you've given it.
+separate judgments. **Importance** is how much the conversation matters to you. **Attention** is what it
+asks of you right now: none, watch, or input. Input means someone needs you to answer, decide, or act.
+Watch means you should know about it, but nobody is waiting on you. A launch you own can be highly
+important and only need watching today; it rises to input when someone needs your decision, and drops
+back to watch once you've given it.
 
-You work in **views**: named lists that filter, sort, and group items by their properties. Rows move, arrive, and leave as properties change. A
+You work in **views**: named lists that filter, sort, and group items by their properties. Rows move,
+arrive, and leave as properties change. A
 set of views ships ready to use, and you can pin the ones you use most and build your own. Two matter
 most:
 
@@ -96,7 +97,7 @@ her. Its summary now records the choice. She skims the top of Catch up, reading 
 instead of thirty threads.
 
 Last week Accomplice kept putting peers' quick questions in her To do when, for her, they only needed a
-glance. She changed the level on two of them and added a note: "peer questions are attention unless
+glance. She changed the attention on two of them and added a note: "peer questions are watch unless
 they block someone." Accomplice proposed a named rule for her attention policy, showed which past
 conversations it would have changed, and she accepted it. This morning's list reflects it, and each
 conversation's "why" names the rule that placed it.
@@ -117,8 +118,8 @@ thread from Accomplice. The commitment is kept.
 
 Earlier that week, his team asked in Slack whether a reporting bug was worth fixing. An engineer started
 an Amp thread, Amp mentioned Enzo when it found the cause, and the fix was posted back in the original
-thread. Enzo never followed the Amp thread, but Accomplice showed all of it as one conversation, at the
-attention level, because nobody was waiting on him.
+thread. Enzo never followed the Amp thread, but Accomplice showed all of it as one conversation, at watch,
+because nobody was waiting on him.
 
 ### Curtis keeps a customer informed
 
@@ -146,7 +147,7 @@ one is recorded for the next update, and the ticket stays open until the fix shi
 - **Lifecycle** follows each conversation from active to inactive to complete. Active conversations keep every
   message. Long-finished ones keep a summary and their decisions, and Accomplice retrieves the original
   messages when the source still makes them available to you.
-- **Attention** is your policy: named rules that set each conversation's level and importance and
+- **Attention** is your policy: named rules that set each conversation's attention and importance and
   explain why. You can correct any judgment, and corrections teach the policy.
 - **Views** are how you work: named, pinnable lists that update live, including To do and Catch up.
 - **Decisions** are what a group agreed in a conversation, such as delaying a fix. Each links back to
@@ -166,8 +167,8 @@ one is recorded for the next update, and the ticket stays open until the fix shi
   shows you about the conversation, including its summary and decisions, comes only from material you
   can still see.
 - **Complement, don't replace.** Deep reading and doing the work stay in the source tools.
-- **Explain every judgment.** Every level and importance carries the reason it was set.
-- **You have the last word.** Your choices (done, mute, a corrected level) win over anything Accomplice
+- **Explain every judgment.** Every attention and importance judgment carries the reason it was set.
+- **You have the last word.** Your choices (done, mute, a corrected attention) win over anything Accomplice
   infers.
 - **Nothing is sent for you without your review.** Drafts are drafts until you send them.
 - **Your choice of AI.** Which AI providers and models do which work is configurable.

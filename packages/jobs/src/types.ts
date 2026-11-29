@@ -1,0 +1,128 @@
+import type {
+  DatabaseTransaction,
+  ReadDatabase,
+  Synchronous,
+} from '@accomplice/store';
+import type { z } from 'zod';
+import type { PriorityClass } from './tuning.js';
+
+export type Publication =
+  | 'committed-current'
+  | 'committed-stale'
+  | 'rejected-lease'
+  | 'rejected-access'
+  | 'rejected-superseded';
+export interface DomainGuards {
+  accessIntact(db: ReadDatabase): boolean;
+  notSuperseded(db: ReadDatabase): boolean;
+  inputsUnchanged(db: ReadDatabase): boolean;
+}
+
+/** Only types explicitly allowlisted by the static service composition can use this. */
+export const noDomainGuards = Symbol('no-domain-guards');
+export const retentionType = 'store.retention';
+export const retentionKey = 'store.retention:log';
+
+const continuation = Symbol('continuation');
+export interface Continuation {
+  readonly [continuation]: unknown;
+}
+export const continueWith = (payload: unknown): Continuation => ({
+  [continuation]: payload,
+});
+export function isContinuation(value: unknown): value is Continuation {
+  return typeof value === 'object' && value !== null && continuation in value;
+}
+export const continuationPayload = (value: Continuation): unknown =>
+  value[continuation];
+
+export type Disposition =
+  { kind: 'blocked'; reason: string } | { kind: 'deferred'; until: number };
+export const blocked = (reason: string): Disposition => ({
+  kind: 'blocked',
+  reason,
+});
+export const defer = (until: number): Disposition => ({
+  kind: 'deferred',
+  until,
+});
+
+export interface JobContext {
+  readonly signal: AbortSignal;
+  readonly job: { id: number; key: string; attemptId: string };
+  read<T>(fn: (db: ReadDatabase) => Synchronous<T>): T;
+  call<T>(
+    destination: string,
+    fn: (signal: AbortSignal) => T | PromiseLike<T>,
+  ): Promise<T>;
+  commitIfCurrent(
+    guards: DomainGuards | typeof noDomainGuards,
+    write: (
+      tx: DatabaseTransaction,
+      result: { stale: boolean },
+    ) => void | Continuation,
+  ): Publication;
+}
+type Handler<P> = (
+  ctx: JobContext,
+  payload: P,
+) => void | Disposition | Promise<void | Disposition>;
+export type Retry =
+  | { kind: 'never' }
+  | { kind: 'safe'; maxAttempts: number; baseDelayMs: number };
+export interface JobType<P = unknown> {
+  type: string;
+  payload: z.ZodType<P>;
+  handler: Handler<P>;
+  retry: Retry;
+  debounceMs: number;
+  maxWaitMs: number;
+  priorityClass: PriorityClass;
+  /**
+   * Expiry of a normal claim counts as a failed attempt. `reclaim` replays the handler
+   * only with `retry: { kind: 'safe', ... }` and attempts remaining; otherwise it marks
+   * the job dead. A provider may have accepted the expired attempt's call before the
+   * service recorded a result.
+   */
+  onLeaseExpired: 'reclaim' | 'reconcile-only' | 'dead';
+  reconcile?: Handler<P>;
+}
+
+export interface Enqueue {
+  type: string;
+  key: string;
+  payload: unknown;
+  priority?: number;
+}
+export interface WorkerClock {
+  now(): number;
+  /** Schedule, never invoke synchronously. Return a cancellation function. */
+  timer(delayMs: number, fn: () => void): () => void;
+}
+export interface JobEvent {
+  event:
+    | 'claim'
+    | 'commit'
+    | 'retry'
+    | 'block'
+    | 'defer'
+    | 'dead'
+    | 'lease-recovery'
+    | 'quarantine'
+    | 'worker';
+  jobId?: number;
+  type?: string;
+  key?: string;
+  attemptId?: string;
+  outcome: string;
+}
+export const systemClock: WorkerClock = {
+  now: Date.now,
+  timer(delay, fn) {
+    const handle = setTimeout(
+      fn,
+      Math.max(0, Math.min(2_147_483_647, Math.ceil(delay))),
+    );
+    return () => clearTimeout(handle);
+  },
+};

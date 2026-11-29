@@ -12,6 +12,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Sqlite from 'better-sqlite3';
 import { afterEach, beforeEach, expect, test } from 'vitest';
+import type { JobFixture } from './job-fixture.js';
 import { acquireLocks } from './lock.js';
 import {
   freePort,
@@ -45,6 +46,7 @@ function launch(
   port: number,
   data = dataDirectory,
   composition: 'development' | 'standard' = 'development',
+  jobFixture?: JobFixture,
 ) {
   const bearer = randomBytes(32).toString('base64url');
   const child = fork(launcher, {
@@ -79,7 +81,7 @@ function launch(
     child.once('close', (code, signal) => resolve({ code, signal }));
   });
   children.push({ child, closed });
-  child.send({ accountHome, bearer, composition });
+  child.send({ accountHome, bearer, composition, jobFixture });
   const request = requester(port, bearer);
   const logs = () => readFileSync(join(data, 'service.log'), 'utf8');
   return {
@@ -251,3 +253,71 @@ test('a shutdown signal during migration closes HTTP before the worker settles a
   await service.verifyExit(0);
   expect(service.logs()).not.toContain('service ready');
 }, 10_000);
+
+test.each(['seed-pending', 'seed-running'] as const)(
+  'SIGKILL after %s recovers exactly one durable effect and successful completion',
+  async (fixture) => {
+    const port = await freePort();
+    const original = launch(port, dataDirectory, 'standard', fixture);
+    await waitForHealth(original.request, 'ready');
+    const filename = join(dataDirectory, 'accomplice.sqlite');
+    const read = (query: string) => {
+      const db = new Sqlite(filename, { readonly: true });
+      try {
+        return db.prepare(query).all();
+      } finally {
+        db.close();
+      }
+    };
+    if (fixture === 'seed-running') {
+      await poll(
+        async () =>
+          read(
+            "SELECT id FROM jobs WHERE type = 'fixture.refresh' AND state = 'running'",
+          )[0],
+      );
+    }
+    // Ready implies that all recovery transactions, including the synthetic producer, committed.
+    expect(
+      read(
+        "SELECT position, subject_id FROM change_log WHERE kind = 'fixture.input'",
+      ),
+    ).toEqual([{ position: 1, subject_id: 'one' }]);
+    expect(
+      read("SELECT state FROM jobs WHERE type = 'fixture.refresh'"),
+    ).toEqual([{ state: fixture === 'seed-pending' ? 'pending' : 'running' }]);
+    expect(read('SELECT id FROM fixture_effects')).toEqual([]);
+    expect(
+      read(`SELECT outcome FROM job_attempts a JOIN jobs j ON a.job_id = j.id
+      WHERE j.type = 'fixture.refresh'`),
+    ).toEqual(fixture === 'seed-running' ? [{ outcome: null }] : []);
+    original.child.kill('SIGKILL');
+    await original.verifyExit(null, 'SIGKILL');
+
+    const replacement = launch(port, dataDirectory, 'standard', 'resume');
+    await waitForHealth(replacement.request, 'ready');
+    await poll(
+      async () =>
+        read(
+          "SELECT id FROM jobs WHERE type = 'fixture.refresh' AND state = 'done'",
+        )[0],
+    );
+    expect(read('SELECT id FROM fixture_effects')).toEqual([{ id: 'one' }]);
+    expect(
+      read(
+        "SELECT position, subject_id FROM change_log WHERE kind = 'fixture.input'",
+      ),
+    ).toEqual([{ position: 1, subject_id: 'one' }]);
+    expect(
+      read(`SELECT outcome FROM job_attempts a JOIN jobs j ON a.job_id = j.id
+      WHERE j.type = 'fixture.refresh' ORDER BY a.rowid`),
+    ).toEqual(
+      fixture === 'seed-running'
+        ? [{ outcome: 'lease-expired-retry' }, { outcome: 'committed-current' }]
+        : [{ outcome: 'committed-current' }],
+    );
+    replacement.child.kill('SIGTERM');
+    await replacement.verifyExit(0);
+  },
+  15_000,
+);

@@ -1,3 +1,5 @@
+import type { JobEvent } from '@accomplice/jobs';
+import type { JobFixture } from './job-fixture.js';
 import type { ConfigRecord, ConfigResult } from '@accomplice/store';
 import type { Composition } from './namespaces.js';
 
@@ -15,6 +17,7 @@ export interface DatabaseFacade {
 export interface DatabaseStartup {
   filename: string;
   composition: Composition;
+  jobFixture?: JobFixture;
 }
 
 export type Operation =
@@ -32,7 +35,11 @@ export type Request = { id: number; operation: Operation } | { close: true };
 
 export type Response =
   | { type: 'ready' }
-  | { type: 'startup_failed'; stage: 'registry' | 'database' | 'migration' }
+  | { type: 'job_event'; event: JobEvent }
+  | {
+      type: 'startup_failed';
+      stage: 'registry' | 'database' | 'migration' | 'recovery';
+    }
   | { type: 'storage_unavailable'; id: number }
   | {
       type: 'result';

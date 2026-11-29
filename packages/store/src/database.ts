@@ -6,16 +6,62 @@ import {
   type BetterSQLite3Database,
 } from 'drizzle-orm/better-sqlite3';
 import { readMigrationFiles } from 'drizzle-orm/migrator';
+import { ChangeLog, type ChangeEntry, type ChangeRow } from './change-log.js';
+import { changeLogRows, meta } from './schema/core.js';
 
 const migrationsFolder = fileURLToPath(
   new URL('../migrations/', import.meta.url),
 );
 
+export type Synchronous<T> = T &
+  (Extract<T, PromiseLike<unknown>> extends never ? unknown : never);
+export type WriteDatabase = Omit<BetterSQLite3Database, 'transaction'>;
+export type ReadDatabase = Pick<
+  BetterSQLite3Database,
+  'select' | 'get' | 'all'
+>;
+export interface DatabaseTransaction {
+  readonly db: WriteDatabase;
+  recordChange(entry: ChangeEntry): number;
+}
+interface Scope {
+  tx: DatabaseTransaction;
+  hooks: Set<() => void>;
+  entries: Omit<ChangeRow, 'committedAt'>[];
+  db: WriteDatabase;
+  head?: number;
+}
+
+export function assertSynchronousCallback(fn: unknown): void {
+  if (Object.prototype.toString.call(fn) === '[object AsyncFunction]')
+    throw new TypeError('Database callbacks must be synchronous');
+}
+export function assertSynchronousResult(result: unknown): void {
+  if (
+    result !== null &&
+    (typeof result === 'object' || typeof result === 'function') &&
+    'then' in result &&
+    typeof result.then === 'function'
+  ) {
+    if (result instanceof Promise) void result.catch(() => undefined);
+    throw new TypeError('Database callbacks must be synchronous');
+  }
+}
+
 export class ApplicationDatabase {
   readonly #sqlite: Sqlite.Database;
   readonly #db: BetterSQLite3Database;
+  readonly changeLog = new ChangeLog(this);
+  #scope: Scope | undefined;
+  #reading = false;
+  #closed = false;
+  #dispatching = false;
+  readonly #notifications: (() => void)[][] = [];
 
-  constructor(filename: string) {
+  constructor(
+    filename: string,
+    private readonly now: () => number = Date.now,
+  ) {
     this.#sqlite = new Sqlite(filename, { timeout: 5000 });
     try {
       const journal = this.#sqlite.pragma('journal_mode = WAL', {
@@ -33,34 +79,198 @@ export class ApplicationDatabase {
     }
   }
 
-  transaction<T>(
-    fn: (
-      db: BetterSQLite3Database,
-    ) => T & (Extract<T, PromiseLike<unknown>> extends never ? unknown : never),
-  ): T {
-    if (Object.prototype.toString.call(fn) === '[object AsyncFunction]') {
-      throw new TypeError('Database transactions must be synchronous');
+  requireTransaction(tx: DatabaseTransaction): WriteDatabase {
+    if (
+      this.#closed ||
+      this.#reading ||
+      !this.#sqlite.inTransaction ||
+      !this.#scope ||
+      this.#scope.tx !== tx
+    )
+      throw new Error('Expected a live transaction from this store');
+    return this.#scope.db;
+  }
+
+  afterCommit(tx: DatabaseTransaction, hook: () => void): void {
+    this.requireTransaction(tx);
+    this.#scope!.hooks.add(hook);
+  }
+
+  transaction<T>(fn: (tx: DatabaseTransaction) => Synchronous<T>): T {
+    if (this.#closed || this.#scope || this.#reading)
+      throw new Error('Cannot start a closed or nested write transaction');
+    assertSynchronousCallback(fn);
+
+    const getDb = () => this.requireTransaction(tx);
+    const tx: DatabaseTransaction = Object.freeze({
+      get db() {
+        return getDb();
+      },
+      recordChange: (entry: ChangeEntry) => {
+        const db = getDb();
+        const value = this.changeLog.validate(entry);
+        const head =
+          scope.head ??
+          db.select({ head: meta.changeLogHead }).from(meta).get()!.head;
+        const position = head + 1;
+        if (!Number.isSafeInteger(position))
+          throw new RangeError('Change log position overflow');
+        scope.entries.push({ ...value, position });
+        scope.head = position;
+        return position;
+      },
+    });
+    const scopedDb = this.#scopedDatabase(() => {
+      this.requireTransaction(tx);
+    });
+    const scope: Scope = { tx, hooks: new Set(), entries: [], db: scopedDb };
+    let result: T;
+    this.#scope = scope;
+    try {
+      result = this.#sqlite.transaction(() => {
+        const value = fn(tx);
+        assertSynchronousResult(value);
+        if (!this.#sqlite.inTransaction)
+          throw new Error('Write transaction was rolled back');
+        if (scope.head !== undefined) {
+          const previous = this.#db.select().from(meta).get()!
+            .changeLogLastCommittedAt;
+          const timestamp = Math.max(previous, this.now());
+          if (!Number.isSafeInteger(timestamp))
+            throw new RangeError('Invalid writer time');
+          for (const entry of scope.entries)
+            this.#db
+              .insert(changeLogRows)
+              .values({ ...entry, committedAt: timestamp })
+              .run();
+          this.#db
+            .update(meta)
+            .set({
+              changeLogHead: scope.head,
+              changeLogLastCommittedAt: timestamp,
+            })
+            .run();
+        }
+        return value;
+      })();
+    } finally {
+      this.#scope = undefined;
     }
 
-    return this.#sqlite.transaction(() => {
-      const result = fn(this.#db);
-      if (
-        result !== null &&
-        (typeof result === 'object' || typeof result === 'function') &&
-        'then' in result &&
-        typeof result.then === 'function'
-      ) {
-        // Do not invoke arbitrary thenables. The synchronous writes still roll back.
-        if (result instanceof Promise) void result.catch(() => undefined);
-        throw new TypeError('Database transactions must be synchronous');
+    this.#notifications.push(
+      scope.head === undefined
+        ? [...scope.hooks]
+        : [this.changeLog.notification(scope.head), ...scope.hooks],
+    );
+    if (!this.#dispatching) {
+      this.#dispatching = true;
+      try {
+        for (let batch; (batch = this.#notifications.shift());) {
+          for (const signal of batch) {
+            try {
+              const result: unknown = signal();
+              if (result instanceof Promise) void result.catch(() => undefined);
+            } catch {
+              /* The transaction has already committed. */
+            }
+          }
+        }
+      } finally {
+        this.#dispatching = false;
       }
-      return result;
-    })();
+    }
+    return result;
+  }
+
+  /** Wrap the small SQLite driver surface Drizzle uses so even saved prepared queries expire. */
+  #scopedDatabase(
+    assertLive: () => void,
+    readOnly = false,
+  ): BetterSQLite3Database {
+    return drizzle({
+      prepare: (query: string) => {
+        assertLive();
+        const keyword = query
+          .replace(/^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/, '')
+          .match(/^[a-z]+/i)?.[0]
+          ?.toUpperCase();
+        if (
+          readOnly
+            ? !keyword ||
+              !['SELECT', 'WITH', 'VALUES', 'EXPLAIN'].includes(keyword)
+            : keyword &&
+              [
+                'BEGIN',
+                'END',
+                'COMMIT',
+                'ROLLBACK',
+                'SAVEPOINT',
+                'RELEASE',
+              ].includes(keyword)
+        )
+          throw new Error('SQL is not allowed in this database scope');
+        const statement = this.#sqlite.prepare(query);
+        const scopedStatement = {
+          get: (...args: unknown[]) => {
+            assertLive();
+            return statement.get(...args);
+          },
+          all: (...args: unknown[]) => {
+            assertLive();
+            return statement.all(...args);
+          },
+          run: (...args: unknown[]) => {
+            assertLive();
+            return statement.run(...args);
+          },
+          raw: () => {
+            assertLive();
+            statement.raw();
+            return scopedStatement;
+          },
+        };
+        return scopedStatement;
+      },
+      transaction: () => {
+        throw new Error('Cannot start a nested write transaction');
+      },
+    } as unknown as Sqlite.Database);
+  }
+
+  readCommitted<T>(fn: (db: ReadDatabase) => Synchronous<T>): T {
+    if (this.#scope)
+      throw new Error('Cannot read a committed snapshot inside a write');
+    return this.read(fn);
+  }
+
+  /** A snapshot outside a write, or a read-only check inside the current write. */
+  read<T>(fn: (db: ReadDatabase) => Synchronous<T>): T {
+    if (this.#closed || this.#reading)
+      throw new Error('Cannot start read scope');
+    assertSynchronousCallback(fn);
+    this.#sqlite.pragma('query_only = ON');
+    this.#reading = true;
+    let live = true;
+    try {
+      const scopedDb = this.#scopedDatabase(() => {
+        if (!live) throw new Error('Expected a live read scope');
+      }, true);
+      const read = () => {
+        const result = fn(scopedDb);
+        assertSynchronousResult(result);
+        return result;
+      };
+      return this.#scope ? read() : this.#sqlite.transaction(read)();
+    } finally {
+      live = false;
+      this.#reading = false;
+      this.#sqlite.pragma('query_only = OFF');
+    }
   }
 
   migrate(folder = migrationsFolder): void {
     const migrations = readMigrationFiles({ migrationsFolder: folder });
-    this.transaction((db) => {
+    this.transaction(({ db }) => {
       // Keep even creation of Drizzle's bookkeeping table in the pending batch.
       db.run(sql`CREATE TABLE IF NOT EXISTS "__drizzle_migrations" (
         id SERIAL PRIMARY KEY, hash TEXT NOT NULL, created_at NUMERIC
@@ -82,6 +292,10 @@ export class ApplicationDatabase {
   }
 
   close(): void {
+    if (this.#scope || this.#reading)
+      throw new Error('Cannot close an active store');
+    if (this.#closed) return;
     this.#sqlite.close();
+    this.#closed = true;
   }
 }

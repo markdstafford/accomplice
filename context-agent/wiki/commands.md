@@ -37,6 +37,7 @@ commit runs Rust checks directly.
 pnpm nx run @accomplice/service:build
 node apps/service/dist/main.js
 pnpm nx run @accomplice/store:test
+pnpm nx run @accomplice/jobs:test
 pnpm nx run @accomplice/service:test
 ```
 

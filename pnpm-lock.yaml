@@ -249,12 +249,18 @@ importers:
       '@accomplice/contract':
         specifier: workspace:*
         version: link:../../packages/contract
+      '@accomplice/jobs':
+        specifier: workspace:*
+        version: link:../../packages/jobs
       '@accomplice/store':
         specifier: workspace:*
         version: link:../../packages/store
       better-sqlite3:
         specifier: 12.10.0
         version: 12.10.0
+      drizzle-orm:
+        specifier: 0.45.2
+        version: 0.45.2(@types/better-sqlite3@7.6.13)(better-sqlite3@12.10.0)
       fastify:
         specifier: 5.8.5
         version: 5.8.5
@@ -280,7 +286,17 @@ importers:
 
   packages/embeddings: {}
 
-  packages/jobs: {}
+  packages/jobs:
+    dependencies:
+      '@accomplice/store':
+        specifier: workspace:*
+        version: link:../store
+      drizzle-orm:
+        specifier: 0.45.2
+        version: 0.45.2(@types/better-sqlite3@7.6.13)(better-sqlite3@12.10.0)
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
 
   packages/lifecycle: {}
 

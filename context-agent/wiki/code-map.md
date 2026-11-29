@@ -39,15 +39,22 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `access.ts` bootstraps and checks the bearer; `app.ts` owns guards, readiness and versioned routes.
 - `apps/service/src/database-client.ts` implements the async facade over `database-protocol.ts`.
   `database-worker.ts` opens the writer after listen and loads the static namespace composition
-  from `namespaces.ts`. The service tests hash emitted output, including the worker; the process
-  fixture imports emitted boot code and seeds a test-only bearer via IPC.
+  from `namespaces.ts`. `jobs.ts` composes worker recovery and recurring log retention before
+  readiness. The tests run emitted boot code and pass a synthetic job composition and bearer only
+  through the test launcher; `job-fixture.ts` supplies the crash/restart producer and handler.
 - `apps/service/src/launch-agent/` renders and registers the development job. The separate GUI
   test runs only when enabled in a disposable login account.
 - `packages/contract/src/service.ts` owns the service wire schemas and inferred types.
   `packages/store/src/database.ts` owns the SQLite connection, synchronous transactions, and
   migration runner. `src/schema/`, `drizzle.config.ts`, and `migrations/` hold the schema, discovery
-  glob, and migration baseline. `src/configuration.ts` provides the registry and typed record API;
+  glob, and migration history. `src/change-log.ts` validates kinds, reads ordered positions and
+  snapshot heads, signals commits, and prunes retained prefixes. `src/configuration.ts` provides the registry and typed record API;
   `src/secrets.ts` owns the memory and keychain adapters and shared identifiers.
+- `packages/jobs/src/schema/jobs.ts` defines durable jobs and attempts discovered by the store
+  migration glob. `queue.ts` owns registration, SQLite transitions, compatibility, and publication
+  guards. `worker.ts` owns the local key gate, slot/admission scheduling, and lifecycle;
+  `destinations.ts` owns token buckets and permits. `tuning.ts` holds class ranks and defaults.
+  See [job authoring](jobs.md).
 - `apps/mac/src/index.ts` exports the placeholder React component. Vite builds the web assets.
   The native shell is in `apps/mac/src-tauri`; common commands neither compile nor need it.
   Native Rust checks depend on the Mac web build because Tauri embeds those assets at compile time.
@@ -58,7 +65,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
   contract, which has no internal dependencies. No project can import an app or the test tool.
 - Boundary fixtures live in each importing project's `src/__boundary_fixtures__/`. The tool at
   `tools/boundary-check` resolves them via the locator used by the Nx ESLint plugin and lints
-  them with the actual repository config. The files never become real dependencies.
+  them with the actual repository config. The files never become real dependencies. The allowed
+  platform fixture uses store → AI because jobs → store makes the reverse edge a cycle.
 - `tools/hash-boundary-inputs.mjs` hashes cross-project metadata for lint and additionally
   hashes sources and fixtures for boundary tests. This does not introduce project edges.
 - `.github/workflows/ci.yml` runs common and native CI. `tools/project-selected.mjs` validates

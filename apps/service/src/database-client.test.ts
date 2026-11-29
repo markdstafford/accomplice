@@ -111,3 +111,75 @@ test('the worker distinguishes migration failures from database open failures', 
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('the emitted worker quarantines incompatible work before ready and runs healthy work', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'accomplice-upgrade-'));
+  const filename = join(root, 'data.sqlite');
+  let worker: InstanceType<typeof DatabaseWorker> | undefined;
+  try {
+    worker = new DatabaseWorker(
+      { filename, composition: 'standard', jobFixture: 'seed-pending' },
+      () => {},
+    );
+    expect(await worker.ready).toBeUndefined();
+    await worker.close();
+
+    const writer = new Sqlite(filename);
+    try {
+      writer.exec(`
+        INSERT INTO jobs(type, key, payload, state, priority_class, base_priority, run_after,
+          first_triggered_at, max_wait_until, last_trigger_seq, not_before, created_at, updated_at, execution_mode)
+        VALUES ('fixture.old', 'fixture.old:one', '{"unsafe":"private-payload"}', 'pending', 'normal',
+          0, 0, 0, 0, 100, 0, 0, 0, 'handler');
+        INSERT INTO jobs(type, key, payload, state, priority_class, base_priority, run_after,
+          first_triggered_at, max_wait_until, last_trigger_seq, not_before, created_at, updated_at,
+          execution_mode, current_attempt_id, lease_expires_at)
+        VALUES ('fixture.refresh', 'fixture.refresh:invalid', '{"unsafe":"private-payload"}', 'running',
+          'normal', 0, 0, 0, 0, 101, 0, 0, 0, 'handler', 'interrupted', 999999);
+        INSERT INTO job_attempts(id, job_id, started) VALUES ('interrupted', last_insert_rowid(), 0);
+      `);
+    } finally {
+      writer.close();
+    }
+
+    const diagnostics: unknown[] = [];
+    worker = new DatabaseWorker(
+      { filename, composition: 'standard', jobFixture: 'resume' },
+      () => {},
+      (event) => diagnostics.push(event),
+    );
+    expect(await worker.ready).toBeUndefined();
+    expect(await worker.probe()).toBe(true);
+    const reader = new Sqlite(filename, { readonly: true });
+    try {
+      const end = Date.now() + 3000;
+      const effect = reader.prepare('SELECT id FROM fixture_effects');
+      while (!effect.get() && Date.now() < end)
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      expect(effect.all()).toEqual([{ id: 'one' }]);
+      expect(
+        reader
+          .prepare("SELECT last_error FROM jobs WHERE state='dead' ORDER BY id")
+          .all(),
+      ).toEqual([
+        { last_error: 'unknown-job-type' },
+        { last_error: 'invalid-job-payload' },
+      ]);
+      expect(
+        reader
+          .prepare("SELECT outcome FROM job_attempts WHERE id='interrupted'")
+          .get(),
+      ).toEqual({
+        outcome: 'quarantined',
+      });
+      expect(JSON.stringify(diagnostics)).not.toMatch(
+        /private-payload|fixture\.old/,
+      );
+    } finally {
+      reader.close();
+    }
+  } finally {
+    await worker?.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});

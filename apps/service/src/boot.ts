@@ -1,3 +1,4 @@
+import type { JobFixture } from './job-fixture.js';
 import { closeSync, writeSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
@@ -28,6 +29,7 @@ import manifest from '../package.json' with { type: 'json' };
 interface BootDependencies {
   accountHome?: string;
   secrets?: SecretStore;
+  jobFixture?: JobFixture;
 }
 
 type LogLevel = 'info' | 'fatal';
@@ -152,8 +154,10 @@ export async function boot(
           {
             filename: join(settings.dataDirectory, 'accomplice.sqlite'),
             composition,
+            ...(injected.jobFixture ? { jobFixture: injected.jobFixture } : {}),
           },
           workerLost,
+          (event) => app?.log.info({ stage: 'jobs', ...event }, 'job worker'),
         );
         const outcome = await Promise.race([
           worker.ready.then((failure) => ({ failure })),

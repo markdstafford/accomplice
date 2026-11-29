@@ -15,7 +15,7 @@ export const boundaryCases = [
   ['packages/sdk', 'sdk-to-contract', 'contract', 'allowed'],
   ['apps/service', 'service-app-to-service', 'attention', 'allowed'],
   ['apps/service', 'service-app-to-contract', 'contract', 'allowed'],
-  ['packages/store', 'platform-to-platform', 'jobs', 'allowed'],
+  ['packages/store', 'platform-to-platform', 'ai', 'allowed'],
   ['packages/properties', 'concept-to-platform', 'store', 'allowed'],
   ['packages/views', 'concept-to-contract', 'contract', 'allowed'],
   ['packages/source-slack', 'same-concept', 'sources', 'allowed'],

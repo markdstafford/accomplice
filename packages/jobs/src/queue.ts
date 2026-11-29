@@ -1,0 +1,807 @@
+import { randomUUID } from 'node:crypto';
+import { and, eq, isNull, or, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import {
+  assertSynchronousCallback,
+  assertSynchronousResult,
+  type ApplicationDatabase,
+  type DatabaseTransaction,
+  type ReadDatabase,
+} from '@accomplice/store';
+import { attemptRows, jobRows } from './schema/jobs.js';
+import { priorityClasses, type Tuning } from './tuning.js';
+import {
+  continuationPayload,
+  isContinuation,
+  noDomainGuards,
+  retentionKey,
+  retentionType,
+} from './types.js';
+import type {
+  Disposition,
+  Enqueue,
+  JobContext,
+  JobEvent,
+  JobType,
+  Publication,
+} from './types.js';
+
+export type Row = typeof jobRows.$inferSelect;
+export type Claim = Row & {
+  currentAttemptId: string;
+  leaseExpiresAt: number;
+  unblockSeq: number;
+};
+type Changes = Partial<
+  Omit<typeof jobRows.$inferInsert, 'id' | 'key' | 'type' | 'createdAt'>
+>;
+type Recovery = (tx: DatabaseTransaction) => void;
+const name = /^[a-z][a-z0-9._-]{0,63}$/;
+const opaque = /^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,191}$/;
+// A reconciliation cannot use the pending key if a fresh successor already has it.
+const reconcileReady = '@reconcile-ready';
+const cleared = {
+  currentAttemptId: null,
+  leaseExpiresAt: null,
+  blockedReason: null,
+};
+export const due = (row: Row): number => Math.max(row.runAfter, row.notBefore);
+
+export class Queue {
+  readonly #types = new Map<string, JobType>();
+  readonly #recovery: Recovery[] = [];
+  #sealed = false;
+
+  constructor(
+    readonly database: ApplicationDatabase,
+    readonly tuning: Readonly<Tuning>,
+    readonly now: () => number,
+    readonly wake: () => void,
+    readonly log: (event: JobEvent) => void,
+    private readonly random: () => number,
+    private readonly internalTypes: ReadonlySet<string>,
+  ) {}
+
+  define<P>(definition: JobType<P>): void {
+    const {
+      type,
+      payload,
+      handler,
+      retry,
+      debounceMs,
+      maxWaitMs,
+      priorityClass,
+      onLeaseExpired,
+      reconcile,
+    } = definition;
+    if (
+      this.#sealed ||
+      !name.test(type) ||
+      this.#types.has(type) ||
+      !(payload instanceof z.ZodType) ||
+      typeof handler !== 'function' ||
+      !priorityClasses.includes(priorityClass) ||
+      !['reclaim', 'reconcile-only', 'dead'].includes(onLeaseExpired) ||
+      (reconcile !== undefined && typeof reconcile !== 'function') ||
+      (onLeaseExpired === 'reconcile-only' && !reconcile) ||
+      !Number.isSafeInteger(debounceMs) ||
+      debounceMs < 0 ||
+      !Number.isSafeInteger(maxWaitMs) ||
+      maxWaitMs < 0 ||
+      (retry.kind !== 'never' &&
+        !(
+          retry.kind === 'safe' &&
+          Number.isSafeInteger(retry.maxAttempts) &&
+          retry.maxAttempts >= 1 &&
+          Number.isSafeInteger(retry.baseDelayMs) &&
+          retry.baseDelayMs >= 0
+        ))
+    )
+      throw new TypeError('Invalid or duplicate job type');
+    // This is the only erased handler boundary. Calls below always parse with its own schema.
+    this.#types.set(
+      type,
+      Object.freeze({
+        ...definition,
+        retry: Object.freeze({ ...retry }),
+      }) as JobType,
+    );
+  }
+
+  type(name: string): JobType {
+    const type = this.#types.get(name);
+    if (!type) throw new Error('Unknown job type');
+    return type;
+  }
+
+  #parse(type: JobType, input: unknown): unknown {
+    z.json().parse(input);
+    const value = type.payload.parse(input);
+    z.json().parse(value);
+    return value;
+  }
+
+  payload(row: Row): unknown {
+    return this.#parse(this.type(row.type), JSON.parse(row.payload));
+  }
+
+  registerRecovery(fn: Recovery): void {
+    if (this.#sealed) throw new Error('Recovery registration is closed');
+    assertSynchronousCallback(fn);
+    this.#recovery.push(fn);
+  }
+
+  get(tx: DatabaseTransaction, id: number): Row | undefined {
+    return this.database
+      .requireTransaction(tx)
+      .select()
+      .from(jobRows)
+      .where(eq(jobRows.id, id))
+      .get();
+  }
+
+  pending(tx: DatabaseTransaction, key: string): Row | undefined {
+    return this.database
+      .requireTransaction(tx)
+      .select()
+      .from(jobRows)
+      .where(and(eq(jobRows.key, key), eq(jobRows.state, 'pending')))
+      .get();
+  }
+
+  #update(
+    tx: DatabaseTransaction,
+    id: number,
+    values: Changes,
+    now: number,
+  ): void {
+    tx.db
+      .update(jobRows)
+      .set({ ...values, updatedAt: now })
+      .where(eq(jobRows.id, id))
+      .run();
+  }
+
+  #signal(
+    tx: DatabaseTransaction,
+    event: JobEvent['event'],
+    row: Row,
+    outcome: string,
+  ): void {
+    const { id: jobId, type, key, currentAttemptId } = row;
+    const identifiers =
+      event === 'quarantine'
+        ? {}
+        : { type, ...(opaque.test(key) ? { key } : {}) };
+    this.database.afterCommit(tx, () =>
+      this.log({
+        event,
+        jobId,
+        ...identifiers,
+        ...(event !== 'quarantine' && currentAttemptId
+          ? { attemptId: currentAttemptId }
+          : {}),
+        outcome,
+      }),
+    );
+  }
+
+  #sequence(tx: DatabaseTransaction): number {
+    const seq = tx.db.get<{
+      seq: number;
+    }>(sql`UPDATE meta SET job_trigger_seq = job_trigger_seq + 1
+      WHERE id = 1 RETURNING job_trigger_seq AS seq`)!.seq;
+    if (!Number.isSafeInteger(seq))
+      throw new RangeError('Job trigger sequence overflow');
+    return seq;
+  }
+
+  #unblockSequence(tx: DatabaseTransaction): number {
+    return tx.db.get<{ seq: number }>(
+      sql`SELECT job_unblock_seq AS seq FROM meta WHERE id = 1`,
+    )!.seq;
+  }
+
+  enqueue(
+    tx: DatabaseTransaction,
+    input: Enqueue,
+    now = this.now(),
+    scheduledAt?: number,
+  ): number {
+    this.database.requireTransaction(tx);
+    const { type, key } = input;
+    const definition = this.type(type);
+    const priority = input.priority ?? this.tuning.minBasePriority;
+    if (
+      !opaque.test(key) ||
+      !key.startsWith(type + ':') ||
+      key.length === type.length + 1 ||
+      !Number.isSafeInteger(priority) ||
+      priority < this.tuning.minBasePriority ||
+      priority > this.tuning.maxBasePriority
+    )
+      throw new TypeError('Invalid job key or priority');
+    // Persist the JSON representation of the input. Schemas may provide defaults/transforms;
+    // parse again on each attempt, keeping the same original payload for stale regeneration.
+    const payload = JSON.stringify(z.json().parse(input.payload));
+    this.#parse(definition, JSON.parse(payload));
+    const existing = this.pending(tx, key);
+    const lastTriggerSeq = this.#sequence(tx);
+    const maxWaitUntil =
+      existing?.maxWaitUntil ?? scheduledAt ?? now + definition.maxWaitMs;
+    const runAfter =
+      scheduledAt ?? Math.min(now + definition.debounceMs, maxWaitUntil);
+    if (![now, maxWaitUntil, runAfter].every(Number.isSafeInteger))
+      throw new RangeError('Invalid job time');
+    this.database.afterCommit(tx, this.wake);
+    if (existing) {
+      this.#update(
+        tx,
+        existing.id,
+        {
+          payload,
+          basePriority: Math.max(priority, existing.basePriority),
+          lastTriggerSeq,
+          runAfter,
+          attempts: 0,
+        },
+        now,
+      );
+      return existing.id;
+    }
+    return tx.db
+      .insert(jobRows)
+      .values({
+        type,
+        key,
+        payload,
+        lastTriggerSeq,
+        runAfter,
+        firstTriggeredAt: now,
+        maxWaitUntil,
+        notBefore: 0,
+        priorityClass: definition.priorityClass,
+        basePriority: priority,
+        state: 'pending',
+        executionMode: 'handler',
+        createdAt: now,
+        updatedAt: now,
+      })
+      .returning({ id: jobRows.id })
+      .get().id;
+  }
+
+  /** Only used by service-owned maintenance, with absolute recurring times. */
+  maintenance(tx: DatabaseTransaction, at: number, seed: boolean): void {
+    const db = this.database.requireTransaction(tx);
+    if (
+      seed &&
+      db
+        .select({ id: jobRows.id })
+        .from(jobRows)
+        .where(
+          and(
+            eq(jobRows.key, retentionKey),
+            or(
+              eq(jobRows.state, 'blocked'),
+              eq(jobRows.state, 'running'),
+              eq(jobRows.state, 'pending'),
+            ),
+          ),
+        )
+        .get()
+    )
+      return;
+    this.enqueue(
+      tx,
+      { type: retentionType, key: retentionKey, payload: {} },
+      this.now(),
+      at,
+    );
+  }
+
+  unblock(tx: DatabaseTransaction, reason: string): void {
+    this.database.requireTransaction(tx);
+    if (!opaque.test(reason)) throw new TypeError('Invalid block reason');
+    const now = this.now();
+    const previous = this.#unblockSequence(tx);
+    if (!Number.isSafeInteger(previous + 1))
+      throw new RangeError('Unblock sequence overflow');
+    tx.db.run(
+      sql`UPDATE meta SET job_unblock_seq = job_unblock_seq + 1 WHERE id = 1`,
+    );
+    const rows = tx.db
+      .select()
+      .from(jobRows)
+      .where(
+        and(eq(jobRows.state, 'blocked'), eq(jobRows.blockedReason, reason)),
+      )
+      .orderBy(jobRows.id)
+      .all();
+    for (const row of rows)
+      this.#requeue(tx, row, now, now, 0, row.attempts, row.lastError);
+    this.database.afterCommit(tx, this.wake);
+  }
+
+  recover(): void {
+    this.#sealed = true;
+    const now = this.now();
+    this.database.transaction((tx) => {
+      const rows = tx.db
+        .select()
+        .from(jobRows)
+        .where(
+          or(
+            eq(jobRows.state, 'pending'),
+            eq(jobRows.state, 'running'),
+            eq(jobRows.state, 'blocked'),
+          ),
+        )
+        .all();
+      for (const row of rows) {
+        const type = this.#types.get(row.type);
+        let code = type ? undefined : 'unknown-job-type';
+        if (type) {
+          try {
+            this.payload(row);
+            if (row.executionMode === 'reconcile' && !type.reconcile)
+              code = 'invalid-job-payload';
+          } catch {
+            code = 'invalid-job-payload';
+          }
+        }
+        if (code) {
+          tx.db
+            .update(attemptRows)
+            .set({ finished: now, outcome: 'quarantined', error: code })
+            .where(
+              and(eq(attemptRows.jobId, row.id), isNull(attemptRows.finished)),
+            )
+            .run();
+          this.#update(
+            tx,
+            row.id,
+            { ...cleared, state: 'dead', lastError: code },
+            now,
+          );
+          this.#signal(tx, 'quarantine', row, code);
+        }
+      }
+      const running = tx.db
+        .select()
+        .from(jobRows)
+        .where(eq(jobRows.state, 'running'))
+        .all();
+      for (const row of running) this.#expire(tx, row, now);
+    });
+    for (const recovery of this.#recovery)
+      this.database.transaction((tx) => recovery(tx));
+  }
+
+  /** Running claims and unresolved reconciliations fence fresh same-key handlers. */
+  candidates(): Row[] {
+    return this.database.read((db) => {
+      const running = new Set(
+        db
+          .select({ key: jobRows.key })
+          .from(jobRows)
+          .where(sql`${jobRows.state} = 'running'`)
+          .all()
+          .map(({ key }) => key),
+      );
+      const reconciliations = db
+        .select()
+        .from(jobRows)
+        .where(
+          and(
+            sql`${jobRows.state} = 'blocked'`,
+            eq(jobRows.executionMode, 'reconcile'),
+          ),
+        )
+        .all();
+      const keys = new Set(reconciliations.map(({ key }) => key));
+      const pending = db
+        .select()
+        .from(jobRows)
+        .where(sql`${jobRows.state} = 'pending'`)
+        .orderBy(sql`max(run_after, not_before)`)
+        .all();
+      return [
+        ...pending.filter(({ key }) => !running.has(key) && !keys.has(key)),
+        ...reconciliations.filter(
+          ({ key, blockedReason }) =>
+            !running.has(key) && blockedReason === reconcileReady,
+        ),
+      ];
+    });
+  }
+
+  claim(id: number, now: number): Claim {
+    return this.database.transaction((tx) => {
+      const row = this.get(tx, id)!;
+      const currentAttemptId = randomUUID();
+      const leaseExpiresAt = now + this.tuning.leaseMs;
+      const attempts = row.attempts + (row.executionMode === 'handler' ? 1 : 0);
+      const values = {
+        ...cleared,
+        state: 'running' as const,
+        currentAttemptId,
+        leaseExpiresAt,
+        attempts,
+      };
+      const claim = {
+        ...row,
+        ...values,
+        unblockSeq: this.#unblockSequence(tx),
+      };
+      this.#update(tx, id, values, now);
+      tx.db
+        .insert(attemptRows)
+        .values({ id: currentAttemptId, jobId: id, started: now })
+        .run();
+      this.#signal(tx, 'claim', claim, row.executionMode);
+      return claim;
+    });
+  }
+
+  #owns(tx: DatabaseTransaction, claim: Claim, now: number): Row | undefined {
+    const row = this.get(tx, claim.id);
+    return row?.currentAttemptId === claim.currentAttemptId &&
+      row.leaseExpiresAt! > now
+      ? row
+      : undefined;
+  }
+
+  renew(claim: Claim, now: number): number | undefined {
+    return this.database.transaction((tx) => {
+      if (!this.#owns(tx, claim, now)) return;
+      const leaseExpiresAt = now + this.tuning.leaseMs;
+      this.#update(tx, claim.id, { leaseExpiresAt }, now);
+      return leaseExpiresAt;
+    });
+  }
+
+  expire(claim: Claim, now: number, forced = false): void {
+    this.database.transaction((tx) => {
+      const row = this.get(tx, claim.id);
+      if (
+        row?.currentAttemptId === claim.currentAttemptId &&
+        (forced || row.leaseExpiresAt! <= now)
+      )
+        this.#expire(tx, row, now);
+    });
+  }
+
+  #expire(tx: DatabaseTransaction, row: Row, now: number): void {
+    const type = this.type(row.type);
+    const error = 'lease-expired';
+    this.#signal(tx, 'lease-recovery', row, error);
+    if (
+      row.executionMode === 'reconcile' ||
+      type.onLeaseExpired === 'reconcile-only'
+    ) {
+      this.#finish(tx, row, now, 'lease-expired-reconcile', error);
+      this.#update(
+        tx,
+        row.id,
+        {
+          ...cleared,
+          state: 'blocked',
+          executionMode: 'reconcile',
+          blockedReason: reconcileReady,
+          runAfter: now,
+          notBefore: 0,
+          lastError: error,
+        },
+        now,
+      );
+      this.database.afterCommit(tx, this.wake);
+    } else {
+      this.#failure(tx, row, now, error, type.onLeaseExpired === 'reclaim');
+    }
+  }
+
+  #finish(
+    tx: DatabaseTransaction,
+    row: Row,
+    now: number,
+    outcome: string,
+    error: string | null = null,
+  ): void {
+    tx.db
+      .update(attemptRows)
+      .set({ finished: now, outcome, error })
+      .where(eq(attemptRows.id, row.currentAttemptId!))
+      .run();
+  }
+
+  #terminal(
+    tx: DatabaseTransaction,
+    row: Row,
+    now: number,
+    state: 'done' | 'dead',
+    outcome: string,
+    error: string | null = null,
+  ): void {
+    this.#finish(tx, row, now, outcome, error);
+    this.#update(tx, row.id, { ...cleared, state, lastError: error }, now);
+  }
+
+  #requeue(
+    tx: DatabaseTransaction,
+    row: Row,
+    now: number,
+    runAfter: number,
+    hold: number,
+    attempts: number,
+    error: string | null,
+    retry = false,
+  ): void {
+    const floor = Math.max(row.notBefore, hold);
+    const successor = this.pending(tx, row.key);
+    if (row.executionMode === 'reconcile') {
+      this.#update(
+        tx,
+        row.id,
+        {
+          ...cleared,
+          state: 'blocked',
+          blockedReason: reconcileReady,
+          runAfter,
+          notBefore: floor,
+          attempts,
+          lastError: error,
+        },
+        now,
+      );
+    } else if (successor) {
+      const newer = successor.lastTriggerSeq >= row.lastTriggerSeq;
+      this.#update(
+        tx,
+        successor.id,
+        {
+          payload: newer ? successor.payload : row.payload,
+          lastTriggerSeq: Math.max(
+            successor.lastTriggerSeq,
+            row.lastTriggerSeq,
+          ),
+          basePriority: Math.max(successor.basePriority, row.basePriority),
+          attempts: newer ? successor.attempts : attempts,
+          notBefore: Math.max(
+            successor.notBefore,
+            retry && newer ? row.notBefore : floor,
+          ),
+        },
+        now,
+      );
+      this.#update(
+        tx,
+        row.id,
+        { ...cleared, state: 'done', attempts, lastError: 'coalesced' },
+        now,
+      );
+    } else {
+      this.#update(
+        tx,
+        row.id,
+        {
+          ...cleared,
+          state: 'pending',
+          runAfter,
+          notBefore: floor,
+          attempts,
+          lastError: error,
+        },
+        now,
+      );
+    }
+    this.database.afterCommit(tx, this.wake);
+  }
+
+  #failure(
+    tx: DatabaseTransaction,
+    row: Row,
+    now: number,
+    error: string,
+    mayRetry = true,
+  ): void {
+    const retry = this.type(row.type).retry;
+    if (
+      mayRetry &&
+      row.executionMode === 'handler' &&
+      retry.kind === 'safe' &&
+      row.attempts < retry.maxAttempts
+    ) {
+      const base =
+        retry.baseDelayMs === 0
+          ? 0
+          : Math.min(
+              this.tuning.maxRetryDelayMs,
+              retry.baseDelayMs * 2 ** (row.attempts - 1),
+            );
+      const hold =
+        now +
+        Math.min(
+          this.tuning.maxRetryDelayMs,
+          Math.floor(
+            base * (1 + Math.min(1, Math.max(0, this.random())) * 0.25),
+          ),
+        );
+      this.#finish(
+        tx,
+        row,
+        now,
+        error === 'lease-expired' ? 'lease-expired-retry' : 'retry',
+        error,
+      );
+      this.#requeue(
+        tx,
+        row,
+        now,
+        row.runAfter,
+        hold,
+        row.attempts,
+        error,
+        true,
+      );
+      this.#signal(tx, 'retry', row, error);
+    } else {
+      this.#terminal(
+        tx,
+        row,
+        now,
+        'dead',
+        error === 'lease-expired' ? 'lease-expired-dead' : 'dead',
+        error,
+      );
+      this.#signal(tx, 'dead', row, error);
+    }
+  }
+
+  finalize(claim: Claim, result: void | Disposition, failed: boolean): void {
+    const now = this.now();
+    this.database.transaction((tx) => {
+      const row = this.#owns(tx, claim, now);
+      if (!row) return;
+      const budget = row.attempts - (row.executionMode === 'handler' ? 1 : 0);
+      if (!failed && result?.kind === 'blocked' && opaque.test(result.reason)) {
+        this.#finish(tx, row, now, 'blocked');
+        if (this.#unblockSequence(tx) !== claim.unblockSeq)
+          this.#requeue(tx, row, now, now, 0, budget, null);
+        else
+          this.#update(
+            tx,
+            row.id,
+            {
+              ...cleared,
+              state: 'blocked',
+              blockedReason: result.reason,
+              attempts: budget,
+              lastError: null,
+            },
+            now,
+          );
+        this.#signal(tx, 'block', row, 'blocked');
+      } else if (
+        !failed &&
+        result?.kind === 'deferred' &&
+        Number.isSafeInteger(result.until) &&
+        result.until > now
+      ) {
+        this.#finish(tx, row, now, 'deferred');
+        this.#requeue(tx, row, now, result.until, result.until, budget, null);
+        this.#signal(tx, 'defer', row, 'deferred');
+      } else {
+        this.#failure(
+          tx,
+          row,
+          now,
+          failed ? 'handler-failed' : 'missing-or-invalid-disposition',
+        );
+      }
+    });
+  }
+
+  publish(
+    claim: Claim,
+    guards: Parameters<JobContext['commitIfCurrent']>[0],
+    write: Parameters<JobContext['commitIfCurrent']>[1],
+  ): Publication {
+    const publish = () =>
+      this.database.transaction((tx): Publication => {
+        const row = this.#owns(tx, claim, this.now());
+        if (!row) return 'rejected-lease';
+        let stale = false;
+        if (guards === noDomainGuards) {
+          if (!this.internalTypes.has(row.type))
+            throw new Error('Domain guards required');
+        } else {
+          const checked = this.database.read((db): Publication => {
+            function check(guard: (db: ReadDatabase) => boolean): boolean {
+              assertSynchronousCallback(guard);
+              const value = guard.call(guards, db);
+              assertSynchronousResult(value);
+              if (typeof value !== 'boolean')
+                throw new TypeError('Expected a boolean guard');
+              return value;
+            }
+            if (!check(guards.accessIntact)) return 'rejected-access';
+            if (!check(guards.notSuperseded)) return 'rejected-superseded';
+            return check(guards.inputsUnchanged)
+              ? 'committed-current'
+              : 'committed-stale';
+          });
+          if (
+            checked === 'rejected-access' ||
+            checked === 'rejected-superseded'
+          )
+            return checked;
+          stale = checked === 'committed-stale';
+        }
+
+        if (!this.#owns(tx, claim, this.now())) return 'rejected-lease';
+        assertSynchronousCallback(write);
+        const result = write(tx, { stale });
+        assertSynchronousResult(result);
+        if (result !== undefined && !isContinuation(result))
+          throw new TypeError('Invalid continuation');
+        const now = this.now();
+        // Synchronous work must not cross the expiry deadline either.
+        if (!this.#owns(tx, claim, now)) throw expiredDuringPublication;
+        if (stale || isContinuation(result)) {
+          const payload: unknown = stale
+            ? JSON.parse(row.payload)
+            : isContinuation(result)
+              ? continuationPayload(result)
+              : undefined;
+          if (!stale) this.#parse(this.type(row.type), payload);
+          if (!this.pending(tx, row.key))
+            this.enqueue(
+              tx,
+              {
+                type: row.type,
+                key: row.key,
+                payload,
+                priority: row.basePriority,
+              },
+              now,
+            );
+        }
+        if (!this.#owns(tx, claim, this.now())) throw expiredDuringPublication;
+        const outcome = stale ? 'committed-stale' : 'committed-current';
+        this.#terminal(tx, row, now, 'done', outcome);
+        this.#signal(tx, 'commit', row, outcome);
+        return outcome;
+      });
+    let outcome: Publication;
+    try {
+      outcome = publish();
+    } catch (error) {
+      if (error !== expiredDuringPublication) throw error;
+      outcome = 'rejected-lease';
+    }
+    if (outcome === 'rejected-access' || outcome === 'rejected-superseded') {
+      const rejection = outcome;
+      const recorded = this.database.transaction((tx) => {
+        const now = this.now();
+        const row = this.#owns(tx, claim, now);
+        if (!row) return false;
+        this.#terminal(tx, row, now, 'done', rejection);
+        this.#signal(tx, 'commit', row, rejection);
+        return true;
+      });
+      if (!recorded) outcome = 'rejected-lease';
+    }
+    if (outcome === 'rejected-lease')
+      this.log({
+        event: 'commit',
+        jobId: claim.id,
+        type: claim.type,
+        key: claim.key,
+        attemptId: claim.currentAttemptId,
+        outcome,
+      });
+    return outcome;
+  }
+}
+const expiredDuringPublication = new Error('Lease expired during publication');

@@ -1,3 +1,4 @@
+import { composeJobs } from './jobs.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { ApplicationDatabase, ConfigurationStore } from '@accomplice/store';
 import type {
@@ -14,20 +15,37 @@ function send(message: Response): void {
   port!.postMessage(message);
 }
 
-function start({ filename, composition }: DatabaseStartup): void {
+function start({ filename, composition, jobFixture }: DatabaseStartup): void {
   let database: ApplicationDatabase | undefined;
-  let stage: 'registry' | 'database' | 'migration' = 'registry';
+  let stage: 'registry' | 'database' | 'migration' | 'recovery' = 'registry';
   try {
     const registry = composeNamespaces(composition);
     stage = 'database';
     const db = (database = new ApplicationDatabase(filename));
     stage = 'migration';
     db.migrate();
+    stage = 'recovery';
+    const jobs = composeJobs(
+      db,
+      (event) => send({ type: 'job_event', event }),
+      jobFixture,
+    );
+    jobs.start();
     const config = new ConfigurationStore(db, registry);
+    let closing = false;
     port!.on('message', (request: Request) => {
+      if (closing) return;
       if ('close' in request) {
-        db.close();
-        port!.close();
+        closing = true;
+        void jobs
+          .stop()
+          .then(() => {
+            db.close();
+            port!.close();
+          })
+          .catch(() => {
+            throw new Error('Database worker failed to drain');
+          });
         return;
       }
 

@@ -1,3 +1,4 @@
+import type { JobEvent } from '@accomplice/jobs';
 import { Worker } from 'node:worker_threads';
 import type { ConfigRecord, ConfigResult } from '@accomplice/store';
 import type {
@@ -16,14 +17,18 @@ export class DatabaseWorker implements DatabaseFacade {
   readonly #thread: Worker;
   readonly #exited: Promise<number>;
   readonly ready: Promise<
-    'registry' | 'database' | 'migration' | 'worker' | undefined
+    'registry' | 'database' | 'migration' | 'recovery' | 'worker' | undefined
   >;
   readonly #pending = new Map<number, (response?: Result) => void>();
   #closing = false;
   #failed = false;
   #nextId = 0;
 
-  constructor(startup: DatabaseStartup, onUnexpectedExit: () => void) {
+  constructor(
+    startup: DatabaseStartup,
+    onUnexpectedExit: () => void,
+    onJobEvent?: (event: JobEvent) => void,
+  ) {
     this.#thread = new Worker(
       new URL('./database-worker.js', import.meta.url),
       { workerData: startup },
@@ -36,6 +41,13 @@ export class DatabaseWorker implements DatabaseFacade {
       let initialized = false;
       this.#thread.on('message', (response: Response) => {
         switch (response.type) {
+          case 'job_event':
+            try {
+              onJobEvent?.(response.event);
+            } catch {
+              /* A diagnostic cannot affect readiness. */
+            }
+            break;
           case 'ready':
             initialized = true;
             resolve(undefined);

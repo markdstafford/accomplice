@@ -19,10 +19,10 @@ afterEach(() => {
 test('configures the writer and preserves the database identity after reopen', () => {
   expect(
     db.transaction((tx) => [
-      tx.get(sql`PRAGMA journal_mode`),
-      tx.get(sql`PRAGMA synchronous`),
-      tx.get(sql`PRAGMA foreign_keys`),
-      tx.get(sql`PRAGMA busy_timeout`),
+      tx.db.get(sql`PRAGMA journal_mode`),
+      tx.db.get(sql`PRAGMA synchronous`),
+      tx.db.get(sql`PRAGMA foreign_keys`),
+      tx.db.get(sql`PRAGMA busy_timeout`),
     ]),
   ).toEqual([
     { journal_mode: 'wal' },
@@ -31,7 +31,7 @@ test('configures the writer and preserves the database identity after reopen', (
     { timeout: 5000 },
   ]);
   const identity = () =>
-    db.transaction((tx) => tx.all(sql`SELECT * FROM meta`));
+    db.transaction((tx) => tx.db.all(sql`SELECT id, database_id FROM meta`));
   db.migrate();
   const rows = identity();
   expect(rows).toEqual([
@@ -42,15 +42,17 @@ test('configures the writer and preserves the database identity after reopen', (
   db.migrate();
   expect(identity()).toEqual(rows);
   expect(() =>
-    db.transaction((tx) => tx.run(sql`INSERT INTO meta VALUES(2, 'no')`)),
+    db.transaction((tx) =>
+      tx.db.run(sql`INSERT INTO meta (id, database_id) VALUES(2, 'no')`),
+    ),
   ).toThrow();
 });
 
 test('rolls back a whole pending batch and journal bookkeeping', () => {
   db.migrate();
   const last = db.transaction((tx) =>
-    tx.get<{ created_at: number }>(
-      sql`SELECT created_at FROM __drizzle_migrations`,
+    tx.db.get<{ created_at: number }>(
+      sql`SELECT created_at FROM __drizzle_migrations ORDER BY created_at DESC LIMIT 1`,
     ),
   )!;
   mkdirSync(join(dir, 'meta'));
@@ -68,18 +70,20 @@ test('rolls back a whole pending batch and journal bookkeeping', () => {
   expect(() => db.migrate(dir)).toThrow();
   expect(
     db.transaction((tx) =>
-      tx.get(sql`SELECT name FROM sqlite_master WHERE name = 'rolled_back'`),
+      tx.db.get(sql`SELECT name FROM sqlite_master WHERE name = 'rolled_back'`),
     ),
   ).toBeUndefined();
   expect(
     db.transaction((tx) =>
-      tx.all(sql`SELECT created_at FROM __drizzle_migrations`),
+      tx.db.all(
+        sql`SELECT created_at FROM __drizzle_migrations ORDER BY created_at DESC LIMIT 1`,
+      ),
     ),
   ).toEqual([last]);
 });
 
 test('rejects async callbacks without calling them and rolls back returned thenables', () => {
-  db.transaction((tx) => tx.run(sql`CREATE TABLE example (id integer)`));
+  db.transaction((tx) => tx.db.run(sql`CREATE TABLE example (id integer)`));
   let called = false;
   expect(() => {
     // @ts-expect-error Async callbacks are forbidden at the type boundary too.
@@ -94,7 +98,7 @@ test('rejects async callbacks without calling them and rolls back returned thena
   }).toThrow('must be synchronous');
   expect(() =>
     db.transaction((tx): unknown => {
-      tx.run(sql`INSERT INTO example VALUES (1)`);
+      tx.db.run(sql`INSERT INTO example VALUES (1)`);
       return {
         then() {
           throw new Error('must not be invoked');
@@ -102,7 +106,7 @@ test('rejects async callbacks without calling them and rolls back returned thena
       };
     }),
   ).toThrow('must be synchronous');
-  expect(db.transaction((tx) => tx.all(sql`SELECT * FROM example`))).toEqual(
+  expect(db.transaction((tx) => tx.db.all(sql`SELECT * FROM example`))).toEqual(
     [],
   );
 });

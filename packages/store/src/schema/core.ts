@@ -12,8 +12,39 @@ export const meta = sqliteTable(
   {
     id: integer().primaryKey(),
     databaseId: text('database_id').notNull().unique(),
+    changeLogHead: integer('change_log_head').notNull().default(0),
+    changeLogOldestRetained: integer('change_log_oldest_retained')
+      .notNull()
+      .default(1),
+    changeLogLastCommittedAt: integer('change_log_last_committed_at')
+      .notNull()
+      .default(0),
+    jobTriggerSeq: integer('job_trigger_seq').notNull().default(0),
+    jobUnblockSeq: integer('job_unblock_seq').notNull().default(0),
   },
-  (table) => [check('meta_singleton', sql`${table.id} = 1`)],
+  (table) => [
+    check('meta_singleton', sql`${table.id} = 1`),
+    check(
+      'meta_log_head',
+      sql`typeof(${table.changeLogHead}) = 'integer' AND ${table.changeLogHead} >= 0`,
+    ),
+    check(
+      'meta_log_oldest',
+      sql`typeof(${table.changeLogOldestRetained}) = 'integer' AND ${table.changeLogOldestRetained} >= 1`,
+    ),
+    check(
+      'meta_log_timestamp',
+      sql`typeof(${table.changeLogLastCommittedAt}) = 'integer' AND ${table.changeLogLastCommittedAt} >= 0`,
+    ),
+    check(
+      'meta_job_trigger',
+      sql`typeof(${table.jobTriggerSeq}) = 'integer' AND ${table.jobTriggerSeq} >= 0`,
+    ),
+    check(
+      'meta_job_unblock',
+      sql`typeof(${table.jobUnblockSeq}) = 'integer' AND ${table.jobUnblockSeq} >= 0`,
+    ),
+  ],
 );
 
 export const configRecords = sqliteTable(
@@ -29,5 +60,32 @@ export const configRecords = sqliteTable(
     primaryKey({ columns: [table.namespace, table.key] }),
     check('config_valid_json', sql`json_valid(${table.valueJson})`),
     check('config_positive_revision', sql`${table.revision} >= 1`),
+  ],
+);
+
+export const changeLogRows = sqliteTable(
+  'change_log',
+  {
+    position: integer().primaryKey(),
+    committedAt: integer('committed_at').notNull(),
+    kind: text().notNull(),
+    subjectKind: text('subject_kind').notNull(),
+    subjectId: text('subject_id').notNull(),
+    viewHints: text('view_hints', { mode: 'json' }).$type<string[]>(),
+    withdrawal: integer({ mode: 'boolean' }).notNull(),
+    requiresResnapshot: integer('requires_resnapshot', {
+      mode: 'boolean',
+    }).notNull(),
+    data: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
+  },
+  (t) => [
+    check('change_log_positive_position', sql`${t.position} > 0`),
+    check('change_log_withdrawal_bool', sql`${t.withdrawal} IN (0, 1)`),
+    check('change_log_resnapshot_bool', sql`${t.requiresResnapshot} IN (0, 1)`),
+    check('change_log_data_object', sql`json_type(${t.data}) = 'object'`),
+    check(
+      'change_log_view_hints_array',
+      sql`${t.viewHints} IS NULL OR json_type(${t.viewHints}) = 'array'`,
+    ),
   ],
 );

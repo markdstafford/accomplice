@@ -12,9 +12,11 @@
   or fixed error codes; it never carries keychain contents or Zod schemas.
 - `ApplicationDatabase.transaction(fn)` is synchronous. Do not use an
   `async` callback, return a thenable, or schedule database work after returning
-  from the callback. Writes made before a thenable is detected roll back.
+  from the callback. Writes made before a thenable is detected roll back. Use `tx.db` for
+  synchronous Drizzle access. Commit signals run outside the transaction in writer order.
 - The first migration creates `meta` (including the persistent database ID)
-  and `config_records`. The pending SQL batch and migration bookkeeping share
+  and `config_records`. The second adds the change log, job metadata, jobs, and attempt history.
+  The pending SQL batch and migration bookkeeping share
   one transaction. The migration directory sits beside `dist/` in the store
   package, not relative to the launch directory.
 - Namespace owners supply strict schemas for objects with credential slots.

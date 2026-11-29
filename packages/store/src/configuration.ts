@@ -58,7 +58,7 @@ export class ConfigurationStore {
   list(namespace: string): ConfigResult<ConfigRecord[]> {
     if (!this.registry.get(namespace))
       return { ok: false, code: 'unknown_namespace' };
-    const records = this.database.transaction((db) =>
+    const records = this.database.read((db) =>
       db
         .select()
         .from(configRecords)
@@ -83,7 +83,7 @@ export class ConfigurationStore {
     const validated = json.safeParse(parsed.data);
     if (!validated.success) return { ok: false, code: 'invalid_config' };
     const valueJson = JSON.stringify(validated.data);
-    const record = this.database.transaction((db) =>
+    const record = this.database.transaction(({ db }) =>
       toRecord(
         db
           .insert(configRecords)

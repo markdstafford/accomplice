@@ -1,12 +1,14 @@
 import { composeJobs } from './jobs.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import { ApplicationDatabase, ConfigurationStore } from '@accomplice/store';
+import { Properties } from '@accomplice/properties';
 import type {
   DatabaseStartup,
   Request,
   Response,
 } from './database-protocol.js';
 import { composeNamespaces } from './namespaces.js';
+import { registerPropertyFixture } from './job-fixture.js';
 
 const port = parentPort;
 if (!port) throw new Error('Database worker requires a parent');
@@ -30,6 +32,10 @@ function start({ filename, composition, jobFixture }: DatabaseStartup): void {
       (event) => send({ type: 'job_event', event }),
       jobFixture,
     );
+    const properties = new Properties(db, jobs);
+    if (jobFixture === 'seed-properties' || jobFixture === 'resume-properties')
+      registerPropertyFixture(jobs, properties, jobFixture);
+    properties.seal();
     jobs.start();
     const config = new ConfigurationStore(db, registry);
     let closing = false;

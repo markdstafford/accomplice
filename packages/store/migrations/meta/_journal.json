@@ -15,6 +15,13 @@
       "when": 1795971846839,
       "tag": "0001_change_log_and_jobs",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1795976970144,
+      "tag": "0002_properties_core",
+      "breakpoints": true
     }
   ]
 }

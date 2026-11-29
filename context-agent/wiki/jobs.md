@@ -89,3 +89,12 @@ won't unwind within the grace period fails the worker so supervision can restart
 | Release slots during I/O | `packages/jobs/src/worker.ts` releases slots for destination waits and schedules resumptions. |
 | Live reserve | `packages/jobs/src/worker.ts` reserves live slots and admission; `tuning.ts` holds defaults. |
 | Aging | `packages/jobs/src/worker.ts` adds uncapped eligible wait to shared-slot scores. |
+
+## Exact keys and claimed trigger metadata
+
+The default key is still `type:suffix`. A type can opt into a synchronous, deterministic
+`keyFor(parsedPayload)`; enqueue, continuation, and recovery validate the exact key. The
+`property:` namespace is reserved to matching `property.<itemKind>.<name>` types, including
+both kind and property name in the canonical key. Never share a key across types. A running
+attempt reads its immutable `ctx.job.lastTriggerSeq`; enqueueing a successor never changes
+that claim's sequence. Use it as a domain guard rather than as a clock.

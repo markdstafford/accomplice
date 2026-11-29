@@ -40,19 +40,22 @@ by private workspace manifests. This is inferred package metadata, not a configu
 - `apps/service/src/database-client.ts` implements the async facade over `database-protocol.ts`.
   `database-worker.ts` opens the writer after listen and loads the static namespace composition
   from `namespaces.ts`. `jobs.ts` composes worker recovery and recurring log retention before
-  readiness. The tests run emitted boot code and pass a synthetic job composition and bearer only
-  through the test launcher; `job-fixture.ts` supplies the crash/restart producer and handler.
+  readiness. The writer composes and seals `Properties` before starting jobs. `job-fixture.ts`
+  supplies the synthetic crash/restart producers and downstream jobs. `properties-crash.int.test.ts`
+  uses the emitted worker in a child process and waits for post-commit readiness before SIGKILL;
+  it does not use HTTP or add operations to the writer protocol.
 - `apps/service/src/launch-agent/` renders and registers the development job. The separate GUI
   test runs only when enabled in a disposable login account.
 - `packages/contract/src/service.ts` owns the service wire schemas and inferred types.
   `packages/store/src/database.ts` owns the SQLite connection, synchronous transactions, and
-  migration runner. `src/schema/`, `drizzle.config.ts`, and `migrations/` hold the schema, discovery
+  migration runner, including rollback-only transactions for failed multi-step writers.
+  `src/schema/`, `drizzle.config.ts`, and `migrations/` hold the schema, discovery
   glob, and migration history. `src/change-log.ts` validates kinds, reads ordered positions and
   snapshot heads, signals commits, and prunes retained prefixes. `src/configuration.ts` provides the registry and typed record API;
   `src/secrets.ts` owns the memory and keychain adapters and shared identifiers.
 - `packages/jobs/src/schema/jobs.ts` defines durable jobs and attempts discovered by the store
   migration glob. `queue.ts` owns registration, SQLite transitions, compatibility, and publication
-  guards. `worker.ts` owns the local key gate, slot/admission scheduling, and lifecycle;
+  guards and exact payload-derived keys. `worker.ts` owns the local key gate, slot/admission scheduling, and lifecycle;
   `destinations.ts` owns token buckets and permits. `tuning.ts` holds class ranks and defaults.
   See [job authoring](jobs.md).
 - `apps/mac/src/index.ts` exports the placeholder React component. Vite builds the web assets.
@@ -74,6 +77,23 @@ by private workspace manifests. This is inferred package metadata, not a configu
 
 See [commands](commands.md), [service storage and local API](service-storage.md), and
 [testing](../standards/testing.md).
+
+## Properties core
+
+- `packages/properties/src/definitions.ts` owns item and property registration, key encoding, kind
+  schemas, view capabilities, and grouping. `evidence.ts` owns provenance schemas, material
+  clocks, access checks, and read sets.
+- `properties.ts` owns guarded effective/computed reads and search in caller-provided snapshots,
+  authored and source writes, material reports, one-hop freshness, withdrawal/gain, and atomic
+  events and reactions. `storage.ts`
+  owns scoped SQLite snapshots, slot replacement, the effective content comparison, indexed
+  dependency lookups, cleanup of unregistered snapshots, and cycle detection.
+- `computers.ts` binds definitions to durable jobs and supplies the scoped read context and
+  three publication guards. `tuning.ts` owns model debounce and maximum wait.
+- `schema/properties.ts` defines the tables discovered by the store migration glob.
+  `packages/store/migrations/0002_properties_core.sql` adds the tables and FTS5 index.
+  `search.ts` maintains current projections, name evidence, and guarded FTS matching.
+- See [property authoring](properties.md) and the [production registry list](property-schema.md).
 
 ## Local, gitignored working areas
 

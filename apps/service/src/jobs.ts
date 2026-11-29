@@ -21,7 +21,8 @@ export function composeJobs(
     log,
     ...(fixture
       ? {
-          holdClaims: fixture === 'seed-pending',
+          holdClaims:
+            fixture === 'seed-pending' || fixture === 'seed-properties',
           syntheticInternalTypes: ['fixture.refresh'],
         }
       : {}),
@@ -47,6 +48,11 @@ export function composeJobs(
     },
   });
   jobs.registerRecovery((tx) => jobs.scheduleRetention(tx, now(), true));
-  if (fixture) registerJobFixture(database, jobs, fixture);
+  if (
+    fixture === 'seed-pending' ||
+    fixture === 'seed-running' ||
+    fixture === 'resume'
+  )
+    registerJobFixture(database, jobs, fixture);
   return jobs;
 }

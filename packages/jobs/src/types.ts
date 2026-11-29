@@ -49,7 +49,12 @@ export const defer = (until: number): Disposition => ({
 
 export interface JobContext {
   readonly signal: AbortSignal;
-  readonly job: { id: number; key: string; attemptId: string };
+  readonly job: Readonly<{
+    id: number;
+    key: string;
+    attemptId: string;
+    lastTriggerSeq: number;
+  }>;
   read<T>(fn: (db: ReadDatabase) => Synchronous<T>): T;
   call<T>(
     destination: string,
@@ -74,6 +79,8 @@ export interface JobType<P = unknown> {
   type: string;
   payload: z.ZodType<P>;
   handler: Handler<P>;
+  /** A deterministic exact key for a parsed payload instead of the default type prefix. */
+  keyFor?: (payload: P) => string;
   retry: Retry;
   debounceMs: number;
   maxWaitMs: number;

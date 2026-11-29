@@ -51,6 +51,7 @@ export class Queue {
   readonly #types = new Map<string, JobType>();
   readonly #recovery: Recovery[] = [];
   #sealed = false;
+  #hasArbitraryKeys = false;
 
   constructor(
     readonly database: ApplicationDatabase,
@@ -73,6 +74,7 @@ export class Queue {
       priorityClass,
       onLeaseExpired,
       reconcile,
+      keyFor,
     } = definition;
     if (
       this.#sealed ||
@@ -80,6 +82,8 @@ export class Queue {
       this.#types.has(type) ||
       !(payload instanceof z.ZodType) ||
       typeof handler !== 'function' ||
+      (keyFor !== undefined && typeof keyFor !== 'function') ||
+      (type.startsWith('property.') && !keyFor) ||
       !priorityClasses.includes(priorityClass) ||
       !['reclaim', 'reconcile-only', 'dead'].includes(onLeaseExpired) ||
       (reconcile !== undefined && typeof reconcile !== 'function') ||
@@ -98,6 +102,8 @@ export class Queue {
         ))
     )
       throw new TypeError('Invalid or duplicate job type');
+    if (keyFor) assertSynchronousCallback(keyFor);
+    if (keyFor && !type.startsWith('property.')) this.#hasArbitraryKeys = true;
     // This is the only erased handler boundary. Calls below always parse with its own schema.
     this.#types.set(
       type,
@@ -121,8 +127,35 @@ export class Queue {
     return value;
   }
 
+  #validateKey(definition: JobType, key: string, parsed: unknown): void {
+    if (typeof key !== 'string' || !opaque.test(key))
+      throw new TypeError('Invalid job key');
+    const reserved = key.startsWith('property:');
+    const parts = reserved
+      ? /^property:([a-z][a-z0-9_-]*):[A-Za-z0-9][A-Za-z0-9._-]{0,127}:([a-z][a-z0-9_-]*)$/.exec(
+          key,
+        )
+      : null;
+    const expected = definition.keyFor?.(parsed);
+    assertSynchronousResult(expected);
+    if (
+      reserved !== definition.type.startsWith('property.') ||
+      (reserved &&
+        (!parts ||
+          definition.type !== 'property.' + parts[1] + '.' + parts[2])) ||
+      (definition.keyFor
+        ? expected !== key
+        : !key.startsWith(definition.type + ':') ||
+          key.length === definition.type.length + 1)
+    )
+      throw new TypeError('Invalid job key');
+  }
+
   payload(row: Row): unknown {
-    return this.#parse(this.type(row.type), JSON.parse(row.payload));
+    const definition = this.type(row.type);
+    const parsed = this.#parse(definition, JSON.parse(row.payload));
+    this.#validateKey(definition, row.key, parsed);
+    return parsed;
   }
 
   registerRecovery(fn: Recovery): void {
@@ -213,9 +246,6 @@ export class Queue {
     const definition = this.type(type);
     const priority = input.priority ?? this.tuning.minBasePriority;
     if (
-      !opaque.test(key) ||
-      !key.startsWith(type + ':') ||
-      key.length === type.length + 1 ||
       !Number.isSafeInteger(priority) ||
       priority < this.tuning.minBasePriority ||
       priority > this.tuning.maxBasePriority
@@ -224,8 +254,30 @@ export class Queue {
     // Persist the JSON representation of the input. Schemas may provide defaults/transforms;
     // parse again on each attempt, keeping the same original payload for stale regeneration.
     const payload = JSON.stringify(z.json().parse(input.payload));
-    this.#parse(definition, JSON.parse(payload));
+    this.#validateKey(
+      definition,
+      key,
+      this.#parse(definition, JSON.parse(payload)),
+    );
     const existing = this.pending(tx, key);
+    if (
+      (existing && existing.type !== type) ||
+      // Only arbitrary policies can collide with another running or blocked type.
+      (this.#hasArbitraryKeys &&
+        !key.startsWith('property:') &&
+        tx.db
+          .select({ id: jobRows.id })
+          .from(jobRows)
+          .where(
+            and(
+              eq(jobRows.key, key),
+              sql`${jobRows.type} <> ${type}`,
+              or(eq(jobRows.state, 'running'), eq(jobRows.state, 'blocked')),
+            ),
+          )
+          .get())
+    )
+      throw new TypeError('Job key belongs to another type');
     const lastTriggerSeq = this.#sequence(tx);
     const maxWaitUntil =
       existing?.maxWaitUntil ?? scheduledAt ?? now + definition.maxWaitMs;
@@ -554,6 +606,15 @@ export class Queue {
         },
         now,
       );
+    } else if (successor && successor.type !== row.type) {
+      // A corrupted persisted key must never replace a different type's obligation.
+      this.#update(
+        tx,
+        row.id,
+        { ...cleared, state: 'dead', lastError: 'job-key-conflict' },
+        now,
+      );
+      this.#signal(tx, 'quarantine', row, 'job-key-conflict');
     } else if (successor) {
       const newer = successor.lastTriggerSeq >= row.lastTriggerSeq;
       this.#update(
@@ -754,8 +815,18 @@ export class Queue {
             : isContinuation(result)
               ? continuationPayload(result)
               : undefined;
-          if (!stale) this.#parse(this.type(row.type), payload);
-          if (!this.pending(tx, row.key))
+          if (!stale) {
+            const definition = this.type(row.type);
+            this.#validateKey(
+              definition,
+              row.key,
+              this.#parse(definition, payload),
+            );
+          }
+          const successor = this.pending(tx, row.key);
+          if (successor && successor.type !== row.type)
+            throw new TypeError('Job key belongs to another type');
+          if (!successor)
             this.enqueue(
               tx,
               {

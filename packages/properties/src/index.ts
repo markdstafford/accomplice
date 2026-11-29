@@ -1,1 +1,40 @@
 export const packageName = '@accomplice/properties';
+
+export { Properties } from './properties.js';
+export type {
+  PropertyValue,
+  Provenance,
+  ValueChangedHandler,
+} from './properties.js';
+export {
+  propertyKey,
+  propertyJobType,
+  valueSchema,
+  operationsFor,
+  usableFor,
+  groupMemberships,
+} from './definitions.js';
+export type {
+  ItemRef,
+  PropertyDefinition,
+  PropertyDefinitionInput,
+  PropertyPayload,
+  PublishedValue,
+  ValueState,
+  Operation,
+  Operations,
+  GroupMembership,
+} from './definitions.js';
+export { PropertyAccessError } from './evidence.js';
+export type {
+  MaterialEvidence,
+  Support,
+  SourceDetails,
+  RuleDetails,
+  ModelDetails,
+  UserDetails,
+} from './evidence.js';
+export type { ComputerRegistration, ComputeReadContext } from './computers.js';
+export type { ReferenceNameProvider } from './search.js';
+export { propertyTuningDefaults } from './tuning.js';
+export type { PropertyTuning } from './tuning.js';

@@ -38,8 +38,13 @@ pnpm nx run @accomplice/service:build
 node apps/service/dist/main.js
 pnpm nx run @accomplice/store:test
 pnpm nx run @accomplice/jobs:test
+pnpm nx run @accomplice/properties:test
 pnpm nx run @accomplice/service:test
 ```
+
+To run just the emitted-writer crash/restart proof on a runner without loopback TCP, build the
+service first and run `pnpm exec vitest run --config ../../vitest.config.ts src/properties-crash.int.test.ts`
+from `apps/service`. This does not replace the HTTP subprocess suite.
 
 Run the foreground entry for debugging only, with the launch agent stopped. The supported
 settings are `ACCOMPLICE_DATA_DIR` (default `~/Library/Application Support/Accomplice/`),

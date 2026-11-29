@@ -6,6 +6,7 @@
   "dependencies": {
     "@accomplice/contract": "workspace:*",
     "@accomplice/jobs": "workspace:*",
+    "@accomplice/properties": "workspace:*",
     "@accomplice/store": "workspace:*",
     "better-sqlite3": "12.10.0",
     "drizzle-orm": "0.45.2",

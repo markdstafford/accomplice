@@ -1,0 +1,779 @@
+import type { Jobs } from '@accomplice/jobs';
+import {
+  assertSynchronousCallback,
+  assertSynchronousResult,
+  type ApplicationDatabase,
+  type DatabaseTransaction,
+  type ReadDatabase,
+} from '@accomplice/store';
+import { z } from 'zod';
+import { Computers, type ComputerRegistration } from './computers.js';
+import {
+  Definitions,
+  externalRef,
+  propertyJobType,
+  referenceTargets,
+  validateValue,
+  type ItemRef,
+  type PropertyDefinitionInput,
+  type PublishedValue,
+  type ValueState,
+} from './definitions.js';
+import {
+  captureExternal,
+  captureProperty,
+  direct,
+  externalClock,
+  isAccessible,
+  nextVersion,
+  propertyClock,
+  PropertyAccessError,
+  putMaterial,
+  ReadSet,
+  sourceDetails,
+  uniqueSupport,
+  userDetails,
+  versionMatches,
+  versionSchema,
+  type MaterialEvidence,
+  type OriginDetails,
+  type SourceDetails,
+  type Support,
+} from './evidence.js';
+import { SearchIndex, type ReferenceNameProvider } from './search.js';
+import {
+  address,
+  addressFromKey,
+  assertAcyclic,
+  effectiveIdentity,
+  load,
+  pending,
+  pruneUnregistered,
+  reverse,
+  sameSlot,
+  save,
+  type Address,
+  type Slot,
+  type SlotName,
+  type Snapshot,
+} from './storage.js';
+import { propertyTuningDefaults, type PropertyTuning } from './tuning.js';
+
+export interface Provenance {
+  origin: 'source' | 'rule' | 'model' | 'user';
+  details: OriginDetails;
+  computedAt: number | null;
+  valueVersion: number;
+  support: readonly Support[];
+}
+export type PropertyValue = ValueState & {
+  stale: boolean;
+  provenance: Provenance | null;
+};
+type PropertyReadScope = ReadDatabase | DatabaseTransaction;
+export type ValueChangedHandler = (
+  tx: DatabaseTransaction,
+  subject: Readonly<ItemRef & { name: string }>,
+) => void;
+interface Options {
+  now?: () => number;
+  tuning?: Partial<PropertyTuning>;
+}
+
+const tuningSchema = z.strictObject({
+  modelDebounceMs: versionSchema,
+  modelMaxWaitMs: versionSchema,
+});
+const sourceEvidenceSchema = z.array(
+  z.strictObject({
+    materialRef: z.string(),
+    observedVersion: versionSchema,
+    accessEpoch: versionSchema,
+  }),
+);
+const withdrawn = (): PropertyValue => ({
+  ...pending('withdrawn').state,
+  stale: false,
+  provenance: null,
+});
+
+/** Per-writer composition. The owning concept owns identities, data reads and access reports. */
+export class Properties {
+  readonly #definitions = new Definitions();
+  readonly #computers: Computers;
+  readonly #index: SearchIndex;
+  readonly #now: () => number;
+  readonly #handlers = new Map<string, ValueChangedHandler[]>();
+  #reacting = false;
+
+  constructor(
+    private readonly database: ApplicationDatabase,
+    jobs: Jobs,
+    options: Options = {},
+  ) {
+    const tuning = tuningSchema.parse({
+      ...propertyTuningDefaults,
+      ...options.tuning,
+    });
+    this.#now = options.now ?? Date.now;
+    this.#index = new SearchIndex(database, (item) => this.#visibility(item));
+    this.#computers = new Computers(
+      jobs,
+      {
+        visibilityRef: (item) => this.#visibility(item),
+        lastSequence: (db, addr) => load(db, addr).sequence,
+        readInput: (db, item, name, inputs) =>
+          this.#readInput(db, item, name, inputs),
+        publish: (tx, addr, value, details, support, sequence, stale) => {
+          const db = this.#writeScope(tx);
+          const old = load(db, addr);
+          assertAcyclic(db, addr.key, support);
+          this.#write(tx, addr, old, {
+            ...old,
+            sequence,
+            base: this.#slot(value, details, support, this.#time(), stale),
+          });
+        },
+      },
+      tuning,
+    );
+    database.changeLog.registerKind('property.changed', { name: 'id' });
+  }
+
+  seal(): void {
+    this.#definitions.seal();
+  }
+  registerItemKind(
+    kind: string,
+    visibilityRef: (item: ItemRef) => string,
+  ): void {
+    assertSynchronousCallback(visibilityRef);
+    this.#definitions.registerItemKind(kind, visibilityRef);
+  }
+  defineProperty(definition: PropertyDefinitionInput) {
+    return this.#definitions.define(definition);
+  }
+  registerComputer(registration: ComputerRegistration): void {
+    this.#definitions.assertOpen();
+    this.#computers.register(
+      this.#definitions.get(registration.itemKind, registration.name),
+      registration,
+    );
+  }
+  onValueChanged(
+    itemKind: string,
+    name: string,
+    handler: ValueChangedHandler,
+  ): void {
+    this.#definitions.assertOpen();
+    this.#definitions.get(itemKind, name);
+    if (typeof handler !== 'function')
+      throw new TypeError('Invalid property change handler');
+    assertSynchronousCallback(handler);
+    const type = propertyJobType(itemKind, name);
+    const handlers = this.#handlers.get(type) ?? [];
+    handlers.push(handler);
+    this.#handlers.set(type, handlers);
+  }
+  registerReferenceNameProvider(provider: ReferenceNameProvider): void {
+    this.#definitions.assertOpen();
+    this.#index.register(provider);
+  }
+
+  enqueueRefresh(
+    tx: DatabaseTransaction,
+    item: ItemRef,
+    name: string,
+    priority?: number,
+  ): number {
+    return this.#computers.enqueue(tx, this.#addr(item, name), priority, true)!;
+  }
+  captureMaterial(
+    tx: DatabaseTransaction,
+    materialRef: string,
+  ): MaterialEvidence {
+    return captureExternal(this.database.requireTransaction(tx), materialRef);
+  }
+
+  readValue(
+    scope: PropertyReadScope,
+    item: ItemRef,
+    name: string,
+  ): PropertyValue {
+    return this.#read(this.#readDatabase(scope), this.#addr(item, name), false);
+  }
+  readComputedValue(
+    scope: PropertyReadScope,
+    item: ItemRef,
+    name: string,
+  ): PropertyValue {
+    return this.#read(this.#readDatabase(scope), this.#addr(item, name), true);
+  }
+  searchText(
+    scope: PropertyReadScope,
+    query: string,
+    { itemKind }: { itemKind: string },
+  ): ItemRef[] {
+    const db = this.#readDatabase(scope);
+    this.#definitions.requireKind(itemKind);
+    const items = new Map<string, ItemRef>();
+    for (const row of this.#index.matches(db, query, itemKind)) {
+      const addr = addressFromKey(this.#definitions, row.key);
+      if (!addr || addr.def.scope !== row.scope || items.has(addr.item.itemId))
+        continue;
+      const expected =
+        addr.def.kind === 'text'
+          ? 'text'
+          : addr.def.kind === 'reference'
+            ? 'name'
+            : null;
+      if (expected !== row.kind) continue;
+      if (propertyClock(db, addr.key).currentVersion !== row.version) continue;
+      const value = this.readValue(db, addr.item, addr.def.name);
+      if (
+        value.state === 'set' &&
+        value.provenance?.valueVersion === row.version
+      )
+        items.set(addr.item.itemId, addr.item);
+    }
+    return [...items.values()];
+  }
+  refreshProjection(
+    tx: DatabaseTransaction,
+    item: ItemRef,
+    name: string,
+  ): void {
+    this.#writeScope(tx);
+    const addr = this.#addr(item, name);
+    this.#atomic(tx, () => this.#refreshProjection(tx, addr));
+  }
+
+  writeSourceValue(
+    tx: DatabaseTransaction,
+    item: ItemRef,
+    name: string,
+    value: PublishedValue,
+    provenance: SourceDetails,
+    evidence: readonly MaterialEvidence[],
+  ): void {
+    const db = this.#writeScope(tx);
+    const addr = this.#addr(item, name);
+    if (addr.def.origin !== 'source')
+      throw new TypeError('Expected a source property');
+    const published = validateValue(addr.def, value);
+    const details = sourceDetails.safeParse(provenance);
+    const parsed = sourceEvidenceSchema.safeParse(evidence);
+    if (!details.success || !parsed.success)
+      throw new TypeError('Invalid source provenance');
+    const inputs = new ReadSet();
+    for (const captured of parsed.data) {
+      externalRef(captured.materialRef);
+      const edge = direct(captured);
+      if (!isAccessible(db, edge) || !versionMatches(db, edge))
+        throw new PropertyAccessError();
+      inputs.add(edge);
+    }
+    if (
+      !parsed.data.some(
+        ({ materialRef }) => materialRef === details.data.recordRef,
+      )
+    )
+      throw new TypeError('Missing source record evidence');
+    this.#requireValueInputs(db, addr, published, inputs);
+    const old = load(db, addr);
+    this.#write(tx, addr, old, {
+      ...old,
+      base: this.#slot(published, details.data, inputs.snapshot(), null),
+    });
+  }
+
+  setUserValue(
+    tx: DatabaseTransaction,
+    item: ItemRef,
+    name: string,
+    value: PublishedValue,
+    note?: string,
+  ): void {
+    const db = this.#writeScope(tx);
+    const addr = this.#addr(item, name);
+    const slot = this.#userSlot(addr);
+    const published = validateValue(addr.def, value);
+    if (slot === 'correction' && published.state !== 'set')
+      throw new TypeError('Use clearUserValue to remove a correction');
+    const authored = userDetails.safeParse({
+      setAt: this.#time(),
+      ...(note === undefined ? {} : { note }),
+    });
+    if (!authored.success)
+      throw new TypeError('Invalid authored property metadata');
+    const inputs = new ReadSet();
+    this.#requireValueInputs(db, addr, published, inputs);
+    const old = load(db, addr);
+    const updated = this.#slot(
+      published,
+      authored.data,
+      inputs.snapshot(),
+      null,
+    );
+    if (slot === 'correction') updated.authoring = authored.data;
+    this.#write(tx, addr, old, { ...old, [slot]: updated });
+  }
+
+  clearUserValue(tx: DatabaseTransaction, item: ItemRef, name: string): void {
+    const db = this.#writeScope(tx);
+    const addr = this.#addr(item, name);
+    const slot = this.#userSlot(addr);
+    const visible = direct(captureExternal(db, this.#visibility(item)));
+    const old = load(db, addr);
+    if (slot === 'correction') {
+      if (!old.correction) return;
+      const cleared = { ...old };
+      delete cleared.correction;
+      this.#write(tx, addr, old, cleared);
+    } else {
+      if (
+        old.base.state.state === 'empty' &&
+        !old.base.suppressed &&
+        this.#slotAccessible(db, addr, old.base, 'base')
+      )
+        return;
+      const details = { setAt: this.#time() };
+      this.#write(tx, addr, old, {
+        ...old,
+        base: this.#slot({ state: 'empty' }, details, [visible], null),
+      });
+    }
+  }
+
+  materialChanged(
+    tx: DatabaseTransaction,
+    materialRef: string,
+    version: number,
+  ): void {
+    const db = this.#writeScope(tx);
+    const ref = externalRef(materialRef);
+    if (!versionSchema.safeParse(version).success)
+      throw new TypeError('Invalid material version');
+    const before = externalClock(db, ref);
+    if (
+      before.deleted ||
+      (before.currentVersion !== null && before.currentVersion >= version)
+    )
+      return;
+    this.#atomic(tx, () => {
+      putMaterial(db, { ...before, currentVersion: version });
+      this.#invalidateDirect(tx, ref);
+    });
+  }
+
+  materialDeleted(tx: DatabaseTransaction, materialRef: string): void {
+    this.#lose(tx, [materialRef], true);
+  }
+  materialAccessLost(
+    tx: DatabaseTransaction,
+    materialRefs: readonly string[],
+  ): void {
+    this.#lose(tx, materialRefs, false);
+  }
+  materialAccessGained(
+    tx: DatabaseTransaction,
+    materialRefs: readonly string[],
+  ): void {
+    this.#writeScope(tx);
+    const refs = this.#materialRefs(materialRefs);
+    this.#atomic(tx, () => this.#gain(tx, refs));
+  }
+
+  #gain(tx: DatabaseTransaction, refs: Set<string>): void {
+    const db = this.database.requireTransaction(tx);
+    const affected = new Map<string, Set<SlotName>>();
+    for (const ref of refs) {
+      const current = externalClock(db, ref);
+      if (current.deleted || current.accessible) continue;
+      putMaterial(db, { ...current, accessible: true });
+      for (const edge of reverse(db, ref, 'all')) this.#include(affected, edge);
+    }
+    for (const [key, slots] of affected) {
+      const addr = this.#resolveStored(tx, key);
+      if (!addr) continue;
+      const old = load(db, addr);
+      const updated = { ...old };
+      const refresh = slots.has('base') && addr.def.origin !== 'user';
+      if (refresh && old.base.state.state !== 'pending' && !old.base.stale)
+        updated.base = { ...old.base, stale: true };
+      for (const name of ['base', 'correction'] as const) {
+        const slot = updated[name];
+        if (
+          slot?.suppressed &&
+          this.#slotAccessible(db, addr, slot, name, true)
+        )
+          updated[name] = { ...slot, suppressed: false };
+      }
+      if (updated.base !== old.base || updated.correction !== old.correction)
+        this.#write(tx, addr, old, updated);
+      if (refresh) this.#computers.enqueue(tx, addr);
+    }
+  }
+
+  #addr(item: ItemRef, name: string): Address {
+    return address(this.#definitions, item, name);
+  }
+  #resolveStored(tx: DatabaseTransaction, key: string): Address | undefined {
+    const addr = addressFromKey(this.#definitions, key);
+    if (addr) return addr;
+    pruneUnregistered(this.database.requireTransaction(tx), key);
+    this.#index.remove(tx, key);
+  }
+  #visibility(item: ItemRef): string {
+    return this.#definitions.visibilityRef(item);
+  }
+  #time(): number {
+    const now = this.#now();
+    if (!Number.isSafeInteger(now))
+      throw new RangeError('Invalid property time');
+    return now;
+  }
+  #readDatabase(scope: PropertyReadScope): ReadDatabase {
+    return 'recordChange' in scope
+      ? this.database.requireTransaction(scope)
+      : scope;
+  }
+  #writeScope(tx: DatabaseTransaction) {
+    if (this.#reacting)
+      throw new Error('Property change handlers may not write properties');
+    return this.database.requireTransaction(tx);
+  }
+  #atomic(tx: DatabaseTransaction, write: () => void): void {
+    try {
+      write();
+    } catch (error) {
+      this.database.markRollbackOnly(tx);
+      throw error;
+    }
+  }
+  #userSlot(addr: Address): SlotName {
+    if (addr.def.origin === 'user') return 'base';
+    if (addr.def.correctable) return 'correction';
+    throw new TypeError('Property does not permit user writes');
+  }
+  #slot(
+    state: PublishedValue,
+    details: OriginDetails,
+    support: Support[],
+    computedAt: number | null,
+    stale = false,
+  ): Slot {
+    return { state, details, support, computedAt, stale, suppressed: false };
+  }
+  #requiredRefs(addr: Address, value: ValueState): string[] {
+    return [
+      this.#visibility(addr.item),
+      ...referenceTargets(addr.def, value).map((item) =>
+        this.#visibility(item),
+      ),
+    ];
+  }
+  #requireValueInputs(
+    db: ReadDatabase,
+    addr: Address,
+    value: ValueState,
+    inputs: ReadSet,
+  ): void {
+    for (const ref of this.#requiredRefs(addr, value)) inputs.require(db, ref);
+  }
+  #slotAccessible(
+    db: ReadDatabase,
+    addr: Address,
+    slot: Slot,
+    name: SlotName,
+    ignoreSuppression = false,
+  ): boolean {
+    if (
+      (slot.suppressed && !ignoreSuppression) ||
+      !slot.details ||
+      !slot.support.length ||
+      slot.state.state === 'pending'
+    )
+      return false;
+    const directRefs = new Set(
+      slot.support
+        .filter((edge) => edge.role === 'direct')
+        .map((edge) => edge.materialRef),
+    );
+    const authored = name === 'correction' || addr.def.origin === 'user';
+    const required = this.#requiredRefs(addr, slot.state);
+    if (
+      !authored &&
+      addr.def.origin === 'source' &&
+      'recordRef' in slot.details
+    )
+      required.push(slot.details.recordRef);
+    return (
+      required.every((ref) => directRefs.has(ref)) &&
+      slot.support.every(
+        (edge) =>
+          edge.role !== 'withdrawn-hint' && isAccessible(db, edge, !authored),
+      )
+    );
+  }
+  #read(db: ReadDatabase, addr: Address, baseOnly: boolean): PropertyValue {
+    try {
+      captureExternal(db, this.#visibility(addr.item));
+    } catch (error) {
+      if (error instanceof PropertyAccessError) return withdrawn();
+      throw error;
+    }
+    const snapshot = load(db, addr);
+    const name = !baseOnly && snapshot.correction ? 'correction' : 'base';
+    const slot = snapshot[name]!;
+    if (slot.state.state === 'pending')
+      return { ...slot.state, stale: false, provenance: null };
+    if (
+      propertyClock(db, addr.key).currentVersion !== snapshot.version ||
+      !this.#slotAccessible(db, addr, slot, name)
+    )
+      return withdrawn();
+    return {
+      ...slot.state,
+      stale: slot.stale,
+      provenance: {
+        origin: name === 'correction' ? 'user' : addr.def.origin,
+        details: slot.details!,
+        computedAt: slot.computedAt,
+        valueVersion: snapshot.version,
+        support: slot.support,
+      },
+    };
+  }
+  #readInput(
+    db: ReadDatabase,
+    item: ItemRef,
+    name: string,
+    inputs: ReadSet,
+  ): ValueState {
+    const addr = this.#addr(item, name);
+    const result = this.#read(db, addr, false);
+    if (result.state === 'pending' && result.pendingReason === 'withdrawn')
+      throw new PropertyAccessError();
+    inputs.add(captureProperty(db, addr.key));
+    inputs.inherit([direct(captureExternal(db, this.#visibility(item)))]);
+    if (result.provenance) {
+      inputs.inherit(
+        result.provenance.support.map((edge) =>
+          result.provenance!.origin === 'user'
+            ? direct(captureExternal(db, edge.materialRef))
+            : edge,
+        ),
+      );
+    }
+    if (result.state === 'pending')
+      return { state: 'pending', pendingReason: result.pendingReason };
+    return result.state === 'set'
+      ? { state: 'set', value: result.value }
+      : { state: 'empty' };
+  }
+
+  #write(
+    tx: DatabaseTransaction,
+    addr: Address,
+    old: Snapshot,
+    updated: Snapshot,
+    withdrawals?: Address[],
+  ): void {
+    if (
+      old.sequence === updated.sequence &&
+      sameSlot(old.base, updated.base) &&
+      sameSlot(old.correction, updated.correction)
+    )
+      return;
+    const db = this.database.requireTransaction(tx);
+    const contentChanged =
+      effectiveIdentity(old) !== effectiveIdentity(updated);
+    const contentVersion = propertyClock(db, addr.key).contentVersion!;
+    const version = nextVersion(old.version);
+    this.#atomic(tx, () => {
+      save(
+        db,
+        addr,
+        { ...updated, version },
+        contentChanged ? nextVersion(contentVersion) : contentVersion,
+      );
+      const value = this.#refreshProjection(tx, addr);
+      if (withdrawals) withdrawals.push(addr);
+      else {
+        this.#notify(tx, addr, false);
+        if (contentChanged)
+          this.#invalidateDirect(tx, addr.key, value.state !== 'pending');
+      }
+    });
+  }
+  #refreshProjection(tx: DatabaseTransaction, addr: Address): PropertyValue {
+    const db = this.database.requireTransaction(tx);
+    const version = propertyClock(db, addr.key).currentVersion!;
+    const value = this.#read(db, addr, false);
+    this.#index.rebuild(tx, addr, version, value);
+    return value;
+  }
+  #notify(tx: DatabaseTransaction, addr: Address, withdrawal: boolean): void {
+    const { itemKind, itemId } = addr.item;
+    const name = addr.def.name;
+    tx.recordChange({
+      kind: 'property.changed',
+      subjectKind: itemKind,
+      subjectId: itemId,
+      data: { name },
+      withdrawal,
+    });
+    const handlers = this.#handlers.get(propertyJobType(itemKind, name));
+    if (!handlers) return;
+    this.#reacting = true;
+    try {
+      const subject = Object.freeze({ itemKind, itemId, name });
+      for (const handler of handlers)
+        assertSynchronousResult(handler(tx, subject));
+    } finally {
+      this.#reacting = false;
+    }
+  }
+  #invalidateDirect(
+    tx: DatabaseTransaction,
+    ref: string,
+    recoverWithdrawn = false,
+  ): void {
+    const db = this.database.requireTransaction(tx);
+    for (const edge of reverse(
+      db,
+      ref,
+      recoverWithdrawn ? 'direct-or-recovery' : 'direct',
+    )) {
+      const addr = this.#resolveStored(tx, edge.propertyRef);
+      if (!addr || edge.slot !== 'base' || addr.def.origin === 'user') continue;
+      const old = load(db, addr);
+      if (old.base.state.state === 'pending') {
+        // An immediate rule may already have tried before a withdrawn model could regenerate.
+        if (edge.role === 'withdrawn-hint') this.#computers.enqueue(tx, addr);
+        continue;
+      }
+      if (!old.base.stale)
+        this.#write(tx, addr, old, {
+          ...old,
+          base: { ...old.base, stale: true },
+        });
+      this.#computers.enqueue(tx, addr);
+    }
+  }
+  #materialRefs(refs: readonly string[]): Set<string> {
+    if (!Array.isArray(refs))
+      throw new TypeError('Expected material references');
+    return new Set(refs.map(externalRef));
+  }
+  #include(
+    map: Map<string, Set<SlotName>>,
+    edge: { propertyRef: string; slot: SlotName },
+  ): void {
+    const slots = map.get(edge.propertyRef) ?? new Set<SlotName>();
+    slots.add(edge.slot);
+    map.set(edge.propertyRef, slots);
+  }
+  #lose(
+    tx: DatabaseTransaction,
+    materialRefs: readonly string[],
+    deletion: boolean,
+  ): void {
+    this.#writeScope(tx);
+    const refs = this.#materialRefs(materialRefs);
+    this.#atomic(tx, () => this.#withdraw(tx, refs, deletion));
+  }
+  #withdraw(
+    tx: DatabaseTransaction,
+    refs: Set<string>,
+    deletion: boolean,
+  ): void {
+    const db = this.database.requireTransaction(tx);
+    const work: string[] = [];
+    const projections = new Set<string>();
+    const affected = new Map<string, Set<SlotName>>();
+    for (const ref of refs) {
+      const row = externalClock(db, ref);
+      if (
+        row.deleted ||
+        (!deletion && !row.accessible && row.accessEpoch !== 0)
+      )
+        continue;
+      putMaterial(db, {
+        ...row,
+        accessible: false,
+        deleted: deletion,
+        accessEpoch: nextVersion(row.accessEpoch),
+      });
+      work.push(ref);
+      for (const key of this.#index.usingNameMaterial(db, ref))
+        projections.add(key);
+    }
+    // Discover the whole graph before replacing supports. A late fan-in can affect both slots.
+    for (let i = 0; i < work.length; i++) {
+      for (const edge of reverse(db, work[i]!, 'live')) {
+        if (
+          !affected.has(edge.propertyRef) &&
+          edge.propertyRef.startsWith('property:')
+        ) {
+          // Traverse and fence the stored graph even through a removed definition.
+          work.push(edge.propertyRef);
+          const clock = propertyClock(db, edge.propertyRef);
+          putMaterial(db, {
+            ...clock,
+            accessEpoch: nextVersion(clock.accessEpoch),
+          });
+        }
+        this.#include(affected, edge);
+      }
+    }
+    const withdrawals: Address[] = [];
+    for (const [key, slots] of affected) {
+      const addr = this.#resolveStored(tx, key);
+      if (!addr) {
+        projections.delete(key);
+        continue;
+      }
+      const old = load(db, addr);
+      const updated = { ...old };
+      let refresh = false;
+      for (const name of ['base', 'correction'] as const) {
+        const slot = old[name];
+        if (
+          !slot ||
+          slot.state.state === 'pending' ||
+          (!slots.has(name) && this.#slotAccessible(db, addr, slot, name))
+        )
+          continue;
+        if (name === 'correction' || addr.def.origin === 'user') {
+          if (!slot.suppressed) updated[name] = { ...slot, suppressed: true };
+        } else {
+          updated.base = pending(
+            'withdrawn',
+            uniqueSupport(
+              slot.support.map((edge) => ({
+                ...edge,
+                role: 'withdrawn-hint',
+                // Preserve direct property dependencies as recovery hints, not freshness edges.
+                contentVersion:
+                  edge.role === 'direct' ? edge.contentVersion : null,
+              })),
+            ),
+          );
+          refresh = true;
+        }
+      }
+      if (updated.base !== old.base || updated.correction !== old.correction) {
+        this.#write(tx, addr, old, updated, withdrawals);
+        projections.delete(key);
+      }
+      if (refresh) this.#computers.enqueue(tx, addr);
+    }
+    for (const key of projections) {
+      const addr = this.#resolveStored(tx, key);
+      if (addr) this.#refreshProjection(tx, addr);
+    }
+    for (const addr of withdrawals) this.#notify(tx, addr, true);
+  }
+}

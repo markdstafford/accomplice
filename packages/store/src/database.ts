@@ -30,6 +30,7 @@ interface Scope {
   entries: Omit<ChangeRow, 'committedAt'>[];
   db: WriteDatabase;
   head?: number;
+  rollbackOnly?: boolean;
 }
 
 export function assertSynchronousCallback(fn: unknown): void {
@@ -96,6 +97,12 @@ export class ApplicationDatabase {
     this.#scope!.hooks.add(hook);
   }
 
+  /** A multi-step mutation failed; the caller cannot catch it and commit partial effects. */
+  markRollbackOnly(tx: DatabaseTransaction): void {
+    this.requireTransaction(tx);
+    this.#scope!.rollbackOnly = true;
+  }
+
   transaction<T>(fn: (tx: DatabaseTransaction) => Synchronous<T>): T {
     if (this.#closed || this.#scope || this.#reading)
       throw new Error('Cannot start a closed or nested write transaction');
@@ -130,6 +137,8 @@ export class ApplicationDatabase {
       result = this.#sqlite.transaction(() => {
         const value = fn(tx);
         assertSynchronousResult(value);
+        if (scope.rollbackOnly)
+          throw new Error('Database transaction must roll back');
         if (!this.#sqlite.inTransaction)
           throw new Error('Write transaction was rolled back');
         if (scope.head !== undefined) {

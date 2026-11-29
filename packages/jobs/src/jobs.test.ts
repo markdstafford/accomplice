@@ -1302,3 +1302,112 @@ test('unsettled destination work fails the worker only after bounded abort grace
   provider.release();
   await h.clock.to();
 });
+
+test('exact keys use parsed payloads and recovery quarantines mismatches', async () => {
+  const h = harness();
+  const type = 'property.widget.summary';
+  const key = 'property:widget:one:summary';
+  definition(h.jobs, (ctx) => {
+    done(ctx);
+  });
+  const handles: string[] = [];
+  h.jobs.defineJobType({
+    type,
+    payload: z.strictObject({
+      id: z.string().transform((raw) => raw.toLowerCase()),
+    }),
+    keyFor: ({ id }) => 'property:widget:' + id + ':summary',
+    priorityClass: 'user-visible',
+    retry: { kind: 'never' },
+    debounceMs: 0,
+    maxWaitMs: 0,
+    onLeaseExpired: 'dead',
+    handler(ctx) {
+      handles.push(ctx.job.key);
+      ctx.commitIfCurrent(
+        {
+          accessIntact: () => true,
+          notSuperseded: () => true,
+          inputsUnchanged: () => true,
+        },
+        () => {},
+      );
+    },
+  });
+  const put = (input: { type: string; key: string; payload: unknown }) =>
+    h.db.transaction((tx) => h.jobs.enqueue(tx, input));
+  expect(() => put({ type, key, payload: { id: 'two' } })).toThrow(
+    'Invalid job key',
+  );
+  expect(() =>
+    put({ type, key: 'property:widget:one:others', payload: { id: 'one' } }),
+  ).toThrow('Invalid job key');
+  expect(() => put({ type: 'fixture', key, payload: { version: 1 } })).toThrow(
+    'Invalid job key',
+  );
+  expect(() =>
+    put({ type: 'fixture', key: 'fixture:', payload: { version: 1 } }),
+  ).toThrow('Invalid job key');
+  expect(h.rows()).toEqual([]);
+  const good = put({ type, key, payload: { id: 'ONE' } });
+  const tampered = put({
+    type,
+    key: 'property:widget:bad:summary',
+    payload: { id: 'bad' },
+  });
+  h.db.transaction((tx) =>
+    tx.db.run(
+      sql`UPDATE jobs SET payload = '{"id":"changed"}' WHERE id = ${tampered}`,
+    ),
+  );
+  h.jobs.start();
+  expect(h.rows().find(({ id }) => id === tampered)).toMatchObject({
+    state: 'dead',
+    last_error: 'invalid-job-payload',
+  });
+  await h.clock.to();
+  expect(h.rows().find(({ id }) => id === good)?.state).toBe('done');
+  expect(handles).toEqual([key]);
+  expect(h.events.find(({ event }) => event === 'quarantine')).toMatchObject({
+    jobId: tampered,
+    outcome: 'invalid-job-payload',
+  });
+});
+
+test('shared custom keys cannot merge types and a successor cannot rewrite an active trigger sequence', async () => {
+  const h = harness();
+  const wait = gate();
+  const key = 'fixture:one';
+  const observations: number[] = [];
+  h.define(async (ctx, { version }) => {
+    observations.push(ctx.job.lastTriggerSeq);
+    expect(Object.isFrozen(ctx.job)).toBe(true);
+    if (version === 1) {
+      await wait.promise;
+      observations.push(ctx.job.lastTriggerSeq);
+    }
+    done(ctx);
+  });
+  h.define(() => {}, { type: 'other', keyFor: () => key });
+  const conflictingEnqueue = () =>
+    h.db.transaction((tx) =>
+      h.jobs.enqueue(tx, { type: 'other', key, payload: { version: 11 } }),
+    );
+  h.queue(1);
+  expect(conflictingEnqueue).toThrow('Job key belongs to another type');
+  h.jobs.start();
+  await h.clock.to();
+  const claimed = h.rows()[0]!;
+  expect(claimed.state).toBe('running');
+  expect(conflictingEnqueue).toThrow('Job key belongs to another type');
+  h.queue(2);
+  const successor = h.rows()[1]!;
+  expect(successor.last_trigger_seq).toBe(claimed.last_trigger_seq + 1);
+  wait.release();
+  await h.clock.to();
+  expect(observations).toEqual([
+    claimed.last_trigger_seq,
+    claimed.last_trigger_seq,
+    successor.last_trigger_seq,
+  ]);
+});

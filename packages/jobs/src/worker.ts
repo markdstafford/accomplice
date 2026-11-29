@@ -414,6 +414,7 @@ export class Jobs {
         id: claim.id,
         key: claim.key,
         attemptId: claim.currentAttemptId,
+        lastTriggerSeq: claim.lastTriggerSeq,
       }),
       read: <T>(fn: (db: ReadDatabase) => Synchronous<T>): T => {
         signal.throwIfAborted();

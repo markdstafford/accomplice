@@ -178,8 +178,8 @@ The user can set two choices on an item. Both are personal:
 - **Done**: "this is finished for me," even if Accomplice thinks otherwise.
 - **Mute**: "stop surfacing this, keep tracking it."
 
-Both suppress the item: its effective attention becomes none and it leaves every view except the one
-for done and muted items.
+Both suppress the item: its effective attention becomes none and it leaves every view except views
+that explicitly ask for done or muted items (see `views`).
 
 A choice covers the conversation as it continues: new messages and activity in the same conversation
 after the choice are covered, subject to the rules below. The choice also records the messages it was

@@ -171,15 +171,18 @@ Each user sees the shared grouping restricted to their own access, following the
 
 ## A conversation's own properties
 
-A conversation carries properties about itself, following `properties`. The full list is in the
-property schema; the main ones are:
+A conversation carries properties about itself, following `properties`. The full list will be in the
+property schema (planned); the main ones are:
 
 - **From sources and rules**: places, participants, when it started, last activity, message count.
 - **From a model**: title, summary, state (where it stands, in a line), mover (who is moving it),
   outcome (what it is trying to achieve), and progress (how far along it is).
 
-All of these are shared: the same for everyone who sees the same messages. The ask of the user, attention,
-and importance are personal and belong to `attention`; outcome status and lifecycle belong to
+All of these are shared: the same for everyone with the same visible supporting material, which
+includes the messages, the evidence joining participants' accounts, and work-item activity, not only
+the messages. Two users who read the same posts can still see different participants or a different
+last activity if only one can see the joining evidence or the activity. The asks, attention, and
+importance are personal and belong to `attention`; outcome status and lifecycle belong to
 `lifecycle`.
 
 ## Relationships
@@ -207,7 +210,7 @@ and importance are personal and belong to `attention`; outcome status and lifecy
 - Automated starts and recurring posts don't join on similarity; hubs don't join through their
   references (user, 2026-11-27).
 - Three link kinds: same, related, mentioned in (user, 2026-11-27).
-- A message that pursues a new outcome in a done conversation starts a new, related conversation (user,
+- A message that pursues a new outcome in a complete conversation starts a new, related conversation (user,
   2026-11-27).
 - User corrections (merge, split, move) come after the first release, but identities and merge history
   are kept from the start (user, 2026-11-21).

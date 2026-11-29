@@ -88,19 +88,21 @@ A row never keeps a position that only withdrawn evidence could justify.
 | **All** | every conversation that isn't suppressed | last activity, newest first |
 
 These three ship because they are the views the user can't delete. Each has sensible row and pinned
-preview properties: To do pins the ask and the state line; Catch up and All pin the state line.
+preview properties: To do pins the ask shown on the row (the most important outstanding one) and the
+state line; Catch up and All pin the state line.
 
 The user can change a shipped view's sort, grouping, row properties, and pins, but not delete it, and
 can't change To do's membership, because `attention` defines it. Everything else, such as active and
-important conversations, or a review of done and muted items, the user builds as their own views, with
-the same parts; those they can delete.
+important conversations, or a Done & muted view for reviewing done and muted items, the user can build
+as their own views, with the same parts, and pin like any other; those they can delete.
 
 ### To do
 
 To do is one list across every kind of item `attention` makes eligible, as those kinds arrive: today,
 conversations at input; later, work items waiting on the user and commitments that come due. Enzo's To
 do can hold a blocked Linear issue waiting on his decision, a GitHub review request, and a commitment
-due today, in one list with one count. "How long it has waited" is the oldest outstanding ask's age; a
+due today, in one list with one count. "How long it has waited" is the age of the oldest outstanding ask among the item's asks, which may
+not be the one shown on the row; a
 commitment uses its due time; an item with neither uses its last activity.
 
 ### Catch up and opening an item

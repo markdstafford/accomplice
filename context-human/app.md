@@ -137,15 +137,15 @@ one is recorded for the next update, and the ticket stays open until the fix shi
 
 - **Sources** connect each tool. Every source maps its messages, places, and people into one common
   form, so a conversation can span tools.
-- **Participants** are the people, bots, and apps who take part, one participant across all their
+- **Participants** are the people, agents, and bots who take part, one participant across all their
   accounts, with their relationship to you and how much they matter to you.
 - **Conversations** form from messages by outcome, not by channel. Each message belongs to exactly one
   conversation. Related conversations are linked, not merged.
 - **Properties** describe every conversation, participant, and topic. Some come from the source, some
   from rules, some from a model, and some from you. Views filter, sort, and group on them.
 - **Topics** are the subjects and projects conversations belong to, starting with the ones you own.
-- **Lifecycle** follows each conversation from active to inactive to complete. Active conversations keep every
-  message. Long-finished ones keep a summary and their decisions, and Accomplice retrieves the original
+- **Lifecycle** tracks whether each conversation is active, inactive, or complete. Active conversations
+  keep every message. Ones without activity for a long time keep a summary and their decisions, and Accomplice retrieves the original
   messages when the source still makes them available to you.
 - **Attention** is your policy: named rules that set each conversation's attention and importance and
   explain why. You can correct any judgment, and corrections teach the policy.

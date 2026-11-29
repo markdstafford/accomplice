@@ -206,7 +206,7 @@ that moved to the other part.
 - `properties` — outcome evidence is a model value; outcome status and lifecycle state are rule-origin
   choices; all follow its freshness and permission rules.
 - `sources` — supplies messages and work-item activities; fetches originals for revival and reports
-  which couldn't be recovered.
+  which couldn't be recovered; backfills at least as far back as the summarizing boundary.
 - `attention` — reads lifecycle state and outcome status as signals; owns the user's done and mute,
   which never change lifecycle.
 - `views` — filters and groups on lifecycle state and outcome status.

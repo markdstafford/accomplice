@@ -12,7 +12,7 @@ conversation, a participant, a topic, and later decisions, commitments, and othe
 item carries **properties**, named values such as a conversation's summary, its attention, or its last
 activity. This concept owns what a property is: its kind, where its value comes from, who it applies
 to, how it records its origin and stays current, and what views and search can do with it. It does not
-own which properties each kind of item has (that list is the property schema, kept in
+own which properties each kind of item has (that list is the property schema, planned for
 `context-agent/wiki/property-schema.md`), how any particular value is computed (the concept that owns
 the item or the judgment, such as `conversations` or `attention`), or how a view is defined (`views`).
 
@@ -50,7 +50,7 @@ Free text doesn't, however useful it is to read.
 | Reference | one or more other items | participants, topics | yes, by item | no | yes, by item | by the item's name |
 | Date | a point in time | last activity | by range | yes | by period (today, this week) | no |
 | Number | a count or measure | message count | by range | yes | by range | no |
-| Text | free text | title, summary, ask | no | no | no | yes |
+| Text | free text | title, summary, the ask shown on a row | no | no | no | yes |
 
 Multi-valued properties (labels, and references to several items) put an item in **every group it
 qualifies for**. A participant who is both your manager and a VIP appears under both labels; a
@@ -71,20 +71,21 @@ Every property has one origin, which decides who may change its value and when i
 | --- | --- | --- | --- |
 | Source | a source tool, mapped by its connector | the source reports a change | a conversation's places, a participant's name |
 | Rule | a fixed computation over other data | its inputs change | message count, lifecycle |
-| Model | an AI task, run through the configured provider and model for that task | its inputs change, after a pause (see Freshness) | summary, ask, outcome |
+| Model | an AI task, run through the configured provider and model for that task | its inputs change, after a pause (see Freshness) | summary, asks, outcome |
 | User | the user, directly | the user changes it | a topic's owner, a note on a correction |
 
 Some properties are judgments the user can correct, such as a conversation's attention. For these, the
 computed value and the user's value are kept side by side. **The user's value wins** wherever the
 property is shown or used, and the computed value is kept so Accomplice can explain the difference and
 learn from it. A correction stays in force until the user removes it or the item changes in a way the
-owning concept defines as starting fresh; `attention` defines that for attention and importance.
+owning concept defines as starting fresh; `attention` defines that for an item's attention and
+importance, and `participants` for a participant's importance.
 
 ## Scope
 
 - A **shared** property has the same value for every user who can see the same material. A
   conversation's summary and participants are shared.
-- A **personal** property belongs to one user. Attention, importance, and the ask of you are personal: the
+- A **personal** property belongs to one user. Attention, importance, and the asks of you are personal: the
   same conversation can need one person's input and ask nothing of another.
 
 Values are computed only from material the user can see. When two users can see different parts of an
@@ -141,10 +142,11 @@ Stale values and view operations:
   The concept that owns the property may instead declare that a stale value is unusable for filtering,
   sorting, and grouping; then the item is treated as pending for those operations until the value is
   recomputed.
-- The concept that owns each judgment updates it as soon as it can. In Priya's rollout conversation, she answers in Slack; once `attention` recognizes that her
-answer resolved the request, her attention drops from input and the row leaves To do, even if the old ask
-text is still visible in a preview. The ask regenerates to empty after the pause. Importance stays high
-throughout.
+- The concept that owns each judgment updates it as soon as it can. In Priya's rollout conversation,
+  she answers in Slack; `attention` rechecks her outstanding asks, confirms the one she answered is
+  handled, and recomputes her attention from the asks that remain. With none left, attention drops from
+  input and the row leaves To do, even if the old ask text is still visible in a preview for a moment.
+  Importance stays high throughout.
 
 Every change to a value is an event. Views update live from these events, which is what lets rows
 move, arrive, and leave as properties change.
@@ -162,13 +164,14 @@ move, arrive, and leave as properties change.
 
 - `conversations`, `participants`, `topics` — define their items' properties using this contract, and
   own how their own source, rule, and model values are computed.
-- `attention` — owns the personal judgments (attention, importance, the ask of you), the user's corrections
+- `attention` — owns the personal judgments on the items it judges (attention, importance, the asks of
+  you), the user's corrections
   to them, and when a correction lapses.
 - `lifecycle` — owns lifecycle and outcome status, which are rule-origin choice properties.
 - `views` — owns view definitions, pinning, and ordering; consumes the kind rules and value-change
   events defined here.
 - `sources` — supplies source-origin values through the common records.
-- The property schema (`context-agent/wiki/property-schema.md`) — lists each kind of item's properties
+- The property schema (planned, `context-agent/wiki/property-schema.md`) — will list each kind of item's properties
   with name, kind, origin, and scope. Once code exists, the shared contract package is authoritative.
 
 ## Constraints and decisions

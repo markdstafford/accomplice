@@ -8,7 +8,8 @@ roadmap: foundation
 # Attention
 
 What each item asks of one user, and how much it matters to them. This concept owns the personal
-judgments on every item, conversations first: its **attention** (what it asks of the user right now),
+judgments on items, conversations first (a participant's importance is the exception; `participants`
+owns it and its corrections, and `attention` reads it as a signal): its **attention** (what it asks of the user right now),
 its **importance** (how much it matters to them), and the **asks** behind an input. It owns the user's
 **attention policy**, the named rules that make those judgments; the user's own **choices** (done and
 mute) and **corrections**, and how they win; **To do**; the **why** behind every judgment; and the
@@ -109,10 +110,10 @@ user can't edit yet:
 | A message from a person | formal: a human writes to the user directly | at least watch |
 | Important place | formal: in one of the user's important channels | importance up one |
 | Social or low-stakes ask | unstructured, ask rule: the ask is social, optional, or needs only an acknowledgement | at most watch, for that ask |
-| Automated request | formal, ask rule: the ask comes from a bot or app, such as a review request | watch, for that ask (both its value and its cap) |
+| Automated request | formal, ask rule: the ask comes from a bot or agent participant, such as a review request | watch, for that ask (both its value and its cap) |
 | Someone else has it | unstructured: for an ask or request that involved the user, another person has answered it or explicitly taken it on, and no ask of the user remains | at most watch; importance down one |
 | FYI to you | unstructured: the user was tagged or sent something clearly for information, with no ask of the user | at most watch |
-| Automated notification | formal: only bots or apps, not about the user's topics, and no ask of the user (reminders, nags, announcements) | at most none; importance low |
+| Automated notification | formal: only bot or agent participants, not about the user's topics, and no ask of the user (reminders, nags, announcements) | at most none; importance low |
 
 The exact triggers are configuration, not contract. What the defaults reflect, from the user's own
 labels: watch is the default for anything the user is part of; input is rare and needs more than a

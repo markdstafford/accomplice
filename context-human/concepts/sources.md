@@ -65,6 +65,14 @@ arrives directly, the source layer links the two as one event, so it is counted 
 identifies only the thread, the reference stays at thread level and the two are not assumed to be the
 same event. Grouping messages into conversations is still `conversations`' job.
 
+**Evidence and membership facts.** Some source assertions matter beyond the records that carry them:
+that two accounts belong to the same actor (a verified email, a directory entry, an account link the
+source makes), and that a work item belongs to a grouping (an issue in a Linear project, a ticket
+under a Pylon customer account, an issue linked to a customer). When a source supplies such a fact, the
+connector keeps its meaning (a confirmed link, not matching text), who can see it, and later changes to
+it, and delivers it with the account or work item it describes. Deciding identity is `participants`'
+job, and assigning topics is `topics'` job; this concept only delivers the facts faithfully.
+
 ## The connector contract
 
 Every connector does the following.
@@ -74,7 +82,8 @@ user's access only. It asks for the access it needs, explained in plain language
 it. Secrets never live in a client app.
 
 **Backfill.** On first connect, the connector takes in history, newest first, so recent work appears
-first. Backfill covers at least the period `lifecycle` keeps active, survives restarts by resuming
+first. Backfill reaches back at least as far as `lifecycle`'s summarizing boundary (the period within
+which conversations are kept in full), survives restarts by resuming
 where it stopped, and reports its progress. When an active thread started before that period, the
 connector also takes in the thread's earlier messages the user can still read, so an active
 conversation is never missing its beginning without saying so.
@@ -190,14 +199,17 @@ checked on a schedule, and says so.
 
 ## Relationships
 
-- `participants` — joins accounts from every source into participants.
+- `participants` — joins accounts from every source into participants, using the identity evidence
+  sources deliver.
 - `conversations` — groups messages, across places and sources, into conversations, using references,
   relayed-event identities, and source identities.
 - `properties` — receives source-origin values; learns from change deliveries which values are stale;
   withdraws values when access activities show the user lost access.
-- `lifecycle` — asks connectors to fetch originals when a summarized conversation revives; sets how far
-  back backfill must reach.
+- `lifecycle` — asks connectors to fetch originals when a summarized conversation revives; its
+  summarizing boundary sets how far back backfill must reach.
 - `attention` — uses activities (a review request, an issue waiting on a decision) as signals.
+- `topics` — uses the places, groupings, and membership facts sources deliver to qualify mappings,
+  and their changes to reconsider membership.
 
 ## Constraints and decisions
 
@@ -214,7 +226,7 @@ checked on a schedule, and says so.
 
 ## Open edges
 
-- **Backfill depth beyond the active period**, such as importing a year of history for search, fits
+- **Backfill depth beyond the summarizing boundary**, such as importing a year of history for search, fits
   the same contract with a longer range.
 - **Writing back other than messages** (reacting, changing an issue's status) would extend "send as
   the user" without changing the records.

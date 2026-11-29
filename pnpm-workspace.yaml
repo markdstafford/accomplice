@@ -1,0 +1,11 @@
+packages:
+  - apps/*
+  - packages/*
+
+engineStrict: true
+saveExact: true
+strictDepBuilds: true
+
+allowBuilds:
+  esbuild: true
+  nx: true

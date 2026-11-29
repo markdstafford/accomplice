@@ -1,0 +1,12 @@
+{
+  "name": "@accomplice/attention",
+  "projectType": "library",
+  "sourceRoot": "packages/attention/src",
+  "tags": ["scope:service", "layer:concept", "concept:attention"],
+  "targets": {
+    "build": {},
+    "lint": {},
+    "typecheck": {},
+    "test": {}
+  }
+}

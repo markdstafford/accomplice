@@ -1,0 +1,12 @@
+{
+  "name": "@accomplice/sources",
+  "projectType": "library",
+  "sourceRoot": "packages/sources/src",
+  "tags": ["scope:service", "layer:concept", "concept:sources"],
+  "targets": {
+    "build": {},
+    "lint": {},
+    "typecheck": {},
+    "test": {}
+  }
+}

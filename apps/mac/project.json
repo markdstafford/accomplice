@@ -1,0 +1,61 @@
+{
+  "name": "@accomplice/mac",
+  "projectType": "application",
+  "sourceRoot": "apps/mac/src",
+  "tags": ["type:app", "scope:client"],
+  "targets": {
+    "build": {
+      "options": {
+        "command": "vite build"
+      }
+    },
+    "lint": {
+      "options": {
+        "command": "eslint \"src/**/*.{ts,tsx}\" --ignore-pattern \"src/**/__boundary_fixtures__/**\" vite.config.ts"
+      }
+    },
+    "typecheck": {},
+    "test": {},
+    "rust-check": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["build"],
+      "inputs": ["native"],
+      "cache": false,
+      "options": {
+        "cwd": "apps/mac/src-tauri",
+        "parallel": false,
+        "commands": [
+          "cargo fmt --check",
+          "cargo clippy --locked -- -D warnings",
+          "cargo test --locked"
+        ]
+      }
+    },
+    "bundle": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "node ../../tools/build-mac-bundle.mjs",
+        "cwd": "apps/mac"
+      },
+      "inputs": [
+        "production",
+        "native",
+        "{workspaceRoot}/tools/build-mac-bundle.mjs"
+      ],
+      "cache": false
+    }
+  },
+  "namedInputs": {
+    "default": [
+      "{projectRoot}/**/*",
+      "!{projectRoot}/src-tauri/**",
+      "sharedGlobals"
+    ],
+    "native": [
+      "{projectRoot}/src-tauri/**/*",
+      "{projectRoot}/src-tauri/Cargo.lock",
+      "{projectRoot}/src-tauri/rust-toolchain.toml",
+      "{projectRoot}/src-tauri/tauri.conf.json"
+    ]
+  }
+}

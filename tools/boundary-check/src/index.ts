@@ -1,0 +1,23 @@
+export const boundaryCases = [
+  ['apps/mac', 'client-to-store', 'store', 'nx-error'],
+  ['packages/contract', 'contract-to-store', 'store', 'nx-error'],
+  ['packages/store', 'platform-to-concept', 'properties', 'nx-error'],
+  ['packages/properties', 'properties-to-sources', 'sources', 'nx-error'],
+  ['packages/lifecycle', 'lifecycle-to-topics', 'topics', 'nx-error'],
+  [
+    'packages/conversations',
+    'conversations-to-attention',
+    'attention',
+    'nx-error',
+  ],
+  ['packages/contract', 'contract-to-sdk', 'sdk', 'contract-error'],
+  ['apps/mac', 'client-to-sdk', 'sdk', 'allowed'],
+  ['packages/sdk', 'sdk-to-contract', 'contract', 'allowed'],
+  ['apps/service', 'service-app-to-service', 'attention', 'allowed'],
+  ['apps/service', 'service-app-to-contract', 'contract', 'allowed'],
+  ['packages/store', 'platform-to-platform', 'jobs', 'allowed'],
+  ['packages/properties', 'concept-to-platform', 'store', 'allowed'],
+  ['packages/views', 'concept-to-contract', 'contract', 'allowed'],
+  ['packages/source-slack', 'same-concept', 'sources', 'allowed'],
+  ['packages/attention', 'downstream-to-upstream', 'lifecycle', 'allowed'],
+] as const;

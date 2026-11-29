@@ -1,0 +1,14 @@
+{
+  "name": "@accomplice/sdk",
+  "projectType": "library",
+  "sourceRoot": "packages/sdk/src",
+  "tags": ["scope:contract"],
+  "targets": {
+    "build": {},
+    "lint": {},
+    "typecheck": {},
+    "test": {
+      "dependsOn": ["^build"]
+    }
+  }
+}

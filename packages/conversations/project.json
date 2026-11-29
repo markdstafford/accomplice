@@ -1,0 +1,12 @@
+{
+  "name": "@accomplice/conversations",
+  "projectType": "library",
+  "sourceRoot": "packages/conversations/src",
+  "tags": ["scope:service", "layer:concept", "concept:conversations"],
+  "targets": {
+    "build": {},
+    "lint": {},
+    "typecheck": {},
+    "test": {}
+  }
+}

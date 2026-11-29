@@ -14,6 +14,7 @@
 node_modules/
 dist/
 build/
+coverage/
 *.tsbuildinfo
 target/
 
@@ -34,3 +35,8 @@ target/
 
 # Logs
 *.log
+
+# Nx and Tauri generated output
+.nx/cache/
+.nx/workspace-data/
+/apps/mac/src-tauri/gen/

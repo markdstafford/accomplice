@@ -1,0 +1,12 @@
+{
+  "name": "@accomplice/topics",
+  "projectType": "library",
+  "sourceRoot": "packages/topics/src",
+  "tags": ["scope:service", "layer:concept", "concept:topics"],
+  "targets": {
+    "build": {},
+    "lint": {},
+    "typecheck": {},
+    "test": {}
+  }
+}

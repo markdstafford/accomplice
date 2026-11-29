@@ -1,0 +1,17 @@
+# Existing repository docs are maintained separately.
+context-human/
+context-agent/
+AGENTS.md
+CLAUDE.md
+/README.md
+
+# Generated, locked, or sensitive local data.
+.nx/
+data/
+lab/
+.venv-embed/
+**/dist/
+**/coverage/
+**/target/
+**/src-tauri/gen/
+pnpm-lock.yaml

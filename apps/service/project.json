@@ -1,0 +1,21 @@
+{
+  "name": "@accomplice/service",
+  "projectType": "application",
+  "sourceRoot": "apps/service/src",
+  "tags": ["type:app", "scope:service"],
+  "targets": {
+    "build": {},
+    "lint": {},
+    "typecheck": {},
+    "test": {
+      "dependsOn": ["build"],
+      "inputs": [
+        "default",
+        "testConfig",
+        {
+          "dependentTasksOutputFiles": "**/main.js"
+        }
+      ]
+    }
+  }
+}

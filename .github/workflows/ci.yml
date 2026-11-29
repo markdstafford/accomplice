@@ -1,0 +1,174 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  NX_DAEMON: 'false'
+
+jobs:
+  common:
+    name: Common checks
+    runs-on: ubuntu-latest
+    outputs:
+      base: ${{ steps.comparison.outputs.base }}
+      head: ${{ steps.comparison.outputs.head }}
+      mode: ${{ steps.comparison.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm format:check
+
+      - name: Find the fallback comparison
+        id: fallback
+        shell: bash
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            git rev-parse --verify "$PR_BASE^{commit}"
+            git rev-parse --verify "$PR_HEAD^{commit}"
+            base=$(git merge-base "$PR_BASE" "$PR_HEAD")
+          elif [[ "$PUSH_BEFORE" =~ ^0+$ ]]; then
+            echo 'No previous main commit; this is a bootstrap push.'
+            echo 'bootstrap=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          else
+            base=$(git rev-parse --verify "$PUSH_BEFORE^{commit}")
+          fi
+          echo "Fallback base: $base"
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+
+      - uses: nrwl/nx-set-shas@v4
+        if: steps.fallback.outputs.bootstrap != 'true'
+        with:
+          main-branch-name: ${{ github.event.pull_request.base.ref || 'main' }}
+          fallback-sha: ${{ steps.fallback.outputs.base }}
+
+      - name: Verify and publish the comparison
+        id: comparison
+        shell: bash
+        env:
+          BOOTSTRAP: ${{ steps.fallback.outputs.bootstrap }}
+        run: |
+          checked_out=$(git rev-parse HEAD)
+          if [[ "$BOOTSTRAP" == true ]]; then
+            echo 'mode=bootstrap' >> "$GITHUB_OUTPUT"
+            echo "head=$checked_out" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base=$(git rev-parse --verify "$NX_BASE^{commit}")
+          head=$(git rev-parse --verify "$NX_HEAD^{commit}")
+          test "$head" = "$checked_out"
+          git merge-base "$base" "$head" >/dev/null
+          echo "Nx comparison: $base..$head"
+          {
+            echo 'mode=affected'
+            echo "base=$base"
+            echo "head=$head"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Common checks on pull requests
+        if: github.event_name == 'pull_request'
+        env:
+          NX_BASE: ${{ steps.comparison.outputs.base }}
+          NX_HEAD: ${{ steps.comparison.outputs.head }}
+        shell: bash
+        run: |
+          pnpm nx affected -t build lint typecheck test
+          projects=$(pnpm nx show projects --affected --json)
+          boundary_selected=$(node tools/project-selected.mjs boundary-check <<< "$projects")
+          if [[ "$boundary_selected" != true ]]; then
+            pnpm nx run boundary-check:test
+          fi
+
+      - name: Common checks on main
+        if: github.event_name == 'push'
+        run: pnpm nx run-many -t build lint typecheck test
+
+  native:
+    name: macOS Rust checks
+    runs-on: macos-latest
+    needs: common
+    env:
+      NX_BASE: ${{ needs.common.outputs.base }}
+      NX_HEAD: ${{ needs.common.outputs.head }}
+      NX_COMPARISON_MODE: ${{ needs.common.outputs.mode }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+
+      - name: Select native checks
+        id: select
+        shell: bash
+        run: |
+          test "$(git rev-parse HEAD)" = "$(git rev-parse --verify "$NX_HEAD^{commit}")"
+          case "$NX_COMPARISON_MODE" in
+            bootstrap)
+              echo 'Running rust-check directly on bootstrap.'
+              selected=true
+              ;;
+            affected)
+              git rev-parse --verify "$NX_BASE^{commit}"
+              echo "Nx comparison: $NX_BASE..$NX_HEAD"
+              projects=$(pnpm nx show projects --affected --json)
+              selected=$(node tools/project-selected.mjs @accomplice/mac <<< "$projects")
+              if [[ "$selected" == false ]]; then
+                echo 'Skipping native checks: apps/mac is not affected.'
+              else
+                echo 'Running native checks: apps/mac is affected.'
+              fi
+              ;;
+            *) echo 'Missing native comparison mode.' >&2; exit 1 ;;
+          esac
+          echo "run=$selected" >> "$GITHUB_OUTPUT"
+
+      - name: Install the pinned Rust toolchain
+        if: steps.select.outputs.run == 'true'
+        working-directory: apps/mac/src-tauri
+        shell: bash
+        run: |
+          test -s Cargo.lock || { echo 'Missing apps/mac/src-tauri/Cargo.lock' >&2; exit 1; }
+          channel=$(awk -F '"' '$1 == "channel = " { print $2 }' rust-toolchain.toml)
+          test -n "$channel"
+          rustup toolchain install "$channel" --profile minimal --component rustfmt --component clippy
+
+      - uses: actions/cache@v4
+        if: steps.select.outputs.run == 'true'
+        with:
+          path: ~/.cargo/registry
+          key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/mac/src-tauri/Cargo.lock') }}
+
+      - name: Build web assets and run selected Rust checks
+        if: steps.select.outputs.run == 'true'
+        shell: bash
+        run: |
+          if [[ "$NX_COMPARISON_MODE" == bootstrap ]]; then
+            pnpm nx run @accomplice/mac:rust-check
+          else
+            pnpm nx affected -t rust-check
+          fi

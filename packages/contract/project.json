@@ -1,0 +1,12 @@
+{
+  "name": "@accomplice/contract",
+  "projectType": "library",
+  "sourceRoot": "packages/contract/src",
+  "tags": ["scope:contract"],
+  "targets": {
+    "build": {},
+    "lint": {},
+    "typecheck": {},
+    "test": {}
+  }
+}

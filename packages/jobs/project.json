@@ -1,0 +1,12 @@
+{
+  "name": "@accomplice/jobs",
+  "projectType": "library",
+  "sourceRoot": "packages/jobs/src",
+  "tags": ["scope:service", "layer:platform"],
+  "targets": {
+    "build": {},
+    "lint": {},
+    "typecheck": {},
+    "test": {}
+  }
+}

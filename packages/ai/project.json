@@ -1,0 +1,12 @@
+{
+  "name": "@accomplice/ai",
+  "projectType": "library",
+  "sourceRoot": "packages/ai/src",
+  "tags": ["scope:service", "layer:platform"],
+  "targets": {
+    "build": {},
+    "lint": {},
+    "typecheck": {},
+    "test": {}
+  }
+}

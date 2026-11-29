@@ -1,0 +1,12 @@
+{
+  "name": "@accomplice/store",
+  "projectType": "library",
+  "sourceRoot": "packages/store/src",
+  "tags": ["scope:service", "layer:platform"],
+  "targets": {
+    "build": {},
+    "lint": {},
+    "typecheck": {},
+    "test": {}
+  }
+}

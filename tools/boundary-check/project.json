@@ -1,0 +1,35 @@
+{
+  "name": "boundary-check",
+  "projectType": "library",
+  "sourceRoot": "tools/boundary-check/src",
+  "tags": ["type:tool"],
+  "namedInputs": {
+    "fixtureCases": [
+      "{workspaceRoot}/apps/*/src/__boundary_fixtures__/*.ts.fixture",
+      "{workspaceRoot}/packages/*/src/__boundary_fixtures__/*.ts.fixture"
+    ],
+    "graphSources": [
+      "{workspaceRoot}/apps/*/src/**/*.{ts,tsx}",
+      "{workspaceRoot}/packages/*/src/**/*.{ts,tsx}",
+      { "runtime": "node tools/hash-boundary-inputs.mjs sources" }
+    ]
+  },
+  "targets": {
+    "build": {},
+    "lint": {
+      "options": {
+        "command": "eslint \"src/**/*.ts\" --ignore-pattern \"src/**/__boundary_fixtures__/**\""
+      }
+    },
+    "typecheck": {},
+    "test": {
+      "inputs": [
+        "default",
+        "testConfig",
+        "lintPolicy",
+        "fixtureCases",
+        "graphSources"
+      ]
+    }
+  }
+}

@@ -1,0 +1,1 @@
+Property definitions and values.

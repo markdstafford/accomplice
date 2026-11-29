@@ -1,0 +1,89 @@
+{
+  "$schema": "./node_modules/nx/schemas/nx-schema.json",
+  "namedInputs": {
+    "sharedGlobals": [
+      "{workspaceRoot}/.gitignore",
+      "{workspaceRoot}/.npmrc",
+      "{workspaceRoot}/.node-version",
+      "{workspaceRoot}/nx.json",
+      "{workspaceRoot}/package.json",
+      "{workspaceRoot}/pnpm-lock.yaml",
+      "{workspaceRoot}/pnpm-workspace.yaml",
+      "{workspaceRoot}/tsconfig.base.json"
+    ],
+    "default": ["{projectRoot}/**/*", "sharedGlobals"],
+    "production": [
+      "default",
+      "!{projectRoot}/**/__boundary_fixtures__/**",
+      "!{projectRoot}/**/*.test.ts",
+      "!{projectRoot}/**/*.test.tsx",
+      "!{projectRoot}/**/*.test-support.ts"
+    ],
+    "lintPolicy": [
+      "{workspaceRoot}/eslint.config.mjs",
+      "{workspaceRoot}/apps/*/project.json",
+      "{workspaceRoot}/apps/*/package.json",
+      "{workspaceRoot}/packages/*/project.json",
+      "{workspaceRoot}/packages/*/package.json",
+      "{workspaceRoot}/tools/*/project.json",
+      "{workspaceRoot}/tools/hash-boundary-inputs.mjs",
+      { "runtime": "node tools/hash-boundary-inputs.mjs metadata" }
+    ],
+    "testConfig": ["{workspaceRoot}/vitest.config.ts"]
+  },
+  "targetDefaults": {
+    "build": {
+      "cache": true,
+      "inputs": ["production", "^production"],
+      "outputs": ["{projectRoot}/dist"],
+      "dependsOn": ["^build"],
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "tsc -p tsconfig.build.json",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "lint": {
+      "cache": true,
+      "inputs": [
+        "default",
+        "^production",
+        "!{projectRoot}/**/__boundary_fixtures__/**",
+        "lintPolicy"
+      ],
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "eslint \"src/**/*.{ts,tsx}\" --ignore-pattern \"src/**/__boundary_fixtures__/**\"",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "typecheck": {
+      "cache": true,
+      "inputs": [
+        "default",
+        "^production",
+        "!{projectRoot}/**/__boundary_fixtures__/**"
+      ],
+      "dependsOn": ["^build"],
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "tsc -p tsconfig.json --noEmit",
+        "cwd": "{projectRoot}"
+      }
+    },
+    "test": {
+      "cache": true,
+      "inputs": [
+        "default",
+        "^production",
+        "!{projectRoot}/**/__boundary_fixtures__/**",
+        "testConfig"
+      ],
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "vitest run --config ../../vitest.config.ts",
+        "cwd": "{projectRoot}"
+      }
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "name": "@accomplice/lifecycle",
+  "projectType": "library",
+  "sourceRoot": "packages/lifecycle/src",
+  "tags": ["scope:service", "layer:concept", "concept:lifecycle"],
+  "targets": {
+    "build": {},
+    "lint": {},
+    "typecheck": {},
+    "test": {}
+  }
+}

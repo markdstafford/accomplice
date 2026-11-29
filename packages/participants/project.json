@@ -1,0 +1,12 @@
+{
+  "name": "@accomplice/participants",
+  "projectType": "library",
+  "sourceRoot": "packages/participants/src",
+  "tags": ["scope:service", "layer:concept", "concept:participants"],
+  "targets": {
+    "build": {},
+    "lint": {},
+    "typecheck": {},
+    "test": {}
+  }
+}

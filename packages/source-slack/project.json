@@ -1,0 +1,12 @@
+{
+  "name": "@accomplice/source-slack",
+  "projectType": "library",
+  "sourceRoot": "packages/source-slack/src",
+  "tags": ["scope:service", "layer:concept", "concept:sources"],
+  "targets": {
+    "build": {},
+    "lint": {},
+    "typecheck": {},
+    "test": {}
+  }
+}

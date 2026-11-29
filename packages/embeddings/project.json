@@ -1,0 +1,12 @@
+{
+  "name": "@accomplice/embeddings",
+  "projectType": "library",
+  "sourceRoot": "packages/embeddings/src",
+  "tags": ["scope:service", "layer:platform"],
+  "targets": {
+    "build": {},
+    "lint": {},
+    "typecheck": {},
+    "test": {}
+  }
+}

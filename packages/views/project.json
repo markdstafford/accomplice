@@ -1,0 +1,12 @@
+{
+  "name": "@accomplice/views",
+  "projectType": "library",
+  "sourceRoot": "packages/views/src",
+  "tags": ["scope:service", "layer:concept", "concept:views"],
+  "targets": {
+    "build": {},
+    "lint": {},
+    "typecheck": {},
+    "test": {}
+  }
+}

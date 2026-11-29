@@ -1,0 +1,76 @@
+import nx from '@nx/eslint-plugin';
+import js from '@eslint/js';
+import tseslint from 'typescript-eslint';
+
+const upstream = ['layer:platform', 'scope:contract'];
+const properties = [...upstream, 'concept:properties'];
+const sources = [...properties, 'concept:sources'];
+const participants = [...sources, 'concept:participants'];
+const conversations = [...participants, 'concept:conversations'];
+const attention = [
+  ...conversations,
+  'concept:lifecycle',
+  'concept:topics',
+  'concept:attention',
+];
+
+const allowedTags = {
+  'scope:client': ['scope:contract'],
+  'scope:contract': ['scope:contract'],
+  'scope:service': ['scope:service', 'scope:contract'],
+  'layer:platform': ['layer:platform'],
+  'concept:properties': properties,
+  'concept:sources': sources,
+  'concept:participants': participants,
+  'concept:conversations': conversations,
+  'concept:lifecycle': [...conversations, 'concept:lifecycle'],
+  'concept:topics': [...conversations, 'concept:topics'],
+  'concept:attention': attention,
+  'concept:views': [...attention, 'concept:views'],
+};
+
+export default tseslint.config(
+  js.configs.recommended,
+  tseslint.configs.recommended,
+  {
+    files: ['**/*.{ts,tsx}'],
+    plugins: { '@nx': nx },
+    rules: {
+      '@nx/enforce-module-boundaries': [
+        'error',
+        {
+          depConstraints: Object.entries(allowedTags).map(
+            ([sourceTag, onlyDependOnLibsWithTags]) => ({
+              sourceTag,
+              onlyDependOnLibsWithTags,
+            }),
+          ),
+        },
+      ],
+    },
+  },
+  {
+    files: ['packages/contract/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              regex: '^@accomplice/',
+              message:
+                'The contract cannot depend on another workspace project.',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'ImportExpression[source.value=/^@accomplice\\//]',
+          message: 'The contract cannot depend on another workspace project.',
+        },
+      ],
+    },
+  },
+);

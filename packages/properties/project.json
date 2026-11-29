@@ -1,0 +1,12 @@
+{
+  "name": "@accomplice/properties",
+  "projectType": "library",
+  "sourceRoot": "packages/properties/src",
+  "tags": ["scope:service", "layer:concept", "concept:properties"],
+  "targets": {
+    "build": {},
+    "lint": {},
+    "typecheck": {},
+    "test": {}
+  }
+}

@@ -51,7 +51,9 @@ stable versions at scaffold time, recorded in the repository.
 judgment. The contract's SDK carries snapshots and streamed changes; client code applies them to the
 query cache under the reconciliation rules in `spec.md` (resume from a marker or take a fresh
 snapshot, apply withdrawals first, hold back cached content until access is reconciled). The client
-owns interaction state: selection, triage progress, focus, and motion.
+owns interaction state: selection, triage progress, focus, and playing motion. The user's chosen motion
+style is a setting stored in the service, like every other setting, so it follows the user across
+clients; the client applies it.
 
 ## Consequences
 

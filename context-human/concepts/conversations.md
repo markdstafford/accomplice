@@ -14,7 +14,7 @@ owns what a conversation is, how messages are formed into conversations, how con
 stable identity as that grouping changes, how conversations link to each other, what each user sees of
 that grouping, and the properties a conversation carries about itself. It does not own anything
 personal to a user: what a conversation asks of the user, its level and importance, and the user's done
-or mute choices belong to `attention`; where it is in its life (active, idle, closed; outcome status)
+or mute choices belong to `attention`; where it is in its life (active, inactive, complete; outcome status)
 belongs to `lifecycle`.
 
 ## What a conversation is
@@ -58,7 +58,7 @@ Formation runs as messages arrive and again whenever evidence changes.
    neither. It judges on outcome, not origin.
 5. **Units can split, too.** Every active unit is checked for more than one outcome, whether or not it
    has a candidate partner, and it is checked again when a new message arrives in a conversation whose
-   outcome `lifecycle` reports as resolved or abandoned. When to run the check is tunable.
+   outcome `lifecycle` reports as achieved or abandoned. When to run the check is tunable.
 
    A message that moves the existing outcome stays. A stretch that pursues a different outcome becomes
    its own conversation. The two are linked as related only when evidence supports it (a quote, a
@@ -81,7 +81,7 @@ Formation runs as messages arrive and again whenever evidence changes.
   it into a direct message with that person and they continue there about views. The quote links the
   two, so the pair is judged; the tangent has its own aim, so the result is a related link.
 - **A new bug in a finished change.** Someone replies to the thread of a change that shipped, reporting
-  a new bug. `lifecycle` reports that conversation's outcome as resolved, so the reply is reconsidered;
+  a new bug. `lifecycle` reports that conversation's outcome as achieved, so the reply is reconsidered;
   it pursues a different outcome (fixing the bug), so it starts a new conversation related to the
   shipped one. A reply that only says "confirmed, it's live" moves the old outcome and stays.
 - **Across tools before the other tool is connected.** Enzo's Slack thread includes an Amp thread link
@@ -191,7 +191,7 @@ and importance are personal and belong to `attention`; outcome status and lifecy
 - `properties` — a conversation's properties follow its contract; what a user sees follows its
   permission rule.
 - `topics` — assigns conversations to topics.
-- `lifecycle` — tracks each conversation from active to closed and reports its outcome status, which
+- `lifecycle` — tracks each conversation from active to complete and reports its outcome status, which
   triggers reconsidering new messages.
 - `attention` — judges what each conversation asks of each user; carries user choices across merges and
   splits using the history and action scopes here.

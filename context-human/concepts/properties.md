@@ -60,8 +60,8 @@ known" group.
 
 Text properties are for reading, search, type-ahead, and finding related items. When a view needs to
 act on what a text property says, the item gets a **companion choice property** instead of a filter on
-text. A conversation's outcome is text ("ship the default-open change"); its outcome status (unresolved,
-resolved, abandoned) is the choice a view filters on.
+text. A conversation's outcome is text ("ship the default-open change"); its outcome status (unachieved,
+achieved, abandoned) is the choice a view filters on.
 
 ## Origins
 

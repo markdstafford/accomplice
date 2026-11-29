@@ -1,3 +1,6 @@
 fn main() {
-    tauri_build::build();
+    let permissions =
+        tauri_build::AppManifest::new().commands(&["connection_info", "start_service"]);
+    tauri_build::try_build(tauri_build::Attributes::new().app_manifest(permissions))
+        .expect("failed to build Accomplice capabilities");
 }

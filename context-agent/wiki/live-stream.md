@@ -33,3 +33,31 @@
 - Only development composition with `ACCOMPLICE_DEV_FIXTURES=1` has the scratch
   provider and its mutations. Tests can inject an independent generic provider
   into emitted boot without exposing any production registration path.
+
+## Mac client
+
+- `apps/mac/src/live/reducer.ts` is pure. `installViewSnapshot` builds the base and
+  working projections. `applyViewEvent` stages ordinary frames but purges matching
+  refs, their pending event identities, and any count that may include them immediately
+  from both projections. Withdrawal positions are per-ref barriers, never an ordinary
+  event watermark. Keep the barriers across `resetViewBatch` so retry cannot resurrect
+  a purged item. Replacement and view/session disposal discard the old state.
+- `LiveView` stores reducer state in the app's in-memory TanStack QueryClient at
+  `['view', session.id, viewId]`.
+  It commits `commitViewBatch` on `caught-up` before returning from the SDK callback.
+  Scratch sorts by the service's rank and ID tie-break at this boundary; generic views
+  retain placement order and counts are never inferred. The render hook subscribes
+  to synchronous QueryCache notifications and reads only the committed projection
+  and withdrawal positions. It does not keep a second published copy of rows or
+  counts in the connection state. Only render when both health and the SDK say
+  the view is current. Remove held-back DOM, counts and effects altogether;
+  the reducer alone is not a rendering or SDK holdback gate.
+- The controller holds back immediately on `will-sleep` and reopens the subscription
+  at the acknowledged marker on `did-wake`. The SDK owns its own ordinary stream
+  retry/backoff, and now announces holdback before backing off after a clean EOF.
+- `live/cache.ts` configures TanStack Query 5.107.1. The `view` and `motion` keys
+  use `skipToken` and disable independent refetches, retry and automatic GC.
+  Structural sharing is off for reducer maps. `MotionPreference` uses the same
+  client at `['motion', session.id]` for confirmed values and revisions; its
+  controller owns deliberate reads, writes and pending intents. Disposal removes
+  session keys explicitly. Do not persist these entries or put bearers in their keys.

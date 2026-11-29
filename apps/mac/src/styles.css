@@ -1,4 +1,73 @@
-/* Tailwind utilities are available without resetting the native placeholder's heading. */
 @layer theme, utilities;
 @import 'tailwindcss/theme.css' layer(theme);
 @import 'tailwindcss/utilities.css' layer(utilities);
+
+body {
+  margin: 0;
+  font: menu;
+  color: CanvasText;
+  background: Canvas;
+}
+.window {
+  display: grid;
+  grid-template-columns: minmax(3rem, 24%) 1fr;
+  min-height: 100vh;
+}
+.sidebar {
+  border-inline-end: 1px solid color-mix(in srgb, CanvasText 16%, transparent);
+}
+main {
+  padding: 1.25rem;
+  min-width: 0;
+}
+h1 {
+  font-size: 1rem;
+}
+h2 {
+  font-size: 1.15rem;
+}
+main > [role='status']:empty {
+  margin: 0;
+}
+.scratch-list {
+  position: relative;
+}
+.scratch-row {
+  padding: 0.45rem;
+  overflow-wrap: anywhere;
+}
+.scratch-row[aria-selected='true'] {
+  background: Highlight;
+  color: HighlightText;
+}
+.row-effects {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.row-effect {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid Highlight;
+  background: color-mix(in srgb, Highlight 18%, transparent);
+}
+.appearance-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 35%);
+}
+.appearance {
+  position: fixed;
+  inset: 50% auto auto 50%;
+  transform: translate(-50%, -50%);
+  padding: 1.5rem;
+  width: min(25rem, 85vw);
+  max-height: 80vh;
+  overflow: auto;
+  border-radius: 0.5rem;
+  background: Canvas;
+  color: CanvasText;
+}
+.appearance label {
+  display: block;
+}

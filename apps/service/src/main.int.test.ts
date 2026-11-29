@@ -9,6 +9,7 @@ import type {
   ViewMarker,
   ViewSnapshot,
 } from '@accomplice/contract';
+import { defaultMotionStyle, motionStyle } from '@accomplice/contract';
 import {
   ReleasedContract,
   mediaType,
@@ -19,7 +20,7 @@ import { ApplicationDatabase } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
 import { mutateScratch, registerScratch } from './dev/scratch/actions.js';
 import { fork, type ChildProcess } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
@@ -264,6 +265,71 @@ test('bind and migration failures do not retain locks', async () => {
   await waitForHealth(repaired.request, 'ready');
   repaired.child.kill('SIGTERM');
   await repaired.verifyExit(0);
+}, 10_000);
+
+test('ui.motion persists across compositions and retry does not write a second revision', async () => {
+  const port = await freePort();
+  const standard = launch(port, dataDirectory, 'standard');
+  await waitForHealth(standard.request, 'ready');
+  const namespace = '/v1/config/ui';
+  const path = `${namespace}/motion`;
+  const initial = await standard.request(namespace);
+  expect(initial.status).toBe(200);
+  expect(initial.json()).toEqual({ namespace: 'ui', records: [] });
+  expect(defaultMotionStyle).toBe('slide');
+
+  const unauthorized = await requester(port)(path, 'PUT', { value: 'spring' });
+  expect([unauthorized.status, unauthorized.json().error.code]).toEqual([
+    401,
+    'unauthorized',
+  ]);
+  for (const [key, value] of [
+    ['other', 'slide'],
+    ['motion', 'Slide'],
+    ['motion', { mode: 'spring' }],
+  ] as const) {
+    const invalid = await standard.request(`${namespace}/${key}`, 'PUT', {
+      value,
+    });
+    expect([invalid.status, invalid.json().error.code]).toEqual([
+      400,
+      'invalid_config',
+    ]);
+  }
+  const invalidEnvelope = await standard.request(path, 'PUT', {
+    motion: 'slide',
+  });
+  expect([invalidEnvelope.status, invalidEnvelope.json().error.code]).toEqual([
+    400,
+    'invalid_request',
+  ]);
+
+  let committed: unknown;
+  for (const [index, value] of motionStyle.options.entries()) {
+    const identity = randomUUID();
+    const saved = await standard.request(path, 'PUT', { value }, identity);
+    expect(saved.status).toBe(200);
+    committed = saved.json();
+    expect(committed).toMatchObject({
+      namespace: 'ui',
+      key: 'motion',
+      value,
+      revision: index + 1,
+    });
+    const retry = await standard.request(path, 'PUT', { value }, identity);
+    expect(retry.status).toBe(200);
+    expect(retry.json()).toEqual(committed);
+  }
+  standard.child.kill('SIGTERM');
+  await standard.verifyExit(0);
+
+  const development = launch(port);
+  await waitForHealth(development.request, 'ready');
+  const after = await development.request(namespace);
+  expect(after.status).toBe(200);
+  expect(after.json()).toEqual({ namespace: 'ui', records: [committed] });
+  development.child.kill('SIGTERM');
+  await development.verifyExit(0);
 }, 10_000);
 
 test('a shutdown signal during migration closes HTTP before the worker settles and never publishes ready', async () => {

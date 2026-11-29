@@ -13,9 +13,9 @@ import {
 import { userInfo } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { z } from 'zod';
+import { DEFAULT_PORT } from './local-service-settings.generated.js';
 
-export const DEFAULT_PORT = 43127;
-export const LOOPBACK = '127.0.0.1';
+export { DEFAULT_PORT, LOOPBACK } from './local-service-settings.generated.js';
 export const canonicalDirectory = (home: string) =>
   join(home, 'Library/Application Support/Accomplice');
 

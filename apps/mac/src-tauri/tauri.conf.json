@@ -4,17 +4,23 @@
   "version": "0.0.0",
   "identifier": "com.accomplice.mac",
   "build": {
+    "beforeDevCommand": "pnpm exec vite",
+    "devUrl": "http://127.0.0.1:1420",
     "beforeBuildCommand": "pnpm exec vite build",
     "frontendDist": "../dist"
   },
   "app": {
+    "withGlobalTauri": true,
     "windows": [
       {
+        "label": "main",
+        "create": false,
         "title": "Accomplice"
       }
     ],
     "security": {
-      "capabilities": []
+      "capabilities": ["main-window"],
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; font-src 'self'; connect-src ipc://localhost; frame-src 'none'; base-uri 'none'; form-action 'none'"
     }
   },
   "bundle": {

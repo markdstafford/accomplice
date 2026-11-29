@@ -16,14 +16,27 @@ const json = z.json();
 type Json = z.infer<typeof json>;
 
 export class NamespaceRegistry {
-  readonly #schemas = new Map<string, z.ZodType>();
-  register(namespace: string, schema: z.ZodType): void {
+  readonly #schemas = new Map<
+    string,
+    { schema: z.ZodType; onlyKey?: string }
+  >();
+  register(namespace: string, schema: z.ZodType, onlyKey?: string): void {
     if (this.#schemas.has(namespace))
       throw new Error('Duplicate configuration namespace');
-    this.#schemas.set(namespace, schema);
+    this.#schemas.set(
+      namespace,
+      onlyKey === undefined ? { schema } : { schema, onlyKey },
+    );
   }
   get(namespace: string): z.ZodType | undefined {
-    return this.#schemas.get(namespace);
+    return this.#schemas.get(namespace)?.schema;
+  }
+  allowsKey(namespace: string, key: string): boolean {
+    const entry = this.#schemas.get(namespace);
+    return (
+      entry !== undefined &&
+      (entry.onlyKey === undefined || entry.onlyKey === key)
+    );
   }
 }
 
@@ -91,6 +104,8 @@ export class ConfigurationStore {
     const db = this.database.requireTransaction(tx);
     const schema = this.registry.get(namespace);
     if (!schema) return { ok: false, code: 'unknown_namespace' };
+    if (!this.registry.allowsKey(namespace, key))
+      return { ok: false, code: 'invalid_config' };
     const parsed = schema.safeParse(value);
     if (!parsed.success) return { ok: false, code: 'invalid_config' };
     const validated = json.safeParse(parsed.data);

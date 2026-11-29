@@ -1,9 +1,12 @@
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { KEYCHAIN_SERVICE } from './local-service-settings.generated.js';
 
-export const KEYCHAIN_SERVICE = 'com.accomplice.service';
+export {
+  KEYCHAIN_SERVICE,
+  LOCAL_ACCESS_ITEM,
+} from './local-service-settings.generated.js';
 const SLOT_SERVICE = 'com.accomplice.service.slots';
-export const LOCAL_ACCESS_ITEM = 'local-access';
 
 export interface SecretStore {
   get(name: string): Promise<string | undefined>;

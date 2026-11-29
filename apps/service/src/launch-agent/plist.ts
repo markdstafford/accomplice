@@ -1,7 +1,8 @@
 import { join } from 'node:path';
+import { DEV_AGENT_LABEL } from '../local-service-settings.generated.js';
 import type { Settings } from '../settings.js';
 
-export const LABEL = 'com.accomplice.service.dev';
+export const LABEL = DEV_AGENT_LABEL;
 export const STDOUT_LOG = 'launch-agent.stdout.log';
 export const STDERR_LOG = 'launch-agent.stderr.log';
 

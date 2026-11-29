@@ -26,6 +26,7 @@
 | `packages/views` | `@accomplice/views` | `scope:service`, `layer:concept`, `concept:views` | View definitions and results. |
 | `tools/boundary-check` | `boundary-check` | `type:tool` | Non-shipping lint policy conformance tests. |
 | `tools/service` | `service` | `type:tool` | Forwards the development launch-agent Nx targets. |
+| `tools/mac` | `mac` | `type:tool` | Short aliases for the scoped Mac dev and bundle targets. |
 
 Nx discovers the two apps as applications. Nx 24.1.0 also adds `npm:private` to nodes backed
 by private workspace manifests. This is inferred package metadata, not a configured boundary tag.
@@ -46,8 +47,12 @@ by private workspace manifests. This is inferred package metadata, not a configu
   it does not use HTTP or add operations to the writer protocol.
 - `apps/service/src/launch-agent/` renders and registers the development job. The separate GUI
   test runs only when enabled in a disposable login account.
+- `tools/local-service-settings.json` is the source for the generated TypeScript and Rust
+  connection constants. `tools/generate-local-service-settings.mjs --check` rejects drift in CI;
+  the generated files stay in their consumer projects and do not create a client/service edge.
 - `packages/contract/src/routes.ts` owns catalog metadata, `service.ts` REST wire
   schemas, `live.ts` snapshots/markers/SSE unions, and `scratch.ts` dev schemas.
+  `motion.ts` defines the `ui.motion` enum and default without changing the wire catalog.
   `openapi.ts` derives full and released projections; `compatibility.ts` compares
   resolved schemas. `openapi/v1.json` is generated; `openapi/baseline/v1.json`
   records the first released projection. `tools/contract` exposes the generator.
@@ -81,9 +86,35 @@ by private workspace manifests. This is inferred package metadata, not a configu
   guards and exact payload-derived keys. `worker.ts` owns the local key gate, slot/admission scheduling, and lifecycle;
   `destinations.ts` owns token buckets and permits. `tuning.ts` holds class ranks and defaults.
   See [job authoring](jobs.md).
-- `apps/mac/src/index.ts` exports the placeholder React component. Vite builds the web assets.
-  The native shell is in `apps/mac/src-tauri`; common commands neither compile nor need it.
-  Native Rust checks depend on the Mac web build because Tauri embeds those assets at compile time.
+- `apps/mac/src/index.ts` exports the React app. The native shell in
+  `apps/mac/src-tauri` builds the main WebView after resolving the service origin.
+  `src/connection/settings.rs` reads the account's installed launch-agent plist and the optional
+  explicit port. `keychain.rs` reads the reserved item, `supervisor.rs` handles non-forcing
+  kickstart and coalescing, and `mod.rs` exposes the two main-window-only commands. `main.rs`
+  owns window navigation and the native menu; Settings emits `open-appearance`.
+  `src/power.rs` observes system sleep and wake through `NSWorkspace` and emits
+  `service-power` (`will-sleep` or `did-wake`) only to the main WebView; it unregisters on exit.
+  Vite and the packaged WebView use the same IPC-only connection policy.
+  Native Rust checks build the web assets first because Tauri embeds them at compile time.
+- `apps/mac/src/connection/controller.ts` owns health, startup, Retry, credential/session
+  identity, shared startup/recovery deadlines, and fixed local diagnostic codes.
+  It logs only the event code, bounded readiness timing, or an approved resnapshot
+  reason, never input data. `native.ts` wraps the pinned Tauri
+  shell's two commands and two events. `app.tsx` passes the injected fetch to the
+  controller and subscribes to the native events. `main.tsx` supplies no production
+  transport; #30 owns the [plugin and proof](../decisions/client-transport.md).
+- `apps/mac/src/live/cache.ts` configures the app's TanStack QueryClient for passive
+  view and motion entries. `use-live-view.ts` owns the subscription, cache writes,
+  and SDK holdback. The render hook reads the committed projection directly from
+  the QueryClient. `reducer.ts` stages ordinary frames and purges immediately.
+  `scratch-list.tsx` owns rendered list state, item-ref selection and focus.
+  See [live views](live-stream.md) for the cache and checkpoint rules.
+- `apps/mac/src/motion/preference.ts` reads and writes `ui.motion` through the SDK
+  and keeps the confirmed choice and revision in the same QueryClient. Closing
+  Appearance or reselecting the saved style abandons a definite failure without
+  writing; an uncertain save keeps its identity for reconciliation or Retry.
+  `appearance.tsx` is the Radix dialog; `reduced-motion.ts` observes the Mac
+  preference; `row-motion.ts` animates committed live changes using Web Animations.
 - `eslint.config.mjs` owns the import policy. The Mac imports contract-scope libraries only.
   The service app can compose service and contract libraries. Platform code can import other
   platform code. Concepts can import platform and contract libraries, their own concept, and

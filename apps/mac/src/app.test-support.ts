@@ -1,0 +1,108 @@
+import type { StreamEvent, ViewSnapshot } from '@accomplice/contract';
+import { marker } from '@accomplice/contract';
+import { vi } from 'vitest';
+import type { NativeClient, PowerEvent } from './connection/native.js';
+
+export const secret = 'A'.repeat(43);
+export const changedSecret = 'B'.repeat(42) + 'A';
+export const origin = 'http://127.0.0.1:42042';
+export const ref = (id: string) => ({ kind: 'scratch', id });
+export const row = (id: string, rank: number, title: string) => ({
+  itemRef: ref(id),
+  fields: { rank, title },
+});
+export const snapshot = (
+  items: ViewSnapshot['items'],
+  checkpoint = 'initial',
+): ViewSnapshot => ({
+  viewId: 'scratch',
+  marker: marker.parse(checkpoint),
+  count: items.length,
+  items,
+});
+export const caught = (
+  position: number,
+  checkpoint = `marker-${position}`,
+): StreamEvent => ({
+  type: 'caught-up',
+  position,
+  marker: marker.parse(checkpoint),
+});
+export const json = (body: unknown, status = 200) =>
+  Response.json(body, { status });
+export const failure = (status: number, code: string) =>
+  json({ error: { code, message: 'Synthetic error' } }, status);
+export const health = (status = 'ready', database = 'ok') =>
+  json({ status, database, version: 'test' });
+
+export class Fixture {
+  readonly calls: { url: URL; init: RequestInit }[] = [];
+  readonly streams: {
+    signal: AbortSignal;
+    send(...events: StreamEvent[]): void;
+    end(): void;
+  }[] = [];
+  info = vi.fn(async (): ReturnType<NativeClient['connectionInfo']> => ({
+    baseUrl: origin,
+    secret,
+  }));
+  start = vi.fn(async () => {});
+  unlisten = vi.fn();
+  power?: (event: PowerEvent) => void;
+  menu?: () => void;
+  native: NativeClient = {
+    connectionInfo: this.info,
+    startService: this.start,
+    listen: async (name, callback) => {
+      if (name === 'service-power')
+        this.power = callback as (event: PowerEvent) => void;
+      else this.menu = () => (callback as (payload: null) => void)(null);
+      return this.unlisten;
+    },
+  };
+  readHealth: (init: RequestInit) => Response | Promise<Response> = () =>
+    health();
+  readView: () => Response | Promise<Response> = () =>
+    json(
+      snapshot([
+        row('a', 1, 'First'),
+        row('b', 2, 'Second'),
+        row('c', 3, 'Third'),
+      ]),
+    );
+  readMotion = () => json({ namespace: 'ui', records: [] });
+  saveMotion: (init: RequestInit) => Response | Promise<Response> = () =>
+    failure(400, 'invalid_config');
+  openStream = (init: RequestInit) => {
+    let wire: ReadableStreamDefaultController<Uint8Array>;
+    const body = new ReadableStream<Uint8Array>({
+      start: (controller) => {
+        wire = controller;
+      },
+    });
+    this.streams.push({
+      signal: init.signal!,
+      send: (...events) => {
+        const encoded = events
+          .map((event) => 'data: ' + JSON.stringify(event) + '\n\n')
+          .join('');
+        wire.enqueue(new TextEncoder().encode(encoded));
+      },
+      end: () => wire.close(),
+    });
+    return new Response(body, {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  };
+
+  fetch: typeof globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(String(input));
+    this.calls.push({ url, init });
+    if (url.pathname === '/health') return this.readHealth(init);
+    if (url.pathname === '/v1/views/scratch/snapshot') return this.readView();
+    if (url.pathname === '/v1/stream') return this.openStream(init);
+    if (url.pathname === '/v1/config/ui') return this.readMotion();
+    if (url.pathname === '/v1/config/ui/motion') return this.saveMotion(init);
+    throw new Error('Unexpected request');
+  };
+}

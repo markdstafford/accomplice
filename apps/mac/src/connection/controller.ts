@@ -1,0 +1,395 @@
+import {
+  snapshotRequiredReason,
+  type SnapshotRequiredReason,
+} from '@accomplice/contract';
+import { ApiError, createClient, TransportError } from '@accomplice/sdk';
+import type { LiveView, Session } from '../live/use-live-view.js';
+import { bounded, Deadline, delay, paintStarting } from './async.js';
+import type { ConnectionInfo, NativeClient, PowerEvent } from './native.js';
+import { State } from './state.js';
+
+type Phase =
+  | 'connecting'
+  | 'starting'
+  | 'ready'
+  | 'reconnecting'
+  | 'not-installed'
+  | 'unavailable';
+interface ConnectionState {
+  phase: Phase;
+  session: Session | undefined;
+  healthy: boolean;
+  guidance?: string;
+}
+
+interface Attempt {
+  abort: AbortController;
+  deadline: ReturnType<typeof setTimeout>;
+  startedAt: number;
+  resnapshots: Set<SnapshotRequiredReason>;
+  checking: boolean;
+  healthy: boolean;
+  requestedStart: boolean;
+  reread: boolean;
+  retriedAuthorization: boolean;
+  recovering: boolean;
+  backoff: number;
+}
+
+type ConnectionDiagnostic =
+  | {
+      code:
+        'start-requested' | 'agent-absent' | 'reconnect' | 'deadline-exceeded';
+    }
+  | { code: 'ready'; elapsedMs: number }
+  | { code: 'resnapshot'; reason: SnapshotRequiredReason };
+
+export const attemptMs = 30_000;
+const callMs = 5_000;
+const absentProbeMs = 2_000;
+const authorizationRejected = (error: unknown) =>
+  error instanceof ApiError && error.code === 'unauthorized';
+const noAnswer = (error: unknown) =>
+  error instanceof TransportError || error instanceof Deadline;
+const notReady = (error: unknown) =>
+  error instanceof ApiError &&
+  (error.code === 'starting' || error.code === 'storage_unavailable');
+
+function validatedOrigin(baseUrl: string) {
+  const match = /^http:\/\/127\.0\.0\.1:([0-9]{1,5})$/.exec(baseUrl);
+  if (!match || Number(match[1]) < 1 || Number(match[1]) > 65535)
+    throw new Error('Invalid local service origin');
+  return new URL(baseUrl).origin;
+}
+
+export class ConnectionController {
+  readonly state = new State<ConnectionState>({
+    phase: 'connecting',
+    session: undefined,
+    healthy: false,
+  });
+  #attempt: Attempt | undefined;
+  #idle: AbortController | undefined;
+  #origin: string | undefined;
+  #secret: string | null = null;
+  #session: Session | undefined;
+  #id = 0;
+  #readyOnce = false;
+  #closed = true;
+  #asleep = false;
+
+  constructor(
+    private readonly native: NativeClient,
+    private readonly view: LiveView,
+    private readonly fetch: typeof globalThis.fetch | undefined,
+    private readonly paint = paintStarting,
+    private readonly visible = () => !document.hidden,
+    private readonly log: (entry: ConnectionDiagnostic) => void = (entry) =>
+      console.info(entry),
+  ) {}
+
+  open() {
+    this.#closed = false;
+    this.retry();
+  }
+
+  close() {
+    this.#closed = true;
+    this.#cancel();
+    this.view.clear();
+    this.#secret = null;
+    this.#session = undefined;
+    this.#readyOnce = false;
+    this.#asleep = false;
+  }
+
+  retry = () => {
+    if (this.#closed || this.#asleep) return;
+    this.view.pause();
+    if (!this.fetch) {
+      this.#end('unavailable', 'This build has no native service transport.');
+      return;
+    }
+    const attempt = this.#begin('connecting', this.#readyOnce);
+    this.#pump(attempt, { lookup: true });
+  };
+
+  power = (event: PowerEvent) => {
+    if (this.#closed || !this.fetch) return;
+    const phase = this.state.get().phase;
+    if (phase === 'unavailable' || phase === 'not-installed') return;
+    if (event === 'will-sleep') {
+      this.#asleep = true;
+      this.#cancel();
+      this.#publish('reconnecting');
+      this.view.pause();
+    } else if (event === 'did-wake') {
+      this.#asleep = false;
+      this.#publish('reconnecting');
+      this.view.pause();
+      this.#pump(this.#begin('reconnecting', true), { lookup: true });
+    }
+  };
+
+  #publish(phase: Phase, healthy = false, guidance?: string) {
+    this.state.set({
+      phase,
+      healthy,
+      session: this.#session,
+      ...(guidance ? { guidance } : {}),
+    });
+  }
+
+  #cancel() {
+    const old = this.#attempt;
+    this.#attempt = undefined;
+    if (old) {
+      clearTimeout(old.deadline);
+      old.abort.abort();
+    }
+    this.#idle?.abort();
+    this.#idle = undefined;
+  }
+
+  #end(phase: 'unavailable' | 'not-installed', guidance?: string) {
+    this.#cancel();
+    this.#publish(phase, false, guidance);
+    this.view.pause();
+  }
+
+  #fail(error: unknown) {
+    if (error === 'not-installed') {
+      this.log({ code: 'agent-absent' });
+      this.#end('not-installed');
+    } else if (error instanceof Deadline || error === 'supervisor-deadline') {
+      this.#deadlineExceeded();
+    } else {
+      this.#end(
+        'unavailable',
+        error === 'keychain-unavailable'
+          ? 'Allow Accomplice to read its local access item in Keychain, then retry.'
+          : undefined,
+      );
+    }
+  }
+
+  #deadlineExceeded() {
+    this.log({ code: 'deadline-exceeded' });
+    this.#end('unavailable');
+  }
+
+  #begin(phase: Phase, recovering: boolean): Attempt {
+    this.#cancel();
+    const attempt: Attempt = {
+      abort: new AbortController(),
+      deadline: setTimeout(() => this.#deadlineExceeded(), attemptMs),
+      startedAt: performance.now(),
+      resnapshots: new Set(),
+      checking: false,
+      healthy: false,
+      requestedStart: false,
+      reread: false,
+      retriedAuthorization: false,
+      recovering,
+      backoff: 100,
+    };
+    this.#attempt = attempt;
+    if (recovering) this.log({ code: 'reconnect' });
+    this.#publish(phase);
+    return attempt;
+  }
+
+  #current(attempt: Attempt) {
+    return this.#attempt === attempt && !attempt.abort.signal.aborted;
+  }
+
+  #accept(info: ConnectionInfo) {
+    const origin = validatedOrigin(info.baseUrl);
+    if (this.#origin !== undefined && origin !== this.#origin)
+      throw new Error('Local service origin changed');
+    if (
+      info.secret !== null &&
+      !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(info.secret)
+    )
+      throw new Error('Invalid local access credential');
+    this.#origin = origin;
+    if (this.#secret === info.secret) return;
+    this.view.clear();
+    this.#secret = info.secret;
+    this.#session =
+      info.secret && this.fetch
+        ? {
+            id: ++this.#id,
+            client: createClient({
+              baseUrl: origin,
+              secret: info.secret,
+              fetch: this.fetch,
+            }),
+          }
+        : undefined;
+  }
+
+  #pump(
+    attempt: Attempt,
+    options: { lookup?: boolean; delay?: boolean; defer?: boolean } = {},
+  ) {
+    if (!this.#current(attempt) || attempt.checking) return;
+    attempt.checking = true;
+    void this.#probe(attempt, options)
+      .catch((error: unknown) => {
+        if (this.#current(attempt)) this.#fail(error);
+      })
+      .finally(() => {
+        attempt.checking = false;
+        // A stream can fail while a health or snapshot continuation is finishing.
+        if (this.#current(attempt) && !attempt.healthy)
+          this.#pump(attempt, { delay: true });
+      });
+  }
+
+  async #probe(
+    attempt: Attempt,
+    options: { lookup?: boolean; delay?: boolean; defer?: boolean },
+  ) {
+    const signal = attempt.abort.signal;
+    const readInfo = async () => {
+      const info = await bounded(signal, callMs, () =>
+        this.native.connectionInfo(),
+      );
+      if (this.#current(attempt)) this.#accept(info);
+    };
+    if (options.delay) await this.#backoff(attempt);
+    else if (options.defer) await delay(0, signal);
+    if (options.lookup) await readInfo();
+    while (this.#current(attempt)) {
+      if (attempt.reread) {
+        if (attempt.retriedAuthorization)
+          throw new Error('Rejected local access credential');
+        attempt.retriedAuthorization = true;
+        attempt.reread = false;
+        const rejected = this.#secret;
+        await readInfo();
+        if (!this.#session || this.#secret === rejected)
+          throw new Error('Rejected local access credential');
+      }
+      let kickstart = !this.#session;
+      if (this.#session) {
+        try {
+          const health = await bounded(signal, callMs, (signal) =>
+            this.#session!.client.health({ signal }),
+          );
+          if (!this.#current(attempt)) return;
+          if (health.status === 'ready' && health.database === 'ok') {
+            if (attempt.reread) continue;
+            attempt.healthy = true;
+            this.#publish('reconnecting', true);
+            this.view.follow(this.#session, signal, {
+              changed: () => this.#tryReady(),
+              lost: () => this.#lost(),
+              resnapshot: (reason) => this.#resnapshot(reason),
+              failed: (error) => this.#viewFailed(error),
+            });
+            this.#tryReady();
+            return;
+          }
+        } catch (error) {
+          if (!this.#current(attempt)) return;
+          if (authorizationRejected(error)) {
+            attempt.reread = true;
+            continue;
+          }
+          if (!noAnswer(error)) throw error;
+          kickstart = true;
+        }
+      }
+      this.#publish(attempt.recovering ? 'reconnecting' : 'starting');
+      if (kickstart && !attempt.requestedStart) {
+        attempt.requestedStart = true;
+        await this.paint(signal);
+        await bounded(signal, callMs, () => {
+          this.log({ code: 'start-requested' });
+          return this.native.startService();
+        });
+      }
+      await this.#backoff(attempt);
+      if (!this.#session && this.#current(attempt)) await readInfo();
+    }
+  }
+
+  #backoff(attempt: Attempt) {
+    const ms = attempt.backoff;
+    attempt.backoff = Math.min(ms * 2, 2_000);
+    return delay(ms, attempt.abort.signal);
+  }
+
+  #tryReady() {
+    const attempt = this.#attempt;
+    const view = this.view.presentation.get();
+    if (!attempt?.healthy || view.status === 'held') return;
+    clearTimeout(attempt.deadline);
+    this.#attempt = undefined;
+    this.#readyOnce = true;
+    this.log({
+      code: 'ready',
+      elapsedMs: Math.min(
+        attemptMs,
+        Math.max(0, Math.round(performance.now() - attempt.startedAt)),
+      ),
+    });
+    this.#publish('ready', true);
+    if (view.status === 'absent' && this.#session)
+      this.#watchAbsent(this.#session);
+  }
+
+  #lost(error?: unknown) {
+    if (this.#closed || this.#asleep || !this.#session) return;
+    const attempt = this.#attempt ?? this.#begin('reconnecting', true);
+    attempt.healthy = false;
+    attempt.reread ||= authorizationRejected(error);
+    this.#publish('reconnecting');
+    // SDK announces holdback before reporting a terminal stream failure. Give
+    // that completion a turn to stop this attempt before any new health call.
+    this.#pump(attempt, {
+      delay: error !== undefined && !attempt.reread,
+      defer: true,
+    });
+  }
+
+  #viewFailed(error: unknown) {
+    if (authorizationRejected(error) || noAnswer(error) || notReady(error))
+      this.#lost(error);
+    else this.#fail(error);
+  }
+
+  #resnapshot(value: SnapshotRequiredReason) {
+    const attempt = this.#attempt;
+    const reason = snapshotRequiredReason.safeParse(value);
+    if (!attempt || !reason.success || attempt.resnapshots.has(reason.data))
+      return;
+    attempt.resnapshots.add(reason.data);
+    this.log({ code: 'resnapshot', reason: reason.data });
+  }
+
+  #watchAbsent(session: Session) {
+    const idle = new AbortController();
+    this.#idle = idle;
+    void (async () => {
+      while (!idle.signal.aborted) {
+        await delay(absentProbeMs, idle.signal);
+        if (!this.visible()) continue;
+        const health = await bounded(idle.signal, callMs, (signal) =>
+          session.client.health({ signal }),
+        );
+        if (health.status !== 'ready' || health.database !== 'ok') {
+          this.view.pause();
+          this.#lost();
+          return;
+        }
+      }
+    })().catch((error: unknown) => {
+      if (idle.signal.aborted || this.#session !== session) return;
+      this.view.pause();
+      this.#viewFailed(error);
+    });
+  }
+}

@@ -32,6 +32,7 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm format:check
+      - run: node tools/generate-local-service-settings.mjs --check
       - name: Verify workspace migration baseline
         shell: bash
         run: |

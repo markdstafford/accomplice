@@ -24,6 +24,10 @@
   Mark the slots with `secretRef` and persist only `{ secretRef: "<name>" }`,
   without resolving references or requiring the named secret to exist.
   Only development composition registers `dev.test`.
+- Both compositions register `ui`. The writer accepts only `ui.motion`, with the strict
+  motion enum from the contract. No migration or seed record is needed: an empty
+  namespace list uses the contract default `slide`. The existing action receipt covers
+  the record and revision. The same identity does not bump the revision twice.
 - A new config `PUT` identity bumps the revision even for identical values. The service supplies
   the timestamp from its injected clock. Invalid writes leave the record
   unchanged. `GET /v1/config/:namespace` sorts by key.

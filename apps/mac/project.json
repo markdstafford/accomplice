@@ -15,7 +15,17 @@
       }
     },
     "typecheck": {},
-    "test": {},
+    "test": {
+      "dependsOn": ["^build"]
+    },
+    "dev": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "cargo tauri dev -- --locked",
+        "cwd": "apps/mac"
+      },
+      "cache": false
+    },
     "rust-check": {
       "executor": "nx:run-commands",
       "dependsOn": ["build"],
@@ -49,6 +59,7 @@
     "default": [
       "{projectRoot}/**/*",
       "!{projectRoot}/src-tauri/**",
+      "{projectRoot}/src-tauri/tauri.conf.json",
       "sharedGlobals"
     ],
     "native": [

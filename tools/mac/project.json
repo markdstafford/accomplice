@@ -1,0 +1,17 @@
+{
+  "name": "mac",
+  "projectType": "application",
+  "tags": ["type:tool"],
+  "targets": {
+    "dev": {
+      "executor": "nx:run-commands",
+      "options": { "command": "nx run @accomplice/mac:dev" },
+      "cache": false
+    },
+    "bundle": {
+      "executor": "nx:run-commands",
+      "options": { "command": "nx run @accomplice/mac:bundle" },
+      "cache": false
+    }
+  }
+}

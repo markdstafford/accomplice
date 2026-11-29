@@ -1,0 +1,11 @@
+{
+  "identifier": "main-window",
+  "description": "Read the fixed local connection, ask the supervisor to start, and listen for native events.",
+  "windows": ["main"],
+  "permissions": [
+    "allow-connection-info",
+    "allow-start-service",
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

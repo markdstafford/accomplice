@@ -212,8 +212,8 @@ export function openViewStream(
             checkpoint = replacementSnapshot.marker;
           }
           await follow();
-          await backoff();
           await connecting();
+          await backoff();
         } catch (error) {
           if (signal.aborted) return;
           if (error instanceof ApplicationError) throw error.failure;

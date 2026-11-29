@@ -1,0 +1,7 @@
+{
+  "LOOPBACK": "127.0.0.1",
+  "DEFAULT_PORT": 43127,
+  "DEV_AGENT_LABEL": "com.accomplice.service.dev",
+  "KEYCHAIN_SERVICE": "com.accomplice.service",
+  "LOCAL_ACCESS_ITEM": "local-access"
+}

@@ -117,24 +117,50 @@ test -z "$(git status --porcelain --untracked-files=all -- packages/store/migrat
 
 ## Native (macOS only)
 
-Install Xcode command-line tools and `rustup`. From `apps/mac/src-tauri`, Rustup selects the
-pinned toolchain and its `rustfmt` and `clippy` components. To prepare bundling from that
-directory, install the pinned CLI with `cargo install tauri-cli --locked --version 2.13.0`.
-Then run from the workspace root:
+Install Xcode command-line tools and `rustup`. Rustup selects the pinned toolchain in
+`apps/mac/src-tauri`, including `rustfmt` and `clippy`. Verified from the workspace root:
 
 ```sh
 pnpm nx run @accomplice/mac:rust-check
+pnpm nx run @accomplice/mac:test
+```
+
+The TypeScript suite uses an injected SDK fetch, not a real service or WebView. The
+Rust suite exercises sleep/wake notification registration with a local notification
+center, not real sleep/wake. Neither suite installs an agent. `rust-check` builds
+the web assets first, so it also works without an existing `apps/mac/dist`.
+
+Install the pinned Tauri CLI for both development and bundling:
+
+```sh
+(cd apps/mac/src-tauri && cargo install tauri-cli --locked --version 2.13.0)
+```
+
+From the workspace root:
+
+```sh
+pnpm nx run mac:dev
+pnpm nx run mac:bundle
+# Equivalent scoped bundle target:
 pnpm nx run @accomplice/mac:bundle
+# Open the built app on a Mac desktop:
 open apps/mac/src-tauri/target/release/bundle/macos/Accomplice.app
 ```
 
-The window title and single heading should both read `Accomplice`. The bundle skips signing
-and preserves the Apple Silicon linker's ad-hoc signature. No signing identity or service
-connection is needed. Native outputs are not cached by Nx.
+`mac:bundle` is verified to build the `.app` with an ad-hoc signature and no
+Developer ID signing. This verifies the build, not the app's launch or live
+stream. Until [issue #30](../decisions/client-transport.md) adds native transport,
+the dev app and bundle show “This build has no native service transport.”
+Issue #30 also owns the disposable GUI smoke test and bundled transport proof.
+The installed agent’s captured port is authoritative when its plist exists;
+reopen the window after editing it.
 
-`rust-check` builds the web assets first, so the same command works locally and in CI with
-no existing `apps/mac/dist`. Use a desktop macOS session for the graphical launch check; see
-the [version record](../decisions/toolchain-versions.md) for verification status.
+After editing the shared service settings source, regenerate its Rust and TypeScript modules:
+
+```sh
+node tools/generate-local-service-settings.mjs
+node tools/generate-local-service-settings.mjs --check
+```
 
 ### Reproduce Rust-only affected selection
 

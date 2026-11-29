@@ -1,5 +1,7 @@
 import type { ConfigRecord } from '@accomplice/store';
-import type { MutationRequest } from './actions.js';
+import { defaultMotionStyle, motionStyle, routes } from '@accomplice/contract';
+import { actionIdentity, type MutationRequest } from './actions.js';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -126,6 +128,79 @@ test('the worker distinguishes migration failures from database open failures', 
     mkdirSync(directory);
     expect(await fail(directory)).toBe('database');
   } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the emitted writer validates ui.motion in standard and keeps it on development restart', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'accomplice-motion-'));
+  const filename = join(root, 'data.sqlite');
+  const mutation = (
+    key: string,
+    value: ConfigRecord['value'],
+  ): MutationRequest => {
+    const params = { namespace: 'ui', key };
+    const body = { value };
+    return {
+      identity: actionIdentity(
+        randomUUID(),
+        routes.putConfig.operationId,
+        params,
+        body,
+      ),
+      input: { route: 'putConfig', params, body },
+      updatedAtMs: 32,
+    };
+  };
+
+  let worker = new DatabaseWorker(
+    { filename, composition: 'standard' },
+    () => {},
+  );
+  try {
+    expect(await worker.ready).toBeUndefined();
+    expect(await worker.list('ui')).toEqual({ ok: true, value: [] });
+    expect(defaultMotionStyle).toBe('slide');
+
+    for (const invalid of [
+      mutation('other', 'calm'),
+      mutation('motion', { mode: 'calm' }),
+    ]) {
+      expect(await worker.mutate(invalid)).toMatchObject({
+        status: 400,
+        body: { error: { code: 'invalid_config' } },
+      });
+    }
+    expect(await worker.list('ui')).toEqual({ ok: true, value: [] });
+    const calm = mutation('motion', 'calm');
+    for (const [index, value] of motionStyle.options.entries()) {
+      const write = value === 'calm' ? calm : mutation('motion', value);
+      expect(await worker.mutate(write)).toMatchObject({
+        status: 200,
+        body: { value, revision: index + 1 },
+      });
+    }
+    await worker.close();
+
+    worker = new DatabaseWorker(
+      { filename, composition: 'development' },
+      () => {},
+    );
+    expect(await worker.ready).toBeUndefined();
+    const saved = {
+      namespace: 'ui',
+      key: 'motion',
+      value: 'calm',
+      revision: 5,
+      updatedAtMs: 32,
+    };
+    expect(await worker.mutate({ ...calm, updatedAtMs: 50 })).toEqual({
+      status: 200,
+      body: saved,
+    });
+    expect(await worker.list('ui')).toEqual({ ok: true, value: [saved] });
+  } finally {
+    await worker.close();
     rmSync(root, { recursive: true, force: true });
   }
 });

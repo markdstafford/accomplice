@@ -1,0 +1,105 @@
+import { eq, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import type { ApplicationDatabase } from './database.js';
+import { configRecords } from './schema/core.js';
+
+export const secretRef = z.strictObject({
+  secretRef: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
+});
+export type SecretRef = z.infer<typeof secretRef>;
+
+const json = z.json();
+type Json = z.infer<typeof json>;
+
+export class NamespaceRegistry {
+  readonly #schemas = new Map<string, z.ZodType>();
+  register(namespace: string, schema: z.ZodType): void {
+    if (this.#schemas.has(namespace))
+      throw new Error('Duplicate configuration namespace');
+    this.#schemas.set(namespace, schema);
+  }
+  get(namespace: string): z.ZodType | undefined {
+    return this.#schemas.get(namespace);
+  }
+}
+
+export interface ConfigRecord {
+  namespace: string;
+  key: string;
+  value: Json;
+  revision: number;
+  updatedAtMs: number;
+}
+
+export type ConfigResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; code: 'unknown_namespace' | 'invalid_config' };
+
+function toRecord(row: typeof configRecords.$inferSelect): ConfigRecord {
+  return {
+    namespace: row.namespace,
+    key: row.key,
+    value: json.parse(JSON.parse(row.valueJson)),
+    revision: row.revision,
+    updatedAtMs: row.updatedAtMs,
+  };
+}
+
+export class ConfigurationStore {
+  constructor(
+    private readonly database: ApplicationDatabase,
+    private readonly registry: NamespaceRegistry,
+  ) {}
+
+  list(namespace: string): ConfigResult<ConfigRecord[]> {
+    if (!this.registry.get(namespace))
+      return { ok: false, code: 'unknown_namespace' };
+    const records = this.database.transaction((db) =>
+      db
+        .select()
+        .from(configRecords)
+        .where(eq(configRecords.namespace, namespace))
+        .orderBy(configRecords.key)
+        .all()
+        .map(toRecord),
+    );
+    return { ok: true, value: records };
+  }
+
+  put(
+    namespace: string,
+    key: string,
+    value: unknown,
+    updatedAtMs: number,
+  ): ConfigResult<ConfigRecord> {
+    const schema = this.registry.get(namespace);
+    if (!schema) return { ok: false, code: 'unknown_namespace' };
+    const parsed = schema.safeParse(value);
+    if (!parsed.success) return { ok: false, code: 'invalid_config' };
+    const validated = json.safeParse(parsed.data);
+    if (!validated.success) return { ok: false, code: 'invalid_config' };
+    const valueJson = JSON.stringify(validated.data);
+    const record = this.database.transaction((db) =>
+      toRecord(
+        db
+          .insert(configRecords)
+          .values({ namespace, key, valueJson, revision: 1, updatedAtMs })
+          .onConflictDoUpdate({
+            target: [configRecords.namespace, configRecords.key],
+            set: {
+              valueJson,
+              updatedAtMs,
+              revision: sql`${configRecords.revision} + 1`,
+            },
+          })
+          .returning()
+          .get(),
+      ),
+    );
+    return { ok: true, value: record };
+  }
+}

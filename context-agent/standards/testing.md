@@ -6,6 +6,11 @@
   project's `src/`. Run a focused suite with `pnpm nx run @accomplice/<project>:test`.
 - Test emitted service behavior with `process.execPath`, not an import of its TypeScript
   source. Assert the complete stdout, stderr, exit status, and a bounded timeout.
+  Do not pass through Nx's `FORCE_COLOR` to children whose stderr must be empty: Node warns
+  when both `FORCE_COLOR` and `NO_COLOR` are set.
+- The built service integration suite needs IPv4 loopback TCP. If port allocation fails
+  with `listen EPERM`, rerun `pnpm nx run @accomplice/service:test --skip-nx-cache` on a runner
+  that permits `127.0.0.1` binds. Injected HTTP or worker tests do not replace that run.
 - Policy cases use `*.ts.fixture` files under the importing project's
   `src/__boundary_fixtures__/`. Keep fixture-only imports out of normal lint, builds,
   type checks, test discovery, and coverage. Run these cases with

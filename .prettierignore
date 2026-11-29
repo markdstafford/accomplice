@@ -15,3 +15,4 @@ lab/
 **/target/
 **/src-tauri/gen/
 pnpm-lock.yaml
+packages/store/migrations/

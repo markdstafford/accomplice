@@ -4,9 +4,24 @@
   "sourceRoot": "packages/store/src",
   "tags": ["scope:service", "layer:platform"],
   "targets": {
-    "build": {},
+    "build": {
+      "inputs": [
+        "production",
+        "^production",
+        {
+          "runtime": "node -p \"process.platform + process.arch\""
+        }
+      ],
+      "options": {
+        "command": "tsc -p tsconfig.build.json && node build-keychain.mjs"
+      }
+    },
     "lint": {},
     "typecheck": {},
-    "test": {}
+    "test": {},
+    "generate-migrations": {
+      "cache": false,
+      "command": "node packages/store/node_modules/drizzle-kit/bin.cjs generate --config packages/store/drizzle.config.ts"
+    }
   }
 }

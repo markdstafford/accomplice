@@ -25,6 +25,7 @@
 | `packages/attention` | `@accomplice/attention` | `scope:service`, `layer:concept`, `concept:attention` | Attention and importance judgments. |
 | `packages/views` | `@accomplice/views` | `scope:service`, `layer:concept`, `concept:views` | View definitions and results. |
 | `tools/boundary-check` | `boundary-check` | `type:tool` | Non-shipping lint policy conformance tests. |
+| `tools/service` | `service` | `type:tool` | Forwards the development launch-agent Nx targets. |
 
 Nx discovers the two apps as applications. Nx 24.1.0 also adds `npm:private` to nodes backed
 by private workspace manifests. This is inferred package metadata, not a configured boundary tag.
@@ -33,8 +34,20 @@ by private workspace manifests. This is inferred package metadata, not a configu
 
 - `nx.json` defines the common targets and named inputs. Project files opt into those targets and
   override web/native commands or test prerequisites where necessary.
-- `apps/service/src/main.ts` compiles to `dist/main.js`. The subprocess test depends on this build
-  and hashes its entry output. It does not import the service entry's source.
+- `apps/service/src/main.ts` and `development.ts` select fixed compositions and call `boot.ts`.
+  `settings.ts` owns launch settings and private paths; `lock.ts` holds the account and data locks.
+  `access.ts` bootstraps and checks the bearer; `app.ts` owns guards, readiness and versioned routes.
+- `apps/service/src/database-client.ts` implements the async facade over `database-protocol.ts`.
+  `database-worker.ts` opens the writer after listen and loads the static namespace composition
+  from `namespaces.ts`. The service tests hash emitted output, including the worker; the process
+  fixture imports emitted boot code and seeds a test-only bearer via IPC.
+- `apps/service/src/launch-agent/` renders and registers the development job. The separate GUI
+  test runs only when enabled in a disposable login account.
+- `packages/contract/src/service.ts` owns the service wire schemas and inferred types.
+  `packages/store/src/database.ts` owns the SQLite connection, synchronous transactions, and
+  migration runner. `src/schema/`, `drizzle.config.ts`, and `migrations/` hold the schema, discovery
+  glob, and migration baseline. `src/configuration.ts` provides the registry and typed record API;
+  `src/secrets.ts` owns the memory and keychain adapters and shared identifiers.
 - `apps/mac/src/index.ts` exports the placeholder React component. Vite builds the web assets.
   The native shell is in `apps/mac/src-tauri`; common commands neither compile nor need it.
   Native Rust checks depend on the Mac web build because Tauri embeds those assets at compile time.
@@ -51,7 +64,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
 - `.github/workflows/ci.yml` runs common and native CI. `tools/project-selected.mjs` validates
   Nx's JSON selection. `tools/build-mac-bundle.mjs` checks the native CLI pin before bundling.
 
-See [commands](commands.md) and [testing](../standards/testing.md).
+See [commands](commands.md), [service storage and local API](service-storage.md), and
+[testing](../standards/testing.md).
 
 ## Local, gitignored working areas
 

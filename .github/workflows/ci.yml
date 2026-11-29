@@ -32,6 +32,16 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - run: pnpm format:check
+      - name: Verify workspace migration baseline
+        shell: bash
+        run: |
+          pnpm nx run @accomplice/store:generate-migrations
+          drift=$(git status --porcelain --untracked-files=all -- packages/store/migrations)
+          if [[ -n "$drift" ]]; then
+            printf '%s\n' "$drift"
+            echo 'Drizzle migration baseline is out of date.'
+            exit 1
+          fi
 
       - name: Find the fallback comparison
         id: fallback
@@ -103,7 +113,7 @@ jobs:
         run: pnpm nx run-many -t build lint typecheck test
 
   native:
-    name: macOS Rust checks
+    name: macOS native checks
     runs-on: macos-latest
     needs: common
     env:
@@ -121,6 +131,8 @@ jobs:
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      - name: Verify native SQLite, service boot, and launch plist
+        run: pnpm nx run-many -t test -p @accomplice/store @accomplice/service
 
       - name: Select native checks
         id: select

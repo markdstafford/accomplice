@@ -1,0 +1,69 @@
+import { z } from 'zod';
+
+export const identifier = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/);
+export const configNamespaceParams = z.strictObject({ namespace: identifier });
+export const configKeyParams = configNamespaceParams.extend({
+  key: identifier,
+});
+export const secretParams = z.strictObject({ name: identifier });
+
+export const configBody = z.strictObject({ value: z.json() });
+export const secretBody = z.strictObject({ value: z.string().min(1) });
+
+export const healthResponse = z.strictObject({
+  status: z.enum(['starting', 'ready']),
+  version: z.string().min(1),
+  database: z.enum(['ok', 'unavailable']),
+});
+export const configRecordResponse = z.strictObject({
+  namespace: identifier,
+  key: identifier,
+  value: z.json(),
+  revision: z.int().positive(),
+  updatedAtMs: z.int(),
+});
+export const configListResponse = z.strictObject({
+  namespace: identifier,
+  records: z.array(configRecordResponse),
+});
+export const secretResponse = z.strictObject({
+  name: identifier,
+  present: z.boolean(),
+});
+export const secretSetResponse = secretResponse.extend({
+  present: z.literal(true),
+});
+export const errorResponse = z.strictObject({
+  error: z.strictObject({
+    code: z.enum([
+      'forbidden',
+      'unauthorized',
+      'starting',
+      'not_found',
+      'reserved_secret',
+      'invalid_request',
+      'invalid_config',
+      'payload_too_large',
+      'unknown_namespace',
+      'storage_unavailable',
+      'internal_error',
+    ]),
+    message: z.string(),
+  }),
+});
+
+export type ConfigNamespaceParams = z.infer<typeof configNamespaceParams>;
+export type ConfigKeyParams = z.infer<typeof configKeyParams>;
+export type SecretParams = z.infer<typeof secretParams>;
+export type ConfigBody = z.infer<typeof configBody>;
+export type SecretBody = z.infer<typeof secretBody>;
+export type HealthResponse = z.infer<typeof healthResponse>;
+export type ConfigRecordResponse = z.infer<typeof configRecordResponse>;
+export type ConfigListResponse = z.infer<typeof configListResponse>;
+export type SecretResponse = z.infer<typeof secretResponse>;
+export type SecretSetResponse = z.infer<typeof secretSetResponse>;
+export type ErrorResponse = z.infer<typeof errorResponse>;

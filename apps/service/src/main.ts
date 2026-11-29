@@ -1,1 +1,3 @@
-console.log('Accomplice service');
+import { runService } from './boot.js';
+
+await runService('standard');

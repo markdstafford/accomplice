@@ -11,11 +11,25 @@
       "dependsOn": ["build"],
       "inputs": [
         "default",
+        "^production",
         "testConfig",
         {
-          "dependentTasksOutputFiles": "**/main.js"
+          "dependentTasksOutputFiles": "**/*",
+          "transitive": true
         }
       ]
+    },
+    "test-gui": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": ["build"],
+      "options": {
+        "cwd": "apps/service",
+        "command": "vitest run --config ../../vitest.config.ts src/launch-agent/launch.int.test.ts",
+        "env": {
+          "ACCOMPLICE_TEST_GUI": "1"
+        }
+      }
     }
   }
 }

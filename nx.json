@@ -17,7 +17,8 @@
       "!{projectRoot}/**/__boundary_fixtures__/**",
       "!{projectRoot}/**/*.test.ts",
       "!{projectRoot}/**/*.test.tsx",
-      "!{projectRoot}/**/*.test-support.ts"
+      "!{projectRoot}/**/*.test-support.ts",
+      "!{projectRoot}/**/*.test-support.mjs"
     ],
     "lintPolicy": [
       "{workspaceRoot}/eslint.config.mjs",

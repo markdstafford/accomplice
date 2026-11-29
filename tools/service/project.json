@@ -1,0 +1,33 @@
+{
+  "name": "service",
+  "projectType": "application",
+  "tags": ["type:tool"],
+  "targets": {
+    "install-agent": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": [
+        {
+          "projects": ["@accomplice/service"],
+          "target": "build"
+        }
+      ],
+      "options": {
+        "command": "node apps/service/dist/launch-agent/cli.js install"
+      }
+    },
+    "uninstall-agent": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": [
+        {
+          "projects": ["@accomplice/service"],
+          "target": "build"
+        }
+      ],
+      "options": {
+        "command": "node apps/service/dist/launch-agent/cli.js uninstall"
+      }
+    }
+  }
+}

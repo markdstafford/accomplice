@@ -1,0 +1,22 @@
+import { NamespaceRegistry, secretRef } from '@accomplice/store';
+import { z } from 'zod';
+
+export type Composition = 'standard' | 'development';
+type Register = (registry: NamespaceRegistry) => void;
+
+function registerDevelopment(registry: NamespaceRegistry): void {
+  registry.register(
+    'dev.test',
+    z.strictObject({ enabled: z.boolean(), credential: secretRef.optional() }),
+  );
+}
+
+export function composeNamespaces(
+  composition: Composition,
+  registrations: readonly Register[] = [],
+): NamespaceRegistry {
+  const registry = new NamespaceRegistry();
+  if (composition === 'development') registerDevelopment(registry);
+  for (const register of registrations) register(registry);
+  return registry;
+}

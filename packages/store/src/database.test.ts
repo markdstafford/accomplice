@@ -1,0 +1,108 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { sql } from 'drizzle-orm';
+import { afterEach, beforeEach, expect, test } from 'vitest';
+import { ApplicationDatabase } from './database.js';
+
+let dir: string;
+let db: ApplicationDatabase;
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'accomplice-store-'));
+  db = new ApplicationDatabase(join(dir, 'db.sqlite'));
+});
+afterEach(() => {
+  db.close();
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('configures the writer and preserves the database identity after reopen', () => {
+  expect(
+    db.transaction((tx) => [
+      tx.get(sql`PRAGMA journal_mode`),
+      tx.get(sql`PRAGMA synchronous`),
+      tx.get(sql`PRAGMA foreign_keys`),
+      tx.get(sql`PRAGMA busy_timeout`),
+    ]),
+  ).toEqual([
+    { journal_mode: 'wal' },
+    { synchronous: 2 },
+    { foreign_keys: 1 },
+    { timeout: 5000 },
+  ]);
+  const identity = () =>
+    db.transaction((tx) => tx.all(sql`SELECT * FROM meta`));
+  db.migrate();
+  const rows = identity();
+  expect(rows).toEqual([
+    { id: 1, database_id: expect.stringMatching(/^[a-f0-9]{32}$/) },
+  ]);
+  db.close();
+  db = new ApplicationDatabase(join(dir, 'db.sqlite'));
+  db.migrate();
+  expect(identity()).toEqual(rows);
+  expect(() =>
+    db.transaction((tx) => tx.run(sql`INSERT INTO meta VALUES(2, 'no')`)),
+  ).toThrow();
+});
+
+test('rolls back a whole pending batch and journal bookkeeping', () => {
+  db.migrate();
+  const last = db.transaction((tx) =>
+    tx.get<{ created_at: number }>(
+      sql`SELECT created_at FROM __drizzle_migrations`,
+    ),
+  )!;
+  mkdirSync(join(dir, 'meta'));
+  writeFileSync(
+    join(dir, 'meta/_journal.json'),
+    JSON.stringify({
+      entries: [
+        { tag: 'one', when: last.created_at + 1 },
+        { tag: 'two', when: last.created_at + 2 },
+      ],
+    }),
+  );
+  writeFileSync(join(dir, 'one.sql'), 'CREATE TABLE rolled_back (id integer);');
+  writeFileSync(join(dir, 'two.sql'), 'INSERT INTO missing_table VALUES (1);');
+  expect(() => db.migrate(dir)).toThrow();
+  expect(
+    db.transaction((tx) =>
+      tx.get(sql`SELECT name FROM sqlite_master WHERE name = 'rolled_back'`),
+    ),
+  ).toBeUndefined();
+  expect(
+    db.transaction((tx) =>
+      tx.all(sql`SELECT created_at FROM __drizzle_migrations`),
+    ),
+  ).toEqual([last]);
+});
+
+test('rejects async callbacks without calling them and rolls back returned thenables', () => {
+  db.transaction((tx) => tx.run(sql`CREATE TABLE example (id integer)`));
+  let called = false;
+  expect(() => {
+    // @ts-expect-error Async callbacks are forbidden at the type boundary too.
+    db.transaction(async () => {
+      called = true;
+    });
+  }).toThrow('must be synchronous');
+  expect(called).toBe(false);
+  expect(() => {
+    // @ts-expect-error Promise-returning callbacks are not permitted either.
+    db.transaction(() => Promise.resolve(42));
+  }).toThrow('must be synchronous');
+  expect(() =>
+    db.transaction((tx): unknown => {
+      tx.run(sql`INSERT INTO example VALUES (1)`);
+      return {
+        then() {
+          throw new Error('must not be invoked');
+        },
+      };
+    }),
+  ).toThrow('must be synchronous');
+  expect(db.transaction((tx) => tx.all(sql`SELECT * FROM example`))).toEqual(
+    [],
+  );
+});

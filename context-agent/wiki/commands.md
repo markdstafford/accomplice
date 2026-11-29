@@ -1,10 +1,10 @@
-# Scaffold commands
+# Workspace commands
 
 ## Common (Linux and macOS)
 
 Install the exact Node version in `.node-version` and the exact pnpm release in
-`package.json#packageManager`. No Rust, service instance, database, or application credentials
-are needed. From the repository root:
+`package.json#packageManager`. No Rust, pre-existing service, database, or application credentials
+are needed. On macOS the service build uses the Xcode Command Line Tools. From the repository root:
 
 ```sh
 pnpm install --frozen-lockfile
@@ -15,7 +15,7 @@ pnpm format:check
 `pnpm build`, `pnpm lint`, `pnpm typecheck`, and `pnpm test` run their targets across the
 workspace. `pnpm test` alone builds the service executable and the SDK's referenced contract as
 needed. Use `pnpm format` to apply Prettier to managed files. Use `pnpm nx graph` to inspect the
-18 nodes and their tags, or `pnpm nx graph --file=graph.json` to write the graph to a local file.
+projects and their tags, or `pnpm nx graph --file=graph.json` to write the graph to a local file.
 Remove that file when done.
 
 ```sh
@@ -26,8 +26,88 @@ pnpm nx run boundary-check:test
 
 PR CI checks the comparison from `nrwl/nx-set-shas`, with a PR merge-base fallback, and
 runs boundary checks even if Nx did not select the tool. Main CI runs the full common target
-set. The macOS job shares the comparison and skips Rust setup unless Nx selects the Mac
-project. The initial push with no previous main commit runs Rust checks directly.
+set. Common CI runs migration generation before affected selection, even for higher-layer
+schema changes. The macOS job runs backend tests including `plutil -lint`, shares the comparison,
+and skips Rust setup unless Nx selects the Mac project. The initial push with no previous main
+commit runs Rust checks directly.
+
+## Per-user service
+
+```sh
+pnpm nx run @accomplice/service:build
+node apps/service/dist/main.js
+pnpm nx run @accomplice/store:test
+pnpm nx run @accomplice/service:test
+```
+
+Run the foreground entry for debugging only, with the launch agent stopped. The supported
+settings are `ACCOMPLICE_DATA_DIR` (default `~/Library/Application Support/Accomplice/`),
+`ACCOMPLICE_PORT` (default `43127`), `ACCOMPLICE_LOG_LEVEL` (default `info`), and
+`ACCOMPLICE_SECRET_STORE` (default `keychain`, or `memory` for tests and CI).
+The development entry is `apps/service/dist/development.js`; only it registers `dev.test`.
+Memory contents and bearer do not survive a process restart. The effective account's lock
+is always under the standard Accomplice directory, even with a data override.
+
+In a logged-in macOS GUI session, install the development agent (use keychain mode):
+
+```sh
+pnpm nx run service:install-agent
+launchctl kickstart -k "gui/$(id -u)/com.accomplice.service.dev"
+pnpm nx run service:uninstall-agent
+```
+
+The install snapshots the validated launch settings into the plist.
+`SIGTERM` and `SIGINT` exit 0 after draining; the agent stays registered but down.
+`kickstart` starts it again. `SIGKILL` or any unsuccessful exit (including lock contention,
+exit 2) restarts a registered agent under launchd's throttle policy. A hand-started duplicate
+is not supervised. Uninstall unregisters the agent and removes the plist, but leaves
+settings, logs, and keychain items in place. Never delete lock files to stop a service.
+
+Check health without exposing the bearer to shell arguments, environment, or output.
+Use the installed port if it differs from the default. This script requires a built
+store and a keychain item readable by the same user:
+
+```sh
+node --input-type=module - <<'JS'
+import { KeychainSecretStore, LOCAL_ACCESS_ITEM } from './packages/store/dist/index.js';
+try {
+  const bearer = await new KeychainSecretStore().get(LOCAL_ACCESS_ITEM);
+  if (!bearer) throw new Error();
+  const port = Number(process.env.ACCOMPLICE_PORT ?? 43127);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error();
+  const result = await fetch(`http://127.0.0.1:${port}/health`, {
+    headers: { authorization: `Bearer ${bearer}` },
+  });
+  const { status, database, version } = await result.json();
+  console.log(result.status, { status, database, version });
+} catch {
+  console.error('Could not check service health');
+  process.exitCode = 1;
+}
+JS
+```
+
+An unauthenticated `curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:43127/health`
+returns `401` when the listener is present. Inspect the private `service.log` in the data
+directory for fixed startup stages. The launch agent directs its stdout and stderr to
+`launch-agent.stdout.log` and `launch-agent.stderr.log` there. Do not dump keychain values.
+
+Run the actual launchd and keychain restart suite only in a disposable logged-in macOS
+account with no existing Accomplice launch agent or local access keychain item:
+
+```sh
+pnpm nx run @accomplice/service:test-gui
+```
+
+### Migrations
+
+After a schema change, generate and inspect the SQL and journal/snapshot metadata together.
+With a clean committed baseline, generation must leave all migration files unchanged:
+
+```sh
+pnpm nx run @accomplice/store:generate-migrations
+test -z "$(git status --porcelain --untracked-files=all -- packages/store/migrations)"
+```
 
 ## Native (macOS only)
 

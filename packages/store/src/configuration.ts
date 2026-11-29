@@ -1,6 +1,6 @@
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import type { ApplicationDatabase } from './database.js';
+import type { ApplicationDatabase, DatabaseTransaction } from './database.js';
 import { configRecords } from './schema/core.js';
 
 export const secretRef = z.strictObject({
@@ -76,6 +76,19 @@ export class ConfigurationStore {
     value: unknown,
     updatedAtMs: number,
   ): ConfigResult<ConfigRecord> {
+    return this.database.transaction((tx) =>
+      this.putInTransaction(tx, namespace, key, value, updatedAtMs),
+    );
+  }
+
+  putInTransaction(
+    tx: DatabaseTransaction,
+    namespace: string,
+    key: string,
+    value: unknown,
+    updatedAtMs: number,
+  ): ConfigResult<ConfigRecord> {
+    const db = this.database.requireTransaction(tx);
     const schema = this.registry.get(namespace);
     if (!schema) return { ok: false, code: 'unknown_namespace' };
     const parsed = schema.safeParse(value);
@@ -83,22 +96,20 @@ export class ConfigurationStore {
     const validated = json.safeParse(parsed.data);
     if (!validated.success) return { ok: false, code: 'invalid_config' };
     const valueJson = JSON.stringify(validated.data);
-    const record = this.database.transaction(({ db }) =>
-      toRecord(
-        db
-          .insert(configRecords)
-          .values({ namespace, key, valueJson, revision: 1, updatedAtMs })
-          .onConflictDoUpdate({
-            target: [configRecords.namespace, configRecords.key],
-            set: {
-              valueJson,
-              updatedAtMs,
-              revision: sql`${configRecords.revision} + 1`,
-            },
-          })
-          .returning()
-          .get(),
-      ),
+    const record = toRecord(
+      db
+        .insert(configRecords)
+        .values({ namespace, key, valueJson, revision: 1, updatedAtMs })
+        .onConflictDoUpdate({
+          target: [configRecords.namespace, configRecords.key],
+          set: {
+            valueJson,
+            updatedAtMs,
+            revision: sql`${configRecords.revision} + 1`,
+          },
+        })
+        .returning()
+        .get(),
     );
     return { ok: true, value: record };
   }

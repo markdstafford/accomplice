@@ -1,3 +1,5 @@
+import type { ConfigRecord } from '@accomplice/store';
+import type { MutationRequest } from './actions.js';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -41,28 +43,40 @@ test('the built worker waits for migration, validates writes, and preserves revi
       code: 'unknown_namespace',
     });
     const value = { enabled: true, credential: { secretRef: 'test' } };
-    const expected = {
-      ok: true,
-      value: {
-        namespace: 'dev.test',
-        key: 'one',
-        value,
-        revision: 1,
-        updatedAtMs: 32,
-      },
+    const saved = {
+      namespace: 'dev.test',
+      key: 'one',
+      value,
+      revision: 1,
+      updatedAtMs: 32,
     };
-    expect(await worker.put('dev.test', 'one', value, 32)).toEqual(expected);
+    const mutation = (
+      value: ConfigRecord['value'],
+      identity: string,
+      at: number,
+    ): MutationRequest => ({
+      identity: { identity, requestHash: identity, route: 'putConfig' },
+      input: {
+        route: 'putConfig',
+        params: { namespace: 'dev.test', key: 'one' },
+        body: { value },
+      },
+      updatedAtMs: at,
+    });
+    const original = mutation(value, 'first-request', 32);
+    expect(await worker.mutate(original)).toEqual({ status: 200, body: saved });
     expect(
-      await worker.put(
-        'dev.test',
-        'one',
-        {
-          enabled: true,
-          credential: 'synthetic-private-value',
-        },
-        33,
+      await worker.mutate(
+        mutation(
+          { enabled: true, credential: 'synthetic-private-value' },
+          'invalid',
+          33,
+        ),
       ),
-    ).toEqual({ ok: false, code: 'invalid_config' });
+    ).toMatchObject({
+      status: 400,
+      body: { error: { code: 'invalid_config' } },
+    });
     await worker.close();
 
     worker = new DatabaseWorker(
@@ -70,9 +84,13 @@ test('the built worker waits for migration, validates writes, and preserves revi
       onExit,
     );
     expect(await worker.ready).toBeUndefined();
+    expect(await worker.mutate({ ...original, updatedAtMs: 500 })).toEqual({
+      status: 200,
+      body: saved,
+    });
     expect(await worker.list('dev.test')).toEqual({
       ok: true,
-      value: [expected.value],
+      value: [saved],
     });
     expect(crashed).toBe(false);
   } finally {

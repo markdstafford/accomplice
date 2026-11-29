@@ -35,6 +35,9 @@ export function renderPlist(
     ACCOMPLICE_PORT: String(settings.port),
     ACCOMPLICE_LOG_LEVEL: settings.logLevel,
     ACCOMPLICE_SECRET_STORE: settings.secretStore,
+    ACCOMPLICE_DEV_FIXTURES: settings.devFixtures ? '1' : '0',
+    ACCOMPLICE_STREAM_REPLAY_LIMIT: String(settings.replayLimit),
+    ACCOMPLICE_ACTION_RECEIPT_RETENTION_MS: String(settings.receiptRetentionMs),
   };
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

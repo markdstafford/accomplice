@@ -1,0 +1,1490 @@
+{
+  "version": "6",
+  "dialect": "sqlite",
+  "id": "7288dfc7-1c83-4004-9c00-d017018a2e1b",
+  "prevId": "dd08bc8f-a27e-46a1-90aa-704a28728b00",
+  "tables": {
+    "action_requests": {
+      "name": "action_requests",
+      "columns": {
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "identity": {
+          "name": "identity",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "route": {
+          "name": "route",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "request_hash": {
+          "name": "request_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "response_status": {
+          "name": "response_status",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "response_body_json": {
+          "name": "response_body_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "recorded_at_ms": {
+          "name": "recorded_at_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "action_requests_recorded_at": {
+          "name": "action_requests_recorded_at",
+          "columns": [
+            "recorded_at_ms"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "action_requests_scope_identity_pk": {
+          "columns": [
+            "scope",
+            "identity"
+          ],
+          "name": "action_requests_scope_identity_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "change_log": {
+      "name": "change_log",
+      "columns": {
+        "position": {
+          "name": "position",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "committed_at": {
+          "name": "committed_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "subject_kind": {
+          "name": "subject_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "subject_id": {
+          "name": "subject_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "view_hints": {
+          "name": "view_hints",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "withdrawal": {
+          "name": "withdrawal",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "requires_resnapshot": {
+          "name": "requires_resnapshot",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "data": {
+          "name": "data",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "change_log_resnapshot_position": {
+          "name": "change_log_resnapshot_position",
+          "columns": [
+            "requires_resnapshot",
+            "position"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "change_log_positive_position": {
+          "name": "change_log_positive_position",
+          "value": "\"change_log\".\"position\" > 0"
+        },
+        "change_log_withdrawal_bool": {
+          "name": "change_log_withdrawal_bool",
+          "value": "\"change_log\".\"withdrawal\" IN (0, 1)"
+        },
+        "change_log_resnapshot_bool": {
+          "name": "change_log_resnapshot_bool",
+          "value": "\"change_log\".\"requires_resnapshot\" IN (0, 1)"
+        },
+        "change_log_data_object": {
+          "name": "change_log_data_object",
+          "value": "json_type(\"change_log\".\"data\") = 'object'"
+        },
+        "change_log_view_hints_array": {
+          "name": "change_log_view_hints_array",
+          "value": "\"change_log\".\"view_hints\" IS NULL OR json_type(\"change_log\".\"view_hints\") = 'array'"
+        }
+      }
+    },
+    "config_records": {
+      "name": "config_records",
+      "columns": {
+        "namespace": {
+          "name": "namespace",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "value_json": {
+          "name": "value_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at_ms": {
+          "name": "updated_at_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "config_records_namespace_key_pk": {
+          "columns": [
+            "namespace",
+            "key"
+          ],
+          "name": "config_records_namespace_key_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "config_valid_json": {
+          "name": "config_valid_json",
+          "value": "json_valid(\"config_records\".\"value_json\")"
+        },
+        "config_positive_revision": {
+          "name": "config_positive_revision",
+          "value": "\"config_records\".\"revision\" >= 1"
+        }
+      }
+    },
+    "job_attempts": {
+      "name": "job_attempts",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "job_id": {
+          "name": "job_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "started": {
+          "name": "started",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "finished": {
+          "name": "finished",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "error": {
+          "name": "error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "job_attempts_job_history": {
+          "name": "job_attempts_job_history",
+          "columns": [
+            "job_id",
+            "started"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "job_attempts_job_id_jobs_id_fk": {
+          "name": "job_attempts_job_id_jobs_id_fk",
+          "tableFrom": "job_attempts",
+          "tableTo": "jobs",
+          "columnsFrom": [
+            "job_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "job_attempts_finished_outcome": {
+          "name": "job_attempts_finished_outcome",
+          "value": "(\"job_attempts\".\"finished\" IS NULL) = (\"job_attempts\".\"outcome\" IS NULL)"
+        }
+      }
+    },
+    "jobs": {
+      "name": "jobs",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "type": {
+          "name": "type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "key": {
+          "name": "key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "payload": {
+          "name": "payload",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "priority_class": {
+          "name": "priority_class",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "base_priority": {
+          "name": "base_priority",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "run_after": {
+          "name": "run_after",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "first_triggered_at": {
+          "name": "first_triggered_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "max_wait_until": {
+          "name": "max_wait_until",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "last_trigger_seq": {
+          "name": "last_trigger_seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "not_before": {
+          "name": "not_before",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "current_attempt_id": {
+          "name": "current_attempt_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "lease_expires_at": {
+          "name": "lease_expires_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "blocked_reason": {
+          "name": "blocked_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "last_error": {
+          "name": "last_error",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "execution_mode": {
+          "name": "execution_mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "jobs_pending_key": {
+          "name": "jobs_pending_key",
+          "columns": [
+            "key"
+          ],
+          "isUnique": true,
+          "where": "\"jobs\".\"state\" = 'pending'"
+        },
+        "jobs_running_key": {
+          "name": "jobs_running_key",
+          "columns": [
+            "key"
+          ],
+          "isUnique": true,
+          "where": "\"jobs\".\"state\" = 'running'"
+        },
+        "jobs_pending_due": {
+          "name": "jobs_pending_due",
+          "columns": [
+            "max(run_after, not_before)"
+          ],
+          "isUnique": false,
+          "where": "\"jobs\".\"state\" = 'pending'"
+        },
+        "jobs_running_expiry": {
+          "name": "jobs_running_expiry",
+          "columns": [
+            "lease_expires_at"
+          ],
+          "isUnique": false,
+          "where": "\"jobs\".\"state\" = 'running'"
+        },
+        "jobs_block_reason": {
+          "name": "jobs_block_reason",
+          "columns": [
+            "blocked_reason"
+          ],
+          "isUnique": false,
+          "where": "\"jobs\".\"state\" = 'blocked'"
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "jobs_payload_json": {
+          "name": "jobs_payload_json",
+          "value": "json_valid(\"jobs\".\"payload\")"
+        },
+        "jobs_state": {
+          "name": "jobs_state",
+          "value": "\"jobs\".\"state\" IN ('pending', 'running', 'blocked', 'done', 'dead')"
+        },
+        "jobs_class": {
+          "name": "jobs_class",
+          "value": "\"jobs\".\"priority_class\" IN ('live', 'user-visible', 'normal', 'background')"
+        },
+        "jobs_attempt_count": {
+          "name": "jobs_attempt_count",
+          "value": "\"jobs\".\"attempts\" >= 0"
+        },
+        "jobs_claim_fields": {
+          "name": "jobs_claim_fields",
+          "value": "(\"jobs\".\"state\" = 'running') = (\"jobs\".\"current_attempt_id\" IS NOT NULL)\n    AND (\"jobs\".\"state\" = 'running') = (\"jobs\".\"lease_expires_at\" IS NOT NULL)"
+        },
+        "jobs_block_field": {
+          "name": "jobs_block_field",
+          "value": "(\"jobs\".\"state\" = 'blocked') = (\"jobs\".\"blocked_reason\" IS NOT NULL)"
+        },
+        "jobs_mode": {
+          "name": "jobs_mode",
+          "value": "\"jobs\".\"execution_mode\" IN ('handler', 'reconcile')"
+        }
+      }
+    },
+    "material_state": {
+      "name": "material_state",
+      "columns": {
+        "material_ref": {
+          "name": "material_ref",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "current_version": {
+          "name": "current_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "deleted": {
+          "name": "deleted",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "accessible": {
+          "name": "accessible",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "access_epoch": {
+          "name": "access_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "content_version": {
+          "name": "content_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "material_access_contract": {
+          "name": "material_access_contract",
+          "value": "deleted IN (0,1) AND accessible IN (0,1)\n    AND (deleted = 0 OR accessible = 0)\n    AND access_epoch BETWEEN 0 AND 9007199254740991\n    AND (current_version IS NULL OR current_version BETWEEN 0 AND 9007199254740991)\n    AND ((substr(material_ref,1,9) = 'property:' AND content_version IS NOT NULL AND content_version BETWEEN 0 AND 9007199254740991)\n      OR (substr(material_ref,1,9) <> 'property:' AND content_version IS NULL))"
+        }
+      }
+    },
+    "meta": {
+      "name": "meta",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "database_id": {
+          "name": "database_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "change_log_head": {
+          "name": "change_log_head",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "change_log_oldest_retained": {
+          "name": "change_log_oldest_retained",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 1
+        },
+        "change_log_last_committed_at": {
+          "name": "change_log_last_committed_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "job_trigger_seq": {
+          "name": "job_trigger_seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        },
+        "job_unblock_seq": {
+          "name": "job_unblock_seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
+        }
+      },
+      "indexes": {
+        "meta_database_id_unique": {
+          "name": "meta_database_id_unique",
+          "columns": [
+            "database_id"
+          ],
+          "isUnique": true
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "meta_singleton": {
+          "name": "meta_singleton",
+          "value": "\"meta\".\"id\" = 1"
+        },
+        "meta_log_head": {
+          "name": "meta_log_head",
+          "value": "typeof(\"meta\".\"change_log_head\") = 'integer' AND \"meta\".\"change_log_head\" >= 0"
+        },
+        "meta_log_oldest": {
+          "name": "meta_log_oldest",
+          "value": "typeof(\"meta\".\"change_log_oldest_retained\") = 'integer' AND \"meta\".\"change_log_oldest_retained\" >= 1"
+        },
+        "meta_log_timestamp": {
+          "name": "meta_log_timestamp",
+          "value": "typeof(\"meta\".\"change_log_last_committed_at\") = 'integer' AND \"meta\".\"change_log_last_committed_at\" >= 0"
+        },
+        "meta_job_trigger": {
+          "name": "meta_job_trigger",
+          "value": "typeof(\"meta\".\"job_trigger_seq\") = 'integer' AND \"meta\".\"job_trigger_seq\" >= 0"
+        },
+        "meta_job_unblock": {
+          "name": "meta_job_unblock",
+          "value": "typeof(\"meta\".\"job_unblock_seq\") = 'integer' AND \"meta\".\"job_unblock_seq\" >= 0"
+        }
+      }
+    },
+    "property_name_evidence": {
+      "name": "property_name_evidence",
+      "columns": {
+        "projection_id": {
+          "name": "projection_id",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "material_ref": {
+          "name": "material_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "observed_version": {
+          "name": "observed_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "access_epoch": {
+          "name": "access_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "property_name_evidence_reverse": {
+          "name": "property_name_evidence_reverse",
+          "columns": [
+            "material_ref"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "property_name_evidence_projection_id_property_projections_id_fk": {
+          "name": "property_name_evidence_projection_id_property_projections_id_fk",
+          "tableFrom": "property_name_evidence",
+          "tableTo": "property_projections",
+          "columnsFrom": [
+            "projection_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "property_name_evidence_projection_id_material_ref_pk": {
+          "columns": [
+            "projection_id",
+            "material_ref"
+          ],
+          "name": "property_name_evidence_projection_id_material_ref_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "property_name_evidence_contract": {
+          "name": "property_name_evidence_contract",
+          "value": "observed_version BETWEEN 0 AND 9007199254740991\n    AND access_epoch BETWEEN 0 AND 9007199254740991"
+        }
+      }
+    },
+    "property_projections": {
+      "name": "property_projections",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": true
+        },
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "property_ref": {
+          "name": "property_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "value_version": {
+          "name": "value_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "kind": {
+          "name": "kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "evidence_count": {
+          "name": "evidence_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "property_projection_identity": {
+          "name": "property_projection_identity",
+          "columns": [
+            "scope",
+            "property_ref"
+          ],
+          "isUnique": true
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "property_projection_contract": {
+          "name": "property_projection_contract",
+          "value": "scope IN ('shared','personal') AND kind IN ('text','name')\n    AND value_version BETWEEN 1 AND 9007199254740991\n    AND ((kind = 'text' AND evidence_count = 0) OR (kind = 'name' AND evidence_count > 0))"
+        }
+      }
+    },
+    "property_provenance": {
+      "name": "property_provenance",
+      "columns": {
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "property_ref": {
+          "name": "property_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "value_version": {
+          "name": "value_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "slot": {
+          "name": "slot",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "origin": {
+          "name": "origin",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "details": {
+          "name": "details",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "computed_at": {
+          "name": "computed_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "support_count": {
+          "name": "support_count",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "property_provenance_scope_property_ref_value_version_slot_pk": {
+          "columns": [
+            "scope",
+            "property_ref",
+            "value_version",
+            "slot"
+          ],
+          "name": "property_provenance_scope_property_ref_value_version_slot_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "property_provenance_contract": {
+          "name": "property_provenance_contract",
+          "value": "scope IN ('shared','personal') AND slot IN ('base','correction')\n    AND origin IN ('source','rule','model','user')\n    AND (slot <> 'correction' OR (scope = 'personal' AND origin = 'user'))\n    AND value_version BETWEEN 1 AND 9007199254740991 AND support_count > 0\n    AND ((details IS NULL AND computed_at IS NULL) OR json_valid(details))"
+        }
+      }
+    },
+    "property_values_personal": {
+      "name": "property_values_personal",
+      "columns": {
+        "item_kind": {
+          "name": "item_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "item_id": {
+          "name": "item_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "property_name": {
+          "name": "property_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "pending_reason": {
+          "name": "pending_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "value_json": {
+          "name": "value_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "stale": {
+          "name": "stale",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "value_version": {
+          "name": "value_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "computed_at": {
+          "name": "computed_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "computation_seq": {
+          "name": "computation_seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "base_suppressed": {
+          "name": "base_suppressed",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "user_value_json": {
+          "name": "user_value_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "user_set_at": {
+          "name": "user_set_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "user_note": {
+          "name": "user_note",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "user_suppressed": {
+          "name": "user_suppressed",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "property_values_personal_item_kind_item_id_property_name_pk": {
+          "columns": [
+            "item_kind",
+            "item_id",
+            "property_name"
+          ],
+          "name": "property_values_personal_item_kind_item_id_property_name_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "property_state": {
+          "name": "property_state",
+          "value": "state IN ('pending','empty','set')\n    AND ((state = 'pending' AND pending_reason IS NOT NULL AND pending_reason IN ('never-computed','withdrawn') AND stale = 0 AND computed_at IS NULL AND base_suppressed = 0)\n      OR (state <> 'pending' AND pending_reason IS NULL))\n    AND ((state = 'set' AND value_json IS NOT NULL AND json_valid(value_json))\n      OR (state <> 'set' AND value_json IS NULL))"
+        },
+        "property_flags": {
+          "name": "property_flags",
+          "value": "stale IN (0,1) AND base_suppressed IN (0,1)"
+        },
+        "property_versions": {
+          "name": "property_versions",
+          "value": "value_version BETWEEN 1 AND 9007199254740991 AND\n    (computation_seq IS NULL OR computation_seq BETWEEN 1 AND 9007199254740991)"
+        },
+        "property_correction": {
+          "name": "property_correction",
+          "value": "user_suppressed IN (0,1) AND\n    ((user_set_at IS NULL AND user_value_json IS NULL AND user_note IS NULL AND user_suppressed = 0)\n      OR (user_set_at IS NOT NULL AND user_value_json IS NOT NULL AND json_valid(user_value_json)))"
+        }
+      }
+    },
+    "property_values_shared": {
+      "name": "property_values_shared",
+      "columns": {
+        "item_kind": {
+          "name": "item_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "item_id": {
+          "name": "item_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "property_name": {
+          "name": "property_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "state": {
+          "name": "state",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "pending_reason": {
+          "name": "pending_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "value_json": {
+          "name": "value_json",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "stale": {
+          "name": "stale",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "value_version": {
+          "name": "value_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "computed_at": {
+          "name": "computed_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "computation_seq": {
+          "name": "computation_seq",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "base_suppressed": {
+          "name": "base_suppressed",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "property_values_shared_item_kind_item_id_property_name_pk": {
+          "columns": [
+            "item_kind",
+            "item_id",
+            "property_name"
+          ],
+          "name": "property_values_shared_item_kind_item_id_property_name_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "property_state": {
+          "name": "property_state",
+          "value": "state IN ('pending','empty','set')\n    AND ((state = 'pending' AND pending_reason IS NOT NULL AND pending_reason IN ('never-computed','withdrawn') AND stale = 0 AND computed_at IS NULL AND base_suppressed = 0)\n      OR (state <> 'pending' AND pending_reason IS NULL))\n    AND ((state = 'set' AND value_json IS NOT NULL AND json_valid(value_json))\n      OR (state <> 'set' AND value_json IS NULL))"
+        },
+        "property_flags": {
+          "name": "property_flags",
+          "value": "stale IN (0,1) AND base_suppressed IN (0,1)"
+        },
+        "property_versions": {
+          "name": "property_versions",
+          "value": "value_version BETWEEN 1 AND 9007199254740991 AND\n    (computation_seq IS NULL OR computation_seq BETWEEN 1 AND 9007199254740991)"
+        }
+      }
+    },
+    "scratch_items": {
+      "name": "scratch_items",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "rank": {
+          "name": "rank",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "visible": {
+          "name": "visible",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "scratch_items_visible_rank_id": {
+          "name": "scratch_items_visible_rank_id",
+          "columns": [
+            "visible",
+            "rank",
+            "id"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "scratch_visible_bool": {
+          "name": "scratch_visible_bool",
+          "value": "\"scratch_items\".\"visible\" IN (0, 1)"
+        }
+      }
+    },
+    "secret_bindings": {
+      "name": "secret_bindings",
+      "columns": {
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "slot": {
+          "name": "slot",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "secret_bindings_slot": {
+          "name": "secret_bindings_slot",
+          "columns": [
+            "slot"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "secret_bindings_slot_secret_slots_slot_fk": {
+          "name": "secret_bindings_slot_secret_slots_slot_fk",
+          "tableFrom": "secret_bindings",
+          "tableTo": "secret_slots",
+          "columnsFrom": [
+            "slot"
+          ],
+          "columnsTo": [
+            "slot"
+          ],
+          "onDelete": "no action",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "secret_bindings_scope_name_pk": {
+          "columns": [
+            "scope",
+            "name"
+          ],
+          "name": "secret_bindings_scope_name_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "secret_legacy_cleanup": {
+      "name": "secret_legacy_cleanup",
+      "columns": {
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {
+        "secret_legacy_cleanup_scope_name_pk": {
+          "columns": [
+            "scope",
+            "name"
+          ],
+          "name": "secret_legacy_cleanup_scope_name_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "secret_slots": {
+      "name": "secret_slots",
+      "columns": {
+        "slot": {
+          "name": "slot",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "created_at_ms": {
+          "name": "created_at_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {}
+    },
+    "supporting_material": {
+      "name": "supporting_material",
+      "columns": {
+        "scope": {
+          "name": "scope",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "property_ref": {
+          "name": "property_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "value_version": {
+          "name": "value_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "slot": {
+          "name": "slot",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "material_ref": {
+          "name": "material_ref",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "role": {
+          "name": "role",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "observed_version": {
+          "name": "observed_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "content_version": {
+          "name": "content_version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "access_epoch": {
+          "name": "access_epoch",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {
+        "supporting_material_reverse": {
+          "name": "supporting_material_reverse",
+          "columns": [
+            "material_ref",
+            "role"
+          ],
+          "isUnique": false
+        }
+      },
+      "foreignKeys": {
+        "supporting_material_scope_property_ref_value_version_slot_property_provenance_scope_property_ref_value_version_slot_fk": {
+          "name": "supporting_material_scope_property_ref_value_version_slot_property_provenance_scope_property_ref_value_version_slot_fk",
+          "tableFrom": "supporting_material",
+          "tableTo": "property_provenance",
+          "columnsFrom": [
+            "scope",
+            "property_ref",
+            "value_version",
+            "slot"
+          ],
+          "columnsTo": [
+            "scope",
+            "property_ref",
+            "value_version",
+            "slot"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {
+        "supporting_material_scope_property_ref_value_version_slot_material_ref_role_observed_version_access_epoch_pk": {
+          "columns": [
+            "scope",
+            "property_ref",
+            "value_version",
+            "slot",
+            "material_ref",
+            "role",
+            "observed_version",
+            "access_epoch"
+          ],
+          "name": "supporting_material_scope_property_ref_value_version_slot_material_ref_role_observed_version_access_epoch_pk"
+        }
+      },
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "property_support_contract": {
+          "name": "property_support_contract",
+          "value": "role IN ('direct','inherited-access','withdrawn-hint')\n    AND observed_version BETWEEN 0 AND 9007199254740991\n    AND access_epoch BETWEEN 0 AND 9007199254740991\n    AND (content_version IS NULL OR content_version BETWEEN 0 AND 9007199254740991)"
+        }
+      }
+    }
+  },
+  "views": {},
+  "enums": {},
+  "_meta": {
+    "schemas": {},
+    "tables": {},
+    "columns": {}
+  },
+  "internal": {
+    "indexes": {
+      "jobs_pending_due": {
+        "columns": {
+          "max(run_after, not_before)": {
+            "isExpression": true
+          }
+        }
+      }
+    }
+  }
+}

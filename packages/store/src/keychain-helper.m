@@ -1,29 +1,56 @@
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 // Password bytes travel only through the private pipes; stderr never contains
 // Security.framework details. Only errSecItemNotFound maps to "missing".
 int main(int argc, const char *argv[]) {
   @autoreleasepool {
-    if (argc != 4) return 1;
-    if (SecKeychainSetUserInteractionAllowed(false) != errSecSuccess) return 1;
+    if (argc < 4) return 1;
     NSString *operation = @(argv[1]);
+    BOOL staging = [operation isEqualToString:@"stage"];
+    BOOL retiring = [operation isEqualToString:@"retire"];
+    if (staging || retiring) {
+      if (argc != 5) return 1;
+      int guard = open(argv[4], O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, 0600);
+      struct stat info;
+      if (guard < 0 || fstat(guard, &info) != 0 || !S_ISREG(info.st_mode) ||
+          info.st_uid != geteuid() || (info.st_mode & 077) != 0 ||
+          flock(guard, LOCK_EX | LOCK_NB) != 0) return 1;
+      // Never release the fence until the Keychain operation has finished.
+      // The descriptor is closed by the OS on process exit.
+    } else if (argc != 4) return 1;
+    if (SecKeychainSetUserInteractionAllowed(false) != errSecSuccess) return 1;
     NSDictionary *query = @{
       (__bridge id)kSecClass: (__bridge id)kSecClassGenericPassword,
       (__bridge id)kSecAttrService: @(argv[2]),
       (__bridge id)kSecAttrAccount: @(argv[3])
     };
     OSStatus status;
-    if ([operation isEqualToString:@"set"]) {
+    if (staging || [operation isEqualToString:@"set"]) {
+      if (staging) {
+        // A retired service cannot feed a stage helper that acquires the fence late.
+        unsigned char ready = 1;
+        if (write(STDOUT_FILENO, &ready, 1) != 1) return 1;
+      }
       NSData *data = [[NSFileHandle fileHandleWithStandardInput] readDataToEndOfFile];
+      if (staging && data.length == 0) return 1;
       NSDictionary *attributes = @{(__bridge id)kSecValueData: data};
+      if (staging) {
+        NSMutableDictionary *item = [query mutableCopy];
+        [item addEntriesFromDictionary:attributes];
+        return SecItemAdd((__bridge CFDictionaryRef)item, NULL) == errSecSuccess ? 0 : 1;
+      }
       status = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)attributes);
       if (status == errSecItemNotFound) {
         NSMutableDictionary *item = [query mutableCopy];
         [item addEntriesFromDictionary:attributes];
         status = SecItemAdd((__bridge CFDictionaryRef)item, NULL);
       }
-    } else if ([operation isEqualToString:@"delete"]) {
+    } else if (retiring || [operation isEqualToString:@"delete"]) {
       status = SecItemDelete((__bridge CFDictionaryRef)query);
     } else if ([operation isEqualToString:@"has"] || [operation isEqualToString:@"get"]) {
       NSMutableDictionary *match = [query mutableCopy];

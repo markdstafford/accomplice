@@ -14,8 +14,9 @@
   `async` callback, return a thenable, or schedule database work after returning
   from the callback. Writes made before a thenable is detected roll back. Use `tx.db` for
   synchronous Drizzle access. Commit signals run outside the transaction in writer order.
-- The first migration creates `meta` (including the persistent database ID)
-  and `config_records`. The second adds the change log, job metadata, jobs, and attempt history.
+- The first migration creates `meta` and `config_records`; the second adds the
+  change log and jobs. `0002` adds the properties core tables; `0003` adds receipts
+  and scratch; `0004` adds secret slot, binding, and legacy cleanup metadata.
   The pending SQL batch and migration bookkeeping share
   one transaction. The migration directory sits beside `dist/` in the store
   package, not relative to the launch directory.
@@ -23,9 +24,47 @@
   Mark the slots with `secretRef` and persist only `{ secretRef: "<name>" }`,
   without resolving references or requiring the named secret to exist.
   Only development composition registers `dev.test`.
-- `PUT` bumps the revision even for identical values. The service supplies
+- A new config `PUT` identity bumps the revision even for identical values. The service supplies
   the timestamp from its injected clock. Invalid writes leave the record
   unchanged. `GET /v1/config/:namespace` sorts by key.
 - Secret routes return names and presence only. The reserved bearer item is
   inaccessible from those routes. See [keychain binding](../decisions/keychain-binding.md)
   for the identity clients use.
+
+- Config and scratch actions reserve the installation-scoped identity in the
+  HTTP process, then validate their successful reply before committing it
+  with the effect and any change entries in the database worker.
+  `action_requests` uses SQL NULL for no body. The durable maintenance job
+  deletes receipts independently of log retention; the default is 30 days.
+  Reused keys select the old result only when the route and canonical input
+  digest match. An uncommitted operation leaves no receipt; retry after lost
+  response or worker restart with the same identity.
+- [ADR-011](../../context-human/adrs/adr-011-keychain-activation.md) governs
+  secret mutations. Fastify hashes secret requests with a key derived for action
+  receipts from the local bearer. The SQLite worker receives identifiers and
+  keyed digests, never values. The shared in-flight map and the worker enforce
+  conflicts with config and scratch.
+- The HTTP process stages bytes in the private slot backend. The writer
+  commits the pointer (or deletion tombstone), receipt, and any first-takeover
+  legacy cleanup obligation together. Missing bindings alone can read the
+  legacy name. Tombstones and missing active slots never fall back. The
+  direct `local-access` item is unchanged.
+- The coordinator serializes logical reads, stage/activation, and collection.
+  Collection runs at startup and periodically, with small batches and cursors
+  so a failed deletion cannot starve other keys. A private native guard also
+  fences orphan cleanup against a stage helper from a killed process.
+  See [slot helper guard](../decisions/keychain-slot-guard.md).
+- Memory secret scopes are unique per boot. The active boot and installation
+  scopes both participate in reuse checks, but a past boot's secret receipts
+  cannot replay. Maintenance prunes obsolete memory bindings; it never
+  removes a durable Keychain binding. A restored database without its slots
+  needs credentials re-entered.
+
+## Secret verification
+
+Test pre-activation failure, lost responses after commit, exact `204` replay,
+same-key conflicts, tombstones, missing slots, cleanup during reads or staging,
+and orphan recovery after restart. Verify that the stage deadline returns
+`503` without killing a fenced helper or activating its slot. Verify that
+SQLite, worker messages, and logs never contain the synthetic credential.
+Use the disposable macOS GUI suite to verify native activation and bearer reuse.

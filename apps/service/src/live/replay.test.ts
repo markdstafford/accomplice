@@ -1,0 +1,242 @@
+import { routes, type StreamEvent } from '@accomplice/contract';
+import {
+  ApplicationDatabase,
+  type DatabaseTransaction,
+} from '@accomplice/store';
+import { sql } from 'drizzle-orm';
+import { afterEach, beforeEach, expect, test } from 'vitest';
+import {
+  mutateScratch,
+  registerScratch,
+  type ScratchInput,
+} from '../dev/scratch/actions.js';
+import { scratchProvider } from '../dev/scratch/provider.js';
+import { decodeMarker } from './marker.js';
+import { LiveProviders, type LiveProvider } from './providers.js';
+import { renderBatch, WorkBudgetExceeded } from './replay.js';
+
+let db: ApplicationDatabase;
+const scratch = new Set(['scratch']);
+const alternate: LiveProvider = {
+  kind: 'proof',
+  views: ['elsewhere'],
+  read: () => ({
+    view: () => ({ snapshot: () => [] }),
+    visibility: {
+      isVisible: () => true,
+      *denied() {},
+      withdrawal: () => undefined,
+      project: (row, views) =>
+        views.has('elsewhere')
+          ? [
+              {
+                type: 'left',
+                position: row.position,
+                viewId: 'elsewhere',
+                itemRef: { kind: 'proof', id: row.subjectId },
+              },
+            ]
+          : [],
+    },
+  }),
+};
+const providers = new LiveProviders([scratchProvider, alternate]);
+beforeEach(() => {
+  db = new ApplicationDatabase(':memory:', () => 100);
+  db.migrate();
+  registerScratch(db);
+  db.changeLog.registerKind('proof', {});
+});
+afterEach(() => db.close());
+
+const run = (input: ScratchInput) =>
+  db.transaction((tx) => mutateScratch(tx, input));
+const create = (id: string) =>
+  run({
+    route: 'createScratchItem',
+    params: undefined,
+    body: { id, title: id, rank: 1 },
+  });
+const hide = (id: string) =>
+  run({ route: 'hideScratchItem', params: { id }, body: undefined });
+const restore = (id: string) =>
+  run({ route: 'restoreScratchItem', params: { id }, body: undefined });
+const title = (id: string, value: string) =>
+  run({ route: 'setScratchTitle', params: { id }, body: { title: value } });
+const proof = (tx: DatabaseTransaction, requiresResnapshot = false) =>
+  tx.recordChange({
+    kind: 'proof',
+    subjectKind: 'proof',
+    subjectId: 'one',
+    data: {},
+    requiresResnapshot,
+  });
+const read = (
+  after?: number,
+  options: {
+    initial?: boolean;
+    limit?: number;
+    views?: Set<string>;
+    id?: string;
+    check?: () => void;
+  } = {},
+) =>
+  db.readCommitted((scope) => {
+    const { databaseId } = scope.get<{ databaseId: string }>(
+      sql`SELECT database_id AS databaseId FROM meta`,
+    )!;
+    const result = renderBatch(
+      scope,
+      providers,
+      options.views ?? scratch,
+      after === undefined
+        ? undefined
+        : { databaseId: options.id ?? databaseId, position: after },
+      options.initial ?? true,
+      options.limit ?? 1000,
+      options.check ?? (() => {}),
+    );
+    const events = result.data
+      .split('\n\n')
+      .filter(Boolean)
+      .map((line) =>
+        routes.stream.responses[200].schema.parse(JSON.parse(line.slice(6))),
+      );
+    return { result, events };
+  });
+
+test('checks all replay rejection reasons before emitting, including an empty log with retained floor', () => {
+  create('one');
+  expect(read(0, { id: 'foreign' }).result.reason).toBe('unknown-database');
+  expect(read(3).result.reason).toBe('ahead-of-head');
+  expect(read(0, { limit: 1 }).result.reason).toBe('gap-too-large');
+  expect(read(0, { limit: 2 }).events.map(({ type }) => type)).toEqual([
+    'entered',
+    'count',
+    'caught-up',
+  ]);
+  db.transaction((tx) => proof(tx, true));
+  expect(read(0, { limit: 1 }).events).toEqual([
+    { type: 'snapshot-required', position: 3, reason: 'not-replayable' },
+  ]);
+  db.transaction((tx) => db.changeLog.prune(tx, 101, 100));
+  expect(read(0).result.reason).toBe('too-old');
+  expect(read(3).events).toEqual([
+    { type: 'caught-up', position: 3, marker: expect.any(String) },
+  ]);
+});
+
+test('initial withdrawals are global and deduplicated; hide–restore uses only current content', () => {
+  create('one');
+  create('two');
+  const after = db.changeLog.head();
+  title('one', 'stale title');
+  hide('one');
+  title('one', 'hidden title');
+  restore('one');
+  title('one', 'current title');
+  hide('two');
+  const replay = read(after);
+  expect(replay.events.slice(0, 2)).toEqual(
+    ['one', 'two'].map((id, index) => ({
+      type: 'withdrawn',
+      position: index ? 12 : 6,
+      early: true,
+      itemRefs: [{ kind: 'scratch', id }],
+    })),
+  );
+  expect(replay.result.data).not.toMatch(/stale title|hidden title/);
+  expect(replay.events.filter((e) => e.type === 'entered')).toMatchObject([
+    { position: 9, row: { fields: { title: 'current title' } } },
+  ]);
+  expect(replay.events.at(-1)?.position).toBe(13);
+  expect(
+    read(after, { views: new Set(['elsewhere']) }).events.map(
+      ({ type }) => type,
+    ),
+  ).toEqual(['withdrawn', 'withdrawn', 'caught-up']);
+  expect(read().events).toMatchObject([
+    { type: 'withdrawn', position: 13, early: true, itemRefs: [{ id: 'two' }] },
+    { type: 'caught-up' },
+  ]);
+});
+
+test('tail omits unchanged head and denied rescans and can exceed the reconnect limit', () => {
+  create('a');
+  create('b');
+  create('c');
+  hide('c');
+  const after = db.changeLog.head();
+  expect(read(after, { initial: false }).events).toEqual([]);
+  title('a', 'allowed');
+  hide('b');
+  expect(read(after, { limit: 1 }).result.reason).toBe('gap-too-large');
+  expect(read(after, { initial: false, limit: 1 }).events).toMatchObject([
+    { type: 'withdrawn', early: true, itemRefs: [{ id: 'b' }] },
+    { type: 'property', position: after + 1, fields: { title: 'allowed' } },
+    { type: 'count', count: 1 },
+    { type: 'caught-up', position: after + 3 },
+  ]);
+  const next = db.changeLog.head();
+  hide('a');
+  expect(read(next, { initial: false }).events[0]).toMatchObject({
+    type: 'withdrawn',
+    early: false,
+  });
+  const last = read(next, { initial: false }).events.at(-1) as Extract<
+    StreamEvent,
+    { type: 'caught-up' }
+  >;
+  expect(decodeMarker(last.marker)?.position).toBe(last.position);
+  expect(
+    read(next, {
+      initial: false,
+      check() {
+        throw new WorkBudgetExceeded();
+      },
+    }).events,
+  ).toEqual([
+    {
+      type: 'snapshot-required',
+      position: last.position,
+      reason: 'not-replayable',
+    },
+  ]);
+});
+
+test('unsafe and discontinuous tails emit no partial batch', () => {
+  create('one');
+  const after = db.changeLog.head();
+  title('one', 'no partial content');
+  db.transaction((tx) => proof(tx, true));
+  expect(read(after, { initial: false }).result.reason).toBe('not-replayable');
+  db.transaction((tx) => db.changeLog.prune(tx, 101, 100));
+  expect(read(after, { initial: false }).result.reason).toBe('too-old');
+  title('one', 'new title');
+  db.transaction((tx) =>
+    tx.db.run(sql`DELETE FROM change_log WHERE position = 5`),
+  );
+  expect(read(4, { initial: false }).result.reason).toBe('not-replayable');
+});
+
+test('a later hide suppresses earlier item content rather than exposing a private edit', () => {
+  create('private');
+  create('permitted');
+  const after = db.changeLog.head();
+  title('private', 'not for publication');
+  title('permitted', 'current');
+  hide('private');
+  const replay = read(after);
+  expect(replay.result.data).not.toContain('not for publication');
+  expect(replay.events).toMatchObject([
+    {
+      type: 'withdrawn',
+      position: after + 3,
+      early: true,
+      itemRefs: [{ id: 'private' }],
+    },
+    { type: 'property', position: after + 2, itemRef: { id: 'permitted' } },
+    { type: 'count', count: 1 },
+    { type: 'caught-up', position: after + 4 },
+  ]);
+});

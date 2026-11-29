@@ -1,3 +1,4 @@
+import { defaultReceiptRetentionMs } from '@accomplice/store';
 import {
   constants,
   fchmodSync,
@@ -39,6 +40,17 @@ const settingsSchema = z.object({
     'trace',
   ]),
   ACCOMPLICE_SECRET_STORE: z.enum(['keychain', 'memory']),
+  ACCOMPLICE_DEV_FIXTURES: z.enum(['0', '1']),
+  ACCOMPLICE_STREAM_REPLAY_LIMIT: z
+    .string()
+    .regex(/^[0-9]+$/)
+    .transform(Number)
+    .pipe(z.int().min(1).max(10000)),
+  ACCOMPLICE_ACTION_RECEIPT_RETENTION_MS: z
+    .string()
+    .regex(/^[0-9]+$/)
+    .transform(Number)
+    .pipe(z.int().positive()),
 });
 
 const forms = {
@@ -46,6 +58,9 @@ const forms = {
   ACCOMPLICE_PORT: 'a decimal integer from 1 through 65535',
   ACCOMPLICE_LOG_LEVEL: 'fatal, error, warn, info, debug, or trace',
   ACCOMPLICE_SECRET_STORE: 'keychain or memory',
+  ACCOMPLICE_DEV_FIXTURES: '0 or 1',
+  ACCOMPLICE_STREAM_REPLAY_LIMIT: 'a decimal integer from 1 through 10000',
+  ACCOMPLICE_ACTION_RECEIPT_RETENTION_MS: 'a positive safe integer',
 };
 
 export class SettingsError extends Error {}
@@ -59,6 +74,12 @@ export function readSettings(
     ACCOMPLICE_PORT: env.ACCOMPLICE_PORT ?? String(DEFAULT_PORT),
     ACCOMPLICE_LOG_LEVEL: env.ACCOMPLICE_LOG_LEVEL ?? 'info',
     ACCOMPLICE_SECRET_STORE: env.ACCOMPLICE_SECRET_STORE ?? 'keychain',
+    ACCOMPLICE_DEV_FIXTURES: env.ACCOMPLICE_DEV_FIXTURES ?? '0',
+    ACCOMPLICE_STREAM_REPLAY_LIMIT:
+      env.ACCOMPLICE_STREAM_REPLAY_LIMIT ?? '1000',
+    ACCOMPLICE_ACTION_RECEIPT_RETENTION_MS:
+      env.ACCOMPLICE_ACTION_RECEIPT_RETENTION_MS ??
+      String(defaultReceiptRetentionMs),
   });
   if (!result.success) {
     const setting = result.error.issues[0]?.path[0] as keyof typeof forms;
@@ -71,6 +92,9 @@ export function readSettings(
     port: data.ACCOMPLICE_PORT,
     logLevel: data.ACCOMPLICE_LOG_LEVEL,
     secretStore: data.ACCOMPLICE_SECRET_STORE,
+    devFixtures: data.ACCOMPLICE_DEV_FIXTURES === '1',
+    replayLimit: data.ACCOMPLICE_STREAM_REPLAY_LIMIT,
+    receiptRetentionMs: data.ACCOMPLICE_ACTION_RECEIPT_RETENTION_MS,
   };
 }
 

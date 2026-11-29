@@ -1,0 +1,14 @@
+{
+  "name": "contract",
+  "projectType": "library",
+  "tags": ["type:tool"],
+  "targets": {
+    "openapi": {
+      "executor": "nx:run-commands",
+      "dependsOn": [
+        { "projects": ["@accomplice/contract"], "target": "build" }
+      ],
+      "options": { "command": "node packages/contract/scripts/openapi.mjs" }
+    }
+  }
+}

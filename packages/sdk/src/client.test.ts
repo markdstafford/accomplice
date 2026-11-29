@@ -1,0 +1,350 @@
+/// <reference lib="es2024.promise" />
+import { marker, type StreamEvent } from '@accomplice/contract';
+import { expect, test, vi } from 'vitest';
+import { ApiError, createClient, InvalidReplyError } from './index.js';
+import type { ViewStreamState } from './stream.js';
+
+const base = 'http://127.0.0.1:1234';
+const start = marker.parse('position-40');
+const end = marker.parse('position-42');
+const snapshot = { viewId: 'fixture', items: [], count: 0, marker: end };
+const encode = (event: StreamEvent) =>
+  new TextEncoder().encode(`data: ${JSON.stringify(event)}\r\n\r\n`);
+const json = (value: unknown, status = 200) => Response.json(value, { status });
+const error = (code: string, status: number) =>
+  json({ error: { code, message: 'ignored message' } }, status);
+const caught = { type: 'caught-up', position: 42, marker: end } as const;
+const flush = () => vi.advanceTimersByTimeAsync(0);
+function sse(source: {
+  start?: (controller: ReadableStreamDefaultController<Uint8Array>) => void;
+}) {
+  return new Response(new ReadableStream(source), {
+    headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+  });
+}
+
+test('REST retries ambiguous failures with one identity and content, validates replies and reports known errors', async () => {
+  vi.useFakeTimers();
+  try {
+    const response = {
+      namespace: 'dev.test',
+      key: 'k',
+      value: { enabled: true },
+      revision: 1,
+      updatedAtMs: 2,
+    };
+    const fetched = vi
+      .fn<typeof fetch>()
+      .mockRejectedValueOnce(new Error('connection lost'))
+      .mockResolvedValueOnce(error('idempotency_in_progress', 409))
+      .mockResolvedValueOnce(error('storage_unavailable', 503))
+      .mockResolvedValueOnce(json({ ...response, extra: 2 }))
+      .mockResolvedValueOnce(error('idempotency_key_reused', 409))
+      .mockResolvedValueOnce(json({ ...response, revision: 0 }));
+    const client = createClient({
+      baseUrl: base,
+      secret: 'synthetic',
+      fetch: fetched,
+    });
+    const params = { namespace: 'dev.test', key: 'k' };
+    const body = { value: { enabled: true } };
+    const operation = client.putConfig({ params, body });
+    await vi.runAllTimersAsync();
+    expect(await operation).toEqual(response);
+    expect(fetched.mock.calls).toHaveLength(4);
+    for (const [url, init] of fetched.mock.calls) {
+      expect(url).toBe(`${base}/v1/config/dev.test/k`);
+      const headers = new Headers(init?.headers);
+      expect(headers.get('authorization')).toBe('Bearer synthetic');
+      expect(headers.get('idempotency-key')).toBe(
+        new Headers(fetched.mock.calls[0]![1]?.headers).get('idempotency-key'),
+      );
+      expect(headers.get('idempotency-key')).toMatch(/^[\w-]+$/);
+      expect(init?.body).toBe(JSON.stringify(body));
+    }
+    await expect(
+      client.putConfig({ params, body, identity: 'known' }),
+    ).rejects.toMatchObject({
+      name: 'ApiError',
+      status: 409,
+      code: 'idempotency_key_reused',
+    } satisfies Partial<ApiError>);
+    await expect(client.putConfig({ params, body })).rejects.toBeInstanceOf(
+      InvalidReplyError,
+    );
+    expect(fetched.mock.calls).toHaveLength(6);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test('serially applies split UTF-8 frames, reconnecting from the old marker after a partial batch', async () => {
+  vi.useFakeTimers();
+  try {
+    const withdrawal = {
+      type: 'withdrawn',
+      position: 42,
+      early: true,
+      itemRefs: [{ kind: 'item', id: 'two' }],
+    } as const;
+    const property = {
+      type: 'property',
+      position: 41,
+      itemRef: { kind: 'item', id: 'one' },
+      fields: { preview: '👋' },
+    } as const;
+    const withdrawn = encode({
+      ...withdrawal,
+      itemRefs: [...withdrawal.itemRefs],
+    });
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        sse({
+          start(c) {
+            c.enqueue(withdrawn);
+            c.close();
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        sse({
+          start(c) {
+            c.enqueue(withdrawn);
+            for (const byte of encode(property))
+              c.enqueue(new Uint8Array([byte]));
+            c.enqueue(encode(caught));
+          },
+        }),
+      );
+    const applied: [string, string | undefined][] = [];
+    const states: string[] = [];
+    const client = createClient({ baseUrl: base, secret: 'synthetic', fetch });
+    const handle = client.openViewStream({
+      views: ['fixture'],
+      marker: start,
+      onEvent(event) {
+        applied.push([event.type, handle.marker]);
+        if (event.type === 'property') expect(event.fields.preview).toBe('👋');
+      },
+      onState(state) {
+        states.push(state.status);
+      },
+    });
+    await flush();
+    expect(handle.marker).toBe(start);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(applied).toEqual(
+      ['withdrawn', 'withdrawn', 'property', 'caught-up'].map((name) => [
+        name,
+        start,
+      ]),
+    );
+    expect(handle.marker).toBe(end);
+    expect(states).toEqual([
+      'connecting',
+      'reconciling',
+      'connecting',
+      'reconciling',
+      'live',
+    ]);
+    expect(
+      fetch.mock.calls.map(([url]) =>
+        new URL(String(url)).searchParams.get('after'),
+      ),
+    ).toEqual([start, start]);
+    handle.close();
+    await handle.completion;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each([false, true])(
+  'waits before accepting replacement snapshot (reject = %s)',
+  async (reject) => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(
+          sse({
+            start(c) {
+              c.enqueue(
+                encode({
+                  type: 'snapshot-required',
+                  position: 42,
+                  reason: 'too-old',
+                }),
+              );
+              c.close();
+            },
+          }),
+        )
+        .mockResolvedValueOnce(json(snapshot))
+        .mockResolvedValueOnce(
+          sse({
+            start(c) {
+              c.enqueue(encode(caught));
+            },
+          }),
+        );
+      const states: ViewStreamState[] = [];
+      const ack = Promise.withResolvers<void>();
+      const failed = new Error('installer failed');
+      const client = createClient({
+        baseUrl: base,
+        secret: 'synthetic',
+        fetch,
+      });
+      const handle = client.openViewStream({
+        views: ['fixture'],
+        marker: start,
+        onEvent() {},
+        onState(state) {
+          states.push(state);
+          if ('replacementSnapshot' in state) return ack.promise;
+        },
+      });
+      const terminal = handle.completion.catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(states.at(-1)).toEqual({
+        status: 'reconciling',
+        heldBack: true,
+        replacementSnapshot: snapshot,
+      });
+      expect(states).toContainEqual({
+        status: 'snapshot-required',
+        heldBack: true,
+        reason: 'too-old',
+      });
+      expect(handle.marker).toBeUndefined();
+      expect(fetch.mock.calls).toHaveLength(2);
+      if (reject) {
+        ack.reject(failed);
+        expect(await terminal).toBe(failed);
+        expect(fetch.mock.calls).toHaveLength(2);
+        expect(states.at(-1)?.heldBack).toBe(true);
+        return;
+      }
+      ack.resolve();
+      await flush();
+      expect(handle.marker).toBe(end);
+      expect(fetch.mock.calls[2]![0]).toBe(
+        `${base}/v1/stream?views=fixture&after=${end}`,
+      );
+      expect(states.at(-1)).toEqual({ status: 'live', heldBack: false });
+      handle.close();
+      await terminal;
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+test('watchdog counts only active wait; valid frames reset it and partial data does not', async () => {
+  vi.useFakeTimers();
+  try {
+    let push!: (data: Uint8Array) => void;
+    const server = sse({
+      start(c) {
+        push = (data) => c.enqueue(data);
+      },
+    });
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(server)
+      .mockResolvedValueOnce(sse({}));
+    const applied = Promise.withResolvers<void>();
+    const states: string[] = [];
+    const handle = createClient({
+      baseUrl: base,
+      secret: 'synthetic',
+      fetch,
+    }).openViewStream({
+      views: ['fixture'],
+      marker: start,
+      onState(state) {
+        states.push(state.status);
+      },
+      onEvent() {
+        return applied.promise;
+      },
+    });
+    await vi.advanceTimersByTimeAsync(44_999);
+    expect(states).toEqual(['connecting', 'reconciling']);
+    push(encode({ type: 'heartbeat', position: 41 }));
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(fetch.mock.calls).toHaveLength(1);
+    applied.resolve();
+    await flush();
+    await vi.advanceTimersByTimeAsync(44_999);
+    push(new TextEncoder().encode('data: {'));
+    await flush();
+    expect(states.at(-1)).toBe('reconciling');
+    await vi.advanceTimersByTimeAsync(1);
+    expect(states.at(-1)).toBe('connecting');
+    await vi.advanceTimersByTimeAsync(100);
+    expect(fetch.mock.calls[1]![0]).toBe(
+      `${base}/v1/stream?views=fixture&after=${start}`,
+    );
+    handle.close();
+    await handle.completion;
+    const closed = [...states];
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(states).toEqual(closed);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each(['PUT', 'DELETE'])(
+  'retries secret %s with the original action identity and reply shape',
+  async (method) => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockRejectedValueOnce(new Error('lost reply'))
+        .mockResolvedValueOnce(
+          method === 'PUT'
+            ? json({ name: 'fixture', present: true })
+            : new Response(null, { status: 204 }),
+        );
+      const client = createClient({
+        baseUrl: base,
+        secret: 'synthetic',
+        fetch,
+      });
+      const params = { name: 'fixture' };
+      const identity = 'secret-identity';
+      const action =
+        method === 'PUT'
+          ? client.putSecret({
+              params,
+              body: { value: 'synthetic-value' },
+              identity,
+            })
+          : client.deleteSecret({ params, identity });
+      await vi.runAllTimersAsync();
+      expect(await action).toEqual(
+        method === 'PUT' ? { name: 'fixture', present: true } : undefined,
+      );
+      expect(fetch.mock.calls).toHaveLength(2);
+      for (const [url, init] of fetch.mock.calls) {
+        expect(url).toBe(`${base}/v1/secrets/fixture`);
+        expect(init?.method).toBe(method);
+        expect(new Headers(init?.headers).get('idempotency-key')).toBe(
+          identity,
+        );
+        expect(init?.body).toBe(
+          method === 'PUT'
+            ? JSON.stringify({ value: 'synthetic-value' })
+            : undefined,
+        );
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);

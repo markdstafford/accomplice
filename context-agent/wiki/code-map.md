@@ -46,13 +46,36 @@ by private workspace manifests. This is inferred package metadata, not a configu
   it does not use HTTP or add operations to the writer protocol.
 - `apps/service/src/launch-agent/` renders and registers the development job. The separate GUI
   test runs only when enabled in a disposable login account.
-- `packages/contract/src/service.ts` owns the service wire schemas and inferred types.
+- `packages/contract/src/routes.ts` owns catalog metadata, `service.ts` REST wire
+  schemas, `live.ts` snapshots/markers/SSE unions, and `scratch.ts` dev schemas.
+  `openapi.ts` derives full and released projections; `compatibility.ts` compares
+  resolved schemas. `openapi/v1.json` is generated; `openapi/baseline/v1.json`
+  records the first released projection. `tools/contract` exposes the generator.
+  `apps/service/src/released-contract.test-support.ts` validates raw REST and
+  SSE replies using that committed baseline, not the current Zod catalog.
+  `scratch-cache.test-support.ts` is the independent consumer used by loopback
+  restart and recovery tests to compare full cache state with a snapshot.
+- `packages/sdk/src/rest.ts` implements the catalog-backed client and typed retries;
+  `stream.ts` owns stream parsing, callback sequencing, watchdog and holdback.
+- `apps/service/src/http-contract.ts` registers guarded operations, and
+  `actions.ts` manages in-flight identities and composes worker effects.
+  `managed-secrets.ts` coordinates logical reads, staging, activation, and cleanup;
+  `secret-process.test.ts` tests lost replies and restart against the emitted
+  service routes and writer without a GUI or socket.
+  `apps/service/src/live/` owns the publication permit, markers, provider registry,
+  replay planning and socket lifecycle. `apps/service/src/dev/scratch/` supplies
+  fixture-only effects and the projection. `tools/service/scratch/` demonstrates
+  the SDK. See [live views](live-stream.md).
   `packages/store/src/database.ts` owns the SQLite connection, synchronous transactions, and
   migration runner, including rollback-only transactions for failed multi-step writers.
   `src/schema/`, `drizzle.config.ts`, and `migrations/` hold the schema, discovery
   glob, and migration history. `src/change-log.ts` validates kinds, reads ordered positions and
   snapshot heads, signals commits, and prunes retained prefixes. `src/configuration.ts` provides the registry and typed record API;
-  `src/secrets.ts` owns the memory and keychain adapters and shared identifiers.
+  `src/actions.ts` owns durable receipts and retention, with its tables and the
+  scratch table in `src/schema/actions.ts`.
+  `src/secret-metadata.ts` owns slot, binding and cleanup queries and receipt
+  scopes; `src/schema/secrets.ts` defines their tables. `src/secrets.ts` and
+  `src/keychain-helper.m` own the memory and native adapters and private slot fence.
 - `packages/jobs/src/schema/jobs.ts` defines durable jobs and attempts discovered by the store
   migration glob. `queue.ts` owns registration, SQLite transitions, compatibility, and publication
   guards and exact payload-derived keys. `worker.ts` owns the local key gate, slot/admission scheduling, and lifecycle;

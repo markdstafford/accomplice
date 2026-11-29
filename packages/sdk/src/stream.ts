@@ -1,0 +1,238 @@
+import {
+  routes,
+  streamQuery,
+  type SnapshotRequiredReason,
+  type StreamEvent,
+  type ViewMarker,
+  type ViewSnapshot,
+} from '@accomplice/contract';
+import {
+  abortable,
+  delay,
+  InvalidReplyError,
+  isTemporary,
+  TransportError,
+  type createTransport,
+  type RestClient,
+} from './rest.js';
+
+export type ViewStreamState =
+  | { status: 'connecting'; heldBack: true }
+  | {
+      status: 'reconciling';
+      heldBack: true;
+      replacementSnapshot?: ViewSnapshot;
+    }
+  | { status: 'live'; heldBack: false }
+  | {
+      status: 'snapshot-required';
+      heldBack: true;
+      reason: SnapshotRequiredReason;
+    };
+
+export interface OpenViewStreamOptions {
+  views: readonly string[];
+  marker?: ViewMarker;
+  onEvent(event: StreamEvent): void | Promise<void>;
+  onState(state: ViewStreamState): void | Promise<void>;
+}
+export interface ViewStreamHandle {
+  readonly marker: ViewMarker | undefined;
+  readonly completion: Promise<void>;
+  close(): void;
+}
+
+class ApplicationError extends Error {
+  constructor(readonly failure: unknown) {
+    super('Stream callback failed');
+  }
+}
+
+const watchdogMs = 45_000;
+const maxDecodedFrame = 4 * 1024 * 1024;
+
+async function* frames(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  signal: AbortSignal,
+) {
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let parts: string[] = [];
+  let data: string[] = [];
+  let size = 0;
+  let skipLf = false;
+  for (;;) {
+    let chunk: Awaited<ReturnType<typeof reader.read>>;
+    try {
+      chunk = await abortable(reader.read(), signal);
+    } catch {
+      signal.throwIfAborted();
+      throw new TransportError();
+    }
+    if (chunk.done) throw new TransportError();
+    let decoded: string;
+    try {
+      decoded = decoder.decode(chunk.value, { stream: true });
+    } catch {
+      throw new InvalidReplyError();
+    }
+    if (!decoded) continue;
+    if (skipLf && decoded.startsWith('\n')) decoded = decoded.slice(1);
+    skipLf = false;
+    let start = 0;
+    for (const match of decoded.matchAll(/\r\n|[\r\n]/g)) {
+      const index = match.index;
+      size += index - start + match[0].length;
+      if (size > maxDecodedFrame) throw new InvalidReplyError();
+      parts.push(decoded.slice(start, index));
+      const line = parts.join('');
+      parts = [];
+      start = index + match[0].length;
+      if (match[0] === '\r' && start === decoded.length) skipLf = true;
+      if (line.startsWith('data:'))
+        data.push(line.slice(line[5] === ' ' ? 6 : 5));
+      if (line) continue;
+      if (data.length) {
+        let value: unknown;
+        try {
+          value = JSON.parse(data.join('\n'));
+        } catch {
+          throw new InvalidReplyError();
+        }
+        const parsed = routes.stream.responses[200].schema.safeParse(value);
+        if (!parsed.success) throw new InvalidReplyError();
+        yield parsed.data;
+      }
+      size = 0;
+      data = [];
+    }
+    const remainder = decoded.slice(start);
+    size += remainder.length;
+    if (size > maxDecodedFrame) throw new InvalidReplyError();
+    if (remainder) parts.push(remainder);
+  }
+}
+
+export function openViewStream(
+  transport: ReturnType<typeof createTransport>,
+  rest: RestClient,
+  options: OpenViewStreamOptions,
+): ViewStreamHandle {
+  const ids = [...options.views];
+  const views = ids.join(',');
+  if (ids.length !== views.split(',').length)
+    throw new TypeError('Invalid views');
+  streamQuery.parse({ views, after: options.marker });
+  const lifetime = new AbortController();
+  const signal = lifetime.signal;
+  let checkpoint = options.marker;
+  let step = 0;
+
+  async function apply<T>(
+    callback: (value: T) => void | Promise<void>,
+    value: T,
+  ) {
+    signal.throwIfAborted();
+    try {
+      await callback(value);
+    } catch (error) {
+      throw new ApplicationError(error);
+    }
+    signal.throwIfAborted();
+  }
+  const state = (value: ViewStreamState) => apply(options.onState, value);
+  const connecting = () => state({ status: 'connecting', heldBack: true });
+  const backoff = () =>
+    delay(Math.min(5_000, 100 * 2 ** Math.min(step++, 6)), signal);
+
+  async function follow(): Promise<void> {
+    const attempt = new AbortController();
+    const attemptSignal = AbortSignal.any([signal, attempt.signal]);
+    const body = await transport.open(views, checkpoint, attemptSignal);
+    const reader = body.getReader();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const start = () => {
+      timer = setTimeout(() => attempt.abort(new TransportError()), watchdogMs);
+    };
+    let live = false;
+    start();
+    try {
+      clearTimeout(timer);
+      await state({ status: 'reconciling', heldBack: true });
+      start();
+      for await (const event of frames(reader, attemptSignal)) {
+        clearTimeout(timer);
+        if (event.type === 'snapshot-required') {
+          checkpoint = undefined;
+          await state({
+            status: 'snapshot-required',
+            heldBack: true,
+            reason: event.reason,
+          });
+          await apply(options.onEvent, event);
+          return;
+        }
+        await apply(options.onEvent, event);
+        if (event.type === 'caught-up') {
+          checkpoint = event.marker;
+          if (!live) {
+            await state({ status: 'live', heldBack: false });
+            live = true;
+            step = 0;
+          }
+        }
+        start();
+      }
+    } finally {
+      clearTimeout(timer);
+      attempt.abort();
+      void reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+  }
+
+  const completion = Promise.resolve().then(async () => {
+    try {
+      await connecting();
+      while (!signal.aborted) {
+        try {
+          if (checkpoint === undefined) {
+            if (ids.length !== 1)
+              throw new TypeError('Snapshot recovery requires a single view');
+            const replacementSnapshot = await rest.getViewSnapshot({
+              params: { viewId: ids[0]! },
+              signal,
+            });
+            if (replacementSnapshot.viewId !== ids[0])
+              throw new InvalidReplyError();
+            await state({
+              status: 'reconciling',
+              heldBack: true,
+              replacementSnapshot,
+            });
+            checkpoint = replacementSnapshot.marker;
+          }
+          await follow();
+          await backoff();
+          await connecting();
+        } catch (error) {
+          if (signal.aborted) return;
+          if (error instanceof ApplicationError) throw error.failure;
+          await connecting();
+          if (!isTemporary(error)) throw error;
+          await backoff();
+        }
+      }
+    } catch (error) {
+      if (!signal.aborted)
+        throw error instanceof ApplicationError ? error.failure : error;
+    }
+  });
+
+  return {
+    get marker() {
+      return checkpoint;
+    },
+    completion,
+    close: () => lifetime.abort(),
+  };
+}

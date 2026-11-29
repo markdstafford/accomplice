@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-11-28
+last_updated: 2026-11-29
 status: accepted
 decided_by: project owner
 superseded_by: null
@@ -68,6 +68,9 @@ How the data is organized:
 
   Exactly one service owns the database at any time. The new host also needs its own secrets and the
   native extensions built for it.
+
+Service-managed credential bytes stay in Keychain. SQLite commits the active
+slot pointer and action receipt together ([ADR-011](adr-011-keychain-activation.md)).
 
 ## Consequences
 

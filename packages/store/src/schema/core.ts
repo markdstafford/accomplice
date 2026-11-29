@@ -2,6 +2,7 @@ import { sql } from 'drizzle-orm';
 import {
   check,
   integer,
+  index,
   primaryKey,
   sqliteTable,
   text,
@@ -79,6 +80,10 @@ export const changeLogRows = sqliteTable(
     data: text({ mode: 'json' }).$type<Record<string, unknown>>().notNull(),
   },
   (t) => [
+    index('change_log_resnapshot_position').on(
+      t.requiresResnapshot,
+      t.position,
+    ),
     check('change_log_positive_position', sql`${t.position} > 0`),
     check('change_log_withdrawal_bool', sql`${t.withdrawal} IN (0, 1)`),
     check('change_log_resnapshot_bool', sql`${t.requiresResnapshot} IN (0, 1)`),

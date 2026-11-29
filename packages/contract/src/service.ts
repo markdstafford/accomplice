@@ -14,31 +14,31 @@ export const secretParams = z.strictObject({ name: identifier });
 export const configBody = z.strictObject({ value: z.json() });
 export const secretBody = z.strictObject({ value: z.string().min(1) });
 
-export const healthResponse = z.strictObject({
+export const healthResponse = z.object({
   status: z.enum(['starting', 'ready']),
   version: z.string().min(1),
   database: z.enum(['ok', 'unavailable']),
 });
-export const configRecordResponse = z.strictObject({
+export const configRecordResponse = z.object({
   namespace: identifier,
   key: identifier,
   value: z.json(),
   revision: z.int().positive(),
   updatedAtMs: z.int(),
 });
-export const configListResponse = z.strictObject({
+export const configListResponse = z.object({
   namespace: identifier,
   records: z.array(configRecordResponse),
 });
-export const secretResponse = z.strictObject({
+export const secretResponse = z.object({
   name: identifier,
   present: z.boolean(),
 });
 export const secretSetResponse = secretResponse.extend({
   present: z.literal(true),
 });
-export const errorResponse = z.strictObject({
-  error: z.strictObject({
+export const errorResponse = z.object({
+  error: z.object({
     code: z.enum([
       'forbidden',
       'unauthorized',
@@ -51,6 +51,10 @@ export const errorResponse = z.strictObject({
       'unknown_namespace',
       'storage_unavailable',
       'internal_error',
+      'idempotency_key_reused',
+      'idempotency_in_progress',
+      'scratch_item_exists',
+      'scratch_capacity',
     ]),
     message: z.string(),
   }),

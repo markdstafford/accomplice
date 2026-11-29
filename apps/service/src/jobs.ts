@@ -5,7 +5,12 @@ import {
   type JobEvent,
   type JobsOptions,
 } from '@accomplice/jobs';
-import type { ApplicationDatabase } from '@accomplice/store';
+import {
+  defaultReceiptRetentionMs,
+  pruneActionReceipts,
+  type ApplicationDatabase,
+  type DatabaseTransaction,
+} from '@accomplice/store';
 import { z } from 'zod';
 import { registerJobFixture, type JobFixture } from './job-fixture.js';
 
@@ -14,6 +19,8 @@ export function composeJobs(
   log: (event: JobEvent) => void,
   fixture?: JobFixture,
   options: Pick<JobsOptions, 'clock' | 'tuning'> = {},
+  receiptRetentionMs = defaultReceiptRetentionMs,
+  maintainSecretMetadata?: (tx: DatabaseTransaction, limit: number) => boolean,
 ): Jobs {
   const now = () => options.clock?.now() ?? Date.now();
   const jobs = new Jobs(database, {
@@ -43,7 +50,21 @@ export function composeJobs(
           at - jobs.tuning.retentionMs,
           jobs.tuning.retentionBatch,
         );
-        jobs.scheduleRetention(tx, more ? at : at + jobs.tuning.maintenanceMs);
+        const moreReceipts = pruneActionReceipts(
+          tx,
+          at - receiptRetentionMs,
+          jobs.tuning.retentionBatch,
+        );
+        const moreSecrets = maintainSecretMetadata?.(
+          tx,
+          jobs.tuning.retentionBatch,
+        );
+        jobs.scheduleRetention(
+          tx,
+          more || moreReceipts || moreSecrets
+            ? at
+            : at + jobs.tuning.maintenanceMs,
+        );
       });
     },
   });

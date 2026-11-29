@@ -62,15 +62,25 @@ export class ApplicationDatabase {
   constructor(
     filename: string,
     private readonly now: () => number = Date.now,
+    private readonly options: {
+      beforeWrite?: () => () => void;
+      readonly?: boolean;
+    } = {},
   ) {
-    this.#sqlite = new Sqlite(filename, { timeout: 5000 });
+    this.#sqlite = new Sqlite(filename, {
+      timeout: 5000,
+      readonly: options.readonly ?? false,
+    });
     try {
-      const journal = this.#sqlite.pragma('journal_mode = WAL', {
-        simple: true,
-      });
+      const journal = this.#sqlite.pragma(
+        options.readonly ? 'journal_mode' : 'journal_mode = WAL',
+        {
+          simple: true,
+        },
+      );
       if (filename !== ':memory:' && journal !== 'wal')
         throw new Error('Expected WAL journaling');
-      this.#sqlite.pragma('synchronous = FULL');
+      if (!options.readonly) this.#sqlite.pragma('synchronous = FULL');
       this.#sqlite.pragma('foreign_keys = ON');
       this.#sqlite.pragma('busy_timeout = 5000');
       this.#db = drizzle(this.#sqlite);
@@ -104,7 +114,7 @@ export class ApplicationDatabase {
   }
 
   transaction<T>(fn: (tx: DatabaseTransaction) => Synchronous<T>): T {
-    if (this.#closed || this.#scope || this.#reading)
+    if (this.options.readonly || this.#closed || this.#scope || this.#reading)
       throw new Error('Cannot start a closed or nested write transaction');
     assertSynchronousCallback(fn);
 
@@ -132,6 +142,7 @@ export class ApplicationDatabase {
     });
     const scope: Scope = { tx, hooks: new Set(), entries: [], db: scopedDb };
     let result: T;
+    const release = this.options.beforeWrite?.();
     this.#scope = scope;
     try {
       result = this.#sqlite.transaction(() => {
@@ -164,6 +175,7 @@ export class ApplicationDatabase {
       })();
     } finally {
       this.#scope = undefined;
+      release?.();
     }
 
     this.#notifications.push(
@@ -307,4 +319,13 @@ export class ApplicationDatabase {
     this.#sqlite.close();
     this.#closed = true;
   }
+}
+
+export interface CommittedReader {
+  readCommitted<T>(fn: (db: ReadDatabase) => Synchronous<T>): T;
+  close(): void;
+}
+
+export function openCommittedReader(filename: string): CommittedReader {
+  return new ApplicationDatabase(filename, Date.now, { readonly: true });
 }

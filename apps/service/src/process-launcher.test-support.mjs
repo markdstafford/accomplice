@@ -1,9 +1,40 @@
 import { LOCAL_ACCESS_ITEM, MemorySecretStore } from '@accomplice/store';
 import { boot } from '../dist/boot.js';
 
+// Generic provider: deliberately unrelated to scratch IDs and field names.
+const proof = {
+  kind: 'fixture',
+  views: ['proof'],
+  read() {
+    return {
+      view: () => ({
+        snapshot: () => [
+          { itemRef: { kind: 'fixture', id: 'other' }, fields: { score: 17 } },
+        ],
+      }),
+      visibility: {
+        isVisible: () => true,
+        *denied() {},
+        withdrawal: () => undefined,
+        project: (row, views) =>
+          views.has('proof')
+            ? [
+                {
+                  type: 'left',
+                  position: row.position,
+                  viewId: 'proof',
+                  itemRef: { kind: 'fixture', id: row.subjectId },
+                },
+              ]
+            : [],
+      },
+    };
+  },
+};
+
 process.once(
   'message',
-  async ({ accountHome, bearer, composition, jobFixture }) => {
+  async ({ accountHome, bearer, composition, jobFixture, viewFixture }) => {
     try {
       const secrets = new MemorySecretStore();
       await secrets.set(LOCAL_ACCESS_ITEM, bearer);
@@ -12,6 +43,7 @@ process.once(
         accountHome,
         secrets,
         jobFixture,
+        liveProviders: viewFixture ? [proof] : [],
       });
     } catch {
       process.stderr.write('Test service launcher failed\n');

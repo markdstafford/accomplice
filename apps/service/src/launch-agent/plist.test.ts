@@ -30,6 +30,9 @@ test('emits only the expected launchd flags, approved settings, and escaped abso
     'ACCOMPLICE_PORT',
     'ACCOMPLICE_LOG_LEVEL',
     'ACCOMPLICE_SECRET_STORE',
+    'ACCOMPLICE_DEV_FIXTURES',
+    'ACCOMPLICE_STREAM_REPLAY_LIMIT',
+    'ACCOMPLICE_ACTION_RECEIPT_RETENTION_MS',
   ]);
   expect(env).toContain('/path with &amp; &lt;special&gt; characters');
   expect(xml).toContain(

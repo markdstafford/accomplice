@@ -1,0 +1,253 @@
+import type { FastifyReply } from 'fastify';
+import { routes } from '@accomplice/contract';
+import { readLogHead, type CommittedReader } from '@accomplice/store';
+import { encodeMarker, type Checkpoint } from './marker.js';
+import { PublicationPermit, PublicationUnavailable } from './permit.js';
+import { LiveProviders, UnsafeProjection } from './providers.js';
+import {
+  encodeEvent,
+  rejection,
+  renderBatch,
+  WorkBudgetExceeded,
+} from './replay.js';
+
+interface Log {
+  warn(value: object, message: string): void;
+  debug(value: object, message: string): void;
+}
+const heartbeatMs = 15_000;
+const maxWorkMs = 25;
+function budget(start: number) {
+  return () => {
+    if (performance.now() - start >= maxWorkMs) throw new WorkBudgetExceeded();
+  };
+}
+function checkAdmission(reply: FastifyReply): boolean {
+  const raw = reply.raw;
+  return !raw.destroyed && !raw.writableEnded;
+}
+function sendHeaders(reply: FastifyReply, contentType: string): void {
+  reply.hijack();
+  reply.raw.writeHead(200, {
+    'Cache-Control': 'no-store',
+    'Content-Type': contentType,
+  });
+}
+
+export class LiveTransport {
+  readonly #listeners = new Set<() => void>();
+  readonly #streams = new Set<() => void>();
+  #closed = false;
+
+  constructor(
+    private readonly reader: CommittedReader,
+    private readonly permit: PublicationPermit,
+    private readonly providers: LiveProviders,
+    private readonly replayLimit: number,
+    private readonly log: Log,
+    private readonly heartbeatInterval = heartbeatMs,
+  ) {}
+
+  has(view: string) {
+    return this.providers.has(view);
+  }
+
+  wake(): void {
+    for (const listener of this.#listeners) listener();
+  }
+
+  closeStreams(): void {
+    this.#closed = true;
+    for (const close of this.#streams) close();
+  }
+
+  async snapshot(viewId: string, reply: FastifyReply): Promise<void> {
+    try {
+      const admission = await this.permit.run(() => {
+        if (this.#closed) throw new PublicationUnavailable();
+        if (!checkAdmission(reply)) return;
+        const start = performance.now();
+        const check = budget(start);
+        const data = this.reader.readCommitted((db) => {
+          const { databaseId, head } = readLogHead(db);
+          const scope = this.providers.read(db, check);
+          const items = scope.snapshot(viewId).filter(({ itemRef }) => {
+            check();
+            return scope.visible(itemRef);
+          });
+          const snapshot = routes.getViewSnapshot.responses[200].schema.parse({
+            viewId,
+            items,
+            count: items.length,
+            marker: encodeMarker(databaseId, head),
+          });
+          return JSON.stringify(snapshot);
+        });
+        check();
+        sendHeaders(reply, 'application/json; charset=utf-8');
+        reply.raw.end(data);
+        return { code: 'snapshot_admitted', workMs: performance.now() - start };
+      });
+      if (admission) this.log.debug(admission, 'snapshot publication');
+    } catch (error) {
+      if (
+        error instanceof WorkBudgetExceeded ||
+        error instanceof UnsafeProjection
+      )
+        throw new PublicationUnavailable();
+      throw error;
+    }
+  }
+
+  async stream(
+    views: ReadonlySet<string>,
+    after: Checkpoint | undefined,
+    reply: FastifyReply,
+  ): Promise<void> {
+    if (this.#closed) throw new PublicationUnavailable();
+    const raw = reply.raw;
+    let closed = false;
+    let running = true;
+    let pending = false;
+    let tick = false;
+    let cancelHeartbeat = () => {};
+    let checkpoint = after;
+
+    const detach = () => {
+      if (closed) return;
+      closed = true;
+      cancelHeartbeat();
+      this.#listeners.delete(wake);
+      this.#streams.delete(disconnect);
+      raw.off('close', detach);
+      if (raw.headersSent)
+        queueMicrotask(() =>
+          this.log.debug({ code: 'stream_disconnected' }, 'stream closed'),
+        );
+    };
+    const disconnect = () => {
+      detach();
+      raw.destroy();
+    };
+
+    const admit = async (initial: boolean) => {
+      const admission = await this.permit.run(() => {
+        if (closed || !checkAdmission(reply)) return;
+        if (raw.writableNeedDrain) {
+          disconnect();
+          return { issue: 'stream_backpressure' };
+        }
+        const start = performance.now();
+        const check = budget(start);
+        let databaseId = '';
+        let observedHead = 0;
+        let batch = this.reader.readCommitted((db) => {
+          ({ databaseId, head: observedHead } = readLogHead(db));
+          return renderBatch(
+            db,
+            this.providers,
+            views,
+            checkpoint,
+            initial,
+            this.replayLimit,
+            check,
+          );
+        });
+        if (!batch.data) return;
+        if (!batch.reason) {
+          try {
+            check();
+          } catch {
+            batch = rejection(observedHead, 'not-replayable');
+          }
+        }
+        if (initial) sendHeaders(reply, routes.stream.responses[200].mediaType);
+        if (batch.reason) {
+          raw.end(batch.data);
+          detach();
+          return { issue: batch.reason };
+        } else {
+          raw.write(batch.data);
+          checkpoint = { databaseId, position: batch.head };
+          return { workMs: performance.now() - start, frames: batch.frames };
+        }
+      });
+      if (admission?.issue)
+        this.log.warn({ code: admission.issue }, 'stream batch rejected');
+      else if (admission)
+        this.log.debug(
+          {
+            code: 'stream_admitted',
+            workMs: admission.workMs,
+            frames: admission.frames,
+          },
+          'stream publication',
+        );
+    };
+
+    const pump = async () => {
+      running = true;
+      try {
+        while (!closed && (pending || tick)) {
+          const heartbeat = tick;
+          tick = false;
+          const dirty = pending;
+          pending = false;
+          const observed = heartbeat
+            ? this.reader.readCommitted(readLogHead)
+            : undefined;
+          if (dirty || (observed && observed.head !== checkpoint?.position))
+            await admit(false);
+          if (observed && !closed) {
+            if (raw.writableNeedDrain) {
+              this.log.warn({ code: 'stream_backpressure' }, 'stream closed');
+              disconnect();
+            } else {
+              raw.write(
+                encodeEvent({ type: 'heartbeat', position: observed.head }),
+              );
+            }
+          }
+        }
+      } catch (error) {
+        this.log.warn(
+          {
+            code:
+              error instanceof PublicationUnavailable
+                ? 'publication_unavailable'
+                : 'stream_failed',
+          },
+          'stream closed',
+        );
+        disconnect();
+      } finally {
+        running = false;
+      }
+    };
+    const wake = () => {
+      pending = true;
+      if (!running) void pump();
+    };
+    raw.once('close', detach);
+    this.#streams.add(disconnect);
+    this.#listeners.add(wake);
+    try {
+      await admit(true);
+    } catch (error) {
+      if (raw.headersSent) {
+        disconnect();
+        return;
+      }
+      detach();
+      throw error;
+    }
+    if (closed) return;
+    const interval = setInterval(() => {
+      tick = true;
+      if (!running) void pump();
+    }, this.heartbeatInterval);
+    interval.unref();
+    cancelHeartbeat = () => clearInterval(interval);
+    void pump();
+  }
+}

@@ -73,4 +73,28 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    files: ['packages/sdk/src/**/*.ts'],
+    ignores: ['**/*.test.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              regex: '^(?!@accomplice/contract$|\\.).+',
+              message: 'Use platform APIs and the contract in the SDK.',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'ImportExpression',
+          message: 'Keep SDK runtime dependencies explicit.',
+        },
+      ],
+    },
+  },
 );

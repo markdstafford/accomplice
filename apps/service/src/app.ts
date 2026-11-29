@@ -3,57 +3,32 @@ import Fastify, {
   type FastifyRequest,
   type FastifyServerOptions,
 } from 'fastify';
-import type { ZodType } from 'zod';
 import {
-  configBody,
-  configKeyParams,
-  configListResponse,
-  configNamespaceParams,
-  configRecordResponse,
-  errorResponse,
-  healthResponse,
-  secretBody,
-  secretParams,
-  secretResponse,
-  secretSetResponse,
-  type ConfigBody,
-  type ConfigKeyParams,
-  type ConfigNamespaceParams,
-  type ErrorResponse,
+  routes,
+  type ErrorCode,
   type HealthResponse,
-  type SecretBody,
-  type SecretParams,
 } from '@accomplice/contract';
-import {
-  LOCAL_ACCESS_ITEM,
-  type ConfigRecord,
-  type SecretStore,
-} from '@accomplice/store';
+import { LOCAL_ACCESS_ITEM } from '@accomplice/store';
 import { validBearer } from './access.js';
+import {
+  InFlightActions,
+  actionIdentity,
+  secretReceiptKey,
+  errorReply,
+  type Mutation,
+} from './actions.js';
 import { StorageUnavailable } from './database-client.js';
 import type { DatabaseFacade } from './database-protocol.js';
+import { InvalidRequest, registerRoutes } from './http-contract.js';
+import { decodeMarker } from './live/marker.js';
+import { PublicationUnavailable } from './live/permit.js';
+import type { ManagedSecrets } from './managed-secrets.js';
+import type { LiveTransport } from './live/transport.js';
 import { LOOPBACK, type Settings } from './settings.js';
 
-type ErrorCode = ErrorResponse['error']['code'];
-const errors = {
-  forbidden: [403, 'Request forbidden'],
-  unauthorized: [401, 'Unauthorized'],
-  starting: [503, 'Service is starting'],
-  not_found: [404, 'Not found'],
-  reserved_secret: [403, 'Secret name is reserved'],
-  invalid_request: [400, 'Invalid request'],
-  invalid_config: [400, 'Invalid configuration'],
-  payload_too_large: [413, 'Payload too large'],
-  unknown_namespace: [404, 'Unknown configuration namespace'],
-  storage_unavailable: [503, 'Storage unavailable'],
-  internal_error: [500, 'Internal error'],
-} as const satisfies Record<ErrorCode, readonly [number, string]>;
-
 function fail(reply: FastifyReply, code: ErrorCode) {
-  const [status, message] = errors[code];
-  return reply
-    .code(status)
-    .send(errorResponse.parse({ error: { code, message } }));
+  const { status, body } = errorReply(code);
+  return reply.code(status).send(body);
 }
 
 const unavailableDuringBoot: DatabaseFacade = {
@@ -63,33 +38,25 @@ const unavailableDuringBoot: DatabaseFacade = {
   async list() {
     throw new StorageUnavailable();
   },
-  async put() {
+  async mutate() {
     throw new StorageUnavailable();
   },
 };
 
 export interface AppDependencies {
   settings: Settings;
-  secrets: SecretStore;
+  secrets?: ManagedSecrets;
   accessSecret: Buffer;
   database: DatabaseFacade;
   now: () => number;
   lifecycle: { status: HealthResponse['status'] };
   version: string;
   logger?: FastifyServerOptions['logger'];
+  scratch?: boolean;
+  live?: LiveTransport;
 }
 
 export { unavailableDuringBoot };
-
-function recordResponse({
-  namespace,
-  key,
-  value,
-  revision,
-  updatedAtMs,
-}: ConfigRecord) {
-  return { namespace, key, value, revision, updatedAtMs };
-}
 
 export function buildApp(deps: AppDependencies) {
   const hosts = new Set([
@@ -140,18 +107,6 @@ export function buildApp(deps: AppDependencies) {
     routerOptions: { maxParamLength: Number.MAX_SAFE_INTEGER },
   });
 
-  app.setValidatorCompiler(({ schema }) => (data) => {
-    const result = (schema as ZodType).safeParse(data);
-    return result.success
-      ? { value: result.data }
-      : { error: new Error('Invalid request') };
-  });
-  app.setSerializerCompiler(
-    ({ schema }) =>
-      (data) =>
-        JSON.stringify((schema as ZodType).parse(data)),
-  );
-
   app.addHook('onRequest', async (request, reply) => {
     guard(
       request,
@@ -163,6 +118,8 @@ export function buildApp(deps: AppDependencies) {
   app.setErrorHandler((error, _request, reply) => {
     if (error instanceof Error) {
       const code = 'code' in error ? error.code : undefined;
+      if (error instanceof InvalidRequest)
+        return fail(reply, 'invalid_request');
       if (code === 'FST_ERR_CTP_BODY_TOO_LARGE')
         return fail(reply, 'payload_too_large');
       if (
@@ -172,7 +129,24 @@ export function buildApp(deps: AppDependencies) {
         return fail(reply, 'invalid_request');
       }
     }
-    if (error instanceof StorageUnavailable) {
+    if (reply.raw.headersSent) {
+      reply.raw.destroy();
+      return;
+    }
+    if (error instanceof PublicationUnavailable) {
+      app.log.warn(
+        { code: 'publication_unavailable' },
+        'publication unavailable',
+      );
+      return fail(reply, 'storage_unavailable');
+    }
+    if (
+      error instanceof StorageUnavailable ||
+      (error instanceof Error &&
+        'code' in error &&
+        typeof error.code === 'string' &&
+        error.code.startsWith('SQLITE_'))
+    ) {
       app.log.warn({ stage: 'storage' }, 'storage unavailable');
       return fail(reply, 'storage_unavailable');
     }
@@ -182,121 +156,125 @@ export function buildApp(deps: AppDependencies) {
 
   app.setNotFoundHandler((_request, reply) => fail(reply, 'not_found'));
 
-  app.get(
-    '/health',
-    { schema: { response: { 200: healthResponse, 503: healthResponse } } },
-    async (_request, reply) => {
-      const status = deps.lifecycle.status;
-      if (status === 'starting')
-        return { status, version: deps.version, database: 'unavailable' };
-      const ok = await deps.database.probe().catch(() => false);
-      if (!ok) app.log.warn({ stage: 'probe' }, 'database unavailable');
-      return reply.code(ok ? 200 : 503).send({
-        status,
-        version: deps.version,
-        database: ok ? 'ok' : 'unavailable',
-      });
-    },
-  );
-
-  app.get<{ Params: ConfigNamespaceParams }>(
-    '/v1/config/:namespace',
-    {
-      schema: {
-        params: configNamespaceParams,
-        response: { 200: configListResponse },
-      },
-    },
-    async (request, reply) => {
-      const { namespace } = request.params;
-      const result = await deps.database.list(namespace);
-      return result.ok
-        ? { namespace, records: result.value.map(recordResponse) }
-        : fail(reply, result.code);
-    },
-  );
-
-  app.put<{ Params: ConfigKeyParams; Body: ConfigBody }>(
-    '/v1/config/:namespace/:key',
-    {
-      schema: {
-        params: configKeyParams,
-        body: configBody,
-        response: { 200: configRecordResponse },
-      },
-    },
-    async (request, reply) => {
-      const { namespace, key } = request.params;
-      const result = await deps.database.put(
-        namespace,
-        key,
-        request.body.value,
-        deps.now(),
-      );
-      return result.ok
-        ? recordResponse(result.value)
-        : fail(reply, result.code);
-    },
-  );
-
-  async function useSecret<T>(
-    reply: FastifyReply,
-    name: string,
-    fn: () => Promise<T>,
+  const actions = new InFlightActions();
+  const secretKey = secretReceiptKey(deps.accessSecret);
+  const conflict = (code: ErrorCode) =>
+    app.log.debug({ code }, 'in-flight action conflict');
+  const mutate = (identity: string, input: Mutation) => {
+    const action = actionIdentity(
+      identity,
+      routes[input.route].operationId,
+      input.params,
+      input.body,
+    );
+    return actions.run(
+      action,
+      () =>
+        deps.database.mutate({
+          identity: action,
+          input,
+          updatedAtMs: deps.now(),
+        }),
+      conflict,
+    );
+  };
+  function secrets(): ManagedSecrets {
+    if (!deps.secrets) throw new StorageUnavailable();
+    return deps.secrets;
+  }
+  function mutateSecret(
+    identity: string,
+    route: 'putSecret' | 'deleteSecret',
+    params: { name: string },
+    body?: { value: string },
   ) {
-    if (name === LOCAL_ACCESS_ITEM) return fail(reply, 'reserved_secret');
-    try {
-      return await fn();
-    } catch {
-      throw new StorageUnavailable();
-    }
+    if (params.name === LOCAL_ACCESS_ITEM) return errorReply('reserved_secret');
+    const action = actionIdentity(
+      identity,
+      routes[route].operationId,
+      params,
+      body,
+      secretKey,
+    );
+    return actions.run(
+      action,
+      () => secrets().mutate(action, params.name, body?.value),
+      conflict,
+    );
   }
 
-  app.get<{ Params: SecretParams }>(
-    '/v1/secrets/:name',
+  registerRoutes(
+    app,
     {
-      schema: { params: secretParams, response: { 200: secretResponse } },
-    },
-    (request, reply) => {
-      const { name } = request.params;
-      return useSecret(reply, name, async () => ({
-        name,
-        present: await deps.secrets.has(name),
-      }));
-    },
-  );
-
-  app.put<{ Params: SecretParams; Body: SecretBody }>(
-    '/v1/secrets/:name',
-    {
-      schema: {
-        params: secretParams,
-        body: secretBody,
-        response: { 200: secretSetResponse },
+      async health() {
+        const status = deps.lifecycle.status;
+        const ok =
+          status === 'ready' &&
+          (await deps.database.probe().catch(() => false));
+        if (!ok && status === 'ready')
+          app.log.warn({ stage: 'probe' }, 'database unavailable');
+        return {
+          status: status === 'starting' || ok ? 200 : 503,
+          body: {
+            status,
+            version: deps.version,
+            database: ok ? 'ok' : 'unavailable',
+          },
+        };
+      },
+      async listConfig({ params: { namespace } }) {
+        const result = await deps.database.list(namespace);
+        return result.ok
+          ? { status: 200, body: { namespace, records: result.value } }
+          : errorReply(result.code);
+      },
+      putConfig({ params, body, identity }) {
+        return mutate(identity, { route: 'putConfig', params, body });
+      },
+      async getSecret({ params: { name } }) {
+        if (name === LOCAL_ACCESS_ITEM) return errorReply('reserved_secret');
+        return {
+          status: 200,
+          body: { name, present: await secrets().has(name) },
+        };
+      },
+      putSecret({ params, body, identity }) {
+        return mutateSecret(identity, 'putSecret', params, body);
+      },
+      deleteSecret({ params, identity }) {
+        return mutateSecret(identity, 'deleteSecret', params);
+      },
+      getViewSnapshot({ params: { viewId } }, reply) {
+        if (!deps.live?.has(viewId)) return errorReply('not_found');
+        return deps.live.snapshot(viewId, reply);
+      },
+      stream({ query }, reply) {
+        const marker =
+          query.after === undefined ? undefined : decodeMarker(query.after);
+        if (query.after !== undefined && !marker) throw new InvalidRequest();
+        const views = new Set(query.views.split(','));
+        if (!deps.live || [...views].some((view) => !deps.live!.has(view)))
+          return errorReply('not_found');
+        return deps.live.stream(views, marker, reply);
+      },
+      createScratchItem({ params, body, identity }) {
+        return mutate(identity, { route: 'createScratchItem', params, body });
+      },
+      setScratchTitle({ params, body, identity }) {
+        return mutate(identity, { route: 'setScratchTitle', params, body });
+      },
+      setScratchRank({ params, body, identity }) {
+        return mutate(identity, { route: 'setScratchRank', params, body });
+      },
+      hideScratchItem({ params, body, identity }) {
+        return mutate(identity, { route: 'hideScratchItem', params, body });
+      },
+      restoreScratchItem({ params, body, identity }) {
+        return mutate(identity, { route: 'restoreScratchItem', params, body });
       },
     },
-    (request, reply) => {
-      const { name } = request.params;
-      return useSecret(reply, name, async () => {
-        await deps.secrets.set(name, request.body.value);
-        return { name, present: true };
-      });
-    },
+    deps.scratch ?? false,
   );
-
-  app.delete<{ Params: SecretParams }>(
-    '/v1/secrets/:name',
-    {
-      schema: { params: secretParams },
-    },
-    (request, reply) => {
-      const { name } = request.params;
-      return useSecret(reply, name, async () => {
-        await deps.secrets.delete(name);
-        return reply.code(204).send();
-      });
-    },
-  );
-
+  app.addHook('preClose', async () => deps.live?.closeStreams());
   return app;
 }

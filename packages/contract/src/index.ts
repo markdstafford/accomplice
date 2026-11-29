@@ -1,3 +1,6 @@
 export const packageName = '@accomplice/contract';
 
 export * from './service.js';
+export * from './live.js';
+export * from './routes.js';
+export * from './scratch.js';

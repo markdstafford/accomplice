@@ -10,6 +10,8 @@ import {
   KeychainSecretStore,
   LOCAL_ACCESS_ITEM,
 } from '@accomplice/store';
+import Sqlite from 'better-sqlite3';
+import { canonicalDirectory } from '../settings.js';
 import { expect, test } from 'vitest';
 import {
   freePort,
@@ -41,6 +43,9 @@ test.skipIf(
     const job = `${gui}/${LABEL}`;
     const plist = join(homedir, 'Library/LaunchAgents', `${LABEL}.plist`);
     const secrets = new KeychainSecretStore();
+    const slots = KeychainSecretStore.privateSlots(
+      join(canonicalDirectory(homedir), 'keychain-slots.lock'),
+    );
     const present = launchctl('print', job);
     if (
       launchctl('print', gui).status !== 0 ||
@@ -56,6 +61,25 @@ test.skipIf(
     const port = await freePort();
     const directory = mkdtempSync(join(tmpdir(), 'accomplice-gui-'));
     const name = `test-${randomBytes(8).toString('hex')}`;
+    const database = join(directory, 'accomplice.sqlite');
+    const allSlots = (): string[] => {
+      if (!existsSync(database)) return [];
+      const readonly = new Sqlite(database, { readonly: true });
+      try {
+        if (
+          !readonly
+            .prepare("SELECT 1 FROM sqlite_master WHERE name = 'secret_slots'")
+            .get()
+        )
+          return [];
+        return readonly
+          .prepare('SELECT slot FROM secret_slots')
+          .pluck()
+          .all() as string[];
+      } finally {
+        readonly.close();
+      }
+    };
     const env = {
       ...process.env,
       // Keep Node's inherited color settings from adding warnings to stderr.
@@ -112,9 +136,16 @@ test.skipIf(
 
       const secret = `synthetic-secret-${randomBytes(8).toString('hex')}`;
       const secretPath = `/v1/secrets/${name}`;
+      await secrets.set(name, 'synthetic-legacy-value');
+      expect((await request(secretPath)).json()).toEqual({
+        name,
+        present: true,
+      });
+      const identity = 'initial-secret';
       expect(
-        (await request(secretPath, 'PUT', { value: secret })).json(),
+        (await request(secretPath, 'PUT', { value: secret }, identity)).json(),
       ).toEqual({ name, present: true });
+      expect((await slots.get(allSlots()[0]!)) === secret).toBe(true);
       const value = { enabled: true, credential: { secretRef: name } };
       const namespace = '/v1/config/dev.test';
       const written = (
@@ -133,6 +164,22 @@ test.skipIf(
         name,
         present: true,
       });
+      const newer = `synthetic-newer-${randomBytes(8).toString('hex')}`;
+      expect((await request(secretPath, 'PUT', { value: newer })).status).toBe(
+        200,
+      );
+      expect(
+        (await request(secretPath, 'PUT', { value: secret }, identity)).status,
+      ).toBe(200);
+      await poll(async () => {
+        const active = allSlots();
+        return active.length === 1 &&
+          (await slots.get(active[0]!)) === newer &&
+          !(await secrets.has(name))
+          ? true
+          : undefined;
+      }, 35_000);
+      expect(readFileSync(database).includes(newer)).toBe(false);
 
       expect(launchctl('kill', 'SIGTERM', job).status).toBe(0);
       await poll(async () => (pid() === undefined ? true : undefined));
@@ -149,17 +196,20 @@ test.skipIf(
       await waitForHealth(request, 'ready');
 
       const logs = readFileSync(join(directory, 'service.log'), 'utf8');
-      expect(logs.includes(secret) || logs.includes(bearer)).toBe(false);
+      expect(
+        logs.includes(secret) || logs.includes(newer) || logs.includes(bearer),
+      ).toBe(false);
       expect(command('uninstall').status).toBe(0);
       expect(launchctl('print', job).status).not.toBe(0);
       expect(existsSync(plist)).toBe(false);
       expect(existsSync(join(directory, 'accomplice.sqlite'))).toBe(true);
-      expect(await secrets.has(name)).toBe(true);
+      expect(await secrets.has(name)).toBe(false);
     } finally {
       expect(
         command('uninstall').status,
         'Could not clean up launch agent',
       ).toBe(0);
+      for (const slot of allSlots()) await slots.delete(slot);
       await secrets.delete(name);
       await secrets.delete(LOCAL_ACCESS_ITEM);
       rmSync(directory, { recursive: true, force: true });

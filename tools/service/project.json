@@ -28,6 +28,32 @@
       "options": {
         "command": "node apps/service/dist/launch-agent/cli.js uninstall"
       }
+    },
+    "scratch-subscribe": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": [
+        {
+          "projects": ["@accomplice/store", "@accomplice/sdk"],
+          "target": "build"
+        }
+      ],
+      "options": {
+        "command": "node tools/service/scratch/subscribe.mjs"
+      }
+    },
+    "scratch-mutate": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": [
+        {
+          "projects": ["@accomplice/store", "@accomplice/sdk"],
+          "target": "build"
+        }
+      ],
+      "options": {
+        "command": "node tools/service/scratch/mutate.mjs"
+      }
     }
   }
 }

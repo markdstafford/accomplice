@@ -155,3 +155,40 @@ test "$(printf '%s' "$control" | node tools/project-selected.mjs @accomplice/mac
 
 Local verification on 2026-11-28 with Nx 24.1.0 used scratch Git objects without changing
 branch refs: the Rust-only diff selected `@accomplice/mac`; the AI package control did not.
+
+## Typed API and scratch demonstration
+
+```sh
+pnpm nx run contract:openapi
+node packages/contract/scripts/openapi.mjs --check
+pnpm nx run @accomplice/contract:test
+pnpm nx run @accomplice/sdk:test
+```
+
+The first command writes the full artifact only. The release projection can
+be inspected with `node packages/contract/scripts/openapi.mjs --released`.
+Update the seeded `packages/contract/openapi/baseline/v1.json` only at a deliberate
+release after comparing the previous baseline. CI compares both the current
+baseline and the prior committed baseline when present.
+
+Use a disposable native Keychain-backed development service with fixtures on:
+`ACCOMPLICE_DEV_FIXTURES=1 pnpm nx run service:install-agent`. In separate
+terminals start a subscriber and use the mutator:
+
+```sh
+pnpm nx run service:scratch-subscribe -- /private/path/scratch.marker
+pnpm nx run service:scratch-mutate -- create one First 1
+pnpm nx run service:scratch-mutate -- create two Second 2
+pnpm nx run service:scratch-mutate -- rank two 0
+pnpm nx run service:scratch-mutate -- title one Edited
+```
+
+Expect entered and count for creation, moved for the rank, and property for the
+title. Stop the subscriber after catch-up. While it is down, change one's title
+and hide two, then run the subscriber command with the same marker file.
+The first replay frame withdraws two before the property frame for one.
+The scripts read the bearer from Keychain without printing it.
+
+`ACCOMPLICE_STREAM_REPLAY_LIMIT` (1–10,000, default 1,000) controls only initial
+replay. `ACCOMPLICE_ACTION_RECEIPT_RETENTION_MS` is a positive safe-integer age
+(default 2,592,000,000). Neither changes the publication limits.

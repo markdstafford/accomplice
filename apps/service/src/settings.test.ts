@@ -20,6 +20,9 @@ test('reads only validated launch settings and ignores HOME', () => {
     port: DEFAULT_PORT,
     logLevel: 'info',
     secretStore: 'keychain',
+    devFixtures: false,
+    replayLimit: 1000,
+    receiptRetentionMs: 2592000000,
   });
   expect(
     readSettings(
@@ -28,6 +31,9 @@ test('reads only validated launch settings and ignores HOME', () => {
         ACCOMPLICE_PORT: '0052',
         ACCOMPLICE_SECRET_STORE: 'memory',
         ACCOMPLICE_LOG_LEVEL: 'trace',
+        ACCOMPLICE_DEV_FIXTURES: '1',
+        ACCOMPLICE_STREAM_REPLAY_LIMIT: '10000',
+        ACCOMPLICE_ACTION_RECEIPT_RETENTION_MS: '900',
       },
       '/fixture home',
     ),
@@ -35,6 +41,9 @@ test('reads only validated launch settings and ignores HOME', () => {
     dataDirectory: '/fixture home/my dir',
     port: 52,
     secretStore: 'memory',
+    devFixtures: true,
+    replayLimit: 10000,
+    receiptRetentionMs: 900,
     logLevel: 'trace',
   });
   const invalid = {
@@ -51,6 +60,9 @@ test('reads only validated launch settings and ignores HOME', () => {
     ACCOMPLICE_DATA_DIR: ['', 'sensitive-path', '~someone/data', '/test\0path'],
     ACCOMPLICE_SECRET_STORE: ['sensitive-store'],
     ACCOMPLICE_LOG_LEVEL: ['sensitive-level'],
+    ACCOMPLICE_DEV_FIXTURES: ['true'],
+    ACCOMPLICE_STREAM_REPLAY_LIMIT: ['0', '10001'],
+    ACCOMPLICE_ACTION_RECEIPT_RETENTION_MS: ['0', '9007199254740992'],
   };
   for (const [setting, values] of Object.entries(invalid)) {
     for (const value of values) {

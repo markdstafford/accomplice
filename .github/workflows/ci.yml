@@ -94,6 +94,20 @@ jobs:
             echo "head=$head"
           } >> "$GITHUB_OUTPUT"
 
+      - name: Verify OpenAPI drift and released compatibility
+        shell: bash
+        env:
+          CONTRACT_BASE: ${{ steps.comparison.outputs.base }}
+        run: |
+          pnpm nx run @accomplice/contract:build
+          prior="$RUNNER_TEMP/accomplice-v1-baseline.json"
+          baseline=packages/contract/openapi/baseline/v1.json
+          if [[ -n "$CONTRACT_BASE" ]] && git cat-file -e "$CONTRACT_BASE:$baseline" 2>/dev/null; then
+            git show "$CONTRACT_BASE:$baseline" > "$prior"
+            test -f "$baseline"
+          fi
+          node packages/contract/scripts/openapi.mjs --check "$prior"
+
       - name: Common checks on pull requests
         if: github.event_name == 'pull_request'
         env:

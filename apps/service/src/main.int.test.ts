@@ -1,3 +1,23 @@
+/// <reference lib="es2024.promise" />
+import {
+  createClient,
+  type ViewStreamHandle,
+  type ViewStreamState,
+} from '@accomplice/sdk';
+import type {
+  StreamEvent,
+  ViewMarker,
+  ViewSnapshot,
+} from '@accomplice/contract';
+import {
+  ReleasedContract,
+  mediaType,
+  readCatchUp,
+} from './released-contract.test-support.js';
+import { decodeMarker, encodeMarker } from './live/marker.js';
+import { ApplicationDatabase } from '@accomplice/store';
+import { sql } from 'drizzle-orm';
+import { mutateScratch, registerScratch } from './dev/scratch/actions.js';
 import { fork, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import {
@@ -21,6 +41,7 @@ import {
   requester,
   waitForHealth,
 } from './network.test-support.js';
+import { ScratchCache } from './scratch-cache.test-support.js';
 import { canonicalDirectory } from './settings.js';
 
 const launcher = fileURLToPath(
@@ -47,8 +68,14 @@ function launch(
   data = dataDirectory,
   composition: 'development' | 'standard' = 'development',
   jobFixture?: JobFixture,
+  options: {
+    fixtures?: boolean;
+    viewFixture?: boolean;
+    secret?: string;
+    replayLimit?: number;
+  } = {},
 ) {
-  const bearer = randomBytes(32).toString('base64url');
+  const bearer = options.secret ?? randomBytes(32).toString('base64url');
   const child = fork(launcher, {
     execPath: process.execPath,
     execArgv: [],
@@ -62,6 +89,8 @@ function launch(
       ACCOMPLICE_DATA_DIR: data,
       ACCOMPLICE_SECRET_STORE: 'memory',
       ACCOMPLICE_LOG_LEVEL: 'trace',
+      ACCOMPLICE_DEV_FIXTURES: options.fixtures ? '1' : '0',
+      ACCOMPLICE_STREAM_REPLAY_LIMIT: String(options.replayLimit ?? 1000),
       HOME: join(root, 'changed-home'),
     },
   });
@@ -81,11 +110,22 @@ function launch(
     child.once('close', (code, signal) => resolve({ code, signal }));
   });
   children.push({ child, closed });
-  child.send({ accountHome, bearer, composition, jobFixture });
+  child.send({
+    accountHome,
+    bearer,
+    composition,
+    jobFixture,
+    viewFixture: options.viewFixture,
+  });
   const request = requester(port, bearer);
   const logs = () => readFileSync(join(data, 'service.log'), 'utf8');
   return {
     request,
+    client: createClient({
+      baseUrl: `http://127.0.0.1:${port}`,
+      secret: bearer,
+    }),
+    bearer,
     logs,
     child,
     closed,
@@ -321,3 +361,627 @@ test.each(['seed-pending', 'seed-running'] as const)(
   },
   15_000,
 );
+
+type Client = ReturnType<typeof createClient>;
+
+function collect(
+  client: Client,
+  view: string,
+  marker?: ViewMarker,
+  stopAfter?: StreamEvent['type'],
+) {
+  const events: StreamEvent[] = [];
+  const live = Promise.withResolvers<void>();
+  const handle = client.openViewStream({
+    views: [view],
+    ...(marker ? { marker } : {}),
+    onState(state) {
+      if (state.status === 'live') live.resolve();
+    },
+    onEvent(event) {
+      events.push(event);
+      if (event.type === stopAfter) handle.close();
+    },
+  });
+  void handle.completion.catch(live.reject);
+  void live.promise.catch(() => undefined);
+  return { events, handle, live: live.promise };
+}
+
+const scratchSnapshot = (client: Client) =>
+  client.getViewSnapshot({ params: { viewId: 'scratch' } });
+const contents = ({ items, count }: ViewSnapshot) => ({ items, count });
+
+function followScratch(client: Client, initial: ViewSnapshot) {
+  const cache = new ScratchCache();
+  cache.install(initial);
+  const states: ViewStreamState[] = [];
+  const events: StreamEvent[] = [];
+  let terminal: { error: unknown } | undefined;
+  const handle = client.openViewStream({
+    views: ['scratch'],
+    marker: initial.marker,
+    onState(state) {
+      states.push(state);
+      if (state.status === 'snapshot-required') cache.invalidate();
+      if (state.status === 'reconciling' && state.replacementSnapshot)
+        cache.install(state.replacementSnapshot);
+    },
+    onEvent(event) {
+      events.push(event);
+      cache.apply(event);
+    },
+  });
+  void handle.completion.catch((error: unknown) => {
+    terminal = { error };
+  });
+  return {
+    cache,
+    states,
+    events,
+    handle,
+    until: (predicate: () => boolean) =>
+      poll(async () => {
+        if (terminal) throw terminal.error;
+        return predicate() ? true : undefined;
+      }),
+  };
+}
+
+async function scratchAt40(client: Client): Promise<ViewSnapshot> {
+  for (const id of ['one', 'two'])
+    await client.createScratchItem({ body: { id, title: id, rank: 1 } });
+  for (let i = 0; i < 36; i++)
+    await client.setScratchTitle({
+      params: { id: 'one' },
+      body: { title: 'seed' + i },
+    });
+  const initial = await scratchSnapshot(client);
+  expect(decodeMarker(initial.marker)?.position).toBe(40);
+  return initial;
+}
+
+test('every released route on the emitted service satisfies the committed baseline with scratch disabled', async () => {
+  const port = await freePort();
+  const service = launch(port, dataDirectory, 'development', 'seed-pending', {
+    viewFixture: true,
+  });
+  await waitForHealth(service.request, 'ready');
+  const released = new ReleasedContract();
+  async function rest(
+    template: string,
+    method: string,
+    path: string,
+    expected: number,
+    data?: unknown,
+    key?: string,
+  ) {
+    const { status, body, headers } = await service.request(
+      path,
+      method,
+      data,
+      key,
+    );
+    expect(status).toBe(expected);
+    const payload = body ? (JSON.parse(body) as unknown) : undefined;
+    released.validate(template, method, status, mediaType(headers), payload);
+    return payload;
+  }
+  await rest('/health', 'GET', '/health', 200);
+  const config = {
+    value: { enabled: true, credential: { secretRef: 'fixture' } },
+  };
+  await rest(
+    '/v1/config/{namespace}/{key}',
+    'PUT',
+    '/v1/config/dev.test/key',
+    200,
+    config,
+  );
+  await rest('/v1/config/{namespace}', 'GET', '/v1/config/dev.test', 200);
+  await rest('/v1/config/{namespace}', 'GET', '/v1/config/unknown', 404);
+  const secretPath = '/v1/secrets/{name}';
+  const secret = '/v1/secrets/fixture';
+  await rest(
+    secretPath,
+    'PUT',
+    secret,
+    200,
+    { value: 'synthetic-value' },
+    'save-fixture',
+  );
+  await rest(
+    secretPath,
+    'PUT',
+    secret,
+    409,
+    { value: 'synthetic-different' },
+    'save-fixture',
+  );
+  await rest(secretPath, 'GET', secret, 200);
+  await rest(secretPath, 'DELETE', secret, 204, undefined, 'remove-fixture');
+  await rest(secretPath, 'DELETE', secret, 204, undefined, 'remove-fixture');
+
+  const snapshotPath = '/v1/views/{viewId}/snapshot';
+  await rest(snapshotPath, 'GET', '/v1/views/scratch/snapshot', 404);
+  await rest('/v1/stream', 'GET', '/v1/stream?views=scratch', 404);
+  const snapshot = await rest(
+    snapshotPath,
+    'GET',
+    '/v1/views/proof/snapshot',
+    200,
+  );
+  expect(snapshot).toMatchObject({
+    count: 1,
+    items: [{ fields: { score: 17 } }],
+  });
+  const databaseId = decodeMarker(
+    (snapshot as { marker: string }).marker,
+  )!.databaseId;
+  const after = encodeMarker(databaseId, 0);
+  const response = await fetch(
+    `http://127.0.0.1:${port}/v1/stream?views=proof&after=${after}`,
+    {
+      headers: { authorization: `Bearer ${service.bearer}` },
+      signal: AbortSignal.timeout(4_000),
+    },
+  );
+  expect(response.status).toBe(200);
+  const events: unknown[] = [];
+  await readCatchUp(response, (value) => {
+    released.validate(
+      '/v1/stream',
+      'GET',
+      response.status,
+      mediaType(response.headers),
+      value,
+    );
+    events.push(value);
+  });
+  expect(events[0]).toEqual({
+    type: 'left',
+    position: 1,
+    viewId: 'proof',
+    itemRef: { kind: 'fixture', id: 'one' },
+  });
+  expect(released.missingSuccessfulOperations()).toEqual([]);
+  service.child.kill('SIGTERM');
+  await service.verifyExit(0);
+}, 12_000);
+
+test('emitted standard composition cannot enable scratch', async () => {
+  const port = await freePort();
+  const service = launch(port, dataDirectory, 'standard', undefined, {
+    fixtures: true,
+  });
+  await waitForHealth(service.request, 'ready');
+  expect(
+    (
+      await service.request('/v1/dev/scratch/items', 'POST', {
+        id: 'one',
+        title: 'Demo',
+        rank: 1,
+      })
+    ).status,
+  ).toBe(404);
+  expect((await service.request('/v1/views/scratch/snapshot')).status).toBe(
+    404,
+  );
+  service.child.kill('SIGTERM');
+  await service.verifyExit(0);
+}, 12_000);
+
+test('emitted service and SDK resume a partial replay and withdraw refs outside the followed view', async () => {
+  const port = await freePort();
+  let service = launch(port, dataDirectory, 'development', undefined, {
+    fixtures: true,
+    viewFixture: true,
+  });
+  await waitForHealth(service.request, 'ready');
+  const open = (view: string) =>
+    service.client.getViewSnapshot({ params: { viewId: view } });
+  const patch = (id: string, title: string) =>
+    service.client.setScratchTitle({ params: { id }, body: { title } });
+  const scratch = await scratchAt40(service.client);
+  const proof = await open('proof');
+  await patch('one', 'permitted');
+  await service.client.hideScratchItem({ params: { id: 'two' } });
+  const partial = collect(
+    service.client,
+    'scratch',
+    scratch.marker,
+    'withdrawn',
+  );
+  await partial.handle.completion;
+  expect(partial.handle.marker).toBe(scratch.marker);
+  expect(partial.events).toMatchObject([
+    { type: 'withdrawn', early: true, position: 42, itemRefs: [{ id: 'two' }] },
+  ]);
+
+  // A process restart does not change the retained marker domain.
+  service.child.kill('SIGKILL');
+  await service.verifyExit(null, 'SIGKILL');
+  service = launch(port, dataDirectory, 'development', undefined, {
+    fixtures: true,
+    viewFixture: true,
+    secret: service.bearer,
+  });
+  await waitForHealth(service.request, 'ready');
+  const resumed = collect(service.client, 'scratch', partial.handle.marker);
+  const offView = collect(service.client, 'proof', proof.marker);
+  try {
+    await Promise.all([resumed.live, offView.live]);
+    expect(resumed.events).toMatchObject([
+      {
+        type: 'withdrawn',
+        position: 42,
+        early: true,
+        itemRefs: [{ id: 'two' }],
+      },
+      { type: 'property', position: 41, fields: { title: 'permitted' } },
+      { type: 'count', position: 43, count: 1 },
+      { type: 'caught-up', position: 43 },
+    ]);
+    expect(offView.events).toMatchObject([
+      { type: 'withdrawn', position: 42, itemRefs: [{ id: 'two' }] },
+      { type: 'caught-up', position: 43 },
+    ]);
+    expect(decodeMarker(resumed.handle.marker!)?.position).toBe(43);
+  } finally {
+    for (const { handle } of [resumed, offView]) {
+      handle.close();
+      await handle.completion;
+    }
+  }
+  service.child.kill('SIGTERM');
+  await service.verifyExit(0);
+}, 15_000);
+
+test('an already open SDK handle holds back and reconnects across a process restart', async () => {
+  const port = await freePort();
+  const original = launch(port, dataDirectory, 'development', undefined, {
+    fixtures: true,
+  });
+  await waitForHealth(original.request, 'ready');
+  await original.client.createScratchItem({
+    body: { id: 'one', title: 'before restart', rank: 1 },
+  });
+  const initial = await scratchSnapshot(original.client);
+  const follow = followScratch(original.client, initial);
+  const { cache, states, events, handle } = follow;
+  try {
+    await follow.until(() => states.at(-1)?.status === 'live');
+    expect(handle.marker).toBe(initial.marker);
+    const liveIndex = states.length;
+    original.child.kill('SIGKILL');
+    await original.verifyExit(null, 'SIGKILL');
+    await follow.until(() =>
+      states
+        .slice(liveIndex)
+        .some((state) => state.status === 'connecting' && state.heldBack),
+    );
+    expect(handle.marker).toBe(initial.marker);
+
+    const replacement = launch(port, dataDirectory, 'development', undefined, {
+      fixtures: true,
+      secret: original.bearer,
+    });
+    await waitForHealth(replacement.request, 'ready');
+    await replacement.client.setScratchTitle({
+      params: { id: 'one' },
+      body: { title: 'after restart' },
+    });
+    await replacement.client.createScratchItem({
+      body: { id: 'two', title: 'new after restart', rank: 0 },
+    });
+    const expected = await scratchSnapshot(replacement.client);
+    await follow.until(
+      () =>
+        states.at(-1)?.status === 'live' && handle.marker === expected.marker,
+    );
+    expect(
+      states
+        .slice(liveIndex)
+        .some(
+          (state) =>
+            state.status === 'reconciling' && !state.replacementSnapshot,
+        ),
+    ).toBe(true);
+    expect(
+      states.some(
+        (state) =>
+          state.status === 'snapshot-required' ||
+          'replacementSnapshot' in state,
+      ),
+    ).toBe(false);
+    expect(cache.view).toEqual(contents(expected));
+    expect(events.filter((event) => event.type === 'property')).toMatchObject([
+      { fields: { title: 'after restart' } },
+    ]);
+    handle.close();
+    await handle.completion;
+    replacement.child.kill('SIGTERM');
+    await replacement.verifyExit(0);
+  } finally {
+    handle.close();
+    await handle.completion;
+  }
+}, 18_000);
+
+test.each([false, true])(
+  'SDK gap suppresses an edit at 41 when access is lost at 43 (restored: %s)',
+  async (restore) => {
+    const port = await freePort();
+    const service = launch(port, dataDirectory, 'development', undefined, {
+      fixtures: true,
+    });
+    await waitForHealth(service.request, 'ready');
+    const client = service.client;
+    const initial = await scratchAt40(client);
+    const privateTitle = 'private edit not to publish';
+    await client.setScratchTitle({
+      params: { id: 'two' },
+      body: { title: privateTitle },
+    }); // 41
+    await client.setScratchTitle({
+      params: { id: 'one' },
+      body: { title: 'permitted' },
+    }); // 42
+    await client.hideScratchItem({ params: { id: 'two' } }); // 43 withdrawal, 44 count
+    if (restore) {
+      await client.setScratchTitle({
+        params: { id: 'two' },
+        body: { title: 'current after restoration' },
+      }); // 45
+      await client.setScratchRank({ params: { id: 'two' }, body: { rank: 0 } }); // 46
+      await client.restoreScratchItem({ params: { id: 'two' } }); // 47 entered, 48 count
+    }
+    const expected = await scratchSnapshot(client);
+    const follow = followScratch(client, initial);
+    const { cache, events, handle, states } = follow;
+    try {
+      await follow.until(() => states.at(-1)?.status === 'live');
+      expect(events.slice(0, 2)).toMatchObject([
+        {
+          type: 'withdrawn',
+          position: 43,
+          early: true,
+          itemRefs: [{ id: 'two' }],
+        },
+        { type: 'property', position: 42, fields: { title: 'permitted' } },
+      ]);
+      expect(events.some(({ position }) => position === 41)).toBe(false);
+      expect(JSON.stringify(events)).not.toContain(privateTitle);
+      const entries = events.filter(({ type }) => type === 'entered');
+      expect(entries).toMatchObject(
+        restore
+          ? [
+              {
+                position: 47,
+                itemRef: { id: 'two' },
+                row: {
+                  fields: { title: 'current after restoration', rank: 0 },
+                },
+              },
+            ]
+          : [],
+      );
+      expect(cache.view).toEqual(contents(expected));
+      expect(handle.marker).toBe(expected.marker);
+    } finally {
+      handle.close();
+      await handle.completion;
+    }
+    service.child.kill('SIGTERM');
+    await service.verifyExit(0);
+  },
+  15_000,
+);
+
+test('16 emitted streams and fixed-seed concurrent snapshots match committed scratch state', async () => {
+  const port = await freePort();
+  const service = launch(port, dataDirectory, 'development', undefined, {
+    fixtures: true,
+    replayLimit: 2,
+  });
+  await waitForHealth(service.request, 'ready');
+  const client = service.client;
+  const checkpoint = async () =>
+    client.getViewSnapshot({ params: { viewId: 'scratch' } });
+  const items = Array.from({ length: 8 }, (_, i) => ({
+    id: 'item' + i,
+    title: 'initial' + i,
+    rank: i,
+  }));
+  for (const body of items) await client.createScratchItem({ body });
+  const baseline = (await checkpoint()).marker;
+  const first = decodeMarker(baseline)!.position;
+  const streams = Array.from({ length: 16 }, () =>
+    collect(client, 'scratch', baseline),
+  );
+  const handles: ViewStreamHandle[] = streams.map((stream) => stream.handle);
+  try {
+    await Promise.all(streams.map((stream) => stream.live));
+    let seed = 91237;
+    const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
+    const model = new Map([[first, structuredClone(items)]]);
+    const snapshots = [];
+    const writes = 36;
+    const range: number[] = [];
+    for (let j = 1; j <= writes; ++j) {
+      const chosen = items[random() % items.length]!;
+      const before = checkpoint();
+      if (j % 2 === 0) {
+        chosen.rank = j + 100;
+        await client.setScratchRank({
+          params: { id: chosen.id },
+          body: { rank: chosen.rank },
+        });
+      } else {
+        chosen.title = 'edit' + j;
+        await client.setScratchTitle({
+          params: { id: chosen.id },
+          body: { title: chosen.title },
+        });
+      }
+      model.set(first + j, structuredClone(items));
+      range.push(first + j);
+      snapshots.push(await before);
+    }
+    for (const snapshot of snapshots) {
+      const state = model.get(decodeMarker(snapshot.marker)!.position)!;
+      expect(snapshot.count).toBe(state.length);
+      expect(snapshot.items).toEqual(
+        [...state]
+          .sort((a, b) => a.rank - b.rank || a.id.localeCompare(b.id))
+          .map(({ id, title, rank }) => ({
+            itemRef: { kind: 'scratch', id },
+            fields: { title, rank },
+          })),
+      );
+    }
+    await poll(
+      async () =>
+        streams.every(
+          ({ handle }) =>
+            handle.marker &&
+            decodeMarker(handle.marker)?.position === first + writes,
+        ) || undefined,
+    );
+    for (const { events } of streams)
+      expect(
+        events
+          .filter(({ type }) => type === 'moved' || type === 'property')
+          .map(({ position }) => position),
+      ).toEqual(range);
+    const waits = service
+      .logs()
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { code?: string; waitMs?: number })
+      .filter(({ code }) => code === 'writer_admitted')
+      .map(({ waitMs }) => waitMs!);
+    expect(waits.length).toBeGreaterThanOrEqual(writes);
+    expect(Math.max(...waits)).toBeLessThanOrEqual(250);
+  } finally {
+    for (const handle of handles) handle.close();
+    await Promise.all(handles.map((handle) => handle.completion));
+  }
+  service.child.kill('SIGTERM');
+  await service.verifyExit(0);
+}, 25_000);
+
+test('all emitted replay rejections require an acknowledged SDK replacement', async () => {
+  mkdirSync(dataDirectory);
+  const db = new ApplicationDatabase(join(dataDirectory, 'accomplice.sqlite'));
+  let databaseId: string;
+  try {
+    db.migrate();
+    registerScratch(db);
+    const update = (title: string) =>
+      db.transaction((tx) =>
+        mutateScratch(tx, {
+          route: 'setScratchTitle',
+          params: { id: 'one' },
+          body: { title },
+        }),
+      );
+    db.changeLog.registerKind('fixture.unsafe', {});
+    for (const item of [
+      { id: 'one', rank: 9 },
+      { id: 'two', rank: 5 },
+      { id: 'three', rank: -1 },
+    ])
+      db.transaction((tx) =>
+        mutateScratch(tx, {
+          route: 'createScratchItem',
+          params: undefined,
+          body: { ...item, title: item.id },
+        }),
+      );
+    db.transaction((tx) =>
+      tx.recordChange({
+        kind: 'fixture.unsafe',
+        subjectKind: 'scratch',
+        subjectId: 'one',
+        data: {},
+        requiresResnapshot: true,
+      }),
+    );
+    for (const title of [
+      'revision-8',
+      'revision-9',
+      'revision-10',
+      'revision-11',
+    ])
+      update(title);
+    databaseId = db.transaction(({ db }) => {
+      db.run(sql`DELETE FROM change_log WHERE position = 1`);
+      db.run(sql`UPDATE meta SET change_log_oldest_retained = 2`);
+      return db.get<{ databaseId: string }>(
+        sql`SELECT database_id AS databaseId FROM meta`,
+      )!.databaseId;
+    });
+  } finally {
+    db.close();
+  }
+
+  const port = await freePort();
+  const service = launch(port, dataDirectory, 'development', undefined, {
+    fixtures: true,
+    replayLimit: 2,
+  });
+  await waitForHealth(service.request, 'ready');
+  const expected = await scratchSnapshot(service.client);
+  expect(expected.items.map((item) => item.itemRef.id)).toEqual([
+    'three',
+    'two',
+    'one',
+  ]);
+  expect(expected.count).toBe(3);
+  for (const [after, reason] of [
+    [encodeMarker('foreign-database', 0), 'unknown-database'],
+    [encodeMarker(databaseId, 0), 'too-old'],
+    [encodeMarker(databaseId, 12), 'ahead-of-head'],
+    [encodeMarker(databaseId, 1), 'not-replayable'],
+    [encodeMarker(databaseId, 7), 'gap-too-large'],
+  ] as const) {
+    const stale: ViewSnapshot = {
+      viewId: 'scratch',
+      marker: after,
+      count: 1,
+      items: [
+        {
+          itemRef: { kind: 'scratch', id: 'phantom' },
+          fields: { title: 'stale cache', rank: 0 },
+        },
+      ],
+    };
+    const follow = followScratch(service.client, stale);
+    const { cache, events, handle, states } = follow;
+    try {
+      await follow.until(() => states.at(-1)?.status === 'live');
+      expect(
+        states.filter((state) => state.status === 'snapshot-required'),
+      ).toEqual([{ status: 'snapshot-required', heldBack: true, reason }]);
+      expect(states.filter((state) => 'replacementSnapshot' in state)).toEqual([
+        {
+          status: 'reconciling',
+          heldBack: true,
+          replacementSnapshot: expected,
+        },
+      ]);
+      expect(events.map(({ type }) => type)).toEqual([
+        'snapshot-required',
+        'caught-up',
+      ]);
+      expect(cache.view).toEqual(contents(expected));
+      expect(handle.marker).toBe(expected.marker);
+    } finally {
+      handle.close();
+      await handle.completion;
+    }
+  }
+  service.child.kill('SIGTERM');
+  await service.verifyExit(0);
+}, 15_000);

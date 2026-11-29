@@ -1,9 +1,17 @@
+import { randomUUID } from 'node:crypto';
+import { ManagedSecrets } from './managed-secrets.js';
+import { scratchProvider } from './dev/scratch/provider.js';
+import { PublicationPermit } from './live/permit.js';
+import { LiveProviders, type LiveProvider } from './live/providers.js';
+import { LiveTransport } from './live/transport.js';
 import type { JobFixture } from './job-fixture.js';
 import { closeSync, writeSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import {
   KeychainSecretStore,
+  openCommittedReader,
+  type CommittedReader,
   MemorySecretStore,
   type SecretStore,
 } from '@accomplice/store';
@@ -29,7 +37,9 @@ import manifest from '../package.json' with { type: 'json' };
 interface BootDependencies {
   accountHome?: string;
   secrets?: SecretStore;
+  secretSlots?: SecretStore;
   jobFixture?: JobFixture;
+  liveProviders?: readonly LiveProvider[];
 }
 
 type LogLevel = 'info' | 'fatal';
@@ -39,7 +49,10 @@ export async function boot(
   injected: BootDependencies = {},
 ): Promise<number> {
   let app: ReturnType<typeof buildApp> | undefined;
+  let reader: CommittedReader | undefined;
+  let live: LiveTransport | undefined;
   let worker: DatabaseWorker | undefined;
+  let managedSecrets: ManagedSecrets | undefined;
   let releaseLocks: (() => void) | undefined;
   let logFd: number | undefined;
   let stopping = false;
@@ -79,6 +92,7 @@ export async function boot(
 
   function stop(): void {
     stopping = true;
+    managedSecrets?.beginDrain();
     signalStop();
   }
 
@@ -112,12 +126,21 @@ export async function boot(
         ? new KeychainSecretStore()
         : new MemorySecretStore());
     const accessSecret = await loadAccessSecret(secrets);
+    const memoryMode = settings.secretStore === 'memory';
 
     if (!stopping) {
       stage = 'bind';
+      const scratch = composition === 'development' && settings.devFixtures;
+      const permit = new PublicationPermit();
+      const providers = new LiveProviders(
+        scratch
+          ? [scratchProvider, ...(injected.liveProviders ?? [])]
+          : injected.liveProviders,
+      );
+      const filename = join(settings.dataDirectory, 'accomplice.sqlite');
       const deps: AppDependencies = {
         settings,
-        secrets,
+        scratch,
         accessSecret,
         version: manifest.version,
         database: unavailableDuringBoot,
@@ -152,12 +175,32 @@ export async function boot(
         stage = 'worker';
         worker = new DatabaseWorker(
           {
-            filename: join(settings.dataDirectory, 'accomplice.sqlite'),
+            filename,
+            scratch,
+            ...(memoryMode ? { memorySecretBoot: randomUUID() } : {}),
+            publicationGate: permit.buffer,
+            receiptRetentionMs: settings.receiptRetentionMs,
             composition,
             ...(injected.jobFixture ? { jobFixture: injected.jobFixture } : {}),
           },
           workerLost,
           (event) => app?.log.info({ stage: 'jobs', ...event }, 'job worker'),
+          {
+            wake: () => live?.wake(),
+            writerWait: (ms) =>
+              app?.log.debug(
+                { code: 'writer_admitted', waitMs: ms },
+                'writer publication gate',
+              ),
+            gateTimeout: () => {
+              app?.log.fatal(
+                { code: 'writer_gate_timeout' },
+                'writer publication gate failed',
+              );
+              exitCode = 1;
+              stop();
+            },
+          },
         );
         const outcome = await Promise.race([
           worker.ready.then((failure) => ({ failure })),
@@ -168,6 +211,33 @@ export async function boot(
           throw new Error('Database startup failed');
         }
         if (!stopping) {
+          stage = 'reader';
+          reader = openCommittedReader(filename);
+          deps.live = live = new LiveTransport(
+            reader,
+            permit,
+            providers,
+            settings.replayLimit,
+            app.log,
+          );
+          const slots =
+            injected.secretSlots ??
+            (memoryMode
+              ? new MemorySecretStore()
+              : KeychainSecretStore.privateSlots(
+                  join(accountDirectory, 'keychain-slots.lock'),
+                ));
+          deps.secrets = managedSecrets = new ManagedSecrets(
+            worker,
+            secrets,
+            slots,
+            () =>
+              app?.log.warn(
+                { code: 'secret_cleanup_failed' },
+                'secret cleanup will retry',
+              ),
+          );
+          managedSecrets.start();
           deps.database = worker;
           deps.lifecycle.status = 'ready';
           log('info', 'startup', 'service ready');
@@ -191,8 +261,11 @@ export async function boot(
     }
   } finally {
     // Order is intentional: drain requests before closing the writer, then unlock.
+    managedSecrets?.beginDrain();
     for (const cleanup of [
       ['http', () => app?.close()],
+      ['reader', () => reader?.close()],
+      ['secret-cleanup', () => managedSecrets?.close()],
       [
         'database',
         async () => {

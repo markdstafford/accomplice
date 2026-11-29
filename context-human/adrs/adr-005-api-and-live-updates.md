@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-11-28
+last_updated: 2026-11-29
 status: accepted
 decided_by: project owner
 superseded_by: null
@@ -65,6 +65,9 @@ What matters most:
 - **Authorization**: on the Mac, the service accepts only local connections, and every request and
   stream presents a per-installation secret shared with the client through the keychain. When hosted,
   that becomes real sign-in, with the same rule.
+
+Secret writes share the retry guarantee. The service activates a private Keychain
+slot or commits a deletion together with the receipt ([ADR-011](adr-011-keychain-activation.md)).
 
 ## Consequences
 

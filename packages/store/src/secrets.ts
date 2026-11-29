@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 export const KEYCHAIN_SERVICE = 'com.accomplice.service';
+const SLOT_SERVICE = 'com.accomplice.service.slots';
 export const LOCAL_ACCESS_ITEM = 'local-access';
 
 export interface SecretStore {
@@ -31,9 +32,17 @@ export class MemorySecretStore implements SecretStore {
 type KeychainOperation = 'get' | 'set' | 'delete' | 'has';
 
 export class KeychainSecretStore implements SecretStore {
+  #slotGuard?: string;
+
   constructor() {
     if (process.platform !== 'darwin')
       throw new Error('Keychain requires macOS');
+  }
+
+  static privateSlots(guardFile: string): SecretStore {
+    const backend = new KeychainSecretStore();
+    backend.#slotGuard = guardFile;
+    return backend;
   }
 
   async #run(
@@ -44,23 +53,60 @@ export class KeychainSecretStore implements SecretStore {
     const executable = fileURLToPath(
       new URL('./keychain-helper', import.meta.url),
     );
+    const staging = this.#slotGuard !== undefined && operation === 'set';
+    const retiring = this.#slotGuard !== undefined && operation === 'delete';
+    const args = [
+      staging ? 'stage' : retiring ? 'retire' : operation,
+      this.#slotGuard === undefined ? KEYCHAIN_SERVICE : SLOT_SERVICE,
+      name,
+    ];
+    if (this.#slotGuard !== undefined && (staging || retiring))
+      args.push(this.#slotGuard);
     return new Promise((resolve, reject) => {
-      const child = spawn(executable, [operation, KEYCHAIN_SERVICE, name], {
+      const child = spawn(executable, args, {
+        // A stage must be able to settle under its fence if launchd reaps the
+        // service's process group or the request reaches its deadline.
+        detached: staging,
         stdio: ['pipe', 'pipe', 'ignore'],
       });
-      const failed = () => reject(new Error('Keychain operation failed'));
+      let failed = false;
+      let ready = false;
       const chunks: Buffer[] = [];
-      const timeout = setTimeout(() => child.kill('SIGKILL'), 10_000);
-      child.stdout.on('data', (chunk: Buffer) => chunks.push(chunk));
-      child.stdin.on('error', failed);
-      child.on('error', failed);
+      const timeout = setTimeout(() => {
+        failed = true;
+        // Once bytes have been sent, killing the helper could release its
+        // fence while Security.framework is still committing the write.
+        if (!staging || !ready) child.kill('SIGKILL');
+        child.unref();
+        child.stdin.destroy();
+        child.stdout.destroy();
+        reject(new Error('Keychain operation timed out'));
+      }, 10_000);
+      child.stdout.on('data', (chunk: Buffer) => {
+        if (!staging) {
+          chunks.push(chunk);
+        } else if (!ready && !failed && chunk.length === 1 && chunk[0] === 1) {
+          ready = true;
+          // Keep the request deadline, but let a timed-out helper settle
+          // on its own. Without a successful return its slot cannot activate.
+          child.stdin.end(value);
+        }
+      });
+      child.stdin.on('error', () => {
+        if (value !== undefined) failed = true;
+      });
+      child.on('error', () => {
+        failed = true;
+      });
       child.on('close', (code) => {
         clearTimeout(timeout);
-        if (code === 0) resolve(Buffer.concat(chunks));
-        else if (code === 3 && operation !== 'set') resolve(undefined);
-        else failed();
+        if (!failed && code === 0 && (!staging || ready))
+          resolve(Buffer.concat(chunks));
+        else if (!failed && code === 3 && operation !== 'set')
+          resolve(undefined);
+        else reject(new Error('Keychain operation failed'));
       });
-      child.stdin.end(value);
+      if (!staging) child.stdin.end(value);
     });
   }
 

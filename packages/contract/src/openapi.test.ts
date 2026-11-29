@@ -1,0 +1,117 @@
+import { expect, test } from 'vitest';
+import { z } from 'zod';
+import { routes, type RouteDefinition } from './routes.js';
+import { checkCompatibility } from './compatibility.js';
+import { projectOpenApi } from './openapi.js';
+
+test('released projection excludes all scratch features but keeps generic view shapes', () => {
+  const baseline = projectOpenApi('released');
+  expect(JSON.stringify(baseline)).not.toMatch(/scratch|Scratch/);
+  const releasedOnly = Object.values(routes).filter(
+    (route) => route.availability === 'released',
+  );
+  expect(
+    checkCompatibility(baseline, projectOpenApi('released', releasedOnly)),
+  ).toEqual([]);
+  const reshaped: RouteDefinition = {
+    ...routes.createScratchItem,
+    body: z.literal('new scratch format'),
+  };
+  expect(
+    checkCompatibility(
+      baseline,
+      projectOpenApi('released', [...releasedOnly, reshaped]),
+    ),
+  ).toEqual([]);
+  const full = projectOpenApi('full');
+  expect(full.paths['/v1/dev/scratch/items']!.post!['x-availability']).toBe(
+    'development',
+  );
+  expect(full['x-development-schemas']!.ScratchFields).toBeDefined();
+  expect(
+    full.paths['/v1/stream']!.get!.responses['200']!.content![
+      'text/event-stream'
+    ],
+  ).toBeDefined();
+  expect(
+    full.paths['/v1/secrets/{name}']!.delete!.responses['204']!.content,
+  ).toBeUndefined();
+});
+
+test('checks nested and resolved request/response schemas, variants and released operation availability', () => {
+  const baseline = projectOpenApi('released');
+  const additive = structuredClone(baseline);
+  const snapRow =
+    additive.components.schemas.getViewSnapshot_200!.properties!.items!.items!;
+  snapRow.properties!.description = { type: 'string' };
+  expect(checkCompatibility(baseline, additive)).toEqual([]);
+
+  const missing = structuredClone(baseline);
+  delete missing.paths['/health']!.get;
+  const snapshot = missing.components.schemas.getViewSnapshot_200!;
+  delete snapshot.properties!.count;
+  snapshot.required = snapshot.required!.filter((field) => field !== 'count');
+  const stream = missing.components.schemas.stream_200!;
+  const key = stream.anyOf ? 'anyOf' : 'oneOf';
+  stream[key] = stream[key]!.filter(
+    (branch) => branch.properties?.type?.const !== 'left',
+  );
+  expect(checkCompatibility(baseline, missing)).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining('removed released operation'),
+      expect.stringContaining('response field became optional'),
+      expect.stringContaining('removed or changed variant'),
+    ]),
+  );
+
+  const incompatible = structuredClone(baseline);
+  incompatible.paths['/v1/config/{namespace}/{key}']!.put!.parameters.push({
+    in: 'header',
+    name: 'required-new-header',
+    required: true,
+    schema: { type: 'string' },
+  });
+  incompatible.components.schemas.putConfig_body!.required!.push('extra');
+  incompatible.components.schemas.putConfig_200!.properties!.updatedAtMs!.type =
+    'string';
+  incompatible.components.schemas.health_200!.properties!.status!.enum = [
+    'ready',
+  ];
+  expect(checkCompatibility(baseline, incompatible)).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining('new required parameter'),
+      expect.stringContaining('new required input'),
+      expect.stringContaining('changed type'),
+      expect.stringContaining('narrowed enum'),
+    ]),
+  );
+  const dev = projectOpenApi(
+    'released',
+    Object.values(routes).map((route) =>
+      route.operationId === 'getViewSnapshot'
+        ? { ...route, availability: 'development' }
+        : route,
+    ),
+  );
+  expect(checkCompatibility(baseline, dev)).toContain(
+    'GET /v1/views/{viewId}/snapshot: removed released operation',
+  );
+});
+
+test('every released and development mutation declares the retry contract', () => {
+  const current = projectOpenApi('full');
+  for (const methods of Object.values(current.paths)) {
+    for (const [method, route] of Object.entries(methods)) {
+      if (method === 'get') continue;
+      expect(route['x-action']).toBe('receipt');
+      expect(route.parameters).toContainEqual(
+        expect.objectContaining({
+          in: 'header',
+          required: true,
+          name: 'idempotency-key',
+        }),
+      );
+      expect(route.responses['409']).toBeDefined();
+    }
+  }
+});

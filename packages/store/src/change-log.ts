@@ -1,4 +1,4 @@
-import { asc, gt, lte } from 'drizzle-orm';
+import { and, asc, eq, gt, lte } from 'drizzle-orm';
 import { z } from 'zod';
 import type {
   ApplicationDatabase,
@@ -152,4 +152,51 @@ export class ChangeLog {
       read(db, db.select({ head: meta.changeLogHead }).from(meta).get()!.head),
     );
   }
+}
+
+/** Helpers for publication: all reads must share the caller's WAL snapshot. */
+export function readLogHead(db: ReadDatabase) {
+  return db
+    .select({
+      databaseId: meta.databaseId,
+      head: meta.changeLogHead,
+      oldestRetained: meta.changeLogOldestRetained,
+    })
+    .from(meta)
+    .get()!;
+}
+
+export function readLogRange(
+  db: ReadDatabase,
+  after: number,
+  head: number,
+): ChangeRow[] {
+  return db
+    .select()
+    .from(changeLogRows)
+    .where(
+      and(gt(changeLogRows.position, after), lte(changeLogRows.position, head)),
+    )
+    .orderBy(asc(changeLogRows.position))
+    .all();
+}
+
+export function logRequiresResnapshot(
+  db: ReadDatabase,
+  after: number,
+  head: number,
+): boolean {
+  return (
+    db
+      .select({ position: changeLogRows.position })
+      .from(changeLogRows)
+      .where(
+        and(
+          eq(changeLogRows.requiresResnapshot, true),
+          gt(changeLogRows.position, after),
+          lte(changeLogRows.position, head),
+        ),
+      )
+      .get() !== undefined
+  );
 }

@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-11-28
+last_updated: 2026-11-29
 purpose: Index of the architecture decision records — read this to find the right ADR without opening each.
 ---
 
@@ -20,3 +20,4 @@ The architecture decision records, in order. See each ADR's frontmatter for its 
 | [ADR-008 — Slack integration](adr-008-slack-integration.md) | One internal Slack app per user: user token for reading and sending, app token for Socket Mode, user-authorized events; HTTP Events API with routing when hosted. |
 | [ADR-009 — Background work](adr-009-background-work.md) | Durable jobs in SQLite, written with the change that requires them, run by an in-process worker with keys, debounce, priority, leases, freshness checks, and a send ledger. |
 | [ADR-010 — Client stack](adr-010-client-stack.md) | Mac client on Tauri 2, with React, Vite, Tailwind CSS, Radix, and TanStack Query. |
+| [ADR-011 — Keychain activation](adr-011-keychain-activation.md) | Keep credential bytes in Keychain; activate a private slot or deletion in the same SQLite transaction as the action receipt. |

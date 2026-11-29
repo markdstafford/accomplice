@@ -1,6 +1,13 @@
+import { activateSecret, performAction } from './actions.js';
+import { registerScratch } from './dev/scratch/actions.js';
+import { WriterGateTimeout, writerPermit } from './live/permit.js';
 import { composeJobs } from './jobs.js';
 import { parentPort, workerData } from 'node:worker_threads';
-import { ApplicationDatabase, ConfigurationStore } from '@accomplice/store';
+import {
+  ApplicationDatabase,
+  ConfigurationStore,
+  SecretMetadata,
+} from '@accomplice/store';
 import { Properties } from '@accomplice/properties';
 import type {
   DatabaseStartup,
@@ -17,20 +24,45 @@ function send(message: Response): void {
   port!.postMessage(message);
 }
 
-function start({ filename, composition, jobFixture }: DatabaseStartup): void {
+function start({
+  filename,
+  composition,
+  jobFixture,
+  publicationGate,
+  scratch,
+  receiptRetentionMs,
+  memorySecretBoot,
+}: DatabaseStartup): void {
   let database: ApplicationDatabase | undefined;
   let stage: 'registry' | 'database' | 'migration' | 'recovery' = 'registry';
   try {
     const registry = composeNamespaces(composition);
     stage = 'database';
-    const db = (database = new ApplicationDatabase(filename));
+    const beforeWrite =
+      publicationGate &&
+      writerPermit(
+        publicationGate,
+        (ms) => send({ type: 'writer_wait', ms }),
+        () => send({ type: 'gate_timeout' }),
+      );
+    const db = (database = new ApplicationDatabase(
+      filename,
+      Date.now,
+      beforeWrite ? { beforeWrite } : {},
+    ));
     stage = 'migration';
     db.migrate();
     stage = 'recovery';
+    if (scratch && composition === 'development') registerScratch(db);
+    db.changeLog.subscribe(() => send({ type: 'head' }));
+    const metadata = new SecretMetadata(db, memorySecretBoot);
     const jobs = composeJobs(
       db,
       (event) => send({ type: 'job_event', event }),
       jobFixture,
+      {},
+      receiptRetentionMs,
+      (tx, limit) => metadata.pruneRetiredBoots(tx, limit),
     );
     const properties = new Properties(db, jobs);
     if (jobFixture === 'seed-properties' || jobFixture === 'resume-properties')
@@ -66,18 +98,47 @@ function start({ filename, composition, jobFixture }: DatabaseStartup): void {
           case 'list':
             value = config.list(operation.namespace);
             break;
-          case 'put':
-            value = config.put(
-              operation.namespace,
-              operation.key,
-              operation.value,
-              operation.updatedAtMs,
+          case 'mutate':
+            if (
+              operation.mutation.input.route !== 'putConfig' &&
+              !(scratch && composition === 'development')
+            )
+              throw new Error('Scratch composition unavailable');
+            value = performAction(
+              db,
+              config,
+              operation.mutation,
+              metadata.installationReceipts,
             );
+            break;
+          case 'locate_secret':
+            value = metadata.locate(operation.name);
+            break;
+          case 'prepare_secret':
+            value = metadata.prepare(operation.action, operation.needsSlot);
+            break;
+          case 'activate_secret':
+            value = activateSecret(db, metadata, operation.activation);
+            break;
+          case 'secret_garbage':
+            value = metadata.garbage(operation.kind, operation.after);
+            break;
+          case 'finish_secret_cleanup':
+            metadata.finishCleanup(operation.kind, operation.key);
+            value = true;
             break;
         }
         send({ type: 'result', id, value });
-      } catch {
-        send({ type: 'storage_unavailable', id });
+      } catch (error) {
+        if (error instanceof WriterGateTimeout) {
+          throw error;
+        }
+        send({
+          type: isSqliteFailure(error)
+            ? 'storage_unavailable'
+            : 'internal_error',
+          id,
+        });
       }
     });
     send({ type: 'ready' });
@@ -89,6 +150,15 @@ function start({ filename, composition, jobFixture }: DatabaseStartup): void {
       port!.close();
     }
   }
+}
+
+function isSqliteFailure(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    'code' in error &&
+    typeof error.code === 'string' &&
+    error.code.startsWith('SQLITE_')
+  );
 }
 
 start(workerData as DatabaseStartup);

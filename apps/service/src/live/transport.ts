@@ -17,9 +17,9 @@ interface Log {
 }
 const heartbeatMs = 15_000;
 const maxWorkMs = 25;
-function budget(start: number) {
+function budget(start: number, now: () => number) {
   return () => {
-    if (performance.now() - start >= maxWorkMs) throw new WorkBudgetExceeded();
+    if (now() - start >= maxWorkMs) throw new WorkBudgetExceeded();
   };
 }
 function checkAdmission(reply: FastifyReply): boolean {
@@ -46,6 +46,7 @@ export class LiveTransport {
     private readonly replayLimit: number,
     private readonly log: Log,
     private readonly heartbeatInterval = heartbeatMs,
+    private readonly workNow: () => number = () => performance.now(),
   ) {}
 
   has(view: string) {
@@ -66,8 +67,8 @@ export class LiveTransport {
       const admission = await this.permit.run(() => {
         if (this.#closed) throw new PublicationUnavailable();
         if (!checkAdmission(reply)) return;
-        const start = performance.now();
-        const check = budget(start);
+        const start = this.workNow();
+        const check = budget(start, this.workNow);
         const data = this.reader.readCommitted((db) => {
           const { databaseId, head } = readLogHead(db);
           const scope = this.providers.read(db, check);
@@ -86,7 +87,7 @@ export class LiveTransport {
         check();
         sendHeaders(reply, 'application/json; charset=utf-8');
         reply.raw.end(data);
-        return { code: 'snapshot_admitted', workMs: performance.now() - start };
+        return { code: 'snapshot_admitted', workMs: this.workNow() - start };
       });
       if (admission) this.log.debug(admission, 'snapshot publication');
     } catch (error) {
@@ -137,8 +138,8 @@ export class LiveTransport {
           disconnect();
           return { issue: 'stream_backpressure' };
         }
-        const start = performance.now();
-        const check = budget(start);
+        const start = this.workNow();
+        const check = budget(start, this.workNow);
         let databaseId = '';
         let observedHead = 0;
         let batch = this.reader.readCommitted((db) => {
@@ -169,7 +170,7 @@ export class LiveTransport {
         } else {
           raw.write(batch.data);
           checkpoint = { databaseId, position: batch.head };
-          return { workMs: performance.now() - start, frames: batch.frames };
+          return { workMs: this.workNow() - start, frames: batch.frames };
         }
       });
       if (admission?.issue)

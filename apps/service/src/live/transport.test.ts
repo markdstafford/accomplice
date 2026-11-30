@@ -1,13 +1,19 @@
 import { EventEmitter } from 'node:events';
 import type { FastifyReply } from 'fastify';
 import { streamEvent } from '@accomplice/contract';
-import { ApplicationDatabase, openCommittedReader } from '@accomplice/store';
+import {
+  ApplicationDatabase,
+  openCommittedReader,
+  readLogHead,
+  type CommittedReader,
+} from '@accomplice/store';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { mutateScratch, registerScratch } from '../dev/scratch/actions.js';
 import { scratchProvider } from '../dev/scratch/provider.js';
+import { decodeMarker } from './marker.js';
 import { PublicationPermit } from './permit.js';
 import { LiveProviders } from './providers.js';
 import { LiveTransport } from './transport.js';
@@ -145,4 +151,83 @@ test('backpressure closes the socket without admitting subsequent content', asyn
     { code: 'stream_backpressure' },
     expect.any(String),
   );
+});
+
+test('expiry before socket admission rejects the entire replay and requires a snapshot', async () => {
+  writer.transaction((tx) =>
+    mutateScratch(tx, {
+      route: 'createScratchItem',
+      params: undefined,
+      body: { id: 'two', title: 'two', rank: 0 },
+    }),
+  );
+  const { databaseId, head: position } = reader.readCommitted(readLogHead);
+  writer.transaction((tx) =>
+    mutateScratch(tx, {
+      route: 'setScratchTitle',
+      params: { id: 'one' },
+      body: { title: 'permitted' },
+    }),
+  );
+  writer.transaction((tx) =>
+    mutateScratch(tx, {
+      route: 'hideScratchItem',
+      params: { id: 'two' },
+      body: undefined,
+    }),
+  );
+  const { head } = reader.readCommitted(readLogHead);
+  let now = 0;
+  const delayed: CommittedReader = {
+    readCommitted(fn) {
+      const result = reader.readCommitted(fn);
+      // Only the first batch crosses the deadline, after rendering but before admission.
+      now = 25;
+      return result;
+    },
+    close: () => reader.close(),
+  };
+  transport = new LiveTransport(
+    delayed,
+    new PublicationPermit(),
+    new LiveProviders([scratchProvider]),
+    3,
+    log,
+    undefined,
+    () => now,
+  );
+
+  const rejected = new SocketResponse();
+  await transport.stream(views, { databaseId, position }, rejected.reply());
+  expect(rejected.writableEnded).toBe(true);
+  expect(rejected.events()).toEqual([
+    { type: 'snapshot-required', position: head, reason: 'not-replayable' },
+  ]);
+
+  // At a constant clock the same retained range is replayable.
+  const unexpired = new SocketResponse();
+  await transport.stream(views, { databaseId, position }, unexpired.reply());
+  expect(unexpired.events().map(({ type }) => type)).toEqual([
+    'withdrawn',
+    'property',
+    'count',
+    'caught-up',
+  ]);
+
+  // Reopening at a replacement snapshot yields a denial at the head, not the logged withdrawal.
+  const snapshot = new SocketResponse();
+  await transport.snapshot('scratch', snapshot.reply());
+  const { marker } = JSON.parse(snapshot.bytes[0]!);
+  expect(decodeMarker(marker)).toEqual({ databaseId, position: head });
+  const recovered = new SocketResponse();
+  await transport.stream(views, decodeMarker(marker), recovered.reply());
+  expect(recovered.events()).toEqual([
+    {
+      type: 'withdrawn',
+      itemRefs: [{ kind: 'scratch', id: 'two' }],
+      position: head,
+      early: true,
+    },
+    { type: 'caught-up', position: head, marker },
+  ]);
 });

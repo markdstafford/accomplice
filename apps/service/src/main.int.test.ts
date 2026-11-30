@@ -16,7 +16,12 @@ import {
   readCatchUp,
 } from './released-contract.test-support.js';
 import { decodeMarker, encodeMarker } from './live/marker.js';
-import { ApplicationDatabase } from '@accomplice/store';
+import {
+  ApplicationDatabase,
+  openCommittedReader,
+  readLogHead,
+  readLogRange,
+} from '@accomplice/store';
 import { sql } from 'drizzle-orm';
 import { mutateScratch, registerScratch } from './dev/scratch/actions.js';
 import { fork, type ChildProcess } from 'node:child_process';
@@ -72,6 +77,7 @@ function launch(
   options: {
     fixtures?: boolean;
     viewFixture?: boolean;
+    freezeLiveWorkClock?: boolean;
     secret?: string;
     replayLimit?: number;
   } = {},
@@ -117,6 +123,7 @@ function launch(
     composition,
     jobFixture,
     viewFixture: options.viewFixture,
+    freezeLiveWorkClock: options.freezeLiveWorkClock,
   });
   const request = requester(port, bearer);
   const logs = () => readFileSync(join(data, 'service.log'), 'utf8');
@@ -434,7 +441,13 @@ function collect(
   client: Client,
   view: string,
   marker?: ViewMarker,
-  stopAfter?: StreamEvent['type'],
+  callbacks: {
+    onState?: (state: ViewStreamState) => void;
+    onEvent?: (
+      event: StreamEvent,
+      handle: ViewStreamHandle,
+    ) => void | Promise<void>;
+  } = {},
 ) {
   const events: StreamEvent[] = [];
   const live = Promise.withResolvers<void>();
@@ -442,11 +455,12 @@ function collect(
     views: [view],
     ...(marker ? { marker } : {}),
     onState(state) {
+      callbacks.onState?.(state);
       if (state.status === 'live') live.resolve();
     },
     onEvent(event) {
       events.push(event);
-      if (event.type === stopAfter) handle.close();
+      return callbacks.onEvent?.(event, handle);
     },
   });
   void handle.completion.catch(live.reject);
@@ -639,65 +653,127 @@ test('emitted standard composition cannot enable scratch', async () => {
 
 test('emitted service and SDK resume a partial replay and withdraw refs outside the followed view', async () => {
   const port = await freePort();
-  let service = launch(port, dataDirectory, 'development', undefined, {
+  const fixtures = {
     fixtures: true,
     viewFixture: true,
-  });
+    freezeLiveWorkClock: true,
+  };
+  let service = launch(port, dataDirectory, 'development', undefined, fixtures);
   await waitForHealth(service.request, 'ready');
-  const open = (view: string) =>
-    service.client.getViewSnapshot({ params: { viewId: view } });
-  const patch = (id: string, title: string) =>
-    service.client.setScratchTitle({ params: { id }, body: { title } });
-  const scratch = await scratchAt40(service.client);
-  const proof = await open('proof');
-  await patch('one', 'permitted');
+  const one = { kind: 'scratch', id: 'one' };
+  const two = { kind: 'scratch', id: 'two' };
+  for (const { id } of [one, two])
+    await service.client.createScratchItem({
+      body: { id, title: id, rank: 1 },
+    });
+  const scratch = await scratchSnapshot(service.client);
+  const proof = await service.client.getViewSnapshot({
+    params: { viewId: 'proof' },
+  });
+  expect(proof.items.map(({ itemRef }) => itemRef)).not.toContainEqual(two);
+  expect(proof.marker).toBe(scratch.marker);
+  const baseline = decodeMarker(scratch.marker)!;
+  await service.client.setScratchTitle({
+    params: { id: one.id },
+    body: { title: 'permitted' },
+  });
   await service.client.hideScratchItem({ params: { id: 'two' } });
-  const partial = collect(
-    service.client,
-    'scratch',
-    scratch.marker,
-    'withdrawn',
-  );
+  const readReplayRange = () => {
+    const reader = openCommittedReader(
+      join(dataDirectory, 'accomplice.sqlite'),
+    );
+    try {
+      return reader.readCommitted((db) => {
+        const { databaseId, head } = readLogHead(db);
+        return {
+          databaseId,
+          head,
+          rows: readLogRange(db, baseline.position, head),
+        };
+      });
+    } finally {
+      reader.close();
+    }
+  };
+  const committed = readReplayRange();
+  expect(committed.databaseId).toBe(baseline.databaseId);
+  expect(committed.rows).toMatchObject([
+    { kind: 'scratch.property', subjectKind: one.kind, subjectId: one.id },
+    {
+      kind: 'scratch.withdrawn',
+      subjectKind: two.kind,
+      subjectId: two.id,
+      withdrawal: true,
+    },
+    { kind: 'scratch.count', subjectKind: two.kind, subjectId: two.id },
+  ]);
+  const [edit, hidden, count] = committed.rows;
+  const withdrawal = {
+    type: 'withdrawn',
+    position: hidden!.position,
+    early: true,
+    itemRefs: [two],
+  };
+  const headMarker = encodeMarker(committed.databaseId, committed.head);
+  const caughtUp = {
+    type: 'caught-up',
+    position: committed.head,
+    marker: headMarker,
+  };
+
+  const replay = (view: string, marker: ViewMarker, interrupt = false) =>
+    collect(service.client, view, marker, {
+      onState(state) {
+        expect(state).not.toMatchObject({ status: 'snapshot-required' });
+        expect(state).not.toHaveProperty('replacementSnapshot');
+      },
+      async onEvent(event, handle) {
+        if (interrupt) {
+          expect(event).toEqual(withdrawal);
+          handle.close();
+        } else if (event.type === 'caught-up') {
+          // Check while the callback is still pending, before the SDK can save the marker.
+          await Promise.resolve();
+          expect(handle.marker).toBe(marker);
+        }
+      },
+    });
+  const partial = replay('scratch', scratch.marker, true);
   await partial.handle.completion;
   expect(partial.handle.marker).toBe(scratch.marker);
-  expect(partial.events).toMatchObject([
-    { type: 'withdrawn', early: true, position: 42, itemRefs: [{ id: 'two' }] },
-  ]);
+  expect(partial.events).toEqual([withdrawal]);
 
   // A process restart does not change the retained marker domain.
   service.child.kill('SIGKILL');
   await service.verifyExit(null, 'SIGKILL');
   service = launch(port, dataDirectory, 'development', undefined, {
-    fixtures: true,
-    viewFixture: true,
+    ...fixtures,
     secret: service.bearer,
   });
   await waitForHealth(service.request, 'ready');
-  const resumed = collect(service.client, 'scratch', partial.handle.marker);
-  const offView = collect(service.client, 'proof', proof.marker);
+  expect(readReplayRange()).toEqual(committed);
+  const resumed = replay('scratch', partial.handle.marker!);
+  const offView = replay('proof', proof.marker);
   try {
     await Promise.all([resumed.live, offView.live]);
-    expect(resumed.events).toMatchObject([
+    expect(resumed.events).toEqual([
+      withdrawal,
       {
-        type: 'withdrawn',
-        position: 42,
-        early: true,
-        itemRefs: [{ id: 'two' }],
+        type: 'property',
+        position: edit!.position,
+        itemRef: one,
+        fields: { title: 'permitted' },
       },
-      { type: 'property', position: 41, fields: { title: 'permitted' } },
-      { type: 'count', position: 43, count: 1 },
-      { type: 'caught-up', position: 43 },
+      { type: 'count', position: count!.position, viewId: 'scratch', count: 1 },
+      caughtUp,
     ]);
-    expect(offView.events).toMatchObject([
-      { type: 'withdrawn', position: 42, itemRefs: [{ id: 'two' }] },
-      { type: 'caught-up', position: 43 },
-    ]);
-    expect(decodeMarker(resumed.handle.marker!)?.position).toBe(43);
+    expect(offView.events).toEqual([withdrawal, caughtUp]);
+    expect(resumed.handle.marker).toBe(headMarker);
+    expect(offView.handle.marker).toBe(headMarker);
   } finally {
-    for (const { handle } of [resumed, offView]) {
-      handle.close();
-      await handle.completion;
-    }
+    resumed.handle.close();
+    offView.handle.close();
+    await Promise.all([resumed.handle.completion, offView.handle.completion]);
   }
   service.child.kill('SIGTERM');
   await service.verifyExit(0);

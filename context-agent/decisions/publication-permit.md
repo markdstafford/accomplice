@@ -17,6 +17,7 @@ FIFO local. Only the writer can block on the word; HTTP waits asynchronously.
 **Constraints:** Never steal a timed-out permit. Writer timeout latches the
 worker unhealthy before it opens SQLite. Content is rendered and admitted
 synchronously under the permit, with no drain wait or retry of rendered bytes.
+Tests can inject the transport's work clock, not the permit's wait clock.
 
 **Rejected:** WAL plus a second head read — still races socket admission.
 `BEGIN IMMEDIATE` in the HTTP thread — adds SQLite writer contention.

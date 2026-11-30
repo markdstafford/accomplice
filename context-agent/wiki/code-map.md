@@ -69,7 +69,10 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `secret-process.test.ts` tests lost replies and restart against the emitted
   service routes and writer without a GUI or socket.
   `apps/service/src/live/` owns the publication permit, markers, provider registry,
-  replay planning and socket lifecycle. `apps/service/src/dev/scratch/` supplies
+  replay planning and socket lifecycle. `live/transport.ts` owns the elapsed work
+  budget; the partial-replay test injects its clock through `boot.ts` and
+  `process-launcher.test-support.mjs`, without changing permit timing.
+  `apps/service/src/dev/scratch/` supplies
   fixture-only effects and the projection. `tools/service/scratch/` demonstrates
   the SDK. See [live views](live-stream.md).
   `packages/store/src/database.ts` owns the SQLite connection, synchronous transactions, and

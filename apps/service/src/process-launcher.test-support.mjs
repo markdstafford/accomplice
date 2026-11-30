@@ -34,7 +34,14 @@ const proof = {
 
 process.once(
   'message',
-  async ({ accountHome, bearer, composition, jobFixture, viewFixture }) => {
+  async ({
+    accountHome,
+    bearer,
+    composition,
+    jobFixture,
+    viewFixture,
+    freezeLiveWorkClock,
+  }) => {
     try {
       const secrets = new MemorySecretStore();
       await secrets.set(LOCAL_ACCESS_ITEM, bearer);
@@ -44,6 +51,7 @@ process.once(
         secrets,
         jobFixture,
         liveProviders: viewFixture ? [proof] : [],
+        liveWorkNow: freezeLiveWorkClock ? () => 0 : undefined,
       });
     } catch {
       process.stderr.write('Test service launcher failed\n');

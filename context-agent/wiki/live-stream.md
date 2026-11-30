@@ -30,6 +30,20 @@
   invalidates all unreconciled caches on resnapshot before installing a new
   snapshot. Only a new applied `caught-up` clears holdback. Heartbeats at 15s
   reset the SDK's 45s active-wait watchdog but never save a marker.
+- When debugging the partial-replay subprocess test (#33), record the SSE
+  event types and the SDK's replacement-snapshot state, not just positions.
+  The 25 ms limit in `live/transport.ts` can reject a replay as `not-replayable`.
+  The SDK can then install a snapshot and receive an initial withdrawal at the
+  new head from the current denial set. This is recovery, not successful replay
+  of the original withdrawal and ordinary rows. The rejection log alone does
+  not distinguish deadline expiry from other `not-replayable` causes.
+- The partial-replay test freezes only the transport work clock through the
+  emitted test launcher on both launches. It derives frame positions from the
+  retained log, not the SSE events, and rejects snapshot recovery outright.
+  `live/transport.test.ts` separately drives the clock to the deadline after
+  rendering and checks that the socket gets only the rejection. A subsequent
+  subscription at the replacement snapshot's marker shows the recovery shape.
+  This forced outcome does not establish what caused the original CI failure.
 - Only development composition with `ACCOMPLICE_DEV_FIXTURES=1` has the scratch
   provider and its mutations. Tests can inject an independent generic provider
   into emitted boot without exposing any production registration path.

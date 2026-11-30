@@ -46,6 +46,7 @@ interface BootDependencies {
   secretSlots?: SecretStore;
   jobFixture?: JobFixture;
   liveProviders?: readonly LiveProvider[];
+  liveWorkNow?: () => number;
 }
 
 type LogLevel = 'info' | 'fatal';
@@ -229,6 +230,8 @@ export async function boot(
             providers,
             settings.replayLimit,
             app.log,
+            undefined,
+            injected.liveWorkNow,
           );
           const slots =
             injected.secretSlots ??

@@ -1,0 +1,790 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
+import { blocked, defer, type JobContext, type Jobs } from '@accomplice/jobs';
+import {
+  canReadPlace,
+  compareTime,
+  lockSourceIdentity,
+  readHealth,
+  readSlackSource,
+  writeSourceHealth,
+  type CommonRecords,
+  type CoverageLimit,
+  type SourceRecord,
+} from '@accomplice/sources';
+import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
+import type { SourceHealth } from '@accomplice/contract';
+import { z } from 'zod';
+import {
+  epoch,
+  mapBot,
+  mapMember,
+  mapMessage,
+  mapPlace,
+  membership,
+  slackTime,
+  type MappingContext,
+} from './map/index.js';
+import { refreshDelay, registerPacing } from './pacing.js';
+import type { SlackPage, SlackReadRequest } from './read.js';
+import { SlackSession } from './session.js';
+import {
+  slackCursorHistory,
+  slackHistoryLimits,
+  slackHistoryPages,
+  slackHistoryPlaces,
+  slackHistoryRuns,
+} from '@accomplice/sources';
+
+const day = 86_400_000;
+const pageType = 'slack.history-page';
+const sweepType = 'slack.history-reconcile';
+const repair = 'slack.history-access';
+// Keep Slack page handlers below the shared admission budget even while a
+// single method is slow. Unadmitted descriptors remain durable in SQLite.
+const batch = 8;
+const payload = z.strictObject({
+  id: z.uuid(),
+  generation: z.int().nonnegative(),
+});
+const retry = { kind: 'safe', maxAttempts: 5, baseDelayMs: 1000 } as const;
+type Page = typeof slackHistoryPages.$inferSelect;
+type Run = typeof slackHistoryRuns.$inferSelect;
+type Limit = typeof slackHistoryLimits.$inferSelect;
+type PageJob = z.infer<typeof payload>;
+const pending = eq(slackHistoryPages.state, 'pending');
+const openRun = (db: ReadDatabase, sourceId: string) =>
+  db
+    .select()
+    .from(slackHistoryRuns)
+    .where(eq(slackHistoryRuns.sourceId, sourceId))
+    .get();
+const runById = (db: ReadDatabase, id: string) =>
+  db.select().from(slackHistoryRuns).where(eq(slackHistoryRuns.id, id)).get();
+const pageById = (db: ReadDatabase, id: string) =>
+  db.select().from(slackHistoryPages).where(eq(slackHistoryPages.id, id)).get();
+const forRun = (run: Run) => eq(slackHistoryPages.runId, run.id);
+const isCoverage = (page: Page) =>
+  page.phase !== 'directory' && page.phase !== 'bot';
+
+export const backfillDays = z.int().min(30);
+export class SlackBackfill {
+  constructor(
+    readonly session: SlackSession,
+    readonly jobs: Jobs,
+    readonly records: CommonRecords,
+    readonly depth: (db: ReadDatabase) => number,
+    private readonly speed = 1,
+  ) {
+    registerPacing(jobs, speed);
+    jobs.defineJobType({
+      type: pageType,
+      payload,
+      priorityClass: 'background',
+      retry: {
+        ...retry,
+        baseDelayMs: Math.max(1, Math.ceil(retry.baseDelayMs / speed)),
+      },
+      debounceMs: 0,
+      maxWaitMs: 0,
+      onLeaseExpired: 'reclaim',
+      handler: (ctx, job) => this.#readPage(ctx, job),
+    });
+    jobs.defineJobType({
+      type: sweepType,
+      payload: z.strictObject({ id: z.uuid() }),
+      priorityClass: 'background',
+      retry,
+      debounceMs: 0,
+      maxWaitMs: 0,
+      onLeaseExpired: 'reclaim',
+      handler: (ctx, { id }) => {
+        ctx.commitIfCurrent(
+          {
+            accessIntact: () => true,
+            notSuperseded: () => true,
+            inputsUnchanged: () => true,
+          },
+          (tx) => {
+            const record = readSlackSource(tx.db);
+            if (record?.id === id) this.reconcile(tx, record);
+          },
+        );
+      },
+    });
+    jobs.registerRecovery((tx) => {
+      const record = readSlackSource(tx.db);
+      if (!record) return;
+      const prior = openRun(tx.db, record.id);
+      if (prior && this.hasWork(tx.db, prior.id))
+        this.session.afterCommit(tx, { code: 'scan-resumed' });
+      if (this.session.binding(tx.db)) this.seed(tx, record);
+      else if (prior) this.reconcile(tx, record);
+    });
+  }
+  seed(tx: DatabaseTransaction, record: SourceRecord) {
+    if (record.status !== 'connected') return;
+    if (!openRun(tx.db, record.id)) {
+      if (!lockSourceIdentity(tx, record.id))
+        throw new Error('Cannot lock Slack identity');
+      const depth = backfillDays.parse(this.depth(tx.db));
+      const to = this.session.now();
+      const from = Math.max(0, to - depth * day);
+      const id = randomUUID();
+      tx.db
+        .insert(slackHistoryRuns)
+        .values({
+          id,
+          sourceId: record.id,
+          from,
+          to,
+          depth,
+          phase: 'discovery',
+          window: Math.max(from, to - day),
+          windowTo: to,
+          discoveryComplete: false,
+        })
+        .run();
+      this.#obligation(tx, { runId: id, phase: 'discovery' });
+      this.#obligation(tx, { runId: id, phase: 'directory' });
+      this.session.afterCommit(tx, { code: 'scan-started' });
+    }
+    this.jobs.unblock(tx, repair);
+    this.reconcile(tx, record);
+  }
+  enrichBots(
+    tx: DatabaseTransaction,
+    record: SourceRecord,
+    bots: ReadonlySet<string>,
+  ) {
+    const run = openRun(tx.db, record.id);
+    if (!run || !bots.size) return;
+    let added = false;
+    for (const root of bots)
+      added =
+        this.#obligation(tx, { runId: run.id, phase: 'bot', root }) || added;
+    if (added) this.#scheduleSweep(tx, record.id);
+  }
+  #obligation(
+    tx: DatabaseTransaction,
+    values: Omit<typeof slackHistoryPages.$inferInsert, 'id' | 'createdAt'>,
+  ) {
+    return (
+      tx.db
+        .insert(slackHistoryPages)
+        .values({ id: randomUUID(), createdAt: this.session.now(), ...values })
+        .onConflictDoNothing({
+          target: [
+            slackHistoryPages.runId,
+            slackHistoryPages.phase,
+            slackHistoryPages.place,
+            slackHistoryPages.window,
+            slackHistoryPages.root,
+          ],
+        })
+        .run().changes === 1
+    );
+  }
+  #setPage(
+    tx: DatabaseTransaction,
+    page: Page,
+    set: Partial<typeof slackHistoryPages.$inferInsert>,
+  ) {
+    tx.db
+      .update(slackHistoryPages)
+      .set(set)
+      .where(eq(slackHistoryPages.id, page.id))
+      .run();
+  }
+  #enqueue(tx: DatabaseTransaction, page: Page) {
+    const jobId = this.jobs.enqueue(tx, {
+      type: pageType,
+      key: `${pageType}:${page.id}`,
+      payload: { id: page.id, generation: page.generation },
+    });
+    this.#setPage(tx, page, { jobId });
+  }
+  #request(run: Run, page: Page, record: SourceRecord): SlackReadRequest {
+    switch (page.phase) {
+      case 'discovery':
+        return {
+          method: 'users.conversations',
+          user: record.identity.slackUserId,
+          cursor: page.cursor,
+        };
+      case 'directory':
+        return { method: 'users.list', cursor: page.cursor };
+      case 'bot':
+        return { method: 'bots.info', bot: page.root };
+      case 'history':
+        return {
+          method: 'conversations.history',
+          channel: page.place,
+          oldest: slackTime(page.window),
+          latest: slackTime(run.windowTo),
+          cursor: page.cursor,
+        };
+      case 'thread':
+        return {
+          method: 'conversations.replies',
+          channel: page.place,
+          ts: page.root,
+          cursor: page.cursor,
+        };
+    }
+  }
+  async #readPage(ctx: JobContext, job: PageJob) {
+    const current = (db: ReadDatabase) => {
+      const page = pageById(db, job.id);
+      return page?.state === 'pending' &&
+        page.generation === job.generation &&
+        page.jobId === ctx.job.id
+        ? page
+        : undefined;
+    };
+    const loaded = ctx.read((db) => {
+      const page = current(db);
+      if (!page) return null;
+      return {
+        page,
+        run: runById(db, page.runId)!,
+        binding: this.session.binding(db),
+      };
+    });
+    if (!loaded?.binding) return blocked(repair);
+    const { page, run, binding } = loaded;
+    if (run.sourceId !== binding.record.id) return blocked(repair);
+    const place = { sourceId: run.sourceId, identifier: page.place };
+    const viewer = binding.record.identity.slackUserId;
+    const checkpoint = (db: ReadDatabase) =>
+      current(db)?.cursor === page.cursor;
+    const access = (db: ReadDatabase) =>
+      !page.place || canReadPlace(db, place, viewer);
+    const guards = {
+      accessIntact: (db: ReadDatabase) => this.session.current(db, binding),
+      notSuperseded: checkpoint,
+      inputsUnchanged: () => true,
+    };
+    const advance = (tx: DatabaseTransaction) => {
+      this.#pump(tx, runById(tx.db, run.id)!, binding.record);
+    };
+    if (!ctx.read(access)) {
+      ctx.commitIfCurrent(guards, (tx) => {
+        this.#limit(tx, run, page, 'source-restriction');
+        advance(tx);
+      });
+      return;
+    }
+    const request = this.#request(run, page, binding.record);
+    const before = this.session.now();
+    const result = await this.session.read(
+      ctx.call,
+      binding,
+      request,
+      (db) => checkpoint(db) && access(db),
+    );
+    if (result.kind === 'blocked') {
+      return ctx.read((db) => this.session.binding(db))
+        ? defer(this.session.now() + 500)
+        : blocked(repair);
+    }
+    if (result.kind === 'wait')
+      return defer(Math.max(result.until, this.session.now() + 100));
+    const { outcome, sequence } = result;
+    if (
+      outcome.kind === 'retry' ||
+      (outcome.kind === 'invalid-cursor' && (!page.cursor || page.resets > 0))
+    ) {
+      this.session.diagnose({
+        code: 'page-retry',
+        method: request.method,
+        durationMs: this.session.now() - before,
+      });
+      throw new Error('Slack page retry');
+    }
+    const mapping: MappingContext = {
+      sourceId: run.sourceId,
+      identity: binding.record.identity,
+      sequence,
+    };
+    if (outcome.kind === 'page' && outcome.page.method !== request.method)
+      throw new Error('Slack page method mismatch');
+    ctx.commitIfCurrent(
+      {
+        ...guards,
+        accessIntact: (db) => guards.accessIntact(db) && access(db),
+      },
+      (tx) => {
+        if (outcome.kind === 'invalid-cursor') {
+          const reset = {
+            ...page,
+            cursor: '',
+            resets: page.resets + 1,
+            generation: page.generation + 1,
+            jobId: null,
+            rootSeen: false,
+          };
+          this.#setPage(tx, page, reset);
+          this.#enqueue(tx, reset);
+          this.session.afterCommit(tx, {
+            code: 'cursor-reset',
+            method: request.method,
+          });
+        } else if (outcome.kind === 'restricted') {
+          if (page.place && outcome.placeUnavailable)
+            this.records.access(
+              tx,
+              {
+                place,
+                viewer,
+                visible: false,
+                sourceVersion: { kind: 'snapshot', sequence },
+              },
+              this.session.now(),
+            );
+          this.#limit(tx, run, page, 'source-restriction');
+        } else if (outcome.kind === 'page') {
+          this.#commitPage(tx, run, page, outcome.page, mapping);
+          this.session.afterCommit(tx, {
+            code: 'page-committed',
+            method: request.method,
+            rows: 'rows' in outcome.page ? outcome.page.rows.length : 1,
+            durationMs: this.session.now() - before,
+          });
+        }
+        advance(tx);
+      },
+    );
+  }
+  #commitPage(
+    tx: DatabaseTransaction,
+    run: Run,
+    page: Page,
+    response: SlackPage,
+    ctx: MappingContext,
+  ) {
+    const now = this.session.now();
+    const viewer = ctx.identity.slackUserId;
+    let rootSeen = page.rootSeen;
+    const cursor = 'cursor' in response ? response.cursor : '';
+    const limited = page.limited || ('limited' in response && response.limited);
+    if (cursor) {
+      const digest = createHash('sha256').update(cursor).digest('hex');
+      const wrote = tx.db
+        .insert(slackCursorHistory)
+        .values({ pageId: page.id, generation: page.resets, digest })
+        .onConflictDoNothing()
+        .run();
+      if (wrote.changes !== 1) throw new Error('Cyclic Slack cursor');
+    }
+    switch (response.method) {
+      case 'users.conversations':
+        for (const raw of response.rows) {
+          const mapped = mapPlace(ctx, raw);
+          if (!mapped) continue;
+          const place = {
+            sourceId: run.sourceId,
+            identifier: mapped.identifier,
+          };
+          this.records.access(
+            tx,
+            {
+              place,
+              viewer,
+              visible: true,
+              sourceVersion: mapped.sourceVersion,
+            },
+            now,
+          );
+          this.records.place(tx, mapped, now, viewer);
+          this.records.evidence(tx, membership(ctx, place));
+          tx.db
+            .insert(slackHistoryPlaces)
+            .values({ runId: run.id, place: place.identifier, oldest: run.to })
+            .onConflictDoNothing()
+            .run();
+        }
+        break;
+      case 'users.list':
+        for (const raw of response.rows) {
+          const { account, evidence } = mapMember(ctx, raw);
+          this.records.account(tx, account, now);
+          if (evidence) this.records.evidence(tx, evidence);
+        }
+        break;
+      case 'bots.info':
+        this.records.account(tx, mapBot(ctx, response.row), now);
+        break;
+      default:
+        for (const raw of response.rows) {
+          const mapped = mapMessage(ctx, page.place, raw);
+          if (
+            page.phase === 'history' &&
+            (compareTime(mapped.timestamp, slackTime(page.window)) < 0 ||
+              compareTime(mapped.timestamp, slackTime(run.windowTo)) >= 0)
+          )
+            continue;
+          if (
+            page.phase === 'thread' &&
+            mapped.kind === 'message' &&
+            mapped.timestamp === page.root
+          )
+            rootSeen = true;
+          if (mapped.kind === 'activity') {
+            this.records.activity(tx, mapped.activity, now, viewer);
+            continue;
+          }
+          if (
+            page.phase === 'thread' &&
+            mapped.timestamp !== page.root &&
+            mapped.thread !== page.root
+          )
+            throw new Error('Unexpected Slack thread message');
+          this.records.message(tx, mapped.message, now, viewer);
+          if (mapped.bot)
+            this.#obligation(tx, {
+              runId: run.id,
+              phase: 'bot',
+              root: mapped.bot,
+            });
+          if (page.phase === 'history' && mapped.thread)
+            this.#obligation(tx, {
+              runId: run.id,
+              phase: 'thread',
+              place: page.place,
+              root: mapped.thread,
+              ownerWindow: run.window,
+            });
+        }
+    }
+    if (cursor) {
+      const next = {
+        ...page,
+        cursor,
+        generation: page.generation + 1,
+        jobId: null,
+        rootSeen,
+        limited,
+      };
+      this.#setPage(tx, page, next);
+      this.#enqueue(tx, next);
+    } else if (limited || (page.phase === 'thread' && !rootSeen)) {
+      this.#limit(tx, run, page, 'source-restriction');
+    } else {
+      this.#setPage(tx, page, { state: 'covered', rootSeen, limited });
+      if (page.phase === 'discovery')
+        tx.db
+          .update(slackHistoryRuns)
+          .set({ discoveryComplete: true })
+          .where(eq(slackHistoryRuns.id, run.id))
+          .run();
+    }
+  }
+  #limit(
+    tx: DatabaseTransaction,
+    run: Run,
+    page: Page,
+    reason: Limit['reason'],
+  ) {
+    if (isCoverage(page)) {
+      // A thread gap is keyed by its root. Bound its potential overlap by
+      // the root time when possible; an older root can have replies anywhere
+      // in the requested interval.
+      const rootTime = page.phase === 'thread' ? epoch(page.root) : run.from;
+      tx.db
+        .insert(slackHistoryLimits)
+        .values({
+          pageId: page.id,
+          runId: run.id,
+          place: page.place || null,
+          root: page.root || null,
+          from:
+            page.phase === 'history'
+              ? page.window
+              : rootTime < run.to
+                ? Math.max(run.from, rootTime)
+                : run.from,
+          to: page.phase === 'history' ? run.windowTo : run.to,
+          reason,
+        })
+        .onConflictDoNothing()
+        .run();
+    }
+    this.#setPage(tx, page, { state: 'limited' });
+    this.session.afterCommit(tx, {
+      code:
+        reason === 'import-failed'
+          ? 'obligation-exhausted'
+          : isCoverage(page)
+            ? 'source-restriction'
+            : 'enrichment-unavailable',
+    });
+  }
+  #phases(run: Run) {
+    if (run.phase === 'discovery')
+      return eq(slackHistoryPages.phase, 'discovery');
+    if (run.phase === 'threads')
+      return and(
+        eq(slackHistoryPages.phase, 'thread'),
+        eq(slackHistoryPages.ownerWindow, run.window),
+      );
+    return and(
+      eq(slackHistoryPages.phase, 'history'),
+      eq(slackHistoryPages.window, run.window),
+    );
+  }
+  #pump(tx: DatabaseTransaction, run: Run, record: SourceRecord) {
+    // Bulk-create only the place/window descriptors. Admission keeps active jobs bounded.
+    for (let steps = 0; steps < 4 && run.phase !== 'done'; steps++) {
+      if (run.phase === 'history') {
+        tx.db
+          .run(sql`INSERT INTO slack_history_page (id,run_id,phase,place_id,window_ms,created_at_ms)
+          SELECT lower(hex(randomblob(4))||'-'||hex(randomblob(2))||'-4'||substr(hex(randomblob(2)),2)||'-8'||substr(hex(randomblob(2)),2)||'-'||hex(randomblob(6))),
+            ${run.id},'history',place_id,${run.window},${this.session.now()}
+          FROM slack_history_place WHERE run_id=${run.id}
+          ON CONFLICT (run_id,phase,place_id,window_ms,thread_root) DO NOTHING`);
+      }
+      const outstanding = tx.db
+        .select({ id: slackHistoryPages.id })
+        .from(slackHistoryPages)
+        .where(and(forRun(run), pending, this.#phases(run)))
+        .get();
+      if (outstanding) break;
+      if (run.phase === 'discovery')
+        run = {
+          ...run,
+          phase: run.window === run.windowTo ? 'done' : 'history',
+        };
+      else if (run.phase === 'history') run = { ...run, phase: 'threads' };
+      else {
+        tx.db.run(sql`UPDATE slack_history_place SET
+          oldest_ms = CASE WHEN NOT EXISTS (
+            SELECT 1 FROM slack_history_page p WHERE p.run_id = ${run.id} AND p.place_id = slack_history_place.place_id
+              AND p.state='limited' AND p.phase='history' AND p.window_ms=${run.window}
+          ) THEN ${run.window} ELSE oldest_ms END,
+          contiguous = NOT EXISTS (
+            SELECT 1 FROM slack_history_page p WHERE p.run_id = ${run.id} AND p.place_id = slack_history_place.place_id
+              AND p.state='limited' AND p.phase='history' AND p.window_ms=${run.window}
+          )
+          WHERE run_id=${run.id} AND contiguous=1`);
+        run =
+          run.window === run.from
+            ? { ...run, phase: 'done' }
+            : {
+                ...run,
+                phase: 'history',
+                windowTo: run.window,
+                window: Math.max(run.from, run.window - day),
+              };
+      }
+      if (
+        run.phase === 'history' &&
+        !tx.db
+          .select()
+          .from(slackHistoryPlaces)
+          .where(eq(slackHistoryPlaces.runId, run.id))
+          .get()
+      )
+        run = { ...run, phase: 'done' };
+      tx.db
+        .update(slackHistoryRuns)
+        .set(run)
+        .where(eq(slackHistoryRuns.id, run.id))
+        .run();
+    }
+    if (run.phase === 'done') {
+      tx.db
+        .update(slackHistoryPlaces)
+        .set({
+          state: sql`CASE WHEN ${slackHistoryPlaces.oldest}=${run.from} AND ${slackHistoryPlaces.contiguous}=1 THEN 'covered' ELSE 'limited' END`,
+        })
+        .where(
+          and(
+            eq(slackHistoryPlaces.runId, run.id),
+            eq(slackHistoryPlaces.state, 'pending'),
+          ),
+        )
+        .run();
+    }
+    const eligible = or(
+      run.phase === 'done' ? undefined : this.#phases(run),
+      eq(slackHistoryPages.phase, 'directory'),
+      eq(slackHistoryPages.phase, 'bot'),
+    );
+    const active = tx.db
+      .select({ count: sql<number>`count(*)` })
+      .from(slackHistoryPages)
+      .where(and(forRun(run), pending, isNotNull(slackHistoryPages.jobId)))
+      .get()!.count;
+    if (active < batch) {
+      const rows = tx.db
+        .select()
+        .from(slackHistoryPages)
+        .where(
+          and(forRun(run), pending, isNull(slackHistoryPages.jobId), eligible),
+        )
+        .limit(batch - active)
+        .all();
+      for (const page of rows) this.#enqueue(tx, page);
+    }
+    this.#health(tx, run, record);
+  }
+  reconcile(tx: DatabaseTransaction, record: SourceRecord) {
+    const run = openRun(tx.db, record.id);
+    if (!run) return;
+    const rows = tx.db
+      .select()
+      .from(slackHistoryPages)
+      .where(and(forRun(run), pending, isNotNull(slackHistoryPages.jobId)))
+      .limit(batch)
+      .all();
+    for (const page of rows) {
+      const status = this.jobs.status(tx.db, page.jobId!);
+      if (status === 'dead') this.#limit(tx, run, page, 'import-failed');
+      else if (status === 'done' || status === undefined)
+        this.#setPage(tx, page, {
+          jobId: null,
+          generation: page.generation + 1,
+        });
+    }
+    this.#pump(tx, run, record);
+    if (this.hasWork(tx.db, run.id)) {
+      const at = this.session.now();
+      const work = tx.db
+        .select({
+          pending: sql<number>`count(*)`,
+          oldest: sql<number | null>`min(${slackHistoryPages.createdAt})`,
+        })
+        .from(slackHistoryPages)
+        .where(and(forRun(run), pending))
+        .get()!;
+      this.session.afterCommit(tx, {
+        code: 'scan-pending',
+        pending: work.pending,
+        oldestPendingMs: at - (work.oldest ?? at),
+      });
+      this.#scheduleSweep(tx, record.id);
+    }
+  }
+  #scheduleSweep(tx: DatabaseTransaction, id: string) {
+    this.jobs.enqueueAt(
+      tx,
+      { type: sweepType, key: `${sweepType}:${id}`, payload: { id } },
+      this.session.now() + Math.max(25, Math.ceil(60_000 / this.speed)),
+    );
+  }
+  hasWork(db: ReadDatabase, runId: string) {
+    return (
+      !!db
+        .select({ id: slackHistoryPages.id })
+        .from(slackHistoryPages)
+        .where(and(eq(slackHistoryPages.runId, runId), pending))
+        .get() || runById(db, runId)?.phase !== 'done'
+    );
+  }
+  #health(tx: DatabaseTransaction, run: Run, record: SourceRecord) {
+    const at = this.session.now();
+    const health = readHealth(tx.db, record.id)!;
+    let history: SourceHealth['history'];
+    if (run.phase === 'done') {
+      const limits = limitsFor(tx.db, run, run.from, run.to);
+      history = limits.length
+        ? { status: 'limited', limits }
+        : { status: 'complete', period: { from: run.from, to: run.to } };
+    } else {
+      const all = tx.db
+        .select({
+          total: sql<number>`count(*)`,
+          completed: sql<number>`coalesce(sum(${slackHistoryPlaces.oldest}=${run.from}),0)`,
+          oldest: sql<number | null>`max(${slackHistoryPlaces.oldest})`,
+        })
+        .from(slackHistoryPlaces)
+        .where(eq(slackHistoryPlaces.runId, run.id))
+        .get()!;
+      history = {
+        status: 'loading',
+        unit: 'places',
+        completed: all.completed,
+        ...(run.discoveryComplete ? { total: all.total } : {}),
+        oldestCoveredAt:
+          run.discoveryComplete && all.oldest !== null && all.oldest < run.to
+            ? all.oldest
+            : null,
+      };
+    }
+    writeSourceHealth(
+      tx,
+      record.id,
+      { ...health, live: { status: 'not-started' }, history },
+      at,
+    );
+    refreshDelay(tx, record, at);
+  }
+}
+
+export function historyLimits(
+  db: ReadDatabase,
+  sourceId: string,
+  from: number,
+  to: number,
+  place: string,
+  threads: ReadonlySet<string>,
+) {
+  const run = openRun(db, sourceId);
+  return run ? limitsFor(db, run, from, to, { place, threads }) : [];
+}
+function limitDescription(reason: Limit['reason']): string {
+  return reason === 'source-restriction'
+    ? 'Slack does not provide this history.'
+    : 'Accomplice could not finish reading this history after retrying.';
+}
+export function threadCoverageLimit(reason: Limit['reason']): CoverageLimit {
+  return {
+    changeKind: 'Slack thread replies',
+    description: limitDescription(reason),
+  };
+}
+function limitsFor(
+  db: ReadDatabase,
+  run: Run,
+  from: number,
+  to: number,
+  scope?: { place: string; threads: ReadonlySet<string> },
+): CoverageLimit[] {
+  const rows = db
+    .select()
+    .from(slackHistoryLimits)
+    .where(
+      and(
+        eq(slackHistoryLimits.runId, run.id),
+        sql`${slackHistoryLimits.from} < ${to} AND ${slackHistoryLimits.to} > ${from}`,
+        scope === undefined
+          ? undefined
+          : or(
+              eq(slackHistoryLimits.place, scope.place),
+              isNull(slackHistoryLimits.place),
+            ),
+      ),
+    )
+    .orderBy(slackHistoryLimits.reason, slackHistoryLimits.from)
+    .all();
+  const ranges: {
+    period: { from: number; to: number };
+    description: string;
+  }[] = [];
+  const threadGaps = new Set<Limit['reason']>();
+  for (const limit of rows) {
+    if (limit.root !== null) {
+      if (!scope || scope.threads.has(limit.root)) threadGaps.add(limit.reason);
+      continue;
+    }
+    const description = limitDescription(limit.reason);
+    const lower = Math.max(from, limit.from);
+    const upper = Math.min(to, limit.to);
+    const last = ranges.at(-1);
+    if (last?.description === description && lower <= last.period.to)
+      last.period.to = Math.max(last.period.to, upper);
+    else ranges.push({ period: { from: lower, to: upper }, description });
+  }
+  return [...ranges, ...Array.from(threadGaps, threadCoverageLimit)];
+}

@@ -1,8 +1,15 @@
+import {
+  SlackBackfill,
+  SlackConnector,
+  SlackSession,
+  backfillDays,
+} from '@accomplice/source-slack';
+import { workerSlackHistory } from './sources/history-transport.js';
+import { CommonRecords, registerSourceChanges } from '@accomplice/sources';
 import { AiDispatchWriter, AiJobs } from './ai-jobs.js';
 import { AiWorkerPort } from './ai-worker-port.js';
 import { registerAiFixture } from './ai-fixture.js';
 import { AiWriter } from './ai-writer.js';
-import { registerSourceChanges } from '@accomplice/sources';
 import { SourceWriter } from './sources/writer.js';
 import { activateSecret, performAction } from './actions.js';
 import { registerScratch } from './dev/scratch/actions.js';
@@ -38,6 +45,8 @@ function start({
   scratch,
   receiptRetentionMs,
   memorySecretBoot,
+  slackHistoryPort,
+  slackHistoryTestSpeed,
 }: DatabaseStartup): void {
   let database: ApplicationDatabase | undefined;
   let stage: 'registry' | 'database' | 'migration' | 'recovery' = 'registry';
@@ -63,7 +72,6 @@ function start({
     db.changeLog.subscribe(() => send({ type: 'head' }));
     const metadata = new SecretMetadata(db, memorySecretBoot);
     registerSourceChanges(db);
-    const sources = new SourceWriter(db, metadata);
     const jobs = composeJobs(
       db,
       (event) => send({ type: 'job_event', event }),
@@ -75,6 +83,38 @@ function start({
     const properties = new Properties(db, jobs);
     if (jobFixture === 'seed-properties' || jobFixture === 'resume-properties')
       registerPropertyFixture(jobs, properties, jobFixture);
+    const config = new ConfigurationStore(db, registry);
+    const shutdown = new AbortController();
+    const history =
+      slackHistoryPort &&
+      new SlackBackfill(
+        new SlackSession(
+          db,
+          (snapshot, record) =>
+            metadata.readableSlot(
+              metadata.privateBinding(snapshot, record.refs[0]),
+            ),
+          workerSlackHistory(slackHistoryPort),
+          Date.now,
+          (event) => send({ type: 'slack_history_event', event }),
+        ),
+        jobs,
+        new CommonRecords(db, properties, jobs),
+        () => {
+          const settings = config.list('slack');
+          const value = settings.ok
+            ? settings.value.find((r) => r.key === 'backfillDays')?.value
+            : undefined;
+          return value === undefined ? 30 : backfillDays.parse(value);
+        },
+        slackHistoryTestSpeed,
+      );
+    const connector = history && new SlackConnector(history, shutdown.signal);
+    const sources = new SourceWriter(
+      db,
+      metadata,
+      history && ((tx, record) => history.seed(tx, record)),
+    );
     properties.seal();
     const ai = new AiWriter(db, metadata, jobs);
     const aiPort = new AiWorkerPort(send);
@@ -86,7 +126,6 @@ function start({
         jobFixture === 'seed-ai',
       );
     jobs.start();
-    const config = new ConfigurationStore(db, registry);
     let closing = false;
     port!.on('message', (request: Request) => {
       if ('callResult' in request) {
@@ -96,9 +135,11 @@ function start({
       if (closing) return;
       if ('close' in request) {
         closing = true;
+        shutdown.abort();
         void jobs
           .stop()
           .then(() => {
+            slackHistoryPort?.close();
             db.close();
             port!.close();
           })
@@ -112,6 +153,13 @@ function start({
       try {
         let value: Extract<Response, { type: 'result' }>['value'];
         switch (operation.op) {
+          case 'slack_originals':
+            if (!connector) throw new Error('Slack connector unavailable');
+            void connector.fetchOriginals(operation.request).then(
+              (result) => send({ type: 'result', id, value: result }),
+              () => send({ type: 'internal_error', id }),
+            );
+            return;
           case 'ai_inspect':
             value = dispatch.inspect(operation.request);
             break;
@@ -196,6 +244,7 @@ function start({
     send({ type: 'ready' });
   } catch {
     try {
+      slackHistoryPort?.close();
       database?.close();
     } finally {
       send({ type: 'startup_failed', stage });

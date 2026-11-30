@@ -52,6 +52,10 @@ export class SourceWriter {
   constructor(
     private readonly database: ApplicationDatabase,
     private readonly secrets: SecretMetadata,
+    private readonly enableHistory?: (
+      tx: DatabaseTransaction,
+      record: SourceRecord,
+    ) => void,
   ) {}
 
   #version(db: ReadDatabase, record: SourceRecord): PairVersion {
@@ -166,6 +170,7 @@ export class SourceWriter {
         now,
         { connectionChanged: true },
       );
+      this.enableHistory?.(tx, readSlackSource(tx.db)!);
       return {
         status: 200,
         body: { outcome: 'connected', source: this.#state(tx.db, now)?.source },
@@ -184,6 +189,7 @@ export class SourceWriter {
           {
             ...clearedValidation(record.health),
             live: { status: 'not-started' },
+            connectorRateLimitDelay: null,
           },
           now,
           { connectionChanged: true },
@@ -213,6 +219,8 @@ export class SourceWriter {
         checkedHealth(record.health, effect.check),
         now,
       );
+      if (effect.check.outcome === 'verified')
+        this.enableHistory?.(tx, readSlackSource(tx.db)!);
       if (effect.check.outcome !== 'check-deferred')
         writeValidationTime(tx, record.id, now);
     }

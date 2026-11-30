@@ -15,8 +15,13 @@
   },
   "dependencies": {
     "@accomplice/contract": "workspace:*",
+    "@accomplice/jobs": "workspace:*",
+    "@accomplice/sources": "workspace:*",
+    "@accomplice/store": "workspace:*",
+    "drizzle-orm": "0.45.2",
     "ws": "8.21.0",
-    "yaml": "2.9.0"
+    "yaml": "2.9.0",
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "@types/ws": "8.18.1",

@@ -1,3 +1,6 @@
+import type { SlackHistoryEvent } from '@accomplice/source-slack';
+import type { MessagePort } from 'node:worker_threads';
+import type { OriginalsRequest, OriginalsResult } from '@accomplice/sources';
 import type {
   BeginCall,
   CallRequest,
@@ -67,6 +70,9 @@ export interface SourceDatabase {
 
 export interface DatabaseStartup {
   filename: string;
+  slackHistoryPort?: MessagePort;
+  /** Composition-only acceleration for synthetic emitted-worker tests. */
+  slackHistoryTestSpeed?: number;
   composition: Composition;
   jobFixture?: JobFixture;
   scratch?: boolean;
@@ -76,6 +82,7 @@ export interface DatabaseStartup {
 }
 
 export type Operation =
+  | { op: 'slack_originals'; request: OriginalsRequest }
   | { op: 'ai_inspect'; request: DispatchIdentity }
   | { op: 'ai_begin'; request: BeginCall }
   | { op: 'ai_read'; read: AiRead }
@@ -108,6 +115,7 @@ export type Response =
   | { type: 'writer_wait'; ms: number }
   | { type: 'gate_timeout' }
   | { type: 'job_event'; event: JobEvent }
+  | { type: 'slack_history_event'; event: SlackHistoryEvent }
   | {
       type: 'startup_failed';
       stage: 'registry' | 'database' | 'migration' | 'recovery';
@@ -117,6 +125,7 @@ export type Response =
       type: 'result';
       id: number;
       value:
+        | OriginalsResult
         | boolean
         | ConfigResult<ConfigRecord[]>
         | ContractReply

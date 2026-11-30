@@ -1,4 +1,15 @@
 import Fastify from 'fastify';
+import type { ReadMethod } from '../../src/read.js';
+import type { syntheticHistory } from '../fixtures/history.js';
+type Override = { status?: number; retryAfter?: string; body: unknown };
+const readMethods: ReadMethod[] = [
+  'users.conversations',
+  'users.list',
+  'bots.info',
+  'conversations.history',
+  'conversations.replies',
+];
+
 import { requiredUserScopes } from '../../src/manifest.js';
 import { createSlackValidator } from '../../src/validation.js';
 
@@ -15,6 +26,16 @@ export function fakeSlack(now?: () => number) {
     (_req, form, done) => done(null, new URLSearchParams(String(form))),
   );
   const calls: string[] = [];
+  const historyCalls: { method: ReadMethod; params: Record<string, string> }[] =
+    [];
+  const history: {
+    workspace?: ReturnType<typeof syntheticHistory>;
+    override?: (
+      method: ReadMethod,
+      form: URLSearchParams,
+    ) => Override | undefined;
+  } = {};
+
   const state = {
     workspaceId: 'TACME',
     teamId: undefined as string | undefined,
@@ -75,11 +96,79 @@ export function fakeSlack(now?: () => number) {
       : { ok: true, url: 'wss://' + state.url };
   });
 
+  for (const method of readMethods)
+    app.post('/api/' + method, (request, reply) => {
+      if (!request.headers.authorization?.startsWith('Bearer xoxp-'))
+        return { ok: false, error: 'not_allowed_token_type' };
+      const form = request.body as URLSearchParams;
+      historyCalls.push({ method, params: Object.fromEntries(form) });
+      const override = history.override?.(method, form);
+      if (override) {
+        if (override.retryAfter !== undefined)
+          reply.header('retry-after', override.retryAfter);
+        return reply.code(override.status ?? 200).send(override.body);
+      }
+      const fixture = history.workspace;
+      const cursor = form.get('cursor') ?? '';
+      const offset = cursor === '' ? 0 : Number(cursor.replace(/^P/, ''));
+      if (!/^(?:P[1-9][0-9]*)?$/.test(cursor) || !Number.isSafeInteger(offset))
+        return { ok: false, error: 'invalid_cursor' };
+      function paginate(key: string, rows: readonly unknown[], limit: number) {
+        const page = rows.slice(offset, offset + limit);
+        const next = offset + limit < rows.length ? 'P' + (offset + limit) : '';
+        return {
+          ok: true,
+          [key]: page,
+          has_more: !!next,
+          response_metadata: { next_cursor: next },
+        };
+      }
+      switch (method) {
+        case 'users.conversations':
+          if (
+            form.get('user') !== state.userId ||
+            form.get('types') !== 'public_channel,private_channel,im,mpim' ||
+            form.get('exclude_archived') !== 'false'
+          )
+            return { ok: false, error: 'invalid_arguments' };
+          return paginate('channels', fixture?.places ?? [], 4);
+        case 'users.list':
+          return paginate('members', fixture?.members ?? [], 2);
+        case 'bots.info': {
+          const bot = fixture?.bots.find((bot) => bot.id === form.get('bot'));
+          return bot
+            ? { ok: true, bot }
+            : { ok: false, error: 'bot_not_found' };
+        }
+        case 'conversations.history': {
+          const rows = fixture?.messages.get(form.get('channel')!);
+          if (!rows) return { ok: false, error: 'channel_not_found' };
+          const oldest = Number(form.get('oldest'));
+          const latest = Number(form.get('latest'));
+          return paginate(
+            'messages',
+            rows.filter(
+              ({ ts }) => Number(ts) >= oldest && Number(ts) <= latest,
+            ),
+            3,
+          );
+        }
+        case 'conversations.replies': {
+          const rows = fixture?.threads.get(
+            form.get('channel') + '/' + form.get('ts'),
+          );
+          return rows
+            ? paginate('messages', rows, 2)
+            : { ok: false, error: 'thread_not_found' };
+        }
+      }
+    });
   const send: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
     if (url.origin !== 'https://slack.com' || init?.redirect !== 'error')
       throw new Error('Unsafe Slack request');
-    calls.push(url.pathname);
+    if (!readMethods.some((method) => url.pathname === '/api/' + method))
+      calls.push(url.pathname);
     if (url.pathname === '/api/auth.test' && state.beforeAuth)
       await state.beforeAuth(init.signal!);
     init.signal!.throwIfAborted();
@@ -114,6 +203,8 @@ export function fakeSlack(now?: () => number) {
   return {
     state,
     calls,
+    history,
+    historyCalls,
     send,
     probe,
     validate: createSlackValidator({

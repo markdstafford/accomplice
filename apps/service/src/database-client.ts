@@ -16,7 +16,13 @@ import type { SourceState, SourceWrite } from './sources/state.js';
 import type { ContractReply } from '@accomplice/contract';
 import type { MutationRequest } from './actions.js';
 import type { JobEvent } from '@accomplice/jobs';
-import { Worker } from 'node:worker_threads';
+import type {
+  SlackHistoryEvent,
+  SlackReadTransport,
+} from '@accomplice/source-slack';
+import type { OriginalsRequest, OriginalsResult } from '@accomplice/sources';
+import { serveSlackHistory } from './sources/history-transport.js';
+import { Worker, MessageChannel } from 'node:worker_threads';
 import type {
   ActionIdentity,
   ConfigRecord,
@@ -67,13 +73,23 @@ export class DatabaseWorker
     onUnexpectedExit: () => void,
     onJobEvent?: (event: JobEvent) => void,
     live?: { wake(): void; writerWait(ms: number): void; gateTimeout(): void },
+    history?: SlackReadTransport,
+    onHistoryEvent?: (event: SlackHistoryEvent) => void,
   ) {
+    const channel = history ? new MessageChannel() : undefined;
+    if (channel && history) serveSlackHistory(channel.port1, history);
     this.#brokerReady = new Promise<void>((resolve) => {
       this.#brokerSettle = resolve;
     });
     this.#thread = new Worker(
       new URL('./database-worker.js', import.meta.url),
-      { workerData: startup },
+      {
+        workerData: {
+          ...startup,
+          ...(channel ? { slackHistoryPort: channel.port2 } : {}),
+        },
+        transferList: channel ? [channel.port2] : [],
+      },
     );
     let signalExit: (code: number) => void;
     this.#exited = new Promise((resolve) => {
@@ -97,6 +113,13 @@ export class DatabaseWorker
             break;
           case 'gate_timeout':
             live?.gateTimeout();
+            break;
+          case 'slack_history_event':
+            try {
+              onHistoryEvent?.(response.event);
+            } catch {
+              /* Diagnostic only. */
+            }
             break;
           case 'job_event':
             try {
@@ -129,6 +152,7 @@ export class DatabaseWorker
       this.#thread.once('exit', (code) => {
         const expected = this.#closing || this.#failed;
         this.#failed = true;
+        channel?.port1.close();
         this.#brokerSettle();
         for (const call of this.#calls.values()) call.abort();
         for (const finish of this.#pending.values()) finish();
@@ -249,6 +273,15 @@ export class DatabaseWorker
   }
   async commitSource(write: SourceWrite) {
     return (await this.#call({ op: 'source_commit', write })) as ContractReply;
+  }
+
+  async fetchSlackOriginals(
+    request: OriginalsRequest,
+  ): Promise<OriginalsResult> {
+    return (await this.#call({
+      op: 'slack_originals',
+      request,
+    })) as OriginalsResult;
   }
 
   async close(): Promise<void> {

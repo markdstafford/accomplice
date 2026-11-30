@@ -1,0 +1,142 @@
+import {
+  index,
+  integer,
+  primaryKey,
+  sqliteTable,
+  text,
+  unique,
+} from 'drizzle-orm/sqlite-core';
+import type { z } from 'zod';
+import { sources } from '../schema/sources.js';
+import type {
+  activityInput,
+  identity,
+  mention,
+  placeType,
+  reaction,
+  visibleLink,
+  SourceVersion,
+  MessageVersion,
+} from './types.js';
+type Identity = z.infer<typeof identity>;
+function base<V>() {
+  return {
+    id: text().primaryKey().notNull(),
+    sourceId: text('source_id')
+      .notNull()
+      .references(() => sources.id),
+    identifier: text().notNull(),
+    link: text(),
+    sourceVersion: text('source_version', { mode: 'json' })
+      .$type<V>()
+      .notNull(),
+    materialVersion: integer('material_version').notNull(),
+  };
+}
+export const sourceAccounts = sqliteTable(
+  'source_accounts',
+  {
+    ...base<SourceVersion>(),
+    name: text(),
+    handle: text(),
+    kind: text().$type<'person' | 'bot' | 'app'>().notNull(),
+    deactivated: integer({ mode: 'boolean' }),
+    homeWorkspace: text('home_workspace'),
+  },
+  (t) => [unique().on(t.sourceId, t.identifier)],
+);
+export const sourcePlaces = sqliteTable(
+  'source_places',
+  {
+    ...base<SourceVersion>(),
+    type: text().$type<z.infer<typeof placeType>>().notNull(),
+    name: text(),
+  },
+  (t) => [unique().on(t.sourceId, t.identifier)],
+);
+export const sourcePlaceAccess = sqliteTable(
+  'source_place_access',
+  {
+    sourceId: text('source_id')
+      .notNull()
+      .references(() => sources.id),
+    place: text().notNull(),
+    viewer: text().notNull(),
+    visible: integer({ mode: 'boolean' }).notNull(),
+    sourceVersion: text('source_version', { mode: 'json' })
+      .$type<SourceVersion>()
+      .notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.sourceId, t.place, t.viewer] })],
+);
+export const sourceMessages = sqliteTable(
+  'source_messages',
+  {
+    ...base<MessageVersion>(),
+    placeId: text('place_id').notNull(),
+    author: text({ mode: 'json' }).$type<Identity>(),
+    parentId: text('parent_id'),
+    timestamp: text().notNull(),
+    sourceTime: integer('source_time_ms').notNull(),
+    text: text(),
+    mentions: text({ mode: 'json' })
+      .$type<z.infer<typeof mention>[]>()
+      .notNull(),
+    links: text({ mode: 'json' })
+      .$type<z.infer<typeof visibleLink>[]>()
+      .notNull(),
+    reactions: text({ mode: 'json' })
+      .$type<z.infer<typeof reaction>[]>()
+      .notNull(),
+    attachmentNames: text('attachment_names', { mode: 'json' })
+      .$type<string[]>()
+      .notNull(),
+    edited: text(),
+    deleted: integer({ mode: 'boolean' }).notNull(),
+    observation: integer(),
+  },
+  (t) => [
+    unique().on(t.sourceId, t.identifier),
+    index('source_messages_place_time').on(t.sourceId, t.placeId, t.sourceTime),
+    index('source_messages_parent').on(t.sourceId, t.parentId),
+  ],
+);
+export const sourceActivities = sqliteTable(
+  'source_activities',
+  {
+    ...base<SourceVersion>(),
+    affectedKind: text('affected_kind')
+      .$type<z.infer<typeof activityInput>['affectedKind']>()
+      .notNull(),
+    affectedSourceId: text('affected_source_id').notNull(),
+    affectedIdentifier: text('affected_identifier').notNull(),
+    actor: text({ mode: 'json' }).$type<Identity>(),
+    sourceTime: integer('source_time_ms').notNull(),
+    type: text().notNull(),
+    result: text({ mode: 'json' })
+      .$type<z.infer<typeof activityInput>['result']>()
+      .notNull(),
+  },
+  (t) => [
+    unique().on(t.sourceId, t.identifier),
+    index('source_activities_affected_time').on(
+      t.affectedKind,
+      t.affectedSourceId,
+      t.affectedIdentifier,
+      t.sourceTime,
+    ),
+  ],
+);
+export const sourceWorkItems = sqliteTable(
+  'source_work_items',
+  {
+    ...base<SourceVersion>(),
+    title: text().notNull(),
+    state: text().notNull(),
+    assignee: text({ mode: 'json' }).$type<Identity>(),
+    requestedActors: text('requested_actors', { mode: 'json' })
+      .$type<Identity[]>()
+      .notNull(),
+  },
+  (t) => [unique().on(t.sourceId, t.identifier)],
+);

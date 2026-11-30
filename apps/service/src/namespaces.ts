@@ -1,3 +1,4 @@
+import { backfillDays } from '@accomplice/source-slack';
 import { motionStyle } from '@accomplice/contract';
 import { NamespaceRegistry, secretRef } from '@accomplice/store';
 import { z } from 'zod';
@@ -18,6 +19,7 @@ export function composeNamespaces(
 ): NamespaceRegistry {
   const registry = new NamespaceRegistry();
   registry.register('ui', motionStyle, 'motion');
+  registry.register('slack', backfillDays, 'backfillDays');
   if (composition === 'development') registerDevelopment(registry);
   for (const register of registrations) register(registry);
   return registry;

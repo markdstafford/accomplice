@@ -3,6 +3,7 @@ import { AiHttp } from './ai-http.js';
 import type { AiFetch } from '@accomplice/ai';
 import {
   createSlackValidator,
+  createSlackReadTransport,
   type SlackValidator,
 } from '@accomplice/source-slack';
 import { SourceCoordinator } from './sources/coordinator.js';
@@ -45,6 +46,7 @@ import manifest from '../package.json' with { type: 'json' };
 interface BootDependencies {
   accountHome?: string;
   slackValidator?: SlackValidator;
+  slackFetch?: typeof fetch;
   secrets?: SecretStore;
   secretSlots?: SecretStore;
   jobFixture?: JobFixture;
@@ -189,6 +191,13 @@ export async function boot(
       log('info', 'startup', 'service starting');
       if (!stopping) {
         stage = 'worker';
+        const slots =
+          injected.secretSlots ??
+          (memoryMode
+            ? new MemorySecretStore()
+            : KeychainSecretStore.privateSlots(
+                join(accountDirectory, 'keychain-slots.lock'),
+              ));
         worker = new DatabaseWorker(
           {
             filename,
@@ -217,6 +226,15 @@ export async function boot(
               stop();
             },
           },
+          createSlackReadTransport(
+            (slot) => slots.get(slot),
+            injected.slackFetch,
+          ),
+          (event) =>
+            app?.log.debug(
+              { stage: 'slack-history', ...event },
+              'Slack history',
+            ),
         );
         const outcome = await Promise.race([
           worker.ready.then((failure) => ({ failure })),
@@ -238,13 +256,6 @@ export async function boot(
             undefined,
             injected.liveWorkNow,
           );
-          const slots =
-            injected.secretSlots ??
-            (memoryMode
-              ? new MemorySecretStore()
-              : KeychainSecretStore.privateSlots(
-                  join(accountDirectory, 'keychain-slots.lock'),
-                ));
           deps.secrets = managedSecrets = new ManagedSecrets(
             worker,
             secrets,
@@ -274,7 +285,10 @@ export async function boot(
           deps.sources = sources = new SourceCoordinator(
             worker,
             managedSecrets,
-            injected.slackValidator ?? createSlackValidator(),
+            injected.slackValidator ??
+              createSlackValidator(
+                injected.slackFetch ? { fetch: injected.slackFetch } : {},
+              ),
             deps.now,
             (event) => app?.log.info(event, 'Slack access check'),
           );

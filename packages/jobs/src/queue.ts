@@ -323,7 +323,7 @@ export class Queue {
       .get().id;
   }
 
-  /** Only used by service-owned maintenance, with absolute recurring times. */
+  /** The reserved retention job has an idempotent startup seed. */
   maintenance(tx: DatabaseTransaction, at: number, seed: boolean): void {
     const db = this.database.requireTransaction(tx);
     if (
@@ -350,6 +350,14 @@ export class Queue {
       this.now(),
       at,
     );
+  }
+
+  status(db: ReadDatabase, id: number): Row['state'] | undefined {
+    return db
+      .select({ state: jobRows.state })
+      .from(jobRows)
+      .where(eq(jobRows.id, id))
+      .get()?.state;
   }
 
   unblock(tx: DatabaseTransaction, reason: string): void {

@@ -1145,3 +1145,67 @@ test('refreshes independent coverage, rate delay and revocation, confirms discon
   await tick(5000);
   expect(reads()).toBe(before);
 });
+
+test('shows scoped Slack history, separates rate waits, and does not claim live coverage', async () => {
+  const service = new Fixture();
+  const row = slackSource();
+  row.health.live = { status: 'not-started' };
+  row.health.history = {
+    status: 'loading',
+    completed: 0,
+    unit: 'places',
+    oldestCoveredAt: null,
+  };
+  row.health.rateLimitDelay = {
+    retryAt: Date.now() + 7000,
+    reason: 'Slack limited how often history can be read.',
+  };
+  service.sources = () => json({ sources: [row] });
+  await mount(service);
+  await showSources(service);
+  const dialog = document.querySelector('[role=dialog]')!;
+  expect(dialog.textContent).toContain('Loading: 0 places');
+  expect(dialog.textContent).toContain(
+    'Slack limited how often history can be read.',
+  );
+  expect(dialog.textContent).not.toContain('Current since');
+  row.health.history = {
+    status: 'complete',
+    period: { from: 1000, to: 20_000 },
+  };
+  await tick(7000);
+  expect(dialog.textContent).toContain('Complete from');
+  expect(dialog.textContent).toContain(
+    'Places found during initial Slack setup',
+  );
+  expect(dialog.textContent).toContain(
+    'Places added later and replies Slack does not surface in history are not included.',
+  );
+  expect(dialog.textContent).not.toContain(
+    'Slack limited how often history can be read.',
+  );
+  row.health.history = {
+    status: 'limited',
+    limits: [
+      {
+        period: { from: 1000, to: 2000 },
+        description: 'Slack does not provide this history.',
+      },
+      {
+        period: { from: 2000, to: 3000 },
+        description:
+          'Accomplice could not finish reading this history after retrying.',
+      },
+    ],
+  };
+  await tick(5000);
+  expect(dialog.textContent).toContain('Limited');
+  expect(dialog.textContent).toContain('Slack does not provide this history.');
+  expect(dialog.textContent).toContain(
+    'Accomplice could not finish reading this history after retrying.',
+  );
+  expect(dialog.textContent).toContain(
+    'Places found during initial Slack setup',
+  );
+  expect(dialog.textContent).not.toContain('Current since');
+});

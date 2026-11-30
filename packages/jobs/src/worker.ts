@@ -122,6 +122,29 @@ export class Jobs {
   enqueue(tx: DatabaseTransaction, input: Enqueue): number {
     return this.#queue.enqueue(tx, input);
   }
+  /** Exact job lookup for a durable obligation; no payload or diagnostics are exposed. */
+  status(db: ReadDatabase, id: number): Row['state'] | undefined {
+    return this.#queue.status(db, id);
+  }
+  /** Schedule a registered absolute recurrence without postponing an existing wake-up. */
+  enqueueAt(tx: DatabaseTransaction, input: Enqueue, at: number): number {
+    if (!Number.isSafeInteger(at) || at < 0)
+      throw new TypeError('Invalid schedule time');
+    const pending = this.#queue.pending(tx, input.key);
+    return this.#queue.enqueue(
+      tx,
+      input,
+      this.#clock.now(),
+      Math.min(at, pending?.runAfter ?? at),
+    );
+  }
+  callDestination<T>(
+    name: string,
+    signal: AbortSignal,
+    fn: (signal: AbortSignal) => T | PromiseLike<T>,
+  ): Promise<T> {
+    return this.#destinations.call(name, signal, fn);
+  }
   unblock(tx: DatabaseTransaction, reason: string): void {
     this.#queue.unblock(tx, reason);
   }

@@ -2,3 +2,8 @@ export const packageName = '@accomplice/source-slack';
 export * from './manifest.js';
 export * from './validation.js';
 export * from './lifecycle.js';
+export * from './read.js';
+export * from './map/index.js';
+export * from './session.js';
+export { backfillDays, historyLimits, SlackBackfill } from './backfill.js';
+export * from './originals.js';

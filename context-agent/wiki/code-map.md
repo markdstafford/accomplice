@@ -186,6 +186,24 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   The SDK does not retry token submissions automatically. The browser command accepts no URL
   from the WebView. See [test and real-workspace checks](slack-setup.md).
 
+## Slack history and originals
+
+- `packages/sources/src/records/` holds common record schemas, ordered common writers,
+  references, and evidence. The writer uses the Properties registry and enqueues registered
+  followers in the same transaction as the identifier-only changes. `connector.ts` is the
+  service-internal connector contract; the older `records.ts` still owns connection metadata.
+- `packages/source-slack/src/read.ts` validates bounded Web API requests and responses.
+  `map/` maps markup, records and visible references without fetching any linked target.
+  `session.ts` and `pacing.ts` own user-binding checks, observation ordering and rate floors.
+  `backfill.ts` owns window barriers, committed page checkpoints, exact-job reconciliation and
+  separate coverage for history windows and discovered threads. `originals.ts` retrieves messages
+  or ranges without advancing the initial scan and applies gaps only to the relevant scope.
+- `apps/service/src/sources/history-transport.ts` bridges the writer to main-thread credential
+  access. `database-worker.ts` composes history and properties before starting jobs. The
+  common-record and Slack history schemas are migration-discovered in `packages/sources/src/schema/`.
+  Migration `0007_slack_history.sql` is additive and does not seed data.
+- See [Slack history wiring](slack-history.md).
+
 ## Local, gitignored working areas
 
 - `data/`: the real Slack sample (`data/slack-sample/`) and lab data scripts and outputs

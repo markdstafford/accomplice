@@ -62,6 +62,13 @@ function Coverage({ live, history }: SourceHealth) {
             </ul>
           </>
         )}
+        {(history.status === 'complete' || history.status === 'limited') && (
+          <div>
+            Places found during initial Slack setup and threads found in their
+            history. Places added later and replies Slack does not surface in
+            history are not included.
+          </div>
+        )}
       </dd>
     </dl>
   );
@@ -299,6 +306,15 @@ export function Sources({
   const currentDelay = source?.health.rateLimitDelay;
   const visibleDelay =
     currentDelay && currentDelay.retryAt > now ? currentDelay : undefined;
+  const visibleDeadline = visibleDelay?.retryAt;
+  useEffect(() => {
+    if (visibleDeadline === undefined) return;
+    const timeout = setTimeout(
+      () => setNow(Date.now()),
+      Math.min(2_147_483_647, Math.max(0, visibleDeadline - Date.now())),
+    );
+    return () => clearTimeout(timeout);
+  }, [visibleDeadline, now]);
   const validationDelayed =
     (source?.health.validationNotice?.retryAt ?? 0) > now;
   const guidance = issue && accessGuidance(issue);

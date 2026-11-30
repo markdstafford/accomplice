@@ -12,11 +12,28 @@ use tauri::{
 
 const SETTINGS: &str = "settings";
 
+// This command takes no URL from the WebView.
+#[tauri::command]
+async fn open_slack_setup() -> Result<(), &'static str> {
+    tauri::async_runtime::spawn_blocking(|| {
+        std::process::Command::new("/usr/bin/open")
+            .arg("https://api.slack.com/apps")
+            .status()
+            .ok()
+            .filter(|status| status.success())
+            .map(|_| ())
+            .ok_or("browser-unavailable")
+    })
+    .await
+    .map_err(|_| "browser-unavailable")?
+}
+
 fn main() {
     let app = tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             connection::connection_info,
-            connection::start_service
+            connection::start_service,
+            open_slack_setup
         ])
         .menu(|app| {
             let settings = MenuItem::with_id(app, SETTINGS, "Settings…", true, Some("Cmd+,"))?;
@@ -40,7 +57,7 @@ fn main() {
         })
         .on_menu_event(|app, event| {
             if event.id().as_ref() == SETTINGS {
-                let _ = app.emit_to("main", "open-appearance", ());
+                let _ = app.emit_to("main", "open-settings", ());
             }
         })
         .setup(|app| {

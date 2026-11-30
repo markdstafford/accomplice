@@ -1,0 +1,49 @@
+display_information:
+  name: Accomplice
+  description: A private Slack connection for your own Accomplice account.
+oauth_config:
+  scopes:
+    user:
+      - channels:history
+      - channels:read
+      - chat:write
+      - groups:history
+      - groups:read
+      - im:history
+      - im:read
+      - mpim:history
+      - mpim:read
+      - reactions:read
+      - reactions:write
+      - search:read
+      - team:read
+      - usergroups:read
+      - users.profile:read
+      - users:read
+      - users:read.email
+settings:
+  org_deploy_enabled: false
+  socket_mode_enabled: true
+  token_rotation_enabled: false
+  event_subscriptions:
+    user_events:
+      - message.channels
+      - message.groups
+      - message.im
+      - message.mpim
+      - reaction_added
+      - reaction_removed
+      - member_joined_channel
+      - member_left_channel
+      - channel_rename
+      - channel_archive
+      - channel_unarchive
+      - channel_deleted
+      - group_rename
+      - group_archive
+      - group_unarchive
+      - user_change
+      - team_join
+    bot_events:
+      - tokens_revoked
+      - app_uninstalled

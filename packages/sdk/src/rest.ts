@@ -90,12 +90,15 @@ type RequestOptions<K extends OperationId> = {
     ? { identity?: string }
     : object);
 
+type ReadWithoutInput = 'health' | 'listSources' | 'startSlackSetup';
 export type RestClient = {
-  [K in Exclude<OperationId, 'stream' | 'health'>]: (
+  [K in Exclude<OperationId, 'stream' | ReadWithoutInput>]: (
     input: RequestOptions<K>,
   ) => Promise<RouteOutput<K>>;
 } & {
-  health: (input?: RequestOptions<'health'>) => Promise<RouteOutput<'health'>>;
+  [K in ReadWithoutInput]: (
+    input?: RequestOptions<K>,
+  ) => Promise<RouteOutput<K>>;
 };
 
 interface Input {
@@ -224,6 +227,7 @@ export function createTransport(options: ClientOptions) {
             } catch (error) {
               if (
                 route.action !== 'receipt' ||
+                id === 'submitSlackTokens' ||
                 attempt >= 3 ||
                 !isTemporary(error)
               )

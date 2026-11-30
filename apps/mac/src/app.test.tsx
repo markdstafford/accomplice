@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { QueryClient } from '@tanstack/react-query';
+import { slackCreateAppUrl, type Source } from '@accomplice/contract';
 import { App } from './app.js';
 import {
   caught,
@@ -151,6 +152,9 @@ test('renders the committed TanStack Query entry while sharing that client with 
   await act(async () => {
     service.menu?.();
   });
+  await act(async () => {
+    button('Appearance').click();
+  });
   service.saveMotion = () => json(record('spring'));
   await act(async () => {
     radio('spring').click();
@@ -176,6 +180,9 @@ test('packaged composition without transport fails closed but still receives the
   expect(service.calls).toHaveLength(0);
   await act(async () => {
     service.menu?.();
+  });
+  await act(async () => {
+    button('Appearance').click();
   });
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
     'Appearance',
@@ -365,6 +372,9 @@ test('native Appearance event supports optimistic save, rollback, Retry identity
   await act(async () => {
     service.menu?.();
   });
+  await act(async () => {
+    button('Appearance').click();
+  });
   expect(radio('slide').checked).toBe(true);
   await press('ArrowDown', radio('slide'));
   expect(selection()).toBeUndefined();
@@ -409,6 +419,9 @@ test.each(['close and reopen', 'reselect the saved choice'])(
       service.menu?.();
     });
     await act(async () => {
+      button('Appearance').click();
+    });
+    await act(async () => {
       radio('spring').click();
     });
     expect(radio('slide').checked).toBe(true);
@@ -422,6 +435,9 @@ test.each(['close and reopen', 'reselect the saved choice'])(
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       await act(async () => {
         service.menu?.();
+      });
+      await act(async () => {
+        button('Appearance').click();
       });
     } else {
       await act(async () => {
@@ -483,6 +499,9 @@ test('Reduce Motion cancels active translation and does not overwrite a service-
   await act(async () => {
     service.menu?.();
   });
+  await act(async () => {
+    button('Appearance').click();
+  });
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
     'Accomplice uses Calm',
   );
@@ -515,4 +534,297 @@ test('focus moved elsewhere during holdback is not stolen on wake', async () => 
   } finally {
     outside.remove();
   }
+});
+
+const slackGuide = {
+  manifest: 'display_information:\n  name: Accomplice\n',
+  createAppUrl: slackCreateAppUrl,
+  scopeExplanations: [
+    { scope: 'search:read', description: 'Find older threads.' },
+  ],
+};
+const slackSource = (): Source => ({
+  id: 'source-fixture',
+  kind: 'slack',
+  status: 'connected',
+  displayName: 'Acme',
+  createdAt: 1,
+  workspaceId: 'TACME',
+  workspaceName: 'Acme',
+  workspaceDomain: 'acme',
+  slackUserId: 'UPRIYA',
+  slackUserDisplayName: 'Priya',
+  appId: 'AACME',
+  grantedScopes: ['search:read'],
+  lastValidatedAt: 1,
+  canReplaceCredentials: false,
+  canForgetSetup: false,
+  health: {
+    live: { status: 'not-started' },
+    history: { status: 'not-started' },
+    updatedAt: 1,
+    accessIssue: null,
+    validationNotice: null,
+    rateLimitDelay: null,
+  },
+});
+const passwordFields = () => [
+  ...document.querySelectorAll<HTMLInputElement>('input[type=password]'),
+];
+const click = (label: string) =>
+  act(async () => {
+    button(label).click();
+  });
+const copyPair = () => {
+  const [user, app] = passwordFields();
+  user!.value = 'xoxp-invented-ui-user';
+  app!.value = 'xapp-invented-ui-app';
+};
+async function showSources(service: Fixture) {
+  await act(async () => {
+    service.menu?.();
+  });
+  await click('Sources');
+}
+
+test('Slack setup gives three steps, explains permissions, clears the form and shows committed not-started rows', async () => {
+  const service = new Fixture();
+  const cache = createClientCache();
+  const copy = vi.fn(async () => {});
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: copy },
+  });
+  let current: Source | undefined;
+  let finish!: (response: Response) => void;
+  let submissions = 0;
+  service.sources = (url, init) => {
+    if (url.pathname.endsWith('/setup')) return json(slackGuide);
+    if (url.pathname.endsWith('/tokens')) {
+      expect(JSON.parse(String(init.body))).toEqual({
+        userToken: 'xoxp-invented-ui-user',
+        appToken: 'xapp-invented-ui-app',
+      });
+      if (++submissions === 1)
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      current = slackSource();
+      return json({ outcome: 'connected', source: current });
+    }
+    return json({ sources: current ? [current] : [] });
+  };
+  try {
+    await mount(service, true, cache);
+    await showSources(service);
+    expect(document.body.textContent).toContain('Add source');
+    await click('Slack');
+    const dialog = document.querySelector('[role=dialog]')!;
+    expect(dialog.textContent).toContain('Create your Slack app');
+    expect(dialog.textContent).toContain('Install it and copy your user token');
+    expect(dialog.textContent).toContain('connections:write');
+    expect(dialog.textContent).toContain('search:read');
+    await click('Open Slack to create app');
+    expect(service.openSlack).toHaveBeenCalledOnce();
+    await click('Copy manifest');
+    expect(copy).toHaveBeenCalledWith(slackGuide.manifest);
+    expect(dialog.textContent).toContain('Manifest copied.');
+    copyPair();
+    await click('Check and save');
+    expect(passwordFields().map((field) => field.value)).toEqual(['', '']);
+    expect(button('Check and save').matches(':disabled')).toBe(true);
+    expect(dialog.textContent).toContain('Checking Slack access');
+    await act(async () => {
+      finish(
+        json({
+          outcome: 'needs-attention',
+          issue: {
+            code: 'missing-scopes',
+            credentialRole: 'user',
+            missingScopes: ['search:read'],
+          },
+        }),
+      );
+    });
+    expect(dialog.textContent).toContain(
+      'reinstall the app with the current manifest (missing: search:read)',
+    );
+    expect(passwordFields().map((field) => field.value)).toEqual(['', '']);
+    copyPair();
+    await click('Check and save');
+    expect(dialog.textContent).toContain('Connected as Priya in Acme');
+    expect(
+      [...dialog.querySelectorAll('dd')].map((el) => el.textContent),
+    ).toEqual(['Not started', 'Not started']);
+    expect(passwordFields()).toEqual([]);
+    expect(
+      JSON.stringify(
+        cache
+          .getQueryCache()
+          .getAll()
+          .map((key) => key.state.data),
+      ),
+    ).not.toMatch(/xapp-|xoxp-/);
+    expect(cache.getMutationCache().getAll()).toEqual([]);
+  } finally {
+    Reflect.deleteProperty(navigator, 'clipboard');
+  }
+});
+
+test('Settings clears an abandoned or offline setup and retries an uncertain submit only after refreshing', async () => {
+  const service = new Fixture();
+  const sequence: string[] = [];
+  let attempts = 0;
+  service.sources = (url, init) => {
+    if (url.pathname.endsWith('/setup')) return json(slackGuide);
+    if (url.pathname.endsWith('/tokens')) {
+      sequence.push(new Headers(init.headers).get('idempotency-key')!);
+      if (++attempts === 1) throw new Error('lost result');
+      return json({
+        outcome: 'check-deferred',
+        notice: { code: 'slack-unreachable' },
+      });
+    }
+    sequence.push('list');
+    return json({ sources: [] });
+  };
+  await mount(service);
+  await showSources(service);
+  await click('Slack');
+  copyPair();
+  await click('Back to Sources');
+  await click('Slack');
+  expect(passwordFields().map((field) => field.value)).toEqual(['', '']);
+  copyPair();
+  await click('Check and save');
+  expect(sequence.at(-1)).toBe('list');
+  expect(document.body.textContent).toContain('Re-enter the same pair');
+  expect(passwordFields().map((field) => field.value)).toEqual(['', '']);
+  copyPair();
+  await click('Retry check');
+  expect(document.body.textContent).toContain(
+    "Couldn't check Slack access. Please try again.",
+  );
+  expect(sequence.filter((item) => item !== 'list')).toEqual([
+    sequence[1],
+    sequence[1],
+  ]);
+  copyPair();
+  await act(async () => {
+    service.power?.('will-sleep');
+  });
+  expect(passwordFields()).toEqual([]);
+  expect(document.body.textContent).toContain(
+    'Local Accomplice service is unavailable',
+  );
+  await act(async () => {
+    service.power?.('did-wake');
+  });
+  await tick();
+  await click('Slack');
+  expect(passwordFields().map((field) => field.value)).toEqual(['', '']);
+});
+
+test('refreshes independent coverage, rate delay and revocation, confirms disconnect and forget', async () => {
+  const service = new Fixture();
+  let source: Source | undefined = slackSource();
+  let postCount = 0;
+  service.sources = (url, init) => {
+    if (init.method === 'POST') postCount++;
+    if (url.pathname.endsWith('/recheck')) {
+      source!.health.validationNotice = {
+        code: 'slack-unreachable',
+        retryAt: Date.now() + 10_000,
+      };
+      source!.health.rateLimitDelay = {
+        retryAt: Date.now() + 10_000,
+        reason: 'Slack limited access checks.',
+      };
+      return json({ source });
+    }
+    if (url.pathname.endsWith('/disconnect')) {
+      source = {
+        ...slackSource(),
+        status: 'disconnected',
+        canForgetSetup: false,
+      };
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname.endsWith('/forget-setup')) {
+      source = undefined;
+      return new Response(null, { status: 204 });
+    }
+    return json({ sources: source ? [source] : [] });
+  };
+  await mount(service);
+  await showSources(service);
+  const dialog = document.querySelector('[role=dialog]')!;
+  source.health.live = { status: 'current', since: 1 };
+  source.health.history = {
+    status: 'loading',
+    completed: 4,
+    total: 5,
+    unit: 'channels',
+    oldestCoveredAt: 1,
+  };
+  await tick(5000);
+  expect(dialog.textContent).toContain('Current since');
+  expect(dialog.textContent).toContain('Loading: 4 of 5 channels');
+  expect(dialog.textContent).toContain('Oldest covered point');
+  await click('Recheck');
+  expect(dialog.textContent).toContain('Next check:');
+  expect(dialog.textContent).toContain('Loading: 4 of 5 channels');
+  expect(button('Replace credentials')).toBeUndefined();
+  expect(button('Recheck').disabled).toBe(true);
+  source.health.rateLimitDelay = null;
+  source.health.validationNotice = { code: 'slack-unreachable' };
+  source.health.history = {
+    status: 'limited',
+    limits: [
+      {
+        changeKind: 'edits',
+        description: 'Overnight edits could not be recovered.',
+      },
+    ],
+  };
+  await tick(10_000);
+  expect(dialog.textContent).toContain('Couldn’t check Slack access');
+  expect(dialog.textContent).toContain(
+    'Overnight edits could not be recovered.',
+  );
+  expect(button('Replace credentials')).toBeUndefined();
+  source.health.live = {
+    status: 'needs-attention',
+    reason: 'access expired',
+    action: 'Reinstall the Slack app.',
+  };
+  source.health.accessIssue = { code: 'token-revoked' };
+  source.canReplaceCredentials = true;
+  await tick(5000);
+  expect(dialog.textContent).toContain('Needs your attention: access expired');
+  expect(button('Replace credentials')).toBeDefined();
+  await click('Disconnect');
+  expect(dialog.textContent).toContain('Your Slack app stays installed');
+  await click('Cancel');
+  expect(postCount).toBe(1);
+  await click('Disconnect');
+  await click('Confirm disconnect');
+  expect(dialog.textContent).toContain('Disconnected: Priya in Acme');
+  expect(button('Forget setup')).toBeUndefined();
+  source!.canForgetSetup = true;
+  await tick(5000);
+  await click('Forget setup');
+  expect(dialog.textContent).toContain('set up another Slack account');
+  await click('Cancel');
+  expect(postCount).toBe(2);
+  await click('Forget setup');
+  await click('Confirm forget setup');
+  expect(dialog.textContent).toContain('Add source');
+  await click('Done');
+  const reads = () =>
+    service.calls.filter(({ url }) => url.pathname.startsWith('/v1/sources'))
+      .length;
+  const before = reads();
+  await tick(5000);
+  expect(reads()).toBe(before);
 });

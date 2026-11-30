@@ -1,0 +1,19 @@
+{
+  "channels:history": "Read messages and threads in public channels you can access.",
+  "channels:read": "Find public channels and see their membership and details.",
+  "chat:write": "Allow a future version to send messages you approve as you. Setup never sends messages.",
+  "groups:history": "Read messages and threads in private channels you belong to.",
+  "groups:read": "Find private channels you belong to and see their membership and details.",
+  "im:history": "Read messages and threads in your direct messages.",
+  "im:read": "Find your direct messages and identify who is in them.",
+  "mpim:history": "Read messages and threads in your group direct messages.",
+  "mpim:read": "Find your group direct messages and see who is in them.",
+  "reactions:read": "Read emoji reactions on messages you can access.",
+  "reactions:write": "Allow reactions you approve in a future version. Setup never sends reactions.",
+  "search:read": "Search messages you can access to find older threads.",
+  "team:read": "Identify your workspace and show its name and domain.",
+  "usergroups:read": "Resolve user group mentions to Slack groups.",
+  "users.profile:read": "Read profile fields that help identify coworkers.",
+  "users:read": "Read names and accounts, including the account you connect.",
+  "users:read.email": "Read email addresses to identify coworkers across tools."
+}

@@ -53,6 +53,8 @@ export const errorResponse = z.object({
       'internal_error',
       'idempotency_key_reused',
       'idempotency_in_progress',
+      'slack_source_exists',
+      'source_state_conflict',
       'scratch_item_exists',
       'scratch_capacity',
     ]),

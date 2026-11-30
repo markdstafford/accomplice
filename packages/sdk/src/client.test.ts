@@ -348,3 +348,46 @@ test.each(['PUT', 'DELETE'])(
     }
   },
 );
+
+test('Slack token submission never retries with retained request bytes', async () => {
+  let submissions = 0;
+  const client = createClient({
+    baseUrl: 'http://127.0.0.1:43127',
+    secret: 'fixture',
+    fetch: async (_url, init) => {
+      submissions++;
+      expect(new Headers(init?.headers).get('idempotency-key')).toBe(
+        'submit-fixture',
+      );
+      throw new Error('synthetic uncertain write');
+    },
+  });
+  await expect(
+    client.submitSlackTokens({
+      identity: 'submit-fixture',
+      body: { userToken: 'xoxp-fake', appToken: 'xapp-fake' },
+    }),
+  ).rejects.toThrow('API transport failed');
+  expect(submissions).toBe(1);
+});
+
+test('source catalog reads need no request body or action key', async () => {
+  const client = createClient({
+    baseUrl: base,
+    secret: 'fixture',
+    fetch: async (input, init) => {
+      expect(init?.method).toBe('GET');
+      expect(init?.body).toBeUndefined();
+      expect(new Headers(init?.headers).has('idempotency-key')).toBe(false);
+      return new URL(String(input)).pathname === '/v1/sources'
+        ? json({ sources: [] })
+        : json({
+            manifest: 'fixture',
+            scopeExplanations: [],
+            createAppUrl: 'https://api.slack.com/apps',
+          });
+    },
+  });
+  expect(await client.listSources()).toEqual({ sources: [] });
+  expect(await client.startSlackSetup()).toMatchObject({ manifest: 'fixture' });
+});

@@ -1,5 +1,13 @@
 import { z } from 'zod';
 import {
+  slackSetup,
+  slackSubmitResult,
+  slackTokens,
+  sourceIdParams,
+  sourceList,
+  sourceResult,
+} from './sources/index.js';
+import {
   configBody,
   configKeyParams,
   configListResponse,
@@ -42,6 +50,8 @@ export const errors = {
   internal_error: [500, 'Internal error'],
   idempotency_key_reused: [409, 'Idempotency key was reused'],
   idempotency_in_progress: [409, 'Action is in progress'],
+  slack_source_exists: [409, 'A Slack source already exists'],
+  source_state_conflict: [409, 'Action not allowed for this source state'],
   scratch_item_exists: [409, 'Scratch item already exists', 'development'],
   scratch_capacity: [409, 'Scratch capacity reached', 'development'],
 } as const satisfies Record<
@@ -222,6 +232,54 @@ export const routes = {
     params: scratchParams,
     responses: { 200: json(scratchResult) },
     errors: ['not_found'],
+  }),
+  listSources: endpoint({
+    operationId: 'listSources',
+    method: 'GET',
+    path: '/v1/sources',
+    responses: { 200: json(sourceList) },
+  }),
+  startSlackSetup: endpoint({
+    operationId: 'startSlackSetup',
+    method: 'GET',
+    path: '/v1/sources/slack/setup',
+    responses: { 200: json(slackSetup) },
+  }),
+  submitSlackTokens: endpoint({
+    operationId: 'submitSlackTokens',
+    method: 'POST',
+    path: '/v1/sources/slack/tokens',
+    action: 'receipt',
+    body: slackTokens,
+    responses: { 200: json(slackSubmitResult) },
+    errors: ['slack_source_exists', 'not_found', 'source_state_conflict'],
+  }),
+  recheckSource: endpoint({
+    operationId: 'recheckSource',
+    method: 'POST',
+    path: '/v1/sources/:id/recheck',
+    action: 'receipt',
+    params: sourceIdParams,
+    responses: { 200: json(sourceResult) },
+    errors: ['not_found', 'source_state_conflict'],
+  }),
+  disconnectSource: endpoint({
+    operationId: 'disconnectSource',
+    method: 'POST',
+    path: '/v1/sources/:id/disconnect',
+    action: 'receipt',
+    params: sourceIdParams,
+    responses: { 204: { schema: z.undefined(), mediaType: '' } },
+    errors: ['not_found', 'source_state_conflict'],
+  }),
+  forgetSlackSetup: endpoint({
+    operationId: 'forgetSlackSetup',
+    method: 'POST',
+    path: '/v1/sources/:id/forget-setup',
+    action: 'receipt',
+    params: sourceIdParams,
+    responses: { 204: { schema: z.undefined(), mediaType: '' } },
+    errors: ['not_found', 'source_state_conflict'],
   }),
 } as const satisfies Record<string, RouteDefinition>;
 

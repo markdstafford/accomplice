@@ -12,7 +12,8 @@ wires the native plugin and passes the unsigned-bundle and disposable-login chec
 
 **Rationale:**
 - Tauri and its CLI are pinned to 2.13.0. Only the main window can invoke the
-  two fixed local commands. The native shell resolves the origin once from
+  fixed local connection commands. The separate Slack setup command opens
+  only the fixed Slack app-creation URL; it does not provide HTTP transport. The native shell resolves the origin once from
   the account’s launch-agent plist and optional environment override. It
   never reads a bearer for invalid or conflicting port settings.
 - The native and service settings use generated modules checked in beside

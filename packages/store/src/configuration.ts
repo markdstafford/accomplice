@@ -1,5 +1,6 @@
 import { eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { isPrivateSecretRef } from './secrets.js';
 import type { ApplicationDatabase, DatabaseTransaction } from './database.js';
 import { configRecords } from './schema/core.js';
 
@@ -8,7 +9,8 @@ export const secretRef = z.strictObject({
     .string()
     .min(1)
     .max(64)
-    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/),
+    .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)
+    .refine((name) => !isPrivateSecretRef(name)),
 });
 export type SecretRef = z.infer<typeof secretRef>;
 

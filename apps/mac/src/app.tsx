@@ -1,3 +1,5 @@
+import * as Dialog from '@radix-ui/react-dialog';
+import { Sources } from './sources/sources.js';
 import {
   useEffect,
   useMemo,
@@ -46,6 +48,9 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
     connection.state.get,
   );
   const rendered = useLiveView(view, state.phase === 'ready' && state.healthy);
+  const [settings, setSettings] = useState(false);
+  const [showSources, setShowSources] = useState(false);
+  const enteringAppearance = useRef(false);
   const [appearance, setAppearance] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const restore = useRef<HTMLElement | null>(null);
@@ -71,15 +76,13 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
       }),
     );
     remember(
-      native.listen('open-appearance', () => {
-        if (!active) return;
-        if (
-          document.activeElement instanceof HTMLElement &&
-          !document.activeElement.closest('[role="dialog"]')
-        )
+      native.listen('open-settings', () => {
+        if (!active || document.activeElement?.closest('[role="dialog"]'))
+          return;
+        if (document.activeElement instanceof HTMLElement)
           restore.current = document.activeElement;
-        setAppearance(true);
-        preference.refresh();
+        setShowSources(false);
+        setSettings(true);
       }),
     );
     const close = () => {
@@ -98,6 +101,15 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
   useEffect(() => {
     preference.connect(state.session, state.healthy);
   }, [preference, state.session, state.healthy]);
+
+  function restoreFocus() {
+    const target = restore.current;
+    restore.current = null;
+    (target?.isConnected && target !== document.body
+      ? target
+      : heading.current
+    )?.focus();
+  }
 
   const terminal =
     state.phase === 'unavailable' || state.phase === 'not-installed';
@@ -131,19 +143,70 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
           style={effectiveMotion(choice, reduced)}
         />
       </main>
+      <Dialog.Root open={settings} onOpenChange={setSettings}>
+        <Dialog.Portal>
+          <Dialog.Overlay className="appearance-overlay" />
+          <Dialog.Content
+            className="appearance"
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              if (enteringAppearance.current)
+                enteringAppearance.current = false;
+              else restoreFocus();
+            }}
+          >
+            <Dialog.Title>Settings</Dialog.Title>
+            <Dialog.Description>
+              Manage Accomplice and your connected tools.
+            </Dialog.Description>
+            {!showSources && (
+              <>
+                <button onClick={() => setShowSources(true)}>Sources</button>
+                <button
+                  onClick={() => {
+                    enteringAppearance.current = true;
+                    setSettings(false);
+                    setAppearance(true);
+                    preference.refresh();
+                  }}
+                >
+                  Appearance
+                </button>
+              </>
+            )}
+            {showSources && (
+              <button onClick={() => setShowSources(false)}>
+                Back to Settings
+              </button>
+            )}
+            {showSources &&
+              (state.healthy && state.session ? (
+                <Sources
+                  key={state.session.id}
+                  client={state.session.client}
+                  openSlack={() =>
+                    native.openSlackSetup?.() ??
+                    Promise.reject(new Error('Browser unavailable'))
+                  }
+                />
+              ) : (
+                <p role="status">
+                  Local Accomplice service is unavailable. Source status is not
+                  up to date.
+                </p>
+              ))}
+            <Dialog.Close asChild>
+              <button type="button">Done</button>
+            </Dialog.Close>
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
       <Appearance
         open={appearance}
         setOpen={setAppearance}
         preference={preference}
         reduced={reduced}
-        restoreFocus={() => {
-          const target = restore.current;
-          restore.current = null;
-          (target?.isConnected && target !== document.body
-            ? target
-            : heading.current
-          )?.focus();
-        }}
+        restoreFocus={restoreFocus}
       />
     </div>
   );

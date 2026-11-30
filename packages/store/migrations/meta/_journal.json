@@ -36,6 +36,13 @@
       "when": 1795983153546,
       "tag": "0004_secret_activation",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "6",
+      "when": 1795995455310,
+      "tag": "0005_slack_sources",
+      "breakpoints": true
     }
   ]
 }

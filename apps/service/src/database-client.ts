@@ -1,3 +1,4 @@
+import type { SourceState, SourceWrite } from './sources/state.js';
 import type { ContractReply } from '@accomplice/contract';
 import type { MutationRequest } from './actions.js';
 import type { JobEvent } from '@accomplice/jobs';
@@ -9,6 +10,7 @@ import type {
   SecretGarbage,
   SecretLocation,
   SecretPreparation,
+  StoredAction,
 } from '@accomplice/store';
 import type {
   DatabaseFacade,
@@ -18,13 +20,16 @@ import type {
   Response,
   SecretActivation,
   SecretDatabase,
+  SourceDatabase,
 } from './database-protocol.js';
 
 type Result = Extract<Response, { type: 'result' }>['value'];
 
 export class StorageUnavailable extends Error {}
 
-export class DatabaseWorker implements DatabaseFacade, SecretDatabase {
+export class DatabaseWorker
+  implements DatabaseFacade, SecretDatabase, SourceDatabase
+{
   readonly #thread: Worker;
   readonly #exited: Promise<number>;
   readonly ready: Promise<
@@ -161,6 +166,22 @@ export class DatabaseWorker implements DatabaseFacade, SecretDatabase {
   }
   async finishSecretCleanup(kind: SecretGarbage, key: string) {
     await this.#call({ op: 'finish_secret_cleanup', kind, key });
+  }
+
+  async slackState(now: number) {
+    return (await this.#call({ op: 'slack_state', now })) as SourceState | null;
+  }
+  async lookupSourceAction(action: ActionIdentity) {
+    return (await this.#call({ op: 'source_lookup', action })) as StoredAction;
+  }
+  async reserveSecretPair() {
+    return (await this.#call({ op: 'source_reserve_pair' })) as [
+      string,
+      string,
+    ];
+  }
+  async commitSource(write: SourceWrite) {
+    return (await this.#call({ op: 'source_commit', write })) as ContractReply;
   }
 
   async close(): Promise<void> {

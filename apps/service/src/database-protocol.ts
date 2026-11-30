@@ -1,3 +1,4 @@
+import type { SourceState, SourceWrite } from './sources/state.js';
 import type { ContractReply } from '@accomplice/contract';
 import type { MutationRequest } from './actions.js';
 import type { JobEvent } from '@accomplice/jobs';
@@ -9,6 +10,7 @@ import type {
   SecretGarbage,
   SecretLocation,
   SecretPreparation,
+  StoredAction,
 } from '@accomplice/store';
 import type { Composition } from './namespaces.js';
 
@@ -35,6 +37,13 @@ export interface SecretDatabase {
   finishSecretCleanup(kind: SecretGarbage, key: string): Promise<void>;
 }
 
+export interface SourceDatabase {
+  slackState(now: number): Promise<SourceState | null>;
+  lookupSourceAction(action: ActionIdentity): Promise<StoredAction>;
+  reserveSecretPair(): Promise<[string, string]>;
+  commitSource(write: SourceWrite): Promise<ContractReply>;
+}
+
 export interface DatabaseStartup {
   filename: string;
   composition: Composition;
@@ -46,6 +55,10 @@ export interface DatabaseStartup {
 }
 
 export type Operation =
+  | { op: 'slack_state'; now: number }
+  | { op: 'source_lookup'; action: ActionIdentity }
+  | { op: 'source_reserve_pair' }
+  | { op: 'source_commit'; write: SourceWrite }
   | { op: 'probe' }
   | { op: 'list'; namespace: string }
   | { op: 'mutate'; mutation: MutationRequest }
@@ -76,6 +89,9 @@ export type Response =
         | ConfigResult<ConfigRecord[]>
         | ContractReply
         | SecretLocation
+        | SourceState
+        | StoredAction
+        | [string, string]
         | SecretPreparation
         | string
         | null;

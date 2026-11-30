@@ -1,3 +1,5 @@
+import { registerSourceChanges } from '@accomplice/sources';
+import { SourceWriter } from './sources/writer.js';
 import { activateSecret, performAction } from './actions.js';
 import { registerScratch } from './dev/scratch/actions.js';
 import { WriterGateTimeout, writerPermit } from './live/permit.js';
@@ -56,6 +58,8 @@ function start({
     if (scratch && composition === 'development') registerScratch(db);
     db.changeLog.subscribe(() => send({ type: 'head' }));
     const metadata = new SecretMetadata(db, memorySecretBoot);
+    registerSourceChanges(db);
+    const sources = new SourceWriter(db, metadata);
     const jobs = composeJobs(
       db,
       (event) => send({ type: 'job_event', event }),
@@ -91,6 +95,18 @@ function start({
       try {
         let value: Extract<Response, { type: 'result' }>['value'];
         switch (operation.op) {
+          case 'slack_state':
+            value = sources.state(operation.now);
+            break;
+          case 'source_lookup':
+            value = sources.lookup(operation.action);
+            break;
+          case 'source_reserve_pair':
+            value = metadata.reservePair();
+            break;
+          case 'source_commit':
+            value = sources.commit(operation.write);
+            break;
           case 'probe':
             db.probe();
             value = true;

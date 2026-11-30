@@ -8,5 +8,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     }
+  },
+  "dependencies": {
+    "@accomplice/contract": "workspace:*",
+    "@accomplice/store": "workspace:*",
+    "drizzle-orm": "0.45.2"
   }
 }

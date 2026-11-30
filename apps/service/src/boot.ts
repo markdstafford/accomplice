@@ -1,3 +1,8 @@
+import {
+  createSlackValidator,
+  type SlackValidator,
+} from '@accomplice/source-slack';
+import { SourceCoordinator } from './sources/coordinator.js';
 import { randomUUID } from 'node:crypto';
 import { ManagedSecrets } from './managed-secrets.js';
 import { scratchProvider } from './dev/scratch/provider.js';
@@ -36,6 +41,7 @@ import manifest from '../package.json' with { type: 'json' };
 
 interface BootDependencies {
   accountHome?: string;
+  slackValidator?: SlackValidator;
   secrets?: SecretStore;
   secretSlots?: SecretStore;
   jobFixture?: JobFixture;
@@ -52,6 +58,7 @@ export async function boot(
   let reader: CommittedReader | undefined;
   let live: LiveTransport | undefined;
   let worker: DatabaseWorker | undefined;
+  let sources: SourceCoordinator | undefined;
   let managedSecrets: ManagedSecrets | undefined;
   let releaseLocks: (() => void) | undefined;
   let logFd: number | undefined;
@@ -92,6 +99,7 @@ export async function boot(
 
   function stop(): void {
     stopping = true;
+    sources?.beginDrain();
     managedSecrets?.beginDrain();
     signalStop();
   }
@@ -161,6 +169,8 @@ export async function boot(
             'req.headers.authorization',
             'headers.authorization',
             'body.value',
+            'body.userToken',
+            'body.appToken',
             '*.credential',
             '*.secret',
           ],
@@ -239,8 +249,16 @@ export async function boot(
           );
           managedSecrets.start();
           deps.database = worker;
+          deps.sources = sources = new SourceCoordinator(
+            worker,
+            managedSecrets,
+            injected.slackValidator ?? createSlackValidator(),
+            deps.now,
+            (event) => app?.log.info(event, 'Slack access check'),
+          );
           deps.lifecycle.status = 'ready';
           log('info', 'startup', 'service ready');
+          sources.start();
           await stopRequested;
         }
       }
@@ -261,9 +279,11 @@ export async function boot(
     }
   } finally {
     // Order is intentional: drain requests before closing the writer, then unlock.
+    sources?.beginDrain();
     managedSecrets?.beginDrain();
     for (const cleanup of [
       ['http', () => app?.close()],
+      ['slack', () => sources?.close()],
       ['reader', () => reader?.close()],
       ['secret-cleanup', () => managedSecrets?.close()],
       [

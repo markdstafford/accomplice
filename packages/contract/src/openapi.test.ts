@@ -115,3 +115,32 @@ test('every released and development mutation declares the retry contract', () =
     }
   }
 });
+
+test('Slack operations are additive and never project credential fields in replies', () => {
+  const released = projectOpenApi('released');
+  const schema = released.components.schemas;
+  const submit = released.paths['/v1/sources/slack/tokens']!.post!;
+  expect(submit.parameters).toContainEqual(
+    expect.objectContaining({ name: 'idempotency-key', required: true }),
+  );
+  expect(schema.submitSlackTokens_body!.properties!.userToken).toMatchObject({
+    maxLength: 4096,
+    writeOnly: true,
+  });
+  expect(schema.submitSlackTokens_body!.properties!.appToken).toMatchObject({
+    maxLength: 4096,
+    writeOnly: true,
+  });
+  for (const [name, value] of Object.entries(schema)) {
+    if (
+      !/^(listSources|startSlackSetup|submitSlackTokens|recheckSource|disconnectSource|forgetSlackSetup)_/.test(
+        name,
+      ) ||
+      name.endsWith('_body')
+    )
+      continue;
+    expect(JSON.stringify(value)).not.toMatch(
+      /userToken|appToken|userSecretRef|appSecretRef/,
+    );
+  }
+});

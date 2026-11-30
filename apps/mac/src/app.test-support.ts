@@ -48,11 +48,13 @@ export class Fixture {
   }));
   start = vi.fn(async () => {});
   unlisten = vi.fn();
+  openSlack = vi.fn(async () => {});
   power?: (event: PowerEvent) => void;
   menu?: () => void;
   native: NativeClient = {
     connectionInfo: this.info,
     startService: this.start,
+    openSlackSetup: this.openSlack,
     listen: async (name, callback) => {
       if (name === 'service-power')
         this.power = callback as (event: PowerEvent) => void;
@@ -95,9 +97,13 @@ export class Fixture {
     });
   };
 
+  sources: (url: URL, init: RequestInit) => Response | Promise<Response> = () =>
+    json({ sources: [] });
+
   fetch: typeof globalThis.fetch = async (input, init = {}) => {
     const url = new URL(String(input));
     this.calls.push({ url, init });
+    if (url.pathname.startsWith('/v1/sources')) return this.sources(url, init);
     if (url.pathname === '/health') return this.readHealth(init);
     if (url.pathname === '/v1/views/scratch/snapshot') return this.readView();
     if (url.pathname === '/v1/stream') return this.openStream(init);

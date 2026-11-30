@@ -22,6 +22,8 @@ export {
 export type { ConfigRecord, ConfigResult, SecretRef } from './configuration.js';
 export {
   KEYCHAIN_SERVICE,
+  slackSecretPrefix,
+  isPrivateSecretRef,
   LOCAL_ACCESS_ITEM,
   KeychainSecretStore,
   MemorySecretStore,
@@ -30,6 +32,8 @@ export type { SecretStore } from './secrets.js';
 
 export {
   executeAction,
+  lookupAction,
+  type StoredAction,
   pruneActionReceipts,
   defaultReceiptRetentionMs,
   type ActionIdentity,

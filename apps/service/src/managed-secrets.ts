@@ -81,6 +81,39 @@ export class ManagedSecrets {
     return reply;
   }
 
+  readPair(
+    slots: readonly [string | null, string | null],
+  ): Promise<[string | undefined, string | undefined]> {
+    return this.#serial(async () => {
+      const user = slots[0]
+        ? await this.#keychain(() => this.slots.get(slots[0]!))
+        : undefined;
+      const app = slots[1]
+        ? await this.#keychain(() => this.slots.get(slots[1]!))
+        : undefined;
+      return [user, app];
+    });
+  }
+
+  async stagePair<T>(
+    values: readonly [string, string],
+    reserve: () => Promise<[string, string]>,
+    activate: (slots: [string, string]) => Promise<T>,
+  ): Promise<T> {
+    try {
+      return await this.#serial(async () => {
+        const keys = await reserve();
+        await this.#keychain(() => this.slots.set(keys[0], values[0]));
+        await this.#keychain(() => this.slots.set(keys[1], values[1]));
+        if (this.#draining) throw new StorageUnavailable();
+        return activate(keys);
+      });
+    } finally {
+      // Either superseded slots or failed, unbound reservations may now be collected.
+      if (this.#timer) void this.collect();
+    }
+  }
+
   start(): void {
     if (this.#timer || this.#draining) return;
     this.#timer = setInterval(() => void this.collect(), 30_000);

@@ -7,8 +7,12 @@ import {
   type ActionIdentity,
   type StoredAction,
 } from './actions.js';
-import type { ApplicationDatabase, DatabaseTransaction } from './database.js';
-import { LOCAL_ACCESS_ITEM } from './secrets.js';
+import type {
+  ApplicationDatabase,
+  DatabaseTransaction,
+  ReadDatabase,
+} from './database.js';
+import { isPrivateSecretRef, LOCAL_ACCESS_ITEM } from './secrets.js';
 import {
   secretBindings,
   secretLegacyCleanup,
@@ -84,10 +88,44 @@ export class SecretMetadata {
     });
   }
 
+  reservePair(): [string, string] {
+    return this.database.transaction(({ db }) => {
+      const slots: [string, string] = [
+        this.#prefix + randomUUID(),
+        this.#prefix + randomUUID(),
+      ];
+      db.insert(secretSlots)
+        .values(slots.map((slot) => ({ slot, createdAtMs: Date.now() })))
+        .run();
+      return slots;
+    });
+  }
+
+  privateBinding(db: ReadDatabase, name: string): string | null | undefined {
+    if (!isPrivateSecretRef(name))
+      throw new Error('Expected private secret reference');
+    return db
+      .select({ slot: secretBindings.slot })
+      .from(secretBindings)
+      .where(
+        and(
+          eq(secretBindings.scope, installationScope),
+          eq(secretBindings.name, name),
+        ),
+      )
+      .get()?.slot;
+  }
+
+  readableSlot(slot: string | null | undefined): string | null {
+    return slot?.startsWith(this.#prefix) ? slot : null;
+  }
+
   bind(tx: DatabaseTransaction, name: string, slot: string | null): void {
     if (name === LOCAL_ACCESS_ITEM)
       throw new Error('Cannot bind the service bearer');
     const db = this.database.requireTransaction(tx);
+    const privateRef = isPrivateSecretRef(name);
+    const scope = privateRef ? installationScope : this.#scope;
     if (slot !== null) {
       const reserved =
         slot.startsWith(this.#prefix) &&
@@ -103,19 +141,16 @@ export class SecretMetadata {
       .select({ name: secretBindings.name })
       .from(secretBindings)
       .where(
-        and(
-          eq(secretBindings.scope, this.#scope),
-          eq(secretBindings.name, name),
-        ),
+        and(eq(secretBindings.scope, scope), eq(secretBindings.name, name)),
       )
       .get();
-    if (first)
+    if (first && !privateRef)
       db.insert(secretLegacyCleanup)
-        .values({ scope: this.#scope, name })
+        .values({ scope: scope, name })
         .onConflictDoNothing()
         .run();
     db.insert(secretBindings)
-      .values({ scope: this.#scope, name, slot })
+      .values({ scope: scope, name, slot })
       .onConflictDoUpdate({
         target: [secretBindings.scope, secretBindings.name],
         set: { slot },

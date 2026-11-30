@@ -71,3 +71,8 @@ main > [role='status']:empty {
 .appearance label {
   display: block;
 }
+
+.slack-manifest {
+  max-height: 12rem;
+  overflow: auto;
+}

@@ -1,3 +1,5 @@
+import { setup as slackSetup } from '@accomplice/source-slack';
+import type { SourceCoordinator } from './sources/coordinator.js';
 import Fastify, {
   type FastifyReply,
   type FastifyRequest,
@@ -8,7 +10,7 @@ import {
   type ErrorCode,
   type HealthResponse,
 } from '@accomplice/contract';
-import { LOCAL_ACCESS_ITEM } from '@accomplice/store';
+import { isPrivateSecretRef, LOCAL_ACCESS_ITEM } from '@accomplice/store';
 import { validBearer } from './access.js';
 import {
   InFlightActions,
@@ -45,6 +47,7 @@ const unavailableDuringBoot: DatabaseFacade = {
 
 export interface AppDependencies {
   settings: Settings;
+  sources?: SourceCoordinator;
   secrets?: ManagedSecrets;
   accessSecret: Buffer;
   database: DatabaseFacade;
@@ -188,7 +191,8 @@ export function buildApp(deps: AppDependencies) {
     params: { name: string },
     body?: { value: string },
   ) {
-    if (params.name === LOCAL_ACCESS_ITEM) return errorReply('reserved_secret');
+    if (params.name === LOCAL_ACCESS_ITEM || isPrivateSecretRef(params.name))
+      return errorReply('reserved_secret');
     const action = actionIdentity(
       identity,
       routes[route].operationId,
@@ -201,6 +205,11 @@ export function buildApp(deps: AppDependencies) {
       () => secrets().mutate(action, params.name, body?.value),
       conflict,
     );
+  }
+
+  function sources(): SourceCoordinator {
+    if (!deps.sources) throw new StorageUnavailable();
+    return deps.sources;
   }
 
   registerRoutes(
@@ -232,7 +241,8 @@ export function buildApp(deps: AppDependencies) {
         return mutate(identity, { route: 'putConfig', params, body });
       },
       async getSecret({ params: { name } }) {
-        if (name === LOCAL_ACCESS_ITEM) return errorReply('reserved_secret');
+        if (name === LOCAL_ACCESS_ITEM || isPrivateSecretRef(name))
+          return errorReply('reserved_secret');
         return {
           status: 200,
           body: { name, present: await secrets().has(name) },
@@ -243,6 +253,61 @@ export function buildApp(deps: AppDependencies) {
       },
       deleteSecret({ params, identity }) {
         return mutateSecret(identity, 'deleteSecret', params);
+      },
+      listSources: () => sources().list(),
+      startSlackSetup: () => ({ status: 200, body: slackSetup() }),
+      submitSlackTokens({ identity, body }) {
+        const action = actionIdentity(
+          identity,
+          'submitSlackTokens',
+          undefined,
+          body,
+          secretKey,
+        );
+        return actions.run(
+          action,
+          () => sources().submit(action, body),
+          conflict,
+        );
+      },
+      recheckSource({ identity, params }) {
+        const action = actionIdentity(
+          identity,
+          'recheckSource',
+          params,
+          undefined,
+        );
+        return actions.run(
+          action,
+          () => sources().recheck(action, params.id),
+          conflict,
+        );
+      },
+      disconnectSource({ identity, params }) {
+        const action = actionIdentity(
+          identity,
+          'disconnectSource',
+          params,
+          undefined,
+        );
+        return actions.run(
+          action,
+          () => sources().mutate(action, 'disconnect', params.id),
+          conflict,
+        );
+      },
+      forgetSlackSetup({ identity, params }) {
+        const action = actionIdentity(
+          identity,
+          'forgetSlackSetup',
+          params,
+          undefined,
+        );
+        return actions.run(
+          action,
+          () => sources().mutate(action, 'forget', params.id),
+          conflict,
+        );
       },
       getViewSnapshot({ params: { viewId } }, reply) {
         if (!deps.live?.has(viewId)) return errorReply('not_found');

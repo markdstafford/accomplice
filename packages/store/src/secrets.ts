@@ -8,6 +8,10 @@ export {
 } from './local-service-settings.generated.js';
 const SLOT_SERVICE = 'com.accomplice.service.slots';
 
+export const slackSecretPrefix = 'slack-private.';
+export const isPrivateSecretRef = (name: string): boolean =>
+  name.toLowerCase().startsWith(slackSecretPrefix);
+
 export interface SecretStore {
   get(name: string): Promise<string | undefined>;
   set(name: string, value: string): Promise<void>;

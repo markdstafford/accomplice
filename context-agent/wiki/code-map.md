@@ -51,7 +51,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
   connection constants. `tools/generate-local-service-settings.mjs --check` rejects drift in CI;
   the generated files stay in their consumer projects and do not create a client/service edge.
 - `packages/contract/src/routes.ts` owns catalog metadata, `service.ts` REST wire
-  schemas, `live.ts` snapshots/markers/SSE unions, and `scratch.ts` dev schemas.
+  schemas, `sources/` Slack lifecycle and health wire schemas, `live.ts` snapshots/markers/SSE
+  unions, and `scratch.ts` dev schemas.
   `motion.ts` defines the `ui.motion` enum and default without changing the wire catalog.
   `openapi.ts` derives full and released projections; `compatibility.ts` compares
   resolved schemas. `openapi/v1.json` is generated; `openapi/baseline/v1.json`
@@ -91,7 +92,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `src/connection/settings.rs` reads the account's installed launch-agent plist and the optional
   explicit port. `keychain.rs` reads the reserved item, `supervisor.rs` handles non-forcing
   kickstart and coalescing, and `mod.rs` exposes the two main-window-only commands. `main.rs`
-  owns window navigation and the native menu; Settings emits `open-appearance`.
+  owns window navigation and the native menu; Settings emits `open-settings`.
+  The separate `open_slack_setup` command opens only Slack’s fixed create-app destination.
   `src/power.rs` observes system sleep and wake through `NSWorkspace` and emits
   `service-power` (`will-sleep` or `did-wake`) only to the main WebView; it unregisters on exit.
   Vite and the packaged WebView use the same IPC-only connection policy.
@@ -100,7 +102,7 @@ by private workspace manifests. This is inferred package metadata, not a configu
   identity, shared startup/recovery deadlines, and fixed local diagnostic codes.
   It logs only the event code, bounded readiness timing, or an approved resnapshot
   reason, never input data. `native.ts` wraps the pinned Tauri
-  shell's two commands and two events. `app.tsx` passes the injected fetch to the
+  shell's fixed commands and two events. `app.tsx` passes the injected fetch to the
   controller and subscribes to the native events. `main.tsx` supplies no production
   transport; #30 owns the [plugin and proof](../decisions/client-transport.md).
 - `apps/mac/src/live/cache.ts` configures the app's TanStack QueryClient for passive
@@ -148,6 +150,36 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `packages/store/migrations/0002_properties_core.sql` adds the tables and FTS5 index.
   `search.ts` maintains current projections, name evidence, and guarded FTS matching.
 - See [property authoring](properties.md) and the [production registry list](property-schema.md).
+
+## Slack setup and health
+
+- `packages/sources/src/records.ts` owns source projections and the one-way identity lock.
+  Call `lockSourceIdentity` in the transaction that first enables ingestion or writes
+  source-owned work. `health.ts` owns separate coverage, access issue, validation notice,
+  and ingestion/validation delays, plus the transaction-aware writer. `schema.ts` exports
+  migration-discovered tables; the store does not import the concept. Migration
+  `0005_slack_sources.sql` has no seed.
+- `packages/source-slack/src/manifest.ts` loads the manifest and explanations by module URL.
+  Keep `manifest/` beside the package's `dist/` when packaging the service. `validation.ts`
+  bounds the Slack Web API and Socket Mode checks and returns safe outcomes.
+  `lifecycle.ts` classifies attributed callbacks for future intake, not for the probe.
+  `test/fake-slack/` serves invented protocol data with no production settings override.
+- `apps/service/src/sources/coordinator.ts` serializes mutations and saved checks, owns the
+  retry timer, and leaves readiness independent. `sources/state.ts` defines the internal
+  protocol and shared transition guards. `sources/writer.ts` runs in the writer
+  thread and commits safe receipts with state and change entries. A check carries the
+  saved pair's slot version for stale-outcome protection. Neither route nor worker
+  responses expose secret references. The internal worker protocol carries metadata,
+  never credential bytes.
+- `managed-secrets.ts` takes a single turn for both stages and activation; unbound slots
+  use the existing fenced collector. Private references are reserved by the API and
+  configuration schema. Slack bindings (including tombstones) have installation scope,
+  even if the test secret store has boot-local bytes.
+- `apps/mac/src/app.tsx` opens the Settings dialog with Sources and Appearance.
+  `sources/sources.tsx` owns the session-scoped five-second refresh, coverage and setup forms.
+  Password drafts stay in the masked inputs; only a retry key survives an uncertain result.
+  The SDK does not retry token submissions automatically. The browser command accepts no URL
+  from the WebView. See [test and real-workspace checks](slack-setup.md).
 
 ## Local, gitignored working areas
 

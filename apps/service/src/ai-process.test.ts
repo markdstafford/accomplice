@@ -38,13 +38,24 @@ afterEach(async () => {
   );
   rmSync(directory, { recursive: true, force: true });
 });
-async function launch(fixture?: 'seed-ai' | 'resume-ai') {
+async function launch(
+  fixture?: 'seed-ai' | 'resume-ai',
+  guardPublisher = false,
+) {
   const child = fork(
     new URL('./ai-process.test-support.mjs', import.meta.url),
     {
       cwd: directory,
       execPath: process.execPath,
-      execArgv: [],
+      execArgv: guardPublisher
+        ? [
+            '--import',
+            new URL(
+              './publisher-network-guard.test-support.mjs',
+              import.meta.url,
+            ).href,
+          ]
+        : [],
       env: { ...process.env, FORCE_COLOR: undefined },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     },
@@ -55,10 +66,33 @@ async function launch(fixture?: 'seed-ai' | 'resume-ai') {
   child.stdout!.on('data', (chunk) => (stdout += String(chunk)));
   child.stderr!.on('data', (chunk) => (stderr += String(chunk)));
   const bearer = randomBytes(32).toString('base64url');
-  async function send<T>(message: object): Promise<T> {
-    const response = once(child, 'message');
-    child.send(message);
-    return (await response)[0] as T;
+  function send<T>(message: object): Promise<T> {
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        clearTimeout(timer);
+        child.off('message', reply);
+        child.off('close', exited);
+      };
+      const reply = (value: unknown) => {
+        cleanup();
+        resolve(value as T);
+      };
+      const fail = (error: Error) => {
+        cleanup();
+        reject(error);
+      };
+      const exited = () =>
+        fail(new Error('AI test service exited before replying'));
+      const timer = setTimeout(
+        () => fail(new Error('AI test service did not reply within 15 s')),
+        15_000,
+      );
+      child.once('message', reply);
+      child.once('close', exited);
+      child.send(message, (error) => {
+        if (error) fail(error);
+      });
+    });
   }
   expect(await send({ directory, bearer, fixture, trackedKeys })).toEqual({
     ready: true,
@@ -82,6 +116,16 @@ async function launch(fixture?: 'seed-ai' | 'resume-ai') {
   });
   return {
     client,
+    raw: (request: object) =>
+      send<{ status: number; body: string }>({
+        url: '/v1/ai/embeddings/status',
+        method: 'GET',
+        ...request,
+        headers: {
+          authorization: 'Bearer ' + bearer,
+          ...(request as { headers?: object }).headers,
+        },
+      }),
     state: (command: object = {}) =>
       send<{
         calls: { host: string; path: string; model: string | null }[];
@@ -106,6 +150,45 @@ function db<T>(read: (db: Sqlite.Database) => T, readonly = true): T {
     db.close();
   }
 }
+test('emitted embedding status uses common guards without contacting the publisher', async () => {
+  const server = await launch(undefined, true);
+  await vi.waitFor(
+    async () => {
+      const status = await server.client.getAiEmbeddingsStatus({});
+      expect(status).toMatchObject({
+        download: {
+          state: 'not-started',
+          bytesReceived: 0,
+          totalBytes: null,
+          reason: null,
+        },
+        serving: null,
+        pendingReason: 'no-serving-space',
+        rebuild: {
+          spaceId: 'space:default-f16',
+          profileId: 'local',
+          model: defaultLocal.model,
+          phase: 'catching-up',
+        },
+      });
+      expect(JSON.stringify(status)).not.toContain(directory);
+    },
+    { timeout: 3000 },
+  );
+  expect((await server.raw({ headers: { authorization: '' } })).status).toBe(
+    401,
+  );
+  expect(
+    (
+      await server.raw({
+        headers: { origin: 'https://example.test' },
+      })
+    ).status,
+  ).toBe(403);
+  await server.stop();
+  expect(existsSync(join(directory, 'models'))).toBe(false);
+}, 30_000);
+
 const job = () =>
   db((sql) =>
     sql
@@ -184,7 +267,7 @@ test('emitted service parks a fixture without an attempt, rotates and resumes, a
   );
   expect(defaults.map(({ status, reason }) => [status, reason])).toEqual([
     ...Array.from({ length: 6 }, () => ['needs-setup', 'missing-credential']),
-    ['invalid', 'runtime-unavailable'],
+    ['pending-download', 'model-file-missing'],
   ]);
   const profiles = (await client.listAiProfiles({})).items;
   expect(profiles.find((p) => p.id === 'local')?.current).toMatchObject(
@@ -197,6 +280,12 @@ test('emitted service parks a fixture without an attempt, rotates and resumes, a
     {
       id: 'space:default',
       definingRevisionId: 'local:1',
+      createdAtMs: 0,
+      status: 'discarded',
+    },
+    {
+      id: 'space:default-f16',
+      definingRevisionId: 'local:2',
       createdAtMs: 0,
       status: 'building',
     },
@@ -393,7 +482,7 @@ test('space confirmation is fenced by revisions; reactivation uses a fresh revis
   db(
     (db) =>
       db.exec(
-        "UPDATE embedding_spaces SET status='serving' WHERE id='space:default'",
+        "UPDATE embedding_spaces SET status='serving' WHERE id='space:default-f16'",
       ),
     false,
   );
@@ -404,11 +493,14 @@ test('space confirmation is fenced by revisions; reactivation uses a fresh revis
     target: defaultLocal.target,
     settings: { ...defaultLocal.settings, dimension },
   });
+  const initialVersion = (await client.listAiRoutes({})).items.find(
+    (route) => route.task === 'embedding',
+  )!.version;
   const b = await client.createAiProfile({ body: local('B', 512) });
   const c = await client.createAiProfile({ body: local('C', 256) });
   const change = (
     profileId: string,
-    expectedVersion: number,
+    versionOffset: number,
     identity?: string,
     embeddingConfirmation?: string,
   ) =>
@@ -416,7 +508,7 @@ test('space confirmation is fenced by revisions; reactivation uses a fresh revis
       params: { task: 'embedding' },
       body: {
         profileId,
-        expectedVersion,
+        expectedVersion: initialVersion + versionOffset,
         ...(embeddingConfirmation && { embeddingConfirmation }),
       },
       ...(identity && { identity }),
@@ -429,35 +521,35 @@ test('space confirmation is fenced by revisions; reactivation uses a fresh revis
     db((db) => db.prepare('SELECT COUNT(*) FROM change_log').pluck().get());
   const receipts = countReceipts(),
     events = countEvents();
-  const previewB = await confirmation(change(b.id, 1, 'preview-b'));
+  const previewB = await confirmation(change(b.id, 0, 'preview-b'));
   expect(previewB.impact).toMatchObject({
     kind: 'start-build',
-    servingSpaceId: 'space:default',
+    servingSpaceId: 'space:default-f16',
     buildingSpaceId: null,
   });
   expect(countReceipts()).toBe(receipts);
   expect(countEvents()).toBe(events);
   const routeB = await change(
     b.id,
-    1,
+    0,
     'confirm-b',
     previewB.embeddingConfirmation,
   );
   expect(routeB.revisionId).toBe(b.current.id);
-  const previewStaleC = await confirmation(change(c.id, 2));
+  const previewStaleC = await confirmation(change(c.id, 1));
   const newC = await client.updateAiProfile({
     params: { id: c.id },
     body: { ...local('C updated', 384), expectedRevisionId: c.current.id },
   });
   const beforeStale = [countReceipts(), countEvents()];
   await expect(
-    change(c.id, 2, 'stale-c', previewStaleC.embeddingConfirmation),
+    change(c.id, 1, 'stale-c', previewStaleC.embeddingConfirmation),
   ).rejects.toMatchObject({ code: 'ai_edit_conflict' });
   expect([countReceipts(), countEvents()]).toEqual(beforeStale);
-  const previewC = await confirmation(change(c.id, 2));
+  const previewC = await confirmation(change(c.id, 1));
   const routeC = await change(
     c.id,
-    2,
+    1,
     'confirm-c',
     previewC.embeddingConfirmation,
   );
@@ -467,21 +559,21 @@ test('space confirmation is fenced by revisions; reactivation uses a fresh revis
     spaces.map((space) => [space.definingRevisionId, space.status]),
   ).toEqual(
     expect.arrayContaining([
-      ['local:1', 'serving'],
+      ['local:2', 'serving'],
       [b.current.id, 'discarded'],
       [newC.current.id, 'building'],
     ]),
   );
-  const again = await confirmation(change(b.id, 3));
+  const again = await confirmation(change(b.id, 2));
   const current = await change(
     b.id,
-    3,
+    2,
     'activate-b-again',
     again.embeddingConfirmation,
   );
   expect(current.revisionId).not.toBe(b.current.id);
   expect(
-    await change(b.id, 3, 'activate-b-again', again.embeddingConfirmation),
+    await change(b.id, 2, 'activate-b-again', again.embeddingConfirmation),
   ).toEqual(current);
   expect(
     (await history(client, b.id)).items.map((revision) => revision.id),
@@ -507,20 +599,20 @@ test('space confirmation is fenced by revisions; reactivation uses a fresh revis
         .get(b.current.id),
     ),
   ).toBe('discarded');
-  const cancel = await confirmation(change('local', 4));
+  const cancel = await confirmation(change('local', 3));
   expect(cancel.impact.kind).toBe('cancel-build');
   const reader = openCommittedReader(join(directory, 'db.sqlite'));
   try {
     reader.readCommitted((db) => {
-      expect(acceptsResultFrom(db, 'local:1')).toBe(true);
+      expect(acceptsResultFrom(db, 'local:2')).toBe(true);
       expect(acceptsResultFrom(db, current.revisionId)).toBe(true);
       expect(acceptsResultFrom(db, b.current.id)).toBe(false);
       expect(acceptsResultFrom(db, newC.current.id)).toBe(false);
       expect(acceptsResultFrom(db, 'never-assigned')).toBe(false);
     });
-    await change('local', 4, 'cancel', cancel.embeddingConfirmation);
+    await change('local', 3, 'cancel', cancel.embeddingConfirmation);
     reader.readCommitted((db) => {
-      expect(acceptsResultFrom(db, 'local:1')).toBe(true);
+      expect(acceptsResultFrom(db, 'local:2')).toBe(true);
       expect(acceptsResultFrom(db, current.revisionId)).toBe(false);
     });
   } finally {
@@ -531,7 +623,7 @@ test('space confirmation is fenced by revisions; reactivation uses a fresh revis
     (await client.listAiEmbeddingSpaces({})).items.filter((space) =>
       ['serving', 'building'].includes(space.status),
     ),
-  ).toMatchObject([{ id: 'space:default', status: 'serving' }]);
+  ).toMatchObject([{ id: 'space:default-f16', status: 'serving' }]);
   const spaceEvents = db((db) =>
     db
       .prepare(
@@ -627,22 +719,26 @@ test('endpoint and route writes reject invalid configuration and seed replay pre
     'utf8',
   );
   const seed = migration.slice(migration.indexOf('PRAGMA defer_foreign_keys'));
+  // The seed replay is an offline maintenance write. Don't race it against
+  // an active writer's recovery/maintenance transactions.
+  await server.stop();
   db((db) => {
     db.pragma('foreign_keys=ON');
     db.transaction(() => db.exec(seed))();
   }, false);
+  const restarted = await launch();
   expect(
-    (await client.listAiRoutes({})).items.find(
+    (await restarted.client.listAiRoutes({})).items.find(
       (route) => route.task === 'attention',
     ),
   ).toEqual(changed);
   expect(
-    (await history(client, 'stronger')).items.map((row) => row.id),
+    (await history(restarted.client, 'stronger')).items.map((row) => row.id),
   ).toEqual([profile.current.id, 'stronger:1']);
   const key = db((db) =>
     db
       .prepare(
-        "SELECT identity_key FROM embedding_spaces WHERE id = 'space:default'",
+        "SELECT identity_key FROM embedding_spaces WHERE id = 'space:default-f16'",
       )
       .pluck()
       .get(),
@@ -657,8 +753,8 @@ test('endpoint and route writes reject invalid configuration and seed replay pre
       false,
     ),
   ).toThrow('immutable');
-  await server.stop();
-}, 15_000);
+  await restarted.stop();
+}, 45_000);
 
 test('usage separates currencies and costs and uses the start-time half-open interval', async () => {
   const server = await launch(),

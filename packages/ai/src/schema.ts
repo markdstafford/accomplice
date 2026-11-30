@@ -215,6 +215,7 @@ export const embeddingSpaces = sqliteTable(
       .references(() => aiProfileRevisions.id, { onDelete: 'restrict' }),
     createdAtMs: time(),
     status: text('status', { enum: spaceStatuses }).notNull(),
+    cleanupAfterMs: integer('cleanup_after_ms'),
   },
   (t) => [
     check('embedding_space_status', enumCheck(t.status, spaceStatuses)),

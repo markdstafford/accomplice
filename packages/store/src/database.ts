@@ -8,6 +8,7 @@ import {
 import { readMigrationFiles } from 'drizzle-orm/migrator';
 import { ChangeLog, type ChangeEntry, type ChangeRow } from './change-log.js';
 import { changeLogRows, meta } from './schema/core.js';
+import { installedVectorExtensionPath } from './vector-extension.js';
 
 const migrationsFolder = fileURLToPath(
   new URL('../migrations/', import.meta.url),
@@ -306,6 +307,19 @@ export class ApplicationDatabase {
           VALUES (${migration.hash}, ${migration.folderMillis})`);
       }
     });
+  }
+
+  /** Writer startup only. An explicit trusted path is reserved for native fixtures. */
+  loadVectorExtension(filename?: string): void {
+    if (this.#scope || this.#reading || this.#closed)
+      throw new Error('Database busy');
+    const loadable = filename ?? installedVectorExtensionPath();
+    if (!loadable) throw new Error('sqlite-vec package unavailable');
+    this.#sqlite.loadExtension(loadable);
+    const version = this.#db.get<{ version: string }>(
+      sql`SELECT vec_version() AS version`,
+    )?.version;
+    if (version !== 'v0.1.6') throw new Error('Unsupported sqlite-vec version');
   }
 
   probe(): void {

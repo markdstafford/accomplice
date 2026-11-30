@@ -58,6 +58,15 @@ export const embeddingSettings = z.strictObject({
   unitRecipeId: name,
   topicRecipeId: name,
 });
+export function supportsEmbeddingSettings(settings: unknown): boolean {
+  const parsed = embeddingSettings.safeParse(settings);
+  return (
+    parsed.success &&
+    parsed.data.dimension <= 4096 &&
+    parsed.data.unitRecipeId === 'unit:v1' &&
+    parsed.data.topicRecipeId === 'topic:v1'
+  );
+}
 const remoteInput = z.strictObject({
   kind: z.literal('remote'),
   endpointId: id,

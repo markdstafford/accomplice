@@ -134,6 +134,21 @@ export function isAccessible(
     (!epochs || row.accessEpoch === entry.accessEpoch)
   );
 }
+/** The embedding ledger records exact clocks, not freshness hints. */
+export function materialEvidenceCurrent(
+  db: ReadDatabase,
+  entry: MaterialEvidence,
+): boolean {
+  const row = getMaterial(db, entry.materialRef);
+  return (
+    !!row &&
+    row.accessible &&
+    !row.deleted &&
+    row.accessEpoch === entry.accessEpoch &&
+    row.currentVersion === entry.observedVersion
+  );
+}
+
 export function versionMatches(db: ReadDatabase, entry: Support): boolean {
   if (entry.contentVersion !== null)
     return (

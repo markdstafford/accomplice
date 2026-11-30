@@ -24,7 +24,7 @@ export function deriveReadiness(
   check: TargetCheck | undefined,
   endpoint?: Endpoint,
   credential?: Credential,
-  validatorVersion = localValidator.version,
+  validatorVersion = localValidators['node-llama-cpp'].version,
 ): Readiness {
   if (target.kind === 'remote') {
     if (!target.allowInsecureLoopback && !credential?.keyPresent)
@@ -61,7 +61,7 @@ export interface LocalTargetValidator {
   version: string;
   check(
     target: Extract<Target, { kind: 'local' }>,
-    profile: { model: string; settings: Settings },
+    profile: { id?: string; model: string; settings: Settings },
   ): {
     status: 'invalid' | 'pending-download' | 'valid';
     reason: Reason | null;
@@ -72,3 +72,8 @@ export const localValidator: LocalTargetValidator = {
   check: () => ({ status: 'invalid', reason: 'runtime-unavailable' }),
 };
 export const localValidators = { 'node-llama-cpp': localValidator };
+export function registerLocalTargetValidator(
+  validator: LocalTargetValidator,
+): void {
+  localValidators['node-llama-cpp'] = validator;
+}

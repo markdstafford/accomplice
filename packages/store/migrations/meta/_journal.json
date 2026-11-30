@@ -57,6 +57,20 @@
       "when": 1795999999871,
       "tag": "0007_slack_history",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1796002056607,
+      "tag": "0008_local_embeddings",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1796003518547,
+      "tag": "0009_pin_default_embedding_model",
+      "breakpoints": true
     }
   ]
 }

@@ -166,6 +166,20 @@ export function readLogHead(db: ReadDatabase) {
     .get()!;
 }
 
+export function readLogPage(
+  db: ReadDatabase,
+  after: number,
+  limit: number,
+): ChangeRow[] {
+  return db
+    .select()
+    .from(changeLogRows)
+    .where(gt(changeLogRows.position, after))
+    .orderBy(asc(changeLogRows.position))
+    .limit(limit)
+    .all();
+}
+
 export function readLogRange(
   db: ReadDatabase,
   after: number,

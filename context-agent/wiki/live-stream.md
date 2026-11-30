@@ -44,6 +44,9 @@
   rendering and checks that the socket gets only the rejection. A subsequent
   subscription at the replacement snapshot's marker shows the recovery shape.
   This forced outcome does not establish what caused the original CI failure.
+- For snapshot 503s, check the preceding `snapshot_work_budget_exceeded` or
+  `snapshot_unsafe_projection` diagnostic. Both fail closed under the existing
+  contract and differ from permit admission failure or SQLite unavailability.
 - Only development composition with `ACCOMPLICE_DEV_FIXTURES=1` has the scratch
   provider and its mutations. Tests can inject an independent generic provider
   into emitted boot without exposing any production registration path.

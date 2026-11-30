@@ -60,6 +60,12 @@ export class Jobs {
   readonly #destinations: Destinations;
   readonly #active = new Map<string, Active>();
   #state: 'new' | 'running' | 'stopping' | 'stopped' | 'failed' = 'new';
+  #reserveBackground?: (
+    candidate: Readonly<{ type: string; key: string }>,
+  ) => 'replay' | 'work' | undefined;
+  #backgroundTurns = 0;
+  #reservedBatch = 0;
+  #reservedRemaining = 0;
   #cancelWake: (() => void) | undefined;
   #wakeAt = Infinity;
   #drainUntil = Infinity;
@@ -121,6 +127,27 @@ export class Jobs {
   }
   enqueue(tx: DatabaseTransaction, input: Enqueue): number {
     return this.#queue.enqueue(tx, input);
+  }
+  ensureDue(
+    tx: DatabaseTransaction,
+    input: Enqueue,
+    exceptRunningId?: number,
+  ): void {
+    this.#queue.ensureDue(tx, input, exceptRunningId);
+  }
+  /** One startup-owned background lane; a turn opens with replay, then bounded work. */
+  reserveBackground(
+    select: (
+      candidate: Readonly<{ type: string; key: string }>,
+    ) => 'replay' | 'work' | undefined,
+    batchSize: number,
+  ): void {
+    if (this.#state !== 'new' || this.#reserveBackground)
+      throw new Error('Background reservation is closed');
+    if (!Number.isInteger(batchSize) || batchSize < 1 || batchSize > 64)
+      throw new Error('Invalid background batch size');
+    this.#reserveBackground = select;
+    this.#reservedBatch = batchSize;
   }
   /** Exact job lookup for a durable obligation; no payload or diagnostics are exposed. */
   status(db: ReadDatabase, id: number): Row['state'] | undefined {
@@ -313,8 +340,37 @@ export class Jobs {
         candidates.sort(
           (a, b) => score(b) - score(a) || a.at - b.at || a.row.id - b.row.id,
         );
-        const first = candidates[0];
+        let first = candidates[0];
         if (!first) break;
+        let yieldToReplay = false;
+        if (
+          first.row.priorityClass === 'background' &&
+          this.#reserveBackground &&
+          !candidates.some(({ row }) => row.priorityClass !== 'background')
+        ) {
+          const work = candidates.find(
+            ({ row }) => this.#reserveBackground!(row) === 'work',
+          );
+          if (this.#reservedRemaining && work) {
+            first = work;
+            this.#reservedRemaining--;
+          } else {
+            this.#reservedRemaining = 0;
+            this.#backgroundTurns = Math.min(4, this.#backgroundTurns + 1);
+            if (this.#backgroundTurns === 4) {
+              const replay = candidates.find(
+                ({ row }) => this.#reserveBackground!(row) === 'replay',
+              );
+              if (replay || work) {
+                first = (replay ?? work)!;
+                this.#backgroundTurns = 0;
+                this.#reservedRemaining =
+                  this.#reservedBatch - (replay ? 0 : 1);
+                yieldToReplay = !!replay;
+              }
+            }
+          }
+        }
         if (first.active) {
           first.active.slot = lane;
           first.active.runnableAt = undefined;
@@ -334,6 +390,7 @@ export class Jobs {
             active.claim.leaseExpiresAt,
           );
         }
+        if (yieldToReplay) break;
       }
     }
     this.#arm(next);

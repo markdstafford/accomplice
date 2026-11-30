@@ -259,6 +259,9 @@ test('validates exactly one embedding per input at the expected index and finite
     validateEmbeddings([{ index: 0, embedding: [Infinity, 2] }, pair[1]], 2, 2),
   ).toBeNull();
   expect(validateEmbeddings([pair[1], pair[1]], 2, 2)).toBeNull();
+  expect(
+    validateEmbeddings([{ index: 1, embedding: [0, 0] }, pair[1]], 2, 2),
+  ).toBeNull();
   const r = {
     ...revision('openai-compatible'),
     settings: { dimension: 2, unitRecipeId: 'u:1', topicRecipeId: 't:1' },

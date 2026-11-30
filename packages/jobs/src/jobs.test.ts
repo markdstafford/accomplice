@@ -54,6 +54,65 @@ class Clock implements WorkerClock {
   }
 }
 
+test('reserved background turn admits replay before its bounded batch without skipping visible work', async () => {
+  const fixture = harness({ tuning: { sharedSlots: 1 } });
+  const { jobs, queue, clock, define, events } = fixture;
+  const finish: JobType<Payload>['handler'] = (ctx) => {
+    ctx.commitIfCurrent(noDomainGuards, () => undefined);
+  };
+  define(finish, {
+    type: 'fixture',
+    priorityClass: 'background',
+    debounceMs: 0,
+    maxWaitMs: 0,
+  });
+  define(finish, {
+    type: 'other',
+    priorityClass: 'background',
+    debounceMs: 0,
+    maxWaitMs: 0,
+  });
+  define(finish, {
+    type: 'backfill',
+    priorityClass: 'background',
+    debounceMs: 0,
+    maxWaitMs: 0,
+  });
+  define(finish, {
+    type: 'normal',
+    priorityClass: 'user-visible',
+    debounceMs: 0,
+    maxWaitMs: 0,
+  });
+  jobs.reserveBackground(
+    ({ type }) =>
+      type === 'other' ? 'replay' : type === 'backfill' ? 'work' : undefined,
+    2,
+  );
+  for (let i = 0; i < 6; i++) queue(i, 'fixture', 'regular-' + i);
+  queue(1, 'other', 'replay');
+  for (let i = 0; i < 3; i++) queue(i, 'backfill', 'building-' + i);
+  queue(1, 'normal', 'visible');
+  jobs.start();
+  await clock.to();
+  expect(events.filter((e) => e.event === 'claim').map((e) => e.key)).toEqual([
+    'normal:visible',
+    'fixture:regular-0',
+    'fixture:regular-1',
+    'fixture:regular-2',
+    'other:replay',
+    'backfill:building-0',
+    'backfill:building-1',
+    'fixture:regular-3',
+    'fixture:regular-4',
+    'fixture:regular-5',
+    'backfill:building-2',
+  ]);
+  const stopped = jobs.stop();
+  await clock.to();
+  await stopped;
+});
+
 function gate() {
   let release!: () => void;
   const promise = new Promise<void>((resolve) => {

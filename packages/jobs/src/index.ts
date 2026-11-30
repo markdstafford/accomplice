@@ -12,6 +12,7 @@ export {
 } from './types.js';
 export type {
   DomainGuards,
+  Disposition,
   Enqueue,
   JobContext,
   JobEvent,

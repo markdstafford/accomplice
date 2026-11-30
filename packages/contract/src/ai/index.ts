@@ -248,4 +248,50 @@ export const aiEmbeddingConflict = z.strictObject({
   embeddingConfirmation: confirmation,
 });
 export type AiEmbeddingConflict = z.infer<typeof aiEmbeddingConflict>;
+export const aiEmbeddingsStatus = z.strictObject({
+  download: z.strictObject({
+    state: z.enum([
+      'not-started',
+      'downloading',
+      'verifying',
+      'verified',
+      'retrying',
+      'failed',
+    ]),
+    bytesReceived: time,
+    totalBytes: time.nullable(),
+    reason: z
+      .enum([
+        'transport',
+        'checksum-mismatch',
+        'runtime-unavailable',
+        'dimension-mismatch',
+        'storage',
+      ])
+      .nullable(),
+  }),
+  serving: z
+    .strictObject({
+      spaceId: id,
+      profileId: id,
+      model: name,
+      available: z.boolean(),
+    })
+    .nullable(),
+  pendingReason: z
+    .enum(['no-serving-space', 'serving-profile-unavailable'])
+    .nullable(),
+  rebuild: z
+    .strictObject({
+      spaceId: id,
+      profileId: id,
+      model: name,
+      phase: z.enum(['enumerating', 'reconciling', 'catching-up']),
+      covered: time,
+      remaining: time.nullable(),
+      throughPosition: time.nullable(),
+    })
+    .nullable(),
+});
+export type AiEmbeddingsStatus = z.infer<typeof aiEmbeddingsStatus>;
 export type AiTask = z.infer<typeof aiTask>;

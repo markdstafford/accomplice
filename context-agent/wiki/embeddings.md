@@ -1,0 +1,82 @@
+# Embedding engine
+
+- The writer registers embedding job types before core queue recovery so durable
+  jobs are not quarantined. The HTTP process installs the committed reader and
+  reports ready before allowing extension loading and reconciliation to start.
+  Until then, status is a readable pending snapshot and embedding claims park
+  without touching vector tables. The startup reconciliation releases those claims.
+  With no input providers and an unusable profile, an empty build in catch-up
+  leaves unrelated log rows for replay when readiness returns. See
+  [optional embedding startup](../decisions/embedding-startup.md).
+  The writer owns the model directory, native runtime, similarity reads and all
+  per-space writes. The HTTP process still owns AI credentials and remote calls.
+  The SDK derives `GET /v1/ai/embeddings/status` from the route catalog.
+- Register input providers before calling `start()`. The service has no real unit
+  or topic provider in this slice. In the input producer's transaction call
+  `embeddings.changed` and persist provider history at the returned log position.
+  Pages and `versionAt` must prove the requested position or return unavailable.
+  Use monotonic versions that include read-set and name changes. A topic rename
+  records `keep-assignments`. Store only references in payloads and log records.
+- Support evidence is exact, including `version` and `accessEpoch`. Use the
+  authoritative #6 material ref split at the first colon. The writer checks
+  evidence again at dispatch and publication. Similarity checks evidence and
+  eligibility before ranking; a missing or denied input looks like an empty result.
+  Properties reports material changes in the producer transaction. The reverse
+  ledger drives bounded invalidation; the provider still owns durable upsert
+  obligations for inputs newly visible or supported through a different source.
+- Migration `0008_local_embeddings.sql` adds the ledgers, coverage indexes, cleanup
+  clock and membership triggers. Native vec0 tables are writer-created on demand
+  with unambiguous UTF-16LE hex space keys. The store resolves the installed
+  `sqlite-vec` adapter's loadable path and checks for **v0.1.6**. The package
+  and platform loadables are pinned in pnpm's lockfile. The writer enables
+  vectors automatically when the load succeeds. Missing or wrong versions
+  leave vector work pending; no substitute vector store is used. Normal storage
+  tests use the same installed extension and fail if it does not load. Bind
+  vec0 row IDs as BigInt; better-sqlite3 binds JS numbers as SQLite REALs and
+  vec0 requires integer primary keys. Signed native packaging is outside this slice.
+- The current epoch defines desired coverage. Replay must reach the current head
+  without a partial material page; an ahead-of-replay vector only covers a target
+  at an exact version. Unrelated changes cost replay budget but no model work.
+  Access revocation affects queries immediately. The reserved background turn
+  can admit one replay page and up to 16 building keys without overriding due
+  visible work, same-key leases, or provider retry floors. It cannot guarantee
+  promotion when the producer continuously invalidates every attempted version.
+- Native tasks verify final bytes and exact artifact identity before opening an
+  embedding context. Place a manually configured profile's file at
+  `models/<sha256-without-prefix>.gguf` under the private service directory. A
+  file change invalidates evidence; idle model eviction does not. Do not pin an
+  alternate conversion or a floating Hugging Face revision.
+- The default pin in `packages/ai/src/default-embedding-model.ts` uses the
+  operator-verified official Qwen revision `370f27d7550e0def9b39c1f16d3fbaa13aa67728`:
+  `Qwen3-Embedding-0.6B-f16.gguf`, 1,197,629,632 bytes, LFS SHA-256
+  `421a27e58d165478cc7acb984a688c2aa41404968b0203e7cd743ece44c54340`.
+  The model card declares dimension 1024. Migration
+  `0009_pin_default_embedding_model.sql` adopts the pin only for an untouched
+  shipped default. It creates revision `local:2` and space `space:default-f16`,
+  seeds pending download, and preserves the old revision and membership.
+  The writer uses the commit-pinned URL and checks size and digest before it
+  loads the model. The real service entrypoint opts into publisher fetch. Direct
+  boot and writer fixtures omit the transport; they neither request the publisher
+  nor create `models/` during probes. The emitted service guard test rejects
+  unexpected publisher fetches. Transport tests inject synthetic responses.
+  See [model download injection](../decisions/model-download-injection.md).
+- **Owner follow-ups:** the live llama runtime dimension and Metal checks and
+  the Experiment 9 gate are pending the owner. None were run here. Once the
+  real F16 file is available, the owner can also use
+  `node packages/embeddings/scripts/render-default-embedding-adoption.ts <publisher-commit> <local-gguf>`
+  to recheck publisher metadata, artifact bytes, F16 and runtime dimension.
+- The broker currently uses one authorized job claim per remote call, as the
+  spec allows. This preserves exact credential-generation checks, destination
+  admission, retry and usage; local llama work batches independently.
+- Run normal tests with `pnpm nx run @accomplice/embeddings:test`. Run
+  Experiment 9 locally with `NX_NO_CLOUD=true pnpm nx run embeddings:check-experiment9`
+  or `@accomplice/embeddings:test-local-model` (uncached). The default local gate
+  looks for the pinned file in `data/models/`; set
+  `ACCOMPLICE_EXPERIMENT9_MODEL` to the verified service file if needed. The
+  checker also needs the owner archive and `data/lab/experiment9-rules.json`.
+  The supported manifest version is defined by `rulesSchema` in
+  `experiment9.ts`. Transcribe archived rule provenance, operators, ordering,
+  exact window, thresholds and bot exclusions; don't infer them from candidates.
+  A missing manifest is an incomplete local gate, not a pass. Only
+  `data/lab/experiment9-check.json` may contain pair details. Record content-free
+  aggregate gate results here only after a real run.

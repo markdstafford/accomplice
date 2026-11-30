@@ -191,6 +191,9 @@ export class DatabaseWorker
     this.#broker = broker;
     this.#brokerSettle();
   }
+  startEmbeddings(): void {
+    if (!this.#closing && !this.#failed) this.#post({ startEmbeddings: true });
+  }
   #brokerCall(request: CallRequest) {
     const abort = new AbortController();
     this.#calls.set(request.id, abort);

@@ -56,6 +56,7 @@ export class AiHttp {
   async read(query: AiRead) {
     if (
       query.kind === 'routes' ||
+      query.kind === 'embeddings-status' ||
       query.kind === 'credentials' ||
       query.kind === 'readiness' ||
       query.kind === 'profiles' ||
@@ -144,6 +145,7 @@ export function aiHandlers(
     listAiRoutes: () => get().read({ kind: 'routes' }),
     listAiReadiness: () => get().read({ kind: 'readiness' }),
     listAiEmbeddingSpaces: () => get().read({ kind: 'spaces' }),
+    getAiEmbeddingsStatus: () => get().read({ kind: 'embeddings-status' }),
     getAiUsage: ({ query }: Input<'getAiUsage'>) =>
       get().read({ kind: 'usage', ...query }),
     listAiProfileRevisions: ({

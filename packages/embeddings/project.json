@@ -7,6 +7,21 @@
     "build": {},
     "lint": {},
     "typecheck": {},
-    "test": {}
+    "test": {
+      "dependsOn": ["^build"],
+      "options": {
+        "command": "vitest run --config ../../vitest.config.ts --exclude '**/*.local.test.ts'"
+      }
+    },
+    "test-local-model": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": ["^build"],
+      "options": {
+        "cwd": "packages/embeddings",
+        "command": "vitest run --config ../../vitest.config.ts src/experiment9.local.test.ts",
+        "env": { "NX_NO_CLOUD": "true" }
+      }
+    }
   }
 }

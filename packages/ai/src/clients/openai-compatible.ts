@@ -147,7 +147,10 @@ export function validateEmbeddings(
   if (!parsed.success || parsed.data.length !== expected) return null;
   const ordered = [...parsed.data].sort((a, b) => a.index - b.index);
   return ordered.every(
-    (row, i) => row.index === i && row.embedding.length === dimension,
+    (row, i) =>
+      row.index === i &&
+      row.embedding.length === dimension &&
+      row.embedding.some((component) => component !== 0),
   )
     ? ordered.map((row) => row.embedding)
     : null;

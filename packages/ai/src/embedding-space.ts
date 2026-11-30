@@ -87,6 +87,8 @@ export function classifySpace(
   };
   return { identity, equivalent, building, impact };
 }
+export const embeddingCleanupGraceMs = 86_400_000;
+
 export function selectSpace(
   db: Writer,
   revision: Revision,
@@ -97,7 +99,10 @@ export function selectSpace(
   const changes: { id: string; status: Space['status'] }[] = [];
   if (plan.impact && plan.building) {
     db.update(embeddingSpaces)
-      .set({ status: 'discarded' })
+      .set({
+        status: 'discarded',
+        cleanupAfterMs: now + embeddingCleanupGraceMs,
+      })
       .where(eq(embeddingSpaces.id, plan.building.id))
       .run();
     changes.push({ id: plan.building.id, status: 'discarded' });

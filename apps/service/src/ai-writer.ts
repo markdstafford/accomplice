@@ -29,6 +29,7 @@ import {
   executeAction,
   lookupAction,
   type ActionIdentity,
+  type ReadDatabase,
   type ApplicationDatabase,
   type DatabaseTransaction,
   type SecretMetadata,
@@ -51,7 +52,8 @@ export type AiCommit = {
   slot: string | null;
   results: CheckResult[];
 };
-export type AiRead = Read | ({ kind: 'usage' } & UsageQuery);
+export type AiRead =
+  Read | ({ kind: 'usage' } & UsageQuery) | { kind: 'embeddings-status' };
 export type BindingObservation = {
   id: string;
   version: number;
@@ -66,6 +68,7 @@ export class AiWriter {
     readonly database: ApplicationDatabase,
     readonly metadata: SecretMetadata,
     readonly jobs: Jobs,
+    private readonly embeddingsStatus: (db: ReadDatabase) => unknown,
   ) {
     database.changeLog.registerKind('ai.readiness.changed', {
       task: tasks,
@@ -104,9 +107,11 @@ export class AiWriter {
       return {
         status: 200,
         body: this.database.readCommitted((db) =>
-          read.kind === 'usage'
-            ? readUsage(db, read)
-            : readConfiguration(db, read),
+          read.kind === 'embeddings-status'
+            ? this.embeddingsStatus(db)
+            : read.kind === 'usage'
+              ? readUsage(db, read)
+              : readConfiguration(db, read),
         ),
       };
     } catch (error) {

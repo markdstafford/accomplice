@@ -4,6 +4,7 @@ import {
   ConfigError,
   normalizeEndpoint,
   sameDestination,
+  supportsEmbeddingSettings,
   requireKind,
   endpointInput,
   profileInput,
@@ -127,7 +128,7 @@ export function snapshot(db: AiReader) {
   };
 }
 type Snapshot = ReturnType<typeof snapshot>;
-function parseRevision(revision: Revision): Revision {
+export function parseRevision(revision: Revision): Revision {
   return {
     ...revision,
     target: targetSnapshot.parse(revision.target),
@@ -169,6 +170,14 @@ function requiredRevision(state: Snapshot, profileId: string) {
   return required(find(state.revisions, profile.currentRevisionId));
 }
 function profileReadiness(state: Snapshot, revision: Revision) {
+  const profile = state.profiles.find(
+    (profile) => profile.id === revision.profileId,
+  );
+  if (
+    profile?.kind === 'embedding' &&
+    !supportsEmbeddingSettings(revision.settings)
+  )
+    return { status: 'invalid', reason: 'invalid-settings' } as const;
   const endpoint = find(state.endpoints, revision.endpointId ?? '');
   return deriveReadiness(
     revision.target,
@@ -382,7 +391,6 @@ function checkRequests(
 export function planEdit(db: AiReader, raw: Edit, nonce: string, now: number) {
   const current = snapshot(db);
   const state = { ...current };
-  const stamp = JSON.stringify(current);
   let credential: Credential | undefined;
   let endpoint: Endpoint | undefined;
   let route: Route | undefined;
@@ -551,6 +559,18 @@ export function planEdit(db: AiReader, raw: Edit, nonce: string, now: number) {
     selected = requiredRevision(state, route.profileId);
   else selected = revisions.find((r) => r.profileId === embeddingProfile);
   const space = selected && classifySpace(current.spaces, selected);
+  const localRevisions = new Set(
+    current.revisions.filter((r) => r.target.kind === 'local').map((r) => r.id),
+  );
+  // Commit reads local readiness afresh; it does not apply an out-of-transaction
+  // probe to a local target. Only edits selecting a space depend on the registry.
+  const stamp = JSON.stringify({
+    ...current,
+    checks: current.checks.filter(
+      (check) => !localRevisions.has(check.revisionId),
+    ),
+    spaces: selected ? current.spaces : undefined,
+  });
   return {
     edit,
     stamp,
@@ -599,9 +619,27 @@ function saveLocalCheck(db: AiWriter, r: Revision, now: number) {
   };
   db.insert(aiTargetChecks)
     .values(values)
-    .onConflictDoUpdate({ target: aiTargetChecks.revisionId, set: values })
+    .onConflictDoUpdate({
+      target: aiTargetChecks.revisionId,
+      set: values,
+      // A first background poll can repeat the check seeded by recovery.
+      setWhere: sql`${aiTargetChecks.validatorVersion} IS NOT ${values.validatorVersion}
+        OR ${aiTargetChecks.status} IS NOT ${values.status}
+        OR ${aiTargetChecks.reason} IS NOT ${values.reason}`,
+    })
     .run();
 }
+export function refreshLocalChecks(
+  tx: AiTransaction,
+  revisions: readonly Revision[],
+  now: number,
+  unblock: Unblock,
+) {
+  const before = snapshot(tx.db);
+  for (const revision of revisions) saveLocalCheck(tx.db, revision, now);
+  notifyReadiness(tx, before, snapshot(tx.db), unblock);
+}
+
 export function recoverAi(tx: AiTransaction, now: number, unblock: Unblock) {
   const before = snapshot(tx.db);
   for (const r of before.revisions) saveLocalCheck(tx.db, r, now);

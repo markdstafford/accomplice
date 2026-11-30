@@ -78,6 +78,8 @@ export interface DatabaseStartup {
   scratch?: boolean;
   memorySecretBoot?: string;
   receiptRetentionMs?: number;
+  /** Only the real service entrypoint enables managed model network access. */
+  downloadLocalModel?: true;
   publicationGate?: SharedArrayBuffer;
 }
 
@@ -105,6 +107,7 @@ export type Operation =
 export type Request =
   | { id: number; operation: Operation }
   | { close: true }
+  | { startEmbeddings: true }
   | { callId: string; callResult: CallResult };
 
 export type Response =

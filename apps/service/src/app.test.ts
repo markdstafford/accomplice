@@ -464,6 +464,26 @@ test('snapshot and terminal SSE are published through guarded Fastify replies', 
   );
 });
 
+test('an expired snapshot work budget fails closed even when storage is ready', async () => {
+  deps.lifecycle.status = 'ready';
+  let calls = 0;
+  deps.live = new LiveTransport(
+    db,
+    new PublicationPermit(),
+    new LiveProviders([scratchProvider]),
+    10,
+    app.log,
+    undefined,
+    () => (calls++ === 0 ? 0 : 25),
+  );
+  checkError(
+    await request('/v1/views/scratch/snapshot'),
+    503,
+    'storage_unavailable',
+  );
+  expect(logs).toContain('"code":"snapshot_work_budget_exceeded"');
+});
+
 test('secret routes enforce action identity, never expose slots, and distinguish pending work from a mismatch', async () => {
   deps.lifecycle.status = 'ready';
   const url = '/v1/secrets/test';

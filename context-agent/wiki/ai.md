@@ -4,8 +4,8 @@
   in the contract. Seed values in migration 0006 match `defaults.ts`. The two
   language model IDs are owner-pending sentinels: set actual model IDs before
   configuring a credential; the placeholders never go to inference. The default
-  Qwen3 F16 target has a pending checksum and separate unit/topic recipe IDs.
-  #12 owns the final checksum, recipes, validator, downloads and build/promotion.
+  Qwen3 F16 pin uses separate unit/topic recipe IDs. Migration 0009 adopts
+  revision `local:2` only for the untouched default; see [embeddings](embeddings.md).
 - Profile rows and immutable revisions cross-reference each other. Inserting a
   profile and its initial revision uses deferred foreign keys within one writer
   transaction. Append revisions for real endpoint execution changes, not
@@ -13,6 +13,10 @@
   identity, not a secret reference or a Keychain slot.
 - Writer actions inspect and normalize before probes, then fence the snapshot
   and commit the edit, readiness/unblocks, space changes and receipt together.
+  The first background local-model poll can repeat startup recovery's result;
+  it does not rewrite the check timestamp. Remote edits use committed local
+  readiness at commit, not as a prepare-time fence. Space changes only fence
+  edits that select a space. See [AI edit fencing](../decisions/ai-edit-fencing.md).
   An embedding preview binds approval to the candidate and active registry
   dependencies and does not reserve a secret slot, probe, or record a receipt.
   Confirmation tokens are boot-local. Use a new action key after approval.
@@ -37,15 +41,17 @@
   newer pending same-key payload. The successor, stale refresh or ordinary
   continuation resolves independently. A missing binding observation is
   fenced against credential version in both readiness and handoff paths.
-- #12 should use `acceptsResultFrom(tx.db, revisionId)` inside its publication
-  guard and route writes to the exact active space membership. Discarded and
-  retired revision membership is permanent. Reselecting one creates a fresh
-  activation revision. Review `embedding-space.changed` events and reconcile
-  from the registry on startup; Building today records a request, not progress.
+- The embedding worker checks exact active membership and uses space-scoped
+  resolution and unblock reasons. Discarded and retired memberships stay
+  permanent; reselecting a retired identity creates a fresh activation.
+  `embedding-space.changed` wakes the worker; persisted checkpoints and registry
+  rows are the recovery source.
 - The service subprocess fixture runs the emitted writer, HTTP routes and SDK
   using injected HTTP and provider fetch, with a synthetic grouping schema.
   It does not prove native transport (#30); regular tests never send requests
-  to a real AI endpoint. See [commands](commands.md).
+  to a real AI endpoint or managed-model publisher. The seed-replay test closes
+  the writer before replaying historical SQL, then waits for a restarted worker's
+  ready IPC response to verify persisted choices. See [commands](commands.md).
 - The Settings modal and confirmations use Radix Dialog. The AI sections use
   an ARIA tablist with roving keyboard focus; the offline build did not have
   the separate Radix Tabs dependency.

@@ -94,8 +94,18 @@ export class LiveTransport {
       if (
         error instanceof WorkBudgetExceeded ||
         error instanceof UnsafeProjection
-      )
+      ) {
+        this.log.warn(
+          {
+            code:
+              error instanceof WorkBudgetExceeded
+                ? 'snapshot_work_budget_exceeded'
+                : 'snapshot_unsafe_projection',
+          },
+          'snapshot not admitted',
+        );
         throw new PublicationUnavailable();
+      }
       throw error;
     }
   }

@@ -1,0 +1,546 @@
+import {
+  embeddingCleanupGraceMs,
+  activeSpaces,
+  blockedSpace,
+  embeddingSettings,
+  embeddingSpaces,
+  revisionById,
+  selectEmbeddingRevision,
+  selectRevision,
+  spaceMembership,
+  type Revision,
+} from '@accomplice/ai';
+import {
+  blocked,
+  continueWith,
+  defer,
+  type Disposition,
+  type DomainGuards,
+  type Enqueue,
+  type JobContext,
+  type Jobs,
+} from '@accomplice/jobs';
+import {
+  readLogHead,
+  type ApplicationDatabase,
+  type DatabaseTransaction,
+  type ReadDatabase,
+} from '@accomplice/store';
+import { and, asc, eq, isNotNull, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import {
+  Inputs,
+  inputId,
+  inputRef,
+  type InputRef,
+  type CurrentInput,
+} from './inputs.js';
+import { recipeText } from './recipes.js';
+import {
+  byInput,
+  materialChanged,
+  Rebuilds,
+  supportedEntries,
+} from './rebuild.js';
+import { embeddingTargets as targets } from './schema/embeddings.js';
+import { similar, type SimilarQuery } from './similarity.js';
+import { EntryStorage, materialKey, type CheckSupport } from './storage.js';
+import { checkDimension } from './vectors.js';
+import { initialDownload, type DownloadStatus } from './runtime/download.js';
+
+const payloadSchema = inputRef.extend({ spaceId: inputId });
+type Payload = z.infer<typeof payloadSchema>;
+const spacePayload = z.strictObject({ spaceId: inputId });
+const materialPayload = z.strictObject({
+  key: z.string().regex(/^[a-f0-9]{64}$/),
+  after: z.int().nullable(),
+});
+const jobType = 'embed',
+  rebuildType = 'embed.rebuild',
+  cleanupType = 'embed.cleanup',
+  materialType = 'embed.withdraw';
+const starting = 'embedding-storage-starting';
+const jobFor = (spaceId: string, ref: InputRef) => ({
+  type: jobType,
+  key: 'embed:' + spaceId + ':' + ref.kind + ':' + ref.id,
+  payload: { spaceId, kind: ref.kind, id: ref.id },
+});
+const rebuildFor = (spaceId: string) => ({
+  type: rebuildType,
+  key: rebuildType + ':' + spaceId,
+  payload: { spaceId },
+});
+const cleanupFor = (spaceId: string) => ({
+  type: cleanupType,
+  key: cleanupType + ':' + spaceId,
+  payload: { spaceId },
+});
+const upkeep = {
+  priorityClass: 'background',
+  onLeaseExpired: 'reclaim',
+  retry: { kind: 'safe', maxAttempts: 5, baseDelayMs: 1000 },
+  debounceMs: 0,
+  maxWaitMs: 0,
+} as const;
+const maintenance: DomainGuards = {
+  accessIntact: () => true,
+  inputsUnchanged: () => true,
+  notSuperseded: () => true,
+};
+
+export type ComputeOne = (
+  ctx: JobContext,
+  revision: Revision,
+  text: string,
+  guards: DomainGuards,
+  payload: Payload,
+) => Promise<Float32Array | Disposition | { kind: 'finished' }>;
+type Options = {
+  vectorEnabled: boolean | (() => boolean);
+  checkSupport: CheckSupport;
+  compute: ComputeOne;
+  download?: () => DownloadStatus;
+  now?: () => number;
+  pageSize?: number;
+  replayBudget?: number;
+  batchSize?: number;
+  cleanupMs?: number;
+  log?: (
+    code:
+      | 'rebaseline'
+      | 'fence-check'
+      | 'promotion'
+      | 'cleanup'
+      | 'profile-blocked'
+      | 'inference-rejected',
+  ) => void;
+};
+
+export class Embeddings {
+  readonly inputs: Inputs;
+  readonly #storage: EntryStorage;
+  readonly #rebuilds: Rebuilds;
+  readonly #now: () => number;
+  readonly #pageSize: number;
+  readonly #usable = new Set<string>();
+  #unsubscribe?: () => void;
+  #started = false;
+  #needsRecovery = true;
+  #closed = false;
+  #wakeTurn: NodeJS.Immediate | undefined;
+  #reservedSpace: string | undefined;
+  #reservedKeys = new Set<string>();
+
+  constructor(
+    private readonly database: ApplicationDatabase,
+    private readonly jobs: Jobs,
+    private readonly options: Options,
+  ) {
+    this.inputs = new Inputs(database);
+    this.#now = options.now ?? Date.now;
+    this.#pageSize = z
+      .int()
+      .min(1)
+      .max(256)
+      .parse(options.pageSize ?? 64);
+    const replayBudget = z
+      .int()
+      .min(1)
+      .max(256)
+      .parse(options.replayBudget ?? 64);
+    const cleanupMs = z
+      .int()
+      .nonnegative()
+      .parse(options.cleanupMs ?? embeddingCleanupGraceMs);
+    this.#storage = new EntryStorage(
+      this.inputs,
+      options.checkSupport,
+      options.vectorEnabled,
+    );
+    this.#rebuilds = new Rebuilds(
+      this.#storage,
+      (tx, id, ref, except) => jobs.ensureDue(tx, jobFor(id, ref), except),
+      {
+        pageSize: this.#pageSize,
+        replayBudget,
+        cleanupMs,
+        now: this.#now,
+        ...(options.log && { log: options.log }),
+      },
+    );
+    database.changeLog.registerKind(materialChanged, {});
+    jobs.defineJobType({
+      ...upkeep,
+      type: jobType,
+      payload: payloadSchema,
+      keyFor: (payload) => jobFor(payload.spaceId, payload).key,
+      debounceMs: 300,
+      maxWaitMs: 2000,
+      handler: (ctx, payload) =>
+        this.#started ? this.#embed(ctx, payload) : blocked(starting),
+    });
+    jobs.defineJobType({
+      ...upkeep,
+      type: rebuildType,
+      payload: spacePayload,
+      handler: (ctx, payload) => {
+        if (!this.#started) return blocked(starting);
+        ctx.commitIfCurrent(maintenance, (tx) =>
+          this.#rebuilds.step(tx, payload.spaceId)
+            ? continueWith(payload)
+            : undefined,
+        );
+        this.#refreshReservation();
+      },
+    });
+    jobs.defineJobType({
+      ...upkeep,
+      type: cleanupType,
+      payload: spacePayload,
+      handler: (ctx, payload) => {
+        if (!this.#started) return blocked(starting);
+        const row = ctx.read((db) =>
+          db
+            .select()
+            .from(embeddingSpaces)
+            .where(eq(embeddingSpaces.id, payload.spaceId))
+            .get(),
+        );
+        if (
+          row?.cleanupAfterMs !== null &&
+          row?.cleanupAfterMs !== undefined &&
+          row.cleanupAfterMs > this.#now()
+        )
+          return defer(row.cleanupAfterMs);
+        ctx.commitIfCurrent(maintenance, (tx) => {
+          if (this.#rebuilds.cleanup(tx, payload.spaceId))
+            return continueWith(payload);
+          this.database.afterCommit(tx, () => this.wake());
+          return undefined;
+        });
+      },
+    });
+    jobs.defineJobType({
+      ...upkeep,
+      type: materialType,
+      payload: materialPayload,
+      handler: (ctx, payload) => {
+        if (!this.#started) return blocked(starting);
+        ctx.commitIfCurrent(maintenance, (tx) => {
+          const serving = activeSpaces(tx.db).find(
+            (space) => space.status === 'serving',
+          );
+          if (!serving) return;
+          const page = supportedEntries(
+            tx.db,
+            payload.key,
+            payload.after,
+            this.#pageSize,
+            serving.id,
+          );
+          for (const entry of page) {
+            if (this.#storage.eligible(tx.db, entry)) continue;
+            this.#storage.remove(tx.db, entry.spaceId, entry);
+            if (this.inputs.read(tx.db, entry).status === 'permitted')
+              jobs.ensureDue(tx, jobFor(entry.spaceId, entry));
+          }
+          if (page.length === this.#pageSize)
+            return continueWith({ ...payload, after: page.at(-1)!.entryId });
+        });
+      },
+    });
+    jobs.reserveBackground(({ type, key }) => {
+      if (
+        type === rebuildType &&
+        key === rebuildFor(this.#reservedSpace ?? '').key
+      )
+        return 'replay';
+      if (type === jobType && this.#reservedKeys.has(key)) return 'work';
+      return undefined;
+    }, options.batchSize ?? 16);
+  }
+
+  start(): void {
+    if (this.#started || this.#closed) return;
+    this.#started = true;
+    this.inputs.seal();
+    this.#unsubscribe = this.database.changeLog.subscribe(() => this.wake());
+    this.wake();
+  }
+
+  close(): void {
+    this.#closed = true;
+    clearImmediate(this.#wakeTurn);
+    this.#unsubscribe?.();
+  }
+
+  wake(): void {
+    if (!this.#started || this.#closed || this.#wakeTurn) return;
+    this.#wakeTurn = setImmediate(() => {
+      this.#wakeTurn = undefined;
+      this.#signalWork();
+      this.#refreshReservation();
+    });
+  }
+
+  changed(
+    tx: DatabaseTransaction,
+    ref: InputRef,
+    action: 'upsert' | 'remove',
+    mode: 'refresh' | 'keep-assignments' | 'reconsider' = 'refresh',
+  ): number {
+    inputRef.parse(ref);
+    const provider = this.inputs.forKind(ref.kind);
+    if (!provider) throw new Error('No embedding input provider');
+    const position = tx.recordChange({
+      kind: provider.changes[action],
+      subjectKind: ref.kind,
+      subjectId: ref.id,
+      data: action === 'upsert' ? { mode } : {},
+    });
+    for (const space of activeSpaces(tx.db))
+      this.jobs.enqueue(tx, jobFor(space.id, ref));
+    return position;
+  }
+
+  materialChanged(tx: DatabaseTransaction, kind: string, id: string): void {
+    if (!this.inputs.forKind('unit') && !this.inputs.forKind('topic')) return;
+    const key = materialKey(kind, id);
+    tx.recordChange({
+      kind: materialChanged,
+      subjectKind: 'embedding-material',
+      subjectId: key,
+      data: {},
+    });
+    this.jobs.enqueue(tx, {
+      type: materialType,
+      key: materialType + ':' + key,
+      payload: { key, after: null },
+    });
+  }
+
+  similar(query: SimilarQuery) {
+    return similar(this.database, this.#storage, query);
+  }
+
+  status(db: ReadDatabase) {
+    const spaces = activeSpaces(db);
+    const serving = spaces.find((s) => s.status === 'serving');
+    const building = spaces.find((s) => s.status === 'building');
+    const describe = (space: (typeof spaces)[number]) => {
+      const revision = revisionById(db, space.definingRevisionId);
+      if (!revision) throw new Error('Missing embedding space definition');
+      return {
+        spaceId: space.id,
+        profileId: revision.profileId,
+        model: revision.model,
+      };
+    };
+    const available =
+      !!serving &&
+      this.#storage.vectorEnabled &&
+      !!selectEmbeddingRevision(db, serving.id);
+    const row = building && this.#rebuilds.get(db, building.id);
+    const counts =
+      row &&
+      db.get<{ covered: number; remaining: number }>(sql`SELECT
+      coalesce(sum(covered), 0) AS covered, coalesce(sum(1-covered), 0) AS remaining
+      FROM embedding_rebuild_targets WHERE space_id = ${row.spaceId} AND epoch = ${row.epoch}`);
+    return {
+      download: this.options.download?.() ?? initialDownload,
+      serving: serving ? { ...describe(serving), available } : null,
+      pendingReason: available
+        ? null
+        : serving
+          ? ('serving-profile-unavailable' as const)
+          : ('no-serving-space' as const),
+      rebuild: building
+        ? {
+            ...describe(building),
+            phase: row?.phase ?? ('enumerating' as const),
+            covered: counts?.covered ?? 0,
+            remaining:
+              row?.phase === 'catching-up' ? (counts?.remaining ?? 0) : null,
+            throughPosition:
+              row?.phase === 'catching-up' ? row.processed : null,
+          }
+        : null,
+    };
+  }
+
+  #signalWork(): void {
+    const recover = this.#needsRecovery;
+    const usable = new Set<string>();
+    const unblocks: string[] = [];
+    const work: Enqueue[] = [];
+    const hasProviders =
+      this.inputs.forKind('unit') || this.inputs.forKind('topic');
+    // No other connection can write between planning and opening the transaction.
+    // In particular, an unrelated log append need not acquire the writer permit.
+    this.database.readCommitted((db) => {
+      for (const space of activeSpaces(db)) {
+        const ready =
+          this.#storage.vectorEnabled &&
+          !!selectEmbeddingRevision(db, space.id);
+        if (ready) usable.add(space.id);
+        const recovered = ready && !this.#usable.has(space.id);
+        if (recovered) unblocks.push(blockedSpace(space.id));
+        if (space.status !== 'building') continue;
+        const row = this.#rebuilds.get(db, space.id);
+        if (
+          recover ||
+          recovered ||
+          !row ||
+          // An empty, unavailable build can replay unrelated rows once it
+          // becomes usable. That wake still checks the full promotion fence.
+          ((ready || hasProviders || row.phase !== 'catching-up') &&
+            row.processed < readLogHead(db).head)
+        )
+          work.push(rebuildFor(space.id));
+      }
+      // Completing one cleanup wakes the next page of durable grace timers.
+      if (this.#storage.vectorEnabled) {
+        const terminal = db
+          .select({ id: embeddingSpaces.id })
+          .from(embeddingSpaces)
+          .where(isNotNull(embeddingSpaces.cleanupAfterMs))
+          .orderBy(asc(embeddingSpaces.cleanupAfterMs), asc(embeddingSpaces.id))
+          .limit(this.#pageSize)
+          .all();
+        for (const { id } of terminal) work.push(cleanupFor(id));
+      }
+    });
+    if (recover || unblocks.length || work.length)
+      this.database.transaction((tx) => {
+        if (recover) this.jobs.unblock(tx, starting);
+        for (const reason of unblocks) this.jobs.unblock(tx, reason);
+        for (const job of work) this.jobs.ensureDue(tx, job);
+      });
+    this.#needsRecovery = false;
+    this.#usable.clear();
+    for (const id of usable) this.#usable.add(id);
+  }
+
+  #refreshReservation(): void {
+    this.database.readCommitted((db) => {
+      const building = activeSpaces(db).find(
+        (space) => space.status === 'building',
+      );
+      const row = building && this.#rebuilds.get(db, building.id);
+      this.#reservedSpace =
+        row?.phase === 'catching-up' ? row.spaceId : undefined;
+      this.#reservedKeys.clear();
+      if (!row || row.phase !== 'catching-up') return;
+      const uncovered = db
+        .select()
+        .from(targets)
+        .where(
+          and(
+            eq(targets.spaceId, row.spaceId),
+            eq(targets.epoch, row.epoch),
+            eq(targets.covered, false),
+          ),
+        )
+        .limit(this.#pageSize)
+        .all();
+      this.#reservedKeys = new Set(
+        uncovered.map((ref) => jobFor(row.spaceId, ref).key),
+      );
+    });
+  }
+
+  async #embed(ctx: JobContext, payload: Payload) {
+    const { spaceId } = payload;
+    const captured = ctx.read((db) => {
+      const space = activeSpaces(db).find(({ id }) => id === spaceId);
+      if (!space) return;
+      const input = this.inputs.read(db, payload);
+      const resolution = selectRevision(db, ctx.job, 'embedding', spaceId);
+      return { input, revision: resolution.revision };
+    });
+    if (!captured) {
+      ctx.commitIfCurrent(maintenance, () => undefined);
+      return;
+    }
+    const { input, revision } = captured;
+    const current = (db: ReadDatabase) => this.inputs.read(db, payload);
+    const accessIntact = (db: ReadDatabase) =>
+      input.status !== 'permitted' ||
+      (current(db).status === 'permitted' &&
+        input.support.every((edge) => this.options.checkSupport(db, edge)));
+    const version = (read: CurrentInput) =>
+      read.status === 'permitted' ? read.version : null;
+    const guards: DomainGuards = {
+      accessIntact,
+      notSuperseded: (db) => {
+        const destination = revision && spaceMembership(db, revision.id);
+        return revision
+          ? destination?.id === spaceId &&
+              ['building', 'serving'].includes(destination.status)
+          : activeSpaces(db).some((s) => s.id === spaceId);
+      },
+      inputsUnchanged: (db) =>
+        version(current(db)) === version(input) &&
+        (input.status !== 'permitted' ||
+          (this.#storage.get(db, spaceId, payload)?.version ?? 0) <=
+            input.version),
+    };
+    let result: Float32Array | null = null;
+    let dimension = 0;
+    if (input.status === 'permitted') {
+      if (!revision || !this.#storage.vectorEnabled) {
+        this.options.log?.('profile-blocked');
+        return blocked(blockedSpace(spaceId));
+      }
+      if (!ctx.read(accessIntact)) {
+        ctx.commitIfCurrent(guards, () => undefined);
+        return;
+      }
+      const settings = embeddingSettings.parse(revision.settings);
+      dimension = checkDimension(settings.dimension);
+      const text = recipeText(
+        input.fields,
+        payload.kind === 'unit'
+          ? settings.unitRecipeId
+          : settings.topicRecipeId,
+      );
+      if (text !== null) {
+        const value = await this.options
+          .compute(ctx, revision, text, guards, payload)
+          .catch((error: unknown) => {
+            this.options.log?.('inference-rejected');
+            throw error;
+          });
+        if (!(value instanceof Float32Array))
+          return value.kind === 'finished' ? undefined : value;
+        result = value;
+      }
+    }
+    ctx.commitIfCurrent(guards, (tx, { stale }) => {
+      if (stale) return;
+      if (input.status === 'permitted')
+        this.#storage.put(
+          tx.db,
+          spaceId,
+          revision!.id,
+          { kind: payload.kind, id: payload.id, version: input.version },
+          input.support,
+          result,
+          dimension,
+          this.#now(),
+        );
+      else {
+        // A removal claim never deletes a re-added input (inputsUnchanged above).
+        this.#storage.remove(tx.db, spaceId, payload);
+        tx.db
+          .update(targets)
+          .set({ covered: false })
+          .where(byInput(spaceId, payload))
+          .run();
+      }
+      if (this.#rebuilds.published(tx, spaceId, payload, ctx.job.id))
+        this.jobs.ensureDue(tx, rebuildFor(spaceId));
+    });
+    this.#refreshReservation();
+  }
+}

@@ -6,6 +6,7 @@ export {
   assertSynchronousCallback,
   assertSynchronousResult,
 } from './database.js';
+export { installedVectorExtensionPath } from './vector-extension.js';
 export type {
   DatabaseTransaction,
   CommittedReader,
@@ -42,6 +43,7 @@ export {
 export { scratchItems } from './schema/actions.js';
 export {
   readLogHead,
+  readLogPage,
   readLogRange,
   logRequiresResnapshot,
 } from './change-log.js';

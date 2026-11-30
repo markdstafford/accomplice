@@ -640,6 +640,8 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
   };
   let ready = false;
   let embeddingWrites = 0;
+  let statusRequests = 0;
+  let statusUnavailable = false;
   const identities: string[] = [];
   const key = 'ui-test-provider-key-2e9714ed';
   service.fetch = async (input, init = {}) => {
@@ -701,17 +703,29 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
       });
     }
 
-    if (path === '/v1/ai/embedding-spaces')
+    if (path === '/v1/ai/embeddings/status') {
+      statusRequests++;
+      if (statusUnavailable) return failure(503, 'storage_unavailable');
       return json({
-        items: [
-          {
-            id: 'space:default',
-            definingRevisionId: 'local:1',
-            createdAtMs: 0,
-            status: 'building',
-          },
-        ],
+        download: {
+          state: 'downloading',
+          bytesReceived: 420_000_000,
+          totalBytes: null,
+          reason: null,
+        },
+        serving: null,
+        pendingReason: 'no-serving-space',
+        rebuild: {
+          spaceId: 'space:default',
+          profileId: 'local',
+          model: 'Qwen',
+          phase: 'enumerating',
+          covered: 0,
+          remaining: null,
+          throughPosition: null,
+        },
       });
+    }
     if (path === '/v1/ai/credentials' && init.method === 'GET')
       return json({ items: credentials });
     if (path === '/v1/ai/credentials' && init.method === 'POST') {
@@ -782,6 +796,20 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
     'local embedding runtime is not available',
   );
   expect(document.body.textContent).not.toContain('Serving:');
+  expect(document.body.textContent).toContain('Counting inputs…');
+  expect(document.body.textContent).toContain('Similarity pending');
+  expect(
+    document
+      .querySelector('[aria-label="Local model download"]')
+      ?.hasAttribute('value'),
+  ).toBe(false);
+  statusUnavailable = true;
+  await tick(5050);
+  expect(statusRequests).toBeGreaterThan(1);
+  expect(document.body.textContent).toContain('Embedding status unavailable.');
+  expect(
+    document.querySelector('[aria-label="Task routes"]')?.children,
+  ).toHaveLength(7);
   await press('ArrowRight', button('Routing'));
   expect(document.activeElement).toBe(button('Profiles'));
   await press('ArrowRight', button('Profiles'));

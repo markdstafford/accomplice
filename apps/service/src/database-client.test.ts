@@ -1,17 +1,136 @@
-import type { ConfigRecord } from '@accomplice/store';
+import {
+  openCommittedReader,
+  readLogHead,
+  type ConfigRecord,
+} from '@accomplice/store';
 import { defaultMotionStyle, motionStyle, routes } from '@accomplice/contract';
 import { actionIdentity, type MutationRequest } from './actions.js';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Sqlite from 'better-sqlite3';
-import { expect, test } from 'vitest';
+import { sql } from 'drizzle-orm';
+import { expect, test, vi } from 'vitest';
+import { buildApp } from './app.js';
+import { scratchProvider } from './dev/scratch/provider.js';
+import { PublicationPermit } from './live/permit.js';
+import { LiveProviders } from './live/providers.js';
+import { LiveTransport } from './live/transport.js';
+import { readSettings } from './settings.js';
 
 const entry = new URL('../dist/database-client.js', import.meta.url).href;
 const { DatabaseWorker } = (await import(
   /* @vite-ignore */ entry
 )) as typeof import('./database-client.js');
+
+test('the ready service reads committed views before embeddings start', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'accomplice-worker-'));
+  const filename = join(root, 'data.sqlite');
+  const permit = new PublicationPermit();
+  const worker = new DatabaseWorker(
+    {
+      filename,
+      composition: 'development',
+      scratch: true,
+      publicationGate: permit.buffer,
+    },
+    () => {},
+  );
+  try {
+    expect(await worker.ready).toBeUndefined();
+    const reader = openCommittedReader(filename);
+    const accessSecret = randomBytes(32);
+    const app = buildApp({
+      settings: readSettings({}),
+      accessSecret,
+      database: worker,
+      lifecycle: { status: 'ready' },
+      now: Date.now,
+      version: '0.0.0',
+      scratch: true,
+      live: new LiveTransport(
+        reader,
+        permit,
+        new LiveProviders([scratchProvider]),
+        2,
+        { warn() {}, debug() {} },
+        undefined,
+        () => 0, // This test controls startup, not the rendering deadline.
+      ),
+    });
+    const headers = {
+      host: 'localhost:43127',
+      authorization: 'Bearer ' + accessSecret.toString('base64url'),
+    };
+    const command = (url: string) => app.inject({ url, headers });
+    const snapshot = async () => {
+      const response = await command('/v1/views/scratch/snapshot');
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        count: 1,
+        items: [
+          {
+            itemRef: { kind: 'scratch', id: 'one' },
+            fields: { title: 'fixture', rank: 0 },
+          },
+        ],
+      });
+    };
+    try {
+      expect((await command('/health')).json()).toMatchObject({
+        status: 'ready',
+        database: 'ok',
+      });
+      expect(
+        reader.readCommitted((db) =>
+          db.get(sql`SELECT id FROM jobs WHERE type = 'embed.rebuild'`),
+        ),
+      ).toBeUndefined();
+      expect(await worker.aiRead({ kind: 'embeddings-status' })).toMatchObject({
+        status: 200,
+        body: { rebuild: { phase: 'enumerating', throughPosition: null } },
+      });
+      expect(
+        await worker.mutate({
+          identity: {
+            identity: 'scratch-one',
+            requestHash: 'scratch-one',
+            route: 'createScratchItem',
+          },
+          input: {
+            route: 'createScratchItem',
+            params: undefined,
+            body: { id: 'one', title: 'fixture', rank: 0 },
+          },
+          updatedAtMs: Date.now(),
+        }),
+      ).toMatchObject({ status: 201 });
+      await snapshot();
+
+      const { head } = reader.readCommitted(readLogHead);
+      worker.startEmbeddings();
+      await vi.waitFor(
+        async () => {
+          expect(
+            await worker.aiRead({ kind: 'embeddings-status' }),
+          ).toMatchObject({
+            status: 200,
+            body: { rebuild: { phase: 'catching-up', throughPosition: head } },
+          });
+        },
+        { timeout: 3000 },
+      );
+      await snapshot();
+    } finally {
+      await app.close();
+      reader.close();
+    }
+  } finally {
+    await worker.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 15_000);
 
 test('the built worker waits for migration, validates writes, and preserves revisions on disk', async () => {
   const root = mkdtempSync(join(tmpdir(), 'accomplice-worker-'));

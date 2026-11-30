@@ -160,6 +160,7 @@ process.once('message', async ({ directory, bearer, fixture, trackedKeys }) => {
   );
   const ai = new AiHttp(worker, secrets, reader, provider);
   worker.attachBroker(broker(worker, secrets, provider));
+  worker.startEmbeddings();
   const settings = readSettings({});
   const app = buildApp({
     settings,

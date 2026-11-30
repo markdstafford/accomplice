@@ -1,0 +1,18 @@
+{
+  "name": "embeddings",
+  "projectType": "library",
+  "tags": ["type:tool"],
+  "targets": {
+    "check-experiment9": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": [
+        { "projects": ["@accomplice/embeddings"], "target": "build" }
+      ],
+      "options": {
+        "command": "node packages/embeddings/scripts/check-experiment9.ts",
+        "env": { "NX_NO_CLOUD": "true" }
+      }
+    }
+  }
+}

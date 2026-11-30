@@ -25,7 +25,7 @@ export type {
   Operations,
   GroupMembership,
 } from './definitions.js';
-export { PropertyAccessError } from './evidence.js';
+export { PropertyAccessError, materialEvidenceCurrent } from './evidence.js';
 export type {
   MaterialEvidence,
   Support,

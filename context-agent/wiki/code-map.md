@@ -26,6 +26,7 @@
 | `packages/views` | `@accomplice/views` | `scope:service`, `layer:concept`, `concept:views` | View definitions and results. |
 | `tools/boundary-check` | `boundary-check` | `type:tool` | Non-shipping lint policy conformance tests. |
 | `tools/service` | `service` | `type:tool` | Forwards the development launch-agent Nx targets. |
+| `tools/embeddings` | `embeddings` | `type:tool` | Uncached Experiment 9 local gate. |
 | `tools/mac` | `mac` | `type:tool` | Short aliases for the scoped Mac dev and bundle targets. |
 
 Nx discovers the two apps as applications. Nx 24.1.0 also adds `npm:private` to nodes backed
@@ -41,8 +42,10 @@ by private workspace manifests. This is inferred package metadata, not a configu
 - `apps/service/src/database-client.ts` implements the async facade over `database-protocol.ts`.
   `database-worker.ts` opens the writer after listen and loads the static namespace composition
   from `namespaces.ts`. `jobs.ts` composes worker recovery and recurring log retention before
-  readiness. The writer composes and seals `Properties` before starting jobs. `job-fixture.ts`
-  supplies the synthetic crash/restart producers and downstream jobs. `properties-crash.int.test.ts`
+  readiness. After wiring the reader and publishing readiness, `boot.ts` sends
+  `startEmbeddings` to begin optional native setup. The writer composes and seals
+  `Properties` before starting jobs. `job-fixture.ts` supplies the synthetic
+  crash/restart producers and downstream jobs. `properties-crash.int.test.ts`
   uses the emitted worker in a child process and waits for post-commit readiness before SIGKILL;
   it does not use HTTP or add operations to the writer protocol.
 - `apps/service/src/launch-agent/` renders and registers the development job. The separate GUI
@@ -70,8 +73,9 @@ by private workspace manifests. This is inferred package metadata, not a configu
   service routes and writer without a GUI or socket.
   `apps/service/src/live/` owns the publication permit, markers, provider registry,
   replay planning and socket lifecycle. `live/transport.ts` owns the elapsed work
-  budget; the partial-replay test injects its clock through `boot.ts` and
-  `process-launcher.test-support.mjs`, without changing permit timing.
+  budget and logs why a snapshot could not be published. The partial-replay test
+  injects its clock through `boot.ts` and `process-launcher.test-support.mjs`,
+  without changing permit timing.
   `apps/service/src/dev/scratch/` supplies
   fixture-only effects and the projection. `tools/service/scratch/` demonstrates
   the SDK. See [live views](live-stream.md).
@@ -224,7 +228,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   parity. `schema.ts` is re-exported under the migration glob; additive
   migration 0006 installs immutable revisions, private credential references,
   route checks, job pins, usage, and space membership. `configuration.ts`
-  plans writes against a snapshot; `config.ts`, `models.ts`, and
+  plans writes against a snapshot, fences remote probes, and persists changed
+  local readiness separately; `config.ts`, `models.ts`, and
   `readiness.ts` own structural checks, model capability fallback, and
   readiness (including temporary credential-store failures).
 - `embedding-space.ts` owns canonical identity, selection, and active
@@ -235,6 +240,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `apps/service/src/ai-http.ts` maps the catalog routes to the writer and
   performs setup probes with `ManagedSecrets`. `ai-writer.ts` composes revision
   and space changes, confirmation, receipts, readiness events and unblocks.
+  `ai-writer.test.ts` interleaves local model checks and a space promotion
+  between preparing and committing a remote edit.
   `ai-jobs.ts` uses queue admission, lease-fenced start and withdrawal handoffs.
   `ai-worker-port.ts` and `ai-broker.ts` keep the credential-bearing network
   call in the Keychain-owning process. `ai-fixture.ts` is test-only composition.
@@ -246,3 +253,38 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   and TanStack cache; password fields never feed React state or mutation
   cache. The Mac imports only SDK/contract surfaces.
 - See [AI integration notes](ai.md) and [rate basis](../decisions/ai-rates.md).
+
+## Local embeddings
+
+- `packages/ai/src/default-embedding-model.ts` owns the immutable Qwen F16 pin.
+  Store migration `0009_pin_default_embedding_model.sql` adopts it for the
+  untouched default only. The verification script
+  `packages/embeddings/scripts/render-default-embedding-adoption.ts` and
+  `runtime/default-adoption.ts` verify local bytes against publisher metadata
+  and render the guarded migration. Only `runService` opts the writer into
+  publisher requests. `publisher-network-guard.test-support.mjs` is a
+  tripwire for the emitted service guard test, not a download fixture.
+- `packages/embeddings/src/runtime/` owns managed downloads, file evidence, the
+  node-llama-cpp adapter and independently leased local batches. `recipes.ts`
+  formats authorized fields, and `inputs.ts` defines the position-pinned provider
+  registry. `experiment9*.ts` and `scripts/check-experiment9.ts` own the local gate.
+- `storage.ts` and `schema/embeddings.ts` own the vector and support ledgers;
+  store migration `0008_local_embeddings.sql` installs them.
+  `packages/store/src/vector-extension.ts` resolves the installed sqlite-vec
+  loadable; the database checks the loaded extension version. `similarity.ts`
+  resolves the serving snapshot and ranks only eligible inputs. `rebuild.ts`
+  pages the baseline, sweeps extras, replays the log, and fences promotion.
+- `embeddings.ts` is the service-only facade for provider registration, producer
+  obligations, Jobs publication, retirement and status. It registers job types
+  before core recovery but defers reconciliation until optional vector startup.
+  Jobs `ensureDue`
+  shortens debounce without changing last-trigger order or retry floors;
+  `reserveBackground` admits a replay page and then bounded building work.
+- `apps/service/src/embeddings-worker.ts` starts extension loading and model validation
+  on a background turn and composes local and remote dispatch and authoritative
+  property clocks. Remote jobs carry an
+  explicit destination space through `ai-jobs.ts` to the HTTP broker; the
+  credential remains in the HTTP process.
+- `packages/contract/src/ai/index.ts` and `routes.ts` define the typed status
+  operation; `apps/mac/src/ai/embedding-status.tsx` renders it below the Routing
+  selector with session-scoped polling. See [operating notes](embeddings.md).

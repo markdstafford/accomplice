@@ -323,6 +323,47 @@ export class Queue {
       .get().id;
   }
 
+  ensureDue(
+    tx: DatabaseTransaction,
+    input: Enqueue,
+    exceptRunningId?: number,
+  ): void {
+    const db = this.database.requireTransaction(tx);
+    const now = this.now();
+    const pending = this.pending(tx, input.key);
+    if (pending) {
+      if (pending.type !== input.type)
+        throw new TypeError('Job key belongs to another type');
+      if (pending.runAfter > now && pending.runAfter > pending.notBefore) {
+        this.#update(tx, pending.id, { runAfter: now }, now);
+        this.database.afterCommit(tx, this.wake);
+      }
+      return;
+    }
+    if (
+      db
+        .select({ id: jobRows.id })
+        .from(jobRows)
+        .where(
+          and(
+            eq(jobRows.key, input.key),
+            or(
+              and(
+                eq(jobRows.state, 'running'),
+                exceptRunningId === undefined
+                  ? undefined
+                  : sql`${jobRows.id} <> ${exceptRunningId}`,
+              ),
+              eq(jobRows.state, 'blocked'),
+            ),
+          ),
+        )
+        .get()
+    )
+      return;
+    this.enqueue(tx, input, now, now);
+  }
+
   /** The reserved retention job has an idempotent startup seed. */
   maintenance(tx: DatabaseTransaction, at: number, seed: boolean): void {
     const db = this.database.requireTransaction(tx);

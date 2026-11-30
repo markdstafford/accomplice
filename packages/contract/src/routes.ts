@@ -370,6 +370,12 @@ export const routes = {
     path: '/v1/ai/embedding-spaces',
     responses: { 200: json(ai.aiItems(ai.aiSpace)) },
   }),
+  getAiEmbeddingsStatus: endpoint({
+    operationId: 'getAiEmbeddingsStatus',
+    method: 'GET',
+    path: '/v1/ai/embeddings/status',
+    responses: { 200: json(ai.aiEmbeddingsStatus) },
+  }),
   getAiUsage: endpoint({
     operationId: 'getAiUsage',
     method: 'GET',

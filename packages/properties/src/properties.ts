@@ -78,6 +78,7 @@ export type ValueChangedHandler = (
 interface Options {
   now?: () => number;
   tuning?: Partial<PropertyTuning>;
+  onMaterialChanged?: (tx: DatabaseTransaction, materialRef: string) => void;
 }
 
 const tuningSchema = z.strictObject({
@@ -109,7 +110,7 @@ export class Properties {
   constructor(
     private readonly database: ApplicationDatabase,
     jobs: Jobs,
-    options: Options = {},
+    private readonly options: Options = {},
   ) {
     const tuning = tuningSchema.parse({
       ...propertyTuningDefaults,
@@ -363,6 +364,7 @@ export class Properties {
     this.#atomic(tx, () => {
       putMaterial(db, { ...before, currentVersion: version });
       this.#invalidateDirect(tx, ref);
+      this.options.onMaterialChanged?.(tx, ref);
     });
   }
 
@@ -391,6 +393,7 @@ export class Properties {
       const current = externalClock(db, ref);
       if (current.deleted || current.accessible) continue;
       putMaterial(db, { ...current, accessible: true });
+      this.options.onMaterialChanged?.(tx, ref);
       for (const edge of reverse(db, ref, 'all')) this.#include(affected, edge);
     }
     for (const [key, slots] of affected) {
@@ -775,5 +778,6 @@ export class Properties {
       if (addr) this.#refreshProjection(tx, addr);
     }
     for (const addr of withdrawals) this.#notify(tx, addr, true);
+    for (const ref of work) this.options.onMaterialChanged?.(tx, ref);
   }
 }

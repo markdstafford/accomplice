@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   blockedRoute,
+  blockedSpace,
   dispatchTarget,
   findPin,
   finishCall,
@@ -36,6 +37,7 @@ export type DispatchIdentity = {
   job: Job;
   task: Task;
   revisionId: string;
+  spaceId?: string;
 };
 export type CallRequest = DispatchIdentity & { inference: Inference };
 type Missing = { id: string; version: number };
@@ -88,7 +90,12 @@ function currentTarget(
   db: Parameters<typeof dispatchTarget>[0],
   request: DispatchIdentity,
 ) {
-  const resolution = selectRevision(db, request.job, request.task);
+  const resolution = selectRevision(
+    db,
+    request.job,
+    request.task,
+    request.spaceId,
+  );
   if (!resolution.revision || resolution.revision.id !== request.revisionId)
     return;
   return {
@@ -148,7 +155,10 @@ export class AiDispatchWriter {
       if (!guards) return { status: 'stopped' };
       if (
         !this.database.read(
-          (db) => guards.accessIntact(db) && guards.notSuperseded(db),
+          (db) =>
+            guards.accessIntact(db) &&
+            guards.notSuperseded(db) &&
+            (!request.spaceId || guards.inputsUnchanged(db)),
         )
       )
         return { status: 'restricted' };
@@ -235,6 +245,7 @@ export class AiJobs {
     inputs: string[],
     guards: DomainGuards,
     payload: unknown,
+    target?: { spaceId: string; revisionId: string },
   ) {
     return this.#run(
       ctx,
@@ -244,6 +255,7 @@ export class AiJobs {
       guards,
       payload,
       0,
+      target,
     );
   }
   async #run<T>(
@@ -254,7 +266,10 @@ export class AiJobs {
     guards: DomainGuards,
     payload: unknown,
     repairs: number,
+    embeddingTarget?: { spaceId: string; revisionId: string },
   ) {
+    const spaceId = embeddingTarget?.spaceId;
+    const blockedReason = spaceId ? blockedSpace(spaceId) : blockedRoute(task);
     let invalid = 0;
     // Bounded rechecks cover edits while queued for admission or reading Keychain.
     for (let rechecks = 0; rechecks < 8;) {
@@ -267,12 +282,16 @@ export class AiJobs {
         rechecks++;
         continue;
       }
-      const resolved = ctx.read((db) => selectRevision(db, ctx.job, task));
-      if (!('revision' in resolved))
-        return { kind: 'blocked', reason: blockedRoute(task) } as const;
+      const resolved = ctx.read((db) =>
+        selectRevision(db, ctx.job, task, spaceId),
+      );
+      if (!resolved.revision)
+        return { kind: 'blocked', reason: blockedReason } as const;
       const revision = resolved.revision;
+      if (embeddingTarget && revision.id !== embeddingTarget.revisionId)
+        return { kind: 'deferred', until: Date.now() + 100 } as const;
       if (revision.target.kind !== 'remote')
-        return { kind: 'blocked', reason: blockedRoute(task) } as const;
+        return { kind: 'blocked', reason: blockedReason } as const;
       const destination = 'ai:' + revision.target.endpointId;
       this.jobs.ensureDestination(destination, {
         burst: 2,
@@ -285,6 +304,7 @@ export class AiJobs {
           job: ctx.job,
           task,
           revisionId: revision.id,
+          ...(spaceId && { spaceId }),
           inference:
             inference.kind === 'language' && invalid > 0
               ? {
@@ -360,7 +380,7 @@ export class AiJobs {
       if (response.status === 'withdrawn') {
         const previous = ctx.read((db) => findPin(db, ctx.job));
         if (!previous)
-          return { kind: 'blocked', reason: blockedRoute(task) } as const;
+          return { kind: 'blocked', reason: blockedReason } as const;
         try {
           ctx.commitIfCurrent(guards, (tx) => {
             const pinned = revisionById(tx.db, previous.revisionId);
@@ -412,8 +432,8 @@ export class AiJobs {
   #finishRestricted(ctx: JobContext, guards: DomainGuards): boolean {
     try {
       // Recheck rather than terminally completing a now-authorized job.
-      ctx.commitIfCurrent(guards, () => {
-        throw staleAuthorization;
+      ctx.commitIfCurrent(guards, (_tx, { stale }) => {
+        if (!stale) throw staleAuthorization;
       });
       return true;
     } catch (error) {

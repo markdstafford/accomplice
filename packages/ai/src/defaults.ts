@@ -1,3 +1,4 @@
+import { defaultEmbeddingModel } from './default-embedding-model.js';
 import { tasks } from './tasks.js';
 
 export const pendingModels = [
@@ -16,12 +17,12 @@ export const defaultLocal = {
   target: {
     kind: 'local',
     runtime: 'node-llama-cpp',
-    fileName: 'Qwen3-Embedding-0.6B-f16.gguf',
-    checksum: 'owner-pending-checksum',
+    fileName: defaultEmbeddingModel.fileName,
+    checksum: `sha256:${defaultEmbeddingModel.sha256}`,
   },
   model: 'Qwen3-Embedding-0.6B',
   settings: {
-    dimension: 1024,
+    dimension: defaultEmbeddingModel.dimension,
     unitRecipeId: 'unit:v1',
     topicRecipeId: 'topic:v1',
   },

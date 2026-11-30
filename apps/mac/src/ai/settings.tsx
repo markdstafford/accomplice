@@ -17,6 +17,7 @@ import {
 } from './editors.js';
 import { taskLabels, reasonLabels, stateLabels, labelModel } from './labels.js';
 import { Usage } from './usage.js';
+import { EmbeddingStatus } from './embedding-status.js';
 
 const sections = [
   'Routing',
@@ -66,22 +67,30 @@ export function AiSettings({
       refetchIntervalInBackground: true,
       retry: false,
       queryFn: async ({ signal }) => {
-        const [routes, profiles, endpoints, credentials, spaces] =
-          await Promise.all([
-            client!.listAiRoutes({ signal }),
-            client!.listAiProfiles({ signal }),
-            client!.listAiEndpoints({ signal }),
-            client!.listAiCredentials({ signal }),
-            client!.listAiEmbeddingSpaces({ signal }),
-          ]);
+        const [routes, profiles, endpoints, credentials] = await Promise.all([
+          client!.listAiRoutes({ signal }),
+          client!.listAiProfiles({ signal }),
+          client!.listAiEndpoints({ signal }),
+          client!.listAiCredentials({ signal }),
+        ]);
         return {
           routes: routes.items,
           profiles: profiles.items,
           endpoints: endpoints.items,
           credentials: credentials.items,
-          spaces: spaces.items,
         };
       },
+    },
+    cache,
+  );
+  const embeddingStatus = useQuery(
+    {
+      queryKey: ['ai', session?.id, 'embeddings-status'],
+      queryFn: ({ signal }) => client!.getAiEmbeddingsStatus({ signal }),
+      enabled: healthy && !!client && section === 'Routing',
+      refetchInterval: section === 'Routing' && healthy ? 5000 : false,
+      refetchIntervalInBackground: true,
+      retry: false,
     },
     cache,
   );
@@ -264,6 +273,22 @@ export function AiSettings({
                         {stateLabels[route.status]}
                         {route.reason ? ': ' + reasonLabels[route.reason] : ''}
                       </p>
+                      {task === 'embedding' && (
+                        <EmbeddingStatus
+                          status={
+                            embeddingStatus.isError
+                              ? undefined
+                              : embeddingStatus.data
+                          }
+                          loading={embeddingStatus.isPending}
+                          label={(profileId, model) =>
+                            data.profiles.find(
+                              (p) =>
+                                p.id === profileId && p.current.model === model,
+                            )?.current.name ?? labelModel(model)
+                          }
+                        />
+                      )}
                       {route.reason &&
                         route.reason !== 'runtime-unavailable' &&
                         route.reason !== 'model-file-missing' && (
@@ -281,28 +306,6 @@ export function AiSettings({
                 })}
               </ul>
             </>
-          )}
-          {(section === 'Routing' || section === 'Profiles') && (
-            <div>
-              <h3>Embedding spaces</h3>
-              {data.spaces
-                .filter(
-                  (space) =>
-                    space.status === 'serving' || space.status === 'building',
-                )
-                .map((space) => (
-                  <p key={space.id}>
-                    {space.status === 'serving' ? 'Serving' : 'Building'}:{' '}
-                    {space.definingRevisionId}
-                  </p>
-                ))}
-              {data.spaces.some((space) => space.status === 'building') && (
-                <p>
-                  Building records the requested space. Rebuilds do not run in
-                  this version.
-                </p>
-              )}
-            </div>
           )}
           {section === 'Profiles' && (
             <>

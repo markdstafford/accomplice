@@ -1,3 +1,5 @@
+import { dirname } from 'node:path';
+import { composeEmbeddings } from './embeddings-worker.js';
 import {
   SlackBackfill,
   SlackConnector,
@@ -45,6 +47,7 @@ function start({
   scratch,
   receiptRetentionMs,
   memorySecretBoot,
+  downloadLocalModel,
   slackHistoryPort,
   slackHistoryTestSpeed,
 }: DatabaseStartup): void {
@@ -80,7 +83,32 @@ function start({
       receiptRetentionMs,
       (tx, limit) => metadata.pruneRetiredBoots(tx, limit),
     );
-    const properties = new Properties(db, jobs);
+    const aiPort = new AiWorkerPort(send);
+    const dispatch = new AiDispatchWriter(db, jobs);
+    const calls = new AiJobs(db, jobs, aiPort.call, dispatch);
+    const vectorWork = composeEmbeddings(
+      db,
+      jobs,
+      calls,
+      dirname(filename),
+      (outcome) =>
+        send({
+          type: 'job_event',
+          event: { event: 'worker', type: 'embedding-system', outcome },
+        }),
+      downloadLocalModel === true ? globalThis.fetch : undefined,
+    );
+    const { embeddings } = vectorWork;
+    const properties = new Properties(db, jobs, {
+      onMaterialChanged: (tx, ref) => {
+        const split = ref.indexOf(':');
+        embeddings.materialChanged(
+          tx,
+          ref.slice(0, split),
+          ref.slice(split + 1),
+        );
+      },
+    });
     if (jobFixture === 'seed-properties' || jobFixture === 'resume-properties')
       registerPropertyFixture(jobs, properties, jobFixture);
     const config = new ConfigurationStore(db, registry);
@@ -116,15 +144,11 @@ function start({
       history && ((tx, record) => history.seed(tx, record)),
     );
     properties.seal();
-    const ai = new AiWriter(db, metadata, jobs);
-    const aiPort = new AiWorkerPort(send);
-    const dispatch = new AiDispatchWriter(db, jobs);
+    const ai = new AiWriter(db, metadata, jobs, (reader) =>
+      embeddings.status(reader),
+    );
     if (jobFixture === 'seed-ai' || jobFixture === 'resume-ai')
-      registerAiFixture(
-        jobs,
-        new AiJobs(db, jobs, aiPort.call, dispatch),
-        jobFixture === 'seed-ai',
-      );
+      registerAiFixture(jobs, calls, jobFixture === 'seed-ai');
     jobs.start();
     let closing = false;
     port!.on('message', (request: Request) => {
@@ -135,9 +159,11 @@ function start({
       if (closing) return;
       if ('close' in request) {
         closing = true;
+        vectorWork.stop();
         shutdown.abort();
         void jobs
           .stop()
+          .then(() => vectorWork.dispose())
           .then(() => {
             slackHistoryPort?.close();
             db.close();
@@ -146,6 +172,10 @@ function start({
           .catch(() => {
             throw new Error('Database worker failed to drain');
           });
+        return;
+      }
+      if ('startEmbeddings' in request) {
+        vectorWork.start(ai);
         return;
       }
 

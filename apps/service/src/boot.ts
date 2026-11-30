@@ -52,6 +52,7 @@ interface BootDependencies {
   jobFixture?: JobFixture;
   liveProviders?: readonly LiveProvider[];
   aiFetch?: AiFetch;
+  downloadLocalModel?: true;
   liveWorkNow?: () => number;
 }
 
@@ -206,6 +207,7 @@ export async function boot(
             publicationGate: permit.buffer,
             receiptRetentionMs: settings.receiptRetentionMs,
             composition,
+            ...(injected.downloadLocalModel && { downloadLocalModel: true }),
             ...(injected.jobFixture ? { jobFixture: injected.jobFixture } : {}),
           },
           workerLost,
@@ -295,6 +297,7 @@ export async function boot(
           deps.lifecycle.status = 'ready';
           log('info', 'startup', 'service ready');
           sources.start();
+          worker.startEmbeddings();
           await stopRequested;
         }
       }
@@ -355,7 +358,7 @@ export async function boot(
 
 export async function runService(composition: Composition): Promise<void> {
   try {
-    process.exitCode = await boot(composition);
+    process.exitCode = await boot(composition, { downloadLocalModel: true });
   } catch {
     // Do not let an unexpected logging/filesystem error print a raw exception.
     process.stderr.write(

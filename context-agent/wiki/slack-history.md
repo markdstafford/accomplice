@@ -28,5 +28,8 @@
   data only. Its faster pacing is private to the fixture. A gap can be durable while history
   still shows Loading, so the restart and gap tests poll the specific source for Complete or
   Limited before checking final coverage and SQLite rows. Allow separate settling time for the
-  restarted and uninterrupted scans in the process-kill test. Focused package tests cover
-  mapping, version ordering, properties withdrawal, and history retries.
+  restarted and uninterrupted scans in the process-kill test. Poll coverage every 200 ms to avoid
+  adding read load to the worker. The process test consumes the committed rate-limit event and
+  checks the retry floor without trying to sample the brief delay in the health response.
+  Focused package tests cover mapping, version ordering, properties withdrawal, and health at
+  the retry floor using a controlled clock.

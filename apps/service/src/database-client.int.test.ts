@@ -18,6 +18,7 @@ import { PublicationPermit } from './live/permit.js';
 import { LiveProviders } from './live/providers.js';
 import { LiveTransport } from './live/transport.js';
 import { readSettings } from './settings.js';
+import { waitFor } from './wait-for.test-support.js';
 
 const entry = new URL('../dist/database-client.js', import.meta.url).href;
 const { DatabaseWorker } = (await import(
@@ -364,10 +365,12 @@ test('the emitted worker quarantines incompatible work before ready and runs hea
     expect(await worker.probe()).toBe(true);
     const reader = new Sqlite(filename, { readonly: true });
     try {
-      const end = Date.now() + 3000;
       const effect = reader.prepare('SELECT id FROM fixture_effects');
-      while (!effect.get() && Date.now() < end)
-        await new Promise((resolve) => setTimeout(resolve, 10));
+      await waitFor(() => effect.get(), {
+        deadlineMs: 10_000,
+        intervalMs: 50,
+        description: 'the valid recovery job effect',
+      });
       expect(effect.all()).toEqual([{ id: 'one' }]);
       expect(
         reader

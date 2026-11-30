@@ -84,6 +84,19 @@
       "options": {
         "command": "vitest run --config ../../vitest.config.ts",
         "cwd": "{projectRoot}"
+      },
+      "configurations": {
+        "unit": {
+          "args": ["--project=unit"]
+        },
+        "integration": {
+          "args": [
+            "--project=integration",
+            "--passWithNoTests",
+            "--reporter=default",
+            "--slowTestThreshold=1000"
+          ]
+        }
       }
     }
   }

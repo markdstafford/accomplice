@@ -4,12 +4,22 @@
   (or `*.test.tsx` when rendering JSX). Use `*.int.test.ts` for integration tests, including the
   service subprocess test. Vitest uses the workspace config and discovers tests in each
   project's `src/`. Run a focused suite with `pnpm nx run @accomplice/<project>:test`.
+- Name tests that start an emitted service or writer `*.int.test.ts` so the serial integration
+  phase runs them. The integration default is 30 seconds; declare an explicit test timeout
+  for multi-stage imports, restarts, and concurrency checks, larger than the sum of phase deadlines.
+- Don't assert on unsettled background state. Await the commit or event when the fixture exposes
+  it. Otherwise use the service's `waitFor` test helper with a named deadline and a polling
+  interval; use bounded `vi.waitFor` for assertion polling or fake timers. Assert against the
+  observed settled value, not a second read. Bound I/O and keep cleanup in `finally`.
+- Don't add sleeps or inflate timeouts to hide slow work. Reduce polling or fixture cost and
+  use barriers for transient states. Drive deadline logic with a controlled clock; leave
+  actual contention limits in the tests that measure them.
 - Test emitted service behavior with `process.execPath`, not an import of its TypeScript
   source. Assert the complete stdout, stderr, exit status, and a bounded timeout.
   Do not pass through Nx's `FORCE_COLOR` to children whose stderr must be empty: Node warns
   when both `FORCE_COLOR` and `NO_COLOR` are set.
 - The built service integration suite needs IPv4 loopback TCP. If port allocation fails
-  with `listen EPERM`, rerun `pnpm nx run @accomplice/service:test --skip-nx-cache` on a runner
+  with `listen EPERM`, rerun `pnpm nx run @accomplice/service:test:integration --parallel=1 --skip-nx-cache` on a runner
   that permits `127.0.0.1` binds. Injected HTTP or worker tests do not replace that run.
 - Policy cases use `*.ts.fixture` files under the importing project's
   `src/__boundary_fixtures__/`. Keep fixture-only imports out of normal lint, builds,

@@ -331,19 +331,24 @@ test('Slack account projection scores self, external contacts and bots; manual c
     const self = f.account('USELF', 'Self'),
       colleague = f.account('UOTHER', 'External', 'person', 'TEXTERNAL');
     const bot = f.account('BTEST', 'Fixture Bot', 'bot');
-    await vi.waitFor(() => {
-      expect(f.byAccount(self.id).judgments?.importance.computed).toMatchObject(
-        {
+    await vi.waitFor(
+      () => {
+        expect(
+          f.byAccount(self.id).judgments?.importance.computed,
+        ).toMatchObject({
           state: 'set',
           value: 'low',
           why: { selfBehaviorExcluded: true, eligible: 0 },
-        },
-      );
-      expect(f.byAccount(bot.id).judgments?.importance.computed).toMatchObject({
-        state: 'set',
-        value: 'low',
-      });
-    });
+        });
+        expect(
+          f.byAccount(bot.id).judgments?.importance.computed,
+        ).toMatchObject({
+          state: 'set',
+          value: 'low',
+        });
+      },
+      { timeout: 3000, interval: 50 },
+    );
     expect(f.list().filter((entry) => entry.self)).toHaveLength(1);
     expect(f.byAccount(colleague.id).judgments?.labels).toEqual([
       {
@@ -366,10 +371,12 @@ test('Slack account projection scores self, external contacts and bots; manual c
         label: 'manager',
       }),
     ).toBeNull();
-    await vi.waitFor(() =>
-      expect(f.get(me.id).judgments?.importance.computed).toMatchObject({
-        value: 'high',
-      }),
+    await vi.waitFor(
+      () =>
+        expect(f.get(me.id).judgments?.importance.computed).toMatchObject({
+          value: 'high',
+        }),
+      { timeout: 3000, interval: 50 },
     );
     expect(
       f.choose(me.id, me.membershipRevision, {
@@ -433,14 +440,17 @@ test('place withdrawal immediately hides the score evidence, not an eligible dir
         );
       }
     });
-    const entry = await vi.waitFor(() => {
-      const row = f.byAccount(peer.id);
-      expect(row.judgments!.importance.computed).toMatchObject({
-        state: 'set',
-        why: { eligible: 1, answered: 1, medianMs: 1000 },
-      });
-      return row;
-    });
+    const entry = await vi.waitFor(
+      () => {
+        const row = f.byAccount(peer.id);
+        expect(row.judgments!.importance.computed).toMatchObject({
+          state: 'set',
+          why: { eligible: 1, answered: 1, medianMs: 1000 },
+        });
+        return row;
+      },
+      { timeout: 3000, interval: 50 },
+    );
     expect(
       f.choose(entry.id, entry.membershipRevision, {
         operation: 'importance-set',

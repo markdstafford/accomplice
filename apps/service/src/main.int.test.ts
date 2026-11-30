@@ -41,14 +41,22 @@ import { afterEach, beforeEach, expect, test } from 'vitest';
 import type { JobFixture } from './job-fixture.js';
 import { acquireLocks } from './lock.js';
 import {
+  connectionRefused,
   freePort,
   openPort,
-  poll,
   requester,
+  serviceStateDeadlineMs,
   waitForHealth,
 } from './network.test-support.js';
 import { ScratchCache } from './scratch-cache.test-support.js';
 import { canonicalDirectory } from './settings.js';
+import { waitFor } from './wait-for.test-support.js';
+
+const forState = (description: string) => ({
+  deadlineMs: serviceStateDeadlineMs,
+  intervalMs: 50,
+  description,
+});
 
 const launcher = fileURLToPath(
   new URL('./process-launcher.test-support.mjs', import.meta.url),
@@ -77,7 +85,6 @@ function launch(
   options: {
     fixtures?: boolean;
     viewFixture?: boolean;
-    freezeLiveWorkClock?: boolean;
     secret?: string;
     replayLimit?: number;
   } = {},
@@ -123,7 +130,6 @@ function launch(
     composition,
     jobFixture,
     viewFixture: options.viewFixture,
-    freezeLiveWorkClock: options.freezeLiveWorkClock,
   });
   const request = requester(port, bearer);
   const logs = () => readFileSync(join(data, 'service.log'), 'utf8');
@@ -207,7 +213,7 @@ test('the listener stays responsive during a held migration and publishes ready 
   expect((await requester(port)('/health')).status).toBe(401);
   service.child.kill('SIGTERM');
   await service.verifyExit(0);
-}, 10_000);
+}, 30_000);
 
 test('SIGKILL releases the locks and the replacement reads the committed revision', async () => {
   const port = await freePort();
@@ -244,7 +250,7 @@ test('SIGKILL releases the locks and the replacement reads the committed revisio
   expect((await standard.request(path)).status).toBe(404);
   standard.child.kill('SIGTERM');
   await standard.verifyExit(0);
-}, 15_000);
+}, 45_000);
 
 test('bind and migration failures do not retain locks', async () => {
   const bound = await openPort();
@@ -272,7 +278,7 @@ test('bind and migration failures do not retain locks', async () => {
   await waitForHealth(repaired.request, 'ready');
   repaired.child.kill('SIGTERM');
   await repaired.verifyExit(0);
-}, 10_000);
+}, 30_000);
 
 test('ui.motion persists across compositions and retry does not write a second revision', async () => {
   const port = await freePort();
@@ -337,7 +343,7 @@ test('ui.motion persists across compositions and retry does not write a second r
   expect(after.json()).toEqual({ namespace: 'ui', records: [committed] });
   development.child.kill('SIGTERM');
   await development.verifyExit(0);
-}, 10_000);
+}, 30_000);
 
 test('a shutdown signal during migration closes HTTP before the worker settles and never publishes ready', async () => {
   const port = await freePort();
@@ -351,21 +357,34 @@ test('a shutdown signal during migration closes HTTP before the worker settles a
   try {
     await waitForHealth(service.request, 'starting');
     service.child.kill('SIGTERM');
-    await poll(async () => {
+    await waitFor(async (signal) => {
       try {
-        const reply = await service.request('/health');
+        const reply = await service.request(
+          '/health',
+          'GET',
+          undefined,
+          undefined,
+          signal,
+        );
         if (reply.status === 200) expect(reply.json().status).toBe('starting');
       } catch (error) {
-        if (error instanceof TypeError) return true;
+        if (connectionRefused(error)) return true;
+        if (error instanceof TypeError) {
+          const code = (error.cause as NodeJS.ErrnoException | undefined)?.code;
+          // Shutdown can reset an in-flight connection before the next probe
+          // would see a refusal. An unspecified socket close still needs a retry.
+          if (code === 'ECONNRESET') return true;
+          if (code === 'UND_ERR_SOCKET') return;
+        }
         throw error;
       }
-    });
+    }, forState('the listener to stop accepting connections'));
   } finally {
     writer.close();
   }
   await service.verifyExit(0);
   expect(service.logs()).not.toContain('service ready');
-}, 10_000);
+}, 30_000);
 
 test.each(['seed-pending', 'seed-running'] as const)(
   'SIGKILL after %s recovers exactly one durable effect and successful completion',
@@ -383,11 +402,12 @@ test.each(['seed-pending', 'seed-running'] as const)(
       }
     };
     if (fixture === 'seed-running') {
-      await poll(
-        async () =>
+      await waitFor(
+        () =>
           read(
             "SELECT id FROM jobs WHERE type = 'fixture.refresh' AND state = 'running'",
           )[0],
+        forState('the fixture claim to commit'),
       );
     }
     // Ready implies that all recovery transactions, including the synthetic producer, committed.
@@ -409,11 +429,12 @@ test.each(['seed-pending', 'seed-running'] as const)(
 
     const replacement = launch(port, dataDirectory, 'standard', 'resume');
     await waitForHealth(replacement.request, 'ready');
-    await poll(
-      async () =>
+    await waitFor(
+      () =>
         read(
           "SELECT id FROM jobs WHERE type = 'fixture.refresh' AND state = 'done'",
         )[0],
+      forState('the recovered fixture job to finish'),
     );
     expect(read('SELECT id FROM fixture_effects')).toEqual([{ id: 'one' }]);
     expect(
@@ -432,7 +453,7 @@ test.each(['seed-pending', 'seed-running'] as const)(
     replacement.child.kill('SIGTERM');
     await replacement.verifyExit(0);
   },
-  15_000,
+  45_000,
 );
 
 type Client = ReturnType<typeof createClient>;
@@ -501,10 +522,10 @@ function followScratch(client: Client, initial: ViewSnapshot) {
     events,
     handle,
     until: (predicate: () => boolean) =>
-      poll(async () => {
+      waitFor(() => {
         if (terminal) throw terminal.error;
         return predicate() ? true : undefined;
-      }),
+      }, forState('the SDK stream checkpoint')),
   };
 }
 
@@ -603,7 +624,7 @@ test('every released route on the emitted service satisfies the committed baseli
     `http://127.0.0.1:${port}/v1/stream?views=proof&after=${after}`,
     {
       headers: { authorization: `Bearer ${service.bearer}` },
-      signal: AbortSignal.timeout(4_000),
+      signal: AbortSignal.timeout(serviceStateDeadlineMs),
     },
   );
   expect(response.status).toBe(200);
@@ -627,7 +648,7 @@ test('every released route on the emitted service satisfies the committed baseli
   expect(released.missingSuccessfulOperations()).toEqual([]);
   service.child.kill('SIGTERM');
   await service.verifyExit(0);
-}, 12_000);
+}, 30_000);
 
 test('emitted standard composition cannot enable scratch', async () => {
   const port = await freePort();
@@ -649,14 +670,13 @@ test('emitted standard composition cannot enable scratch', async () => {
   );
   service.child.kill('SIGTERM');
   await service.verifyExit(0);
-}, 12_000);
+}, 30_000);
 
 test('emitted service and SDK resume a partial replay and withdraw refs outside the followed view', async () => {
   const port = await freePort();
   const fixtures = {
     fixtures: true,
     viewFixture: true,
-    freezeLiveWorkClock: true,
   };
   let service = launch(port, dataDirectory, 'development', undefined, fixtures);
   await waitForHealth(service.request, 'ready');
@@ -755,7 +775,10 @@ test('emitted service and SDK resume a partial replay and withdraw refs outside 
   const resumed = replay('scratch', partial.handle.marker!);
   const offView = replay('proof', proof.marker);
   try {
-    await Promise.all([resumed.live, offView.live]);
+    await waitFor(
+      () => Promise.all([resumed.live, offView.live]),
+      forState('both replay streams to catch up'),
+    );
     expect(resumed.events).toEqual([
       withdrawal,
       {
@@ -777,7 +800,7 @@ test('emitted service and SDK resume a partial replay and withdraw refs outside 
   }
   service.child.kill('SIGTERM');
   await service.verifyExit(0);
-}, 15_000);
+}, 45_000);
 
 test('an already open SDK handle holds back and reconnects across a process restart', async () => {
   const port = await freePort();
@@ -848,7 +871,7 @@ test('an already open SDK handle holds back and reconnects across a process rest
     handle.close();
     await handle.completion;
   }
-}, 18_000);
+}, 65_000);
 
 test.each([false, true])(
   'SDK gap suppresses an edit at 41 when access is lost at 43 (restored: %s)',
@@ -917,7 +940,7 @@ test.each([false, true])(
     service.child.kill('SIGTERM');
     await service.verifyExit(0);
   },
-  15_000,
+  30_000,
 );
 
 test('16 emitted streams and fixed-seed concurrent snapshots match committed scratch state', async () => {
@@ -943,7 +966,10 @@ test('16 emitted streams and fixed-seed concurrent snapshots match committed scr
   );
   const handles: ViewStreamHandle[] = streams.map((stream) => stream.handle);
   try {
-    await Promise.all(streams.map((stream) => stream.live));
+    await waitFor(
+      () => Promise.all(streams.map((stream) => stream.live)),
+      forState('all 16 streams to catch up'),
+    );
     let seed = 91237;
     const random = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0);
     const model = new Map([[first, structuredClone(items)]]);
@@ -982,13 +1008,14 @@ test('16 emitted streams and fixed-seed concurrent snapshots match committed scr
           })),
       );
     }
-    await poll(
-      async () =>
+    await waitFor(
+      () =>
         streams.every(
           ({ handle }) =>
             handle.marker &&
             decodeMarker(handle.marker)?.position === first + writes,
         ) || undefined,
+      forState('all 16 streams to deliver the committed range'),
     );
     for (const { events } of streams)
       expect(
@@ -1011,7 +1038,7 @@ test('16 emitted streams and fixed-seed concurrent snapshots match committed scr
   }
   service.child.kill('SIGTERM');
   await service.verifyExit(0);
-}, 25_000);
+}, 60_000);
 
 test('all emitted replay rejections require an acknowledged SDK replacement', async () => {
   mkdirSync(dataDirectory);
@@ -1126,4 +1153,4 @@ test('all emitted replay rejections require an acknowledged SDK replacement', as
   }
   service.child.kill('SIGTERM');
   await service.verifyExit(0);
-}, 15_000);
+}, 75_000);

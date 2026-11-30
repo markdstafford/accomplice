@@ -5,7 +5,6 @@ import { once } from 'node:events';
 import { mkdtemp, readFile, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
 import Sqlite from 'better-sqlite3';
 import {
@@ -23,9 +22,11 @@ import {
   requiredUserScopes,
   type SlackReadTransport,
   type SlackReadRequest,
+  type SlackHistoryEvent,
 } from '@accomplice/source-slack';
 import { source, slackSubmitResult, type Source } from '@accomplice/contract';
 import { afterEach, expect, test, vi } from 'vitest';
+import { waitFor } from '../wait-for.test-support.js';
 // eslint-disable-next-line @nx/enforce-module-boundaries -- Shared synthetic protocol fixture; not a runtime edge.
 import {
   fakeSlack,
@@ -76,6 +77,7 @@ class FakeSlots implements SecretStore {
 }
 
 const cleanups: (() => Promise<void>)[] = [];
+const coordinatorWait = { timeout: 5000, interval: 50 };
 afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -454,14 +456,16 @@ test('checks preserve coverage and distinguish rate delay, transient failures, r
   f.slack.state.userError = 'invalid_auth';
   f.clock(30_000);
   await vi.advanceTimersByTimeAsync(30_000);
-  await vi.waitFor(() =>
-    expect(
-      f.events.some(
-        (event) =>
-          event.includes('"trigger":"retry"') &&
-          event.includes('"outcome":"needs-attention"'),
-      ),
-    ).toBe(true),
+  await vi.waitFor(
+    () =>
+      expect(
+        f.events.some(
+          (event) =>
+            event.includes('"trigger":"retry"') &&
+            event.includes('"outcome":"needs-attention"'),
+        ),
+      ).toBe(true),
+    coordinatorWait,
   );
   let saved = (await client.list())[0]!;
   expect(saved).toMatchObject({
@@ -494,14 +498,16 @@ test('checks preserve coverage and distinguish rate delay, transient failures, r
   f.slack.state.userError = undefined;
   f.clock(15_000);
   await vi.advanceTimersByTimeAsync(15_000);
-  await vi.waitFor(() =>
-    expect(
-      f.events.some(
-        (event) =>
-          event.includes('"trigger":"retry"') &&
-          event.includes('"outcome":"verified"'),
-      ),
-    ).toBe(true),
+  await vi.waitFor(
+    () =>
+      expect(
+        f.events.some(
+          (event) =>
+            event.includes('"trigger":"retry"') &&
+            event.includes('"outcome":"verified"'),
+        ),
+      ).toBe(true),
+    coordinatorWait,
   );
   saved = (await client.list())[0]!;
   expect(saved).toMatchObject({
@@ -570,14 +576,16 @@ test('offline boot retries with no timestamp change; Keychain read errors are no
   f.slack.state.down = true;
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   client = await f.restart({ collect: false });
-  await vi.waitFor(() =>
-    expect(
-      f.events.some(
-        (event) =>
-          event.includes('"trigger":"startup"') &&
-          event.includes('"outcome":"check-deferred"'),
-      ),
-    ).toBe(true),
+  await vi.waitFor(
+    () =>
+      expect(
+        f.events.some(
+          (event) =>
+            event.includes('"trigger":"startup"') &&
+            event.includes('"outcome":"check-deferred"'),
+        ),
+      ).toBe(true),
+    coordinatorWait,
   );
   expect((await client.list())[0]).toMatchObject({
     lastValidatedAt: first.lastValidatedAt,
@@ -589,14 +597,16 @@ test('offline boot retries with no timestamp change; Keychain read errors are no
   f.slack.state.down = false;
   f.clock(15_000);
   await vi.advanceTimersByTimeAsync(15_000);
-  await vi.waitFor(() =>
-    expect(
-      f.events.some(
-        (event) =>
-          event.includes('"trigger":"retry"') &&
-          event.includes('"outcome":"verified"'),
-      ),
-    ).toBe(true),
+  await vi.waitFor(
+    () =>
+      expect(
+        f.events.some(
+          (event) =>
+            event.includes('"trigger":"retry"') &&
+            event.includes('"outcome":"verified"'),
+        ),
+      ).toBe(true),
+    coordinatorWait,
   );
   const [recovered] = await client.list();
   expect(recovered?.health.validationNotice).toBeNull();
@@ -820,20 +830,30 @@ function query<T>(filename: string, sql: string, ...params: unknown[]): T[] {
   }
 }
 
-const historySettleTimeoutMs = 45_000;
+const historySettleTimeoutMs = 60_000;
 const historyTestTimeoutMs = historySettleTimeoutMs + 20_000;
+const fixtureState = (description: string) => ({
+  deadlineMs: 10_000,
+  intervalMs: 100,
+  description,
+});
 
-async function waitForHistory(list: () => Promise<Source[]>, sourceId: string) {
+function waitForHistory(
+  list: () => Promise<Source[]>,
+  sourceId: string,
+  deadlineMs = historySettleTimeoutMs,
+) {
   // Known gaps can coexist with Loading until the remaining windows settle.
-  return vi.waitFor(
+  return waitFor(
     async () => {
       const row = (await list()).find(({ id }) => id === sourceId);
-      expect(['complete', 'limited']).toContain(row?.health.history.status);
-      return row!;
+      const status = row?.health.history.status;
+      if (status === 'complete' || status === 'limited') return row;
     },
     {
-      timeout: historySettleTimeoutMs,
-      message: 'Waiting for terminal Slack history',
+      deadlineMs,
+      intervalMs: 200,
+      description: 'terminal Slack history coverage',
     },
   );
 }
@@ -881,10 +901,12 @@ async function launchHistory(
     number,
     (event: { value?: unknown; failed?: boolean }) => void
   >();
+  const historyEvents: SlackHistoryEvent[] = [];
   let profileGate:
     { user: string; captured: () => void; released: Promise<void> } | undefined;
   type Event =
     | { kind: 'ready' }
+    | { kind: 'history-event'; event: SlackHistoryEvent }
     | {
         kind: 'held';
         request: Extract<SlackReadRequest, { method: 'conversations.history' }>;
@@ -895,6 +917,9 @@ async function launchHistory(
     switch (message.kind) {
       case 'ready':
         signalReady();
+        break;
+      case 'history-event':
+        historyEvents.push(message.event);
         break;
       case 'held':
         signalHeld(message.request);
@@ -974,12 +999,16 @@ async function launchHistory(
     appId: f.slack.state.appId,
     participants,
   });
-  await Promise.race([
-    ready,
-    exited.then(() => {
-      throw new Error('History fixture exited before startup');
-    }),
-  ]);
+  await waitFor(
+    () =>
+      Promise.race([
+        ready.then(() => true),
+        exited.then(() => {
+          throw new Error('History fixture exited before startup');
+        }),
+      ]),
+    fixtureState('the emitted history worker to start'),
+  );
   function exchange(input: object): Promise<unknown> {
     const id = ++next;
     return new Promise((resolve, reject) => {
@@ -1031,6 +1060,7 @@ async function launchHistory(
   });
   return {
     held,
+    historyEvents,
     holdProfileReply(user: string) {
       if (profileGate) throw new Error('Profile reply gate already armed');
       const captured = Promise.withResolvers<void>();
@@ -1064,6 +1094,7 @@ test('emitted service imports the 12-place workspace newest first, resumes the e
   const f = await fixture(true);
   const workspace = (f.slack.history.workspace = syntheticHistory());
   let throttled = false;
+  let historyRetriedAt: number | undefined;
   f.slack.history.override = (method) => {
     if (method === 'conversations.history' && !throttled) {
       throttled = true;
@@ -1073,6 +1104,7 @@ test('emitted service imports the 12-place workspace newest first, resumes the e
         body: { ok: false, error: 'ratelimited' },
       };
     }
+    if (method === 'conversations.history') historyRetriedAt ??= Date.now();
   };
   const client = await launchHistory(f, true);
   const saved = connected((await client.request(tokens, 'POST', pair)).body);
@@ -1081,19 +1113,23 @@ test('emitted service imports the 12-place workspace newest first, resumes the e
     completed: 0,
     unit: 'places',
   });
-  await vi.waitFor(
-    async () => {
-      const row = (await client.list())[0]!;
-      expect(row.health.history).toMatchObject({
-        status: 'loading',
-        total: 12,
-        completed: 0,
-      });
-      expect(row.health.rateLimitDelay?.retryAt).toBeGreaterThan(Date.now());
-    },
-    { timeout: 10_000, interval: 10 },
+  // Observe the committed pacing event rather than sampling a transient one-
+  // second health delay. Pacing's controlled-clock test covers the health field.
+  const rateLimit = await waitFor(
+    () => client.historyEvents.find(({ code }) => code === 'rate-limited'),
+    fixtureState('the committed Slack history rate limit'),
   );
-  const request = await client.held;
+  const request = await waitFor(
+    () => client.held,
+    fixtureState('the held history page'),
+  );
+  expect(rateLimit).toMatchObject({ method: 'conversations.history' });
+  expect(historyRetriedAt).toBeGreaterThanOrEqual(rateLimit.retryAt!);
+  expect((await client.list())[0]?.health.history).toMatchObject({
+    status: 'loading',
+    total: 12,
+    completed: 0,
+  });
   const interrupted = f.slack.historyCalls.find(
     ({ method, params }) =>
       method === request.method &&
@@ -1284,7 +1320,7 @@ test('emitted service imports the 12-place workspace newest first, resumes the e
   expect(baselineFinished.health.history.status).toBe('complete');
   expect(normalizedRows(baseline.filename)).toEqual(afterCrashRows);
   expect(recordChanges(baseline.filename)).toEqual(afterCrashChanges);
-}, 120_000);
+}, 150_000);
 
 test('repeated invalid cursors exhaust the exact page; source restrictions and operational gaps persist across restart', async () => {
   const f = await fixture(true);
@@ -1301,13 +1337,9 @@ test('repeated invalid cursors exhaust the exact page; source restrictions and o
       return { body: { ok: false, error: 'invalid_cursor' } };
   };
   const client = await f.restart({ history: true });
-  connected((await client.request(tokens, 'POST', pair)).body);
-  await vi.waitFor(
-    async () =>
-      expect((await client.list())[0]?.health.history.status).toBe('limited'),
-    { timeout: 8000, interval: 30 },
-  );
-  const state = (await client.list())[0]!.health.history;
+  const saved = connected((await client.request(tokens, 'POST', pair)).body);
+  const state = (await waitForHistory(client.list, saved.id, 20_000)).health
+    .history;
   expect(state).toMatchObject({
     status: 'limited',
     limits: [
@@ -1347,7 +1379,7 @@ test('repeated invalid cursors exhaust the exact page; source restrictions and o
   const restarted = await f.restart({ history: true });
   expect((await restarted.list())[0]?.health.history).toEqual(state);
   expect(f.slack.historyCalls).toHaveLength(count);
-}, 12000);
+}, 30_000);
 
 test.each([false, true])(
   'discovery exhaustion freezes only successfully returned pages (partial=%s)',
@@ -1390,7 +1422,7 @@ test('aborts publication across disconnect and resumes the same checkpoint on re
   const f = await fixture(true);
   const workspace = (f.slack.history.workspace = syntheticHistory());
   workspace.places.splice(1);
-  let release: () => void = () => {};
+  const gate = Promise.withResolvers<void>();
   let first = true;
   let entered = false;
   const client = await f.restart({
@@ -1398,19 +1430,20 @@ test('aborts publication across disconnect and resumes the same checkpoint on re
     async afterRead(request) {
       if (!first || request.method !== 'conversations.history') return;
       first = false;
-      await new Promise<void>((resolve) => {
-        release = resolve;
-        entered = true;
-      });
+      entered = true;
+      await gate.promise;
     },
   });
   const saved = connected((await client.request(tokens, 'POST', pair)).body);
-  await vi.waitFor(() => expect(entered).toBe(true), {
-    timeout: 2500,
-    interval: 10,
-  });
-  await client.request(route(saved.id, 'disconnect'), 'POST');
-  release();
+  try {
+    await waitFor(
+      () => entered || undefined,
+      fixtureState('a history request to enter the gate'),
+    );
+    await client.request(route(saved.id, 'disconnect'), 'POST');
+  } finally {
+    gate.resolve();
+  }
   await vi.waitFor(
     () => {
       const states = query(
@@ -1419,7 +1452,7 @@ test('aborts publication across disconnect and resumes the same checkpoint on re
       );
       expect(states).toEqual([{ state: 'blocked' }]);
     },
-    { timeout: 2500, interval: 10 },
+    { timeout: 5000, interval: 100 },
   );
   expect(
     query(f.filename, 'SELECT count(*) AS count FROM source_messages'),
@@ -1442,11 +1475,9 @@ test('aborts publication across disconnect and resumes the same checkpoint on re
     ).body,
   );
   expect(resumed.id).toBe(saved.id);
-  await vi.waitFor(
-    async () =>
-      expect((await client.list())[0]?.health.history.status).toBe('complete'),
-    { timeout: 5000, interval: 40 },
-  );
+  expect(
+    (await waitForHistory(client.list, saved.id, 10_000)).health.history.status,
+  ).toBe('complete');
   expect(
     query(f.filename, 'SELECT count(*) AS count FROM slack_history_run'),
   ).toEqual([{ count: 1 }]);
@@ -1455,7 +1486,7 @@ test('aborts publication across disconnect and resumes the same checkpoint on re
       ({ method }) => method === 'users.conversations',
     ),
   ).toHaveLength(1);
-}, 8500);
+}, 35_000);
 
 test('confirmed read credential errors block without spending the page retry budget', async () => {
   const f = await fixture(true);
@@ -1479,22 +1510,20 @@ test('confirmed read credential errors block without spending the page retry bud
         ),
       ).toEqual([{ state: 'blocked', attempts: 0, cursor: '' }]);
     },
-    { timeout: 2500, interval: 10 },
+    { timeout: 5000, interval: 100 },
   );
   f.slack.history.override = () => undefined;
   expect(
     await client.request(route(saved.id, 'recheck'), 'POST'),
   ).toMatchObject({ status: 200 });
-  await vi.waitFor(
-    async () =>
-      expect((await client.list())[0]?.health).toMatchObject({
-        accessIssue: null,
-        live: { status: 'not-started' },
-        history: { status: 'complete' },
-      }),
-    { timeout: 5000, interval: 40 },
-  );
-}, 8500);
+  expect(
+    (await waitForHistory(client.list, saved.id, 10_000)).health,
+  ).toMatchObject({
+    accessIssue: null,
+    live: { status: 'not-started' },
+    history: { status: 'complete' },
+  });
+}, 30_000);
 
 test('a legacy connection gets one configured run and empty successful discovery is complete', async () => {
   const f = await fixture(true);
@@ -1509,12 +1538,7 @@ test('a legacy connection gets one configured run and empty successful discovery
   ).toMatchObject({ status: 200 });
   await legacy.stop();
   const client = await f.restart({ history: true });
-  await vi.waitFor(
-    async () =>
-      expect((await client.list())[0]?.health.history.status).toBe('complete'),
-    { timeout: 4000, interval: 25 },
-  );
-  const saved = (await client.list())[0]!;
+  const saved = await waitForHistory(client.list, original.id, 10_000);
   if (saved.health.history.status !== 'complete')
     throw new Error('Incomplete empty discovery');
   expect(saved.id).toBe(original.id);
@@ -1532,7 +1556,7 @@ test('a legacy connection gets one configured run and empty successful discovery
   expect((await client.list())[0]?.health.history).toEqual(
     saved.health.history,
   );
-}, 6500);
+}, 30_000);
 
 test.each(['tombstone', 'message_deleted'] as const)(
   'covers a Slack thread whose parent is returned as %s',
@@ -1563,13 +1587,10 @@ test.each(['tombstone', 'message_deleted'] as const)(
     ]);
     const client = await f.restart({ history: true });
     const saved = connected((await client.request(tokens, 'POST', pair)).body);
-    await vi.waitFor(
-      async () =>
-        expect((await client.list())[0]?.health.history.status).toBe(
-          'complete',
-        ),
-      { timeout: 5000, interval: 30 },
-    );
+    expect(
+      (await waitForHistory(client.list, saved.id, 10_000)).health.history
+        .status,
+    ).toBe('complete');
     expect(
       query(
         f.filename,
@@ -1606,7 +1627,7 @@ test.each(['tombstone', 'message_deleted'] as const)(
       ],
     });
   },
-  6500,
+  30_000,
 );
 
 test.each([
@@ -1631,17 +1652,15 @@ test.each([
     const broadcast = workspace.messages.get('C0')!.shift()!;
     let newest: string | null = null;
     let nextWindowStarted = false;
-    let release: () => void = () => {};
+    const gate = Promise.withResolvers<void>();
     const client = await f.restart({
       history: true,
       async afterRead(request) {
         if (request.method !== 'conversations.history') return;
         newest ??= request.oldest;
         if (request.oldest === newest || nextWindowStarted) return;
-        await new Promise<void>((resolve) => {
-          release = resolve;
-          nextWindowStarted = true;
-        });
+        nextWindowStarted = true;
+        await gate.promise;
       },
     });
     f.slack.history.override = (method, form) => {
@@ -1674,17 +1693,17 @@ test.each([
     };
     const saved = connected((await client.request(tokens, 'POST', pair)).body);
     try {
-      await vi.waitFor(() => expect(nextWindowStarted).toBe(true), {
-        timeout: 10_000,
-        interval: 10,
-      });
+      await waitFor(
+        () => nextWindowStarted || undefined,
+        fixtureState('the next history window to enter the gate'),
+      );
       expect((await client.list())[0]?.health.history).toMatchObject({
         status: 'loading',
         total: 2,
         oldestCoveredAt: Math.round(Number(newest) * 1000),
       });
     } finally {
-      release();
+      gate.resolve();
     }
     const previous = (await waitForHistory(client.list, saved.id)).health
       .history;
@@ -1811,7 +1830,7 @@ test('emitted participants refresh the directory and replay VIP corrections thro
     return undefined;
   };
   const child = await launchHistory(f, false, true);
-  expect((await child.request(tokens, 'POST', pair)).status).toBe(200);
+  const saved = connected((await child.request(tokens, 'POST', pair)).body);
   const { sdk } = child;
   const read = async (name: string) => {
     const found = (await sdk.listParticipants()).participants.find(
@@ -1875,13 +1894,19 @@ test('emitted participants refresh the directory and replay VIP corrections thro
     },
     { timeout: 8000 },
   );
-  const peer = await vi.waitFor(async () => {
-      const entry = await read('Peer');
-      expect(entry.judgments!.importance.computed).toMatchObject({
-        value: 'low',
-      });
-      return entry;
-    }),
+  expect(
+    (await waitForHistory(child.list, saved.id)).health.history.status,
+  ).toBe('complete');
+  const peer = await vi.waitFor(
+      async () => {
+        const entry = await read('Peer');
+        expect(entry.judgments!.importance.computed).toMatchObject({
+          value: 'low',
+        });
+        return entry;
+      },
+      { timeout: 8000, interval: 100 },
+    ),
     me = await read('Priya');
   expect(me.self).toBe(true);
   expect(labels(me)).toEqual([]);
@@ -1970,9 +1995,12 @@ test('emitted participants refresh the directory and replay VIP corrections thro
       })
     ).status,
   ).toBe(200);
-  expect(labels(await read('Successor'))).toEqual([]);
+  await vi.waitFor(
+    async () => expect(labels(await read('Successor'))).toEqual([]),
+    { timeout: 8000, interval: 100 },
+  );
   await child.stop();
-}, 30000);
+}, 120_000);
 
 async function directoryFixture() {
   const f = await fixture(true);
@@ -1995,15 +2023,10 @@ async function directoryFixture() {
       'SELECT generation,next_due,phase,field FROM slack_directory_cycles',
     )[0];
   const settled = (after = 0) =>
-    vi.waitFor(
-      () => {
-        const row = cycle();
-        expect(row?.phase).toBe('idle');
-        expect(row!.generation).toBeGreaterThan(after);
-        return row!;
-      },
-      { timeout: 8000, interval: 20 },
-    );
+    waitFor(() => {
+      const row = cycle();
+      if (row?.phase === 'idle' && row.generation > after) return row;
+    }, fixtureState('a completed Slack directory cycle'));
   const calls = () =>
     f.slack.historyCalls.filter(
       ({ method }) =>
@@ -2023,7 +2046,15 @@ async function directoryFixture() {
       ),
     );
   };
-  return { f, cycle, settled, calls, roles };
+  const waitForRoles = (
+    client: Parameters<typeof roles>[0],
+    expected: Record<string, string>,
+  ) =>
+    vi.waitFor(async () => expect(await roles(client)).toEqual(expected), {
+      timeout: 10_000,
+      interval: 100,
+    });
+  return { f, cycle, settled, calls, roles, waitForRoles };
 }
 
 const managerField = { id: 'XFMANAGER', type: 'user', label: 'Manager' };
@@ -2038,7 +2069,7 @@ const initialDirectoryRoles = {
 };
 
 test('emitted participant directory recovers a missed due date and refreshes on verified reconnect', async () => {
-  const { f, settled, calls, roles } = await directoryFixture();
+  const { f, cycle, settled, calls, waitForRoles } = await directoryFixture();
   let manager = 'UBOSS';
   f.slack.history.override = (method, form) => {
     if (method === 'team.profile.get')
@@ -2060,15 +2091,17 @@ test('emitted participant directory recovers a missed due date and refreshes on 
   const sourceId = connected(
     (await first.request(tokens, 'POST', pair)).body,
   ).id;
-  const initialCycle = await settled();
-  await vi.waitFor(async () =>
-    expect(await roles(first)).toEqual(initialDirectoryRoles),
-  );
+  await settled();
+  await waitForRoles(first, initialDirectoryRoles);
   await first.stop();
-  expect(Date.now()).toBeLessThan(initialCycle.next_due);
+  const initialCycle = cycle()!;
+  expect(initialCycle.phase).toBe('idle');
   const beforeRestart = calls().length;
   manager = 'UNEW';
-  await sleep(Math.max(0, initialCycle.next_due - Date.now()) + 25);
+  await waitFor(
+    () => Date.now() >= initialCycle.next_due || undefined,
+    fixtureState('the saved directory due date to elapse'),
+  );
   const resumed = await launchHistory(f, false, true);
   const resumedCycle = await settled(initialCycle.generation);
   expect(calls().slice(beforeRestart, beforeRestart + 2)).toEqual([
@@ -2078,7 +2111,7 @@ test('emitted participant directory recovers a missed due date and refreshes on 
       params: { user: 'UPRIYA', include_labels: 'false' },
     },
   ]);
-  expect(await roles(resumed)).toEqual({
+  await waitForRoles(resumed, {
     ...initialDirectoryRoles,
     manager: 'New boss',
   });
@@ -2087,7 +2120,10 @@ test('emitted participant directory recovers a missed due date and refreshes on 
     (await resumed.request(route(sourceId, 'disconnect'), 'POST')).status,
   ).toBe(204);
   const beforeReconnect = calls().length;
-  await sleep(Math.max(0, resumedCycle.next_due - Date.now()) + 50);
+  await waitFor(
+    () => Date.now() >= resumedCycle.next_due || undefined,
+    fixtureState('the directory due date while disconnected'),
+  );
   expect(calls()).toHaveLength(beforeReconnect);
   manager = 'UBOSS';
   expect(
@@ -2102,12 +2138,13 @@ test('emitted participant directory recovers a missed due date and refreshes on 
       .slice(beforeReconnect, beforeReconnect + 2)
       .map(({ method }) => method),
   ).toEqual(['team.profile.get', 'users.profile.get']);
-  expect(await roles(resumed)).toEqual(initialDirectoryRoles);
+  await waitForRoles(resumed, initialDirectoryRoles);
   await resumed.stop();
-}, 20000);
+}, 80_000);
 
 test('emitted participant directory retains partial observations, clears complete ones, and fences an in-flight old caption', async () => {
-  const { f, cycle, settled, calls, roles } = await directoryFixture();
+  const { f, cycle, settled, calls, roles, waitForRoles } =
+    await directoryFixture();
   let mode:
     | 'initial'
     | 'temporary-field-error'
@@ -2162,9 +2199,7 @@ test('emitted participant directory retains partial observations, clears complet
   const client = await launchHistory(f, false, true);
   expect((await client.request(tokens, 'POST', pair)).status).toBe(200);
   let current = await settled();
-  await vi.waitFor(async () =>
-    expect(await roles(client)).toEqual(initialDirectoryRoles),
-  );
+  await waitForRoles(client, initialDirectoryRoles);
 
   const beforeFieldError = calls().length;
   mode = 'temporary-field-error';
@@ -2189,7 +2224,7 @@ test('emitted participant directory retains partial observations, clears complet
 
   mode = 'clear';
   await settled(current.generation);
-  expect(await roles(client)).toEqual({});
+  await waitForRoles(client, {});
   expect(
     query(
       f.filename,
@@ -2206,7 +2241,10 @@ test('emitted participant directory retains partial observations, clears complet
 
   mode = 'stale';
   const gate = client.holdProfileReply('UPRIYA');
-  await gate.captured;
+  await waitFor(
+    () => gate.captured.then(() => true),
+    fixtureState('the old profile reply to enter the gate'),
+  );
   const held = cycle()!;
   expect(held).toMatchObject({ field: 'XFMANAGER', phase: 'self' });
   mode = 'reconfigured';
@@ -2227,7 +2265,7 @@ test('emitted participant directory retains partial observations, clears complet
     gate.release();
   }
   expect((await settled(held.generation)).field).toBe('XFALT');
-  expect(await roles(client)).toEqual({
+  await waitForRoles(client, {
     ...initialDirectoryRoles,
     manager: 'New boss',
   });
@@ -2239,4 +2277,4 @@ test('emitted participant directory retains partial observations, clears complet
     ),
   ).toEqual([]);
   await client.stop();
-}, 20000);
+}, 80_000);

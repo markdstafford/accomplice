@@ -102,6 +102,7 @@ process.once('message', async (input) => {
       }
       return result;
     },
+    (event) => process.send({ kind: 'history-event', event }),
   );
   if (await worker.ready) process.exit(1);
   const secrets = new ManagedSecrets(

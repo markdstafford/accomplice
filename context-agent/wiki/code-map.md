@@ -36,6 +36,13 @@ by private workspace manifests. This is inferred package metadata, not a configu
 
 - `nx.json` defines the common targets and named inputs. Project files opt into those targets and
   override web/native commands or test prerequisites where necessary.
+- `vitest.config.ts` splits ordinary and `*.int.test.*` discovery into the `unit` and serial
+  `integration` projects. Nx's `test:unit` and `test:integration` configurations select one phase;
+  the default `test` target still runs both. The separate `local-model` mode keeps
+  `*.local.test.*` opt-in. `apps/service/src/wait-for.test-support.ts` owns
+  bounded fixture polling and `network.test-support.ts` specializes it for service health.
+  The shutdown probe in `main.int.test.ts` accepts TCP refusal or reset after SIGTERM,
+  while still holding the migration lock. Startup polling does not accept resets.
 - `apps/service/src/main.ts` and `development.ts` select fixed compositions and call `boot.ts`.
   `settings.ts` owns launch settings and private paths; `lock.ts` holds the account and data locks.
   `access.ts` bootstraps and checks the bearer; `app.ts` owns guards, readiness and versioned routes.
@@ -69,13 +76,13 @@ by private workspace manifests. This is inferred package metadata, not a configu
 - `apps/service/src/http-contract.ts` registers guarded operations, and
   `actions.ts` manages in-flight identities and composes worker effects.
   `managed-secrets.ts` coordinates logical reads, staging, activation, and cleanup;
-  `secret-process.test.ts` tests lost replies and restart against the emitted
+  `secret-process.int.test.ts` tests lost replies and restart against the emitted
   service routes and writer without a GUI or socket.
   `apps/service/src/live/` owns the publication permit, markers, provider registry,
   replay planning and socket lifecycle. `live/transport.ts` owns the elapsed work
   budget and logs why a snapshot could not be published. The partial-replay test
-  injects its clock through `boot.ts` and `process-launcher.test-support.mjs`,
-  without changing permit timing.
+  and other loopback correctness tests inject a fixed work clock through `boot.ts`
+  and `process-launcher.test-support.mjs`, without changing permit timing.
   `apps/service/src/dev/scratch/` supplies
   fixture-only effects and the projection. `tools/service/scratch/` demonstrates
   the SDK. See [live views](live-stream.md).
@@ -142,7 +149,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
   platform fixture uses store → AI because jobs → store makes the reverse edge a cycle.
 - `tools/hash-boundary-inputs.mjs` hashes cross-project metadata for lint and additionally
   hashes sources and fixtures for boundary tests. This does not introduce project edges.
-- `.github/workflows/ci.yml` runs common and native CI. `tools/project-selected.mjs` validates
+- `.github/workflows/ci.yml` runs the unit phase before uncached, serial integration checks
+  on Linux and macOS. `tools/project-selected.mjs` validates
   Nx's JSON selection. `tools/build-mac-bundle.mjs` checks the native CLI pin before bundling.
 
 See [commands](commands.md), [service storage and local API](service-storage.md), and

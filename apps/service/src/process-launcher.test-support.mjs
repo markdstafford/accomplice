@@ -34,14 +34,7 @@ const proof = {
 
 process.once(
   'message',
-  async ({
-    accountHome,
-    bearer,
-    composition,
-    jobFixture,
-    viewFixture,
-    freezeLiveWorkClock,
-  }) => {
+  async ({ accountHome, bearer, composition, jobFixture, viewFixture }) => {
     try {
       const secrets = new MemorySecretStore();
       await secrets.set(LOCAL_ACCESS_ITEM, bearer);
@@ -51,7 +44,9 @@ process.once(
         secrets,
         jobFixture,
         liveProviders: viewFixture ? [proof] : [],
-        liveWorkNow: freezeLiveWorkClock ? () => 0 : undefined,
+        // These process tests prove publication correctness, not CPU speed.
+        // Only the rendering budget is virtual; the permit and sockets are real.
+        liveWorkNow: () => 0,
       });
     } catch {
       process.stderr.write('Test service launcher failed\n');

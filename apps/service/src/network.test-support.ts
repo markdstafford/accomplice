@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
-import { setTimeout as sleep } from 'node:timers/promises';
+import { waitFor } from './wait-for.test-support.js';
+
+export const serviceStateDeadlineMs = 10_000;
 
 export async function openPort() {
   const server = createServer();
@@ -27,25 +29,13 @@ export async function freePort(): Promise<number> {
   return server.port;
 }
 
-export async function poll<T>(
-  fn: () => Promise<T | undefined>,
-  timeout = 4000,
-): Promise<T> {
-  const start = Date.now();
-  while (Date.now() - start < timeout) {
-    const result = await fn();
-    if (result !== undefined) return result;
-    await sleep(25);
-  }
-  throw new Error('Service did not reach the expected state in time');
-}
-
 export function requester(port: number, bearer?: string) {
   return async (
     path: string,
     method = 'GET',
     data?: unknown,
     identity: string = randomUUID(),
+    signal?: AbortSignal,
   ) => {
     const headers: Record<string, string> = {};
     if (bearer) headers.authorization = `Bearer ${bearer}`;
@@ -59,7 +49,7 @@ export function requester(port: number, bearer?: string) {
       method,
       headers,
       body: data === undefined ? null : JSON.stringify(data),
-      signal: AbortSignal.timeout(1000),
+      signal: signal ?? AbortSignal.timeout(serviceStateDeadlineMs),
     });
     const body = await response.text();
     if (bearer && body.includes(bearer))
@@ -77,13 +67,33 @@ export function waitForHealth(
   request: ReturnType<typeof requester>,
   status: 'starting' | 'ready',
 ) {
-  return poll(async () => {
-    const response = await request('/health').catch((error: unknown) => {
-      if (error instanceof TypeError) return undefined; // Not listening yet.
-      throw error;
-    });
-    return response?.status === 200 && response.json().status === status
-      ? response
-      : undefined;
-  });
+  return waitFor(
+    async (signal) => {
+      const response = await request(
+        '/health',
+        'GET',
+        undefined,
+        undefined,
+        signal,
+      ).catch((error: unknown) => {
+        if (connectionRefused(error)) return undefined; // Not listening yet.
+        throw error;
+      });
+      return response?.status === 200 && response.json().status === status
+        ? response
+        : undefined;
+    },
+    {
+      deadlineMs: serviceStateDeadlineMs,
+      intervalMs: 50,
+      description: `service health: ${status}`,
+    },
+  );
+}
+
+export function connectionRefused(error: unknown): boolean {
+  return (
+    error instanceof TypeError &&
+    (error.cause as NodeJS.ErrnoException | undefined)?.code === 'ECONNREFUSED'
+  );
 }

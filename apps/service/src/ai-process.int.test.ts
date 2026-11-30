@@ -8,7 +8,8 @@ import Sqlite from 'better-sqlite3';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { ApiError, createClient } from '@accomplice/sdk';
 import { aiTasks, type AiEmbeddingConflict } from '@accomplice/contract';
-import { openCommittedReader } from '@accomplice/store';
+import { ApplicationDatabase, openCommittedReader } from '@accomplice/store';
+import { sql } from 'drizzle-orm';
 import {
   tasks,
   defaultRoutes,
@@ -290,12 +291,14 @@ test('emitted service parks a fixture without an attempt, rotates and resumes, a
       status: 'building',
     },
   ]);
-  await vi.waitFor(() =>
-    expect(job()).toMatchObject({
-      state: 'blocked',
-      attempts: 0,
-      blocked_reason: 'needs-setup:route:grouping-judge',
-    }),
+  await vi.waitFor(
+    () =>
+      expect(job()).toMatchObject({
+        state: 'blocked',
+        attempts: 0,
+        blocked_reason: 'needs-setup:route:grouping-judge',
+      }),
+    { timeout: 5000, interval: 100 },
   );
   expect(
     db((sql) => sql.prepare('SELECT * FROM ai_job_resolutions').all()),
@@ -477,15 +480,20 @@ async function confirmation(
   throw new Error('Expected embedding confirmation');
 }
 test('space confirmation is fenced by revisions; reactivation uses a fresh revision and never accepts old results', async () => {
+  // Seed the serving space before starting the service. Once ready, the
+  // worker owns all writes, including deferred embedding reconciliation.
+  const setup = new ApplicationDatabase(join(directory, 'db.sqlite'));
+  try {
+    setup.migrate();
+    setup.transaction(({ db }) =>
+      db.run(sql`UPDATE embedding_spaces SET status = 'serving'
+        WHERE id = 'space:default-f16'`),
+    );
+  } finally {
+    setup.close();
+  }
   const server = await launch(),
     { client } = server;
-  db(
-    (db) =>
-      db.exec(
-        "UPDATE embedding_spaces SET status='serving' WHERE id='space:default-f16'",
-      ),
-    false,
-  );
   const local = (name: string, dimension: number) => ({
     name,
     kind: 'embedding' as const,

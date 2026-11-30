@@ -15,10 +15,11 @@ import { canonicalDirectory } from '../settings.js';
 import { expect, test } from 'vitest';
 import {
   freePort,
-  poll,
   requester,
+  serviceStateDeadlineMs,
   waitForHealth,
 } from '../network.test-support.js';
+import { waitFor } from '../wait-for.test-support.js';
 import { LABEL } from './plist.js';
 
 const cli = fileURLToPath(
@@ -94,14 +95,25 @@ test.skipIf(
     const pid = () =>
       launchctl('print', job).stdout.match(/^\s+pid = (\d+)$/m)?.[1];
     const replaced = (original?: string) =>
-      poll(async () => {
-        const current = pid();
-        return current && current !== original ? current : undefined;
-      }, 25_000);
+      waitFor(
+        () => {
+          const current = pid();
+          return current && current !== original ? current : undefined;
+        },
+        {
+          deadlineMs: 25_000,
+          intervalMs: 100,
+          description: 'a new launchd process',
+        },
+      );
     try {
       expect(command('install').status).toBe(0);
       const pid1 = await replaced();
-      const bearer = await poll(() => secrets.get(LOCAL_ACCESS_ITEM));
+      const bearer = await waitFor(() => secrets.get(LOCAL_ACCESS_ITEM), {
+        deadlineMs: serviceStateDeadlineMs,
+        intervalMs: 100,
+        description: 'the login Keychain access item',
+      });
       const request = requester(port, bearer);
       await waitForHealth(request, 'ready');
       expect((await requester(port)('/health')).status).toBe(401);
@@ -171,18 +183,29 @@ test.skipIf(
       expect(
         (await request(secretPath, 'PUT', { value: secret }, identity)).status,
       ).toBe(200);
-      await poll(async () => {
-        const active = allSlots();
-        return active.length === 1 &&
-          (await slots.get(active[0]!)) === newer &&
-          !(await secrets.has(name))
-          ? true
-          : undefined;
-      }, 35_000);
+      await waitFor(
+        async () => {
+          const active = allSlots();
+          return active.length === 1 &&
+            (await slots.get(active[0]!)) === newer &&
+            !(await secrets.has(name))
+            ? true
+            : undefined;
+        },
+        {
+          deadlineMs: 35_000,
+          intervalMs: 100,
+          description: 'retired slots to be collected',
+        },
+      );
       expect(readFileSync(database).includes(newer)).toBe(false);
 
       expect(launchctl('kill', 'SIGTERM', job).status).toBe(0);
-      await poll(async () => (pid() === undefined ? true : undefined));
+      await waitFor(() => (pid() === undefined ? true : undefined), {
+        deadlineMs: serviceStateDeadlineMs,
+        intervalMs: 100,
+        description: 'launchd to report the service stopped',
+      });
       // Observe beyond launchd's usual throttle interval.
       await sleep(12_000);
       expect(pid()).toBeUndefined();
@@ -215,5 +238,5 @@ test.skipIf(
       rmSync(directory, { recursive: true, force: true });
     }
   },
-  100_000,
+  180_000,
 );

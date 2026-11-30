@@ -37,11 +37,14 @@
   new head from the current denial set. This is recovery, not successful replay
   of the original withdrawal and ordinary rows. The rejection log alone does
   not distinguish deadline expiry from other `not-replayable` causes.
-- The partial-replay test freezes only the transport work clock through the
-  emitted test launcher on both launches. It derives frame positions from the
+- The loopback integration tests freeze only the transport work clock through the
+  emitted test launcher, including the 16-stream test. They still use real sockets
+  and a real publication permit, including the 250 ms writer wait assertion.
+  The partial-replay test derives frame positions from the
   retained log, not the SSE events, and rejects snapshot recovery outright.
   `live/transport.test.ts` separately drives the clock to the deadline after
-  rendering and checks that the socket gets only the rejection. A subsequent
+  rendering and checks that the socket gets only the rejection; a snapshot that
+  reaches the same deadline emits no bytes. A subsequent
   subscription at the replacement snapshot's marker shows the recovery shape.
   This forced outcome does not establish what caused the original CI failure.
 - For snapshot 503s, check the preceding `snapshot_work_budget_exceeded` or

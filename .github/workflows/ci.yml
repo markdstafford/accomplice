@@ -116,16 +116,30 @@ jobs:
           NX_HEAD: ${{ steps.comparison.outputs.head }}
         shell: bash
         run: |
-          pnpm nx affected -t build lint typecheck test
+          pnpm nx affected -t build lint typecheck
+          pnpm nx affected -t test -c unit
           projects=$(pnpm nx show projects --affected --json)
           boundary_selected=$(node tools/project-selected.mjs boundary-check <<< "$projects")
           if [[ "$boundary_selected" != true ]]; then
-            pnpm nx run boundary-check:test
+            pnpm nx run boundary-check:test:unit
           fi
 
       - name: Common checks on main
         if: github.event_name == 'push'
-        run: pnpm nx run-many -t build lint typecheck test
+        run: |
+          pnpm nx run-many -t build lint typecheck
+          pnpm nx run-many -t test -c unit
+
+      - name: Integration tests on pull requests
+        if: github.event_name == 'pull_request'
+        env:
+          NX_BASE: ${{ steps.comparison.outputs.base }}
+          NX_HEAD: ${{ steps.comparison.outputs.head }}
+        run: pnpm nx affected -t test -c integration --parallel=1 --skip-nx-cache
+
+      - name: Integration tests on main
+        if: github.event_name == 'push'
+        run: pnpm nx run-many -t test -c integration --parallel=1 --skip-nx-cache
 
   native:
     name: macOS native checks
@@ -146,8 +160,10 @@ jobs:
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - name: Verify native SQLite, service boot, and launch plist
-        run: pnpm nx run-many -t test -p @accomplice/store @accomplice/service
+      - name: Check native SQLite and launch plist
+        run: pnpm nx run-many -t test -c unit -p @accomplice/store @accomplice/service
+      - name: Check service integration on macOS
+        run: pnpm nx run @accomplice/service:test:integration --parallel=1 --skip-nx-cache
 
       - name: Select native checks
         id: select

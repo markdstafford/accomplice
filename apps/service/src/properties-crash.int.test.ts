@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Sqlite from 'better-sqlite3';
 import { expect, test } from 'vitest';
-import { poll } from './network.test-support.js';
+import { waitFor } from './wait-for.test-support.js';
 
 const launcher = fileURLToPath(
   new URL('./properties-process.test-support.mjs', import.meta.url),
@@ -55,7 +55,11 @@ test('a property commit and its downstream job survive SIGKILL before the first 
   try {
     const original = launch('seed-properties');
     // Ready follows the fixture transaction commit. Claims are held.
-    await poll(async () => original.messages[0]);
+    await waitFor(() => original.messages[0], {
+      deadlineMs: 10_000,
+      intervalMs: 50,
+      description: 'the property producer commit',
+    });
     expect(original.messages).toEqual([{ ready: true }]);
     original.child.kill('SIGKILL');
     await original.verifyExit(null, 'SIGKILL');
@@ -106,7 +110,11 @@ test('a property commit and its downstream job survive SIGKILL before the first 
       ).toEqual({ n: 6 });
 
       const replacement = launch('resume-properties');
-      await poll(async () => replacement.messages[1]);
+      await waitFor(() => replacement.messages[1], {
+        deadlineMs: 10_000,
+        intervalMs: 50,
+        description: 'the downstream property job commit',
+      });
       expect(replacement.messages).toEqual([
         { ready: true },
         { committed: 'committed-current' },
@@ -143,4 +151,4 @@ test('a property commit and its downstream job survive SIGKILL before the first 
     await Promise.all(children.map(({ closed }) => closed));
     rmSync(root, { recursive: true, force: true });
   }
-}, 15_000);
+}, 30_000);

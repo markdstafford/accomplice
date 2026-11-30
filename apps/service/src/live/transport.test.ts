@@ -14,7 +14,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { mutateScratch, registerScratch } from '../dev/scratch/actions.js';
 import { scratchProvider } from '../dev/scratch/provider.js';
 import { decodeMarker } from './marker.js';
-import { PublicationPermit } from './permit.js';
+import { PublicationPermit, PublicationUnavailable } from './permit.js';
 import { LiveProviders } from './providers.js';
 import { LiveTransport } from './transport.js';
 
@@ -75,6 +75,8 @@ beforeEach(() => {
     new LiveProviders([scratchProvider]),
     2,
     log,
+    undefined,
+    () => 0,
   );
   writer.transaction((tx) =>
     mutateScratch(tx, {
@@ -150,6 +152,36 @@ test('backpressure closes the socket without admitting subsequent content', asyn
   expect(log.warn).toHaveBeenCalledWith(
     { code: 'stream_backpressure' },
     expect.any(String),
+  );
+});
+
+test('a snapshot reaching the work deadline emits no bytes', async () => {
+  let now = 0;
+  const delayed: CommittedReader = {
+    readCommitted(fn) {
+      const result = reader.readCommitted(fn);
+      now = 25;
+      return result;
+    },
+    close: () => reader.close(),
+  };
+  transport = new LiveTransport(
+    delayed,
+    new PublicationPermit(),
+    new LiveProviders([scratchProvider]),
+    2,
+    log,
+    undefined,
+    () => now,
+  );
+  const snapshot = new SocketResponse();
+  await expect(transport.snapshot('scratch', snapshot.reply())).rejects.toThrow(
+    PublicationUnavailable,
+  );
+  expect(snapshot.bytes).toEqual([]);
+  expect(log.warn).toHaveBeenCalledWith(
+    { code: 'snapshot_work_budget_exceeded' },
+    'snapshot not admitted',
   );
 });
 

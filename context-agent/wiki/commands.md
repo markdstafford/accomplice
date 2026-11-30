@@ -20,8 +20,10 @@ Remove that file when done.
 
 ```sh
 pnpm nx show projects --affected --base="$BASE" --head="$HEAD" --json
-pnpm nx affected -t build lint typecheck test --base="$BASE" --head="$HEAD"
-pnpm nx run boundary-check:test
+pnpm nx affected -t build lint typecheck --base="$BASE" --head="$HEAD"
+pnpm nx affected -t test -c unit --base="$BASE" --head="$HEAD"
+pnpm nx run boundary-check:test:unit
+pnpm nx affected -t test -c integration --base="$BASE" --head="$HEAD" --parallel=1 --skip-nx-cache
 ```
 
 PR CI checks the comparison from `nrwl/nx-set-shas`, with a PR merge-base fallback, and
@@ -30,6 +32,50 @@ set. Common CI runs migration generation before affected selection, even for hig
 schema changes. The macOS job runs backend tests including `plutil -lint`, shares the comparison,
 and skips Rust setup unless Nx selects the Mac project. The initial push with no previous main
 commit runs Rust checks directly.
+
+### CI-like tests
+
+Run both phases, uncached, in the order CI uses. Nx runs one integration target at a time,
+and Vitest runs one integration file at a time within each target. The integration reporter
+logs individual tests that take over one second. Use this mode before signing off on
+integration changes; an unfiltered `pnpm test` can still run units alongside integration work.
+
+```sh
+export NX_DAEMON=false
+pnpm nx run-many -t test -c unit --skip-nx-cache &&
+  pnpm nx run-many -t test -c integration --parallel=1 --skip-nx-cache
+# Service only, with its build prerequisites:
+pnpm nx run @accomplice/service:test:integration --parallel=1 --skip-nx-cache
+```
+
+For more contention on a fast machine, run the service phase under a controlled number of
+CPU burners. This is a local stress test, not an emulation of the GitHub runner's timing.
+Set `LOAD_WORKERS` to adjust the load (default: two workers). Run this Bash snippet from
+the repository root:
+
+```bash
+(
+  workers=()
+  trap 'for pid in "${workers[@]}"; do kill "$pid" 2>/dev/null || :; done; wait' EXIT
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  for ((i=0; i<${LOAD_WORKERS:-2}; i++)); do
+    yes >/dev/null & workers+=("$!")
+  done
+  NX_DAEMON=false pnpm nx run @accomplice/service:test:integration --parallel=1 --skip-nx-cache
+)
+```
+
+The service phase needs a runner that permits IPv4 loopback binds. For issue #40, collect
+five consecutive full CI runs without reruns and record the slow cases from the integration
+logs on main. A green local run is not a substitute for the hosted streak.
+
+Local baseline (2026-11-29, arm64 macOS): the workspace unit phase and all package integration
+tests passed. With ten CPU burners, 45 service integration tests passed, the GUI check skipped,
+and 15 tests stopped at `listen EPERM` before binding. The slowest completed cases were the
+12-place Slack import/restart (31.1 s), directory due-date recovery/reconnect (10.6 s), and
+directory stale-profile fencing (9.6 s). The 500-input sqlite-vec case took 0.31 s in a
+focused run. These are local measurements; the five-run hosted check is still outstanding.
 
 ## Per-user service
 
@@ -245,7 +291,7 @@ pnpm nx run @accomplice/mac:test
 ```
 
 AI protocol tests inject fetch and never contact a provider. The emitted-service
-fixture in `ai-process.test.ts` uses the same database worker and Fastify route
+fixture in `ai-process.int.test.ts` uses the same database worker and Fastify route
 catalog as the service, without a TCP bind. The independent service loopback
 suite and native bundle still need their usual runner conditions.
 

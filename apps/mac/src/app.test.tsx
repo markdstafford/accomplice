@@ -172,12 +172,12 @@ test('renders the committed TanStack Query entry while sharing that client with 
   expect(cache.getQueryData(motionKey)).toBeUndefined();
 });
 
-test('packaged composition without transport fails closed but still receives the native Settings event', async () => {
+test('deliberately unconfigured composition without transport fails closed but still receives the native Settings event', async () => {
   const service = new Fixture();
+  const browserFetch = vi.fn();
+  vi.stubGlobal('fetch', browserFetch);
   await mount(service, false);
   expect(host.textContent).toContain('no native service transport');
-  expect(service.info).not.toHaveBeenCalled();
-  expect(service.calls).toHaveLength(0);
   await act(async () => {
     service.menu?.();
   });
@@ -188,7 +188,27 @@ test('packaged composition without transport fails closed but still receives the
     'Appearance',
   );
   expect(radio('slide').matches(':disabled')).toBe(true);
+  expect(service.info).not.toHaveBeenCalled();
+  expect(service.start).not.toHaveBeenCalled();
+  expect(service.calls).toHaveLength(0);
+  expect(browserFetch).not.toHaveBeenCalled();
 });
+
+test.each(['invalid-port', 'conflicting-port'])(
+  'typed settings failure %s shows Retry without touching HTTP or the supervisor',
+  async (reason) => {
+    const service = new Fixture();
+    service.info.mockRejectedValue(reason);
+    await mount(service);
+    expect(host.textContent).toContain('Accomplice service is unavailable.');
+    expect(host.textContent).not.toContain('no native service transport');
+    await act(async () => button('Retry').click());
+    await tick();
+    expect(service.info).toHaveBeenCalledTimes(2);
+    expect(service.start).not.toHaveBeenCalled();
+    expect(service.calls).toHaveLength(0);
+  },
+);
 
 test('holds back markup and effects on initial load, sleep and resume, using the acknowledged marker', async () => {
   const service = new Fixture();

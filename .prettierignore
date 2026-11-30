@@ -5,6 +5,9 @@ AGENTS.md
 CLAUDE.md
 /README.md
 
+# Keep vendored upstream files in their original format.
+apps/mac/src-tauri/vendor/
+
 # Generated, locked, or sensitive local data.
 .nx/
 data/

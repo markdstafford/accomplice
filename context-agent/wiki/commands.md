@@ -118,17 +118,19 @@ test -z "$(git status --porcelain --untracked-files=all -- packages/store/migrat
 ## Native (macOS only)
 
 Install Xcode command-line tools and `rustup`. Rustup selects the pinned toolchain in
-`apps/mac/src-tauri`, including `rustfmt` and `clippy`. Verified from the workspace root:
+`apps/mac/src-tauri`, including `rustfmt` and `clippy`. From the workspace root:
 
 ```sh
 pnpm nx run @accomplice/mac:rust-check
 pnpm nx run @accomplice/mac:test
 ```
 
-The TypeScript suite uses an injected SDK fetch, not a real service or WebView. The
-Rust suite exercises sleep/wake notification registration with a local notification
-center, not real sleep/wake. Neither suite installs an agent. `rust-check` builds
-the web assets first, so it also works without an existing `apps/mac/dist`.
+The TypeScript suite uses fake fetch or simulated IPC, not a real service or WebView.
+The Rust suite uses a local notification center for sleep/wake and a mock WebView
+runtime for startup and ACL checks. `rust-check` builds the web assets first and runs
+the vendored plugin’s tests using the app’s lock. Its wire checks require IPv4 loopback
+binds; rerun on an unrestricted Mac if those fail with `EPERM`. Neither suite installs
+an agent or proves transport in the bundle.
 
 Install the pinned Tauri CLI for both development and bundling:
 
@@ -147,13 +149,26 @@ pnpm nx run @accomplice/mac:bundle
 open apps/mac/src-tauri/target/release/bundle/macos/Accomplice.app
 ```
 
-`mac:bundle` is verified to build the `.app` with an ad-hoc signature and no
-Developer ID signing. This verifies the build, not the app's launch or live
-stream. Until [issue #30](../decisions/client-transport.md) adds native transport,
-the dev app and bundle show “This build has no native service transport.”
-Issue #30 also owns the disposable GUI smoke test and bundled transport proof.
-The installed agent’s captured port is authoritative when its plist exists;
-reopen the window after editing it.
+The output of `mac:bundle` has no Developer ID signature; the linker’s ad-hoc
+signature may remain. Normal dev and bundled builds use native HTTP for the
+resolved service origin. The installed agent’s captured port is authoritative
+when its plist exists. For invalid or conflicting settings the app opens with
+the unavailable state and no HTTP access. Correct the settings and relaunch;
+Retry cannot change the origin resolved at launch.
+
+If a resolved origin cannot be registered as a runtime capability, the app
+exits without a window or Finder alert. To capture the diagnostic and exit
+status, execute the bundle’s binary from the workspace root:
+
+```sh
+apps/mac/src-tauri/target/release/bundle/macos/Accomplice.app/Contents/MacOS/accomplice-mac
+printf 'exit status: %s\n' "$?"
+```
+
+The registration failure prints only `native-http-capability-registration-failed`
+to stderr and exits with status `1`. See the
+[transport decision](../decisions/client-transport.md) for unproven bundle and
+disposable-login checks.
 
 After editing the shared service settings source, regenerate its Rust and TypeScript modules:
 

@@ -3,10 +3,10 @@
 mod connection;
 mod local_service_settings;
 mod power;
+mod startup;
 
 use tauri::{
     menu::{MenuBuilder, MenuItem, SubmenuBuilder},
-    webview::{NewWindowResponse, WebviewWindowBuilder},
     Emitter, Manager, RunEvent,
 };
 
@@ -28,8 +28,16 @@ async fn open_slack_setup() -> Result<(), &'static str> {
     .map_err(|_| "browser-unavailable")?
 }
 
+// Generate the context once: on macOS this macro also embeds the Info.plist
+// symbol. Tests use the same capability manifest with the mock runtime.
+fn app_context<R: tauri::Runtime>() -> tauri::Context<R> {
+    tauri::generate_context!()
+}
+
 fn main() {
+    startup::install_capability_failure_hook();
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_http::init())
         .invoke_handler(tauri::generate_handler![
             connection::connection_info,
             connection::start_service,
@@ -65,28 +73,10 @@ fn main() {
             let connection = tauri::async_runtime::block_on(tauri::async_runtime::spawn_blocking(
                 connection::Connection::discover,
             ))?;
-            app.manage(connection);
-            let dev_url = app.config().build.dev_url.clone();
-            let window = &app.config().app.windows[0];
-            WebviewWindowBuilder::from_config(app, window)?
-                .on_navigation(move |url| {
-                    if !url.username().is_empty() || url.password().is_some() {
-                        return false;
-                    }
-                    if tauri::is_dev() {
-                        if let Some(dev_url) = &dev_url {
-                            return url.origin() == dev_url.origin();
-                        }
-                    }
-                    url.scheme() == "tauri"
-                        && url.host_str() == Some("localhost")
-                        && url.port().is_none()
-                })
-                .on_new_window(|_, _| NewWindowResponse::Deny)
-                .build()?;
+            startup::open_main(app, connection, |capability| app.add_capability(capability))?;
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(app_context())
         .expect("failed to build Accomplice");
     let mut power = None;
     app.run(move |handle, event| match event {

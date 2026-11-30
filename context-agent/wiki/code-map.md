@@ -94,8 +94,13 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `apps/mac/src-tauri` builds the main WebView after resolving the service origin.
   `src/connection/settings.rs` reads the account's installed launch-agent plist and the optional
   explicit port. `keychain.rs` reads the reserved item, `supervisor.rs` handles non-forcing
-  kickstart and coalescing, and `mod.rs` exposes the two main-window-only commands. `main.rs`
-  owns window navigation and the native menu; Settings emits `open-settings`.
+  kickstart and coalescing, and `mod.rs` exposes the two main-window-only commands.
+  `src/startup.rs` adds the exact-origin HTTP capability to the local main window (if settings
+  resolved) before creating it; it owns the navigation and new-window restrictions.
+  `src/main.rs` initializes the HTTP plugin and the native menu; Settings emits `open-settings`.
+  `vendor/tauri-plugin-http/src/commands.rs` builds and sanitizes the native request and owns
+  cancelable request/body resources. The pinned crate is patched in-tree; its own tests run
+  in `rust-check` using the app’s Cargo lock.
   The separate `open_slack_setup` command opens only Slack’s fixed create-app destination.
   `src/power.rs` observes system sleep and wake through `NSWorkspace` and emits
   `service-power` (`will-sleep` or `did-wake`) only to the main WebView; it unregisters on exit.
@@ -106,8 +111,10 @@ by private workspace manifests. This is inferred package metadata, not a configu
   It logs only the event code, bounded readiness timing, or an approved resnapshot
   reason, never input data. `native.ts` wraps the pinned Tauri
   shell's fixed commands and two events. `app.tsx` passes the injected fetch to the
-  controller and subscribes to the native events. `main.tsx` supplies no production
-  transport; #30 owns the [plugin and proof](../decisions/client-transport.md).
+  controller and subscribes to the native events. `main.tsx` injects
+  `connection/native-http.ts`, which adapts the pinned plugin fetch for REST and SSE and
+  handles the abort handoff from response headers to body reads. It never falls back to
+  browser fetch. See [the transport decision and proof status](../decisions/client-transport.md).
 - `apps/mac/src/live/cache.ts` configures the app's TanStack QueryClient for passive
   view and motion entries. `use-live-view.ts` owns the subscription, cache writes,
   and SDK holdback. The render hook reads the committed projection directly from

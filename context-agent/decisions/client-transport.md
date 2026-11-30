@@ -6,77 +6,91 @@ superseded_by: null
 
 # Mac client transport
 
-**Decision:** Build #5 against an injected SDK fetch now; ship no production
-HTTP adapter until [#30](https://github.com/markdstafford/accomplice/issues/30)
-wires the native plugin and passes the unsigned-bundle and disposable-login checks.
+**Decision:** Use the Tauri HTTP plugin for SDK requests in `mac:dev` and the
+unsigned bundle. Enforce a single resolved IPv4 service origin in the native
+main-window capability. Transport wiring is not the bundle proof for
+[#30](https://github.com/markdstafford/accomplice/issues/30).
 
 **Rationale:**
-- Tauri and its CLI are pinned to 2.13.0. Only the main window can invoke the
-  fixed local connection commands. The separate Slack setup command opens
-  only the fixed Slack app-creation URL; it does not provide HTTP transport. The native shell resolves the origin once from
-  the account’s launch-agent plist and optional environment override. It
-  never reads a bearer for invalid or conflicting port settings.
-- The native and service settings use generated modules checked in beside
-  their consumers. This keeps the same configuration source without coupling
-  the Mac and service projects or needing code generation during a build.
-- The bundle and fixed Vite dev server share `connect-src ipc://localhost`.
-  There is no static HTTP permission. The native command opens the user’s
-  default (normally login) Keychain and queries only the reserved generic
-  password; it does not change the item's ACL.
-- The owner moved the transport wiring, bundle proof, and disposable-login
-  smoke test to #30. The client now exercises the real SDK with fake fetch
-  and native events in Vitest. `main.tsx` supplies no fetch; the controller
-  fails closed without reading Keychain or requesting launchctl. There is
-  no WebView fetch fallback.
+- `@tauri-apps/plugin-http` and the Rust `tauri-plugin-http` are both exactly
+  `2.9.0`; the JS lock also resolves `@tauri-apps/api` to `2.13.0`. Tauri and
+  its CLI are `2.13.0`, and the locked plugin uses reqwest `0.12.28`. The Rust
+  build uses the patched distribution under `apps/mac/src-tauri/vendor/`
+  directly, not an unpatched registry dependency.
+- The pinned crate has no supported post-injection hook. The native request
+  builder strips all Origin values after the plugin's normal WebView Origin
+  injection, discards caller Host values, and preserves the SDK's Authorization,
+  Content-Type, and Idempotency-Key. Reqwest derives the nondefault Host; for
+  HTTP port 80 the native builder derives the explicit authority the service
+  guard requires, because the URL parser elides the default port. The native
+  client uses `Policy::none()` and `no_proxy()` regardless of IPC options or
+  environment. No `unsafe-headers`, cookie store, system proxy, or tracing
+  feature is used.
+- Startup uses the existing stored settings resolution for both connection
+  info and the dynamic HTTP capability. Its local `main` window permission
+  scopes only the fetch command to that exact origin across paths; send, read,
+  and the two cancel commands use window-local resource IDs. A normalized
+  empty port in the HTTP URLPattern represents only HTTP port 80. No static
+  capabilities grant HTTP. Invalid/conflicting settings leave the window
+  available for guidance and Retry but no grant, credential read, or kickstart.
+  Failure to register a resolved origin exits before creating the window.
+  Tauri 2.13 unwraps ACL resolution internally. A thread-local startup guard
+  routes a registration panic to the fixed diagnostic without suppressing
+  diagnostics for unrelated panics.
+- The JS adapter delegates to the pinned fetch and carries a per-request
+  abort signal to it. It releases a response when headers win the abort race
+  and detaches the caller signal on EOF or cancellation. Native body reads keep
+  only a chunk in flight. The patched resource wakes a pending read on cancel
+  so it releases the response rather than keeping an SSE connection open.
+  Controller startup, recovery, and SDK replay are unchanged. The no-fetch
+  guard remains for deliberately unconfigured compositions only.
 
-**Constraints:** The service must keep its existing peer, Host, bearer and
-Origin guards. The selected HTTP plugin must be pinned and strip Origin **after**
-its automatic header injection, leave Host to the native client, preserve the
-SDK’s headers, and disable redirects and proxies. Register only the resolved
-origin and main window through the runtime capability API before creating the
-WebView. Do not count unit tests or compilation as a transport proof.
+**Constraints:** The service's peer, Host, bearer, and Origin guards are
+unchanged. Vite and the packaged WebView retain `connect-src ipc://localhost`,
+with HMR disabled; navigation and new-window restrictions are unchanged. The
+existing Keychain command reads only the reserved item using normal per-item
+authorization. No proof code ships in the app.
 
-**Rejected:** Direct WebView fetch with CORS, broad/static HTTP access, or a
-plaintext Keychain fallback.
+**Rejected:** Direct WebView fetch with CORS, broad/static HTTP access, a
+plaintext Keychain fallback, or trusting caller options for redirects and proxies.
 
-## What #5 verifies
+## Verification
 
-- Vitest exercises the controller, SDK replays, DOM holdback, keyboard
-  selection and Appearance, including synthetic sleep and wake.
-- Locked Clippy and Cargo tests exercise the native adapter, including
-  sleep/wake delivery on a local notification center. They do not demonstrate
-  actual system sleep or real Keychain authorization.
-- No plugin version, header handling, runtime HTTP scope, or bundle transport
-  evidence exists yet. The loopback/GUI restrictions and unavailable registry
-  are why this verification is assigned to #30.
+- The Mac Vitest suite exercises the production entry through the SDK and the
+  pinned JS plugin with simulated IPC. It also checks the no-transport guard,
+  typed settings errors and Retry, incremental delivery, and cancellation
+  before and after headers. This does not launch a WebView or contact a service.
+- In this Apple Silicon macOS build run, the uncached Mac suite passed 61
+  tests, the SDK suite passed 11, and the focused service app/guard suite
+  passed 11. Mac lint and type checks passed.
+- The native check built the Web assets, passed formatting and locked Clippy,
+  passed all 10 app tests (including real Tauri mock-runtime IPC scope,
+  unresolved settings, and forced registration-failure exit), and passed 14
+  patched plugin tests, including the actual request builder's final headers.
+  The three startup tests also passed with Tauri's packaged custom-protocol
+  feature.
+- Reviewer verification on a Mac with IPv4 loopback enabled passed both
+  native wire tests: the client derived Host from the destination, did not
+  follow redirects or contact the configured proxy, and closed the same
+  response on cancellation. After the test server set accepted sockets to
+  blocking mode, the cancellation test passed five consecutive runs and
+  still failed when the native cancellation wake was removed.
+- `pnpm nx run mac:bundle --skip-nx-cache` built the unsigned `Accomplice.app`.
+  The bundle retained the linker's ad-hoc signature and had no team identifier.
+  Compilation is not launch, ingress, or smoke evidence.
+- Not run: owner-assisted unsigned-bundle transport proof, normal `mac:dev`
+  smoke, normal unsigned-bundle smoke, and the synthetic ordinary-departure
+  motion matrix. This run did not have an owner-assisted disposable GUI login.
 
-## Required in #30 before enabling production transport
+## Proof still required for #30
 
-On a network-enabled Mac in a disposable GUI account, pin and inspect the
-plugin. Patch the native post-injection request path if there is no suitable
-hook. Test the final headers, including an attempted caller-supplied Origin.
-Build the unsigned app and use a registered, Keychain-backed fixture service on
-a nondefault port to verify all of the following:
+Use the [approved bundle proof and smoke plan](../../context-human/specs/feature-mac-client-native-http-transport.md#testing-plan)
+in a disposable macOS GUI login with synthetic scratch data and the existing
+Keychain-mode development agent on a nondefault port. Do not substitute Vitest,
+a debug WebView, compilation, or cached results.
 
-- The app can read the service-created item with normal per-item permission.
-- The service sees no Origin header and returns `200` for both authorized
-  `/health` and `/v1/stream`. Record only the status and header presence.
-- One scratch frame arrives before the response closes, and abort closes it.
-- A direct plugin call without the bearer to a listening server on another
-  loopback port is rejected before any request reaches that server.
-- Direct WebView fetch to the service is blocked by CSP and native IPC works.
-
-Record the actual plugin version, header handling and observations here.
-If the plugin fails these checks, bring a revised transport decision to review
-before continuing. Do not loosen the service guards or WebView policy.
-
-The frozen #5 spec still describes the original end-to-end acceptance. The
-owner moved execution of the
-[Mac smoke plan](../../context-human/specs/feature-mac-client-live-view.md#testing-plan)
-to #30, not the acceptance criteria themselves. After proving transport,
-record stopped-agent startup and missing-agent Retry, fixture-off behavior,
-mutation-to-render timing and snapshot parity, sleep/wake holdback and forced
-resnapshot, and settings persistence. Check enter, ordinary leave, move and
-Reduce Motion for each style; use synthetic `left` frames for ordinary
-departures, since Scratch hide is a withdrawal. None of these native
-observations is claimed by the fake-fetch suite.
+Record the tested revision and environment, separately for bundle ingress,
+transport closure/scope/CSP, and smoke in each mode. For ingress record only the
+endpoint label, observed HTTP status, and Origin presence; keep listener counts,
+closure, and bounded timings separate. Do not log the bearer, request details,
+or user data. Until the proof passes, #30 remains incomplete and #24 is blocked.

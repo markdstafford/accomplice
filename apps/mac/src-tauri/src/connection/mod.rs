@@ -31,11 +31,19 @@ impl Connection {
     pub fn discover() -> Self {
         // SAFETY: geteuid takes no arguments and has no safety preconditions.
         let uid = unsafe { libc::geteuid() };
+        Self::new(settings::system_origin(uid), uid)
+    }
+
+    pub(crate) fn new(base_url: Result<String, NativeError>, uid: libc::uid_t) -> Self {
         Self {
-            base_url: settings::system_origin(uid),
+            base_url,
             starts: Arc::default(),
             uid,
         }
+    }
+
+    pub(crate) fn origin(&self) -> Result<&str, NativeError> {
+        self.base_url.as_deref().map_err(|error| *error)
     }
 }
 
@@ -50,7 +58,7 @@ pub struct ConnectionInfo {
 pub async fn connection_info(
     connection: State<'_, Connection>,
 ) -> Result<ConnectionInfo, NativeError> {
-    let base_url = connection.base_url.clone()?;
+    let base_url = connection.origin()?.to_owned();
     spawn_blocking(move || {
         Ok(ConnectionInfo {
             base_url,
@@ -63,7 +71,7 @@ pub async fn connection_info(
 
 #[tauri::command]
 pub async fn start_service(connection: State<'_, Connection>) -> Result<(), NativeError> {
-    connection.base_url.as_ref().map_err(|error| *error)?;
+    connection.origin()?;
     let uid = connection.uid;
     let starts = connection.starts.clone();
     spawn_blocking(move || starts.kickstart(uid))

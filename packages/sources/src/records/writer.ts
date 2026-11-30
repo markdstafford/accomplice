@@ -1,6 +1,6 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { randomUUID } from 'node:crypto';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Enqueue, Jobs } from '@accomplice/jobs';
 import type { Properties } from '@accomplice/properties';
 import type {
@@ -25,13 +25,21 @@ import {
   type SourceVersion,
 } from './types.js';
 import { sourceReferences } from './references.js';
-import { evidenceInput, evidenceRecord, sourceEvidence } from './evidence.js';
+import {
+  evidenceInput,
+  evidenceMaterial,
+  evidenceRecord,
+  sourceAccountAccess,
+  sourceEvidence,
+  sourceEvidenceObservations,
+} from './evidence.js';
 import {
   sourceAccounts,
   sourceActivities,
   sourceMessages,
   sourcePlaceAccess,
   sourcePlaces,
+  sourceStreamVersions,
   sourceWorkItems,
 } from './tables.js';
 
@@ -49,6 +57,15 @@ const changes = ['new', 'edited', 'deleted', 'access-changed'] as const;
 const material = (kind: Kind, id: string) => `source-${kind}:${id}`;
 export const placeMaterial = (place: RecordIdentity) =>
   `source-place-access:${encodeURIComponent(place.sourceId)}:${encodeURIComponent(place.identifier)}`;
+export const streamMaterial = (
+  sourceId: string,
+  place: string,
+  stream: string,
+) =>
+  `source-stream:${encodeURIComponent(sourceId)}:${encodeURIComponent(place)}:${encodeURIComponent(stream)}`;
+const replyCollection = 'reply-behavior';
+export const replyCollectionMaterial = (place: RecordIdentity) =>
+  streamMaterial(place.sourceId, place.identifier, replyCollection);
 const observation = (v: MessageVersion) =>
   'observation' in v ? (v.observation ?? null) : null;
 const provided = <T>(
@@ -222,7 +239,71 @@ export function readWorkItemWithEvidence(
   );
 }
 
+export type RecordProjectionChange =
+  | { kind: Kind; id: string; change: Change }
+  | { kind: 'reply-collection'; place: RecordIdentity }
+  | {
+      kind: 'place-access';
+      place: RecordIdentity;
+      viewer: string;
+      visible: boolean;
+      scopedEvidence: readonly string[];
+    }
+  | { kind: 'account-access'; id: string; viewer: string; visible: boolean }
+  | {
+      kind: 'evidence';
+      id: string;
+      previous: string | null;
+      fact: z.output<typeof evidenceInput>;
+    };
 export class CommonRecords {
+  readonly #projections: ((
+    tx: DatabaseTransaction,
+    change: RecordProjectionChange,
+  ) => void)[] = [];
+  onProjectionChange(
+    project: (tx: DatabaseTransaction, change: RecordProjectionChange) => void,
+  ): void {
+    this.#projections.push(project);
+  }
+  #project(tx: DatabaseTransaction, change: RecordProjectionChange): void {
+    for (const project of this.#projections) project(tx, change);
+  }
+  accountAccess(
+    tx: DatabaseTransaction,
+    id: string,
+    viewer: string,
+    visible: boolean,
+    version: SourceVersion,
+  ): void {
+    this.#atomic(tx, () => {
+      const key = and(
+        eq(sourceAccountAccess.accountId, id),
+        eq(sourceAccountAccess.viewer, viewer),
+      );
+      const previous = tx.db
+        .select()
+        .from(sourceAccountAccess)
+        .where(key)
+        .get();
+      if (
+        previous &&
+        compareSourceVersion(version, previous.sourceVersion) <= 0
+      )
+        return;
+      const row = { accountId: id, viewer, visible, sourceVersion: version };
+      tx.db
+        .insert(sourceAccountAccess)
+        .values(row)
+        .onConflictDoUpdate({
+          target: [sourceAccountAccess.accountId, sourceAccountAccess.viewer],
+          set: row,
+        })
+        .run();
+      if (previous?.visible !== visible)
+        this.#project(tx, { kind: 'account-access', id, viewer, visible });
+    });
+  }
   readonly #followers = new Map<
     Kind,
     ((id: string, change: Change) => Enqueue | undefined)[]
@@ -270,6 +351,7 @@ export class CommonRecords {
       subjectId: id,
       data: {},
     });
+    this.#project(tx, { kind, id, change });
     for (const follow of this.#followers.get(kind) ?? []) {
       const job = follow(id, change);
       if (job) this.jobs.enqueue(tx, job);
@@ -406,6 +488,12 @@ export class CommonRecords {
         .onConflictDoUpdate({ target: sourceMessages.id, set: row })
         .run();
       if (!same) {
+        this.#changeReplyCollection(
+          tx,
+          msg.place,
+          row.identifier,
+          row.parentId !== null || !!prior?.parentId,
+        );
         if (!equal(refs, priorRefs)) {
           tx.db
             .delete(sourceReferences)
@@ -426,6 +514,114 @@ export class CommonRecords {
       }
       return decodeMessage(row)!;
     });
+  }
+
+  readonly #replyChanges = new WeakMap<
+    DatabaseTransaction,
+    Map<
+      string,
+      {
+        place: RecordIdentity;
+        threaded: boolean;
+        roots: Set<string>;
+      }
+    >
+  >();
+
+  #changeReplyCollection(
+    tx: DatabaseTransaction,
+    place: RecordIdentity,
+    root: string,
+    threaded: boolean,
+  ) {
+    let places = this.#replyChanges.get(tx);
+    if (!places) {
+      const batch = new Map<
+        string,
+        { place: RecordIdentity; threaded: boolean; roots: Set<string> }
+      >();
+      places = batch;
+      this.#replyChanges.set(tx, batch);
+      this.db.beforeCommit(tx, () => {
+        for (const entry of batch.values()) {
+          const { sourceId, identifier } = entry.place;
+          if (!entry.threaded) {
+            const type = tx.db
+              .select({ type: sourcePlaces.type })
+              .from(sourcePlaces)
+              .where(find(sourcePlaces, entry.place))
+              .get()?.type;
+            if (type === 'channel' || type === 'private-channel') {
+              // Ordinary channel timelines cannot contribute. A known reply
+              // (even deleted) makes an edited root relevant to eligibility.
+              const rootWithReply = tx.db
+                .select({ id: sourceMessages.id })
+                .from(sourceMessages)
+                .where(
+                  and(
+                    eq(sourceMessages.sourceId, sourceId),
+                    eq(sourceMessages.placeId, identifier),
+                    inArray(sourceMessages.parentId, [...entry.roots]),
+                  ),
+                )
+                .limit(1)
+                .get();
+              if (!rootWithReply) continue;
+            }
+          }
+          const changed = tx.db
+            .update(sourceStreamVersions)
+            .set({ version: sql`${sourceStreamVersions.version} + 1` })
+            .where(
+              and(
+                eq(sourceStreamVersions.sourceId, sourceId),
+                eq(sourceStreamVersions.place, identifier),
+                eq(sourceStreamVersions.stream, replyCollection),
+              ),
+            )
+            .returning({ version: sourceStreamVersions.version })
+            .get();
+          if (changed)
+            this.properties.materialChanged(
+              tx,
+              replyCollectionMaterial(entry.place),
+              changed.version,
+            );
+          this.#project(tx, { kind: 'reply-collection', place: entry.place });
+        }
+        this.#replyChanges.delete(tx);
+      });
+    }
+    const key = JSON.stringify([place.sourceId, place.identifier]);
+    const entry = places.get(key) ?? {
+      place,
+      threaded: false,
+      roots: new Set<string>(),
+    };
+    entry.threaded ||= threaded;
+    if (!threaded) entry.roots.add(root);
+    places.set(key, entry);
+  }
+
+  /** Start keeping a place's reply collection clock once a consumer uses it. */
+  watchReplyCollection(tx: DatabaseTransaction, place: RecordIdentity): string {
+    const { sourceId, identifier } = place;
+    const ref = replyCollectionMaterial(place);
+    const inserted = tx.db
+      .insert(sourceStreamVersions)
+      .values({
+        sourceId,
+        place: identifier,
+        stream: replyCollection,
+        version: 1,
+      })
+      .onConflictDoNothing()
+      .run();
+    if (inserted.changes) {
+      this.properties.materialChanged(tx, ref, 1);
+      this.properties.materialAccessGained(tx, [ref]);
+    }
+    return ref;
   }
 
   account(
@@ -561,13 +757,30 @@ export class CommonRecords {
         .run();
       if (before?.visible === visible) return;
       const ref = placeMaterial(place);
+      const scoped = tx.db
+        .select({ id: sourceEvidence.id, assertion: sourceEvidence.assertion })
+        .from(sourceEvidence)
+        .where(
+          and(
+            sql`json_extract(${sourceEvidence.visibility}, '$.place.sourceId') = ${place.sourceId}`,
+            sql`json_extract(${sourceEvidence.visibility}, '$.place.identifier') = ${place.identifier}`,
+            sql`json_extract(${sourceEvidence.visibility}, '$.viewer') = ${viewer}`,
+            eq(sourceEvidence.current, true),
+          ),
+        )
+        .all()
+        .filter((fact) => fact.assertion.state === 'asserted')
+        .map((fact) => fact.id);
+      const materials = scoped.map(evidenceMaterial);
       const stored = tx.db
         .select()
         .from(sourcePlaces)
         .where(find(sourcePlaces, place))
         .get();
       if (visible) {
-        this.properties.materialAccessGained(tx, [ref]);
+        this.properties.materialAccessGained(tx, [ref, ...materials]);
+        for (const evidence of materials)
+          this.properties.materialChanged(tx, evidence, 1);
         // The permission epoch, not content snapshots, orders loss and regain.
         this.properties.materialChanged(tx, ref, 1);
         if (stored)
@@ -581,9 +794,16 @@ export class CommonRecords {
             place,
           );
       } else {
-        this.properties.materialAccessLost(tx, [ref]);
+        this.properties.materialAccessLost(tx, [ref, ...materials]);
         if (stored) this.#announce(tx, 'place', stored.id, 'access-changed');
       }
+      this.#project(tx, {
+        kind: 'place-access',
+        place,
+        viewer,
+        visible,
+        scopedEvidence: scoped,
+      });
     });
   }
 
@@ -692,11 +912,41 @@ export class CommonRecords {
         eq(sourceEvidence.current, true),
       );
       const before = tx.db.select().from(sourceEvidence).where(key).get();
-      if (
-        before &&
-        compareSourceVersion(next.sourceVersion, before.sourceVersion) <= 0
-      )
-        return;
+      if (before) {
+        const seen = tx.db
+          .select()
+          .from(sourceEvidenceObservations)
+          .where(eq(sourceEvidenceObservations.evidenceId, before.id))
+          .get();
+        if (
+          compareSourceVersion(
+            next.sourceVersion,
+            seen?.version ?? before.sourceVersion,
+          ) <= 0
+        )
+          return;
+        const stable = (assertion: typeof next.assertion) => {
+          if (assertion.state === 'asserted' && 'at' in assertion.value) {
+            return { ...assertion, value: { ...assertion.value, at: 0 } };
+          }
+          return assertion;
+        };
+        if (
+          equal(stable(next.assertion), stable(before.assertion)) &&
+          equal(next.visibility, before.visibility)
+        ) {
+          tx.db
+            .insert(sourceEvidenceObservations)
+            .values({ evidenceId: before.id, version: next.sourceVersion })
+            .onConflictDoUpdate({
+              target: sourceEvidenceObservations.evidenceId,
+              set: { version: next.sourceVersion },
+            })
+            .run();
+          return;
+        }
+        this.properties.materialAccessLost(tx, [evidenceMaterial(before.id)]);
+      }
       const id = randomUUID();
       tx.db.update(sourceEvidence).set({ current: false }).where(key).run();
       tx.db
@@ -709,17 +959,26 @@ export class CommonRecords {
           current: true,
         })
         .run();
-      if (
-        !before ||
-        !equal(next.assertion, before.assertion) ||
-        !equal(next.visibility, before.visibility)
-      )
-        tx.recordChange({
-          kind: 'source-evidence.changed',
-          subjectKind: 'source-evidence',
-          subjectId: id,
-          data: {},
-        });
+      if (next.assertion.state === 'asserted') {
+        this.properties.materialChanged(tx, evidenceMaterial(id), 1);
+        if (
+          !next.visibility.place ||
+          canReadPlace(tx.db, next.visibility.place, next.visibility.viewer)
+        )
+          this.properties.materialAccessGained(tx, [evidenceMaterial(id)]);
+      }
+      tx.recordChange({
+        kind: 'source-evidence.changed',
+        subjectKind: 'source-evidence',
+        subjectId: id,
+        data: {},
+      });
+      this.#project(tx, {
+        kind: 'evidence',
+        id,
+        previous: before?.id ?? null,
+        fact: { ...next, subject },
+      });
     });
   }
 }

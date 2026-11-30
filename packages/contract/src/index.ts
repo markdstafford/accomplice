@@ -8,3 +8,5 @@ export * from './motion.js';
 export * from './sources/index.js';
 
 export * from './ai/index.js';
+
+export * from './participants/index.js';

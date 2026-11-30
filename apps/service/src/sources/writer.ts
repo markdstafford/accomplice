@@ -56,6 +56,11 @@ export class SourceWriter {
       tx: DatabaseTransaction,
       record: SourceRecord,
     ) => void,
+    private readonly bindingChange?: (
+      tx: DatabaseTransaction,
+      visibility: boolean,
+      restart: boolean,
+    ) => void,
   ) {}
 
   #version(db: ReadDatabase, record: SourceRecord): PairVersion {
@@ -171,6 +176,7 @@ export class SourceWriter {
         { connectionChanged: true },
       );
       this.enableHistory?.(tx, readSlackSource(tx.db)!);
+      this.bindingChange?.(tx, true, true);
       return {
         status: 200,
         body: { outcome: 'connected', source: this.#state(tx.db, now)?.source },
@@ -219,8 +225,11 @@ export class SourceWriter {
         checkedHealth(record.health, effect.check),
         now,
       );
-      if (effect.check.outcome === 'verified')
+      if (effect.check.outcome === 'verified') {
         this.enableHistory?.(tx, readSlackSource(tx.db)!);
+        if (record.health.accessIssue) this.bindingChange?.(tx, true, true);
+      } else if (effect.check.outcome === 'needs-attention')
+        this.bindingChange?.(tx, false, false);
       if (effect.check.outcome !== 'check-deferred')
         writeValidationTime(tx, record.id, now);
     }

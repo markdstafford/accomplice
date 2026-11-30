@@ -1,5 +1,8 @@
+import { sql } from 'drizzle-orm';
+import { sourceAccounts } from './tables.js';
 import {
   index,
+  primaryKey,
   integer,
   sqliteTable,
   text,
@@ -15,6 +18,32 @@ export const evidenceValue = z.discriminatedUnion('kind', [
   }),
   z.strictObject({ kind: z.literal('membership'), place: identity }),
   z.strictObject({ kind: z.literal('source-account-link'), account: identity }),
+  z.strictObject({ kind: z.literal('actor-key'), key: nativeId }),
+  z.strictObject({
+    kind: z.literal('email-verified'),
+    email: z.email().max(320),
+    assignment: nativeId,
+  }),
+  z.strictObject({
+    kind: z.literal('email-exclusive'),
+    email: z.email().max(320),
+    assignment: nativeId,
+  }),
+  z.strictObject({ kind: z.literal('different-actor'), account: identity }),
+  z.strictObject({ kind: z.literal('relay'), account: identity }),
+  z.strictObject({ kind: z.literal('agent-kind') }),
+  z.strictObject({
+    kind: z.literal('slack-manager-field'),
+    field: nativeId.nullable(),
+    at: z.int(),
+  }),
+  z.strictObject({
+    kind: z.literal('slack-manager'),
+    field: nativeId,
+    manager: nativeId.nullable(),
+    at: z.int(),
+  }),
+  z.strictObject({ kind: z.literal('slack-vip'), at: z.int() }),
   z.strictObject({ kind: z.literal('grouping'), identifier: nativeId }),
 ]);
 export const evidenceInput = z.strictObject({
@@ -67,6 +96,18 @@ export const sourceEvidence = sqliteTable(
       t.factKey,
       t.sourceVersion,
     ),
+    index('source_evidence_scope').on(
+      sql`json_extract(visibility, '$.place.sourceId')`,
+      sql`json_extract(visibility, '$.place.identifier')`,
+      sql`json_extract(visibility, '$.viewer')`,
+      t.current,
+    ),
+    index('source_evidence_authority').on(
+      t.sourceId,
+      t.current,
+      t.subjectSourceId,
+      t.factKey,
+    ),
     index('source_evidence_current').on(
       t.subjectSourceId,
       t.subjectIdentifier,
@@ -75,3 +116,37 @@ export const sourceEvidence = sqliteTable(
     ),
   ],
 );
+
+// Advance the ordering fence on an identical observation without replacing the material version.
+export const sourceEvidenceObservations = sqliteTable(
+  'source_evidence_observations',
+  {
+    evidenceId: text('evidence_id')
+      .primaryKey()
+      .notNull()
+      .references(() => sourceEvidence.id),
+    version: text({ mode: 'json' })
+      .$type<Evidence['sourceVersion']>()
+      .notNull(),
+  },
+);
+export const sourceAccountAccess = sqliteTable(
+  'source_account_access',
+  {
+    accountId: text('account_id')
+      .notNull()
+      .references(() => sourceAccounts.id),
+    viewer: text().notNull(),
+    visible: integer({ mode: 'boolean' }).notNull(),
+    sourceVersion: text('source_version', { mode: 'json' })
+      .$type<Evidence['sourceVersion']>()
+      .notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.accountId, t.viewer] }),
+    index('source_account_access_viewer').on(t.viewer, t.accountId),
+  ],
+);
+
+export const evidenceMaterial = (id: string) => `source-evidence:${id}`;
+export const accountMaterial = (id: string) => `source-account:${id}`;

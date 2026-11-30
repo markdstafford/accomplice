@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm';
 import {
   index,
   integer,
@@ -99,6 +100,11 @@ export const sourceMessages = sqliteTable(
     unique().on(t.sourceId, t.identifier),
     index('source_messages_place_time').on(t.sourceId, t.placeId, t.sourceTime),
     index('source_messages_parent').on(t.sourceId, t.parentId),
+    index('source_messages_author_time').on(
+      t.sourceId,
+      sql`json_extract(author,'$.identifier')`,
+      t.sourceTime,
+    ),
   ],
 );
 export const sourceActivities = sqliteTable(
@@ -139,4 +145,18 @@ export const sourceWorkItems = sqliteTable(
       .notNull(),
   },
   (t) => [unique().on(t.sourceId, t.identifier)],
+);
+
+// Native stream identities are immutable; version counts changes to adjacency and eligibility.
+export const sourceStreamVersions = sqliteTable(
+  'source_stream_versions',
+  {
+    sourceId: text('source_id')
+      .notNull()
+      .references(() => sources.id),
+    place: text().notNull(),
+    stream: text().notNull(),
+    version: integer().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.sourceId, t.place, t.stream] })],
 );

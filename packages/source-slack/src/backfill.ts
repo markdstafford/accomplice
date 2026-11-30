@@ -1,3 +1,4 @@
+import type { SlackDirectory } from './directory.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { blocked, defer, type JobContext, type Jobs } from '@accomplice/jobs';
@@ -75,12 +76,13 @@ export class SlackBackfill {
     readonly records: CommonRecords,
     readonly depth: (db: ReadDatabase) => number,
     private readonly speed = 1,
+    private readonly directory?: SlackDirectory,
   ) {
     registerPacing(jobs, speed);
     jobs.defineJobType({
       type: pageType,
       payload,
-      priorityClass: 'background',
+      priorityClass: 'normal',
       retry: {
         ...retry,
         baseDelayMs: Math.max(1, Math.ceil(retry.baseDelayMs / speed)),
@@ -93,7 +95,7 @@ export class SlackBackfill {
     jobs.defineJobType({
       type: sweepType,
       payload: z.strictObject({ id: z.uuid() }),
-      priorityClass: 'background',
+      priorityClass: 'normal',
       retry,
       debounceMs: 0,
       maxWaitMs: 0,
@@ -410,11 +412,15 @@ export class SlackBackfill {
           const { account, evidence } = mapMember(ctx, raw);
           this.records.account(tx, account, now);
           if (evidence) this.records.evidence(tx, evidence);
+          this.directory?.observeMember(tx, raw, ctx.sequence);
         }
         break;
       case 'bots.info':
         this.records.account(tx, mapBot(ctx, response.row), now);
         break;
+      case 'team.profile.get':
+      case 'users.profile.get':
+        throw new Error('Unexpected directory response in history');
       default:
         for (const raw of response.rows) {
           const mapped = mapMessage(ctx, page.place, raw);

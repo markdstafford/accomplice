@@ -215,10 +215,12 @@ export function load(db: ReadDatabase, addr: Address): Snapshot {
     ...('userSetAt' in row && row.userSetAt !== null
       ? {
           correction: {
-            state: {
-              state: 'set',
-              value: row.userValueJson as PropertyPayload,
-            },
+            state:
+              def.kind === 'labels' &&
+              Array.isArray(row.userValueJson) &&
+              row.userValueJson.length === 0
+                ? { state: 'empty' }
+                : { state: 'set', value: row.userValueJson as PropertyPayload },
             stale: false,
             suppressed: row.userSuppressed,
             computedAt: null,
@@ -265,7 +267,11 @@ export function save(
     const personal = {
       ...values,
       userValueJson:
-        correction?.state.state === 'set' ? correction.state.value : null,
+        correction?.state.state === 'set'
+          ? correction.state.value
+          : correction?.state.state === 'empty' && addr.def.kind === 'labels'
+            ? []
+            : null,
       userSetAt: user?.setAt ?? null,
       userNote: user?.note ?? null,
       userSuppressed: correction?.suppressed ?? false,

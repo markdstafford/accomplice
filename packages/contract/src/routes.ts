@@ -1,3 +1,4 @@
+import * as participants from './participants/index.js';
 import { z } from 'zod';
 import * as ai from './ai/index.js';
 import {
@@ -48,6 +49,14 @@ export const errors = {
   ai_embedding_confirmation_required: [
     409,
     'Review the embedding space change',
+  ],
+  participant_view_changed: [
+    409,
+    'Participant accounts changed; reload and try again',
+  ],
+  participant_choice_conflict: [
+    409,
+    'Choice cannot be assigned to this participant',
   ],
   ai_edit_conflict: [409, 'AI configuration changed; reload and try again'],
   payload_too_large: [413, 'Payload too large'],
@@ -430,6 +439,58 @@ export const routes = {
     params: sourceIdParams,
     responses: { 204: { schema: z.undefined(), mediaType: '' } },
     errors: ['not_found', 'source_state_conflict'],
+  }),
+  listParticipants: endpoint({
+    operationId: 'listParticipants',
+    method: 'GET',
+    path: '/v1/participants',
+    query: participants.participantQuery,
+
+    responses: { 200: json(participants.participantPage) },
+    errors: [],
+  }),
+  getParticipant: endpoint({
+    operationId: 'getParticipant',
+    method: 'GET',
+    path: '/v1/participants/:participantId',
+    params: participants.participantParams,
+
+    responses: { 200: json(participants.participantDetail) },
+    errors: ['not_found'],
+  }),
+  setParticipantLabel: endpoint({
+    operationId: 'setParticipantLabel',
+    method: 'PUT',
+    path: '/v1/participants/:participantId/labels/:label',
+    params: participants.participantLabelParams,
+    body: participants.participantLabelBody,
+    action: 'receipt',
+    responses: { 204: { schema: z.undefined(), mediaType: '' } },
+    errors: ['not_found', 'participant_view_changed'],
+  }),
+  setParticipantImportance: endpoint({
+    operationId: 'setParticipantImportance',
+    method: 'PUT',
+    path: '/v1/participants/:participantId/importance',
+    params: participants.participantParams,
+    body: participants.participantImportanceBody,
+    action: 'receipt',
+    responses: { 204: { schema: z.undefined(), mediaType: '' } },
+    errors: ['not_found', 'participant_view_changed'],
+  }),
+  assignParticipantChoice: endpoint({
+    operationId: 'assignParticipantChoice',
+    method: 'POST',
+    path: '/v1/participants/:participantId/choices/:choiceId/assignment',
+    params: participants.participantChoiceParams,
+    body: participants.participantRevision,
+    action: 'receipt',
+    responses: { 204: { schema: z.undefined(), mediaType: '' } },
+    errors: [
+      'not_found',
+      'participant_view_changed',
+      'participant_choice_conflict',
+    ],
   }),
 } as const satisfies Record<string, RouteDefinition>;
 

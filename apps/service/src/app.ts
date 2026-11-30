@@ -1,3 +1,7 @@
+import {
+  participantHandlers,
+  type ParticipantDatabase,
+} from './participant-http.js';
 import { aiHandlers, type AiHttp } from './ai-http.js';
 import { setup as slackSetup } from '@accomplice/source-slack';
 import type { SourceCoordinator } from './sources/coordinator.js';
@@ -51,7 +55,7 @@ export interface AppDependencies {
   sources?: SourceCoordinator;
   secrets?: ManagedSecrets;
   accessSecret: Buffer;
-  database: DatabaseFacade;
+  database: DatabaseFacade & Partial<ParticipantDatabase>;
   now: () => number;
   lifecycle: { status: HealthResponse['status'] };
   version: string;
@@ -221,6 +225,20 @@ export function buildApp(deps: AppDependencies) {
   registerRoutes(
     app,
     {
+      ...participantHandlers(
+        () => {
+          if (!deps.database.participantRequest) throw new StorageUnavailable();
+          return {
+            participantRequest: deps.database.participantRequest.bind(
+              deps.database,
+            ),
+          };
+        },
+        deps.accessSecret,
+        actions,
+        conflict,
+        deps.now,
+      ),
       ...aiHandlers(
         () => {
           if (!deps.ai) throw new StorageUnavailable();

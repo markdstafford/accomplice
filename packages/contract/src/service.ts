@@ -48,6 +48,8 @@ export const ordinaryError = z.strictObject({
     'invalid_request',
     'invalid_config',
     'ai_edit_conflict',
+    'participant_view_changed',
+    'participant_choice_conflict',
     'payload_too_large',
     'unknown_namespace',
     'storage_unavailable',

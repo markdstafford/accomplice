@@ -20,6 +20,8 @@ export const slackReadRequest = z
       user: slackId,
       ...withCursor,
     }),
+    z.strictObject({ method: z.literal('team.profile.get') }),
+    z.strictObject({ method: z.literal('users.profile.get'), user: slackId }),
     z.strictObject({ method: z.literal('users.list'), ...withCursor }),
     z.strictObject({ method: z.literal('bots.info'), bot: slackId }),
     z.strictObject({
@@ -61,6 +63,20 @@ export const slackPlace = z
     (p) =>
       !!(p.is_channel || p.is_group || p.is_private || p.is_im || p.is_mpim),
   );
+const profileFields = z
+  .record(slackId, z.object({ value: title.nullable().optional() }))
+  .refine((fields) => Object.keys(fields).length <= 1000);
+const slackProfile = z.object({
+  fields: z
+    .union([profileFields, z.tuple([])])
+    .nullable()
+    .optional(),
+});
+const directoryField = z.object({
+  id: slackId,
+  label: title,
+  type: z.string().max(64),
+});
 export const slackMember = z.object({
   id: slackId,
   name: title.optional(),
@@ -77,6 +93,7 @@ export const slackMember = z.object({
       team: slackId.optional(),
       bot_id: slackId.optional(),
       app_id: slackId.optional(),
+      fields: slackProfile.shape.fields,
     })
     .optional(),
 });
@@ -158,6 +175,10 @@ const paging = z.object({
   is_limited: z.boolean().optional(),
 });
 const schemas = {
+  'team.profile.get': z.object({
+    profile: z.object({ fields: z.array(directoryField).max(1000) }),
+  }),
+  'users.profile.get': z.object({ profile: slackProfile }),
   'users.conversations': paging.extend({
     channels: z.array(slackPlace).max(200),
   }),
@@ -171,6 +192,8 @@ const schemas = {
   }),
 };
 export type SlackPage =
+  | { method: 'team.profile.get'; fields: z.infer<typeof directoryField>[] }
+  | { method: 'users.profile.get'; profile: z.infer<typeof slackProfile> }
   | {
       method: 'users.conversations';
       rows: z.infer<typeof slackPlace>[];
@@ -214,9 +237,38 @@ export function validatePage(
 ): SlackReadOutcome {
   const head = replyHead.safeParse(value);
   if (!head.success) return { kind: 'retry' };
-  if (!head.data.ok) return errorOutcome(head.data.error, head.data.needed);
+  if (!head.data.ok) {
+    if (
+      (request.method === 'team.profile.get' ||
+        request.method === 'users.profile.get') &&
+      [
+        'missing_scope',
+        'user_not_found',
+        'profile_not_found',
+        'access_denied',
+      ].includes(head.data.error ?? '')
+    )
+      return { kind: 'restricted' };
+    return errorOutcome(head.data.error, head.data.needed);
+  }
   try {
     switch (request.method) {
+      case 'team.profile.get':
+        return {
+          kind: 'page',
+          page: {
+            method: request.method,
+            fields: schemas[request.method].parse(value).profile.fields,
+          },
+        };
+      case 'users.profile.get':
+        return {
+          kind: 'page',
+          page: {
+            method: request.method,
+            profile: schemas[request.method].parse(value).profile,
+          },
+        };
       case 'bots.info': {
         const { bot } = schemas[request.method].parse(value);
         return bot.id === request.bot
@@ -336,6 +388,10 @@ export function retryAfter(header: string | null, now: number): number | null {
 
 function formFor(r: SlackReadRequest): URLSearchParams {
   switch (r.method) {
+    case 'team.profile.get':
+      return new URLSearchParams({ visibility: 'visible' });
+    case 'users.profile.get':
+      return new URLSearchParams({ user: r.user, include_labels: 'false' });
     case 'bots.info':
       return new URLSearchParams({ bot: r.bot });
     case 'users.conversations':

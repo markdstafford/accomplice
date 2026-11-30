@@ -14,6 +14,8 @@ import type { ReadMethod } from './read.js';
 // Internal customer-built Slack apps use the standard Web API tiers. Stay below
 // Tier 3 (50+/min) and Tier 2 (20+/min) with a single token and one concurrent call.
 const perMinute = {
+  'team.profile.get': 15,
+  'users.profile.get': 40,
   'users.conversations': 40,
   'users.list': 15,
   'bots.info': 40,

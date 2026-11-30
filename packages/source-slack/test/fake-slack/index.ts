@@ -3,6 +3,8 @@ import type { ReadMethod } from '../../src/read.js';
 import type { syntheticHistory } from '../fixtures/history.js';
 type Override = { status?: number; retryAfter?: string; body: unknown };
 const readMethods: ReadMethod[] = [
+  'team.profile.get',
+  'users.profile.get',
   'users.conversations',
   'users.list',
   'bots.info',
@@ -124,6 +126,11 @@ export function fakeSlack(now?: () => number) {
         };
       }
       switch (method) {
+        case 'team.profile.get':
+          return { ok: true, profile: { fields: [] } };
+        case 'users.profile.get':
+          return { ok: true, profile: {} };
+
         case 'users.conversations':
           if (
             form.get('user') !== state.userId ||

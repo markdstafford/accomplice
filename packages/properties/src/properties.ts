@@ -31,6 +31,7 @@ import {
   putMaterial,
   ReadSet,
   sourceDetails,
+  ruleDetails,
   uniqueSupport,
   userDetails,
   versionMatches,
@@ -153,6 +154,94 @@ export class Properties {
   }
   defineProperty(definition: PropertyDefinitionInput) {
     return this.#definitions.define(definition);
+  }
+  /** Registered owner-only projection for rule bases and ledger-derived corrections. */
+  registerRuleProjection(
+    itemKind: string,
+    name: string,
+    allowCorrection = false,
+  ) {
+    this.#definitions.assertOpen();
+    const definition = this.#definitions.get(itemKind, name);
+    if (
+      definition.origin !== 'rule' ||
+      definition.correctable ||
+      (allowCorrection && definition.scope !== 'personal')
+    )
+      throw new TypeError('Expected an owner-projected rule');
+    return (
+      tx: DatabaseTransaction,
+      item: Omit<ItemRef, 'itemKind'>,
+      change: {
+        base?: {
+          value: PublishedValue;
+          ruleId: string;
+          ruleVersion: number;
+          support: readonly MaterialEvidence[];
+        };
+        correction?: {
+          value: PublishedValue;
+          setAt: number;
+          reasonRevision?: string;
+          support: readonly MaterialEvidence[];
+        } | null;
+        pending?: true;
+      },
+    ): number => {
+      const db = this.#writeScope(tx);
+      const addr = this.#addr({ ...item, itemKind }, name);
+      const old = load(db, addr);
+      const updated = { ...old };
+      const capture = (
+        value: PublishedValue,
+        evidence: readonly MaterialEvidence[],
+      ) => {
+        const inputs = new ReadSet();
+        for (const captured of sourceEvidenceSchema.parse(evidence)) {
+          const edge = direct(captured);
+          if (!isAccessible(db, edge) || !versionMatches(db, edge))
+            throw new PropertyAccessError();
+          inputs.add(edge);
+        }
+        this.#requireValueInputs(db, addr, value, inputs);
+        return inputs.snapshot();
+      };
+      if (change.pending) updated.base = pending('withdrawn');
+      if (change.base) {
+        const { ruleId, ruleVersion, support } = change.base;
+        const value = validateValue(addr.def, change.base.value);
+        updated.base = this.#slot(
+          value,
+          ruleDetails.parse({ ruleId, ruleVersion }),
+          capture(value, support),
+          this.#time(),
+        );
+      }
+      if (change.correction !== undefined) {
+        if (!allowCorrection)
+          throw new TypeError('Rule does not permit owner corrections');
+        if (change.correction === null) delete updated.correction;
+        else {
+          const { setAt, support, reasonRevision } = change.correction;
+          const value = validateValue(addr.def, change.correction.value);
+          if (value.state === 'empty' && addr.def.kind !== 'labels')
+            throw new TypeError('Only label corrections can be empty');
+          const details = userDetails.parse({
+            setAt,
+            ...(reasonRevision ? { note: reasonRevision } : {}),
+          });
+          updated.correction = this.#slot(
+            value,
+            details,
+            capture(value, support),
+            null,
+          );
+          updated.correction.authoring = details;
+        }
+      }
+      this.#write(tx, addr, old, updated);
+      return load(db, addr).version;
+    };
   }
   registerComputer(registration: ComputerRegistration): void {
     this.#definitions.assertOpen();

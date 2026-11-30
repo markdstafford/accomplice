@@ -94,9 +94,14 @@ type RequestOptions<K extends OperationId> = {
 
 type ReadWithoutInput = 'health' | 'listSources' | 'startSlackSetup';
 export type RestClient = {
-  [K in Exclude<OperationId, 'stream' | ReadWithoutInput>]: (
-    input: RequestOptions<K>,
-  ) => Promise<RouteOutput<K>>;
+  listParticipants(input?: {
+    query?: RouteInput<'listParticipants', 'query'>;
+    signal?: AbortSignal;
+  }): Promise<RouteOutput<'listParticipants'>>;
+} & {
+  [
+    K in Exclude<OperationId, 'stream' | ReadWithoutInput | 'listParticipants'>
+  ]: (input: RequestOptions<K>) => Promise<RouteOutput<K>>;
 } & {
   [K in ReadWithoutInput]: (
     input?: RequestOptions<K>,
@@ -125,7 +130,7 @@ export function createTransport(options: ClientOptions) {
   function prepare(route: RouteDefinition, input: Input) {
     const params = route.params?.parse(input.params) as
       Record<string, string> | undefined;
-    const query = route.query?.parse(input.query) as
+    const query = route.query?.parse(input.query ?? {}) as
       Record<string, string | undefined> | undefined;
     const body = route.body?.parse(input.body);
     const path = route.path.replace(/:([a-zA-Z0-9_]+)/g, (_, key: string) =>

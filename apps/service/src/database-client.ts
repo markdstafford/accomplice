@@ -1,3 +1,4 @@
+import type { ParticipantDatabase } from './participant-http.js';
 import type {
   BeginCall,
   CallRequest,
@@ -49,7 +50,12 @@ type Result = Extract<Response, { type: 'result' }>['value'];
 export class StorageUnavailable extends Error {}
 
 export class DatabaseWorker
-  implements DatabaseFacade, SecretDatabase, AiDatabase, SourceDatabase
+  implements
+    DatabaseFacade,
+    SecretDatabase,
+    AiDatabase,
+    SourceDatabase,
+    ParticipantDatabase
 {
   readonly #thread: Worker;
   readonly #exited: Promise<number>;
@@ -276,6 +282,12 @@ export class DatabaseWorker
   }
   async commitSource(write: SourceWrite) {
     return (await this.#call({ op: 'source_commit', write })) as ContractReply;
+  }
+
+  async participantRequest(
+    input: Parameters<ParticipantDatabase['participantRequest']>[0],
+  ) {
+    return (await this.#call(input)) as ContractReply;
   }
 
   async fetchSlackOriginals(

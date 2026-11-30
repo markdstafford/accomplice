@@ -1,8 +1,13 @@
+import { syntheticParticipantDirectory } from './participant-fixture.js';
+import { Participants } from '@accomplice/participants';
+import { performParticipantAction } from './participant-http.js';
+import { errorReply } from './actions.js';
 import { dirname } from 'node:path';
 import { composeEmbeddings } from './embeddings-worker.js';
 import {
   SlackBackfill,
   SlackConnector,
+  SlackDirectory,
   SlackSession,
   backfillDays,
 } from '@accomplice/source-slack';
@@ -50,6 +55,7 @@ function start({
   downloadLocalModel,
   slackHistoryPort,
   slackHistoryTestSpeed,
+  syntheticParticipantDirectory: directoryFixture,
 }: DatabaseStartup): void {
   let database: ApplicationDatabase | undefined;
   let stage: 'registry' | 'database' | 'migration' | 'recovery' = 'registry';
@@ -113,35 +119,60 @@ function start({
       registerPropertyFixture(jobs, properties, jobFixture);
     const config = new ConfigurationStore(db, registry);
     const shutdown = new AbortController();
-    const history =
+    const records = new CommonRecords(db, properties, jobs);
+    const participants = new Participants(db, properties, jobs, records);
+    const session =
       slackHistoryPort &&
-      new SlackBackfill(
-        new SlackSession(
-          db,
-          (snapshot, record) =>
-            metadata.readableSlot(
-              metadata.privateBinding(snapshot, record.refs[0]),
-            ),
-          workerSlackHistory(slackHistoryPort),
-          Date.now,
-          (event) => send({ type: 'slack_history_event', event }),
-        ),
+      new SlackSession(
+        db,
+        (snapshot, record) =>
+          metadata.readableSlot(
+            metadata.privateBinding(snapshot, record.refs[0]),
+          ),
+        workerSlackHistory(slackHistoryPort),
+        Date.now,
+        (event) => send({ type: 'slack_history_event', event }),
+        (tx) => participants.bindingChanged(tx, false),
+      );
+    const fixture =
+      directoryFixture && composition === 'development'
+        ? syntheticParticipantDirectory()
+        : undefined;
+    const directory =
+      session &&
+      new SlackDirectory(
+        session,
         jobs,
-        new CommonRecords(db, properties, jobs),
-        () => {
-          const settings = config.list('slack');
-          const value = settings.ok
-            ? settings.value.find((r) => r.key === 'backfillDays')?.value
-            : undefined;
+        records,
+        (db) => {
+          const value = config.get(db, 'slack', 'managerFieldLabel')?.value;
+          return typeof value === 'string' ? value : null;
+        },
+        fixture?.vip,
+        fixture?.interval,
+      );
+    const history =
+      session &&
+      new SlackBackfill(
+        session,
+        jobs,
+        records,
+        (db) => {
+          const value = config.get(db, 'slack', 'backfillDays')?.value;
           return value === undefined ? 30 : backfillDays.parse(value);
         },
         slackHistoryTestSpeed,
+        directory,
       );
     const connector = history && new SlackConnector(history, shutdown.signal);
     const sources = new SourceWriter(
       db,
       metadata,
       history && ((tx, record) => history.seed(tx, record)),
+      (tx, visible, restart) => {
+        participants.bindingChanged(tx, visible);
+        if (visible && directory) directory.configure(tx, restart);
+      },
     );
     properties.seal();
     const ai = new AiWriter(db, metadata, jobs, (reader) =>
@@ -183,6 +214,27 @@ function start({
       try {
         let value: Extract<Response, { type: 'result' }>['value'];
         switch (operation.op) {
+          case 'participant_list':
+            value = {
+              status: 200,
+              body: participants.list(operation.after, operation.limit),
+            };
+            break;
+          case 'participant_detail': {
+            const body = participants.detail(operation.id);
+            value = body ? { status: 200, body } : errorReply('not_found');
+            break;
+          }
+          case 'participant_mutate':
+            value = performParticipantAction(
+              db,
+              participants,
+              operation.action,
+              operation.input,
+              operation.now,
+              metadata.installationReceipts,
+            );
+            break;
           case 'slack_originals':
             if (!connector) throw new Error('Slack connector unavailable');
             void connector.fetchOriginals(operation.request).then(
@@ -239,6 +291,9 @@ function start({
               config,
               operation.mutation,
               metadata.installationReceipts,
+              (tx) => {
+                if (directory) directory.configure(tx);
+              },
             );
             break;
           case 'locate_secret':

@@ -1,9 +1,11 @@
+import { createClient, ApiError } from '@accomplice/sdk';
 import { randomUUID } from 'node:crypto';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
 import Sqlite from 'better-sqlite3';
 import {
@@ -840,6 +842,7 @@ type ProcessResult = { status: number; body?: unknown };
 async function launchHistory(
   f: Awaited<ReturnType<typeof fixture>>,
   hold = false,
+  participants = false,
 ) {
   const directory = dirname(f.filename);
   const bearer = Buffer.alloc(32, 44).toString('base64url');
@@ -878,6 +881,8 @@ async function launchHistory(
     number,
     (event: { value?: unknown; failed?: boolean }) => void
   >();
+  let profileGate:
+    { user: string; captured: () => void; released: Promise<void> } | undefined;
   type Event =
     | { kind: 'ready' }
     | {
@@ -900,6 +905,13 @@ async function launchHistory(
         break;
       case 'slack': {
         void (async () => {
+          const user = new URLSearchParams(message.body).get('user');
+          const gate =
+            message.url.endsWith('/users.profile.get') &&
+            profileGate?.user === user
+              ? profileGate
+              : undefined;
+          if (gate) profileGate = undefined;
           const token = message.url.endsWith('/apps.connections.open')
             ? pair.appToken
             : pair.userToken;
@@ -918,6 +930,10 @@ async function launchHistory(
             headers: Object.fromEntries(response.headers),
             body: await response.text(),
           };
+          if (gate) {
+            gate.captured();
+            await gate.released;
+          }
           if (child.connected)
             child.send(
               { op: 'provider', id: message.id, response: result },
@@ -956,6 +972,7 @@ async function launchHistory(
     bearer,
     hold,
     appId: f.slack.state.appId,
+    participants,
   });
   await Promise.race([
     ready,
@@ -978,20 +995,57 @@ async function launchHistory(
   }
   const request = (
     url: string,
-    method: 'GET' | 'POST' = 'GET',
+    method: 'GET' | 'POST' | 'PUT' = 'GET',
     payload?: object,
+    identity: string = randomUUID(),
   ) =>
     exchange({
       op: 'request',
       url,
       method,
       payload,
-      identity: randomUUID(),
+      identity,
     }) as Promise<ProcessResult>;
+  const sdk = createClient({
+    baseUrl: 'http://127.0.0.1:43127',
+    secret: bearer,
+    fetch: async (input, init) => {
+      const url = new URL(String(input));
+      const headers = new Headers(init?.headers);
+      const response = await request(
+        url.pathname + url.search,
+        init?.method as 'GET' | 'POST' | 'PUT',
+        typeof init?.body === 'string'
+          ? (JSON.parse(init.body) as object)
+          : undefined,
+        headers.get('idempotency-key') ?? randomUUID(),
+      );
+      return new Response(
+        response.body === undefined ? null : JSON.stringify(response.body),
+        {
+          status: response.status,
+          headers: { 'content-type': 'application/json' },
+        },
+      );
+    },
+  });
   return {
     held,
+    holdProfileReply(user: string) {
+      if (profileGate) throw new Error('Profile reply gate already armed');
+      const captured = Promise.withResolvers<void>();
+      const released = Promise.withResolvers<void>();
+      profileGate = {
+        user,
+        captured: captured.resolve,
+        released: released.promise,
+      };
+      cleanups.push(async () => released.resolve());
+      return { captured: captured.promise, release: released.resolve };
+    },
     stop,
     request,
+    sdk,
     async list(): Promise<Source[]> {
       const result = await request('/v1/sources');
       expect(result.status).toBe(200);
@@ -1155,7 +1209,7 @@ test('emitted service imports the 12-place workspace newest first, resumes the e
   expect(
     query(
       f.filename,
-      'SELECT count(*) AS count FROM source_evidence WHERE current=1',
+      "SELECT count(*) AS count FROM source_evidence WHERE current=1 AND fact_key NOT LIKE 'participant-%'",
     ),
   ).toEqual([{ count: 13 }]);
 
@@ -1704,3 +1758,485 @@ test.each([
   },
   historyTestTimeoutMs,
 );
+
+test('emitted participants refresh the directory and replay VIP corrections through the SDK', async () => {
+  const f = await fixture(true);
+  const workspace = (f.slack.history.workspace = syntheticHistory());
+  workspace.places.splice(1);
+  workspace.members.push(
+    { id: 'UMANAGER', name: 'Manager', team_id: 'TACME', deleted: false },
+    { id: 'UNEXT', name: 'Successor', team_id: 'TACME', deleted: false },
+    { id: 'UPEER', name: 'Peer', team_id: 'TACME', deleted: false },
+    { id: 'UREPORT', name: 'Report', team_id: 'TACME', deleted: false },
+    { id: 'UGUEST', name: 'Local guest', team_id: 'TACME', deleted: false },
+  );
+  const time = (seconds: number) =>
+    String(Math.floor(Date.now() / 1000) - seconds) + '.000001';
+  for (let i = 0; i < 6; i++) {
+    const ts = time(3200 + i * 1800),
+      reply = time(3190 + i * 1800);
+    const root = {
+      ts,
+      user: 'UMANAGER',
+      text: 'Invented root',
+      reply_count: 1,
+    };
+    workspace.messages.get('C0')!.unshift(root);
+    workspace.threads.set('C0/' + ts, [
+      root,
+      { ts: reply, user: 'UMANAGER', thread_ts: ts, text: 'Invented reply' },
+    ]);
+  }
+  let manager = 'UMANAGER',
+    ambiguous = false;
+  f.slack.history.override = (method, form) => {
+    if (method === 'team.profile.get') {
+      const fields = [{ id: 'XFMANAGER', type: 'user', label: ' Manager ' }];
+      if (ambiguous)
+        fields.push({ id: 'XFALT', type: 'user', label: 'Reports to' });
+      return { body: { ok: true, profile: { fields } } };
+    }
+    if (method === 'users.profile.get') {
+      const user = form.get('user');
+      const value =
+        user === 'UPRIYA' || user === 'UPEER'
+          ? manager
+          : user === 'UREPORT'
+            ? 'UPRIYA'
+            : '';
+      return {
+        body: { ok: true, profile: { fields: { XFMANAGER: { value } } } },
+      };
+    }
+    return undefined;
+  };
+  const child = await launchHistory(f, false, true);
+  expect((await child.request(tokens, 'POST', pair)).status).toBe(200);
+  const { sdk } = child;
+  const read = async (name: string) => {
+    const found = (await sdk.listParticipants()).participants.find(
+      (entry) => entry.name === name,
+    );
+    expect(found).toBeDefined();
+    return found!;
+  };
+  const labels = (entry: Awaited<ReturnType<typeof read>>) =>
+    entry.judgments!.labels.map((label) => label.label);
+  const previous = await vi.waitFor(
+    async () => {
+      const entry = await read('Manager');
+      expect(labels(entry)).toEqual(['manager', 'vip']);
+      expect(entry.judgments!.importance.computed).toMatchObject({
+        value: 'high',
+        why: { eligible: 0 },
+      });
+      return entry;
+    },
+    { timeout: 8000 },
+  );
+  const beforeVip = query<{ id: string; source_version: string }>(
+    f.filename,
+    "SELECT id,source_version FROM source_evidence WHERE fact_key='participant-vip' AND current=1",
+  )[0]!;
+  const params = { participantId: previous.id, label: 'vip' as const };
+  const body = {
+    membershipRevision: previous.membershipRevision,
+    present: false,
+  };
+  const identity = randomUUID();
+  await sdk.setParticipantLabel({ params, body, identity });
+  await sdk.setParticipantLabel({ params, body, identity });
+  await expect(
+    sdk.setParticipantLabel({
+      params,
+      body: { ...body, present: true },
+      identity,
+    }),
+  ).rejects.toMatchObject({
+    status: 409,
+    code: 'idempotency_key_reused',
+  });
+  expect(labels(await read('Manager'))).toEqual(['manager']);
+  manager = 'UNEXT';
+  await vi.waitFor(
+    async () => {
+      expect(labels(await read('Manager'))).toEqual([]);
+      expect(labels(await read('Successor'))).toEqual(['manager']);
+      expect(labels(await read('Report'))).toEqual(['report']);
+      expect(labels(await read('Peer'))).toEqual(['peer']);
+      const vip = query<{ version: string }>(
+        f.filename,
+        'SELECT version FROM source_evidence_observations WHERE evidence_id=?',
+        beforeVip.id,
+      )[0]!;
+      expect(JSON.parse(vip.version).sequence).toBeGreaterThan(
+        JSON.parse(beforeVip.source_version).sequence,
+      );
+    },
+    { timeout: 8000 },
+  );
+  const peer = await vi.waitFor(async () => {
+      const entry = await read('Peer');
+      expect(entry.judgments!.importance.computed).toMatchObject({
+        value: 'low',
+      });
+      return entry;
+    }),
+    me = await read('Priya');
+  expect(me.self).toBe(true);
+  expect(labels(me)).toEqual([]);
+  expect(me.judgments!.importance.computed).toMatchObject({
+    value: 'low',
+    why: { selfBehaviorExcluded: true },
+  });
+  const { joins, ...detail } = await sdk.getParticipant({
+    params: { participantId: me.id },
+  });
+  expect(joins).toEqual([]);
+  expect(detail).toEqual(me);
+  expect((await read('external')).inactive).toBe(true);
+  expect(labels(await read('external'))).toEqual(['external']);
+  expect(labels(await read('Local guest'))).toEqual([]);
+  expect(
+    (await read('Fixture Relay')).judgments!.importance.computed,
+  ).toMatchObject({ value: 'low' });
+
+  const edit = {
+    params: { participantId: peer.id },
+    body: {
+      membershipRevision: peer.membershipRevision,
+      value: 'high' as const,
+    },
+  };
+  await sdk.setParticipantImportance(edit);
+  expect((await read('Peer')).judgments!.importance.effective).toMatchObject({
+    value: 'high',
+    why: { reason: 'set by you' },
+  });
+  await sdk.setParticipantImportance({
+    ...edit,
+    body: { ...edit.body, value: null },
+  });
+  await vi.waitFor(
+    async () => {
+      expect(
+        (await read('Peer')).judgments!.importance.effective,
+      ).toMatchObject({
+        value: 'low',
+      });
+    },
+    { timeout: 8000 },
+  );
+  await expect(
+    sdk.setParticipantImportance({
+      ...edit,
+      body: { ...edit.body, membershipRevision: randomUUID() },
+    }),
+  ).rejects.toMatchObject({ status: 409, code: 'participant_view_changed' });
+
+  const first = await sdk.listParticipants({ query: { limit: '1' } });
+  const second = await sdk.listParticipants({
+    query: { limit: '1', after: first.nextCursor! },
+  });
+  expect(second.participants[0]!.id > first.participants[0]!.id).toBe(true);
+  expect((await child.request('/v1/participants?limit=201')).status).toBe(400);
+  expect(
+    (await child.request('/v1/participants?after=' + 'A'.repeat(91))).status,
+  ).toBe(400);
+  await expect(
+    sdk.getParticipant({ params: { participantId: randomUUID() } }),
+  ).rejects.toBeInstanceOf(ApiError);
+
+  ambiguous = true;
+  await vi.waitFor(
+    async () => expect(labels(await read('Successor'))).toEqual([]),
+    { timeout: 8000 },
+  );
+  expect(
+    (
+      await child.request('/v1/config/slack/managerFieldLabel', 'PUT', {
+        value: '  MANAGER  ',
+      })
+    ).status,
+  ).toBe(200);
+  await vi.waitFor(
+    async () => expect(labels(await read('Successor'))).toEqual(['manager']),
+    { timeout: 8000 },
+  );
+  expect(
+    (
+      await child.request('/v1/config/slack/managerFieldLabel', 'PUT', {
+        value: null,
+      })
+    ).status,
+  ).toBe(200);
+  expect(labels(await read('Successor'))).toEqual([]);
+  await child.stop();
+}, 30000);
+
+async function directoryFixture() {
+  const f = await fixture(true);
+  const workspace = (f.slack.history.workspace = syntheticHistory());
+  workspace.places.length = 0;
+  workspace.members.push(
+    { id: 'UBOSS', name: 'Boss', team_id: 'TACME', deleted: false },
+    { id: 'UNEW', name: 'New boss', team_id: 'TACME', deleted: false },
+    { id: 'UPEER', name: 'Peer', team_id: 'TACME', deleted: false },
+    { id: 'UREPORT', name: 'Report', team_id: 'TACME', deleted: false },
+  );
+  const cycle = () =>
+    query<{
+      generation: number;
+      next_due: number;
+      phase: string;
+      field: string | null;
+    }>(
+      f.filename,
+      'SELECT generation,next_due,phase,field FROM slack_directory_cycles',
+    )[0];
+  const settled = (after = 0) =>
+    vi.waitFor(
+      () => {
+        const row = cycle();
+        expect(row?.phase).toBe('idle');
+        expect(row!.generation).toBeGreaterThan(after);
+        return row!;
+      },
+      { timeout: 8000, interval: 20 },
+    );
+  const calls = () =>
+    f.slack.historyCalls.filter(
+      ({ method }) =>
+        method === 'team.profile.get' || method === 'users.profile.get',
+    );
+  const roles = async (client: Awaited<ReturnType<typeof launchHistory>>) => {
+    const { participants } = await client.sdk.listParticipants();
+    return Object.fromEntries(
+      participants.flatMap((entry) =>
+        (entry.judgments?.labels ?? []).flatMap((label) =>
+          label.label === 'manager' ||
+          label.label === 'peer' ||
+          label.label === 'report'
+            ? [[label.label, entry.name] as const]
+            : [],
+        ),
+      ),
+    );
+  };
+  return { f, cycle, settled, calls, roles };
+}
+
+const managerField = { id: 'XFMANAGER', type: 'user', label: 'Manager' };
+const alternateField = { id: 'XFALT', type: 'user', label: 'Reports to' };
+const selectedProfile = (value: string, id = managerField.id) => ({
+  body: { ok: true, profile: { fields: { [id]: { value } } } },
+});
+const initialDirectoryRoles = {
+  manager: 'Boss',
+  peer: 'Peer',
+  report: 'Report',
+};
+
+test('emitted participant directory recovers a missed due date and refreshes on verified reconnect', async () => {
+  const { f, settled, calls, roles } = await directoryFixture();
+  let manager = 'UBOSS';
+  f.slack.history.override = (method, form) => {
+    if (method === 'team.profile.get')
+      return { body: { ok: true, profile: { fields: [managerField] } } };
+    if (method === 'users.profile.get') {
+      const user = form.get('user');
+      return selectedProfile(
+        user === 'UPRIYA' || user === 'UPEER'
+          ? manager
+          : user === 'UREPORT'
+            ? 'UPRIYA'
+            : '',
+      );
+    }
+    return undefined;
+  };
+
+  const first = await launchHistory(f, false, true);
+  const sourceId = connected(
+    (await first.request(tokens, 'POST', pair)).body,
+  ).id;
+  const initialCycle = await settled();
+  await vi.waitFor(async () =>
+    expect(await roles(first)).toEqual(initialDirectoryRoles),
+  );
+  await first.stop();
+  expect(Date.now()).toBeLessThan(initialCycle.next_due);
+  const beforeRestart = calls().length;
+  manager = 'UNEW';
+  await sleep(Math.max(0, initialCycle.next_due - Date.now()) + 25);
+  const resumed = await launchHistory(f, false, true);
+  const resumedCycle = await settled(initialCycle.generation);
+  expect(calls().slice(beforeRestart, beforeRestart + 2)).toEqual([
+    { method: 'team.profile.get', params: { visibility: 'visible' } },
+    {
+      method: 'users.profile.get',
+      params: { user: 'UPRIYA', include_labels: 'false' },
+    },
+  ]);
+  expect(await roles(resumed)).toEqual({
+    ...initialDirectoryRoles,
+    manager: 'New boss',
+  });
+
+  expect(
+    (await resumed.request(route(sourceId, 'disconnect'), 'POST')).status,
+  ).toBe(204);
+  const beforeReconnect = calls().length;
+  await sleep(Math.max(0, resumedCycle.next_due - Date.now()) + 50);
+  expect(calls()).toHaveLength(beforeReconnect);
+  manager = 'UBOSS';
+  expect(
+    connected(
+      (await resumed.request(tokens, 'POST', { ...f.otherPair, sourceId }))
+        .body,
+    ).id,
+  ).toBe(sourceId);
+  await settled(resumedCycle.generation);
+  expect(
+    calls()
+      .slice(beforeReconnect, beforeReconnect + 2)
+      .map(({ method }) => method),
+  ).toEqual(['team.profile.get', 'users.profile.get']);
+  expect(await roles(resumed)).toEqual(initialDirectoryRoles);
+  await resumed.stop();
+}, 20000);
+
+test('emitted participant directory retains partial observations, clears complete ones, and fences an in-flight old caption', async () => {
+  const { f, cycle, settled, calls, roles } = await directoryFixture();
+  let mode:
+    | 'initial'
+    | 'temporary-field-error'
+    | 'partial'
+    | 'clear'
+    | 'stale'
+    | 'reconfigured' = 'initial';
+  f.slack.history.override = (method, form) => {
+    if (method === 'team.profile.get') {
+      if (mode === 'temporary-field-error')
+        return { status: 503, body: { ok: false } };
+      return {
+        body: {
+          ok: true,
+          profile: {
+            fields:
+              mode === 'reconfigured'
+                ? [managerField, alternateField]
+                : [managerField],
+          },
+        },
+      };
+    }
+    if (method !== 'users.profile.get') return undefined;
+    const user = form.get('user');
+    if (mode === 'partial') {
+      if (user === 'UPRIYA') return { body: { ok: true, profile: {} } };
+      if (user === 'UPEER') return { status: 503, body: { ok: false } };
+      if (user === 'UREPORT')
+        return { body: { ok: true, profile: { fields: { XFMANAGER: {} } } } };
+    }
+    if (mode === 'clear') {
+      const fields =
+        user === 'UPRIYA'
+          ? null
+          : user === 'UREPORT'
+            ? []
+            : { XFOTHER: { value: 'not a manager field' } };
+      return { body: { ok: true, profile: { fields } } };
+    }
+    if (mode === 'stale' && user === 'UPRIYA') return selectedProfile('USTALE');
+    const manager = mode === 'reconfigured' ? 'UNEW' : 'UBOSS';
+    return selectedProfile(
+      user === 'UPRIYA' || user === 'UPEER'
+        ? manager
+        : user === 'UREPORT'
+          ? 'UPRIYA'
+          : '',
+      mode === 'reconfigured' ? alternateField.id : managerField.id,
+    );
+  };
+  const client = await launchHistory(f, false, true);
+  expect((await client.request(tokens, 'POST', pair)).status).toBe(200);
+  let current = await settled();
+  await vi.waitFor(async () =>
+    expect(await roles(client)).toEqual(initialDirectoryRoles),
+  );
+
+  const beforeFieldError = calls().length;
+  mode = 'temporary-field-error';
+  current = await settled(current.generation);
+  expect(
+    calls()
+      .slice(beforeFieldError)
+      .map(({ method }) => method),
+  ).toEqual(['team.profile.get']);
+  expect(await roles(client)).toEqual(initialDirectoryRoles);
+
+  const beforePartial = calls().length;
+  mode = 'partial';
+  current = await settled(current.generation);
+  expect(
+    calls()
+      .slice(beforePartial)
+      .filter((call) => call.method === 'users.profile.get')
+      .map((call) => call.params.user),
+  ).toEqual(expect.arrayContaining(['UPRIYA', 'UPEER', 'UREPORT']));
+  expect(await roles(client)).toEqual(initialDirectoryRoles);
+
+  mode = 'clear';
+  await settled(current.generation);
+  expect(await roles(client)).toEqual({});
+  expect(
+    query(
+      f.filename,
+      `SELECT subject_identifier, json_type(assertion, '$.value.manager') AS state
+    FROM source_evidence WHERE current=1 AND fact_key='participant-manager'
+      AND subject_identifier IN ('UPRIYA','UPEER','UREPORT') ORDER BY subject_identifier`,
+    ),
+  ).toEqual(
+    ['UPEER', 'UPRIYA', 'UREPORT'].map((subject_identifier) => ({
+      subject_identifier,
+      state: 'null',
+    })),
+  );
+
+  mode = 'stale';
+  const gate = client.holdProfileReply('UPRIYA');
+  await gate.captured;
+  const held = cycle()!;
+  expect(held).toMatchObject({ field: 'XFMANAGER', phase: 'self' });
+  mode = 'reconfigured';
+  try {
+    expect(
+      (
+        await client.request('/v1/config/slack/managerFieldLabel', 'PUT', {
+          value: 'Reports to',
+        })
+      ).status,
+    ).toBe(200);
+    expect(cycle()).toMatchObject({
+      field: null,
+      phase: 'fields',
+      generation: held.generation + 1,
+    });
+  } finally {
+    gate.release();
+  }
+  expect((await settled(held.generation)).field).toBe('XFALT');
+  expect(await roles(client)).toEqual({
+    ...initialDirectoryRoles,
+    manager: 'New boss',
+  });
+  expect(
+    query(
+      f.filename,
+      `SELECT id FROM source_evidence
+    WHERE fact_key='participant-manager' AND json_extract(assertion, '$.value.manager')='USTALE'`,
+    ),
+  ).toEqual([]);
+  await client.stop();
+}, 20000);

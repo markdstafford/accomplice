@@ -8,6 +8,7 @@
     "@accomplice/contract": "workspace:*",
     "@accomplice/embeddings": "workspace:*",
     "@accomplice/jobs": "workspace:*",
+    "@accomplice/participants": "workspace:*",
     "@accomplice/properties": "workspace:*",
     "@accomplice/source-slack": "workspace:*",
     "@accomplice/sources": "workspace:*",

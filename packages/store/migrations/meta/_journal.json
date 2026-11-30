@@ -71,6 +71,20 @@
       "when": 1796003518547,
       "tag": "0009_pin_default_embedding_model",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "6",
+      "when": 1796006254421,
+      "tag": "0010_participants",
+      "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "6",
+      "when": 1796009318505,
+      "tag": "0011_incremental_participants",
+      "breakpoints": true
     }
   ]
 }

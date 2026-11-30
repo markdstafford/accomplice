@@ -11,6 +11,7 @@ import {
   executeAction,
   type ActionIdentity,
   type ApplicationDatabase,
+  type DatabaseTransaction,
   type ConfigurationStore,
   type ReceiptScopes,
   type SecretMetadata,
@@ -104,6 +105,7 @@ export function performAction(
   config: ConfigurationStore,
   request: MutationRequest,
   scopes?: ReceiptScopes,
+  onManagerFieldChanged?: (tx: DatabaseTransaction) => void,
 ): ContractReply {
   const { identity, input, updatedAtMs } = request;
   return (
@@ -117,6 +119,8 @@ export function performAction(
           params: { namespace, key },
           body: { value },
         } = input;
+        const manager = namespace === 'slack' && key === 'managerFieldLabel';
+        const prior = manager ? config.list(namespace) : undefined;
         const result = config.putInTransaction(
           tx,
           namespace,
@@ -124,6 +128,14 @@ export function performAction(
           value,
           updatedAtMs,
         );
+        if (
+          manager &&
+          result.ok &&
+          prior?.ok &&
+          (prior.value.find((record) => record.key === key)?.value ?? null) !==
+            result.value.value
+        )
+          onManagerFieldChanged?.(tx);
         return result.ok
           ? { status: 200, body: result.value }
           : errorReply(result.code);

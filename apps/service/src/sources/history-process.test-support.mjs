@@ -36,7 +36,8 @@ class FixtureKeychain {
   }
 }
 
-process.once('message', async ({ filename, bearer, hold, appId }) => {
+process.once('message', async (input) => {
+  const { filename, bearer, hold, appId, participants } = input;
   const providers = new Map();
   let next = 0;
   const fetchFromFixture = (input, init) =>
@@ -75,7 +76,12 @@ process.once('message', async ({ filename, bearer, hold, appId }) => {
   );
   let held = false;
   const worker = new DatabaseWorker(
-    { filename, composition: 'development', slackHistoryTestSpeed: 1000 },
+    {
+      filename,
+      composition: 'development',
+      slackHistoryTestSpeed: 1000,
+      ...(participants ? { syntheticParticipantDirectory: true } : {}),
+    },
     () => process.exit(1),
     undefined,
     undefined,

@@ -110,3 +110,23 @@ test('rejects async callbacks without calling them and rolls back returned thena
     [],
   );
 });
+
+test('batched before-commit writes see the final transaction and roll back together', () => {
+  db.transaction((tx) => tx.db.run(sql`CREATE TABLE example (id integer)`));
+  let after = false;
+  expect(() =>
+    db.transaction((tx) => {
+      db.beforeCommit(tx, () => {
+        expect(tx.db.all(sql`SELECT id FROM example`)).toEqual([{ id: 1 }]);
+        tx.db.run(sql`INSERT INTO example VALUES (2)`);
+        throw new Error('batch failed');
+      });
+      db.afterCommit(tx, () => {
+        after = true;
+      });
+      tx.db.run(sql`INSERT INTO example VALUES (1)`);
+    }),
+  ).toThrow('batch failed');
+  expect(after).toBe(false);
+  expect(db.read((r) => r.all(sql`SELECT id FROM example`))).toEqual([]);
+});

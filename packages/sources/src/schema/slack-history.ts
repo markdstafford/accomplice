@@ -9,6 +9,8 @@ import {
 import { sql } from 'drizzle-orm';
 import { sources } from './sources.js';
 type ReadMethod =
+  | 'team.profile.get'
+  | 'users.profile.get'
   | 'users.conversations'
   | 'users.list'
   | 'bots.info'

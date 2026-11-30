@@ -273,6 +273,9 @@ importers:
       '@accomplice/jobs':
         specifier: workspace:*
         version: link:../../packages/jobs
+      '@accomplice/participants':
+        specifier: workspace:*
+        version: link:../../packages/participants
       '@accomplice/properties':
         specifier: workspace:*
         version: link:../../packages/properties
@@ -368,7 +371,29 @@ importers:
 
   packages/lifecycle: {}
 
-  packages/participants: {}
+  packages/participants:
+    dependencies:
+      '@accomplice/contract':
+        specifier: workspace:*
+        version: link:../contract
+      '@accomplice/jobs':
+        specifier: workspace:*
+        version: link:../jobs
+      '@accomplice/properties':
+        specifier: workspace:*
+        version: link:../properties
+      '@accomplice/sources':
+        specifier: workspace:*
+        version: link:../sources
+      '@accomplice/store':
+        specifier: workspace:*
+        version: link:../store
+      drizzle-orm:
+        specifier: 0.45.2
+        version: 0.45.2(@types/better-sqlite3@7.6.13)(better-sqlite3@12.10.0)
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
 
   packages/properties:
     dependencies:

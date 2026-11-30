@@ -1,3 +1,4 @@
+import type { ParticipantAction } from './participant-http.js';
 import type { SlackHistoryEvent } from '@accomplice/source-slack';
 import type { MessagePort } from 'node:worker_threads';
 import type { OriginalsRequest, OriginalsResult } from '@accomplice/sources';
@@ -73,6 +74,7 @@ export interface DatabaseStartup {
   slackHistoryPort?: MessagePort;
   /** Composition-only acceleration for synthetic emitted-worker tests. */
   slackHistoryTestSpeed?: number;
+  syntheticParticipantDirectory?: true;
   composition: Composition;
   jobFixture?: JobFixture;
   scratch?: boolean;
@@ -84,6 +86,14 @@ export interface DatabaseStartup {
 }
 
 export type Operation =
+  | { op: 'participant_list'; after: string; limit: number }
+  | { op: 'participant_detail'; id: string }
+  | {
+      op: 'participant_mutate';
+      action: ActionIdentity;
+      input: ParticipantAction;
+      now: number;
+    }
   | { op: 'slack_originals'; request: OriginalsRequest }
   | { op: 'ai_inspect'; request: DispatchIdentity }
   | { op: 'ai_begin'; request: BeginCall }

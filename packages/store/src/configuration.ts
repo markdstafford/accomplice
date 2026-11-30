@@ -1,7 +1,11 @@
-import { eq, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { isPrivateSecretRef } from './secrets.js';
-import type { ApplicationDatabase, DatabaseTransaction } from './database.js';
+import type {
+  ApplicationDatabase,
+  DatabaseTransaction,
+  ReadDatabase,
+} from './database.js';
 import { configRecords } from './schema/core.js';
 
 export const secretRef = z.strictObject({
@@ -22,6 +26,20 @@ export class NamespaceRegistry {
     string,
     { schema: z.ZodType; onlyKey?: string }
   >();
+  readonly #keys = new Map<string, Map<string, z.ZodType>>();
+  registerKey(namespace: string, key: string, schema: z.ZodType): void {
+    if (!this.#schemas.has(namespace) || this.#keys.get(namespace)?.has(key))
+      throw new Error('Invalid configuration key registration');
+    const keys = this.#keys.get(namespace) ?? new Map<string, z.ZodType>();
+    keys.set(key, schema);
+    this.#keys.set(namespace, keys);
+  }
+  forKey(namespace: string, key: string): z.ZodType | undefined {
+    return (
+      this.#keys.get(namespace)?.get(key) ??
+      (this.allowsKey(namespace, key) ? this.get(namespace) : undefined)
+    );
+  }
   register(namespace: string, schema: z.ZodType, onlyKey?: string): void {
     if (this.#schemas.has(namespace))
       throw new Error('Duplicate configuration namespace');
@@ -70,6 +88,21 @@ export class ConfigurationStore {
     private readonly registry: NamespaceRegistry,
   ) {}
 
+  get(
+    db: ReadDatabase,
+    namespace: string,
+    key: string,
+  ): ConfigRecord | undefined {
+    const row = db
+      .select()
+      .from(configRecords)
+      .where(
+        and(eq(configRecords.namespace, namespace), eq(configRecords.key, key)),
+      )
+      .get();
+    return row && toRecord(row);
+  }
+
   list(namespace: string): ConfigResult<ConfigRecord[]> {
     if (!this.registry.get(namespace))
       return { ok: false, code: 'unknown_namespace' };
@@ -106,9 +139,9 @@ export class ConfigurationStore {
     const db = this.database.requireTransaction(tx);
     const schema = this.registry.get(namespace);
     if (!schema) return { ok: false, code: 'unknown_namespace' };
-    if (!this.registry.allowsKey(namespace, key))
-      return { ok: false, code: 'invalid_config' };
-    const parsed = schema.safeParse(value);
+    const keySchema = this.registry.forKey(namespace, key);
+    if (!keySchema) return { ok: false, code: 'invalid_config' };
+    const parsed = keySchema.safeParse(value);
     if (!parsed.success) return { ok: false, code: 'invalid_config' };
     const validated = json.safeParse(parsed.data);
     if (!validated.success) return { ok: false, code: 'invalid_config' };

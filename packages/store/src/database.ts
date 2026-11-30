@@ -27,6 +27,7 @@ export interface DatabaseTransaction {
 }
 interface Scope {
   tx: DatabaseTransaction;
+  before: Set<() => void>;
   hooks: Set<() => void>;
   entries: Omit<ChangeRow, 'committedAt'>[];
   db: WriteDatabase;
@@ -108,6 +109,13 @@ export class ApplicationDatabase {
     this.#scope!.hooks.add(hook);
   }
 
+  /** Batch derived writes at the end of the same owner transaction. */
+  beforeCommit(tx: DatabaseTransaction, hook: () => void): void {
+    this.requireTransaction(tx);
+    assertSynchronousCallback(hook);
+    this.#scope!.before.add(hook);
+  }
+
   /** A multi-step mutation failed; the caller cannot catch it and commit partial effects. */
   markRollbackOnly(tx: DatabaseTransaction): void {
     this.requireTransaction(tx);
@@ -141,7 +149,13 @@ export class ApplicationDatabase {
     const scopedDb = this.#scopedDatabase(() => {
       this.requireTransaction(tx);
     });
-    const scope: Scope = { tx, hooks: new Set(), entries: [], db: scopedDb };
+    const scope: Scope = {
+      tx,
+      before: new Set(),
+      hooks: new Set(),
+      entries: [],
+      db: scopedDb,
+    };
     let result: T;
     const release = this.options.beforeWrite?.();
     this.#scope = scope;
@@ -149,6 +163,10 @@ export class ApplicationDatabase {
       result = this.#sqlite.transaction(() => {
         const value = fn(tx);
         assertSynchronousResult(value);
+        for (const hook of scope.before) {
+          if (scope.rollbackOnly) break;
+          assertSynchronousResult(hook());
+        }
         if (scope.rollbackOnly)
           throw new Error('Database transaction must roll back');
         if (!this.#sqlite.inTransaction)

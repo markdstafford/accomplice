@@ -7,3 +7,5 @@ export * from './map/index.js';
 export * from './session.js';
 export { backfillDays, historyLimits, SlackBackfill } from './backfill.js';
 export * from './originals.js';
+
+export { SlackDirectory, type VipReader } from './directory.js';

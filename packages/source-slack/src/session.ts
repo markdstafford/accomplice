@@ -67,6 +67,9 @@ export class SlackSession {
     readonly transport: SlackReadTransport,
     readonly now = Date.now,
     readonly log?: (event: SlackHistoryEvent) => void,
+    private readonly onAccessLost?: (
+      tx: Parameters<typeof writeSourceHealth>[0],
+    ) => void,
   ) {}
   diagnose(event: SlackHistoryEvent) {
     try {
@@ -181,5 +184,6 @@ export class SlackSession {
       { ...latest.health, accessIssue: issue },
       this.now(),
     );
+    this.onAccessLost?.(tx);
   }
 }

@@ -111,6 +111,32 @@ const edited = {
 };
 const tombstone = { ...base, sourceVersion: { kind: 'deleted' } as const };
 
+test('reply collection ignores a channel timeline but tracks a known thread root', () => {
+  const { db, records, write } = database();
+  try {
+    const collections: string[] = [];
+    records.onProjectionChange((_tx, change) => {
+      if (change.kind === 'reply-collection')
+        collections.push(change.place.identifier);
+    });
+    const root = { ...base, parent: null };
+    write(root);
+    expect(collections).toEqual([]);
+    write({
+      ...base,
+      identifier: 'C1/101.000001',
+      timestamp: '101.000001',
+      sourceTime: 101_000,
+      parent: key,
+    });
+    expect(collections).toEqual([place.identifier]);
+    write({ ...edited, parent: null });
+    expect(collections).toEqual([place.identifier, place.identifier]);
+  } finally {
+    db.close();
+  }
+});
+
 test('explicit deletion wins every arrival order, replays cause no work, and tombstones scrub content', () => {
   for (const order of [
     [base, edited, tombstone],

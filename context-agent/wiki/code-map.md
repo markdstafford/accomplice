@@ -215,6 +215,30 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   Migration `0007_slack_history.sql` is additive and does not seed data.
 - See [Slack history wiring](slack-history.md).
 
+## Participants
+
+- `packages/participants/src/projector.ts` composes Properties and jobs, seeds existing
+  accounts, and owns authorized query/action projections. Source writes coalesce their
+  durable follow-ups with `ApplicationDatabase.beforeCommit`. `topology.ts` owns scoped
+  split/join ID allocation and keeps shared history separate from visible memberships. `trust.ts`
+  and `joins.ts` admit and evaluate versioned identity proof bundles.
+- `ledger.ts` persists immutable choices and assignment revisions; `choices.ts` resolves
+  eligible anchors. `relationships.ts` maps current bound directory facts and workspace
+  evidence; `importance.ts` evaluates eligible Slack message turns and expiry.
+  `behavior.ts` updates exact samples for dirty or due places and reads indexed samples
+  when an affected view needs publication. Migration 0011 adds the queue and sample tables.
+- `packages/source-slack/src/directory.ts` owns the durable manager/profile cycle, the
+  distinction between partial directory summaries and dedicated profile clears, and the
+  private VIP-reader port. `apps/service/src/sources/sources.int.test.ts` drives restart,
+  reconnect, and caption changes against the emitted writer and can hold a broker reply
+  across a settings commit. `packages/sources/src/records/writer.ts` provides normalized
+  evidence versions, stream clocks, and synchronous projection change hooks.
+- `packages/participants/src/schema.ts` and the directory schema are registered through
+  the store migration glob (migration 0010). `apps/service/src/participant-http.ts`
+  owns opaque cursors, guarded route dispatch, and ordinary action receipts.
+  `packages/contract/src/participants/` defines the wire schemas and SDK projection.
+- See [participant projection](participants.md) and [Slack evidence](../decisions/participants-slack-evidence.md).
+
 ## Local, gitignored working areas
 
 - `data/`: the real Slack sample (`data/slack-sample/`) and lab data scripts and outputs

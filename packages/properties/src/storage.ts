@@ -1,5 +1,6 @@
+import { isAccessible } from './evidence.js';
 import type { ReadDatabase, WriteDatabase } from '@accomplice/store';
-import { and, eq, exists, ne, or, sql } from 'drizzle-orm';
+import { and, eq, exists, getTableColumns, ne, or, sql } from 'drizzle-orm';
 import {
   propertyKey,
   type Definitions,
@@ -180,11 +181,80 @@ function slotData(
   };
 }
 
-export function load(db: ReadDatabase, addr: Address): Snapshot {
+// Test support before fetching JSON content. The effective correction can
+// remain visible if it is independently supported.
+export function canReadSlotMaterial(
+  db: ReadDatabase,
+  addr: Address,
+  baseOnly: boolean,
+  ignoreSourceGate: boolean,
+): SlotName | undefined {
   const { def, item } = addr;
   const table = def.scope === 'shared' ? sharedValues : personalValues;
   const row = db
+    .select({
+      version: table.valueVersion,
+      corrected: sql<number>`${table === personalValues ? sql`${personalValues.userSetAt} IS NOT NULL` : sql`0`}`,
+    })
+    .from(table)
+    .where(
+      and(
+        eq(table.itemKind, item.itemKind),
+        eq(table.itemId, item.itemId),
+        eq(table.name, def.name),
+      ),
+    )
+    .get();
+  if (!row) return 'base';
+  const slot = !baseOnly && row.corrected ? 'correction' : 'base';
+  const support = db
     .select()
+    .from(supportRows)
+    .where(
+      and(
+        eq(supportRows.scope, def.scope),
+        eq(supportRows.propertyRef, addr.key),
+        eq(supportRows.valueVersion, row.version),
+        eq(supportRows.slot, slot),
+        ne(supportRows.role, 'withdrawn-hint'),
+      ),
+    )
+    .all();
+  return support.every((edge) =>
+    isAccessible(
+      db,
+      edge,
+      slot === 'base' && def.origin !== 'user',
+      ignoreSourceGate,
+    ),
+  )
+    ? slot
+    : undefined;
+}
+
+export function load(
+  db: ReadDatabase,
+  addr: Address,
+  only?: SlotName,
+): Snapshot {
+  const { def, item } = addr;
+  const table = def.scope === 'shared' ? sharedValues : personalValues;
+  const selected =
+    table === personalValues
+      ? getTableColumns(personalValues)
+      : getTableColumns(sharedValues);
+  const row = db
+    .select({
+      ...selected,
+      valueJson: only === 'correction' ? sql`NULL` : table.valueJson,
+      ...(table === personalValues && only === 'base'
+        ? {
+            userValueJson: sql`NULL`,
+            userSetAt: sql`NULL`,
+            userNote: sql`NULL`,
+          }
+        : {}),
+    })
     .from(table)
     .where(
       and(
@@ -196,18 +266,21 @@ export function load(db: ReadDatabase, addr: Address): Snapshot {
     .get();
   if (!row)
     return { version: 0, sequence: null, base: pending('never-computed') };
-  const base: Slot = {
-    state:
-      row.state === 'pending'
-        ? { state: 'pending', pendingReason: row.pendingReason! }
-        : row.state === 'empty'
-          ? { state: 'empty' }
-          : { state: 'set', value: row.valueJson as PropertyPayload },
-    stale: row.stale,
-    suppressed: row.baseSuppressed,
-    computedAt: row.computedAt,
-    ...slotData(db, addr, row.valueVersion, 'base'),
-  };
+  const base: Slot =
+    only === 'correction'
+      ? pending('never-computed')
+      : {
+          state:
+            row.state === 'pending'
+              ? { state: 'pending', pendingReason: row.pendingReason! }
+              : row.state === 'empty'
+                ? { state: 'empty' }
+                : { state: 'set', value: row.valueJson as PropertyPayload },
+          stale: row.stale,
+          suppressed: row.baseSuppressed,
+          computedAt: row.computedAt,
+          ...slotData(db, addr, row.valueVersion, 'base'),
+        };
   return {
     version: row.valueVersion,
     sequence: row.computationSeq,
@@ -222,7 +295,7 @@ export function load(db: ReadDatabase, addr: Address): Snapshot {
                 ? { state: 'empty' }
                 : { state: 'set', value: row.userValueJson as PropertyPayload },
             stale: false,
-            suppressed: row.userSuppressed,
+            suppressed: 'userSuppressed' in row && row.userSuppressed,
             computedAt: null,
             authoring: {
               setAt: row.userSetAt as number,

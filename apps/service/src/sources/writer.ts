@@ -12,6 +12,8 @@ import {
   initialHealth,
   projectSource,
   readSlackSource,
+  slackLiveState,
+  slackAccessOpen,
   writeSlackConnection,
   writeSourceHealth,
   writeValidationTime,
@@ -25,6 +27,7 @@ import {
   type ReadDatabase,
   type SecretMetadata,
 } from '@accomplice/store';
+import { eq } from 'drizzle-orm';
 import { errorReply } from '../actions.js';
 import {
   sourceConflict,
@@ -56,6 +59,11 @@ export class SourceWriter {
       tx: DatabaseTransaction,
       record: SourceRecord,
     ) => void,
+    private readonly liveChanged?: (
+      tx: DatabaseTransaction,
+      record: SourceRecord,
+      kind: 'connected' | 'disconnected' | 'check',
+    ) => void,
     private readonly bindingChange?: (
       tx: DatabaseTransaction,
       visibility: boolean,
@@ -75,6 +83,23 @@ export class SourceWriter {
     if (!record) return null;
     const version = this.#version(db, record);
     const deadline = record.health.rateLimitDelay?.retryAt;
+    const live = db
+      .select()
+      .from(slackLiveState)
+      .where(eq(slackLiveState.sourceId, record.id))
+      .get();
+    if (
+      record.status === 'connected' &&
+      live?.opening != null &&
+      !live.held &&
+      !slackAccessOpen(db, record.id, now)
+    ) {
+      record.health = {
+        ...record.health,
+        live: { status: 'behind', reason: 'Mac woke' },
+        accessCheckPending: true,
+      };
+    }
     return {
       source: projectSource(
         record,
@@ -175,6 +200,7 @@ export class SourceWriter {
         now,
         { connectionChanged: true },
       );
+      this.liveChanged?.(tx, readSlackSource(tx.db)!, 'connected');
       this.enableHistory?.(tx, readSlackSource(tx.db)!);
       this.bindingChange?.(tx, true, true);
       return {
@@ -200,6 +226,7 @@ export class SourceWriter {
           now,
           { connectionChanged: true },
         );
+        this.liveChanged?.(tx, readSlackSource(tx.db)!, 'disconnected');
       }
       return { status: 204 };
     }
@@ -219,12 +246,19 @@ export class SourceWriter {
     )
       return errorReply('source_state_conflict');
     if (effect.kind === 'check') {
+      const live = tx.db
+        .select({ stopped: slackLiveState.stopped })
+        .from(slackLiveState)
+        .where(eq(slackLiveState.sourceId, record.id))
+        .get();
+      if (live?.stopped) return result();
       writeSourceHealth(
         tx,
         record.id,
         checkedHealth(record.health, effect.check),
         now,
       );
+      this.liveChanged?.(tx, readSlackSource(tx.db)!, 'check');
       if (effect.check.outcome === 'verified') {
         this.enableHistory?.(tx, readSlackSource(tx.db)!);
         if (record.health.accessIssue) this.bindingChange?.(tx, true, true);

@@ -4,13 +4,17 @@ import {
   originalsRequest,
   projectHealth,
   readMessageById,
+  placeAccessEvidence,
+  readMessagePlace,
   readSlackSource,
+  slackAccessOpen,
   type CoverageLimit,
   type Original,
   type OriginalsRequest,
   type OriginalsResult,
   type RecordIdentity,
   type SourceConnector,
+  type CatchUpState,
 } from '@accomplice/sources';
 import type { ReadDatabase } from '@accomplice/store';
 import {
@@ -31,6 +35,9 @@ type Traverse =
   | { kind: 'restricted' }
   | { kind: 'retryable'; retryAt?: number };
 const sourceLimit = 'Slack does not provide this history.';
+type OriginalBinding = SlackBinding & {
+  placeEpochs: ReadonlyMap<string, number>;
+};
 type Observe = (page: MessagePage, sequence: number) => void;
 
 export class SlackConnector implements SourceConnector {
@@ -47,10 +54,17 @@ export class SlackConnector implements SourceConnector {
     });
   }
   live() {
-    return { status: 'not-implemented' } as const;
+    return this.health()?.live ?? ({ status: 'not-started' } as const);
   }
-  catchUp() {
-    return { status: 'not-implemented' } as const;
+  catchUp(): CatchUpState {
+    const health = this.health();
+    return {
+      status: health?.accessCheckPending
+        ? 'checking-access'
+        : health?.live.status === 'behind'
+          ? 'recovering'
+          : 'idle',
+    };
   }
   health() {
     return this.scan.session.database.readCommitted((db) => {
@@ -63,7 +77,31 @@ export class SlackConnector implements SourceConnector {
   async fetchOriginals(input: OriginalsRequest): Promise<OriginalsResult> {
     const request = originalsRequest.parse(input);
     const db = this.scan.session.database;
-    const binding = db.readCommitted((db) => this.scan.session.binding(db));
+    const binding = db.readCommitted((db): OriginalBinding | null => {
+      const active = this.scan.session.binding(db);
+      if (
+        !active ||
+        !slackAccessOpen(db, active.record.id, this.scan.session.now())
+      )
+        return null;
+      const placeEpochs = new Map<string, number>();
+      const places =
+        'messageIds' in request
+          ? request.messageIds.map((id) =>
+              readMessagePlace(db, active.record.id, id),
+            )
+          : [request.place];
+      for (const place of places) {
+        if (!place || place.sourceId !== active.record.id) continue;
+        const access = placeAccessEvidence(
+          db,
+          place,
+          active.record.identity.slackUserId,
+        );
+        if (access?.visible) placeEpochs.set(place.identifier, access.epoch);
+      }
+      return { ...active, placeEpochs };
+    });
     if ('messageIds' in request) {
       const ids = [...new Set(request.messageIds)];
       if (!binding)
@@ -75,9 +113,12 @@ export class SlackConnector implements SourceConnector {
       const recovered = new Map<string, RecordIdentity>();
       const checked = new Map<string, RecordIdentity>();
       for (const id of ids) {
-        const record = db.readCommitted((db) =>
-          readMessageById(db, binding.record.id, id),
-        );
+        const record = db.readCommitted((db) => {
+          const place = readMessagePlace(db, binding.record.id, id);
+          return place && this.#access(db, binding, place)
+            ? readMessageById(db, binding.record.id, id)
+            : undefined;
+        });
         if (
           !record ||
           !db.readCommitted((db) => this.#access(db, binding, record.place))
@@ -250,15 +291,18 @@ export class SlackConnector implements SourceConnector {
       };
     });
   }
-  #access(db: ReadDatabase, binding: SlackBinding, place: RecordIdentity) {
+  #access(db: ReadDatabase, binding: OriginalBinding, place: RecordIdentity) {
     return (
       place.sourceId === binding.record.id &&
-      this.scan.session.current(db, binding) &&
-      canReadPlace(db, place, binding.record.identity.slackUserId)
+      this.scan.session.contentCurrent(db, binding) &&
+      canReadPlace(db, place, binding.record.identity.slackUserId) &&
+      binding.placeEpochs.get(place.identifier) ===
+        placeAccessEvidence(db, place, binding.record.identity.slackUserId)
+          ?.epoch
     );
   }
   #write(
-    binding: SlackBinding,
+    binding: OriginalBinding,
     place: RecordIdentity,
     page: MessagePage,
     sequence: number,
@@ -301,7 +345,7 @@ export class SlackConnector implements SourceConnector {
     });
   }
   async #traverse(
-    binding: SlackBinding,
+    binding: OriginalBinding,
     place: RecordIdentity,
     request: Extract<
       SlackReadRequest,

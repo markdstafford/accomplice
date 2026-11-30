@@ -1,3 +1,4 @@
+import { materialSourceGates } from './schema/properties.js';
 import type { Jobs } from '@accomplice/jobs';
 import {
   assertSynchronousCallback,
@@ -21,6 +22,8 @@ import {
 } from './definitions.js';
 import {
   captureExternal,
+  captureGate,
+  materialGate,
   captureProperty,
   direct,
   externalClock,
@@ -48,6 +51,7 @@ import {
   assertAcyclic,
   effectiveIdentity,
   load,
+  canReadSlotMaterial,
   pending,
   pruneUnregistered,
   reverse,
@@ -91,6 +95,8 @@ const sourceEvidenceSchema = z.array(
     materialRef: z.string(),
     observedVersion: versionSchema,
     accessEpoch: versionSchema,
+    sourceGateGeneration: versionSchema.optional(),
+    visibilityEpoch: versionSchema.optional(),
   }),
 );
 const withdrawn = (): PropertyValue => ({
@@ -278,11 +284,50 @@ export class Properties {
   ): number {
     return this.#computers.enqueue(tx, this.#addr(item, name), priority, true)!;
   }
+  setSourceGate(
+    tx: DatabaseTransaction,
+    sourceId: string,
+    held: boolean,
+    validFrom: number | null,
+    monotonicFrom: number | null,
+    validUntil: number | null,
+  ) {
+    const db = this.#writeScope(tx);
+    const prior = materialGate(db, sourceId);
+    const row = {
+      sourceId,
+      held,
+      validFrom,
+      monotonicFrom,
+      validUntil,
+      generation: (prior?.generation ?? 0) + (held && !prior?.held ? 1 : 0),
+    };
+    db.insert(materialSourceGates)
+      .values(row)
+      .onConflictDoUpdate({ target: materialSourceGates.sourceId, set: row })
+      .run();
+  }
+  bindSourceMaterial(
+    tx: DatabaseTransaction,
+    ref: string,
+    sourceId: string,
+    visibilityRef: string | null = null,
+  ) {
+    const db = this.#writeScope(tx);
+    const row = externalClock(db, externalRef(ref));
+    if (row.sourceId !== sourceId || row.visibilityRef !== visibilityRef)
+      putMaterial(db, { ...row, sourceId, visibilityRef });
+  }
   captureMaterial(
     tx: DatabaseTransaction,
     materialRef: string,
+    trustedWrite = false,
   ): MaterialEvidence {
-    return captureExternal(this.database.requireTransaction(tx), materialRef);
+    return captureExternal(
+      this.database.requireTransaction(tx),
+      materialRef,
+      trustedWrite,
+    );
   }
 
   readValue(
@@ -345,6 +390,7 @@ export class Properties {
     value: PublishedValue,
     provenance: SourceDetails,
     evidence: readonly MaterialEvidence[],
+    trustedWrite = false,
   ): void {
     const db = this.#writeScope(tx);
     const addr = this.#addr(item, name);
@@ -359,7 +405,10 @@ export class Properties {
     for (const captured of parsed.data) {
       externalRef(captured.materialRef);
       const edge = direct(captured);
-      if (!isAccessible(db, edge) || !versionMatches(db, edge))
+      if (
+        !isAccessible(db, edge, true, trustedWrite) ||
+        !versionMatches(db, edge)
+      )
         throw new PropertyAccessError();
       inputs.add(edge);
     }
@@ -369,7 +418,7 @@ export class Properties {
       )
     )
       throw new TypeError('Missing source record evidence');
-    this.#requireValueInputs(db, addr, published, inputs);
+    this.#requireValueInputs(db, addr, published, inputs, trustedWrite);
     const old = load(db, addr);
     this.#write(tx, addr, old, {
       ...old,
@@ -497,7 +546,7 @@ export class Properties {
         const slot = updated[name];
         if (
           slot?.suppressed &&
-          this.#slotAccessible(db, addr, slot, name, true)
+          this.#slotAccessible(db, addr, slot, name, true, true)
         )
           updated[name] = { ...slot, suppressed: false };
       }
@@ -555,7 +604,31 @@ export class Properties {
     computedAt: number | null,
     stale = false,
   ): Slot {
-    return { state, details, support, computedAt, stale, suppressed: false };
+    // Source-wide and parent epochs fence the computation in flight, not the
+    // persisted value. Still-visible content is readable after a hold ends.
+    const durable = support.map(
+      ({
+        materialRef,
+        observedVersion,
+        accessEpoch,
+        role,
+        contentVersion,
+      }) => ({
+        materialRef,
+        observedVersion,
+        accessEpoch,
+        role,
+        contentVersion,
+      }),
+    );
+    return {
+      state,
+      details,
+      support: durable,
+      computedAt,
+      stale,
+      suppressed: false,
+    };
   }
   #requiredRefs(addr: Address, value: ValueState): string[] {
     return [
@@ -570,8 +643,10 @@ export class Properties {
     addr: Address,
     value: ValueState,
     inputs: ReadSet,
+    trustedWrite = false,
   ): void {
-    for (const ref of this.#requiredRefs(addr, value)) inputs.require(db, ref);
+    for (const ref of this.#requiredRefs(addr, value))
+      inputs.require(db, ref, trustedWrite);
   }
   #slotAccessible(
     db: ReadDatabase,
@@ -579,6 +654,7 @@ export class Properties {
     slot: Slot,
     name: SlotName,
     ignoreSuppression = false,
+    ignoreSourceGate = false,
   ): boolean {
     if (
       (slot.suppressed && !ignoreSuppression) ||
@@ -604,25 +680,32 @@ export class Properties {
       required.every((ref) => directRefs.has(ref)) &&
       slot.support.every(
         (edge) =>
-          edge.role !== 'withdrawn-hint' && isAccessible(db, edge, !authored),
+          edge.role !== 'withdrawn-hint' &&
+          isAccessible(db, edge, !authored, ignoreSourceGate),
       )
     );
   }
-  #read(db: ReadDatabase, addr: Address, baseOnly: boolean): PropertyValue {
+  #read(
+    db: ReadDatabase,
+    addr: Address,
+    baseOnly: boolean,
+    internalProjection = false,
+  ): PropertyValue {
     try {
-      captureExternal(db, this.#visibility(addr.item));
+      captureExternal(db, this.#visibility(addr.item), internalProjection);
     } catch (error) {
       if (error instanceof PropertyAccessError) return withdrawn();
       throw error;
     }
-    const snapshot = load(db, addr);
-    const name = !baseOnly && snapshot.correction ? 'correction' : 'base';
+    const name = canReadSlotMaterial(db, addr, baseOnly, internalProjection);
+    if (!name) return withdrawn();
+    const snapshot = load(db, addr, name);
     const slot = snapshot[name]!;
     if (slot.state.state === 'pending')
       return { ...slot.state, stale: false, provenance: null };
     if (
       propertyClock(db, addr.key).currentVersion !== snapshot.version ||
-      !this.#slotAccessible(db, addr, slot, name)
+      !this.#slotAccessible(db, addr, slot, name, false, internalProjection)
     )
       return withdrawn();
     return {
@@ -654,7 +737,7 @@ export class Properties {
         result.provenance.support.map((edge) =>
           result.provenance!.origin === 'user'
             ? direct(captureExternal(db, edge.materialRef))
-            : edge,
+            : captureGate(db, edge),
         ),
       );
     }
@@ -702,7 +785,7 @@ export class Properties {
   #refreshProjection(tx: DatabaseTransaction, addr: Address): PropertyValue {
     const db = this.database.requireTransaction(tx);
     const version = propertyClock(db, addr.key).currentVersion!;
-    const value = this.#read(db, addr, false);
+    const value = this.#read(db, addr, false, true);
     this.#index.rebuild(tx, addr, version, value);
     return value;
   }
@@ -835,7 +918,8 @@ export class Properties {
         if (
           !slot ||
           slot.state.state === 'pending' ||
-          (!slots.has(name) && this.#slotAccessible(db, addr, slot, name))
+          (!slots.has(name) &&
+            this.#slotAccessible(db, addr, slot, name, false, true))
         )
           continue;
         if (name === 'correction' || addr.def.origin === 'user') {

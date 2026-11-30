@@ -113,7 +113,12 @@ export class SlackDirectory {
       if (disconnected && persisted && persisted.caption !== caption) {
         this.#selection(
           tx,
-          { record: disconnected, slot: '' },
+          {
+            record: disconnected,
+            slot: '',
+            accessGeneration: 0,
+            membershipFence: 0,
+          },
           null,
           reserveObservation(tx, disconnected.id),
           true,

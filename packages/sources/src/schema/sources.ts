@@ -54,6 +54,11 @@ export const sourceHealthRows = sqliteTable(
       .primaryKey()
       .notNull()
       .references(() => sources.id),
+    accessCheckPending: integer('access_check_pending', { mode: 'boolean' }),
+    conversationCheckPending: integer('conversation_check_pending', {
+      mode: 'boolean',
+    }),
+    coverageLimits: text('coverage_limits', { mode: 'json' }),
     live: text({ mode: 'json' }).notNull(),
     history: text({ mode: 'json' }).notNull(),
     accessIssue: text('access_issue', { mode: 'json' }),

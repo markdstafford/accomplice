@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Sqlite from 'better-sqlite3';
 import { sql } from 'drizzle-orm';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import { ApplicationDatabase } from './database.js';
@@ -46,6 +47,33 @@ test('configures the writer and preserves the database identity after reopen', (
       tx.db.run(sql`INSERT INTO meta (id, database_id) VALUES(2, 'no')`),
     ),
   ).toThrow();
+});
+
+test('reserves the write lock before a read-then-write callback', () => {
+  db.transaction((tx) => {
+    tx.db.run(sql`CREATE TABLE example (value INTEGER)`);
+    tx.db.run(sql`INSERT INTO example VALUES (1)`);
+  });
+  // Deliberate contention from a second connection to test the store lock.
+  const competitor = new Sqlite(join(dir, 'db.sqlite'), { timeout: 0 });
+  try {
+    const read = competitor.prepare('SELECT value FROM example');
+    const write = competitor.prepare('UPDATE example SET value = 3');
+    db.transaction((tx) => {
+      expect(
+        db.read((snapshot) => snapshot.get(sql`SELECT value FROM example`)),
+      ).toEqual({ value: 1 });
+      expect(() => write.run()).toThrow(
+        expect.objectContaining({ code: 'SQLITE_BUSY' }),
+      );
+      tx.db.run(sql`UPDATE example SET value = 2`);
+      expect(read.get()).toEqual({ value: 1 });
+    });
+    expect(read.get()).toEqual({ value: 2 });
+    expect(write.run().changes).toBe(1);
+  } finally {
+    competitor.close();
+  }
 });
 
 test('rolls back a whole pending batch and journal bookkeeping', () => {

@@ -7,6 +7,7 @@ const readMethods: ReadMethod[] = [
   'users.profile.get',
   'users.conversations',
   'users.list',
+  'search.messages',
   'bots.info',
   'conversations.history',
   'conversations.replies',
@@ -32,6 +33,7 @@ export function fakeSlack(now?: () => number) {
     [];
   const history: {
     workspace?: ReturnType<typeof syntheticHistory>;
+    search?: readonly unknown[];
     override?: (
       method: ReadMethod,
       form: URLSearchParams,
@@ -139,6 +141,17 @@ export function fakeSlack(now?: () => number) {
           )
             return { ok: false, error: 'invalid_arguments' };
           return paginate('channels', fixture?.places ?? [], 4);
+        case 'search.messages': {
+          const page = Number(form.get('page'));
+          const matches = history.search ?? [];
+          return {
+            ok: true,
+            messages: {
+              matches: matches.slice((page - 1) * 2, page * 2),
+              pagination: { page, page_count: Math.ceil(matches.length / 2) },
+            },
+          };
+        }
         case 'users.list':
           return paginate('members', fixture?.members ?? [], 2);
         case 'bots.info': {

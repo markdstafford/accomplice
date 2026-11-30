@@ -6,9 +6,9 @@ const record = (value: unknown): Record<string, unknown> =>
     : {};
 
 /**
- * For #10, after authenticating a Socket Mode callback and its authorization.
+ * Called after authenticating a Socket Mode callback and its authorization.
  * Never infer lost user access from a bot revocation or an unattributed event.
- * #8 does not attach an event listener to a validation probe.
+ * The setup probe does not call this classifier.
  */
 export function lifecycleAccessIssue(
   callback: unknown,

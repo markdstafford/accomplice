@@ -1,0 +1,1329 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { and, asc, eq, isNull, lte, ne, sql } from 'drizzle-orm';
+import { defer, type JobContext, type Jobs } from '@accomplice/jobs';
+import {
+  compareTime,
+  monotonicMilliseconds,
+  placeAccessEvidence,
+  readSlackSource,
+  sourcePlaceAccess,
+  sourcePlaces,
+  slackAccessCursors,
+  slackAccessEvidence,
+  slackAccessScans,
+  slackEventReceipts,
+  slackHistoryRuns,
+  slackLiveState,
+  slackPendingEvents,
+  writeSourceHealth,
+  type CommonRecords,
+  type SourceRecord,
+} from '@accomplice/sources';
+import type { AccessIssue, SourceHealth } from '@accomplice/contract';
+import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
+import { z } from 'zod';
+import {
+  epoch,
+  mapMember,
+  mapMessage,
+  mapPlace,
+  membership,
+  messageKey,
+  slackTime,
+} from '../map/index.js';
+import { reserveObservation } from '../pacing.js';
+import { slackPlace } from '../read.js';
+import type { SlackSession } from '../session.js';
+import { SlackRecovery } from '../catch-up/recovery.js';
+import { liveEvent, type LiveEvent } from './event.js';
+import {
+  checkpointInterval,
+  getLive,
+  lapse,
+  placeOrder,
+  retention,
+  skew,
+  writePlaceOrder,
+  type LiveState,
+} from './state.js';
+
+const jobType = 'slack.live-access';
+const expiryType = 'slack.receipt-expiry';
+const maxStaged = 2_000;
+const maxBytes = 16 * 1024 * 1024;
+const batch = 100;
+type Pending = typeof slackPendingEvents.$inferSelect;
+type Generation = { sourceId: string; binding: string; connection: number };
+export type LiveCommand =
+  | { kind: 'open'; sourceId: string; binding: string }
+  | ({
+      kind: 'gap';
+      reason: 'connection interrupted' | 'Mac woke' | 'intake interrupted';
+    } & Generation)
+  | ({ kind: 'tick'; point?: { wall: number; mono: number } } & Generation)
+  | ({ kind: 'event'; event: LiveEvent } & Generation)
+  | ({ kind: 'receipts'; ids: string[] } & Generation)
+  | {
+      kind: 'credential';
+      sourceId: string;
+      binding: string;
+      issue: AccessIssue;
+    };
+export type LiveResult =
+  | { kind: 'opened'; connection: number }
+  | { kind: 'receipts'; ids: string[] }
+  | {
+      kind:
+        | 'ack'
+        | 'duplicate'
+        | 'ignored'
+        | 'staged'
+        | 'obsolete'
+        | 'gap'
+        | 'revoked'
+        | 'ok';
+    };
+export const liveBindingKey = (slots: readonly [string, string]) =>
+  createHash('sha256').update(JSON.stringify(slots)).digest('hex');
+const pendingFor = (sourceId: string) =>
+  eq(slackPendingEvents.sourceId, sourceId);
+const receipt = (db: ReadDatabase, sourceId: string, eventId: string) =>
+  db
+    .select({ id: slackEventReceipts.eventId })
+    .from(slackEventReceipts)
+    .where(
+      and(
+        eq(slackEventReceipts.sourceId, sourceId),
+        eq(slackEventReceipts.eventId, eventId),
+      ),
+    )
+    .get();
+
+export class SlackIntake {
+  readonly recovery: SlackRecovery;
+  #wall: number;
+  #mono: number;
+  #time: number;
+  #stableSince: number | null = null;
+  #clockTrusted = false;
+  #clockGap = false;
+  constructor(
+    readonly session: SlackSession,
+    readonly jobs: Jobs,
+    readonly records: CommonRecords,
+    readonly bindingFor: (
+      db: ReadDatabase,
+      record: SourceRecord,
+    ) => string | null,
+    readonly mono = monotonicMilliseconds,
+    overlap?: number,
+  ) {
+    this.#wall = this.#time = session.now();
+    this.#mono = mono();
+    this.recovery = new SlackRecovery(session, jobs, records, overlap);
+    jobs.defineJobType({
+      type: expiryType,
+      payload: z.strictObject({}),
+      priorityClass: 'background',
+      retry: { kind: 'safe', maxAttempts: 5, baseDelayMs: 1000 },
+      debounceMs: 0,
+      maxWaitMs: 0,
+      onLeaseExpired: 'reclaim',
+      handler: (ctx) => {
+        const { now, suspect } = this.#clock(false);
+        ctx.commitIfCurrent(
+          {
+            accessIntact: () => true,
+            notSuperseded: () => true,
+            inputsUnchanged: () => true,
+          },
+          (tx) => {
+            const more = !suspect && this.#clockTrusted && this.#prune(tx, now);
+            this.#scheduleExpiry(
+              tx,
+              now + (more ? checkpointInterval : 60_000),
+            );
+          },
+        );
+      },
+    });
+    jobs.registerRecovery((tx) =>
+      this.#scheduleExpiry(tx, this.session.now() + 60_000),
+    );
+    jobs.defineJobType({
+      type: jobType,
+      payload: z.strictObject({ sourceId: z.uuid(), nonce: z.uuid() }),
+      priorityClass: 'live',
+      retry: { kind: 'safe', maxAttempts: 5, baseDelayMs: 1000 },
+      debounceMs: 0,
+      maxWaitMs: 0,
+      onLeaseExpired: 'reclaim',
+      handler: (ctx, job) => this.#check(ctx, job.sourceId),
+    });
+  }
+  #fresh(state: LiveState) {
+    if (state.confirmed === null || state.confirmedMono === null) return false;
+    const dw = this.session.now() - state.confirmed;
+    const dm = this.mono() - state.confirmedMono;
+    return (
+      dw >= 0 &&
+      dm >= 0 &&
+      dw <= lapse &&
+      dm <= lapse &&
+      Math.abs(dw - dm) <= skew
+    );
+  }
+  #clock(strictLapse = true) {
+    const wall = this.session.now();
+    const mono = this.mono();
+    const dw = wall - this.#wall;
+    const dm = mono - this.#mono;
+    const suspect =
+      dw < 0 ||
+      dm < 0 ||
+      Math.abs(dw - dm) > skew ||
+      (strictLapse && Math.max(dw, dm) > lapse);
+    if (suspect) {
+      this.#clockTrusted = false;
+      this.#stableSince = null;
+      this.#clockGap ||= suspect;
+    } else {
+      this.#stableSince ??= mono;
+      if (mono - this.#stableSince >= 2 * checkpointInterval)
+        this.#clockTrusted = true;
+    }
+    this.#wall = wall;
+    this.#mono = mono;
+    this.#time = this.#clockTrusted ? wall : Math.max(wall, this.#time);
+    return { now: this.#time, suspect };
+  }
+  credentialIssue(
+    tx: DatabaseTransaction,
+    record: SourceRecord,
+    issue: AccessIssue,
+  ) {
+    const state = getLive(tx.db, record.id);
+    if (state)
+      this.#gap(
+        tx,
+        record,
+        state,
+        'connection interrupted',
+        this.session.now(),
+        undefined,
+        issue,
+      );
+    else
+      writeSourceHealth(
+        tx,
+        record.id,
+        { ...record.health, accessIssue: issue },
+        this.session.now(),
+      );
+  }
+  boot(tx: DatabaseTransaction) {
+    const record = readSlackSource(tx.db);
+    if (!record) return;
+    const prior = getLive(tx.db, record.id);
+    const binding = this.bindingFor(tx.db, record);
+    if (record.status !== 'connected') return;
+    const initial = tx.db
+      .select()
+      .from(slackHistoryRuns)
+      .where(eq(slackHistoryRuns.sourceId, record.id))
+      .get();
+    if (!prior && !initial && !record.health.accessIssue) return;
+    const state = prior ?? this.#create(tx, record.id, binding ?? '');
+    this.#gap(
+      tx,
+      record,
+      state,
+      'service restarted',
+      this.session.now(),
+      initial?.to,
+    );
+  }
+  changed(
+    tx: DatabaseTransaction,
+    record: SourceRecord,
+    kind: 'connected' | 'disconnected' | 'check',
+  ) {
+    const prior = getLive(tx.db, record.id);
+    const key = this.bindingFor(tx.db, record);
+    const now = this.session.now();
+    if (kind === 'connected' && key && !prior) {
+      this.#create(tx, record.id, key);
+      return;
+    }
+    if (!prior) return;
+    if (kind === 'check' && !record.health.accessIssue) return;
+    const state = {
+      ...prior,
+      binding: key ?? '',
+      stopped: kind === 'connected' ? false : prior.stopped,
+    };
+    if (kind === 'connected') this.#set(tx, prior, { stopped: false });
+    tx.db
+      .delete(slackPendingEvents)
+      .where(
+        and(
+          pendingFor(record.id),
+          ne(slackPendingEvents.binding, state.binding),
+        ),
+      )
+      .run();
+    this.#gap(tx, record, state, 'connection interrupted', now);
+  }
+  #create(
+    tx: DatabaseTransaction,
+    sourceId: string,
+    binding: string,
+  ): LiveState {
+    return tx.db
+      .insert(slackLiveState)
+      .values({ sourceId, binding })
+      .returning()
+      .get();
+  }
+  #set(tx: DatabaseTransaction, row: LiveState, set: Partial<LiveState>) {
+    tx.db
+      .update(slackLiveState)
+      .set(set)
+      .where(eq(slackLiveState.sourceId, row.sourceId))
+      .run();
+    return { ...row, ...set };
+  }
+  #status(
+    tx: DatabaseTransaction,
+    state: LiveState,
+    now: number,
+    live?: SourceHealth['live'],
+    resnapshot = false,
+    issue?: AccessIssue,
+  ) {
+    const record = readSlackSource(tx.db)!;
+    const base = { ...record.health };
+    delete base.accessCheckPending;
+    delete base.conversationCheckPending;
+    const hasPlaceCheck =
+      record.status === 'connected' &&
+      !state.held &&
+      !!tx.db
+        .select({ event: slackPendingEvents.eventId })
+        .from(slackPendingEvents)
+        .where(
+          and(
+            pendingFor(state.sourceId),
+            eq(slackPendingEvents.binding, state.binding),
+            isNull(slackPendingEvents.gapRunId),
+          ),
+        )
+        .get();
+    writeSourceHealth(
+      tx,
+      state.sourceId,
+      {
+        ...base,
+        ...(live ? { live } : {}),
+        ...(issue ? { accessIssue: issue } : {}),
+        ...(state.held && record.status === 'connected'
+          ? { accessCheckPending: true }
+          : {}),
+        ...(hasPlaceCheck ? { conversationCheckPending: true } : {}),
+      },
+      now,
+      { resnapshot },
+    );
+  }
+  #resetScan(tx: DatabaseTransaction, sourceId: string) {
+    tx.db
+      .delete(slackAccessEvidence)
+      .where(eq(slackAccessEvidence.sourceId, sourceId))
+      .run();
+    tx.db
+      .delete(slackAccessScans)
+      .where(eq(slackAccessScans.sourceId, sourceId))
+      .run();
+    tx.db
+      .delete(slackAccessCursors)
+      .where(eq(slackAccessCursors.sourceId, sourceId))
+      .run();
+  }
+  #gap(
+    tx: DatabaseTransaction,
+    record: SourceRecord,
+    state: LiveState,
+    reason: string,
+    now: number,
+    boundary?: number,
+    issue?: AccessIssue,
+  ) {
+    const gapStart = Math.min(
+      now,
+      state.gapStart ?? state.confirmed ?? boundary ?? now,
+    );
+    const generation = state.accessGeneration + 1;
+    const gapRunId = this.recovery.prepare(
+      tx,
+      record,
+      gapStart,
+      generation,
+      reason,
+    );
+    tx.db
+      .update(slackPendingEvents)
+      .set({ gapRunId })
+      .where(
+        and(
+          pendingFor(record.id),
+          sql`${slackPendingEvents.gapRunId} IS NOT NULL`,
+        ),
+      )
+      .run();
+    const next = this.#set(tx, state, {
+      gapRunId,
+      binding: state.binding,
+      held: true,
+      opening: null,
+      gapStart,
+      stopped: state.stopped || !!issue,
+      accessGeneration: state.accessGeneration + 1,
+      connectionGeneration: state.connectionGeneration + 1,
+      accessJob: null,
+    });
+    this.#resetScan(tx, record.id);
+    if (!state.held)
+      this.records.setSourceGate(tx, record.id, true, null, null);
+    this.#status(
+      tx,
+      next,
+      now,
+      record.status === 'disconnected'
+        ? { status: 'not-started' }
+        : { status: 'behind', reason },
+      !state.held,
+      issue,
+    );
+  }
+  #open(
+    tx: DatabaseTransaction,
+    record: SourceRecord,
+    state: LiveState,
+    now: number,
+  ): LiveResult {
+    if (state.opening !== null)
+      return { kind: 'opened', connection: state.connectionGeneration };
+    const next = this.#set(tx, state, {
+      opening: Math.max(this.session.now(), state.gapStart ?? 0),
+      confirmed: this.session.now(),
+      confirmedMono: this.#mono,
+      connectionGeneration: state.connectionGeneration + 1,
+    });
+    if (!next.held)
+      this.records.setSourceGate(
+        tx,
+        record.id,
+        false,
+        next.confirmed,
+        next.confirmedMono,
+      );
+    if (!next.held && state.confirmed === null) {
+      const history = tx.db
+        .select()
+        .from(slackHistoryRuns)
+        .where(eq(slackHistoryRuns.sourceId, record.id))
+        .get();
+      if (history && next.opening !== null && history.to < next.opening)
+        this.recovery.bridge(
+          tx,
+          record,
+          history.to,
+          next.opening,
+          next.accessGeneration,
+        );
+    }
+    this.#status(
+      tx,
+      next,
+      now,
+      next.held
+        ? { status: 'behind', reason: 'catching up' }
+        : { status: 'current', since: next.opening ?? now },
+    );
+    if (
+      next.held ||
+      tx.db.select().from(slackPendingEvents).where(pendingFor(record.id)).get()
+    )
+      this.#queueAccess(tx, next);
+    return { kind: 'opened', connection: next.connectionGeneration };
+  }
+  execute(cmd: LiveCommand): LiveResult {
+    const { now, suspect } = this.#clock();
+    return this.session.database.transaction((tx) => {
+      const record = readSlackSource(tx.db);
+      if (
+        !record ||
+        record.id !== cmd.sourceId ||
+        record.status !== 'connected' ||
+        record.health.accessIssue ||
+        this.bindingFor(tx.db, record) !== cmd.binding
+      )
+        return { kind: 'obsolete' };
+      let state =
+        getLive(tx.db, record.id) ?? this.#create(tx, record.id, cmd.binding);
+      if (state.stopped || state.binding !== cmd.binding)
+        return { kind: 'obsolete' };
+      if (
+        state.opening !== null &&
+        (suspect || this.#clockGap || !this.#fresh(state))
+      ) {
+        this.#clockGap = false;
+        this.#gap(tx, record, state, 'Mac woke', now);
+        return { kind: 'gap' };
+      }
+      if (cmd.kind === 'credential') {
+        this.#gap(
+          tx,
+          record,
+          state,
+          'connection interrupted',
+          now,
+          undefined,
+          cmd.issue,
+        );
+        return { kind: 'revoked' };
+      }
+      if (cmd.kind === 'open') {
+        this.#clockGap = false;
+        return this.#open(tx, record, state, now);
+      }
+      if (
+        state.connectionGeneration !== cmd.connection ||
+        state.opening === null
+      )
+        return { kind: 'obsolete' };
+      if (cmd.kind === 'gap') {
+        this.#gap(tx, record, state, cmd.reason, now);
+        return { kind: 'gap' };
+      }
+      if (cmd.kind === 'event') {
+        const parsed = liveEvent.safeParse(cmd.event);
+        if (!parsed.success) {
+          this.#gap(tx, record, state, 'intake interrupted', now);
+          return { kind: 'gap' };
+        }
+        return this.#accept(tx, record, state, parsed.data, now);
+      }
+      if (cmd.kind === 'receipts')
+        return {
+          kind: 'receipts',
+          ids: cmd.ids
+            .slice(0, batch)
+            .filter((id) => !!receipt(tx.db, record.id, id)),
+        };
+      const point = cmd.point;
+      if (
+        point &&
+        point.wall >= (state.confirmed ?? 0) + checkpointInterval &&
+        this.#fresh({
+          ...state,
+          confirmed: point.wall,
+          confirmedMono: point.mono,
+        })
+      ) {
+        state = this.#set(tx, state, {
+          confirmed: point.wall,
+          confirmedMono: point.mono,
+        });
+        if (!state.held)
+          this.records.setSourceGate(
+            tx,
+            record.id,
+            false,
+            state.confirmed,
+            state.confirmedMono,
+          );
+      }
+      if (
+        state.held ||
+        tx.db
+          .select({ id: slackPendingEvents.eventId })
+          .from(slackPendingEvents)
+          .where(pendingFor(record.id))
+          .get()
+      )
+        this.#queueAccess(tx, state);
+      this.recovery.maintain(tx, record);
+      return { kind: 'ok' };
+    });
+  }
+  #scheduleExpiry(tx: DatabaseTransaction, at: number) {
+    this.jobs.enqueueAt(
+      tx,
+      { type: expiryType, key: expiryType + ':global', payload: {} },
+      at,
+    );
+  }
+  #prune(tx: DatabaseTransaction, now: number) {
+    const keys = tx.db
+      .select()
+      .from(slackEventReceipts)
+      .where(lte(slackEventReceipts.expiresAt, now))
+      .orderBy(asc(slackEventReceipts.expiresAt))
+      .limit(batch)
+      .all();
+    for (const { sourceId, eventId } of keys)
+      tx.db
+        .delete(slackEventReceipts)
+        .where(
+          and(
+            eq(slackEventReceipts.sourceId, sourceId),
+            eq(slackEventReceipts.eventId, eventId),
+          ),
+        )
+        .run();
+    return keys.length === batch;
+  }
+  #accept(
+    tx: DatabaseTransaction,
+    record: SourceRecord,
+    state: LiveState,
+    event: LiveEvent,
+    now: number,
+  ): LiveResult {
+    if (receipt(tx.db, record.id, event.eventId)) return { kind: 'duplicate' };
+    const stageKey = and(
+      pendingFor(record.id),
+      eq(slackPendingEvents.eventId, event.eventId),
+    );
+    if (
+      tx.db
+        .select({ id: slackPendingEvents.eventId })
+        .from(slackPendingEvents)
+        .where(stageKey)
+        .get()
+    )
+      return { kind: 'staged' };
+    if (event.time < now - retention) return { kind: 'ignored' };
+    if (event.time > now + 5 * 60_000) {
+      this.#gap(tx, record, state, 'intake interrupted', now);
+      return { kind: 'gap' };
+    }
+    const place = 'place' in event ? event.place : '';
+    const access = place
+      ? placeAccessEvidence(
+          tx.db,
+          { sourceId: record.id, identifier: place },
+          record.identity.slackUserId,
+        )
+      : undefined;
+    const order = place ? placeOrder(tx.db, record.id, place) : undefined;
+    const own =
+      event.kind === 'membership' && event.user === record.identity.slackUserId;
+    const loss =
+      (own && !event.joined) ||
+      (event.kind === 'place' && event.action === 'deleted');
+    if (event.kind === 'revoked') {
+      this.#writeReceipt(tx, record.id, event, now);
+      this.#gap(tx, record, state, 'connection interrupted', now, undefined, {
+        code: 'token-revoked',
+        ...(event.user ? { credentialRole: 'user' } : {}),
+      });
+      return { kind: 'revoked' };
+    }
+    const denied =
+      !!order?.deleted ||
+      (!own && !!place && (access?.visible === false || order?.denied));
+    if (own && event.joined && state.held && !order?.deleted) {
+      // Invalidate the traversal at receipt time; positive access still comes from the new list.
+      state = this.#set(tx, state, {
+        membershipFence: state.membershipFence + 1,
+      });
+      this.#resetScan(tx, record.id);
+    }
+    if (
+      !loss &&
+      !denied &&
+      (state.held || (!!place && !own && access?.visible !== true))
+    ) {
+      const size = Buffer.byteLength(JSON.stringify(event));
+      const totals = tx.db
+        .select({
+          rows: sql<number>`count(*)`,
+          bytes: sql<number>`coalesce(sum(${slackPendingEvents.size}), 0)`,
+        })
+        .from(slackPendingEvents)
+        .where(pendingFor(record.id))
+        .get()!;
+      if (totals.rows >= maxStaged || totals.bytes + size > maxBytes) {
+        this.#gap(tx, record, state, 'intake interrupted', now);
+        return { kind: 'gap' };
+      }
+      tx.db
+        .insert(slackPendingEvents)
+        .values({
+          sourceId: record.id,
+          eventId: event.eventId,
+          binding: state.binding,
+          place,
+          size,
+          receivedAt: now,
+          payload: event,
+          gapRunId: state.held ? state.gapRunId : null,
+          sequence: reserveObservation(tx, record.id),
+        })
+        .run();
+      this.#queueAccess(tx, state);
+      this.#status(tx, state, now);
+      return { kind: 'staged' };
+    }
+    this.#writeReceipt(tx, record.id, event, now);
+    if (!denied || loss) this.#apply(tx, record, state, event, now);
+    return { kind: 'ack' };
+  }
+  #writeReceipt(
+    tx: DatabaseTransaction,
+    sourceId: string,
+    event: LiveEvent,
+    now: number,
+  ) {
+    tx.db
+      .insert(slackEventReceipts)
+      .values({
+        sourceId,
+        eventId: event.eventId,
+        committedAt: now,
+        expiresAt: Math.max(now, event.time) + retention,
+      })
+      .run();
+  }
+  #queueAccess(tx: DatabaseTransaction, state: LiveState) {
+    if (state.opening === null) return;
+    if (state.accessJob !== null) {
+      const status = this.jobs.status(tx.db, state.accessJob);
+      if (status && !['done', 'dead'].includes(status)) return;
+    }
+    const nonce = randomUUID();
+    const accessJob = this.jobs.enqueue(tx, {
+      type: jobType,
+      key: `${jobType}:${nonce}`,
+      payload: { nonce, sourceId: state.sourceId },
+    });
+    this.#set(tx, state, { accessJob });
+  }
+  #apply(
+    tx: DatabaseTransaction,
+    record: SourceRecord,
+    state: LiveState,
+    event: LiveEvent,
+    now: number,
+  ) {
+    const sourceId = record.id;
+    const sequence = reserveObservation(tx, sourceId);
+    const ctx = { sourceId, sequence, identity: record.identity };
+    const viewer = record.identity.slackUserId;
+    const key = (identifier: string) => ({ sourceId, identifier });
+    const revision = { kind: 'revision', revision: event.revision } as const;
+    const activity = (
+      place: string,
+      type: string,
+      result: Parameters<CommonRecords['activity']>[1]['result'],
+      actor?: string,
+    ) => {
+      this.records.activity(
+        tx,
+        {
+          ...key(event.eventId),
+          sourceVersion: { kind: 'immutable' },
+          link: null,
+          affectedKind: 'place',
+          affected: key(place),
+          actor: actor ? key(actor) : null,
+          sourceTime: epoch(event.revision),
+          type,
+          result,
+        },
+        now,
+        viewer,
+      );
+    };
+    switch (event.kind) {
+      case 'message': {
+        const mapped = mapMessage(ctx, event.place, event.message);
+        if (mapped.kind === 'activity')
+          this.records.activity(
+            tx,
+            { ...mapped.activity, identifier: event.eventId },
+            now,
+            viewer,
+          );
+        else {
+          const msg = mapped.message;
+          if (msg.sourceVersion.kind === 'deleted')
+            msg.sourceVersion.revision = event.revision;
+          delete msg.reactions;
+          this.records.message(tx, msg, now, viewer, false);
+        }
+        break;
+      }
+      case 'thread':
+        if (
+          this.records.thread(
+            tx,
+            key(messageKey(event.place, event.root)),
+            event.revision,
+            sequence,
+            event.latest,
+            event.count,
+            epoch(event.latest ?? event.revision),
+            now,
+            viewer,
+          )
+        )
+          this.recovery.thread(
+            tx,
+            record,
+            event.place,
+            event.root,
+            event.eventId,
+          );
+        break;
+      case 'reaction':
+        this.records.reaction(
+          tx,
+          key(messageKey(event.place, event.target)),
+          event.reaction,
+          event.user,
+          event.revision,
+          sequence,
+          event.present,
+          now,
+          viewer,
+        );
+        break;
+      case 'account': {
+        const { account, evidence } = mapMember(ctx, event.member);
+        if (
+          event.member.is_bot === undefined &&
+          event.member.is_app_user === undefined &&
+          !event.member.profile?.bot_id
+        )
+          delete account.kind;
+        this.records.account(tx, { ...account, sourceVersion: revision }, now);
+        if (evidence)
+          this.records.evidence(tx, { ...evidence, sourceVersion: revision });
+        break;
+      }
+      case 'membership': {
+        if (event.user === viewer) {
+          const prior = placeOrder(tx.db, sourceId, event.place);
+          const order = prior?.membership
+            ? compareTime(event.revision, prior.membership)
+            : 1;
+          const afterCheck =
+            prior?.checkedAt == null ||
+            compareTime(event.revision, slackTime(prior.checkedAt)) >=
+              (event.joined ? 1 : 0);
+          if (
+            !prior?.deleted &&
+            afterCheck &&
+            (order > 0 || (order === 0 && !event.joined && !prior?.denied))
+          ) {
+            const was = placeAccessEvidence(
+              tx.db,
+              key(event.place),
+              viewer,
+            )?.visible;
+            writePlaceOrder(tx, {
+              ...prior,
+              sourceId,
+              place: event.place,
+              membership: event.revision,
+              sequence,
+              denied: !event.joined,
+              initialExcluded:
+                prior?.initialExcluded || (event.joined && was !== true),
+            });
+            this.#set(tx, state, {
+              membershipFence: state.membershipFence + 1,
+            });
+            this.#resetScan(tx, sourceId);
+            this.records.access(
+              tx,
+              {
+                place: key(event.place),
+                viewer,
+                visible: event.joined,
+                sourceVersion: { kind: 'snapshot', sequence },
+              },
+              now,
+            );
+            if (event.joined && !was)
+              this.recovery.added(tx, record, event.place, sequence);
+          }
+        }
+        activity(
+          event.place,
+          event.joined ? 'member_joined_channel' : 'member_left_channel',
+          { kind: 'membership', joined: event.joined },
+          event.user,
+        );
+        break;
+      }
+      case 'place': {
+        const prior = placeOrder(tx.db, sourceId, event.place);
+        if (prior?.deleted) break;
+        const stored = tx.db
+          .select()
+          .from(sourcePlaces)
+          .where(
+            and(
+              eq(sourcePlaces.sourceId, sourceId),
+              eq(sourcePlaces.identifier, event.place),
+            ),
+          )
+          .get();
+        if (event.action === 'deleted') {
+          writePlaceOrder(tx, {
+            ...prior,
+            sourceId,
+            place: event.place,
+            sequence,
+            deleted: true,
+            denied: true,
+          });
+          this.#set(tx, state, { membershipFence: state.membershipFence + 1 });
+          this.#resetScan(tx, sourceId);
+          this.records.access(
+            tx,
+            {
+              place: key(event.place),
+              viewer,
+              visible: false,
+              sourceVersion: { kind: 'snapshot', sequence },
+            },
+            now,
+          );
+        }
+        this.records.place(
+          tx,
+          {
+            ...key(event.place),
+            link: event.action === 'deleted' ? null : (stored?.link ?? null),
+            type:
+              stored?.type ?? (event.private ? 'private-channel' : 'channel'),
+            sourceVersion: revision,
+            name: event.name,
+            ...(event.action === 'deleted'
+              ? { removed: true }
+              : event.action === 'rename'
+                ? {}
+                : { archived: event.action === 'archive' }),
+          },
+          now,
+          viewer,
+        );
+        activity(
+          event.place,
+          event.action,
+          event.action === 'rename'
+            ? { kind: 'rename', name: event.name! }
+            : event.action === 'deleted'
+              ? { kind: 'place-deleted' }
+              : { kind: 'place-state', archived: event.action === 'archive' },
+        );
+        break;
+      }
+      case 'revoked':
+        break;
+    }
+  }
+
+  async #check(ctx: JobContext, sourceId: string) {
+    const valid = (db: ReadDatabase) => {
+      const state = getLive(db, sourceId);
+      return state?.opening !== null && state?.accessJob === ctx.job.id
+        ? state
+        : undefined;
+    };
+    const load = ctx.read((db) => ({
+      state: valid(db),
+      binding: this.session.binding(db),
+      scan: db
+        .select()
+        .from(slackAccessScans)
+        .where(eq(slackAccessScans.sourceId, sourceId))
+        .get(),
+    }));
+    const { state, binding, scan } = load;
+    if (
+      !state ||
+      !binding ||
+      binding.record.id !== sourceId ||
+      !ctx.read((db) => this.bindingFor(db, binding.record) === state.binding)
+    )
+      return;
+    const record = binding.record;
+    const now = this.session.now();
+    const same = (db: ReadDatabase) => {
+      const latest = valid(db);
+      return (
+        !!latest &&
+        latest.binding === state.binding &&
+        latest.accessGeneration === state.accessGeneration &&
+        latest.membershipFence === state.membershipFence &&
+        this.#fresh(latest) &&
+        this.session.current(db, binding)
+      );
+    };
+    const commit = (write: (tx: DatabaseTransaction) => void) => {
+      const result = ctx.commitIfCurrent(
+        {
+          accessIntact: same,
+          notSuperseded: () => true,
+          inputsUnchanged: () => true,
+        },
+        write,
+      );
+      return result === 'rejected-access'
+        ? defer(this.session.now() + 500)
+        : undefined;
+    };
+    const next = (tx: DatabaseTransaction, row = state) => {
+      const idle = this.#set(tx, row, { accessJob: null });
+      this.#queueAccess(tx, idle);
+    };
+    if (
+      !scan ||
+      scan.fence !== state.membershipFence ||
+      scan.generation !== state.accessGeneration
+    ) {
+      return commit((tx) => {
+        this.#resetScan(tx, sourceId);
+        tx.db
+          .insert(slackAccessScans)
+          .values({
+            sourceId,
+            fence: state.membershipFence,
+            generation: state.accessGeneration,
+            admission: reserveObservation(tx, sourceId),
+            startedAt: now,
+          })
+          .run();
+        next(tx);
+      });
+    }
+    const update = (tx: DatabaseTransaction, set: Partial<typeof scan>) =>
+      tx.db
+        .update(slackAccessScans)
+        .set(set)
+        .where(eq(slackAccessScans.sourceId, sourceId))
+        .run();
+    const viewer = record.identity.slackUserId;
+    const accessKey = (identifier: string) => ({ sourceId, identifier });
+    const readEvidence = (db: ReadDatabase, place: string) =>
+      db
+        .select()
+        .from(slackAccessEvidence)
+        .where(
+          and(
+            eq(slackAccessEvidence.sourceId, sourceId),
+            eq(slackAccessEvidence.nativeId, place),
+          ),
+        )
+        .get();
+    const grant = (
+      tx: DatabaseTransaction,
+      member: typeof slackAccessEvidence.$inferSelect,
+    ) => {
+      const place = accessKey(member.nativeId);
+      const prior = placeOrder(tx.db, sourceId, member.nativeId);
+      if (prior?.deleted || (prior && prior.sequence > member.sequence)) return;
+      const parsed = slackPlace.safeParse(member.data);
+      if (!parsed.success) return;
+      const context = {
+        sourceId,
+        identity: record.identity,
+        sequence: member.sequence,
+      };
+      const mapped = mapPlace(context, parsed.data);
+      if (!mapped) return;
+      const old = placeAccessEvidence(tx.db, place, viewer);
+      this.records.access(
+        tx,
+        { place, viewer, sourceVersion: mapped.sourceVersion, visible: true },
+        now,
+      );
+      this.records.place(tx, mapped, now, viewer);
+      this.records.evidence(tx, membership(context, place));
+      const gained = !old?.visible;
+      writePlaceOrder(tx, {
+        ...prior,
+        sourceId,
+        place: member.nativeId,
+        denied: false,
+        checkedAt: scan.startedAt,
+        sequence: member.sequence,
+        initialExcluded: prior?.initialExcluded || gained,
+      });
+      if (gained)
+        this.recovery.added(tx, record, member.nativeId, member.sequence);
+    };
+    const drain = (
+      tx: DatabaseTransaction,
+      rows: Pending[],
+      complete: boolean,
+    ) => {
+      let working = getLive(tx.db, sourceId)!;
+      for (const row of rows) {
+        if (row.binding === working.binding) {
+          const event = liveEvent.parse(row.payload);
+          const place = row.place && accessKey(row.place);
+          const access = place
+            ? placeAccessEvidence(tx.db, place, viewer)
+            : undefined;
+          if (!complete && access?.visible !== true) continue;
+          if (!receipt(tx.db, sourceId, event.eventId)) {
+            this.#writeReceipt(tx, sourceId, event, now);
+            if (!place || access?.visible) {
+              const alreadyChecked =
+                event.kind === 'membership' &&
+                event.user === viewer &&
+                event.joined &&
+                row.gapRunId !== null;
+              if (alreadyChecked && place) {
+                const prior = placeOrder(tx.db, sourceId, row.place);
+                if (
+                  !prior?.membership ||
+                  compareTime(event.revision, prior.membership) > 0
+                )
+                  writePlaceOrder(tx, {
+                    ...prior,
+                    sourceId,
+                    place: row.place,
+                    membership: event.revision,
+                    sequence: reserveObservation(tx, sourceId),
+                  });
+              }
+              this.#apply(tx, record, working, event, now);
+            }
+          }
+          working = getLive(tx.db, sourceId)!;
+        }
+        tx.db
+          .delete(slackPendingEvents)
+          .where(
+            and(
+              pendingFor(sourceId),
+              eq(slackPendingEvents.eventId, row.eventId),
+            ),
+          )
+          .run();
+        if (working.membershipFence !== state.membershipFence) break;
+      }
+      this.#status(tx, working, now);
+      return working;
+    };
+    if (scan.phase === 'drain') {
+      return commit((tx) => {
+        const eligible =
+          state.gapRunId && scan.processed === '~gap'
+            ? eq(slackPendingEvents.gapRunId, state.gapRunId)
+            : and(
+                isNull(slackPendingEvents.gapRunId),
+                lte(slackPendingEvents.sequence, scan.admission),
+              );
+        const rows = tx.db
+          .select()
+          .from(slackPendingEvents)
+          .where(and(pendingFor(sourceId), eligible))
+          .orderBy(slackPendingEvents.sequence)
+          .limit(batch)
+          .all();
+        if (rows.length) next(tx, drain(tx, rows, true));
+        else {
+          this.#resetScan(tx, sourceId);
+          this.#set(tx, state, { accessJob: null });
+          this.#status(tx, state, now);
+        }
+      });
+    }
+    if (scan.phase === 'reconcile') {
+      return commit((tx) => {
+        const ids = tx.db.all<{ id: string }>(sql`
+          SELECT id FROM (
+            SELECT ${sourcePlaceAccess.place} AS id FROM ${sourcePlaceAccess} WHERE ${sourcePlaceAccess.sourceId} = ${sourceId} AND ${sourcePlaceAccess.viewer} = ${viewer}
+            UNION SELECT ${slackAccessEvidence.nativeId} AS id FROM ${slackAccessEvidence} WHERE ${slackAccessEvidence.sourceId} = ${sourceId}
+          ) WHERE id > ${scan.processed} ORDER BY id LIMIT ${batch}`);
+        for (const { id } of ids) {
+          const member = readEvidence(tx.db, id);
+          if (member) grant(tx, member);
+          else {
+            const prior = placeOrder(tx.db, sourceId, id);
+            const sequence = reserveObservation(tx, sourceId);
+            writePlaceOrder(tx, {
+              ...prior,
+              sourceId,
+              place: id,
+              sequence,
+              checkedAt: scan.startedAt,
+              denied: true,
+            });
+            this.records.access(
+              tx,
+              {
+                place: accessKey(id),
+                viewer,
+                visible: false,
+                sourceVersion: { kind: 'snapshot', sequence },
+              },
+              now,
+            );
+          }
+        }
+        if (ids.length === batch) {
+          update(tx, { processed: ids.at(-1)!.id });
+          next(tx);
+          return;
+        }
+        if (state.opening === null) return;
+        const opened = this.#set(tx, state, { held: false });
+        this.records.setSourceGate(
+          tx,
+          sourceId,
+          false,
+          state.confirmed,
+          state.confirmedMono,
+        );
+        this.#status(
+          tx,
+          opened,
+          now,
+          { status: 'behind', reason: 'catching up' },
+          true,
+        );
+        if (!state.gapRunId) throw new Error('Slack gap has no durable run');
+        this.recovery.gap(tx, state.gapRunId, state.opening);
+        update(tx, { phase: 'drain', processed: '~gap' });
+        next(tx, opened);
+      });
+    }
+    const scoped = !state.held;
+    if (
+      scoped &&
+      !ctx.read((db) =>
+        db
+          .select({ id: slackPendingEvents.eventId })
+          .from(slackPendingEvents)
+          .where(pendingFor(sourceId))
+          .get(),
+      )
+    )
+      return commit((tx) => {
+        this.#resetScan(tx, sourceId);
+        this.#set(tx, state, { accessJob: null });
+        this.#status(tx, state, now);
+      });
+    const result = await this.session.read(
+      ctx.call,
+      binding,
+      { method: 'users.conversations', user: viewer, cursor: scan.cursor },
+      same,
+    );
+    if (result.kind === 'wait')
+      return defer(Math.max(result.until, this.session.now() + 100));
+    if (result.kind === 'blocked') return defer(this.session.now() + 1000);
+    const { outcome, sequence } = result;
+    if (
+      outcome.kind !== 'page' ||
+      outcome.page.method !== 'users.conversations' ||
+      outcome.page.limited
+    ) {
+      if (
+        outcome.kind === 'invalid-cursor' ||
+        outcome.kind === 'restricted' ||
+        (outcome.kind === 'page' &&
+          outcome.page.method === 'users.conversations')
+      )
+        return commit((tx) => {
+          this.#resetScan(tx, sourceId);
+          this.#set(tx, state, { accessJob: null });
+        });
+      throw new Error('Slack access traversal incomplete');
+    }
+    const page = outcome.page;
+    return commit((tx) => {
+      if (page.cursor) {
+        const digest = createHash('sha256').update(page.cursor).digest('hex');
+        if (
+          tx.db
+            .insert(slackAccessCursors)
+            .values({ sourceId, digest })
+            .onConflictDoNothing()
+            .run().changes !== 1
+        ) {
+          this.#resetScan(tx, sourceId);
+          this.#set(tx, state, { accessJob: null });
+          return;
+        }
+      }
+      for (const raw of page.rows) {
+        if (!mapPlace({ sourceId, identity: record.identity, sequence }, raw))
+          continue;
+        const member = { sourceId, nativeId: raw.id, data: raw, sequence };
+        tx.db
+          .insert(slackAccessEvidence)
+          .values(member)
+          .onConflictDoUpdate({
+            target: [
+              slackAccessEvidence.sourceId,
+              slackAccessEvidence.nativeId,
+            ],
+            set: member,
+          })
+          .run();
+        if (
+          scoped &&
+          tx.db
+            .select({ id: slackPendingEvents.eventId })
+            .from(slackPendingEvents)
+            .where(
+              and(pendingFor(sourceId), eq(slackPendingEvents.place, raw.id)),
+            )
+            .get()
+        )
+          grant(tx, member);
+      }
+      if (scoped) {
+        const ready = tx.db
+          .select()
+          .from(slackPendingEvents)
+          .innerJoin(
+            sourcePlaceAccess,
+            and(
+              eq(sourcePlaceAccess.sourceId, slackPendingEvents.sourceId),
+              eq(sourcePlaceAccess.place, slackPendingEvents.place),
+              eq(sourcePlaceAccess.viewer, viewer),
+              eq(sourcePlaceAccess.visible, true),
+            ),
+          )
+          .where(pendingFor(sourceId))
+          .limit(batch)
+          .all()
+          .map((x) => x.slack_live_pending_event);
+        const working = drain(tx, ready, false);
+        if (working.membershipFence !== state.membershipFence) {
+          next(tx, working);
+          return;
+        }
+      }
+      update(
+        tx,
+        page.cursor
+          ? { cursor: page.cursor }
+          : { phase: scoped ? 'drain' : 'reconcile' },
+      );
+      next(tx);
+    });
+  }
+}

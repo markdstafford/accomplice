@@ -5,3 +5,4 @@ export * from './connector.js';
 export * from './records/index.js';
 export { sources } from './schema/sources.js';
 export * from './schema/slack-history.js';
+export * from './schema/slack-live.js';

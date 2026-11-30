@@ -2,7 +2,7 @@ import type { ReadDatabase, WriteDatabase } from '@accomplice/store';
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { externalRef, externalRefSchema } from './definitions.js';
-import { materialRows } from './schema/properties.js';
+import { materialRows, materialSourceGates } from './schema/properties.js';
 
 export const versionSchema = z.number().int().nonnegative();
 const time = z.number().int();
@@ -38,6 +38,8 @@ export interface MaterialEvidence {
   readonly materialRef: string;
   readonly observedVersion: number;
   readonly accessEpoch: number;
+  readonly sourceGateGeneration?: number | undefined;
+  readonly visibilityEpoch?: number | undefined;
 }
 export type Support = MaterialEvidence & {
   readonly role: 'direct' | 'inherited-access' | 'withdrawn-hint';
@@ -69,6 +71,8 @@ export function propertyClock(db: ReadDatabase, ref: string): Material {
   return (
     getMaterial(db, ref) ?? {
       materialRef: ref,
+      sourceId: null,
+      visibilityRef: null,
       currentVersion: 0,
       deleted: false,
       accessible: true,
@@ -81,6 +85,8 @@ export function externalClock(db: ReadDatabase, ref: string): Material {
   return (
     getMaterial(db, ref) ?? {
       materialRef: ref,
+      sourceId: null,
+      visibilityRef: null,
       currentVersion: null,
       deleted: false,
       accessible: false,
@@ -89,17 +95,58 @@ export function externalClock(db: ReadDatabase, ref: string): Material {
     }
   );
 }
+export function materialGate(db: ReadDatabase, sourceId: string | null) {
+  if (sourceId === null) return;
+  return db
+    .select()
+    .from(materialSourceGates)
+    .where(eq(materialSourceGates.sourceId, sourceId))
+    .get();
+}
+const gateOpen = (gate: ReturnType<typeof materialGate>) => {
+  if (!gate) return true;
+  const now = Date.now();
+  if (gate.held) return false;
+  if (
+    gate.validFrom === null ||
+    gate.monotonicFrom === null ||
+    gate.validUntil === null
+  )
+    return true;
+  const elapsed = now - gate.validFrom;
+  const monotonic =
+    Number(process.hrtime.bigint() / 1_000_000n) - gate.monotonicFrom;
+  return (
+    elapsed >= 0 &&
+    monotonic >= 0 &&
+    now <= gate.validUntil &&
+    Math.abs(elapsed - monotonic) <= 1000
+  );
+};
+function visibility(db: ReadDatabase, row: Material) {
+  return row.visibilityRef ? getMaterial(db, row.visibilityRef) : undefined;
+}
 export function captureExternal(
   db: ReadDatabase,
   ref: string,
+  trustedWrite = false,
 ): MaterialEvidence {
   const row = getMaterial(db, externalRef(ref));
   if (!row?.accessible || row.deleted || row.currentVersion === null)
+    throw new PropertyAccessError();
+  const gate = materialGate(db, row.sourceId);
+  const parent = visibility(db, row);
+  if (
+    (row.visibilityRef && (!parent?.accessible || parent.deleted)) ||
+    (!trustedWrite && !gateOpen(gate))
+  )
     throw new PropertyAccessError();
   return Object.freeze({
     materialRef: ref,
     observedVersion: row.currentVersion,
     accessEpoch: row.accessEpoch,
+    ...(!trustedWrite && gate ? { sourceGateGeneration: gate.generation } : {}),
+    ...(!trustedWrite && parent ? { visibilityEpoch: parent.accessEpoch } : {}),
   });
 }
 export function captureProperty(db: ReadDatabase, ref: string): Support {
@@ -119,6 +166,7 @@ export function isAccessible(
   db: ReadDatabase,
   entry: MaterialEvidence,
   epochs = true,
+  trustedWrite = false,
 ): boolean {
   const row = getMaterial(db, entry.materialRef);
   if (!row)
@@ -127,12 +175,34 @@ export function isAccessible(
       entry.observedVersion === 0 &&
       entry.accessEpoch === 0
     );
+  const gate = materialGate(db, row.sourceId);
+  const parent = visibility(db, row);
   return (
+    (trustedWrite ||
+      (gateOpen(gate) &&
+        (entry.sourceGateGeneration === undefined ||
+          entry.sourceGateGeneration === gate?.generation))) &&
+    (!row.visibilityRef ||
+      (!!parent?.accessible &&
+        !parent.deleted &&
+        (entry.visibilityEpoch === undefined ||
+          entry.visibilityEpoch === parent.accessEpoch))) &&
     row.accessible &&
     !row.deleted &&
     row.currentVersion !== null &&
     (!epochs || row.accessEpoch === entry.accessEpoch)
   );
+}
+export function captureGate(db: ReadDatabase, edge: Support): Support {
+  const material = getMaterial(db, edge.materialRef);
+  const gate = material ? materialGate(db, material.sourceId) : undefined;
+  if (!gateOpen(gate)) throw new PropertyAccessError();
+  const parent = material ? visibility(db, material) : undefined;
+  return {
+    ...edge,
+    ...(gate ? { sourceGateGeneration: gate.generation } : {}),
+    ...(parent ? { visibilityEpoch: parent.accessEpoch } : {}),
+  };
 }
 /** The embedding ledger records exact clocks, not freshness hints. */
 export function materialEvidenceCurrent(
@@ -189,13 +259,16 @@ export class ReadSet {
       before &&
       (before.observedVersion !== edge.observedVersion ||
         before.accessEpoch !== edge.accessEpoch ||
+        before.sourceGateGeneration !== edge.sourceGateGeneration ||
+        before.visibilityEpoch !== edge.visibilityEpoch ||
         before.contentVersion !== edge.contentVersion)
     )
       throw new Error('Inconsistent property input snapshot');
     this.#direct.set(edge.materialRef, edge);
   }
-  require(db: ReadDatabase, ref: string): void {
-    if (!this.#direct.has(ref)) this.add(direct(captureExternal(db, ref)));
+  require(db: ReadDatabase, ref: string, trustedWrite = false): void {
+    if (!this.#direct.has(ref))
+      this.add(direct(captureExternal(db, ref, trustedWrite)));
   }
   inherit(support: readonly Support[]): void {
     for (const edge of support)

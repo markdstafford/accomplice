@@ -26,6 +26,23 @@ const documentedHosts = new Set([
   'wss-primary.slack.com',
   'wss-backup.slack.com',
 ]);
+export function socketModeUrl(value: unknown): URL | undefined {
+  if (typeof value !== 'string' || value.length > 8192) return;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'wss:' &&
+      documentedHosts.has(url.hostname) &&
+      !url.port &&
+      !url.username &&
+      !url.password &&
+      !url.hash &&
+      url.pathname === '/link/'
+      ? url
+      : undefined;
+  } catch {
+    return;
+  }
+}
 const object = (value: unknown): Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -292,19 +309,8 @@ export function createSlackValidator(
           ) ?? null;
       }
       const connect = (await call('apps.connections.open', 'app')).data;
-      if (typeof connect.url !== 'string' || connect.url.length > 8192)
-        return inconclusive();
-      const url = new URL(connect.url);
-      if (
-        url.protocol !== 'wss:' ||
-        !documentedHosts.has(url.hostname) ||
-        url.port ||
-        url.username ||
-        url.password ||
-        url.hash ||
-        url.pathname !== '/link/'
-      )
-        return inconclusive();
+      const url = socketModeUrl(connect.url);
+      if (!url) return inconclusive();
       const hello = object(await open(url, signal));
       signal.throwIfAborted();
       const info = object(hello.connection_info);

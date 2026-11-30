@@ -41,7 +41,14 @@ export const messageVersion = z.discriminatedUnion('kind', [
     edited: exactTime,
     observation: sequence.optional(),
   }),
-  z.strictObject({ kind: z.literal('deleted') }),
+  z.strictObject({
+    kind: z.literal('deleted'),
+    revision: exactTime.optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('inferred-deleted'),
+    observation: sequence,
+  }),
 ]);
 export type SourceVersion = z.infer<typeof sourceVersion>;
 export type MessageVersion = z.infer<typeof messageVersion>;
@@ -57,12 +64,14 @@ export const placeType = z.enum([
 export const accountInput = base.extend({
   name: label.nullable().optional(),
   handle: label.nullable().optional(),
-  kind: z.enum(['person', 'bot', 'app']),
+  kind: z.enum(['person', 'bot', 'app']).optional(),
   deactivated: z.boolean().optional(),
   homeWorkspace: nativeId.nullable().optional(),
 });
 export const placeInput = base.extend({
   type: placeType,
+  archived: z.boolean().optional(),
+  removed: z.boolean().optional(),
   name: label.nullable().optional(),
 });
 export const placeAccessInput = z.strictObject({
@@ -111,6 +120,12 @@ export const messageInput = base
       .extend({ references: z.array(recordReferenceInput).max(2000) })
       .optional(),
     reactions: z.array(reaction).max(2000).optional(),
+    threadMetadata: z
+      .strictObject({
+        count: z.int().nonnegative().optional(),
+        latest: exactTime.optional(),
+      })
+      .optional(),
     attachmentNames: z.array(label).max(2000).optional(),
   })
   .refine((m) =>
@@ -127,6 +142,7 @@ export const activityInput = base.extend({
     z.strictObject({ kind: z.literal('rename'), name: label }),
     z.strictObject({ kind: z.literal('place-state'), archived: z.boolean() }),
     z.strictObject({ kind: z.literal('notice'), text: label }),
+    z.strictObject({ kind: z.literal('place-deleted') }),
   ]),
 });
 export const workItemInput = base.extend({
@@ -137,6 +153,7 @@ export const workItemInput = base.extend({
 });
 const stored = z.strictObject({ id: z.uuid(), materialVersion: sequence });
 export const accountRecord = accountInput.extend({
+  kind: z.enum(['person', 'bot', 'app']),
   name: label.nullable(),
   handle: label.nullable(),
   homeWorkspace: nativeId.nullable(),

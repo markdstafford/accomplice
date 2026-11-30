@@ -13,6 +13,7 @@ type ReadMethod =
   | 'users.profile.get'
   | 'users.conversations'
   | 'users.list'
+  | 'search.messages'
   | 'bots.info'
   | 'conversations.history'
   | 'conversations.replies';

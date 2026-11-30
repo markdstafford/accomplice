@@ -51,6 +51,8 @@ export const sourcePlaces = sqliteTable(
   {
     ...base<SourceVersion>(),
     type: text().$type<z.infer<typeof placeType>>().notNull(),
+    archived: integer({ mode: 'boolean' }).notNull().default(false),
+    removed: integer({ mode: 'boolean' }).notNull().default(false),
     name: text(),
   },
   (t) => [unique().on(t.sourceId, t.identifier)],
@@ -64,6 +66,7 @@ export const sourcePlaceAccess = sqliteTable(
     place: text().notNull(),
     viewer: text().notNull(),
     visible: integer({ mode: 'boolean' }).notNull(),
+    epoch: integer().notNull().default(0),
     sourceVersion: text('source_version', { mode: 'json' })
       .$type<SourceVersion>()
       .notNull(),
@@ -100,11 +103,47 @@ export const sourceMessages = sqliteTable(
     unique().on(t.sourceId, t.identifier),
     index('source_messages_place_time').on(t.sourceId, t.placeId, t.sourceTime),
     index('source_messages_parent').on(t.sourceId, t.parentId),
+    index('source_messages_activity').on(t.sourceId, t.sourceTime),
     index('source_messages_author_time').on(
       t.sourceId,
       sql`json_extract(author,'$.identifier')`,
       t.sourceTime,
     ),
+  ],
+);
+export const sourceMessageThreads = sqliteTable(
+  'source_message_thread',
+  {
+    sourceId: text('source_id')
+      .notNull()
+      .references(() => sources.id),
+    identifier: text().notNull(),
+    revision: text().notNull(),
+    sequence: integer().notNull(),
+    activity: integer('activity_ms').notNull(),
+    latest: text(),
+    count: integer(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.sourceId, t.identifier] }),
+    index('source_threads_activity').on(t.sourceId, t.activity),
+  ],
+);
+export const sourceReactionOrder = sqliteTable(
+  'source_reaction_order',
+  {
+    sourceId: text('source_id')
+      .notNull()
+      .references(() => sources.id),
+    identifier: text().notNull(),
+    reaction: text().notNull(),
+    user: text().notNull(),
+    revision: text().notNull(),
+    sequence: integer().notNull(),
+    present: integer({ mode: 'boolean' }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.sourceId, t.identifier, t.reaction, t.user] }),
   ],
 );
 export const sourceActivities = sqliteTable(

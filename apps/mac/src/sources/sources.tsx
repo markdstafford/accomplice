@@ -16,13 +16,19 @@ import { ApiError, type RestClient } from '@accomplice/sdk';
 
 const date = (value: number) => new Date(value).toLocaleString();
 
-function Coverage({ live, history }: SourceHealth) {
+function Coverage({
+  live,
+  history,
+  accessCheckPending,
+  conversationCheckPending,
+  coverageLimits,
+}: SourceHealth) {
   return (
     <dl>
       <dt>Live coverage</dt>
       <dd>
         {live.status === 'not-started' && 'Not started'}
-        {live.status === 'current' && `Current since ${date(live.since)}`}
+        {live.status === 'current' && `Live since ${date(live.since)}`}
         {live.status === 'behind' && `Behind: ${live.reason}`}
         {live.status === 'needs-attention' && (
           <>
@@ -32,6 +38,19 @@ function Coverage({ live, history }: SourceHealth) {
           </>
         )}
       </dd>
+      {accessCheckPending ? (
+        <>
+          <dt>Slack access</dt>
+          <dd>Slack results are temporarily hidden while we check access.</dd>
+        </>
+      ) : (
+        conversationCheckPending && (
+          <>
+            <dt>Slack access</dt>
+            <dd>Checking access to new Slack conversations.</dd>
+          </>
+        )
+      )}
       <dt>History</dt>
       <dd>
         {history.status === 'not-started' && 'Not started'}
@@ -70,6 +89,20 @@ function Coverage({ live, history }: SourceHealth) {
           </div>
         )}
       </dd>
+      {!!coverageLimits?.length && (
+        <>
+          <dt>Coverage limits</dt>
+          <dd>
+            <ul>
+              {coverageLimits.map(({ kind, period, description }) => (
+                <li key={kind + period.from}>
+                  {description} ({date(period.from)} to {date(period.to)})
+                </li>
+              ))}
+            </ul>
+          </dd>
+        </>
+      )}
     </dl>
   );
 }

@@ -18,6 +18,7 @@ const perMinute = {
   'users.profile.get': 40,
   'users.conversations': 40,
   'users.list': 15,
+  'search.messages': 15,
   'bots.info': 40,
   'conversations.history': 40,
   'conversations.replies': 40,

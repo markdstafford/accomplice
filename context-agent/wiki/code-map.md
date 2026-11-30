@@ -86,7 +86,7 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `apps/service/src/dev/scratch/` supplies
   fixture-only effects and the projection. `tools/service/scratch/` demonstrates
   the SDK. See [live views](live-stream.md).
-  `packages/store/src/database.ts` owns the SQLite connection, synchronous transactions, and
+  `packages/store/src/database.ts` owns the SQLite connection, immediate write transactions, and
   migration runner, including rollback-only transactions for failed multi-step writers.
   `src/schema/`, `drizzle.config.ts`, and `migrations/` hold the schema, discovery
   glob, and migration history. `src/change-log.ts` validates kinds, reads ordered positions and
@@ -98,7 +98,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `src/keychain-helper.m` own the memory and native adapters and private slot fence.
 - `packages/jobs/src/schema/jobs.ts` defines durable jobs and attempts discovered by the store
   migration glob. `queue.ts` owns registration, SQLite transitions, compatibility, and publication
-  guards and exact payload-derived keys. `worker.ts` owns the local key gate, slot/admission scheduling, and lifecycle;
+  guards and exact payload-derived keys. `worker.ts` owns the local key gate, slot/admission scheduling,
+  bounded SQLite busy retries, and lifecycle;
   `destinations.ts` owns token buckets and permits. `tuning.ts` holds class ranks and defaults.
   See [job authoring](jobs.md).
 - `apps/mac/src/index.ts` exports the React app. The native shell in
@@ -222,6 +223,28 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   common-record and Slack history schemas are migration-discovered in `packages/sources/src/schema/`.
   Migration `0007_slack_history.sql` is additive and does not seed data.
 - See [Slack history wiring](slack-history.md).
+
+## Slack live intake and gap recovery
+
+- packages/source-slack/src/live/ validates Slack deliveries, owns the
+  manual-ack wire adapter, and applies durable intake, receipt maintenance and
+  staged membership checks. catch-up/ owns bounded recovery obligations,
+  thread discovery, traversal evidence and interval coverage.
+- apps/service/src/sources/live.ts owns socket lifetimes, refresh handover,
+  and ephemeral ack handles. database-worker.ts installs the boot hold and
+  registers the live and recovery jobs before lease recovery. It owns the
+  opt-in Slack fault fixture's temporary triggers.
+- packages/sources/src/schema/slack-live.ts defines live and catch-up state.
+  Migration 0012_slack_live.sql installs the new tables and binds existing
+  source material to source and place visibility without changing property
+  versions. Properties checks that evidence at reads, search and publication.
+- See [Slack live coverage](slack-live-coverage.md) for clock, access and
+  recovery invariants. The fixture's wire frames are in
+  packages/source-slack/test/fake-slack/socket.ts.
+- Writer-level mapping and receipt maintenance proofs live in
+  `apps/service/src/sources/live-mapping.test.ts` and `live-retention.test.ts`.
+  `sources.int.test.ts` drives the emitted worker through access holds,
+  paging failures, absence inference, staged promotion, and restart.
 
 ## Participants
 

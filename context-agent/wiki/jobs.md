@@ -70,6 +70,9 @@ doesn't log invalid names or payloads and doesn't block readiness.
 Job events travel over worker IPC to the private service log. They use outcome codes and safe
 identifiers, never payloads or provider errors. Expired attempts cannot publish; a handler that
 won't unwind within the grace period fails the worker so supervision can restart it.
+Transient SQLite busy errors in the runtime pump and completion/timeout bookkeeping get
+three retries (10, 20, 40 ms) before supervision takes over. This does not replay a handler
+or consume a job attempt for a failed claim. See [writer contention](../decisions/sqlite-writer-contention.md).
 
 ## ADR-009 mechanisms
 

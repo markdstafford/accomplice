@@ -19,6 +19,8 @@ import type { MutationRequest } from './actions.js';
 import type { JobEvent } from '@accomplice/jobs';
 import type {
   SlackHistoryEvent,
+  LiveCommand,
+  LiveResult,
   SlackReadTransport,
 } from '@accomplice/source-slack';
 import type { OriginalsRequest, OriginalsResult } from '@accomplice/sources';
@@ -42,6 +44,7 @@ import type {
   Response,
   SecretActivation,
   SecretDatabase,
+  SlackTestFault,
   SourceDatabase,
 } from './database-protocol.js';
 
@@ -268,6 +271,14 @@ export class DatabaseWorker
     await this.#call({ op: 'finish_secret_cleanup', kind, key });
   }
 
+  async slackLive(command: LiveCommand): Promise<LiveResult> {
+    return (await this.#call({ op: 'slack_live', command })) as LiveResult;
+  }
+
+  /** Test-only IPC, enabled explicitly in emitted-worker fixture startup. */
+  async setSlackTestFault(fault: SlackTestFault, enabled: boolean) {
+    await this.#call({ op: 'slack_test_fault', fault, enabled });
+  }
   async slackState(now: number) {
     return (await this.#call({ op: 'slack_state', now })) as SourceState | null;
   }

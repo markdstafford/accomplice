@@ -7,6 +7,8 @@ import {
   compareTime,
   lockSourceIdentity,
   readHealth,
+  placeAccessEvidence,
+  slackAccessOpen,
   readSlackSource,
   writeSourceHealth,
   type CommonRecords,
@@ -28,6 +30,7 @@ import {
 } from './map/index.js';
 import { refreshDelay, registerPacing } from './pacing.js';
 import type { SlackPage, SlackReadRequest } from './read.js';
+import { placeOrder } from './live/state.js';
 import { SlackSession } from './session.js';
 import {
   slackCursorHistory,
@@ -35,6 +38,7 @@ import {
   slackHistoryPages,
   slackHistoryPlaces,
   slackHistoryRuns,
+  slackCatchUpRuns,
 } from '@accomplice/sources';
 
 const day = 86_400_000;
@@ -70,6 +74,7 @@ const isCoverage = (page: Page) =>
 
 export const backfillDays = z.int().min(30);
 export class SlackBackfill {
+  initialDiscovery?: (tx: DatabaseTransaction, record: SourceRecord) => void;
   constructor(
     readonly session: SlackSession,
     readonly jobs: Jobs,
@@ -256,14 +261,24 @@ export class SlackBackfill {
     if (!loaded?.binding) return blocked(repair);
     const { page, run, binding } = loaded;
     if (run.sourceId !== binding.record.id) return blocked(repair);
+    if (
+      !ctx.read((db) => slackAccessOpen(db, run.sourceId, this.session.now()))
+    )
+      return defer(this.session.now() + 500);
     const place = { sourceId: run.sourceId, identifier: page.place };
     const viewer = binding.record.identity.slackUserId;
     const checkpoint = (db: ReadDatabase) =>
       current(db)?.cursor === page.cursor;
+    const admitted = page.place
+      ? ctx.read((db) => placeAccessEvidence(db, place, viewer)?.epoch)
+      : undefined;
     const access = (db: ReadDatabase) =>
-      !page.place || canReadPlace(db, place, viewer);
+      !page.place ||
+      (canReadPlace(db, place, viewer) &&
+        placeAccessEvidence(db, place, viewer)?.epoch === admitted);
     const guards = {
-      accessIntact: (db: ReadDatabase) => this.session.current(db, binding),
+      accessIntact: (db: ReadDatabase) =>
+        this.session.contentCurrent(db, binding),
       notSuperseded: checkpoint,
       inputsUnchanged: () => true,
     };
@@ -283,7 +298,10 @@ export class SlackBackfill {
       ctx.call,
       binding,
       request,
-      (db) => checkpoint(db) && access(db),
+      (db) =>
+        this.session.contentCurrent(db, binding) &&
+        checkpoint(db) &&
+        access(db),
     );
     if (result.kind === 'blocked') {
       return ctx.read((db) => this.session.binding(db))
@@ -384,6 +402,14 @@ export class SlackBackfill {
         for (const raw of response.rows) {
           const mapped = mapPlace(ctx, raw);
           if (!mapped) continue;
+          const order = placeOrder(tx.db, run.sourceId, mapped.identifier);
+          if (
+            order?.deleted ||
+            order?.denied ||
+            order?.initialExcluded ||
+            (order && order.sequence > ctx.sequence)
+          )
+            continue;
           const place = {
             sourceId: run.sourceId,
             identifier: mapped.identifier,
@@ -407,6 +433,8 @@ export class SlackBackfill {
             .run();
         }
         break;
+      case 'search.messages':
+        throw new Error('Unexpected search page in initial history');
       case 'users.list':
         for (const raw of response.rows) {
           const { account, evidence } = mapMember(ctx, raw);
@@ -718,12 +746,23 @@ export class SlackBackfill {
             : null,
       };
     }
-    writeSourceHealth(
-      tx,
-      record.id,
-      { ...health, live: { status: 'not-started' }, history },
-      at,
-    );
+    const initial =
+      this.initialDiscovery &&
+      tx.db
+        .select()
+        .from(slackCatchUpRuns)
+        .where(
+          and(
+            eq(slackCatchUpRuns.sourceId, record.id),
+            eq(slackCatchUpRuns.kind, 'initial-thread-discovery'),
+          ),
+        )
+        .get();
+    if (!initial) {
+      writeSourceHealth(tx, record.id, { ...health, history }, at);
+      if (run.phase === 'done')
+        this.initialDiscovery?.(tx, readSlackSource(tx.db)!);
+    }
     refreshDelay(tx, record, at);
   }
 }

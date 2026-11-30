@@ -14,6 +14,9 @@
   `async` callback, return a thenable, or schedule database work after returning
   from the callback. Writes made before a thenable is detected roll back. Use `tx.db` for
   synchronous Drizzle access. Commit signals run outside the transaction in writer order.
+  Writes use `BEGIN IMMEDIATE` after acquiring the publication permit. Reads outside a
+  write still use a deferred snapshot; domain guards inside a write read that same
+  transaction. See [writer contention](../decisions/sqlite-writer-contention.md).
 - The first migration creates `meta` and `config_records`; the second adds the
   change log and jobs. `0002` adds the properties core tables; `0003` adds receipts
   and scratch; `0004` adds secret slot, binding, and legacy cleanup metadata.

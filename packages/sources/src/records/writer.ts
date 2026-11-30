@@ -24,6 +24,7 @@ import {
   type RecordIdentity,
   type SourceVersion,
 } from './types.js';
+import { slackLiveState } from '../schema/slack-live.js';
 import { sourceReferences } from './references.js';
 import {
   evidenceInput,
@@ -37,6 +38,8 @@ import {
   sourceAccounts,
   sourceActivities,
   sourceMessages,
+  sourceReactionOrder,
+  sourceMessageThreads,
   sourcePlaceAccess,
   sourcePlaces,
   sourceStreamVersions,
@@ -101,7 +104,11 @@ export function compareMessageVersion(
   next: MessageVersion,
   prior: MessageVersion,
 ): number {
-  const order = { original: 0, edited: 1, deleted: 2 };
+  if (prior.kind === 'inferred-deleted' && next.kind !== 'deleted')
+    return (observation(next) ?? 0) - prior.observation;
+  if (next.kind === 'inferred-deleted' && prior.kind !== 'deleted')
+    return next.observation - (observation(prior) ?? 0);
+  const order = { original: 0, edited: 1, 'inferred-deleted': 2, deleted: 3 };
   const revision = order[next.kind] - order[prior.kind];
   if (revision) return revision;
   if (next.kind === 'deleted') return 0;
@@ -113,15 +120,31 @@ export function compareMessageVersion(
 }
 
 export function readMessage(db: ReadDatabase, key: RecordIdentity) {
+  if (!slackAccessOpen(db, key.sourceId)) return;
   return decodeMessage(
     db.select().from(sourceMessages).where(find(sourceMessages, key)).get(),
   );
+}
+export function readMessagePlace(
+  db: ReadDatabase,
+  sourceId: string,
+  id: string,
+): RecordIdentity | undefined {
+  const row = db
+    .select({ place: sourceMessages.placeId })
+    .from(sourceMessages)
+    .where(
+      and(eq(sourceMessages.id, id), eq(sourceMessages.sourceId, sourceId)),
+    )
+    .get();
+  return row ? { sourceId, identifier: row.place } : undefined;
 }
 export function readMessageById(
   db: ReadDatabase,
   sourceId: string,
   id: string,
 ) {
+  if (!slackAccessOpen(db, sourceId)) return;
   return decodeMessage(
     db
       .select()
@@ -151,7 +174,42 @@ export function canReadPlace(
   place: RecordIdentity,
   viewer: string,
 ): boolean {
-  return getPlaceAccess(db, place, viewer)?.visible === true;
+  return (
+    slackAccessOpen(db, place.sourceId) &&
+    getPlaceAccess(db, place, viewer)?.visible === true
+  );
+}
+export const monotonicMilliseconds = () =>
+  Number(process.hrtime.bigint() / 1_000_000n);
+export function slackAccessOpen(
+  db: ReadDatabase,
+  sourceId: string,
+  now = Date.now(),
+): boolean {
+  const state = db
+    .select()
+    .from(slackLiveState)
+    .where(eq(slackLiveState.sourceId, sourceId))
+    .get();
+  if (!state || (!state.held && state.opening === null)) return true;
+  if (state.held || state.confirmed === null || state.confirmedMono === null)
+    return false;
+  const elapsed = now - state.confirmed;
+  const monoElapsed = monotonicMilliseconds() - state.confirmedMono;
+  return (
+    elapsed >= 0 &&
+    monoElapsed >= 0 &&
+    elapsed <= 20_000 &&
+    monoElapsed <= 20_000 &&
+    Math.abs(elapsed - monoElapsed) <= 1000
+  );
+}
+export function placeAccessEvidence(
+  db: ReadDatabase,
+  place: RecordIdentity,
+  viewer: string,
+) {
+  return getPlaceAccess(db, place, viewer);
 }
 function getPlaceAccess(
   db: ReadDatabase,
@@ -176,6 +234,7 @@ export function readCurrentEvidence(
   subject: RecordIdentity,
   viewer: string,
 ) {
+  if (!slackAccessOpen(db, subject.sourceId)) return [];
   return db
     .select()
     .from(sourceEvidence)
@@ -209,6 +268,7 @@ export function readAccountWithEvidence(
   account: RecordIdentity,
   viewer: string,
 ) {
+  if (!slackAccessOpen(db, account.sourceId)) return;
   const row = db
     .select()
     .from(sourceAccounts)
@@ -226,6 +286,7 @@ export function readWorkItemWithEvidence(
   item: RecordIdentity,
   viewer: string,
 ) {
+  if (!slackAccessOpen(db, item.sourceId)) return;
   const row = db
     .select()
     .from(sourceWorkItems)
@@ -332,6 +393,22 @@ export class CommonRecords {
     db.changeLog.registerKind('source-evidence.changed', {});
   }
 
+  setSourceGate(
+    tx: DatabaseTransaction,
+    sourceId: string,
+    held: boolean,
+    validatedAt: number | null,
+    validatedMono: number | null,
+  ) {
+    this.properties.setSourceGate(
+      tx,
+      sourceId,
+      held,
+      validatedAt,
+      validatedMono,
+      validatedAt === null ? null : validatedAt + 20_000,
+    );
+  }
   onChange(
     kind: Kind,
     follow: (id: string, change: Change) => Enqueue | undefined,
@@ -366,29 +443,56 @@ export class CommonRecords {
     now: number,
     place?: RecordIdentity,
     visible = true,
+    inferred = false,
   ): void {
     const ref = material(kind, row.id);
-    if (change === 'deleted') this.properties.materialDeleted(tx, ref);
-    else {
+    this.properties.bindSourceMaterial(
+      tx,
+      ref,
+      row.sourceId,
+      place ? placeMaterial(place) : null,
+    );
+    if (change === 'deleted') {
+      if (inferred) this.properties.materialAccessLost(tx, [ref]);
+      else this.properties.materialDeleted(tx, ref);
+    } else {
       this.properties.materialChanged(tx, ref, row.materialVersion);
       if (visible) this.properties.materialAccessGained(tx, [ref]);
-      if (visible) {
-        const support = [this.properties.captureMaterial(tx, ref)];
-        if (place)
-          support.push(
-            this.properties.captureMaterial(tx, placeMaterial(place)),
-          );
-        this.properties.writeSourceValue(
-          tx,
-          { itemKind: `source-${kind}`, itemId: row.id },
-          fields[kind][0],
-          value === null ? { state: 'empty' } : { state: 'set', value },
-          { sourceId: row.sourceId, recordRef: ref, lastReportedAt: now },
-          support,
-        );
-      }
+      if (visible) this.#provenance(tx, kind, row, value, now, place);
     }
     this.#announce(tx, kind, row.id, change);
+  }
+  #provenance(
+    tx: DatabaseTransaction,
+    kind: Kind,
+    row: { id: string; sourceId: string },
+    value: string | null,
+    now: number,
+    place?: RecordIdentity,
+    onlyRestore = false,
+  ) {
+    const item = { itemKind: `source-${kind}`, itemId: row.id };
+    if (
+      onlyRestore &&
+      this.properties.readValue(tx.db, item, fields[kind][0]).state !==
+        'pending'
+    )
+      return;
+    const ref = material(kind, row.id);
+    const support = [this.properties.captureMaterial(tx, ref, true)];
+    if (place)
+      support.push(
+        this.properties.captureMaterial(tx, placeMaterial(place), true),
+      );
+    this.properties.writeSourceValue(
+      tx,
+      { itemKind: `source-${kind}`, itemId: row.id },
+      fields[kind][0],
+      value === null ? { state: 'empty' } : { state: 'set', value },
+      { sourceId: row.sourceId, recordRef: ref, lastReportedAt: now },
+      support,
+      true,
+    );
   }
   #atomic<T>(tx: DatabaseTransaction, work: () => T): T {
     this.db.requireTransaction(tx);
@@ -405,6 +509,7 @@ export class CommonRecords {
     input: z.input<typeof messageInput>,
     now: number,
     viewer: string,
+    authoritative = true,
   ) {
     return this.#atomic(tx, () => {
       const msg = messageInput.parse(input);
@@ -415,17 +520,81 @@ export class CommonRecords {
         .get();
       if (
         prior &&
-        compareMessageVersion(msg.sourceVersion, prior.sourceVersion) <= 0
-      )
-        return decodeMessage(prior)!;
-      if (
-        prior &&
         (prior.placeId !== msg.place.identifier ||
           prior.timestamp !== msg.timestamp)
       )
         throw new Error('Source message identity conflict');
+      const advances =
+        !prior ||
+        ((prior.sourceVersion.kind !== 'inferred-deleted' ||
+          authoritative ||
+          msg.sourceVersion.kind === 'deleted') &&
+          compareMessageVersion(msg.sourceVersion, prior.sourceVersion) > 0);
+      const version = observation(msg.sourceVersion);
+      const threadChanged =
+        authoritative &&
+        version !== null &&
+        msg.threadMetadata &&
+        !prior?.deleted &&
+        this.#updateThread(
+          tx,
+          msg,
+          version,
+          undefined,
+          msg.threadMetadata.latest,
+          msg.threadMetadata.count,
+          msg.threadMetadata.latest === undefined
+            ? msg.sourceTime
+            : Math.floor(Number(msg.threadMetadata.latest) * 1000),
+        );
+      const isSnapshot =
+        authoritative &&
+        msg.reactions !== undefined &&
+        observation(msg.sourceVersion) !== null;
+      const reactionSequence = observation(msg.sourceVersion) ?? 0;
+      if (!advances) {
+        if (threadChanged) return this.#changedThread(tx, prior!, now, viewer);
+        if (
+          authoritative &&
+          !prior!.deleted &&
+          canReadPlace(tx.db, msg.place, viewer)
+        )
+          this.#provenance(
+            tx,
+            'message',
+            prior!,
+            prior!.text,
+            now,
+            msg.place,
+            true,
+          );
+        return decodeMessage(prior)!;
+      }
       const id = prior?.id ?? randomUUID();
-      const deleted = msg.sourceVersion.kind === 'deleted';
+      const deleted =
+        msg.sourceVersion.kind === 'deleted' ||
+        msg.sourceVersion.kind === 'inferred-deleted';
+      if (deleted && advances) {
+        tx.db
+          .delete(sourceMessageThreads)
+          .where(
+            and(
+              eq(sourceMessageThreads.sourceId, msg.sourceId),
+              eq(sourceMessageThreads.identifier, msg.identifier),
+            ),
+          )
+          .run();
+        tx.db
+          .delete(sourceReactionOrder)
+          .where(
+            and(
+              eq(sourceReactionOrder.sourceId, msg.sourceId),
+              eq(sourceReactionOrder.identifier, msg.identifier),
+            ),
+          )
+          .run();
+      }
+      const inferred = msg.sourceVersion.kind === 'inferred-deleted';
       const priorRefs = prior
         ? tx.db
             .select()
@@ -454,8 +623,8 @@ export class CommonRecords {
           prior?.parentId,
           null,
         ),
-        link: msg.link ?? prior?.link ?? null,
-        author: provided(msg.author, prior?.author, null),
+        link: deleted ? null : (msg.link ?? prior?.link ?? null),
+        author: deleted ? null : provided(msg.author, prior?.author, null),
         deleted,
         edited:
           msg.sourceVersion.kind === 'edited'
@@ -467,13 +636,24 @@ export class CommonRecords {
           ? []
           : provided(msg.markup?.mentions, prior?.mentions, []),
         links: deleted ? [] : provided(msg.markup?.links, prior?.links, []),
-        reactions: deleted ? [] : provided(msg.reactions, prior?.reactions, []),
+        reactions: deleted
+          ? []
+          : isSnapshot || !prior
+            ? this.#reactions(
+                tx,
+                msg,
+                msg.reactions ?? [],
+                reactionSequence,
+                isSnapshot,
+              )
+            : prior.reactions,
         attachmentNames: deleted
           ? []
           : provided(msg.attachmentNames, prior?.attachmentNames, []),
         materialVersion: prior?.materialVersion ?? 0,
       };
       const same =
+        !threadChanged &&
         prior &&
         equal(row, {
           ...prior,
@@ -510,9 +690,263 @@ export class CommonRecords {
           now,
           msg.place,
           canReadPlace(tx.db, msg.place, viewer),
+          inferred,
         );
       }
+      if (
+        same &&
+        !deleted &&
+        authoritative &&
+        canReadPlace(tx.db, msg.place, viewer)
+      )
+        this.#provenance(tx, 'message', row, row.text, now, msg.place, true);
       return decodeMessage(row)!;
+    });
+  }
+
+  #reactions(
+    tx: DatabaseTransaction,
+    key: RecordIdentity,
+    supplied: (typeof sourceMessages.$inferSelect)['reactions'],
+    sequence: number,
+    snapshot: boolean,
+  ) {
+    const result = new Map(
+      supplied.map((r) => [r.name, { ...r, users: [...new Set(r.users)] }]),
+    );
+    const reported = new Map(result);
+    const existing = tx.db
+      .select()
+      .from(sourceReactionOrder)
+      .where(
+        and(
+          eq(sourceReactionOrder.sourceId, key.sourceId),
+          eq(sourceReactionOrder.identifier, key.identifier),
+        ),
+      )
+      .all();
+    for (const marker of existing) {
+      const reaction = result.get(marker.reaction);
+      const users = reaction?.users ?? [];
+      const contains = users.includes(marker.user);
+      const original = reported.get(marker.reaction);
+      const complete = !original || original.count <= original.users.length;
+      if (snapshot && sequence > marker.sequence && (contains || complete)) {
+        // A later complete snapshot may replace presence, but keeps event chronology.
+        tx.db
+          .update(sourceReactionOrder)
+          .set({ present: contains, sequence })
+          .where(
+            and(
+              eq(sourceReactionOrder.sourceId, key.sourceId),
+              eq(sourceReactionOrder.identifier, key.identifier),
+              eq(sourceReactionOrder.reaction, marker.reaction),
+              eq(sourceReactionOrder.user, marker.user),
+            ),
+          )
+          .run();
+        continue;
+      }
+      if (marker.present && !contains)
+        result.set(marker.reaction, {
+          name: marker.reaction,
+          count: Math.max(reaction?.count ?? 0, users.length + 1),
+          users: [...users, marker.user],
+        });
+      if (!marker.present && contains)
+        result.set(marker.reaction, {
+          ...reaction!,
+          count: Math.max(0, reaction!.count - 1, users.length - 1),
+          users: users.filter((u) => u !== marker.user),
+        });
+    }
+    return [...result.values()]
+      .filter((r) => r.count > 0)
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((r) => ({ ...r, users: r.users.sort() }));
+  }
+
+  #writeReactions(
+    tx: DatabaseTransaction,
+    prior: typeof sourceMessages.$inferSelect,
+    reactions: typeof prior.reactions,
+    now: number,
+    viewer: string,
+  ) {
+    if (equal(prior.reactions, reactions)) return decodeMessage(prior)!;
+    const row = {
+      ...prior,
+      reactions,
+      materialVersion: prior.materialVersion + 1,
+    };
+    tx.db
+      .update(sourceMessages)
+      .set(row)
+      .where(eq(sourceMessages.id, row.id))
+      .run();
+    const place = { sourceId: row.sourceId, identifier: row.placeId };
+    this.#publish(
+      tx,
+      'message',
+      row,
+      row.text,
+      'edited',
+      now,
+      place,
+      canReadPlace(tx.db, place, viewer),
+    );
+    return decodeMessage(row)!;
+  }
+
+  reaction(
+    tx: DatabaseTransaction,
+    key: RecordIdentity,
+    reaction: string,
+    user: string,
+    revision: string,
+    sequence: number,
+    present: boolean,
+    now: number,
+    viewer: string,
+  ) {
+    this.#atomic(tx, () => {
+      const message = tx.db
+        .select()
+        .from(sourceMessages)
+        .where(find(sourceMessages, key))
+        .get();
+      if (message?.deleted) return;
+      const where = and(
+        eq(sourceReactionOrder.sourceId, key.sourceId),
+        eq(sourceReactionOrder.identifier, key.identifier),
+        eq(sourceReactionOrder.reaction, reaction),
+        eq(sourceReactionOrder.user, user),
+      );
+      const prior = tx.db.select().from(sourceReactionOrder).where(where).get();
+      const order = prior ? compareTime(revision, prior.revision) : 1;
+      if (order < 0 || (order === 0 && (present || !prior?.present))) return;
+      const row = { ...key, reaction, user, revision, sequence, present };
+      tx.db
+        .insert(sourceReactionOrder)
+        .values(row)
+        .onConflictDoUpdate({
+          target: [
+            sourceReactionOrder.sourceId,
+            sourceReactionOrder.identifier,
+            sourceReactionOrder.reaction,
+            sourceReactionOrder.user,
+          ],
+          set: row,
+        })
+        .run();
+      if (message)
+        this.#writeReactions(
+          tx,
+          message,
+          this.#reactions(tx, key, message.reactions, sequence, false),
+          now,
+          viewer,
+        );
+    });
+  }
+
+  #updateThread(
+    tx: DatabaseTransaction,
+    key: RecordIdentity,
+    sequence: number,
+    revision: string | undefined,
+    latest: string | undefined,
+    count: number | undefined,
+    activity: number,
+  ) {
+    const where = and(
+      eq(sourceMessageThreads.sourceId, key.sourceId),
+      eq(sourceMessageThreads.identifier, key.identifier),
+    );
+    const prior = tx.db.select().from(sourceMessageThreads).where(where).get();
+    if (
+      prior &&
+      (revision
+        ? compareTime(revision, prior.revision) <= 0
+        : sequence <= prior.sequence)
+    )
+      return false;
+    const row = {
+      sourceId: key.sourceId,
+      identifier: key.identifier,
+      revision: revision ?? prior?.revision ?? '0.0',
+      sequence,
+      latest: latest ?? prior?.latest ?? null,
+      count: count ?? prior?.count ?? null,
+      activity: Math.max(prior?.activity ?? 0, activity),
+    };
+    tx.db
+      .insert(sourceMessageThreads)
+      .values(row)
+      .onConflictDoUpdate({
+        target: [
+          sourceMessageThreads.sourceId,
+          sourceMessageThreads.identifier,
+        ],
+        set: row,
+      })
+      .run();
+    return !prior || prior.latest !== row.latest || prior.count !== row.count;
+  }
+  #changedThread(
+    tx: DatabaseTransaction,
+    message: typeof sourceMessages.$inferSelect,
+    now: number,
+    viewer: string,
+  ) {
+    const row = { ...message, materialVersion: message.materialVersion + 1 };
+    tx.db
+      .update(sourceMessages)
+      .set({ materialVersion: row.materialVersion })
+      .where(eq(sourceMessages.id, message.id))
+      .run();
+    const place = { sourceId: row.sourceId, identifier: row.placeId };
+    this.#publish(
+      tx,
+      'message',
+      row,
+      row.text,
+      'edited',
+      now,
+      place,
+      canReadPlace(tx.db, place, viewer),
+    );
+    return decodeMessage(row)!;
+  }
+  thread(
+    tx: DatabaseTransaction,
+    key: RecordIdentity,
+    revision: string,
+    sequence: number,
+    latest: string | undefined,
+    count: number | undefined,
+    activity: number,
+    now: number,
+    viewer: string,
+  ) {
+    return this.#atomic(tx, () => {
+      const message = tx.db
+        .select()
+        .from(sourceMessages)
+        .where(find(sourceMessages, key))
+        .get();
+      if (message?.deleted) return false;
+      const changed = this.#updateThread(
+        tx,
+        key,
+        sequence,
+        revision,
+        latest,
+        count,
+        activity,
+      );
+      if (message && changed) this.#changedThread(tx, message, now, viewer);
+      return changed;
     });
   }
 
@@ -645,6 +1079,7 @@ export class CommonRecords {
         ...next,
         id: before?.id ?? randomUUID(),
         materialVersion: before?.materialVersion ?? 0,
+        kind: next.kind ?? before?.kind ?? 'person',
         name: provided(next.name, before?.name, null),
         handle: provided(next.handle, before?.handle, null),
         homeWorkspace: provided(
@@ -689,15 +1124,19 @@ export class CommonRecords {
         .where(find(sourcePlaces, next))
         .get();
       if (
-        before &&
-        compareSourceVersion(next.sourceVersion, before.sourceVersion) <= 0
+        before?.removed ||
+        (!next.removed &&
+          before &&
+          compareSourceVersion(next.sourceVersion, before.sourceVersion) <= 0)
       )
         return before;
       const row = {
         ...next,
         id: before?.id ?? randomUUID(),
         materialVersion: before?.materialVersion ?? 0,
-        name: provided(next.name, before?.name, null),
+        name: next.removed ? null : provided(next.name, before?.name, null),
+        archived: next.archived ?? before?.archived ?? false,
+        removed: next.removed ?? before?.removed ?? false,
       };
       const changed =
         !before || !equal(row, { ...before, sourceVersion: row.sourceVersion });
@@ -713,10 +1152,10 @@ export class CommonRecords {
           'place',
           row,
           row.name,
-          before ? 'edited' : 'new',
+          row.removed ? 'deleted' : before ? 'edited' : 'new',
           now,
           next,
-          canReadPlace(tx.db, next, viewer),
+          getPlaceAccess(tx.db, next, viewer)?.visible === true,
         );
       return row;
     });
@@ -741,6 +1180,7 @@ export class CommonRecords {
         place: place.identifier,
         viewer,
         visible,
+        epoch: (before?.epoch ?? 0) + (before?.visible === visible ? 0 : 1),
         sourceVersion,
       };
       tx.db
@@ -757,6 +1197,7 @@ export class CommonRecords {
         .run();
       if (before?.visible === visible) return;
       const ref = placeMaterial(place);
+      this.properties.bindSourceMaterial(tx, ref, place.sourceId);
       const scoped = tx.db
         .select({ id: sourceEvidence.id, assertion: sourceEvidence.assertion })
         .from(sourceEvidence)

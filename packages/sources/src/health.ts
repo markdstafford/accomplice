@@ -32,6 +32,9 @@ export function readHealth(
 ): PersistedHealth | undefined {
   const row = db
     .select({
+      accessCheckPending: sourceHealthRows.accessCheckPending,
+      conversationCheckPending: sourceHealthRows.conversationCheckPending,
+      coverageLimits: sourceHealthRows.coverageLimits,
       live: sourceHealthRows.live,
       history: sourceHealthRows.history,
       accessIssue: sourceHealthRows.accessIssue,
@@ -44,9 +47,20 @@ export function readHealth(
     .where(eq(sourceHealthRows.sourceId, sourceId))
     .get();
   if (!row) return;
-  const { connectorRateLimitDelay, ...health } = row;
+  const {
+    connectorRateLimitDelay,
+    accessCheckPending,
+    conversationCheckPending,
+    coverageLimits,
+    ...health
+  } = row;
   return {
-    ...sourceHealth.parse(health),
+    ...sourceHealth.parse({
+      ...health,
+      ...(accessCheckPending ? { accessCheckPending: true } : {}),
+      ...(conversationCheckPending ? { conversationCheckPending: true } : {}),
+      ...(coverageLimits ? { coverageLimits } : {}),
+    }),
     connectorRateLimitDelay: rateLimitDelay
       .nullable()
       .parse(connectorRateLimitDelay),
@@ -121,7 +135,7 @@ export function writeSourceHealth(
   sourceId: string,
   health: PersistedHealth,
   now: number,
-  options: { connectionChanged?: boolean } = {},
+  options: { connectionChanged?: boolean; resnapshot?: boolean } = {},
 ): void {
   const previous = readHealth(tx.db, sourceId);
   const { connectorRateLimitDelay, ...validation } = health;
@@ -133,17 +147,25 @@ export function writeSourceHealth(
   };
   if (
     !options.connectionChanged &&
+    !options.resnapshot &&
     previous &&
     JSON.stringify({ ...previous, updatedAt: now }) === JSON.stringify(next)
   )
     return;
+  const stored = {
+    ...next,
+    accessCheckPending: next.accessCheckPending || null,
+    conversationCheckPending: next.conversationCheckPending || null,
+    coverageLimits: next.coverageLimits?.length ? next.coverageLimits : null,
+  };
   tx.db
     .insert(sourceHealthRows)
-    .values({ sourceId, ...next })
-    .onConflictDoUpdate({ target: sourceHealthRows.sourceId, set: next })
+    .values({ sourceId, ...stored })
+    .onConflictDoUpdate({ target: sourceHealthRows.sourceId, set: stored })
     .run();
   tx.recordChange({
     kind: 'source-health-changed',
+    ...(options.resnapshot ? { requiresResnapshot: true } : {}),
     subjectKind: 'source',
     subjectId: sourceId,
     data: {},

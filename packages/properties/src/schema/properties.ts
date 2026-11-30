@@ -156,6 +156,8 @@ export const materialRows = sqliteTable(
   'material_state',
   {
     materialRef: text('material_ref').primaryKey().notNull(),
+    sourceId: text('source_id'),
+    visibilityRef: text('visibility_ref'),
     currentVersion: integer('current_version'),
     deleted: integer('deleted', { mode: 'boolean' }).notNull().default(false),
     accessible: integer('accessible', { mode: 'boolean' })
@@ -218,3 +220,12 @@ export const nameEvidenceRows = sqliteTable(
     ),
   ],
 );
+
+export const materialSourceGates = sqliteTable('material_source_gate', {
+  sourceId: text('source_id').primaryKey().notNull(),
+  held: integer({ mode: 'boolean' }).notNull(),
+  generation: integer().notNull(),
+  validFrom: integer('valid_from_ms'),
+  monotonicFrom: integer('monotonic_from_ms'),
+  validUntil: integer('valid_until_ms'),
+});

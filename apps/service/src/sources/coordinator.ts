@@ -38,6 +38,7 @@ export class SourceCoordinator {
     private readonly validate: SlackValidator,
     private readonly now: () => number,
     private readonly log: (event: Diagnostic) => void,
+    private readonly liveChanged?: () => void,
   ) {}
 
   #serial<T>(work: () => Promise<T>): Promise<T> {
@@ -196,6 +197,7 @@ export class SourceCoordinator {
       },
     });
     if (reply.status === 200) {
+      this.liveChanged?.();
       if (retryAt === undefined) this.#clear(true);
       else this.#schedule(state.source.id, retryAt);
       this.#report(trigger, started, check.outcome);
@@ -283,6 +285,7 @@ export class SourceCoordinator {
         if (reply.status === 200) {
           this.#clear(true);
           this.#report('setup', started, check.outcome);
+          this.liveChanged?.();
         }
         return reply;
       } catch (error) {
@@ -343,6 +346,7 @@ export class SourceCoordinator {
         effect: { kind, id },
       });
       if (result.status === 204) {
+        this.liveChanged?.();
         if (this.#pending?.id === id) this.#clear(true);
         else this.#backoff = firstBackoff;
         if (kind === 'disconnect') void this.secrets.collect();

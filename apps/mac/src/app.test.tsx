@@ -1133,7 +1133,7 @@ test('refreshes independent coverage, rate delay and revocation, confirms discon
     oldestCoveredAt: 1,
   };
   await tick(5000);
-  expect(dialog.textContent).toContain('Current since');
+  expect(dialog.textContent).toContain('Live since');
   expect(dialog.textContent).toContain('Loading: 4 of 5 channels');
   expect(dialog.textContent).toContain('Oldest covered point');
   await click('Recheck');
@@ -1216,7 +1216,7 @@ test('shows scoped Slack history, separates rate waits, and does not claim live 
   expect(dialog.textContent).toContain(
     'Slack limited how often history can be read.',
   );
-  expect(dialog.textContent).not.toContain('Current since');
+  expect(dialog.textContent).not.toContain('Live since');
   row.health.history = {
     status: 'complete',
     period: { from: 1000, to: 20_000 },
@@ -1255,5 +1255,48 @@ test('shows scoped Slack history, separates rate waits, and does not claim live 
   expect(dialog.textContent).toContain(
     'Places found during initial Slack setup',
   );
-  expect(dialog.textContent).not.toContain('Current since');
+  expect(dialog.textContent).not.toContain('Live since');
+});
+
+test('Sources separates a new Slack place check, the global hold, and settled limits', async () => {
+  const service = new Fixture();
+  const source = slackSource();
+  source.health.live = { status: 'current', since: 1 };
+  service.sources = () => json({ sources: [source] });
+  await mount(service);
+  await showSources(service);
+  const dialog = document.querySelector('[role=dialog]')!;
+  source.health.conversationCheckPending = true;
+  await tick(5000);
+  expect(dialog.textContent).toContain('Live since');
+  expect(dialog.textContent).toContain(
+    'Checking access to new Slack conversations.',
+  );
+  source.health.accessCheckPending = true;
+  source.health.live = { status: 'behind', reason: 'catching up' };
+  await tick(5000);
+  expect(dialog.textContent).toContain(
+    'Slack results are temporarily hidden while we check access.',
+  );
+  expect(dialog.textContent).not.toContain(
+    'Checking access to new Slack conversations.',
+  );
+  delete source.health.accessCheckPending;
+  delete source.health.conversationCheckPending;
+  source.health.live = { status: 'current', since: 20_000 };
+  source.health.coverageLimits = [
+    {
+      kind: 'older-thread-replies',
+      period: { from: 1, to: 20_000 },
+      description: 'Replies to older threads may be missing from this period.',
+    },
+  ];
+  await tick(5000);
+  expect(dialog.textContent).toContain('Live since');
+  expect(dialog.textContent).toContain(
+    'Replies to older threads may be missing from this period.',
+  );
+  expect(dialog.textContent).not.toContain(
+    'Slack results are temporarily hidden',
+  );
 });

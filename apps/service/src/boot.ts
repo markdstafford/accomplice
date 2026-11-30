@@ -4,8 +4,11 @@ import type { AiFetch } from '@accomplice/ai';
 import {
   createSlackValidator,
   createSlackReadTransport,
+  createLiveSocket,
+  type OpenLiveSocket,
   type SlackValidator,
 } from '@accomplice/source-slack';
+import { SlackLiveCoordinator } from './sources/live.js';
 import { SourceCoordinator } from './sources/coordinator.js';
 import { randomUUID } from 'node:crypto';
 import { ManagedSecrets } from './managed-secrets.js';
@@ -47,6 +50,7 @@ interface BootDependencies {
   accountHome?: string;
   slackValidator?: SlackValidator;
   slackFetch?: typeof fetch;
+  slackSocket?: OpenLiveSocket;
   secrets?: SecretStore;
   secretSlots?: SecretStore;
   jobFixture?: JobFixture;
@@ -67,6 +71,10 @@ export async function boot(
   let live: LiveTransport | undefined;
   let worker: DatabaseWorker | undefined;
   let sources: SourceCoordinator | undefined;
+  let slackLive: SlackLiveCoordinator | undefined;
+  const enableLive =
+    !!injected.slackSocket ||
+    (!injected.slackValidator && !injected.slackFetch);
   let managedSecrets: ManagedSecrets | undefined;
   let releaseLocks: (() => void) | undefined;
   let logFd: number | undefined;
@@ -108,6 +116,7 @@ export async function boot(
   function stop(): void {
     stopping = true;
     sources?.beginDrain();
+    void slackLive?.close();
     managedSecrets?.beginDrain();
     signalStop();
   }
@@ -202,6 +211,7 @@ export async function boot(
         worker = new DatabaseWorker(
           {
             filename,
+            ...(enableLive ? { slackLive: {} } : {}),
             scratch,
             ...(memoryMode ? { memorySecretBoot: randomUUID() } : {}),
             publicationGate: permit.buffer,
@@ -284,6 +294,17 @@ export async function boot(
               );
           });
           deps.database = worker;
+          if (enableLive)
+            slackLive = new SlackLiveCoordinator(
+              worker,
+              (slot) => slots.get(slot),
+              injected.slackSocket ?? createLiveSocket(injected.slackFetch),
+              (event) =>
+                app?.log.debug(
+                  { stage: 'slack-live', ...event },
+                  'Slack live intake',
+                ),
+            );
           deps.sources = sources = new SourceCoordinator(
             worker,
             managedSecrets,
@@ -293,9 +314,11 @@ export async function boot(
               ),
             deps.now,
             (event) => app?.log.info(event, 'Slack access check'),
+            () => slackLive?.refresh(),
           );
           deps.lifecycle.status = 'ready';
           log('info', 'startup', 'service ready');
+          slackLive?.start();
           sources.start();
           worker.startEmbeddings();
           await stopRequested;
@@ -322,6 +345,7 @@ export async function boot(
     managedSecrets?.beginDrain();
     for (const cleanup of [
       ['http', () => app?.close()],
+      ['slack-live', () => slackLive?.close()],
       ['slack', () => sources?.close()],
       ['reader', () => reader?.close()],
       ['secret-cleanup', () => managedSecrets?.close()],

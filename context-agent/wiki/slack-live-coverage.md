@@ -1,0 +1,64 @@
+# Slack live intake and recovery
+
+- The service process owns Socket Mode, the app-token slot, and ack handles. The
+  worker sees normalized attributed events and a hash of the active slot pair.
+  A validated hello starts coverage; a replacement hello during refresh keeps
+  the original opening. The setup validator's probe is separate.
+- Receipt, common records, identifier-only changes, and follow-up jobs share a
+  synchronous write. The transport sends an ack only after that writer returns
+  committed or duplicate (or for an explicit terminal reject). Pending events
+  hold normalized data only, with byte and row caps; connection-local handles
+  are not persisted. Thirty-day receipt expiry is indexed and maintained by its
+  own recurrence; order evidence and tombstones are independent.
+- A new-place check runs at live priority through the existing user-token
+  method gate. A positive page may release its staged deliveries; absence
+  requires a complete traversal. Its flag comes from durable pending work and
+  never changes the live start, access to another place, or stream snapshots.
+- A true gap closes the source-wide access gate and persists a run before
+  returning Behind. Boot holds an existing source before exposing the reader.
+  The worker checkpoints both wall and monotonic time; committed readers and
+  publication guards reject expired or skewed anchors. A new opening anchors
+  the end of the actual interval. The default overlap is two minutes on either
+  side, and the default recent-thread lookback is seven days.
+- The live-priority access scan stages pages under a membership fence. It
+  records losses and gains in batches before releasing the gate in the same
+  commit as the resnapshot signal. Properties materials carry their source and,
+  where applicable, a place-visibility parent. Ordinary reads and FTS omit
+  inaccessible support; temporary holds do not erase values. In-flight
+  computation evidence captures source and place epochs. Consumers building
+  #21 views must resolve source-supported values through these committed gates
+  before projecting rows, events and counts.
+- The recovery run loads visible history, expands recent threads and searches
+  for older ones. Steps save cursor/reset state, exact job IDs, place epochs and
+  bounded absence proof. A partial scan never proves absence. Inferred deletes
+  can be corrected by later provider observations; explicit deletes are final.
+  New interruptions fence prior gap runs; accepted page effects remain durable.
+- Completion requires the same generation and an open socket, trailing overlap
+  elapsed, accounted-for recovery steps, and no staging tied to that gap run.
+  Scope-only staged events do not block it. The live start stays at the trusted
+  opening. Search-only evidence always leaves an older-replies limit.
+  Edit/deletion and transient activity limits describe the actual gap, not the
+  overlap. Existing provisional limits remain in the coverage table. Initial
+  thread discovery is keyed separately to the one fixed initial import.
+- The emitted-worker tests use synthetic Web API data and the Socket Mode wire
+  adapter with an injected socket. They do not contact Slack or read Keychain.
+  See [discovery compatibility](../decisions/slack-thread-discovery.md) and
+  [Socket Mode transport](../decisions/slack-live-transport.md) for release checks.
+
+## Regression fixtures
+
+- The writer mapping tests send synthetic Slack envelopes through attribution
+  and the real intake transaction. A failed withdrawal insert must roll back
+  the place loss, receipt, and property changes together.
+- Receipt expiry tests drive the registered job with a fake clock, reopen a
+  real SQLite file between batches, and skew wall time independently of the
+  monotonic clock. The change log has its own, independent retention.
+- The emitted-worker recovery fixture starts with a synthetic old durable
+  point, completes the initial scan first, and then stalls specific provider
+  calls. A process restart forces fresh access evidence; effects already
+  committed from the earlier run keep their IDs and are not republished as new.
+  The two live rollback tests arm connection-local triggers through the emitted
+  writer's opt-in `slack_test_fault` IPC. A test must not install or drop triggers
+  from an inspector connection while the writer runs.
+  The gap-held test pauses only the staging disposition transaction; the
+  scoped-only test pauses the independent membership request instead.

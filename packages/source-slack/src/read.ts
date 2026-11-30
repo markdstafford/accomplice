@@ -20,6 +20,12 @@ export const slackReadRequest = z
       user: slackId,
       ...withCursor,
     }),
+    z.strictObject({
+      method: z.literal('search.messages'),
+      after: z.iso.date(),
+      before: z.iso.date(),
+      page: z.int().min(1).max(100),
+    }),
     z.strictObject({ method: z.literal('team.profile.get') }),
     z.strictObject({ method: z.literal('users.profile.get'), user: slackId }),
     z.strictObject({ method: z.literal('users.list'), ...withCursor }),
@@ -58,6 +64,7 @@ export const slackPlace = z
     is_im: z.boolean().optional(),
     is_mpim: z.boolean().optional(),
     is_member: z.boolean().optional(),
+    is_archived: z.boolean().optional(),
   })
   .refine(
     (p) =>
@@ -119,6 +126,7 @@ const fields = z.object({
   purpose: title.optional(),
   edited: z.object({ ts: exactTime }).optional(),
   reply_count: z.int().nonnegative().optional(),
+  latest_reply: exactTime.optional(),
   reactions: z
     .array(
       z.object({
@@ -191,9 +199,32 @@ const schemas = {
     messages: z.array(slackMessage).max(200),
   }),
 };
+const match = z.object({
+  ts: exactTime,
+  thread_ts: exactTime.optional(),
+  permalink: z.string().max(8192).optional(),
+  channel: z.object({ id: slackId }),
+});
+const searchPage = z.object({
+  messages: z.object({
+    matches: z.array(z.unknown()).max(100),
+    pagination: z
+      .object({ page: z.int().positive(), page_count: z.int().nonnegative() })
+      .optional(),
+    paging: z
+      .object({ page: z.int().positive(), pages: z.int().nonnegative() })
+      .optional(),
+  }),
+});
 export type SlackPage =
   | { method: 'team.profile.get'; fields: z.infer<typeof directoryField>[] }
   | { method: 'users.profile.get'; profile: z.infer<typeof slackProfile> }
+  | {
+      method: 'search.messages';
+      rows: z.infer<typeof match>[];
+      cursor: string;
+      limited: boolean;
+    }
   | {
       method: 'users.conversations';
       rows: z.infer<typeof slackPlace>[];
@@ -283,6 +314,54 @@ export function validatePage(
             method: request.method,
             rows: data.channels,
             ...pagingFields(data),
+          },
+        };
+      }
+      case 'search.messages': {
+        const { messages } = searchPage.parse(value);
+        const page = messages.pagination?.page ?? messages.paging?.page;
+        const pages = messages.pagination?.page_count ?? messages.paging?.pages;
+        if (page !== request.page || pages === undefined)
+          return { kind: 'retry' };
+        const rows = messages.matches.flatMap((raw) => {
+          const parsed = match.safeParse(raw);
+          if (!parsed.success) return [];
+          const { permalink, ...hit } = parsed.data;
+          if (!hit.thread_ts && permalink) {
+            try {
+              const url = new URL(permalink);
+              const id = /^\/archives\/([A-Z0-9]+)\/p([0-9]+)$/.exec(
+                url.pathname,
+              );
+              const thread = exactTime.safeParse(
+                url.searchParams.get('thread_ts'),
+              );
+              if (
+                url.protocol === 'https:' &&
+                url.hostname.endsWith('.slack.com') &&
+                !url.port &&
+                !url.username &&
+                !url.password &&
+                id?.[1] === hit.channel.id &&
+                id[2] === hit.ts.replace('.', '') &&
+                (!url.searchParams.has('cid') ||
+                  url.searchParams.get('cid') === hit.channel.id) &&
+                thread.success
+              )
+                hit.thread_ts = thread.data;
+            } catch {
+              /* An ambiguous link is not thread evidence. */
+            }
+          }
+          return [hit];
+        });
+        return {
+          kind: 'page',
+          page: {
+            method: request.method,
+            rows,
+            cursor: page < Math.min(pages, 100) ? String(page + 1) : '',
+            limited: true,
           },
         };
       }
@@ -401,6 +480,14 @@ function formFor(r: SlackReadRequest): URLSearchParams {
         exclude_archived: 'false',
         limit: '100',
         cursor: r.cursor,
+      });
+    case 'search.messages':
+      return new URLSearchParams({
+        query: `after:${r.after} before:${r.before}`,
+        page: String(r.page),
+        count: '100',
+        sort: 'timestamp',
+        sort_dir: 'asc',
       });
     case 'users.list':
       return new URLSearchParams({ limit: '100', cursor: r.cursor });

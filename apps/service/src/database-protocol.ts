@@ -1,5 +1,9 @@
+import type {
+  LiveCommand,
+  LiveResult,
+  SlackHistoryEvent,
+} from '@accomplice/source-slack';
 import type { ParticipantAction } from './participant-http.js';
-import type { SlackHistoryEvent } from '@accomplice/source-slack';
 import type { MessagePort } from 'node:worker_threads';
 import type { OriginalsRequest, OriginalsResult } from '@accomplice/sources';
 import type {
@@ -72,6 +76,7 @@ export interface SourceDatabase {
 export interface DatabaseStartup {
   filename: string;
   slackHistoryPort?: MessagePort;
+  slackLive?: { overlap?: number; testFaults?: true };
   /** Composition-only acceleration for synthetic emitted-worker tests. */
   slackHistoryTestSpeed?: number;
   syntheticParticipantDirectory?: true;
@@ -85,7 +90,11 @@ export interface DatabaseStartup {
   publicationGate?: SharedArrayBuffer;
 }
 
+export type SlackTestFault = 'intake-commit' | 'gap-disposition';
+
 export type Operation =
+  | { op: 'slack_live'; command: LiveCommand }
+  | { op: 'slack_test_fault'; fault: SlackTestFault; enabled: boolean }
   | { op: 'participant_list'; after: string; limit: number }
   | { op: 'participant_detail'; id: string }
   | {
@@ -139,6 +148,7 @@ export type Response =
       id: number;
       value:
         | OriginalsResult
+        | LiveResult
         | boolean
         | ConfigResult<ConfigRecord[]>
         | ContractReply

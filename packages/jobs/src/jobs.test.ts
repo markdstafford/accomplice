@@ -209,6 +209,86 @@ function harness(options: ConstructorParameters<typeof Jobs>[1] = {}) {
   };
 }
 
+test.each(['SQLITE_BUSY', 'SQLITE_BUSY_SNAPSHOT'])(
+  'retries a claim after %s without spending a job attempt',
+  async (code) => {
+    const { db, jobs, clock, queue, define, rows, history, fatal } = harness();
+    const handled = vi.fn();
+    define((ctx) => {
+      handled();
+      ctx.commitIfCurrent(noDomainGuards, () => {});
+    });
+    queue(1);
+    jobs.start();
+    const tx = vi.spyOn(db, 'transaction').mockImplementationOnce(() => {
+      throw Object.assign(new Error('database is locked'), { code });
+    });
+    await clock.to();
+    expect(tx).toHaveBeenCalledTimes(1);
+    expect(rows()[0]).toMatchObject({ state: 'pending', attempts: 0 });
+    expect(history()).toEqual([]);
+    expect(handled).not.toHaveBeenCalled();
+    await clock.to(clock.time + 9);
+    expect(tx).toHaveBeenCalledTimes(1);
+    await clock.to(clock.time + 1);
+    expect(handled).toHaveBeenCalledOnce();
+    expect(rows()[0]).toMatchObject({ state: 'done', attempts: 1 });
+    expect(history()).toEqual([
+      expect.objectContaining({ outcome: 'committed-current' }),
+    ]);
+    expect(fatal.count).toBe(0);
+    const stopped = jobs.stop();
+    await clock.to();
+    await stopped;
+  },
+);
+
+test('bounds retries when every claim is busy', async () => {
+  const { db, jobs, clock, queue, define, rows, fatal } = harness();
+  const handler = vi.fn();
+  define(handler);
+  queue(1);
+  jobs.start();
+  const tx = vi.spyOn(db, 'transaction').mockImplementation(() => {
+    throw Object.assign(new Error('database is locked'), {
+      code: 'SQLITE_BUSY',
+    });
+  });
+  await clock.to(clock.time + 69);
+  expect(tx).toHaveBeenCalledTimes(3);
+  expect(fatal.count).toBe(0);
+  await clock.to(clock.time + 1);
+  expect(tx).toHaveBeenCalledTimes(4);
+  expect(fatal.count).toBe(1);
+  expect(handler).not.toHaveBeenCalled();
+  expect(rows()[0]).toMatchObject({ state: 'pending', attempts: 0 });
+});
+
+test('retries a busy finalization without replaying the handler', async () => {
+  const { db, jobs, clock, queue, define, rows, history, fatal } = harness();
+  const handler = vi.fn(() => {
+    vi.spyOn(db, 'transaction').mockImplementationOnce(() => {
+      throw Object.assign(new Error('database is locked'), {
+        code: 'SQLITE_BUSY',
+      });
+    });
+    return blocked('fixture-access-check');
+  });
+  define(handler);
+  queue(1);
+  jobs.start();
+  await clock.to();
+  expect(rows()[0]).toMatchObject({ state: 'running' });
+  await clock.to(clock.time + 10);
+  expect(handler).toHaveBeenCalledOnce();
+  expect(rows()[0]).toMatchObject({ state: 'blocked', attempts: 0 });
+  expect(history()).toEqual([expect.objectContaining({ outcome: 'blocked' })]);
+  expect(fatal.count).toBe(0);
+  const stopped = jobs.stop();
+  await clock.to();
+  await stopped;
+});
+
 function definition(
   jobs: Jobs,
   handler: JobType<Payload>['handler'],
@@ -1360,6 +1440,48 @@ test('unsettled destination work fails the worker only after bounded abort grace
   expect(h.fatal.count).toBe(1);
   provider.release();
   await h.clock.to();
+});
+
+test('still fences a timed-out provider while lease expiration is busy', async () => {
+  const h = harness({ tuning: { destinationMs: 10, abortGraceMs: 20 } });
+  const provider = gate();
+  const publish = vi.fn();
+  let signal!: AbortSignal;
+  h.jobs.defineDestination('slow', {
+    ratePerSecond: 1,
+    burst: 1,
+    maxInFlight: 1,
+  });
+  h.define(
+    async (ctx) => {
+      signal = ctx.signal;
+      await ctx.call('slow', () => provider.promise);
+      ctx.commitIfCurrent(noDomainGuards, publish);
+    },
+    { retry: { kind: 'never' }, onLeaseExpired: 'dead' },
+  );
+  h.queue(1);
+  h.jobs.start();
+  await h.clock.to(1009);
+  vi.spyOn(h.db, 'transaction').mockImplementationOnce(() => {
+    throw Object.assign(new Error('database is locked'), {
+      code: 'SQLITE_BUSY',
+    });
+  });
+  await h.clock.to(1010);
+  expect(signal.aborted).toBe(true);
+  expect(h.rows()[0]?.state).toBe('running');
+  provider.release();
+  await h.clock.to(1020);
+  expect(publish).not.toHaveBeenCalled();
+  expect(h.rows()[0]?.state).toBe('dead');
+  expect(h.history()).toEqual([
+    expect.objectContaining({ outcome: 'lease-expired-dead' }),
+  ]);
+  expect(h.fatal.count).toBe(0);
+  const stopped = h.jobs.stop();
+  await h.clock.to();
+  await stopped;
 });
 
 test('exact keys use parsed payloads and recovery quarantines mismatches', async () => {

@@ -1,6 +1,7 @@
 import type { AccessIssue } from '@accomplice/contract';
 import {
   readSlackSource,
+  slackAccessOpen,
   writeSourceHealth,
   type SourceRecord,
 } from '@accomplice/sources';
@@ -12,6 +13,7 @@ import {
   reserveObservation,
   retryFloor,
 } from './pacing.js';
+import { getLive } from './live/state.js';
 import type {
   ReadMethod,
   SlackReadOutcome,
@@ -19,7 +21,12 @@ import type {
   SlackReadTransport,
 } from './read.js';
 
-export type SlackBinding = { record: SourceRecord; slot: string };
+export type SlackBinding = {
+  record: SourceRecord;
+  slot: string;
+  accessGeneration: number;
+  membershipFence: number;
+};
 export type BoundRead =
   | { kind: 'blocked' }
   | { kind: 'wait'; until: number }
@@ -61,6 +68,11 @@ export type SlackHistoryEvent = {
   oldestPendingMs?: number;
 };
 export class SlackSession {
+  onCredentialIssue?: (
+    tx: Parameters<typeof writeSourceHealth>[0],
+    record: SourceRecord,
+    issue: AccessIssue,
+  ) => void;
   constructor(
     readonly database: ApplicationDatabase,
     readonly slotFor: LookupBinding,
@@ -90,7 +102,15 @@ export class SlackSession {
     if (!record || record.status !== 'connected' || record.health.accessIssue)
       return null;
     const slot = this.slotFor(db, record);
-    return slot ? { record, slot } : null;
+    const live = getLive(db, record.id);
+    return slot
+      ? {
+          record,
+          slot,
+          accessGeneration: live?.accessGeneration ?? 0,
+          membershipFence: live?.membershipFence ?? 0,
+        }
+      : null;
   }
   current(db: ReadDatabase, captured: SlackBinding): boolean {
     const binding = this.binding(db);
@@ -98,11 +118,19 @@ export class SlackSession {
       binding !== null &&
       binding.record.id === captured.record.id &&
       binding.slot === captured.slot &&
+      binding.accessGeneration === captured.accessGeneration &&
+      binding.membershipFence === captured.membershipFence &&
       binding.record.identity.appId === captured.record.identity.appId &&
       binding.record.identity.workspaceId ===
         captured.record.identity.workspaceId &&
       binding.record.identity.slackUserId ===
         captured.record.identity.slackUserId
+    );
+  }
+  contentCurrent(db: ReadDatabase, captured: SlackBinding): boolean {
+    return (
+      this.current(db, captured) &&
+      slackAccessOpen(db, captured.record.id, this.now())
     );
   }
   async read(
@@ -178,6 +206,8 @@ export class SlackSession {
     issue: AccessIssue,
   ) {
     const latest = readSlackSource(tx.db)!;
+    if (this.onCredentialIssue)
+      return this.onCredentialIssue(tx, latest, issue);
     writeSourceHealth(
       tx,
       binding.record.id,

@@ -41,6 +41,16 @@ interface Active {
 }
 type Candidate = { row: Row; at: number; active?: Active; admission?: Lane };
 const canceled = new Error('Job canceled');
+const busyDelays = [10, 20, 40] as const;
+function busyDelay(error: unknown, failures: number): number | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return;
+  const { code } = error;
+  if (
+    typeof code === 'string' &&
+    (code === 'SQLITE_BUSY' || code.startsWith('SQLITE_BUSY_'))
+  )
+    return busyDelays[failures];
+}
 export interface JobsOptions {
   tuning?: Partial<Tuning>;
   clock?: WorkerClock;
@@ -68,6 +78,8 @@ export class Jobs {
   #reservedRemaining = 0;
   #cancelWake: (() => void) | undefined;
   #wakeAt = Infinity;
+  #busyUntil = 0;
+  #busyFailures = 0;
   #drainUntil = Infinity;
   #finishStop: (() => void) | undefined;
   #rejectStop: ((error: Error) => void) | undefined;
@@ -207,7 +219,13 @@ export class Jobs {
     return this.#stopPromise;
   }
 
-  #arm(at: number): void {
+  #arm(at: number, replace = false): void {
+    if (replace) {
+      this.#cancelWake?.();
+      this.#cancelWake = undefined;
+      this.#wakeAt = Infinity;
+    }
+    at = Math.max(at, this.#busyUntil);
     if (
       (this.#state !== 'running' && this.#state !== 'stopping') ||
       at >= this.#wakeAt
@@ -222,11 +240,39 @@ export class Jobs {
         this.#cancelWake = undefined;
         try {
           this.#tick();
-        } catch {
-          this.#fatal();
+          this.#busyFailures = 0;
+          this.#busyUntil = 0;
+        } catch (error) {
+          const delay = busyDelay(error, this.#busyFailures);
+          if (delay === undefined) {
+            this.#fatal();
+            return;
+          }
+          this.#busyFailures++;
+          this.#busyUntil = this.#clock.now() + delay;
+          // A partially successful pump may already have scheduled an earlier wake.
+          this.#arm(this.#busyUntil, true);
         }
       },
     );
+  }
+
+  /** Retry the bookkeeping transaction, never the handler or its provider call. */
+  async #retryWrite(write: () => void): Promise<void> {
+    for (
+      let failures = 0;
+      this.#state === 'running' || this.#state === 'stopping';
+      failures++
+    ) {
+      try {
+        write();
+        return;
+      } catch (error) {
+        const delay = busyDelay(error, failures);
+        if (delay === undefined) throw error;
+        await new Promise<void>((resolve) => this.#clock.timer(delay, resolve));
+      }
+    }
   }
 
   #fatal(): void {
@@ -471,16 +517,17 @@ export class Jobs {
     active.slot = undefined;
     this.#arm(this.#clock.now());
     const cancel = this.#clock.timer(this.tuning.destinationMs, () => {
-      try {
-        const now = this.#clock.now();
-        this.#abort(
-          active,
-          now,
-          this.#state === 'running' || now < this.#drainUntil,
-        );
-      } catch {
-        this.#fatal();
-      }
+      if (signal.aborted) return;
+      const now = this.#clock.now();
+      const recover =
+        !active.completed &&
+        (this.#state === 'running' || now < this.#drainUntil);
+      // Fence late provider results at the deadline even if SQLite is busy.
+      this.#abort(active, now, false);
+      if (recover)
+        void this.#retryWrite(() =>
+          this.#queue.expire(active.claim, this.#clock.now(), true),
+        ).catch(() => this.#fatal());
     });
     try {
       return await this.#destinations.call(destination, signal, fn);
@@ -570,10 +617,14 @@ export class Jobs {
       await cycle.promise;
     }
     if (!signal.aborted && !active.completed) {
-      const now = this.#clock.now();
-      if (now >= claim.leaseExpiresAt || now >= active.deadline)
-        this.#queue.expire(claim, now, true);
-      else this.#queue.finalize(claim, disposition, failed);
+      await this.#retryWrite(() => {
+        // A timer may have expired this attempt while finalization backed off.
+        if (signal.aborted || active.completed) return;
+        const now = this.#clock.now();
+        if (now >= claim.leaseExpiresAt || now >= active.deadline)
+          this.#queue.expire(claim, now, true);
+        else this.#queue.finalize(claim, disposition, failed);
+      });
     }
     active.slot = undefined;
     active.completed = true;

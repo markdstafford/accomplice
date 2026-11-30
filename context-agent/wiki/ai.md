@@ -52,9 +52,9 @@
   to a real AI endpoint or managed-model publisher. The seed-replay test closes
   the writer before replaying historical SQL, then waits for a restarted worker's
   ready IPC response to verify persisted choices. The space confirmation test
-  seeds its initial serving space before launch: a second SQLite writer after
-  readiness can invalidate the embedding worker's startup transaction
-  (`SQLITE_BUSY_SNAPSHOT`), which surfaces as an IPC transport error.
+  seeds its initial serving space before launch. A second SQLite writer after
+  readiness previously invalidated the embedding worker's deferred transaction
+  (`SQLITE_BUSY_SNAPSHOT`). Immediate writes don't change the single-writer rule.
   See [commands](commands.md).
 - The Settings modal and confirmations use Radix Dialog. The AI sections use
   an ARIA tablist with roving keyboard focus; the offline build did not have

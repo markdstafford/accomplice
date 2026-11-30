@@ -75,7 +75,22 @@ export const historyCoverage = z.discriminatedUnion('status', [
       .min(1),
   }),
 ]);
+export const coverageLimit = z.strictObject({
+  kind: z.enum([
+    'gap-history-scan-only',
+    'older-thread-replies',
+    'gap-edits-deletions',
+    'gap-read-limited',
+    'gap-activities',
+    'initial-thread-discovery',
+  ]),
+  period,
+  description: text,
+});
 export const sourceHealth = z.strictObject({
+  accessCheckPending: z.boolean().optional(),
+  conversationCheckPending: z.boolean().optional(),
+  coverageLimits: z.array(coverageLimit).optional(),
   live: liveCoverage,
   history: historyCoverage,
   accessIssue: accessIssue.nullable(),

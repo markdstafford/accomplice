@@ -3,9 +3,12 @@ import { Participants } from '@accomplice/participants';
 import { performParticipantAction } from './participant-http.js';
 import { errorReply } from './actions.js';
 import { dirname } from 'node:path';
+import { sql } from 'drizzle-orm';
 import { composeEmbeddings } from './embeddings-worker.js';
 import {
   SlackBackfill,
+  SlackIntake,
+  liveBindingKey,
   SlackConnector,
   SlackDirectory,
   SlackSession,
@@ -54,6 +57,7 @@ function start({
   memorySecretBoot,
   downloadLocalModel,
   slackHistoryPort,
+  slackLive,
   slackHistoryTestSpeed,
   syntheticParticipantDirectory: directoryFixture,
 }: DatabaseStartup): void {
@@ -164,11 +168,38 @@ function start({
         slackHistoryTestSpeed,
         directory,
       );
+    const intake =
+      slackLive &&
+      history &&
+      new SlackIntake(
+        history.session,
+        jobs,
+        history.records,
+        (snapshot, record) => {
+          const user = metadata.readableSlot(
+            metadata.privateBinding(snapshot, record.refs[0]),
+          );
+          const app = metadata.readableSlot(
+            metadata.privateBinding(snapshot, record.refs[1]),
+          );
+          return user && app ? liveBindingKey([user, app]) : null;
+        },
+        undefined,
+        slackLive.overlap,
+      );
+    if (intake && history) {
+      history.session.onCredentialIssue = (tx, record, issue) =>
+        intake.credentialIssue(tx, record, issue);
+      history.initialDiscovery = (tx, record) =>
+        intake.recovery.initial(tx, record);
+      db.transaction((tx) => intake.boot(tx));
+    }
     const connector = history && new SlackConnector(history, shutdown.signal);
     const sources = new SourceWriter(
       db,
       metadata,
       history && ((tx, record) => history.seed(tx, record)),
+      intake && ((tx, record, kind) => intake.changed(tx, record, kind)),
       (tx, visible, restart) => {
         participants.bindingChanged(tx, visible);
         if (visible && directory) directory.configure(tx, restart);
@@ -214,6 +245,46 @@ function start({
       try {
         let value: Extract<Response, { type: 'result' }>['value'];
         switch (operation.op) {
+          case 'slack_live':
+            if (!intake) throw new Error('Slack intake unavailable');
+            value = intake.execute(operation.command);
+            break;
+          case 'slack_test_fault':
+            if (
+              composition !== 'development' ||
+              !intake ||
+              slackLive?.testFaults !== true
+            )
+              throw new Error('Slack fault injection unavailable');
+            // Connection-local, fixed triggers; no fixture SQL enters IPC or
+            // changes the database from outside its owning writer.
+            db.transaction((tx) => {
+              switch (operation.fault) {
+                case 'intake-commit':
+                  tx.db.run(
+                    operation.enabled
+                      ? sql`CREATE TEMP TRIGGER fail_intake BEFORE INSERT ON main.change_log
+                        WHEN NEW.kind='source-message.new' AND EXISTS (
+                          SELECT 1 FROM main.slack_event_receipt WHERE event_id='EvCrash'
+                        ) BEGIN SELECT RAISE(ABORT, 'synthetic pre-commit failure'); END`
+                      : sql`DROP TRIGGER IF EXISTS temp.fail_intake`,
+                  );
+                  break;
+                case 'gap-disposition':
+                  tx.db.run(
+                    operation.enabled
+                      ? sql`CREATE TEMP TRIGGER hold_gap_disposition BEFORE INSERT ON main.slack_event_receipt
+                        WHEN NEW.event_id='EvGapStage'
+                        BEGIN SELECT RAISE(ABORT, 'synthetic gap disposition pause'); END`
+                      : sql`DROP TRIGGER IF EXISTS temp.hold_gap_disposition`,
+                  );
+                  break;
+                default:
+                  throw new Error('Unknown Slack fault');
+              }
+            });
+            value = true;
+            break;
           case 'participant_list':
             value = {
               status: 200,

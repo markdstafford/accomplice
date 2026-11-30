@@ -1437,3 +1437,62 @@ test('denied reads, invalid outputs and newly introduced cycles do not publish',
   expect(h.eventsFor('first')).toHaveLength(1);
   expect(h.db.changeLog.head()).toBe(1);
 });
+
+test('temporary source hold hides supported values and search while fencing obsolete work', async () => {
+  const h = fixture();
+  h.define(source);
+  h.define({ ...source, name: 'independent' });
+  const started = barrier();
+  const finish = barrier();
+  h.define(sharedText);
+  h.p.registerComputer({
+    itemKind: 'test',
+    name: 'summary',
+    compute: async (_item, _signal, context) => {
+      const fetched = context.readProperty(item, 'title');
+      started.release();
+      await finish.wait;
+      return {
+        state: 'set',
+        value: fetched.state === 'set' ? fetched.value : 'unexpected',
+        provenance: model,
+      };
+    },
+  });
+  h.allow(owner, record, alternate);
+  h.tx((tx) => {
+    h.p.bindSourceMaterial(tx, record, 'fixture-slack');
+    h.p.setSourceGate(tx, 'fixture-slack', false, null, null, null);
+    for (const [name, ref, text] of [
+      ['title', record, 'Synthetic Slack source'],
+      ['independent', alternate, 'Independent fixture'],
+    ] as const) {
+      h.p.writeSourceValue(
+        tx,
+        item,
+        name,
+        { state: 'set', value: text },
+        { sourceId: 'fixture', recordRef: ref, lastReportedAt: 1 },
+        [h.p.captureMaterial(tx, ref)],
+      );
+    }
+  });
+  h.start();
+  h.enqueue('summary');
+  await h.clock.to(h.clock.time + 5000);
+  await started.wait;
+  const head = h.db.changeLog.head();
+  h.tx((tx) => h.p.setSourceGate(tx, 'fixture-slack', true, null, null, null));
+  expect(h.read('title')).toEqual(hidden);
+  expect(h.search('Slack')).toEqual([]);
+  expect(h.read('independent')).toMatchObject({ value: 'Independent fixture' });
+  expect(h.search('Independent')).toEqual([item]);
+  expect(h.db.changeLog.head()).toBe(head); // Temporary access is not withdrawal.
+  h.tx((tx) => h.p.setSourceGate(tx, 'fixture-slack', false, null, null, null));
+  finish.release();
+  await h.clock.to();
+  expect(h.history('summary')).toContain('rejected-access');
+  expect(h.read('title')).toMatchObject({ value: 'Synthetic Slack source' });
+  expect(h.search('Slack')).toEqual([item]);
+  expect(h.read('summary')).toEqual(never);
+});

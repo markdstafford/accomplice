@@ -63,13 +63,14 @@ export function mapPlace(
         : raw.is_channel
           ? 'channel'
           : null;
-  if (!type || (type === 'channel' && raw.is_member === false)) return null;
+  if (!type || raw.is_member === false) return null;
   return {
     ...key(ctx, raw.id),
     link: placeLink(ctx, raw.id),
     sourceVersion: version(ctx),
     type,
     name: raw.name ?? undefined,
+    ...(raw.is_archived === undefined ? {} : { archived: raw.is_archived }),
   };
 }
 export function membership(
@@ -227,7 +228,8 @@ export function mapMessage(
     : raw.edited
       ? { kind: 'edited', edited: raw.edited.ts, ...observation }
       : { kind: 'original', ...observation };
-  const thread = parent ?? ((raw.reply_count ?? 0) > 0 ? ts : undefined);
+  const thread =
+    parent ?? ((raw.reply_count ?? 0) > 0 || raw.latest_reply ? ts : undefined);
   return {
     kind: 'message',
     timestamp: ts,
@@ -249,6 +251,16 @@ export function mapMessage(
         ? { markup: mapMarkup(raw.text, raw.metadata?.event_payload) }
         : {}),
       ...(!deleted && reactions !== undefined ? { reactions } : {}),
+      ...(!deleted &&
+      !parent &&
+      (raw.reply_count !== undefined || raw.latest_reply !== undefined)
+        ? {
+            threadMetadata: {
+              count: raw.reply_count,
+              latest: raw.latest_reply,
+            },
+          }
+        : {}),
       ...(!deleted && raw.files !== undefined
         ? {
             attachmentNames: raw.files.flatMap((f) =>

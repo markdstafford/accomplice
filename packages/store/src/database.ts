@@ -160,7 +160,9 @@ export class ApplicationDatabase {
     const release = this.options.beforeWrite?.();
     this.#scope = scope;
     try {
-      result = this.#sqlite.transaction(() => {
+      // Reserve the write lock before inspecting state; a WAL read snapshot
+      // cannot be upgraded after another writer commits.
+      const write = this.#sqlite.transaction(() => {
         const value = fn(tx);
         assertSynchronousResult(value);
         for (const hook of scope.before) {
@@ -191,7 +193,8 @@ export class ApplicationDatabase {
             .run();
         }
         return value;
-      })();
+      });
+      result = write.immediate();
     } finally {
       this.#scope = undefined;
       release?.();

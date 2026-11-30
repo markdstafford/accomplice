@@ -128,6 +128,10 @@ export class Destinations {
     this.#destinations.set(name, new Destination({ ...limits }, this.clock));
   }
 
+  ensure(name: string, limits: DestinationLimits): void {
+    if (!this.#destinations.has(name)) this.define(name, limits);
+  }
+
   call<T>(
     name: string,
     signal: AbortSignal,

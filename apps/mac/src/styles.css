@@ -71,6 +71,22 @@ main > [role='status']:empty {
 .appearance label {
   display: block;
 }
+.ai-settings {
+  width: min(54rem, 85vw);
+}
+.ai-settings [role='tabpanel'] {
+  overflow-x: auto;
+}
+.ai-settings :is(fieldset, table) {
+  margin-block: 0.75rem;
+}
+.ai-settings :is(td, th) {
+  padding: 0.3rem;
+  text-align: start;
+}
+.ai-settings [aria-selected='true'] {
+  font-weight: bold;
+}
 
 .slack-manifest {
   max-height: 12rem;

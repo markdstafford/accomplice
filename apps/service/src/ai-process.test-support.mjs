@@ -1,0 +1,224 @@
+// Test-only composition: emitted writer, API, and broker, with no TCP listener,
+// native login keychain, or real provider.
+import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
+import { openCommittedReader, MemorySecretStore } from '@accomplice/store';
+import { buildApp } from '../dist/app.js';
+import { DatabaseWorker } from '../dist/database-client.js';
+import { AiHttp } from '../dist/ai-http.js';
+import { broker } from '../dist/ai-broker.js';
+import { ManagedSecrets } from '../dist/managed-secrets.js';
+import { readSettings } from '../dist/settings.js';
+
+process.once('message', async ({ directory, bearer, fixture, trackedKeys }) => {
+  const safe = (value) =>
+    !trackedKeys.some((key) => JSON.stringify(value).includes(key));
+  let leaked = false;
+  const post = Worker.prototype.postMessage;
+  Worker.prototype.postMessage = function (message, ...rest) {
+    if (!safe(message)) {
+      leaked = true;
+      throw new Error('Credential in worker message');
+    }
+    return post.call(this, message, ...rest);
+  };
+  const filename = join(directory, 'db.sqlite');
+  const worker = new DatabaseWorker(
+    {
+      filename,
+      composition: 'development',
+      ...(fixture && { jobFixture: fixture }),
+    },
+    () => process.exit(1),
+  );
+  if (await worker.ready) process.exit(1);
+  const reader = openCommittedReader(filename);
+  const slotsPath = join(directory, 'fake-keychain');
+  let failStage = false;
+  let failPresenceSlot;
+  let secretReads = 0;
+  let presenceChecks = 0;
+  const slots = {
+    async get(key) {
+      secretReads++;
+      try {
+        return await readFile(join(slotsPath, key), 'utf8');
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    },
+    async has(key) {
+      presenceChecks++;
+      if (key === failPresenceSlot)
+        throw new Error('Test Keychain unavailable');
+      try {
+        await access(join(slotsPath, key));
+        return true;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        return false;
+      }
+    },
+    async set(key, value) {
+      if (failStage) throw new Error('Test stage failure');
+      await mkdir(slotsPath, { recursive: true, mode: 0o700 });
+      await writeFile(join(slotsPath, key), value, { mode: 0o600, flag: 'wx' });
+    },
+    async delete(key) {
+      await rm(join(slotsPath, key), { force: true });
+    },
+  };
+  const calls = [];
+  let mode = 'ok';
+  const models = [
+    'claude-haiku-4-5-20251001',
+    'claude-sonnet-4-6',
+    'fixture-embed',
+    'fixture-chat',
+  ];
+  const provider = async (input, init) => {
+    const url = new URL(input instanceof Request ? input.url : String(input));
+    const headers = new Headers(init.headers);
+    const key = headers.get('x-api-key');
+    const data = init.body ? JSON.parse(init.body) : undefined;
+    calls.push({
+      host: url.host,
+      path: url.pathname,
+      model: data?.model ?? null,
+    });
+    if (
+      url.protocol === 'http:' &&
+      (headers.has('authorization') ||
+        headers.has('x-api-key') ||
+        headers.has('cookie'))
+    )
+      throw new Error('Credentials in loopback request');
+    if (url.protocol === 'https:' && (!key || key.includes('initial-rejected')))
+      return Response.json({ error: { message: key } }, { status: 401 });
+    if (url.pathname.endsWith('/models')) {
+      return Response.json({
+        data: models.map((id) => ({
+          id,
+          capabilities: { embeddings: id === 'fixture-embed' },
+        })),
+        has_more: false,
+        object: 'list',
+      });
+    }
+    if (mode === 'prompt-too-long' || mode === 'unknown-model') {
+      const code =
+        mode === 'prompt-too-long'
+          ? 'context_length_exceeded'
+          : 'model_not_found';
+      return Response.json(
+        { error: { type: 'invalid_request_error', code, message: key } },
+        { status: 400 },
+      );
+    }
+    if (mode === 'fail-once' || mode === 'held') {
+      mode = 'held';
+      return Response.json({ error: { message: key } }, { status: 502 });
+    }
+    const content =
+      mode === 'echo-once'
+        ? JSON.stringify({ same: key })
+        : mode === 'invalid' || mode === 'invalid-once'
+          ? '{"same":"not boolean"}'
+          : '{"same":true}';
+    if (mode === 'echo-once' || mode === 'invalid-once') mode = 'ok';
+    if (url.pathname.endsWith('/chat/completions'))
+      return Response.json({
+        choices: [{ finish_reason: 'stop', message: { content } }],
+        usage: {
+          prompt_tokens: 12,
+          completion_tokens: 4,
+          prompt_tokens_details: { cached_tokens: 2 },
+        },
+        reported_cost: { amount_millionths: 130, currency: 'EUR' },
+      });
+    return Response.json({
+      id: 'message',
+      type: 'message',
+      role: 'assistant',
+      stop_reason: 'end_turn',
+      content: [{ type: 'text', text: content }],
+      usage: {
+        input_tokens: 20,
+        output_tokens: 10,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 2,
+      },
+    });
+  };
+  let logs = '';
+  const secrets = new ManagedSecrets(
+    worker,
+    new MemorySecretStore(),
+    slots,
+    () => {},
+  );
+  const ai = new AiHttp(worker, secrets, reader, provider);
+  worker.attachBroker(broker(worker, secrets, provider));
+  const settings = readSettings({});
+  const app = buildApp({
+    settings,
+    accessSecret: Buffer.from(bearer, 'base64url'),
+    database: worker,
+    secrets,
+    ai,
+    lifecycle: { status: 'ready' },
+    version: 'fixture',
+    now: Date.now,
+    logger: {
+      level: 'trace',
+      stream: {
+        write(line) {
+          logs += line;
+        },
+      },
+    },
+  });
+
+  process.on('message', async (command) => {
+    try {
+      if (command.op === 'stop') {
+        await app.close();
+        await secrets.close();
+        await worker.close();
+        reader.close();
+        process.disconnect();
+      } else if (command.op === 'state') {
+        if (command.mode) mode = command.mode;
+        if (command.failStage !== undefined) failStage = command.failStage;
+        if (command.failPresenceFor !== undefined) {
+          failPresenceSlot =
+            command.failPresenceFor === null
+              ? undefined
+              : (await worker.locateSecret('ai:' + command.failPresenceFor))
+                  .key;
+        }
+        process.send({
+          calls,
+          secretReads,
+          presenceChecks,
+          safe: !leaked && safe(logs) && !logs.includes(bearer),
+        });
+      } else {
+        const result = await app.inject({
+          remoteAddress: '127.0.0.1',
+          url: command.url,
+          method: command.method,
+          headers: { ...command.headers, host: '127.0.0.1:' + settings.port },
+          ...(command.payload && { payload: command.payload }),
+        });
+        if (leaked || !safe(result.body) || !safe(logs))
+          throw new Error('Credential escaped');
+        process.send({ status: result.statusCode, body: result.body });
+      }
+    } catch {
+      process.send({ failed: true });
+    }
+  });
+  process.send({ ready: true });
+});

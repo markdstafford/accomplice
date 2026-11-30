@@ -218,3 +218,24 @@ The scripts read the bearer from Keychain without printing it.
 `ACCOMPLICE_STREAM_REPLAY_LIMIT` (1–10,000, default 1,000) controls only initial
 replay. `ACCOMPLICE_ACTION_RECEIPT_RETENTION_MS` is a positive safe-integer age
 (default 2,592,000,000). Neither changes the publication limits.
+
+## AI settings and broker
+
+```sh
+pnpm nx run @accomplice/store:generate-migrations
+pnpm nx run contract:openapi
+pnpm nx run @accomplice/ai:test
+pnpm nx run @accomplice/service:test
+pnpm nx run @accomplice/mac:test
+```
+
+AI protocol tests inject fetch and never contact a provider. The emitted-service
+fixture in `ai-process.test.ts` uses the same database worker and Fastify route
+catalog as the service, without a TCP bind. The independent service loopback
+suite and native bundle still need their usual runner conditions.
+
+To opt into the single paid Anthropic smoke call, provide
+`ACCOMPLICE_LIVE_AI_KEY` through your environment and run
+`ACCOMPLICE_LIVE_AI_SMOKE=1 pnpm nx run @accomplice/ai:test --skip-nx-cache`.
+Optionally set `ACCOMPLICE_LIVE_AI_MODEL` to a structured-output-capable
+Anthropic model. With either the opt-in or the key unset, the test skips.

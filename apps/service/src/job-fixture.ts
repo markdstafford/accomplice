@@ -7,7 +7,8 @@ import type { Properties } from '@accomplice/properties';
 
 type QueueFixture = 'seed-pending' | 'seed-running' | 'resume';
 type PropertyFixture = 'seed-properties' | 'resume-properties';
-export type JobFixture = QueueFixture | PropertyFixture;
+export type JobFixture =
+  QueueFixture | PropertyFixture | 'seed-ai' | 'resume-ai';
 
 export function registerJobFixture(
   database: ApplicationDatabase,

@@ -1,3 +1,17 @@
+import type {
+  BeginCall,
+  CallRequest,
+  DispatchIdentity,
+  CallObservation,
+  CallPort,
+} from './ai-jobs.js';
+import type {
+  AiCommit,
+  AiEditRequest,
+  AiPrepared,
+  AiRead,
+  BindingObservation,
+} from './ai-writer.js';
 import type { SourceState, SourceWrite } from './sources/state.js';
 import type { ContractReply } from '@accomplice/contract';
 import type { MutationRequest } from './actions.js';
@@ -14,6 +28,7 @@ import type {
 } from '@accomplice/store';
 import type {
   DatabaseFacade,
+  AiDatabase,
   DatabaseStartup,
   Operation,
   Request,
@@ -28,7 +43,7 @@ type Result = Extract<Response, { type: 'result' }>['value'];
 export class StorageUnavailable extends Error {}
 
 export class DatabaseWorker
-  implements DatabaseFacade, SecretDatabase, SourceDatabase
+  implements DatabaseFacade, SecretDatabase, AiDatabase, SourceDatabase
 {
   readonly #thread: Worker;
   readonly #exited: Promise<number>;
@@ -42,6 +57,10 @@ export class DatabaseWorker
   #closing = false;
   #failed = false;
   #nextId = 0;
+  #broker: CallPort | undefined;
+  readonly #calls = new Map<string, AbortController>();
+  readonly #brokerReady: Promise<void>;
+  #brokerSettle!: () => void;
 
   constructor(
     startup: DatabaseStartup,
@@ -49,6 +68,9 @@ export class DatabaseWorker
     onJobEvent?: (event: JobEvent) => void,
     live?: { wake(): void; writerWait(ms: number): void; gateTimeout(): void },
   ) {
+    this.#brokerReady = new Promise<void>((resolve) => {
+      this.#brokerSettle = resolve;
+    });
     this.#thread = new Worker(
       new URL('./database-worker.js', import.meta.url),
       { workerData: startup },
@@ -61,6 +83,12 @@ export class DatabaseWorker
       let initialized = false;
       this.#thread.on('message', (response: Response) => {
         switch (response.type) {
+          case 'ai_call':
+            this.#brokerCall(response.request);
+            break;
+          case 'ai_cancel':
+            this.#calls.get(response.callId)?.abort();
+            break;
           case 'head':
             live?.wake();
             break;
@@ -101,6 +129,8 @@ export class DatabaseWorker
       this.#thread.once('exit', (code) => {
         const expected = this.#closing || this.#failed;
         this.#failed = true;
+        this.#brokerSettle();
+        for (const call of this.#calls.values()) call.abort();
         for (const finish of this.#pending.values()) finish();
         this.#pending.clear();
         resolve('worker');
@@ -132,6 +162,43 @@ export class DatabaseWorker
     });
   }
 
+  attachBroker(broker: CallPort) {
+    if (this.#broker) throw new Error('AI broker already configured');
+    this.#broker = broker;
+    this.#brokerSettle();
+  }
+  #brokerCall(request: CallRequest) {
+    const abort = new AbortController();
+    this.#calls.set(request.id, abort);
+    void (async () => {
+      await this.#brokerReady;
+      const result = await (!abort.signal.aborted && this.#broker
+        ? this.#broker(request, abort.signal).catch(
+            () => ({ status: 'stopped' }) as const,
+          )
+        : ({ status: 'stopped' } as const));
+      this.#calls.delete(request.id);
+      if (!this.#failed) this.#post({ callId: request.id, callResult: result });
+    })().catch(() => {});
+  }
+  async aiInspect(request: DispatchIdentity) {
+    return (await this.#call({ op: 'ai_inspect', request })) as CallObservation;
+  }
+  async aiBegin(request: BeginCall) {
+    return (await this.#call({ op: 'ai_begin', request })) as CallObservation;
+  }
+  async aiRead(read: AiRead) {
+    return (await this.#call({ op: 'ai_read', read })) as ContractReply;
+  }
+  async aiPrepare(request: AiEditRequest) {
+    return (await this.#call({ op: 'ai_prepare', request })) as AiPrepared;
+  }
+  async aiCommit(commit: AiCommit) {
+    return (await this.#call({ op: 'ai_commit', commit })) as ContractReply;
+  }
+  async aiObserveCredential(observation: BindingObservation) {
+    await this.#call({ op: 'ai_observe_credential', observation });
+  }
   async probe() {
     return (await this.#call({ op: 'probe' })) === true;
   }
@@ -187,6 +254,8 @@ export class DatabaseWorker
   async close(): Promise<void> {
     if (!this.#closing && !this.#failed) {
       this.#closing = true;
+      this.#brokerSettle();
+      for (const call of this.#calls.values()) call.abort();
       this.#post({ close: true });
     }
     if ((await this.#exited) !== 0)

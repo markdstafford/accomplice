@@ -1,3 +1,7 @@
+import { AiDispatchWriter, AiJobs } from './ai-jobs.js';
+import { AiWorkerPort } from './ai-worker-port.js';
+import { registerAiFixture } from './ai-fixture.js';
+import { AiWriter } from './ai-writer.js';
 import { registerSourceChanges } from '@accomplice/sources';
 import { SourceWriter } from './sources/writer.js';
 import { activateSecret, performAction } from './actions.js';
@@ -72,10 +76,23 @@ function start({
     if (jobFixture === 'seed-properties' || jobFixture === 'resume-properties')
       registerPropertyFixture(jobs, properties, jobFixture);
     properties.seal();
+    const ai = new AiWriter(db, metadata, jobs);
+    const aiPort = new AiWorkerPort(send);
+    const dispatch = new AiDispatchWriter(db, jobs);
+    if (jobFixture === 'seed-ai' || jobFixture === 'resume-ai')
+      registerAiFixture(
+        jobs,
+        new AiJobs(db, jobs, aiPort.call, dispatch),
+        jobFixture === 'seed-ai',
+      );
     jobs.start();
     const config = new ConfigurationStore(db, registry);
     let closing = false;
     port!.on('message', (request: Request) => {
+      if ('callResult' in request) {
+        aiPort.resolve(request.callId, request.callResult);
+        return;
+      }
       if (closing) return;
       if ('close' in request) {
         closing = true;
@@ -95,6 +112,25 @@ function start({
       try {
         let value: Extract<Response, { type: 'result' }>['value'];
         switch (operation.op) {
+          case 'ai_inspect':
+            value = dispatch.inspect(operation.request);
+            break;
+          case 'ai_begin':
+            value = dispatch.begin(operation.request);
+            break;
+          case 'ai_read':
+            value = ai.read(operation.read);
+            break;
+          case 'ai_prepare':
+            value = ai.prepare(operation.request);
+            break;
+          case 'ai_commit':
+            value = ai.commit(operation.commit);
+            break;
+          case 'ai_observe_credential':
+            ai.observeCredential(operation.observation);
+            value = true;
+            break;
           case 'slack_state':
             value = sources.state(operation.now);
             break;

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import * as ai from './ai/index.js';
 import {
   slackSetup,
   slackSubmitResult,
@@ -44,6 +45,11 @@ export const errors = {
   reserved_secret: [403, 'Secret name is reserved'],
   invalid_request: [400, 'Invalid request'],
   invalid_config: [400, 'Invalid configuration'],
+  ai_embedding_confirmation_required: [
+    409,
+    'Review the embedding space change',
+  ],
+  ai_edit_conflict: [409, 'AI configuration changed; reload and try again'],
   payload_too_large: [413, 'Payload too large'],
   unknown_namespace: [404, 'Unknown configuration namespace'],
   storage_unavailable: [503, 'Storage unavailable'],
@@ -112,6 +118,16 @@ const endpoint = <
     ...(route.errors ?? []),
   ],
 });
+
+const aiEditErrors = [
+  'not_found',
+  'invalid_config',
+  'ai_edit_conflict',
+] as const;
+const aiSpaceEditErrors = [
+  ...aiEditErrors,
+  'ai_embedding_confirmation_required',
+] as const;
 
 export const routes = {
   health: endpoint({
@@ -232,6 +248,134 @@ export const routes = {
     params: scratchParams,
     responses: { 200: json(scratchResult) },
     errors: ['not_found'],
+  }),
+  listAiCredentials: endpoint({
+    operationId: 'listAiCredentials',
+    method: 'GET',
+    path: '/v1/ai/credentials',
+    responses: { 200: json(ai.aiItems(ai.aiCredential)) },
+  }),
+  createAiCredential: endpoint({
+    operationId: 'createAiCredential',
+    method: 'POST',
+    path: '/v1/ai/credentials',
+    action: 'receipt',
+    body: ai.createCredentialBody,
+    errors: aiEditErrors,
+    responses: { 201: json(ai.aiCredential) },
+  }),
+  updateAiCredential: endpoint({
+    operationId: 'updateAiCredential',
+    method: 'PUT',
+    path: '/v1/ai/credentials/:id',
+    action: 'receipt',
+    params: ai.aiIdParams,
+    body: ai.updateCredentialBody,
+    errors: aiEditErrors,
+    responses: { 200: json(ai.aiCredential) },
+  }),
+  listAiEndpoints: endpoint({
+    operationId: 'listAiEndpoints',
+    method: 'GET',
+    path: '/v1/ai/endpoints',
+    responses: { 200: json(ai.aiItems(ai.aiEndpoint)) },
+  }),
+  createAiEndpoint: endpoint({
+    operationId: 'createAiEndpoint',
+    method: 'POST',
+    path: '/v1/ai/endpoints',
+    action: 'receipt',
+    body: ai.createEndpointBody,
+    errors: aiEditErrors,
+    responses: { 201: json(ai.aiEndpoint) },
+  }),
+  updateAiEndpoint: endpoint({
+    operationId: 'updateAiEndpoint',
+    method: 'PUT',
+    path: '/v1/ai/endpoints/:id',
+    action: 'receipt',
+    params: ai.aiIdParams,
+    body: ai.updateEndpointBody,
+    errors: aiSpaceEditErrors,
+    responses: { 200: json(ai.aiEndpoint) },
+  }),
+  testAiEndpoint: endpoint({
+    operationId: 'testAiEndpoint',
+    method: 'POST',
+    path: '/v1/ai/endpoints/:id/test',
+    action: 'receipt',
+    params: ai.aiIdParams,
+    errors: aiEditErrors,
+    responses: { 200: json(ai.aiEndpointTest) },
+  }),
+  listAiProfiles: endpoint({
+    operationId: 'listAiProfiles',
+    method: 'GET',
+    path: '/v1/ai/profiles',
+    responses: { 200: json(ai.aiItems(ai.aiProfile)) },
+  }),
+  createAiProfile: endpoint({
+    operationId: 'createAiProfile',
+    method: 'POST',
+    path: '/v1/ai/profiles',
+    action: 'receipt',
+    body: ai.createProfileBody,
+    errors: aiEditErrors,
+    responses: { 201: json(ai.aiProfile) },
+  }),
+  updateAiProfile: endpoint({
+    operationId: 'updateAiProfile',
+    method: 'PUT',
+    path: '/v1/ai/profiles/:id',
+    action: 'receipt',
+    params: ai.aiIdParams,
+    body: ai.updateProfileBody,
+    errors: aiSpaceEditErrors,
+    responses: { 200: json(ai.aiProfile) },
+  }),
+  listAiProfileRevisions: endpoint({
+    operationId: 'listAiProfileRevisions',
+    method: 'GET',
+    path: '/v1/ai/profiles/:id/revisions',
+    params: ai.aiIdParams,
+    query: ai.aiHistoryQuery,
+    errors: ['not_found'],
+    responses: { 200: json(ai.aiHistory) },
+  }),
+  listAiRoutes: endpoint({
+    operationId: 'listAiRoutes',
+    method: 'GET',
+    path: '/v1/ai/routes',
+    responses: { 200: json(ai.aiItems(ai.aiRoute)) },
+  }),
+  listAiReadiness: endpoint({
+    operationId: 'listAiReadiness',
+    method: 'GET',
+    path: '/v1/ai/readiness',
+    responses: { 200: json(ai.aiItems(ai.aiReadiness)) },
+  }),
+  updateAiRoute: endpoint({
+    operationId: 'updateAiRoute',
+    method: 'PUT',
+    path: '/v1/ai/routes/:task',
+    action: 'receipt',
+    params: ai.aiTaskParams,
+    body: ai.updateRouteBody,
+    errors: aiSpaceEditErrors,
+    responses: { 200: json(ai.aiRoute) },
+  }),
+  listAiEmbeddingSpaces: endpoint({
+    operationId: 'listAiEmbeddingSpaces',
+    method: 'GET',
+    path: '/v1/ai/embedding-spaces',
+    responses: { 200: json(ai.aiItems(ai.aiSpace)) },
+  }),
+  getAiUsage: endpoint({
+    operationId: 'getAiUsage',
+    method: 'GET',
+    path: '/v1/ai/usage',
+    query: ai.aiUsageQuery,
+    responses: { 200: json(ai.aiItems(ai.aiUsageGroup)) },
   }),
   listSources: endpoint({
     operationId: 'listSources',

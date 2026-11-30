@@ -536,6 +536,323 @@ test('focus moved elsewhere during holdback is not stolen on wake', async () => 
   }
 });
 
+test('AI settings uses the typed client, reports failed connections, keeps the key transient after a lost reply, and separates usage costs', async () => {
+  const service = new Fixture();
+  const cache = createClientCache();
+  const baseFetch = service.fetch;
+  const credentials: unknown[] = [];
+  const endpoint = {
+    id: 'anthropic-default',
+    name: 'Anthropic',
+    protocol: 'anthropic-messages',
+    baseAddress: 'https://api.anthropic.com',
+    credentialId: null,
+    allowInsecureLoopback: false,
+    version: 1,
+    check: { status: 'missing', reason: 'missing-credential', checkedAt: null },
+  };
+  const language = {
+    id: 'fast',
+    kind: 'language',
+    current: {
+      id: 'fast:1',
+      profileId: 'fast',
+      revisionNumber: 1,
+      name: 'Fast',
+      createdAtMs: 0,
+      model: 'claude-haiku-4-5-20251001',
+      settings: {},
+      target: {
+        kind: 'remote',
+        endpointId: endpoint.id,
+        protocol: endpoint.protocol,
+        baseAddress: endpoint.baseAddress,
+        credentialId: null,
+        allowInsecureLoopback: false,
+      },
+    },
+    check: {
+      status: 'needs-setup',
+      reason: 'missing-credential',
+      checkedAt: null,
+      modelVerified: false,
+    },
+  };
+  const embedding = {
+    id: 'local',
+    kind: 'embedding',
+    current: {
+      id: 'local:1',
+      profileId: 'local',
+      revisionNumber: 1,
+      name: 'Local',
+      createdAtMs: 0,
+      model: 'Qwen',
+      target: {
+        kind: 'local',
+        runtime: 'node-llama-cpp',
+        fileName: 'model.gguf',
+        checksum: 'owner-pending-checksum',
+      },
+      settings: {
+        dimension: 1024,
+        unitRecipeId: 'unit:v1',
+        topicRecipeId: 'topic:v1',
+      },
+    },
+    check: {
+      status: 'invalid',
+      reason: 'runtime-unavailable',
+      checkedAt: null,
+      modelVerified: false,
+    },
+  };
+  const anotherSpace = {
+    ...embedding,
+    id: 'alternate',
+    current: {
+      ...embedding.current,
+      id: 'alternate:1',
+      profileId: 'alternate',
+      name: 'Alternate',
+      settings: { ...embedding.current.settings, dimension: 512 },
+    },
+  };
+  let ready = false;
+  let embeddingWrites = 0;
+  const identities: string[] = [];
+  const key = 'ui-test-provider-key-2e9714ed';
+  service.fetch = async (input, init = {}) => {
+    const path = new URL(String(input)).pathname;
+    if (!path.startsWith('/v1/ai/')) return baseFetch(input, init);
+    if (path === '/v1/ai/routes')
+      return json({
+        items: [
+          ...[
+            'grouping-judge',
+            'conversation-properties',
+            'conversation-summary',
+            'outcome-evidence',
+            'topic-assignment',
+            'attention',
+          ].map((task) => ({
+            task,
+            profileId: 'fast',
+            revisionId: 'fast:1',
+            version: 1,
+            status: ready ? 'ready' : 'needs-setup',
+            reason: ready ? null : 'missing-credential',
+          })),
+          {
+            task: 'embedding',
+            profileId: 'local',
+            revisionId: 'local:1',
+            version: 1,
+            status: 'invalid',
+            reason: 'runtime-unavailable',
+          },
+        ],
+      });
+    if (path === '/v1/ai/profiles')
+      return json({ items: [language, embedding, anotherSpace] });
+    if (path === '/v1/ai/endpoints') return json({ items: [endpoint] });
+    if (
+      path === '/v1/ai/endpoints/anthropic-default/test' &&
+      init.method === 'POST'
+    ) {
+      return json({
+        endpointId: endpoint.id,
+        checkedAt: 1000,
+        connection: {
+          status: 'invalid',
+          reason: 'unauthorized',
+          auth: 'rejected',
+          checkedAt: 1000,
+        },
+        profiles: [
+          {
+            revisionId: 'fast:1',
+            status: 'invalid',
+            reason: 'model-unavailable',
+            checkedAt: 1000,
+            modelVerified: false,
+          },
+        ],
+      });
+    }
+
+    if (path === '/v1/ai/embedding-spaces')
+      return json({
+        items: [
+          {
+            id: 'space:default',
+            definingRevisionId: 'local:1',
+            createdAtMs: 0,
+            status: 'building',
+          },
+        ],
+      });
+    if (path === '/v1/ai/credentials' && init.method === 'GET')
+      return json({ items: credentials });
+    if (path === '/v1/ai/credentials' && init.method === 'POST') {
+      const body = JSON.parse(String(init.body));
+      if (body.secret !== key) return failure(400, 'invalid_config');
+      identities.push(new Headers(init.headers).get('idempotency-key')!);
+      const record = {
+        id: 'credential',
+        name: body.name,
+        version: 1,
+        keyPresent: true,
+        check: { status: 'unchecked', checkedAt: null },
+      };
+      credentials.splice(0, credentials.length, record);
+      if (identities.length === 1) throw new Error('reply lost');
+      ready = true;
+      return json(record, 201);
+    }
+    if (path === '/v1/ai/routes/embedding' && init.method === 'PUT') {
+      embeddingWrites++;
+      const body = JSON.parse(String(init.body));
+      if (body.embeddingConfirmation) return failure(409, 'ai_edit_conflict');
+      return json(
+        {
+          error: {
+            code: 'ai_embedding_confirmation_required',
+            message: 'Review the embedding space change',
+            impact: {
+              kind: 'start-build',
+              servingSpaceId: null,
+              buildingSpaceId: 'space:default',
+              profileId: 'alternate',
+              model: 'Qwen',
+            },
+            embeddingConfirmation: 'a'.repeat(64),
+          },
+        },
+        409,
+      );
+    }
+    if (path === '/v1/ai/usage')
+      return json({
+        items: [
+          {
+            id: 'grouping-judge',
+            calls: 4,
+            tokens: { input: 18, output: 12, cacheRead: 3, cacheWrite: 0 },
+            missing: { input: 0, output: 0, cacheRead: 0, cacheWrite: 4 },
+            reported: [{ amount: 100, currency: 'EUR' }],
+            estimated: [{ amount: 50, currency: 'USD' }],
+            unknownCost: 1,
+            localZero: 1,
+          },
+        ],
+      });
+    return failure(404, 'not_found');
+  };
+  await mount(service, true, cache);
+  await send(service, caught(1));
+  await act(() => service.menu!());
+  await act(() => button('AI').click());
+  await tick(25);
+  expect(
+    document.querySelector('[aria-label="Task routes"]')?.children,
+  ).toHaveLength(7);
+  expect(document.body.textContent).toContain('6 AI routes need setup.');
+  expect(document.body.textContent).toContain(
+    'local embedding runtime is not available',
+  );
+  expect(document.body.textContent).not.toContain('Serving:');
+  await press('ArrowRight', button('Routing'));
+  expect(document.activeElement).toBe(button('Profiles'));
+  await press('ArrowRight', button('Profiles'));
+  await act(() => button('Anthropic').click());
+  await act(async () => {
+    button('Test saved endpoint').click();
+    await vi.advanceTimersByTimeAsync(25);
+  });
+  expect(document.body.textContent).toContain(
+    'The provider rejected the credential.',
+  );
+  expect(document.body.textContent).toContain(
+    'The provider did not list this model.',
+  );
+
+  const form = document.querySelector<HTMLFormElement>(
+    'form[aria-label="New credential"]',
+  )!;
+  const password = form.querySelector<HTMLInputElement>(
+    'input[type="password"]',
+  )!;
+  const name = form.querySelector<HTMLInputElement>('input[name="name"]')!;
+  const submit = () =>
+    act(async () => {
+      form.dispatchEvent(
+        new Event('submit', { bubbles: true, cancelable: true }),
+      );
+      await vi.advanceTimersByTimeAsync(25);
+    });
+  name.value = 'Provider';
+  password.value = key;
+  await submit();
+  expect(password.value).toBe('');
+  expect(document.body.textContent).toContain('re-enter the same key');
+  expect(
+    JSON.stringify(
+      cache
+        .getQueryCache()
+        .getAll()
+        .map((query) => query.state),
+    ).includes(key),
+  ).toBe(false);
+  expect(cache.getMutationCache().getAll()).toEqual([]);
+  password.value = key;
+  await submit();
+  expect(password.value).toBe('');
+  expect(identities).toHaveLength(2);
+  expect(identities[0]).toBe(identities[1]);
+  await act(() => button('Routing').click());
+  expect(document.body.textContent).not.toContain('AI routes need setup');
+  expect(document.body.textContent).toContain(
+    'local embedding runtime is not available',
+  );
+  const embeddingSelect = () =>
+    document.querySelector<HTMLSelectElement>(
+      '[aria-label="Embedding profile"]',
+    )!;
+  const requestChange = () =>
+    act(async () => {
+      embeddingSelect().focus();
+      embeddingSelect().value = 'alternate';
+      embeddingSelect().dispatchEvent(new Event('change', { bubbles: true }));
+      await vi.advanceTimersByTimeAsync(25);
+    });
+  await requestChange();
+  expect(document.body.textContent).toContain('Start a new embedding space?');
+  await act(async () => {
+    button('Confirm').click();
+    await vi.advanceTimersByTimeAsync(25);
+  });
+  expect(document.body.textContent).toContain('Review the current values');
+  expect(embeddingSelect().value).toBe('local');
+  expect(embeddingWrites).toBe(2);
+  await requestChange();
+  expect(embeddingWrites).toBe(3);
+  expect(document.body.textContent).toContain('Start a new embedding space?');
+  await act(() => button('Cancel').click());
+  await act(() => button('Usage').click());
+  await tick(25);
+  const table = document.querySelector('table[aria-label="AI usage"]');
+  expect(table?.textContent).toContain('Reported charge');
+  expect(table?.textContent).toContain('Estimate');
+  expect(table?.textContent).toContain('Unknown cost');
+  expect(table?.textContent).toContain('No per-call charge');
+  expect(table?.textContent).toContain('Not reported');
+  await act(() => button('Appearance').click());
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+    'Row motion',
+  );
+});
+
 const slackGuide = {
   manifest: 'display_information:\n  name: Accomplice\n',
   createAppUrl: slackCreateAppUrl,

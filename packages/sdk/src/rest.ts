@@ -3,6 +3,7 @@ import {
   routes,
   validateError,
   type ErrorCode,
+  type AiEmbeddingConflict,
   type OperationId,
   type RouteDefinition,
   type RouteInput,
@@ -19,6 +20,7 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly code: ErrorCode,
+    readonly embedding?: AiEmbeddingConflict,
   ) {
     super(`API request failed (${status} ${code})`);
     this.name = 'ApiError';
@@ -199,9 +201,11 @@ export function createTransport(options: ClientOptions) {
     body: unknown,
   ): ApiError {
     try {
+      const { error } = validateError(route, status, body);
       return new ApiError(
         status,
-        validateError(route, status, body).error.code,
+        error.code,
+        error.code === 'ai_embedding_confirmation_required' ? error : undefined,
       );
     } catch {
       throw new InvalidReplyError();
@@ -227,6 +231,8 @@ export function createTransport(options: ClientOptions) {
             } catch (error) {
               if (
                 route.action !== 'receipt' ||
+                id === 'createAiCredential' ||
+                id === 'updateAiCredential' ||
                 id === 'submitSlackTokens' ||
                 attempt >= 3 ||
                 !isTemporary(error)

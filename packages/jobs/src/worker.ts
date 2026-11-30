@@ -102,6 +102,20 @@ export class Jobs {
       throw new Error('Destination registration is closed');
     this.#destinations.define(name, limits);
   }
+  /** Configure pacing for a destination with a durable runtime identity. */
+  ensureDestination(name: string, limits: DestinationLimits): void {
+    this.#destinations.ensure(name, limits);
+  }
+  ownsAttempt(tx: DatabaseTransaction, identity: JobContext['job']): boolean {
+    const row = this.#queue.get(tx, identity.id);
+    return (
+      row?.state === 'running' &&
+      row.key === identity.key &&
+      row.currentAttemptId === identity.attemptId &&
+      row.lastTriggerSeq === identity.lastTriggerSeq &&
+      row.leaseExpiresAt! > this.#clock.now()
+    );
+  }
   registerRecovery(fn: (tx: DatabaseTransaction) => void): void {
     this.#queue.registerRecovery(fn);
   }

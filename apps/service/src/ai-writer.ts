@@ -1,0 +1,234 @@
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import {
+  applyEdit,
+  blockedRoute,
+  ConfigError,
+  planEdit,
+  readConfiguration,
+  readUsage,
+  readinessReasons,
+  recoverAi,
+  observeCredentialPresence,
+  type CredentialPresence,
+  tasks,
+  type CheckResult,
+  type CheckRequest,
+  type Edit,
+  type EditPlan,
+  type Read,
+  type Task,
+  type UsageQuery,
+} from '@accomplice/ai';
+import {
+  routes,
+  validateReply,
+  type ContractReply,
+  type OperationId,
+} from '@accomplice/contract';
+import {
+  executeAction,
+  lookupAction,
+  type ActionIdentity,
+  type ApplicationDatabase,
+  type DatabaseTransaction,
+  type SecretMetadata,
+} from '@accomplice/store';
+import type { Jobs } from '@accomplice/jobs';
+import { canonical, errorReply } from './actions.js';
+
+export type AiEditRequest = {
+  action: ActionIdentity;
+  edit: Edit;
+  nonce: string;
+  at: number;
+  embeddingConfirmation?: string;
+};
+export type AiPrepared =
+  { reply: ContractReply } | { stamp: string; checks: CheckRequest[] };
+export type AiCommit = {
+  request: AiEditRequest;
+  stamp: string;
+  slot: string | null;
+  results: CheckResult[];
+};
+export type AiRead = Read | ({ kind: 'usage' } & UsageQuery);
+export type BindingObservation = {
+  id: string;
+  version: number;
+  presence: CredentialPresence;
+};
+
+const stamp = (value: string) =>
+  createHash('sha256').update(value).digest('hex');
+export class AiWriter {
+  readonly #confirmationKey = randomBytes(32);
+  constructor(
+    readonly database: ApplicationDatabase,
+    readonly metadata: SecretMetadata,
+    readonly jobs: Jobs,
+  ) {
+    database.changeLog.registerKind('ai.readiness.changed', {
+      task: tasks,
+      status: ['ready', 'needs-setup', 'invalid', 'pending-download'],
+      reason: ['none', ...readinessReasons],
+    });
+    database.changeLog.registerKind('ai.job.handoff', {
+      task: tasks,
+      revisionId: 'id',
+    });
+    database.changeLog.registerKind('embedding-space.changed', {
+      spaceId: 'id',
+      status: ['serving', 'building', 'discarded', 'retired'],
+    });
+    database.transaction((tx) => recoverAi(tx, Date.now(), this.unblock(tx)));
+  }
+  unblock(tx: DatabaseTransaction) {
+    return (task: Task) => {
+      this.jobs.unblock(tx, blockedRoute(task));
+    };
+  }
+  observeCredential({ id, version, presence }: BindingObservation) {
+    this.database.transaction((tx) =>
+      observeCredentialPresence(
+        tx,
+        id,
+        version,
+        presence,
+        Date.now(),
+        this.unblock(tx),
+      ),
+    );
+  }
+  read(read: AiRead): ContractReply {
+    try {
+      return {
+        status: 200,
+        body: this.database.readCommitted((db) =>
+          read.kind === 'usage'
+            ? readUsage(db, read)
+            : readConfiguration(db, read),
+        ),
+      };
+    } catch (error) {
+      return this.#configurationError(error);
+    }
+  }
+
+  #confirmation(request: AiEditRequest, plan: EditPlan) {
+    // Bind only structural dependencies of the embedding selection. Rechecks do not invalidate approval.
+    const { current, selected, edit, impact, spaceIdentity } = plan;
+    const route = current.routes.find((r) => r.task === 'embedding');
+    const routeProfile = current.profiles.find(
+      (p) => p.id === route?.profileId,
+    );
+    const ids = new Set([routeProfile?.id, selected?.profileId]);
+    const profiles = current.profiles.filter((p) => ids.has(p.id));
+    const endpoints = new Set([
+      selected?.endpointId,
+      ...current.revisions
+        .filter((r) => ids.has(r.profileId))
+        .map((r) => r.endpointId),
+    ]);
+    const endpointVersions = current.endpoints
+      .filter((e) => endpoints.has(e.id))
+      .map((e) => [e.id, e.version]);
+    return createHmac('sha256', this.#confirmationKey)
+      .update(
+        canonical([
+          edit,
+          route,
+          profiles,
+          endpointVersions,
+          current.spaces,
+          selected?.model,
+          spaceIdentity,
+          impact,
+        ]),
+      )
+      .digest('hex');
+  }
+  #preview(request: AiEditRequest, plan: EditPlan): ContractReply | undefined {
+    if (!plan.impact && !request.embeddingConfirmation) return;
+    const token = this.#confirmation(request, plan);
+    if (request.embeddingConfirmation)
+      return request.embeddingConfirmation === token
+        ? undefined
+        : errorReply('ai_edit_conflict');
+    return {
+      status: 409,
+      body: {
+        error: {
+          code: 'ai_embedding_confirmation_required',
+          message: 'Review the embedding space change',
+          impact: plan.impact,
+          embeddingConfirmation: token,
+        },
+      },
+    };
+  }
+  #configurationError(error: unknown): ContractReply {
+    if (error instanceof ConfigError) return errorReply(error.code);
+    throw error;
+  }
+  prepare(request: AiEditRequest): AiPrepared {
+    try {
+      return this.database.readCommitted((db) => {
+        const previous = lookupAction(
+          db,
+          request.action,
+          this.metadata.installationReceipts.active,
+        );
+        if (previous.state === 'conflict')
+          return { reply: errorReply('idempotency_key_reused') };
+        if (previous.state === 'replay') return { reply: previous.reply };
+        const plan = planEdit(db, request.edit, request.nonce, request.at);
+        const preview = this.#preview(request, plan);
+        if (preview) return { reply: preview };
+        return { stamp: stamp(plan.stamp), checks: plan.checks };
+      });
+    } catch (error) {
+      return { reply: this.#configurationError(error) };
+    }
+  }
+  commit({ request, stamp: expected, slot, results }: AiCommit): ContractReply {
+    const { action, edit, nonce, at } = request;
+    const staged = edit.kind === 'credential' && edit.stage;
+    if (staged !== (slot !== null)) throw new Error('Invalid AI activation');
+    try {
+      return (
+        executeAction(
+          this.database,
+          action,
+          Date.now,
+          (tx) => {
+            const plan = planEdit(tx.db, edit, nonce, at);
+            if (stamp(plan.stamp) !== expected || this.#preview(request, plan))
+              throw new ConfigError('ai_edit_conflict');
+            if (staged)
+              this.metadata.bind(tx, plan.credential!.secretRef, slot);
+            const body = applyEdit(
+              tx,
+              plan,
+              results,
+              nonce,
+              at,
+              this.unblock(tx),
+            );
+            const created = [
+              'createAiCredential',
+              'createAiEndpoint',
+              'createAiProfile',
+            ].includes(action.route);
+            return { status: created ? 201 : 200, body };
+          },
+          (reply) => validateReply(routes[action.route as OperationId], reply),
+          staged
+            ? this.metadata.secretReceipts
+            : this.metadata.installationReceipts,
+        ) ?? errorReply('idempotency_key_reused')
+      );
+    } catch (error) {
+      return this.#configurationError(error);
+    }
+  }
+}

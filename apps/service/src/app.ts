@@ -1,3 +1,4 @@
+import { aiHandlers, type AiHttp } from './ai-http.js';
 import { setup as slackSetup } from '@accomplice/source-slack';
 import type { SourceCoordinator } from './sources/coordinator.js';
 import Fastify, {
@@ -57,6 +58,7 @@ export interface AppDependencies {
   logger?: FastifyServerOptions['logger'];
   scratch?: boolean;
   live?: LiveTransport;
+  ai?: AiHttp;
 }
 
 export { unavailableDuringBoot };
@@ -191,7 +193,11 @@ export function buildApp(deps: AppDependencies) {
     params: { name: string },
     body?: { value: string },
   ) {
-    if (params.name === LOCAL_ACCESS_ITEM || isPrivateSecretRef(params.name))
+    if (
+      params.name === LOCAL_ACCESS_ITEM ||
+      params.name.startsWith('ai:') ||
+      isPrivateSecretRef(params.name)
+    )
       return errorReply('reserved_secret');
     const action = actionIdentity(
       identity,
@@ -215,6 +221,15 @@ export function buildApp(deps: AppDependencies) {
   registerRoutes(
     app,
     {
+      ...aiHandlers(
+        () => {
+          if (!deps.ai) throw new StorageUnavailable();
+          return deps.ai;
+        },
+        deps.accessSecret,
+        actions,
+        conflict,
+      ),
       async health() {
         const status = deps.lifecycle.status;
         const ok =
@@ -241,7 +256,11 @@ export function buildApp(deps: AppDependencies) {
         return mutate(identity, { route: 'putConfig', params, body });
       },
       async getSecret({ params: { name } }) {
-        if (name === LOCAL_ACCESS_ITEM || isPrivateSecretRef(name))
+        if (
+          name === LOCAL_ACCESS_ITEM ||
+          name.startsWith('ai:') ||
+          isPrivateSecretRef(name)
+        )
           return errorReply('reserved_secret');
         return {
           status: 200,

@@ -1,0 +1,251 @@
+import { z } from 'zod';
+
+// Mirrored from the service catalog. The wire package cannot depend on service code.
+export const aiTasks = [
+  'grouping-judge',
+  'conversation-properties',
+  'conversation-summary',
+  'outcome-evidence',
+  'topic-assignment',
+  'attention',
+  'embedding',
+] as const;
+export const aiTask = z.enum(aiTasks);
+export const aiKind = z.enum(['language', 'embedding']);
+export const aiProtocol = z.enum(['anthropic-messages', 'openai-compatible']);
+export const aiReason = z.enum([
+  'missing-credential',
+  'choose-model',
+  'unchecked',
+  'unauthorized',
+  'unreachable',
+  'model-unavailable',
+  'operation-unsupported',
+  'invalid-settings',
+  'runtime-unavailable',
+  'model-file-missing',
+]);
+const setupStatus = z.enum(['unchecked', 'valid', 'invalid', 'missing']);
+const modelStatus = z.enum([...setupStatus.options, 'pending-download']);
+const readinessStatus = z.enum([
+  'ready',
+  'needs-setup',
+  'invalid',
+  'pending-download',
+]);
+const name = z.string().trim().min(1).max(256);
+const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
+const version = z.int().positive();
+const time = z.int().nonnegative();
+const confirmation = z.string().regex(/^[a-f0-9]{64}$/);
+const secret = z
+  .string()
+  .min(1)
+  .max(8192)
+  .regex(/^[\x21-\x7e]+$/);
+const positiveQuery = z.string().regex(/^[1-9][0-9]{0,14}$/);
+const currency = z.string().regex(/^[A-Z]{3}$/);
+export const aiIdParams = z.strictObject({ id });
+export const aiTaskParams = z.strictObject({ task: aiTask });
+export const aiItems = <T extends z.ZodType>(item: T) =>
+  z.strictObject({ items: z.array(item) });
+export const createCredentialBody = z.strictObject({ name, secret });
+export const updateCredentialBody = z.strictObject({
+  name,
+  expectedVersion: version,
+  secret: secret.optional(),
+});
+export const aiCredential = z.strictObject({
+  id,
+  name,
+  version,
+  keyPresent: z.boolean(),
+  check: z.strictObject({ status: setupStatus, checkedAt: time.nullable() }),
+});
+const destination = z.strictObject({
+  protocol: aiProtocol,
+  baseAddress: z.string().trim().min(1).max(2048),
+  credentialId: id.nullable(),
+  allowInsecureLoopback: z.boolean(),
+});
+export const createEndpointBody = destination.extend({
+  name,
+  allowInsecureLoopback: z.boolean().optional(),
+});
+export const updateEndpointBody = createEndpointBody.extend({
+  expectedVersion: version,
+  embeddingConfirmation: confirmation.optional(),
+});
+const endpointCheck = z.strictObject({
+  status: setupStatus,
+  reason: aiReason.nullable(),
+  checkedAt: time.nullable(),
+});
+export const aiEndpoint = destination.extend({
+  id,
+  name,
+  version,
+  check: endpointCheck,
+});
+export const aiEndpointTest = z.strictObject({
+  endpointId: id,
+  checkedAt: time,
+  connection: endpointCheck.extend({
+    auth: z.enum(['unverified', 'verified', 'not-applicable', 'rejected']),
+  }),
+  profiles: z.array(
+    endpointCheck.extend({
+      revisionId: id,
+      status: modelStatus,
+      modelVerified: z.boolean(),
+    }),
+  ),
+});
+const remote = z.strictObject({
+  kind: z.literal('remote'),
+  endpointId: id,
+  pinnedModelVersion: name.optional(),
+});
+const local = z.strictObject({
+  kind: z.literal('local'),
+  runtime: z.literal('node-llama-cpp'),
+  fileName: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}\.gguf$/),
+  checksum: z.string().regex(/^(sha256:[a-f0-9]{64}|owner-pending-checksum)$/),
+});
+const languageSettings = z.strictObject({
+  effort: z.enum(['low', 'medium', 'high', 'xhigh', 'max']).optional(),
+  thinking: z.literal('adaptive').optional(),
+  maxOutputTokens: version.optional(),
+});
+const embeddingSettings = z.strictObject({
+  dimension: version,
+  unitRecipeId: name,
+  topicRecipeId: name,
+});
+const language = z.strictObject({
+  name,
+  model: name,
+  kind: z.literal('language'),
+  target: remote.omit({ pinnedModelVersion: true }),
+  settings: languageSettings,
+});
+const embedding = z.strictObject({
+  name,
+  model: name,
+  kind: z.literal('embedding'),
+  target: z.union([remote, local]),
+  settings: embeddingSettings,
+});
+export const createProfileBody = z.discriminatedUnion('kind', [
+  language,
+  embedding,
+]);
+const profileGuard = {
+  expectedRevisionId: id,
+  embeddingConfirmation: confirmation.optional(),
+};
+export const updateProfileBody = z.discriminatedUnion('kind', [
+  language.extend(profileGuard),
+  embedding.extend(profileGuard),
+]);
+const remoteSnapshot = remote.extend(destination.shape);
+const revisionBase = {
+  id,
+  profileId: id,
+  revisionNumber: version,
+  name,
+  createdAtMs: time,
+  model: name,
+};
+export const aiRevision = z.union([
+  z.strictObject({
+    ...revisionBase,
+    target: remoteSnapshot,
+    settings: languageSettings,
+  }),
+  z.strictObject({
+    ...revisionBase,
+    target: z.union([remoteSnapshot, local]),
+    settings: embeddingSettings,
+  }),
+]);
+export const aiHistoryQuery = z.strictObject({
+  beforeRevision: positiveQuery.optional(),
+  limit: positiveQuery.refine((value) => Number(value) <= 100).optional(),
+});
+export const aiHistory = z.strictObject({
+  items: z.array(aiRevision),
+  nextBeforeRevision: version.nullable(),
+});
+const readiness = z.strictObject({
+  status: readinessStatus,
+  reason: z.enum([...aiReason.options, 'credential-unavailable']).nullable(),
+});
+export const aiReadiness = readiness.extend({ task: aiTask });
+export const aiRoute = aiReadiness.extend({
+  profileId: id,
+  revisionId: id,
+  version,
+});
+export const aiProfile = z.strictObject({
+  id,
+  kind: aiKind,
+  current: aiRevision,
+  check: readiness.extend({
+    checkedAt: time.nullable(),
+    modelVerified: z.boolean(),
+  }),
+});
+export const updateRouteBody = z.strictObject({
+  profileId: id,
+  expectedVersion: version,
+  embeddingConfirmation: confirmation.optional(),
+});
+export const aiSpace = z.strictObject({
+  id,
+  definingRevisionId: id,
+  createdAtMs: time,
+  status: z.enum(['serving', 'building', 'discarded', 'retired']),
+});
+const instant = z.iso.datetime();
+export const aiUsageQuery = z
+  .strictObject({
+    from: instant,
+    to: instant,
+    groupBy: z.enum(['task', 'profileRevision']),
+  })
+  .refine((q) => Date.parse(q.from) < Date.parse(q.to));
+const counters = z.strictObject({
+  input: time,
+  output: time,
+  cacheRead: time,
+  cacheWrite: time,
+});
+const totals = z.array(z.strictObject({ amount: time, currency }));
+export const aiUsageGroup = z.strictObject({
+  id,
+  profileRevision: z
+    .strictObject({ profileId: id, name, model: name, revisionNumber: version })
+    .optional(),
+  calls: time,
+  tokens: counters,
+  missing: counters,
+  reported: totals,
+  estimated: totals,
+  unknownCost: time,
+  localZero: time,
+});
+export const aiEmbeddingConflict = z.strictObject({
+  code: z.literal('ai_embedding_confirmation_required'),
+  message: z.string(),
+  impact: z.strictObject({
+    kind: z.enum(['start-build', 'cancel-build']),
+    servingSpaceId: id.nullable(),
+    buildingSpaceId: id.nullable(),
+    profileId: id,
+    model: name,
+  }),
+  embeddingConfirmation: confirmation,
+});
+export type AiEmbeddingConflict = z.infer<typeof aiEmbeddingConflict>;
+export type AiTask = z.infer<typeof aiTask>;

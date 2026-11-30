@@ -1,3 +1,17 @@
+import type {
+  BeginCall,
+  CallRequest,
+  DispatchIdentity,
+  CallObservation,
+  CallResult,
+} from './ai-jobs.js';
+import type {
+  AiCommit,
+  AiEditRequest,
+  AiPrepared,
+  AiRead,
+  BindingObservation,
+} from './ai-writer.js';
 import type { SourceState, SourceWrite } from './sources/state.js';
 import type { ContractReply } from '@accomplice/contract';
 import type { MutationRequest } from './actions.js';
@@ -18,6 +32,13 @@ export interface DatabaseFacade {
   probe(): Promise<boolean>;
   list(namespace: string): Promise<ConfigResult<ConfigRecord[]>>;
   mutate(request: MutationRequest): Promise<ContractReply>;
+}
+
+export interface AiDatabase {
+  aiRead(read: AiRead): Promise<ContractReply>;
+  aiPrepare(request: AiEditRequest): Promise<AiPrepared>;
+  aiCommit(commit: AiCommit): Promise<ContractReply>;
+  aiObserveCredential(observation: BindingObservation): Promise<void>;
 }
 
 export interface SecretActivation {
@@ -55,6 +76,12 @@ export interface DatabaseStartup {
 }
 
 export type Operation =
+  | { op: 'ai_inspect'; request: DispatchIdentity }
+  | { op: 'ai_begin'; request: BeginCall }
+  | { op: 'ai_read'; read: AiRead }
+  | { op: 'ai_prepare'; request: AiEditRequest }
+  | { op: 'ai_commit'; commit: AiCommit }
+  | { op: 'ai_observe_credential'; observation: BindingObservation }
   | { op: 'slack_state'; now: number }
   | { op: 'source_lookup'; action: ActionIdentity }
   | { op: 'source_reserve_pair' }
@@ -68,10 +95,15 @@ export type Operation =
   | { op: 'secret_garbage'; kind: SecretGarbage; after: string }
   | { op: 'finish_secret_cleanup'; kind: SecretGarbage; key: string };
 
-export type Request = { id: number; operation: Operation } | { close: true };
+export type Request =
+  | { id: number; operation: Operation }
+  | { close: true }
+  | { callId: string; callResult: CallResult };
 
 export type Response =
   | { type: 'ready' }
+  | { type: 'ai_call'; request: CallRequest }
+  | { type: 'ai_cancel'; callId: string }
   | { type: 'head' }
   | { type: 'writer_wait'; ms: number }
   | { type: 'gate_timeout' }
@@ -93,6 +125,8 @@ export type Response =
         | StoredAction
         | [string, string]
         | SecretPreparation
+        | AiPrepared
+        | CallObservation
         | string
         | null;
     };

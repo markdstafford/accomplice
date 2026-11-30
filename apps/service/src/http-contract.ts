@@ -11,7 +11,7 @@ import {
 
 export class InvalidRequest extends Error {}
 
-interface Input<K extends OperationId> {
+export interface Input<K extends OperationId> {
   params: RouteInput<K, 'params'>;
   query: RouteInput<K, 'query'>;
   body: RouteInput<K, 'body'>;

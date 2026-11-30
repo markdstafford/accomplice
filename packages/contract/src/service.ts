@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { aiEmbeddingConflict } from './ai/index.js';
 
 export const identifier = z
   .string()
@@ -37,29 +38,31 @@ export const secretResponse = z.object({
 export const secretSetResponse = secretResponse.extend({
   present: z.literal(true),
 });
-export const errorResponse = z.object({
-  error: z.object({
-    code: z.enum([
-      'forbidden',
-      'unauthorized',
-      'starting',
-      'not_found',
-      'reserved_secret',
-      'invalid_request',
-      'invalid_config',
-      'payload_too_large',
-      'unknown_namespace',
-      'storage_unavailable',
-      'internal_error',
-      'idempotency_key_reused',
-      'idempotency_in_progress',
-      'slack_source_exists',
-      'source_state_conflict',
-      'scratch_item_exists',
-      'scratch_capacity',
-    ]),
-    message: z.string(),
-  }),
+export const ordinaryError = z.strictObject({
+  code: z.enum([
+    'forbidden',
+    'unauthorized',
+    'starting',
+    'not_found',
+    'reserved_secret',
+    'invalid_request',
+    'invalid_config',
+    'ai_edit_conflict',
+    'payload_too_large',
+    'unknown_namespace',
+    'storage_unavailable',
+    'internal_error',
+    'idempotency_key_reused',
+    'idempotency_in_progress',
+    'slack_source_exists',
+    'source_state_conflict',
+    'scratch_item_exists',
+    'scratch_capacity',
+  ]),
+  message: z.string(),
+});
+export const errorResponse = z.strictObject({
+  error: z.union([ordinaryError, aiEmbeddingConflict]),
 });
 
 export type ConfigNamespaceParams = z.infer<typeof configNamespaceParams>;

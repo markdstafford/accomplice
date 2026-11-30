@@ -37,7 +37,7 @@ export function errorReply(code: ErrorCode): ContractReply {
 }
 
 // Encode directly so even integer-like keys and "__proto__" sort without object mutation.
-function canonical(value: unknown): string {
+export function canonical(value: unknown): string {
   if (value === undefined) return 'undefined';
   if (Array.isArray(value)) return '[' + value.map(canonical).join(',') + ']';
   if (value !== null && typeof value === 'object') {

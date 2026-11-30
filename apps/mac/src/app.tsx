@@ -9,7 +9,8 @@ import {
 } from 'react';
 import { ConnectionController } from './connection/controller.js';
 import { nativeClient, type NativeClient } from './connection/native.js';
-import type { QueryClient } from '@tanstack/react-query';
+import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
+import { AiSettings } from './ai/settings.js';
 import { createClientCache } from './live/cache.js';
 import { ScratchList } from './live/scratch-list.js';
 import { LiveView, useLiveView } from './live/use-live-view.js';
@@ -52,6 +53,9 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
   const [showSources, setShowSources] = useState(false);
   const enteringAppearance = useRef(false);
   const [appearance, setAppearance] = useState(false);
+  const [settingsSection, setSettingsSection] = useState<'appearance' | 'ai'>(
+    'appearance',
+  );
   const heading = useRef<HTMLHeadingElement>(null);
   const restore = useRef<HTMLElement | null>(null);
   const reduced = useReducedMotion();
@@ -102,6 +106,16 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
     preference.connect(state.session, state.healthy);
   }, [preference, state.session, state.healthy]);
 
+  // The Settings list hands off to the Appearance and AI dialog without
+  // restoring focus in between.
+  function openSection(section: 'appearance' | 'ai') {
+    enteringAppearance.current = true;
+    setSettings(false);
+    setSettingsSection(section);
+    setAppearance(true);
+    preference.refresh();
+  }
+
   function restoreFocus() {
     const target = restore.current;
     restore.current = null;
@@ -118,96 +132,105 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
       ? messages.reconnecting
       : messages[state.phase];
   return (
-    <div className="window">
-      <aside aria-hidden="true" className="sidebar" />
-      <main>
-        <h1 ref={heading} tabIndex={-1}>
-          Accomplice
-        </h1>
-        <p
-          role="status"
-          aria-live="polite"
-          className={message ? undefined : 'sr-only'}
-        >
-          {message || 'Accomplice is ready.'}
-        </p>
-        {state.guidance && <p>{state.guidance}</p>}
-        {terminal && (
-          <button type="button" onClick={connection.retry}>
-            Retry
-          </button>
-        )}
-        <ScratchList
-          key={state.session?.id}
-          view={rendered}
-          style={effectiveMotion(choice, reduced)}
-        />
-      </main>
-      <Dialog.Root open={settings} onOpenChange={setSettings}>
-        <Dialog.Portal>
-          <Dialog.Overlay className="appearance-overlay" />
-          <Dialog.Content
-            className="appearance"
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              if (enteringAppearance.current)
-                enteringAppearance.current = false;
-              else restoreFocus();
-            }}
+    <QueryClientProvider client={queries}>
+      <div className="window">
+        <aside aria-hidden="true" className="sidebar" />
+        <main>
+          <h1 ref={heading} tabIndex={-1}>
+            Accomplice
+          </h1>
+          <p
+            role="status"
+            aria-live="polite"
+            className={message ? undefined : 'sr-only'}
           >
-            <Dialog.Title>Settings</Dialog.Title>
-            <Dialog.Description>
-              Manage Accomplice and your connected tools.
-            </Dialog.Description>
-            {!showSources && (
-              <>
-                <button onClick={() => setShowSources(true)}>Sources</button>
-                <button
-                  onClick={() => {
-                    enteringAppearance.current = true;
-                    setSettings(false);
-                    setAppearance(true);
-                    preference.refresh();
-                  }}
-                >
-                  Appearance
+            {message || 'Accomplice is ready.'}
+          </p>
+          {state.guidance && <p>{state.guidance}</p>}
+          {terminal && (
+            <button type="button" onClick={connection.retry}>
+              Retry
+            </button>
+          )}
+          <ScratchList
+            key={state.session?.id}
+            view={rendered}
+            style={effectiveMotion(choice, reduced)}
+          />
+        </main>
+        <Dialog.Root open={settings} onOpenChange={setSettings}>
+          <Dialog.Portal>
+            <Dialog.Overlay className="appearance-overlay" />
+            <Dialog.Content
+              className="appearance"
+              onCloseAutoFocus={(event) => {
+                event.preventDefault();
+                if (enteringAppearance.current)
+                  enteringAppearance.current = false;
+                else restoreFocus();
+              }}
+            >
+              <Dialog.Title>Settings</Dialog.Title>
+              <Dialog.Description>
+                Manage Accomplice and your connected tools.
+              </Dialog.Description>
+              {!showSources && (
+                <>
+                  <button onClick={() => setShowSources(true)}>Sources</button>
+                  <button onClick={() => openSection('ai')}>AI</button>
+                  <button onClick={() => openSection('appearance')}>
+                    Appearance
+                  </button>
+                </>
+              )}
+              {showSources && (
+                <button onClick={() => setShowSources(false)}>
+                  Back to Settings
                 </button>
-              </>
-            )}
-            {showSources && (
-              <button onClick={() => setShowSources(false)}>
-                Back to Settings
-              </button>
-            )}
-            {showSources &&
-              (state.healthy && state.session ? (
-                <Sources
-                  key={state.session.id}
-                  client={state.session.client}
-                  openSlack={() =>
-                    native.openSlackSetup?.() ??
-                    Promise.reject(new Error('Browser unavailable'))
-                  }
-                />
-              ) : (
-                <p role="status">
-                  Local Accomplice service is unavailable. Source status is not
-                  up to date.
-                </p>
-              ))}
-            <Dialog.Close asChild>
-              <button type="button">Done</button>
-            </Dialog.Close>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
-      <Appearance
-        open={appearance}
-        setOpen={setAppearance}
-        preference={preference}
-        reduced={reduced}
-        restoreFocus={restoreFocus}
-      />
-    </div>
+              )}
+              {showSources &&
+                (state.healthy && state.session ? (
+                  <Sources
+                    key={state.session.id}
+                    client={state.session.client}
+                    openSlack={() =>
+                      native.openSlackSetup?.() ??
+                      Promise.reject(new Error('Browser unavailable'))
+                    }
+                  />
+                ) : (
+                  <p role="status">
+                    Local Accomplice service is unavailable. Source status is
+                    not up to date.
+                  </p>
+                ))}
+              <Dialog.Close asChild>
+                <button type="button">Done</button>
+              </Dialog.Close>
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root>
+        <Appearance
+          open={appearance}
+          setOpen={setAppearance}
+          preference={preference}
+          reduced={reduced}
+          section={settingsSection}
+          chooseSection={setSettingsSection}
+          ai={
+            appearance &&
+            settingsSection === 'ai' && (
+              <AiSettings
+                key={state.session?.id}
+                session={state.session}
+                healthy={state.phase === 'ready' && state.healthy}
+                cache={queries}
+              />
+            )
+          }
+          restoreFocus={restoreFocus}
+        />
+      </div>
+    </QueryClientProvider>
   );
 }

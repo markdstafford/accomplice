@@ -11,6 +11,7 @@ export class ManagedSecrets {
   #timer?: ReturnType<typeof setInterval> | undefined;
   #collecting?: Promise<void> | undefined;
   #draining = false;
+  readonly #stagedAi = new Set<string>();
   readonly #cursor = { slot: '', legacy: '' };
 
   constructor(
@@ -52,6 +53,61 @@ export class ManagedSecrets {
           : this.legacy.has(name),
       );
     });
+  }
+
+  aiPresence(name: string): Promise<'present' | 'absent' | 'unavailable'> {
+    if (!name.startsWith('ai:'))
+      throw new Error('Invalid AI binding namespace');
+    return this.#serial(async () => {
+      const target = await this.database.locateSecret(name);
+      // The AI namespace never falls back to a public legacy entry.
+      if (target.kind !== 'slot') return 'absent';
+      try {
+        return (await this.#keychain(() => this.slots.has(target.key)))
+          ? 'present'
+          : 'absent';
+      } catch (error) {
+        if (!(error instanceof StorageUnavailable) || this.#draining)
+          throw error;
+        return 'unavailable';
+      }
+    });
+  }
+
+  readAi(name: string): Promise<string | null> {
+    if (!name.startsWith('ai:'))
+      throw new Error('Invalid AI binding namespace');
+    return this.#serial(async () => {
+      const target = await this.database.locateSecret(name);
+      return target.kind === 'slot'
+        ? ((await this.#keychain(() => this.slots.get(target.key))) ?? null)
+        : null;
+    });
+  }
+
+  async stageAi(
+    action: ActionIdentity,
+    value: string,
+    commit: (slot: string) => Promise<ContractReply>,
+  ): Promise<ContractReply> {
+    const staged = await this.#serial(async () => {
+      const prepared = await this.database.prepareSecret(action, true);
+      if (prepared.state !== 'new') return prepared;
+      const slot = prepared.slot;
+      if (!slot) throw new Error('Expected AI slot');
+      await this.#keychain(() => this.slots.set(slot, value));
+      this.#stagedAi.add(slot);
+      return { state: 'staged' as const, slot };
+    });
+    if (staged.state === 'conflict')
+      return errorReply('idempotency_key_reused');
+    if (staged.state === 'replay') return staged.reply;
+    try {
+      return await commit(staged.slot);
+    } finally {
+      this.#stagedAi.delete(staged.slot);
+      if (this.#timer) void this.collect();
+    }
   }
 
   async mutate(
@@ -152,6 +208,7 @@ export class ManagedSecrets {
           );
           this.#cursor[kind] = key ?? '';
           if (key === null) return false;
+          if (kind === 'slot' && this.#stagedAi.has(key)) return true;
           const store = kind === 'slot' ? this.slots : this.legacy;
           try {
             await this.#keychain(() => store.delete(key));

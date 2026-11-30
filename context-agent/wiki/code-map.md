@@ -118,7 +118,7 @@ by private workspace manifests. This is inferred package metadata, not a configu
   and keeps the confirmed choice and revision in the same QueryClient. Closing
   Appearance or reselecting the saved style abandons a definite failure without
   writing; an uncertain save keeps its identity for reconciliation or Retry.
-  `appearance.tsx` is the Radix dialog; `reduced-motion.ts` observes the Mac
+  `appearance.tsx` is the Radix dialog for the Appearance and AI sections; `reduced-motion.ts` observes the Mac
   preference; `row-motion.ts` animates committed live changes using Web Animations.
 - `eslint.config.mjs` owns the import policy. The Mac imports contract-scope libraries only.
   The service app can compose service and contract libraries. Platform code can import other
@@ -178,7 +178,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   use the existing fenced collector. Private references are reserved by the API and
   configuration schema. Slack bindings (including tombstones) have installation scope,
   even if the test secret store has boot-local bytes.
-- `apps/mac/src/app.tsx` opens the Settings dialog with Sources and Appearance.
+- `apps/mac/src/app.tsx` opens the Settings dialog with Sources, AI and Appearance.
+  AI and Appearance hand off to the `motion/appearance.tsx` dialog, which switches
+  between those two sections.
   `sources/sources.tsx` owns the session-scoped five-second refresh, coverage and setup forms.
   Password drafts stay in the masked inputs; only a retry key survives an uncertain result.
   The SDK does not retry token submissions automatically. The browser command accepts no URL
@@ -190,3 +192,32 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   (`data/lab/`). Never commit.
 - `.venv-embed/`: Python environment for local embeddings (Qwen3-Embedding-0.6B via sentence-transformers).
 - `context-human/notes/`: roadmapping working notes.
+
+## AI configuration and Settings
+
+- `packages/ai/src/tasks.ts` and `defaults.ts` own the task catalog and seed
+  parity. `schema.ts` is re-exported under the migration glob; additive
+  migration 0006 installs immutable revisions, private credential references,
+  route checks, job pins, usage, and space membership. `configuration.ts`
+  plans writes against a snapshot; `config.ts`, `models.ts`, and
+  `readiness.ts` own structural checks, model capability fallback, and
+  readiness (including temporary credential-store failures).
+- `embedding-space.ts` owns canonical identity, selection, and active
+  membership. `resolution.ts` owns job pins and provenance. `usage.ts` and
+  `rates.ts` own call reservations, finalization, aggregation and estimates.
+  `provider.ts` and `clients/` adapt provider discovery, transport policy,
+  structured generation and embeddings.
+- `apps/service/src/ai-http.ts` maps the catalog routes to the writer and
+  performs setup probes with `ManagedSecrets`. `ai-writer.ts` composes revision
+  and space changes, confirmation, receipts, readiness events and unblocks.
+  `ai-jobs.ts` uses queue admission, lease-fenced start and withdrawal handoffs.
+  `ai-worker-port.ts` and `ai-broker.ts` keep the credential-bearing network
+  call in the Keychain-owning process. `ai-fixture.ts` is test-only composition.
+- `packages/contract/src/ai/` defines wire schemas; the SDK projects methods
+  from the catalog. Credential writes do not automatically retry a lost
+  response; replay requires the original action key and re-entered key.
+- `apps/mac/src/ai/` owns the Settings task profile selectors, editors, usage
+  and embedding confirmation dialog. It shares the existing Settings window
+  and TanStack cache; password fields never feed React state or mutation
+  cache. The Mac imports only SDK/contract surfaces.
+- See [AI integration notes](ai.md) and [rate basis](../decisions/ai-rates.md).

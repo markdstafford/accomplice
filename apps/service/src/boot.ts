@@ -1,3 +1,6 @@
+import { broker } from './ai-broker.js';
+import { AiHttp } from './ai-http.js';
+import type { AiFetch } from '@accomplice/ai';
 import {
   createSlackValidator,
   type SlackValidator,
@@ -46,6 +49,7 @@ interface BootDependencies {
   secretSlots?: SecretStore;
   jobFixture?: JobFixture;
   liveProviders?: readonly LiveProvider[];
+  aiFetch?: AiFetch;
   liveWorkNow?: () => number;
 }
 
@@ -170,6 +174,7 @@ export async function boot(
             'req.headers.authorization',
             'headers.authorization',
             'body.value',
+            'body.secret',
             'body.userToken',
             'body.appToken',
             '*.credential',
@@ -251,6 +256,20 @@ export async function boot(
               ),
           );
           managedSecrets.start();
+          deps.ai = new AiHttp(
+            worker,
+            managedSecrets,
+            reader,
+            injected.aiFetch,
+          );
+          worker.attachBroker(broker(worker, managedSecrets, injected.aiFetch));
+          void deps.ai.reconcile().catch(() => {
+            if (!stopping)
+              app?.log.warn(
+                { code: 'ai_keychain_check_failed' },
+                'AI credential check unavailable',
+              );
+          });
           deps.database = worker;
           deps.sources = sources = new SourceCoordinator(
             worker,

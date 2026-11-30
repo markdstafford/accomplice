@@ -1,0 +1,1017 @@
+import { fork, type ChildProcess } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import Sqlite from 'better-sqlite3';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { ApiError, createClient } from '@accomplice/sdk';
+import { aiTasks, type AiEmbeddingConflict } from '@accomplice/contract';
+import { openCommittedReader } from '@accomplice/store';
+import {
+  tasks,
+  defaultRoutes,
+  defaultLocal,
+  pendingModels,
+  identityKey,
+  acceptsResultFrom,
+} from '@accomplice/ai';
+
+const providerKey = 'accomplice-test-key-68ba2ed9';
+const rotatedKey = 'accomplice-rotated-key-1c980532';
+const rejectedKey = 'initial-rejected-953f8';
+const trackedKeys = [providerKey, rotatedKey, rejectedKey];
+let directory: string;
+const children: ChildProcess[] = [];
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), 'accomplice-ai-'));
+});
+afterEach(async () => {
+  await Promise.all(
+    children.splice(0).map(async (child) => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      const closed = once(child, 'close');
+      child.kill('SIGKILL');
+      await closed;
+    }),
+  );
+  rmSync(directory, { recursive: true, force: true });
+});
+async function launch(fixture?: 'seed-ai' | 'resume-ai') {
+  const child = fork(
+    new URL('./ai-process.test-support.mjs', import.meta.url),
+    {
+      cwd: directory,
+      execPath: process.execPath,
+      execArgv: [],
+      env: { ...process.env, FORCE_COLOR: undefined },
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+    },
+  );
+  children.push(child);
+  let stdout = '',
+    stderr = '';
+  child.stdout!.on('data', (chunk) => (stdout += String(chunk)));
+  child.stderr!.on('data', (chunk) => (stderr += String(chunk)));
+  const bearer = randomBytes(32).toString('base64url');
+  async function send<T>(message: object): Promise<T> {
+    const response = once(child, 'message');
+    child.send(message);
+    return (await response)[0] as T;
+  }
+  expect(await send({ directory, bearer, fixture, trackedKeys })).toEqual({
+    ready: true,
+  });
+  const client = createClient({
+    baseUrl: 'http://127.0.0.1:42042',
+    secret: bearer,
+    fetch: async (input, init) => {
+      const url = new URL(String(input));
+      const { status, body } = await send<{ status: number; body: string }>({
+        url: url.pathname + url.search,
+        method: init!.method,
+        headers: init!.headers,
+        payload: init!.body,
+      });
+      return new Response(body, {
+        status,
+        headers: { 'content-type': 'application/json' },
+      });
+    },
+  });
+  return {
+    client,
+    state: (command: object = {}) =>
+      send<{
+        calls: { host: string; path: string; model: string | null }[];
+        safe: boolean;
+        secretReads: number;
+        presenceChecks: number;
+      }>({ op: 'state', ...command }),
+    async stop() {
+      const closed = once(child, 'close');
+      child.send({ op: 'stop' });
+      expect(await closed).toEqual([0, null]);
+      expect(stdout).toBe('');
+      expect(stderr).toBe('');
+    },
+  };
+}
+function db<T>(read: (db: Sqlite.Database) => T, readonly = true): T {
+  const db = new Sqlite(join(directory, 'db.sqlite'), { readonly });
+  try {
+    return read(db);
+  } finally {
+    db.close();
+  }
+}
+const job = () =>
+  db((sql) =>
+    sql
+      .prepare(
+        "SELECT id,state,attempts,last_trigger_seq, blocked_reason FROM jobs WHERE type='fixture.grouping-judge' ORDER BY id DESC LIMIT 1",
+      )
+      .get(),
+  );
+const history = (
+  client: Awaited<ReturnType<typeof launch>>['client'],
+  id: string,
+) => client.listAiProfileRevisions({ params: { id }, query: {} });
+async function chooseModels(
+  client: Awaited<ReturnType<typeof launch>>['client'],
+) {
+  for (const [id, model] of [
+    ['fast', 'claude-haiku-4-5-20251001'],
+    ['stronger', 'claude-sonnet-4-6'],
+  ] as const) {
+    await client.updateAiProfile({
+      params: { id },
+      body: {
+        name: id,
+        model,
+        kind: 'language',
+        settings: {},
+        expectedRevisionId: id + ':1',
+        target: { kind: 'remote', endpointId: 'anthropic-default' },
+      },
+    });
+  }
+}
+async function connect(
+  client: Awaited<ReturnType<typeof launch>>['client'],
+  secret: string,
+) {
+  const cred = await client.createAiCredential({
+    body: { name: 'Test key', secret },
+  });
+  const endpoint = (await client.listAiEndpoints({})).items[0]!;
+  await client.updateAiEndpoint({
+    params: { id: endpoint.id },
+    body: {
+      name: endpoint.name,
+      protocol: endpoint.protocol,
+      credentialId: cred.id,
+      baseAddress: endpoint.baseAddress,
+      expectedVersion: endpoint.version,
+    },
+  });
+  return cred;
+}
+const usage = (client: Awaited<ReturnType<typeof launch>>['client']) =>
+  client.getAiUsage({
+    query: {
+      from: '2026-01-01T00:00:00Z',
+      to: '2099-01-01T00:00:00Z',
+      groupBy: 'task',
+    },
+  });
+function assertNoKeys() {
+  for (const extra of ['', '-wal', '-shm']) {
+    const path = join(directory, 'db.sqlite' + extra);
+    if (existsSync(path))
+      for (const key of trackedKeys)
+        expect(readFileSync(path).includes(key)).toBe(false);
+  }
+}
+test('emitted service parks a fixture without an attempt, rotates and resumes, and accounts for a repaired result without leaking bytes', async () => {
+  const server = await launch('seed-ai'),
+    { client } = server;
+  expect(aiTasks).toEqual(tasks);
+  const defaults = (await client.listAiRoutes({})).items;
+  expect(defaults.map(({ task, profileId }) => ({ task, profileId }))).toEqual(
+    defaultRoutes,
+  );
+  expect(defaults.map(({ status, reason }) => [status, reason])).toEqual([
+    ...Array.from({ length: 6 }, () => ['needs-setup', 'missing-credential']),
+    ['invalid', 'runtime-unavailable'],
+  ]);
+  const profiles = (await client.listAiProfiles({})).items;
+  expect(profiles.find((p) => p.id === 'local')?.current).toMatchObject(
+    defaultLocal,
+  );
+  expect(
+    profiles.filter((p) => p.kind === 'language').map((p) => p.current.model),
+  ).toEqual(pendingModels);
+  expect((await client.listAiEmbeddingSpaces({})).items).toEqual([
+    {
+      id: 'space:default',
+      definingRevisionId: 'local:1',
+      createdAtMs: 0,
+      status: 'building',
+    },
+  ]);
+  await vi.waitFor(() =>
+    expect(job()).toMatchObject({
+      state: 'blocked',
+      attempts: 0,
+      blocked_reason: 'needs-setup:route:grouping-judge',
+    }),
+  );
+  expect(
+    db((sql) => sql.prepare('SELECT * FROM ai_job_resolutions').all()),
+  ).toEqual([]);
+  await chooseModels(client);
+  const cred = await connect(client, rejectedKey);
+  expect((await client.listAiReadiness({})).items[0]).toMatchObject({
+    status: 'invalid',
+    reason: 'unauthorized',
+  });
+  expect(job()).toMatchObject({ state: 'blocked', attempts: 0 });
+  const rotation = {
+    params: { id: cred.id },
+    identity: 'one-key-rotation',
+    body: { name: cred.name, expectedVersion: 1, secret: providerKey },
+  };
+  await server.state({ mode: 'echo-once', failStage: true });
+  await expect(client.updateAiCredential(rotation)).rejects.toMatchObject({
+    code: 'storage_unavailable',
+  });
+  expect((await client.listAiCredentials({})).items[0]).toMatchObject({
+    version: 1,
+    keyPresent: true,
+  });
+  await server.state({ failStage: false });
+  const result = await client.updateAiCredential(rotation);
+  expect(result).toMatchObject({
+    version: 2,
+    keyPresent: true,
+    check: { status: 'valid' },
+  });
+  expect(await client.updateAiCredential(rotation)).toEqual(result);
+  const testInput = {
+    params: { id: 'anthropic-default' },
+    identity: 'first-endpoint-test',
+  };
+  const beforeCount = (await server.state()).calls.filter((call) =>
+    call.path.endsWith('/models'),
+  ).length;
+  const checked = await client.testAiEndpoint(testInput);
+  expect(checked.connection).toMatchObject({
+    status: 'valid',
+    auth: 'verified',
+  });
+  expect(checked.profiles).toHaveLength(2);
+  expect(await client.testAiEndpoint(testInput)).toEqual(checked);
+  await client.testAiEndpoint({
+    ...testInput,
+    identity: 'second-endpoint-test',
+  });
+  expect(
+    (await server.state()).calls.filter((call) =>
+      call.path.endsWith('/models'),
+    ),
+  ).toHaveLength(beforeCount + 2);
+  await vi.waitFor(
+    () => expect(job()).toMatchObject({ state: 'done', attempts: 1 }),
+    { timeout: 4000 },
+  );
+  const row = db((sql) =>
+    sql.prepare('SELECT value,provenance FROM fixture_ai_results').get(),
+  ) as { value: string; provenance: string };
+  expect(JSON.parse(row.value)).toEqual({ same: true });
+  expect(JSON.parse(row.provenance)).toMatchObject({
+    profileId: 'fast',
+    revisionNumber: 3,
+    task: 'grouping-judge',
+    model: 'claude-haiku-4-5-20251001',
+    endpointId: 'anthropic-default',
+    protocol: 'anthropic-messages',
+    settings: {},
+  });
+  expect(
+    db((sql) =>
+      sql
+        .prepare('SELECT outcome FROM ai_usage ORDER BY started_at_ms')
+        .pluck()
+        .all(),
+    ),
+  ).toEqual(['invalid-output', 'success']);
+  expect((await usage(client)).items).toEqual([
+    expect.objectContaining({
+      id: 'grouping-judge',
+      calls: 2,
+      tokens: { input: 40, output: 20, cacheRead: 4, cacheWrite: 0 },
+      reported: [],
+      estimated: [{ currency: 'USD', amount: 140 }],
+      unknownCost: 0,
+    }),
+  ]);
+  expect((await server.state()).safe).toBe(true);
+  assertNoKeys();
+  await server.stop();
+}, 15_000);
+
+test('withdrawn pin gets a same-key successor on the replacement destination with no new input', async () => {
+  const server = await launch('seed-ai'),
+    { client } = server;
+  await chooseModels(client);
+  await server.state({ mode: 'fail-once' });
+  const credential = await connect(client, providerKey);
+  await vi.waitFor(
+    () => expect(job()).toMatchObject({ state: 'pending', attempts: 1 }),
+    { timeout: 4000 },
+  );
+  const pinned = db((sql) =>
+    sql
+      .prepare('SELECT job_id,profile_revision_id FROM ai_job_resolutions')
+      .get(),
+  );
+  expect(pinned).toBeDefined();
+  const endpoint = (await client.listAiEndpoints({})).items[0]!;
+  await client.updateAiEndpoint({
+    params: { id: endpoint.id },
+    body: {
+      name: endpoint.name,
+      protocol: endpoint.protocol,
+      baseAddress: 'https://replacement.test',
+      credentialId: credential.id,
+      expectedVersion: endpoint.version,
+    },
+  });
+  const current = (await client.listAiRoutes({})).items[0]!;
+  await server.state({ mode: 'ok' });
+  await vi.waitFor(
+    () => expect(job()).toMatchObject({ state: 'done', attempts: 1 }),
+    { timeout: 7500 },
+  );
+  const calls = (await server.state()).calls.filter((call) =>
+    call.path.endsWith('/messages'),
+  );
+  expect(calls.map((call) => call.host)).toEqual([
+    'api.anthropic.com',
+    'replacement.test',
+  ]);
+  expect(
+    db((sql) =>
+      sql.prepare('SELECT COUNT(*) FROM fixture_ai_triggers').pluck().get(),
+    ),
+  ).toBe(1);
+  expect(
+    db((sql) =>
+      sql
+        .prepare(
+          'SELECT job_id,profile_revision_id FROM ai_job_resolutions ORDER BY job_id',
+        )
+        .all(),
+    ),
+  ).toEqual([
+    pinned,
+    expect.objectContaining({ profile_revision_id: current.revisionId }),
+  ]);
+  expect(
+    db((sql) =>
+      sql
+        .prepare('SELECT COUNT(*) FROM change_log WHERE kind = ?')
+        .pluck()
+        .get('ai.job.handoff'),
+    ),
+  ).toBe(1);
+  expect((await usage(client)).items[0]).toMatchObject({
+    calls: 2,
+    unknownCost: 2,
+    estimated: [],
+  });
+  assertNoKeys();
+  await server.stop();
+}, 15_000);
+
+async function confirmation(
+  action: Promise<unknown>,
+): Promise<AiEmbeddingConflict> {
+  try {
+    await action;
+  } catch (error) {
+    if (error instanceof ApiError && error.embedding) return error.embedding;
+    throw error;
+  }
+  throw new Error('Expected embedding confirmation');
+}
+test('space confirmation is fenced by revisions; reactivation uses a fresh revision and never accepts old results', async () => {
+  const server = await launch(),
+    { client } = server;
+  db(
+    (db) =>
+      db.exec(
+        "UPDATE embedding_spaces SET status='serving' WHERE id='space:default'",
+      ),
+    false,
+  );
+  const local = (name: string, dimension: number) => ({
+    name,
+    kind: 'embedding' as const,
+    model: defaultLocal.model,
+    target: defaultLocal.target,
+    settings: { ...defaultLocal.settings, dimension },
+  });
+  const b = await client.createAiProfile({ body: local('B', 512) });
+  const c = await client.createAiProfile({ body: local('C', 256) });
+  const change = (
+    profileId: string,
+    expectedVersion: number,
+    identity?: string,
+    embeddingConfirmation?: string,
+  ) =>
+    client.updateAiRoute({
+      params: { task: 'embedding' },
+      body: {
+        profileId,
+        expectedVersion,
+        ...(embeddingConfirmation && { embeddingConfirmation }),
+      },
+      ...(identity && { identity }),
+    });
+  const countReceipts = () =>
+    db((db) =>
+      db.prepare('SELECT COUNT(*) FROM action_requests').pluck().get(),
+    );
+  const countEvents = () =>
+    db((db) => db.prepare('SELECT COUNT(*) FROM change_log').pluck().get());
+  const receipts = countReceipts(),
+    events = countEvents();
+  const previewB = await confirmation(change(b.id, 1, 'preview-b'));
+  expect(previewB.impact).toMatchObject({
+    kind: 'start-build',
+    servingSpaceId: 'space:default',
+    buildingSpaceId: null,
+  });
+  expect(countReceipts()).toBe(receipts);
+  expect(countEvents()).toBe(events);
+  const routeB = await change(
+    b.id,
+    1,
+    'confirm-b',
+    previewB.embeddingConfirmation,
+  );
+  expect(routeB.revisionId).toBe(b.current.id);
+  const previewStaleC = await confirmation(change(c.id, 2));
+  const newC = await client.updateAiProfile({
+    params: { id: c.id },
+    body: { ...local('C updated', 384), expectedRevisionId: c.current.id },
+  });
+  const beforeStale = [countReceipts(), countEvents()];
+  await expect(
+    change(c.id, 2, 'stale-c', previewStaleC.embeddingConfirmation),
+  ).rejects.toMatchObject({ code: 'ai_edit_conflict' });
+  expect([countReceipts(), countEvents()]).toEqual(beforeStale);
+  const previewC = await confirmation(change(c.id, 2));
+  const routeC = await change(
+    c.id,
+    2,
+    'confirm-c',
+    previewC.embeddingConfirmation,
+  );
+  expect(routeC.revisionId).toBe(newC.current.id);
+  const spaces = (await client.listAiEmbeddingSpaces({})).items;
+  expect(
+    spaces.map((space) => [space.definingRevisionId, space.status]),
+  ).toEqual(
+    expect.arrayContaining([
+      ['local:1', 'serving'],
+      [b.current.id, 'discarded'],
+      [newC.current.id, 'building'],
+    ]),
+  );
+  const again = await confirmation(change(b.id, 3));
+  const current = await change(
+    b.id,
+    3,
+    'activate-b-again',
+    again.embeddingConfirmation,
+  );
+  expect(current.revisionId).not.toBe(b.current.id);
+  expect(
+    await change(b.id, 3, 'activate-b-again', again.embeddingConfirmation),
+  ).toEqual(current);
+  expect(
+    (await history(client, b.id)).items.map((revision) => revision.id),
+  ).toEqual([current.revisionId, b.current.id]);
+  expect(
+    (await client.listAiProfiles({})).items.find(
+      (profile) => profile.id === b.id,
+    )?.current.id,
+  ).toBe(current.revisionId);
+  await expect(
+    client.updateAiProfile({
+      params: { id: b.id },
+      body: { ...local('old editor', 256), expectedRevisionId: b.current.id },
+    }),
+  ).rejects.toMatchObject({ code: 'ai_edit_conflict' });
+  expect(
+    db((db) =>
+      db
+        .prepare(
+          'SELECT e.status FROM ai_embedding_space_members m JOIN embedding_spaces e ON e.id=m.space_id WHERE m.revision_id = ?',
+        )
+        .pluck()
+        .get(b.current.id),
+    ),
+  ).toBe('discarded');
+  const cancel = await confirmation(change('local', 4));
+  expect(cancel.impact.kind).toBe('cancel-build');
+  const reader = openCommittedReader(join(directory, 'db.sqlite'));
+  try {
+    reader.readCommitted((db) => {
+      expect(acceptsResultFrom(db, 'local:1')).toBe(true);
+      expect(acceptsResultFrom(db, current.revisionId)).toBe(true);
+      expect(acceptsResultFrom(db, b.current.id)).toBe(false);
+      expect(acceptsResultFrom(db, newC.current.id)).toBe(false);
+      expect(acceptsResultFrom(db, 'never-assigned')).toBe(false);
+    });
+    await change('local', 4, 'cancel', cancel.embeddingConfirmation);
+    reader.readCommitted((db) => {
+      expect(acceptsResultFrom(db, 'local:1')).toBe(true);
+      expect(acceptsResultFrom(db, current.revisionId)).toBe(false);
+    });
+  } finally {
+    reader.close();
+  }
+
+  expect(
+    (await client.listAiEmbeddingSpaces({})).items.filter((space) =>
+      ['serving', 'building'].includes(space.status),
+    ),
+  ).toMatchObject([{ id: 'space:default', status: 'serving' }]);
+  const spaceEvents = db((db) =>
+    db
+      .prepare(
+        "SELECT data FROM change_log WHERE kind='embedding-space.changed' ORDER BY position",
+      )
+      .pluck()
+      .all(),
+  ) as string[];
+  expect(spaceEvents.map((value) => JSON.parse(value).status)).toEqual([
+    'building',
+    'discarded',
+    'building',
+    'discarded',
+    'building',
+    'discarded',
+  ]);
+  expect((await server.state()).calls).toEqual([]);
+  await server.stop();
+}, 15_000);
+
+test('endpoint and route writes reject invalid configuration and seed replay preserves revisions and routing', async () => {
+  const server = await launch(),
+    { client } = server;
+  const create = (address: string, allowInsecureLoopback?: boolean) =>
+    client.createAiEndpoint({
+      body: {
+        name: 'Local gateway',
+        protocol: 'openai-compatible',
+        credentialId: null,
+        baseAddress: address,
+        ...(allowInsecureLoopback !== undefined && { allowInsecureLoopback }),
+      },
+    });
+  for (const address of [
+    'http://localhost:1234',
+    'http://127.1',
+    'http://192.168.1.10',
+    'https://user@company.test',
+    'https://company.test?',
+    'https://company.test/#',
+  ]) {
+    await expect(create(address, true)).rejects.toMatchObject({
+      code: 'invalid_config',
+    });
+  }
+  await expect(create('http://127.0.0.1:1234')).rejects.toMatchObject({
+    code: 'invalid_config',
+  });
+  expect((await server.state()).calls).toEqual([]);
+  const endpoint = await create('http://127.0.0.1:1234/v1/', true);
+  expect(endpoint).toMatchObject({
+    baseAddress: 'http://127.0.0.1:1234/v1',
+    check: { status: 'valid' },
+  });
+  const invalidRoute = {
+    params: { task: 'attention' } as const,
+    body: { profileId: 'local', expectedVersion: 1 },
+  };
+  await expect(client.updateAiRoute(invalidRoute)).rejects.toMatchObject({
+    code: 'invalid_config',
+  });
+  await expect(
+    client.createAiProfile({
+      body: {
+        name: 'Embeddings',
+        kind: 'embedding',
+        model: 'other',
+        target: { kind: 'remote', endpointId: 'anthropic-default' },
+        settings: defaultLocal.settings,
+      },
+    }),
+  ).rejects.toMatchObject({ code: 'invalid_config' });
+  const profile = await client.updateAiProfile({
+    params: { id: 'stronger' },
+    body: {
+      name: 'Capable',
+      kind: 'language',
+      model: 'fixture-chat',
+      target: { kind: 'remote', endpointId: endpoint.id },
+      settings: {},
+      expectedRevisionId: 'stronger:1',
+    },
+  });
+  const changed = await client.updateAiRoute({
+    params: { task: 'attention' },
+    body: { profileId: 'stronger', expectedVersion: 1 },
+  });
+  const migration = readFileSync(
+    new URL(
+      '../../../packages/store/migrations/0006_ai_configuration.sql',
+      import.meta.url,
+    ),
+    'utf8',
+  );
+  const seed = migration.slice(migration.indexOf('PRAGMA defer_foreign_keys'));
+  db((db) => {
+    db.pragma('foreign_keys=ON');
+    db.transaction(() => db.exec(seed))();
+  }, false);
+  expect(
+    (await client.listAiRoutes({})).items.find(
+      (route) => route.task === 'attention',
+    ),
+  ).toEqual(changed);
+  expect(
+    (await history(client, 'stronger')).items.map((row) => row.id),
+  ).toEqual([profile.current.id, 'stronger:1']);
+  const key = db((db) =>
+    db
+      .prepare(
+        "SELECT identity_key FROM embedding_spaces WHERE id = 'space:default'",
+      )
+      .pluck()
+      .get(),
+  );
+  expect(key).toBe(identityKey(defaultLocal));
+  expect(() =>
+    db(
+      (db) =>
+        db.exec(
+          "UPDATE ai_profile_revisions SET model='edited history' WHERE id='stronger:1'",
+        ),
+      false,
+    ),
+  ).toThrow('immutable');
+  await server.stop();
+}, 15_000);
+
+test('usage separates currencies and costs and uses the start-time half-open interval', async () => {
+  const server = await launch(),
+    { client } = server;
+  const first = Date.parse('2026-01-01T00:00:00Z'),
+    last = Date.parse('2026-01-02T00:00:00Z');
+  db((db) => {
+    const add =
+      db.prepare(`INSERT INTO ai_usage (id,job_id,attempt_id,task,profile_revision_id,
+      started_at_ms,outcome,input_tokens,output_tokens,cost_kind,currency,amount_millionths)
+      VALUES (?,1,'fixture','embedding','local:1',?,'success',?,? ,?,?,?)`);
+    add.run('before', first - 1, 10, 50, 'estimate', 'USD', 16);
+    add.run('first', first, 5, null, 'reported', 'USD', 12);
+    add.run('second', first + 1, 9, 6, 'reported', 'EUR', 18);
+    add.run('estimate', first + 2, null, 7, 'estimate', 'USD', 11);
+    add.run('local', first + 3, 4, null, 'local-zero', null, 0);
+    add.run('unknown', first + 4, null, null, 'unknown', null, null);
+    add.run('outside', last, 10, 50, 'estimate', 'USD', 17);
+  }, false);
+  const report = await client.getAiUsage({
+    query: {
+      from: new Date(first).toISOString(),
+      to: new Date(last).toISOString(),
+      groupBy: 'profileRevision',
+    },
+  });
+  expect(report.items).toEqual([
+    {
+      id: 'local:1',
+      profileRevision: {
+        profileId: 'local',
+        name: 'Local',
+        model: defaultLocal.model,
+        revisionNumber: 1,
+      },
+      calls: 5,
+      tokens: { input: 18, output: 13, cacheRead: 0, cacheWrite: 0 },
+      missing: { input: 2, output: 3, cacheRead: 5, cacheWrite: 5 },
+      reported: [
+        { currency: 'EUR', amount: 18 },
+        { currency: 'USD', amount: 12 },
+      ],
+      estimated: [{ currency: 'USD', amount: 11 }],
+      unknownCost: 1,
+      localZero: 1,
+    },
+  ]);
+  await server.stop();
+}, 15_000);
+
+test('a route edit keeps a retry pinned to its original revision', async () => {
+  const server = await launch('seed-ai'),
+    { client } = server;
+  await chooseModels(client);
+  await server.state({ mode: 'fail-once' });
+  await connect(client, providerKey);
+  await vi.waitFor(
+    () => expect(job()).toMatchObject({ state: 'pending', attempts: 1 }),
+    { timeout: 4000 },
+  );
+  const revision = (await client.listAiRoutes({})).items[0]!.revisionId;
+  const updated = await client.updateAiRoute({
+    params: { task: 'grouping-judge' },
+    body: { profileId: 'stronger', expectedVersion: 1 },
+  });
+  expect(updated.revisionId).not.toBe(revision);
+  await server.state({ mode: 'ok' });
+  await vi.waitFor(
+    () => expect(job()).toMatchObject({ state: 'done', attempts: 2 }),
+    { timeout: 7000 },
+  );
+  expect(
+    (await server.state()).calls
+      .filter((call) => call.model)
+      .map((call) => call.model),
+  ).toEqual(['claude-haiku-4-5-20251001', 'claude-haiku-4-5-20251001']);
+  const actual = db((sql) =>
+    sql.prepare('SELECT provenance FROM fixture_ai_results').pluck().get(),
+  ) as string;
+  expect(JSON.parse(actual)).toMatchObject({ revisionId: revision });
+  expect(
+    db((sql) =>
+      sql.prepare('SELECT COUNT(*) FROM ai_job_resolutions').pluck().get(),
+    ),
+  ).toBe(1);
+  await server.stop();
+}, 15_000);
+
+test('a withdrawn retry survives a parked successor and restart before replacement setup', async () => {
+  let server = await launch('seed-ai');
+  await chooseModels(server.client);
+  await server.state({ mode: 'fail-once' });
+  const credential = await connect(server.client, providerKey);
+  await vi.waitFor(
+    () => expect(job()).toMatchObject({ state: 'pending', attempts: 1 }),
+    { timeout: 4000 },
+  );
+  await server.client.updateAiEndpoint({
+    params: { id: 'anthropic-default' },
+    body: {
+      name: 'Replacement',
+      protocol: 'anthropic-messages',
+      credentialId: null,
+      baseAddress: 'https://new.test',
+      expectedVersion: 2,
+    },
+  });
+  await vi.waitFor(
+    () => expect(job()).toMatchObject({ state: 'blocked', attempts: 0 }),
+    { timeout: 6000 },
+  );
+  expect(
+    (await server.state()).calls.filter((call) => call.model),
+  ).toHaveLength(1);
+  await server.stop();
+  server = await launch('resume-ai');
+  expect(job()).toMatchObject({ state: 'blocked', attempts: 0 });
+  await server.client.updateAiEndpoint({
+    params: { id: 'anthropic-default' },
+    body: {
+      name: 'Replacement',
+      protocol: 'anthropic-messages',
+      credentialId: credential.id,
+      baseAddress: 'https://new.test',
+      expectedVersion: 3,
+    },
+  });
+  await vi.waitFor(
+    () => expect(job()).toMatchObject({ state: 'done', attempts: 1 }),
+    { timeout: 6000 },
+  );
+  expect(
+    (await server.state()).calls
+      .filter((call) => call.model)
+      .map((call) => call.host),
+  ).toEqual(['new.test']);
+  expect(
+    db((sql) =>
+      sql.prepare('SELECT COUNT(*) FROM fixture_ai_triggers').pluck().get(),
+    ),
+  ).toBe(1);
+  await server.stop();
+}, 15_000);
+
+test('compatible loopback cannot publish after repair exhaustion, and ordinary safe retry retains its pin', async () => {
+  const server = await launch('seed-ai'),
+    { client } = server;
+  await server.state({ mode: 'invalid' });
+  const endpoint = await client.createAiEndpoint({
+    body: {
+      name: 'Local provider',
+      protocol: 'openai-compatible',
+      baseAddress: 'http://127.0.0.1:7777/v1',
+      credentialId: null,
+      allowInsecureLoopback: true,
+    },
+  });
+  const profile = await client.updateAiProfile({
+    params: { id: 'fast' },
+    body: {
+      name: 'Local fast',
+      kind: 'language',
+      model: 'fixture-chat',
+      settings: {},
+      expectedRevisionId: 'fast:1',
+      target: { kind: 'remote', endpointId: endpoint.id },
+    },
+  });
+  await vi.waitFor(
+    () => expect(job()).toMatchObject({ state: 'pending', attempts: 1 }),
+    { timeout: 4000 },
+  );
+  expect(
+    db((db) =>
+      db.prepare('SELECT COUNT(*) FROM fixture_ai_results').pluck().get(),
+    ),
+  ).toBe(0);
+  expect(
+    db((db) =>
+      db
+        .prepare('SELECT outcome FROM ai_usage ORDER BY started_at_ms')
+        .pluck()
+        .all(),
+    ),
+  ).toEqual(['invalid-output', 'invalid-output']);
+  await server.state({ mode: 'invalid-once' });
+  await vi.waitFor(
+    () => expect(job()).toMatchObject({ state: 'done', attempts: 2 }),
+    { timeout: 6500 },
+  );
+  expect(
+    (await server.state()).calls.filter((call) =>
+      call.path.endsWith('/chat/completions'),
+    ),
+  ).toHaveLength(4);
+  expect(
+    db((db) =>
+      db
+        .prepare('SELECT outcome FROM ai_usage ORDER BY started_at_ms')
+        .pluck()
+        .all(),
+    ),
+  ).toEqual(['invalid-output', 'invalid-output', 'invalid-output', 'success']);
+  const value = db((db) =>
+    db.prepare('SELECT provenance FROM fixture_ai_results').pluck().get(),
+  ) as string;
+  expect(JSON.parse(value)).toMatchObject({
+    revisionId: profile.current.id,
+    protocol: 'openai-compatible',
+  });
+  expect((await usage(client)).items[0]).toMatchObject({
+    calls: 4,
+    reported: [{ currency: 'EUR', amount: 520 }],
+    estimated: [],
+    unknownCost: 0,
+  });
+  await server.stop();
+}, 15_000);
+
+test.each([
+  ['prompt-too-long', 'ready', null],
+  ['unknown-model', 'invalid', 'model-unavailable'],
+] as const)(
+  'a provider 400 (%s) fails the attempt; only explicit model rejection invalidates readiness',
+  async (mode, status, reason) => {
+    const server = await launch('seed-ai');
+    await chooseModels(server.client);
+    await server.state({ mode });
+    await connect(server.client, providerKey);
+    await vi.waitFor(
+      () => expect(job()).toMatchObject({ state: 'pending', attempts: 1 }),
+      { timeout: 4000 },
+    );
+    const routes = (await server.client.listAiRoutes({})).items;
+    expect(routes.find((row) => row.task === 'grouping-judge')).toMatchObject({
+      status,
+      reason,
+    });
+    expect(
+      routes.find((row) => row.task === 'conversation-summary'),
+    ).toMatchObject({ status: 'ready' });
+    expect(
+      db((db) => db.prepare('SELECT outcome FROM ai_usage').pluck().all()),
+    ).toEqual(['failed']);
+    expect(
+      db((db) =>
+        db.prepare('SELECT COUNT(*) FROM fixture_ai_results').pluck().get(),
+      ),
+    ).toBe(0);
+    if (mode === 'prompt-too-long') {
+      await server.state({ mode: 'ok' });
+      await vi.waitFor(
+        () => expect(job()).toMatchObject({ state: 'done', attempts: 2 }),
+        { timeout: 6500 },
+      );
+    }
+    await server.stop();
+  },
+  15_000,
+);
+
+test('AI GETs check presence without reading credentials and isolate a Keychain failure', async () => {
+  const server = await launch(),
+    { client } = server;
+  await chooseModels(client);
+  const active = await connect(client, providerKey);
+  const spare = await client.createAiCredential({
+    body: { name: 'Spare', secret: rotatedKey },
+  });
+  const before = await server.state();
+  expect(before.secretReads).toBeGreaterThan(0); // endpoint validation actually read the active key
+  const readSettings = async () => {
+    const routes = await client.listAiRoutes({});
+    await client.listAiReadiness({});
+    await client.listAiProfiles({});
+    await client.listAiEndpoints({});
+    return { routes, credentials: await client.listAiCredentials({}) };
+  };
+  expect((await readSettings()).routes.items[0]).toMatchObject({
+    status: 'ready',
+  });
+  await server.state({ failPresenceFor: active.id });
+  const failed = await readSettings();
+  expect(failed.routes.items[0]).toMatchObject({
+    status: 'invalid',
+    reason: 'credential-unavailable',
+  });
+  expect(
+    failed.credentials.items.find((row) => row.id === active.id),
+  ).toMatchObject({ keyPresent: false, check: { status: 'invalid' } });
+  expect(
+    failed.credentials.items.find((row) => row.id === spare.id),
+  ).toMatchObject({ keyPresent: true, check: { status: 'unchecked' } });
+  await server.state({ failPresenceFor: null });
+  const restored = await readSettings();
+  expect(restored.routes.items[0]).toMatchObject({ status: 'ready' });
+  expect(
+    restored.credentials.items.find((row) => row.id === active.id),
+  ).toMatchObject({ keyPresent: true });
+  const after = await server.state();
+  expect(after.secretReads).toBe(before.secretReads);
+  expect(after.presenceChecks).toBeGreaterThan(before.presenceChecks);
+  expect(after.calls).toEqual(before.calls); // no provider probes on GET either
+  expect(after.safe).toBe(true);
+  await server.stop();
+}, 15_000);
+
+test('two profile edits preserve all three immutable revisions and their original settings', async () => {
+  const server = await launch(),
+    { client } = server;
+  const input = {
+    name: 'Versioned',
+    kind: 'language' as const,
+    model: 'claude-opus-5-5',
+    target: { kind: 'remote' as const, endpointId: 'anthropic-default' },
+    settings: {
+      effort: 'low' as const,
+      thinking: 'adaptive' as const,
+      maxOutputTokens: 100,
+    },
+  };
+  const first = await client.createAiProfile({ body: input });
+  const second = await client.updateAiProfile({
+    params: { id: first.id },
+    body: {
+      ...input,
+      expectedRevisionId: first.current.id,
+      settings: { effort: 'medium', maxOutputTokens: 200 },
+    },
+  });
+  const third = await client.updateAiProfile({
+    params: { id: first.id },
+    body: {
+      ...input,
+      expectedRevisionId: second.current.id,
+      settings: { effort: 'high', maxOutputTokens: 300 },
+    },
+  });
+  const revisions = await history(client, first.id);
+  expect(revisions.items).toEqual([
+    third.current,
+    second.current,
+    first.current,
+  ]);
+  expect(
+    revisions.items.map(({ revisionNumber, settings }) => [
+      revisionNumber,
+      settings,
+    ]),
+  ).toEqual([
+    [3, { effort: 'high', maxOutputTokens: 300 }],
+    [2, { effort: 'medium', maxOutputTokens: 200 }],
+    [1, input.settings],
+  ]);
+  await server.stop();
+}, 15_000);

@@ -1,6 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { motionStyle, type MotionStyle } from '@accomplice/contract';
-import { useSyncExternalStore } from 'react';
+import { useSyncExternalStore, type ReactNode } from 'react';
 import type { MotionPreference } from './preference.js';
 
 const labels: Record<MotionStyle, string> = {
@@ -17,12 +17,18 @@ export function Appearance({
   preference,
   reduced,
   restoreFocus,
+  section,
+  chooseSection,
+  ai,
 }: {
   open: boolean;
   setOpen: (open: boolean) => void;
   preference: MotionPreference;
   reduced: boolean;
   restoreFocus: () => void;
+  section: 'appearance' | 'ai';
+  chooseSection: (section: 'appearance' | 'ai') => void;
+  ai: ReactNode;
 }) {
   const state = useSyncExternalStore(
     preference.state.subscribe,
@@ -53,50 +59,76 @@ export function Appearance({
       <Dialog.Portal>
         <Dialog.Overlay className="appearance-overlay" />
         <Dialog.Content
-          className="appearance"
+          className={section === 'ai' ? 'appearance ai-settings' : 'appearance'}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             restoreFocus();
           }}
         >
-          <Dialog.Title>Appearance</Dialog.Title>
+          <Dialog.Title>
+            {section === 'appearance' ? 'Appearance' : 'Settings › AI'}
+          </Dialog.Title>
           <Dialog.Description>
-            Choose how rows move in Accomplice.
+            {section === 'appearance'
+              ? 'Choose how rows move in Accomplice.'
+              : 'Manage providers, task routes, and usage.'}
           </Dialog.Description>
-          {reduced && (
-            <p>
-              macOS Reduce Motion is on. Accomplice uses Calm without changing
-              your choice.
-            </p>
-          )}
-          <fieldset disabled={state.status !== 'ready'}>
-            <legend>Row motion</legend>
-            {motionStyle.options.map((choice) => (
-              <label key={choice}>
-                <input
-                  type="radio"
-                  name="motion"
-                  value={choice}
-                  checked={state.choice === choice}
-                  onChange={() => preference.choose(choice)}
-                  onClick={() => {
-                    // A checked radio can be activated without a change event.
-                    if (
-                      state.choice === choice &&
-                      state.issue === 'save-failed'
-                    )
-                      preference.choose(choice);
-                  }}
-                />
-                {labels[choice]}
-              </label>
-            ))}
-          </fieldset>
-          <p role="status">{message}</p>
-          {state.issue && state.status === 'ready' && (
-            <button type="button" onClick={preference.retry}>
-              Retry save
+          <nav aria-label="Settings sections">
+            <button
+              type="button"
+              aria-current={section === 'appearance' ? 'page' : undefined}
+              onClick={() => chooseSection('appearance')}
+            >
+              Appearance
             </button>
+            <button
+              type="button"
+              aria-current={section === 'ai' ? 'page' : undefined}
+              onClick={() => chooseSection('ai')}
+            >
+              AI
+            </button>
+          </nav>
+          {section === 'ai' ? (
+            ai
+          ) : (
+            <>
+              {reduced && (
+                <p>
+                  macOS Reduce Motion is on. Accomplice uses Calm without
+                  changing your choice.
+                </p>
+              )}
+              <fieldset disabled={state.status !== 'ready'}>
+                <legend>Row motion</legend>
+                {motionStyle.options.map((choice) => (
+                  <label key={choice}>
+                    <input
+                      type="radio"
+                      name="motion"
+                      value={choice}
+                      checked={state.choice === choice}
+                      onChange={() => preference.choose(choice)}
+                      onClick={() => {
+                        // A checked radio can be activated without a change event.
+                        if (
+                          state.choice === choice &&
+                          state.issue === 'save-failed'
+                        )
+                          preference.choose(choice);
+                      }}
+                    />
+                    {labels[choice]}
+                  </label>
+                ))}
+              </fieldset>
+              <p role="status">{message}</p>
+              {state.issue && state.status === 'ready' && (
+                <button type="button" onClick={preference.retry}>
+                  Retry save
+                </button>
+              )}
+            </>
           )}
           <Dialog.Close asChild>
             <button type="button">Done</button>

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { aiEmbeddingConflict } from './ai/index.js';
 import { errors, routes, type RouteDefinition } from './routes.js';
 import { scratchFields, scratchRank, scratchTitle } from './scratch.js';
 
@@ -145,7 +146,19 @@ export function projectOpenApi(
       const error = component(
         `${operationId}_${status}_error`,
         z.object({
-          error: z.object({ code: z.enum(codes), message: z.string() }),
+          error: codes.includes('ai_embedding_confirmation_required')
+            ? z.union([
+                z.strictObject({
+                  code: z.enum(
+                    codes.filter(
+                      (code) => code !== 'ai_embedding_confirmation_required',
+                    ),
+                  ),
+                  message: z.string(),
+                }),
+                aiEmbeddingConflict,
+              ])
+            : z.object({ code: z.enum(codes), message: z.string() }),
         }),
       );
       const outcome = (responses[status] ??= { description: 'Error reply' });

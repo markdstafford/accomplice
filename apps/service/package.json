@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@accomplice/ai": "workspace:*",
     "@accomplice/contract": "workspace:*",
     "@accomplice/jobs": "workspace:*",
     "@accomplice/properties": "workspace:*",

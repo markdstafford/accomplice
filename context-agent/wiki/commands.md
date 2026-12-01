@@ -44,7 +44,9 @@ Mac, start its runner (`~/actions-runner/run.sh`) and run
 `gh variable set MACOS_RUNNER --body self-hosted`; `gh variable delete MACOS_RUNNER`
 switches back. The repository is public, so keep fork pull request approval at
 `all_external_contributors` and stop the runner when it is not needed: a pull request
-can edit the workflow to target any registered runner.
+can edit the workflow to target any registered runner. The job skips the pnpm and cargo
+caches on a self-hosted runner: those paths are the owner's shared stores, and a cache
+save would upload them. Its logs are public and show local paths and the runner name.
 
 CI passes `--parallel=1` to every unit test command. Hosted Linux runners have two cores and
 each Vitest run already uses two workers, so Nx's default of three concurrent test tasks only

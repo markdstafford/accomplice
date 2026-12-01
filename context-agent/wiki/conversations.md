@@ -105,6 +105,18 @@ not consume progress or redispatch the same input. Changed evidence can wake
 that pending window. Each result fences only the captured read set, so a
 tail append stays unchecked without invalidating work already in flight.
 
+A unit that has no serving vector holds its own `pending_vectors` similarity
+row. It makes no pair rows or judge jobs for neighbors that are only pending,
+and it does not walk the 72-hour window: only reference and link candidates
+are prepared. Publication of that unit's vector changes its scan revision and
+runs the window scan then; the later-published side of a pair finds the pair.
+Do not put this back per pair. Every discovery page prepares up to 32 full
+pair inputs on the writer thread (about 4 ms each), and during a history
+import with no model that was units squared, ahead of `slack.history-page`
+in the same class. PR 59's CI failures were this. The window scan with ready
+vectors is still linear in the window per unit; it should come from the
+vector index, as the spec says.
+
 Query `conversation_grouping_work` for generations, admitted signals, and closed
 guard codes. `witness_budget` is a completed guard, not a provider failure.
 Unchanged startup scans do not advance its generation. `pending_vectors` waits

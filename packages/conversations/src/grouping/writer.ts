@@ -1036,6 +1036,7 @@ export class OutcomeGrouping {
       id,
       after,
       pageSize + 1,
+      vector?.status === 'ready',
     );
     for (const other of page.slice(0, pageSize)) {
       const pair = { kind: 'pair' as const, parts: pairOf(id, other) };
@@ -1044,7 +1045,7 @@ export class OutcomeGrouping {
       if (!input || input.kind !== 'prepared') continue;
       if (
         (exists && exists.revision !== input.revision) ||
-        (!exists && (input.explicit.raw.length || input.pending))
+        (!exists && input.explicit.raw.length)
       )
         this.#enqueue(tx, pair);
     }

@@ -202,6 +202,7 @@ export function candidateParts(
   self: string,
   after: string,
   limit: number,
+  similarity = true,
 ) {
   const units = new Set<string>();
   const addMessage = (message: typeof sourceMessages.$inferSelect) => {
@@ -251,20 +252,25 @@ export function candidateParts(
   for (const unit of units)
     for (const p of unitParts(db, unit))
       if (p.id > after && p.id !== self) keys.add(p.id);
-  const page = db
-    .select({ id: groupingParts.id })
-    .from(groupingParts)
-    .where(
-      and(
-        gt(groupingParts.id, after),
-        ne(groupingParts.id, self),
-        gte(groupingParts.end, side.prompt.start - tuning.similarityWindowMs),
-        lte(groupingParts.start, side.prompt.end + tuning.similarityWindowMs),
-      ),
-    )
-    .orderBy(groupingParts.id)
-    .limit(limit)
-    .all();
-  for (const row of page) keys.add(row.id);
+  // Time-window neighbors can only qualify through similarity. Without a
+  // serving vector for this part they cannot produce a signal, so don't walk
+  // them: its publication wakes this scan again.
+  if (similarity) {
+    const page = db
+      .select({ id: groupingParts.id })
+      .from(groupingParts)
+      .where(
+        and(
+          gt(groupingParts.id, after),
+          ne(groupingParts.id, self),
+          gte(groupingParts.end, side.prompt.start - tuning.similarityWindowMs),
+          lte(groupingParts.start, side.prompt.end + tuning.similarityWindowMs),
+        ),
+      )
+      .orderBy(groupingParts.id)
+      .limit(limit)
+      .all();
+    for (const row of page) keys.add(row.id);
+  }
   return [...keys].sort().slice(0, limit);
 }

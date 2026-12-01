@@ -1091,6 +1091,16 @@ function pairWorks(f: ReturnType<typeof fixture>) {
     db.select().from(groupingWork).where(eq(groupingWork.kind, 'pair')).all(),
   );
 }
+function similarityStates(f: ReturnType<typeof fixture>) {
+  return f.db.read((db) =>
+    db
+      .select({ state: groupingWork.state })
+      .from(groupingWork)
+      .where(eq(groupingWork.kind, 'similarity'))
+      .all()
+      .map(({ state }) => state),
+  );
+}
 const same = (ids: string[]) => ({
   relation: 'same',
   confidence: 'high',
@@ -1496,8 +1506,14 @@ test('vector publication resumes the 72-hour, 0.65 similarity obligation without
   f.jobs.start();
   try {
     await vi.waitFor(() =>
-      expect(pairWorks(f)).toMatchObject([{ state: 'pending_vectors' }]),
+      expect(similarityStates(f)).toEqual([
+        'pending_vectors',
+        'pending_vectors',
+      ]),
     );
+    await groupingIdle(f);
+    // Each unit holds its own obligation; no pair exists until a vector does.
+    expect(pairWorks(f)).toEqual([]);
     expect(dispatched).toBe(0);
     ready = true;
     f.db.transaction((tx) => {
@@ -1526,6 +1542,94 @@ test('vector publication resumes the 72-hour, 0.65 similarity obligation without
       },
     ]);
     expect(dispatched).toBe(1);
+  } finally {
+    await f.jobs.stop();
+  }
+});
+
+test('units waiting for vectors neither walk their 72-hour neighborhood nor queue a job per pair', async () => {
+  let ready = false,
+    position = 0,
+    neighbors = 0;
+  const f = groupingFixture(
+    scripted((_prompt, ids) => same(ids)),
+    {
+      changed: () => ++position,
+      compare: (_db, a, b) => {
+        if (a !== b) neighbors++;
+        return ready && a === b
+          ? {
+              status: 'ready',
+              score: 1,
+              space: 'test-serving',
+              versions: [1, 1],
+              support: [],
+            }
+          : { status: 'pending' };
+      },
+    },
+    (db, ref) => {
+      const account = db
+        .select()
+        .from(sourceAccounts)
+        .where(eq(sourceAccounts.identifier, ref.identifier))
+        .get();
+      return (
+        account && {
+          id: account.id,
+          kind: 'person',
+          material: ['source-account:' + account.id],
+        }
+      );
+    },
+  );
+  f.db.transaction((tx) =>
+    f.records.account(
+      tx,
+      { ...identity('person'), link: null, sourceVersion: version(1) },
+      Date.now(),
+    ),
+  );
+  const author = identity('person');
+  const units = 12;
+  const anchors: string[] = [];
+  for (let i = 0; i < units; i++) {
+    f.channel('P' + i);
+    anchors.push(f.write({ ...message('P' + i, `${i + 1}.000000`), author }));
+  }
+  const judgeJobs = () =>
+    f.db.read(
+      (db) =>
+        db.get<{ n: number }>(
+          sql`SELECT count(*) AS n FROM jobs WHERE type = 'conversations.grouping.judge'`,
+        )!.n,
+    );
+  f.jobs.start();
+  try {
+    await groupingIdle(f);
+    // Same author, same window, no explicit signal: every pair is only
+    // "pending". An import in this state must not cost units squared.
+    expect(similarityStates(f)).toEqual(
+      Array.from({ length: units }, () => 'pending_vectors'),
+    );
+    expect(neighbors).toBe(0);
+    expect(pairWorks(f)).toEqual([]);
+    expect(judgeJobs()).toBe(0);
+
+    // A published vector resumes that unit's own scan, and only that scan.
+    ready = true;
+    f.db.transaction((tx) => {
+      const row = tx.db
+        .select()
+        .from(groupingParts)
+        .where(eq(groupingParts.anchor, anchors[0]!))
+        .get()!;
+      f.conversations.grouping!.vectorChanged(tx, row.id);
+    });
+    await groupingIdle(f);
+    expect(neighbors).toBe(units - 1);
+    expect(pairWorks(f)).toEqual([]);
+    expect(judgeJobs()).toBe(0);
   } finally {
     await f.jobs.stop();
   }
@@ -2106,7 +2210,15 @@ test('live author and place-access changes only schedule discovery for affected 
         return () => ++position;
       })(),
       compare: (_db, a, b) => {
-        if (a !== b) compared++;
+        if (a === b)
+          return {
+            status: 'ready',
+            score: 1,
+            space: 'test-serving',
+            versions: [1, 1],
+            support: [],
+          };
+        compared++;
         return { status: 'none' };
       },
     },
@@ -2287,11 +2399,8 @@ test('recurrence does not resolve unrelated authors when a similarity pair is re
   f.jobs.start();
   try {
     await groupingIdle(f);
-    expect(pairWorks(f)).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ state: 'pending_vectors' }),
-      ]),
-    );
+    expect(similarityStates(f)).toContain('pending_vectors');
+    expect(pairWorks(f)).toEqual([]);
     unrelatedReads = 0;
     ready = true;
     f.db.transaction((tx) => {

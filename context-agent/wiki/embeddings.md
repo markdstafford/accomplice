@@ -11,8 +11,11 @@
   The writer owns the model directory, native runtime, similarity reads and all
   per-space writes. The HTTP process still owns AI credentials and remote calls.
   The SDK derives `GET /v1/ai/embeddings/status` from the route catalog.
-- Register input providers before calling `start()`. The service has no real unit
-  or topic provider in this slice. In the input producer's transaction call
+- Register input providers before calling `start()`. The service registers
+  readable conversation units and parts through grouping; there is no topic
+  provider yet. Grouping compares only current inputs in the serving space.
+  A serving-space change or unit publication wakes discovery without a model
+  poll. In the input producer's transaction call
   `embeddings.changed` and persist provider history at the returned log position.
   Pages and `versionAt` must prove the requested position or return unavailable.
   Use monotonic versions that include read-set and name changes. A topic rename
@@ -24,6 +27,14 @@
   Properties reports material changes in the producer transaction. The reverse
   ledger drives bounded invalidation; the provider still owns durable upsert
   obligations for inputs newly visible or supported through a different source.
+  With a unit or topic provider registered (the service registers units), every
+  material change writes an `embedding-material.changed` log entry, even before
+  any source is connected. It queues `embed.withdraw` only when some entry is
+  supported by that material; otherwise an import left one blocked job per
+  message until the embedding system started. Participant setup
+  writes four entries on a fresh install. The entry carries `viewHints: []`, so a
+  stream can replay across it. Process tests must not assume an empty log or
+  absolute positions on a fresh service; read the head first.
 - Migration `0008_local_embeddings.sql` adds the ledgers, coverage indexes, cleanup
   clock and membership triggers. Native vec0 tables are writer-created on demand
   with unambiguous UTF-16LE hex space keys. The store resolves the installed

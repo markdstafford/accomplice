@@ -84,6 +84,7 @@ export interface JobType<P = unknown> {
   retry: Retry;
   debounceMs: number;
   maxWaitMs: number;
+  timing?: (db: ReadDatabase) => { debounceMs: number; maxWaitMs: number };
   priorityClass: PriorityClass;
   /**
    * Expiry of a normal claim counts as a failed attempt. `reclaim` replays the handler

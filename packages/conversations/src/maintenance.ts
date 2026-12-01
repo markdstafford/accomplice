@@ -43,6 +43,8 @@ export class Maintenance {
       dependencies: string[],
     ) => void,
     private dirty: (tx: DatabaseTransaction) => void,
+    private unitsChanged?: (tx: DatabaseTransaction, ids: string[]) => void,
+    private seedComplete?: (tx: DatabaseTransaction) => void,
   ) {
     jobs.defineJobType({
       type: task,
@@ -196,6 +198,7 @@ export class Maintenance {
         this.invalidate,
         undefined,
         changed,
+        this.unitsChanged,
       );
     }
     if (
@@ -208,6 +211,8 @@ export class Maintenance {
         this.now(),
         this.invalidate,
         changed,
+        undefined,
+        this.unitsChanged,
       )
     )
       this.dirty(tx);
@@ -260,6 +265,7 @@ export class Maintenance {
         .where(eq(conversationMaintenance.key, key))
         .run();
       this.dirty(tx);
+      this.seedComplete?.(tx);
     }
   }
 }

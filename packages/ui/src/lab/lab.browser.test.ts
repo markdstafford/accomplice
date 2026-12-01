@@ -392,6 +392,54 @@ const buttonIn = (preview: Locator, id: string) =>
   specimen(preview, id).getByRole('button');
 const isFocused = (target: Locator) =>
   target.evaluate((el) => el === document.activeElement);
+
+test('Tab reveals the selected-row focus ring beyond the comparison edge', async () => {
+  const page = await browser.newPage({ viewport: { width: 680, height: 800 } });
+  try {
+    await page.goto(url);
+    const preview = previewFor(page, 'dark');
+    const scroller = page.getByRole('region', {
+      name: 'Light and dark comparison',
+    });
+    for (const density of ['compact', 'regular']) {
+      await page.getByLabel('Density').selectOption(density);
+      const previous = buttonIn(preview, 'row-focus');
+      const target = buttonIn(preview, 'row-selected-focus');
+      await previous.focus();
+      await scroller.evaluate((el) => {
+        el.scrollLeft = 0;
+      });
+      expect(
+        await target.evaluate(
+          (el) => el.getBoundingClientRect().right > innerWidth,
+        ),
+      ).toBe(true);
+      await page.keyboard.press('Tab');
+      await expectFocus(target);
+      await expectOutline(target);
+      expect(
+        await target.evaluate((el) => {
+          const box = el.getBoundingClientRect();
+          const scroller = el.closest('.ui-lab-scroll')!;
+          const clip = scroller.getBoundingClientRect();
+          const left = clip.left + scroller.clientLeft;
+          const right = left + scroller.clientWidth;
+          const css = getComputedStyle(el);
+          const ring =
+            parseFloat(css.outlineWidth) + parseFloat(css.outlineOffset);
+          return [
+            box.left - ring >= Math.max(left, 0) - 1,
+            box.right + ring <= Math.min(right, innerWidth) + 1,
+            box.top - ring >= -1,
+            box.bottom + ring <= innerHeight + 1,
+          ];
+        }),
+      ).toEqual([true, true, true, true]);
+    }
+  } finally {
+    await page.close();
+  }
+});
 async function expectFocus(target: Locator) {
   await expect.poll(() => isFocused(target)).toBe(true);
 }

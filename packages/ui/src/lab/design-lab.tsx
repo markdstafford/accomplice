@@ -8,7 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { CSSProperties, RefObject } from 'react';
+import type { CSSProperties, FocusEvent, RefObject } from 'react';
 import { ratio } from '../tokens/contrast.ts';
 import { pairings } from '../tokens/pairings.ts';
 import type { Foreground } from '../tokens/pairings.ts';
@@ -301,6 +301,31 @@ function Preview({
   );
 }
 
+function revealKeyboardFocus({
+  currentTarget: scroller,
+  target,
+}: FocusEvent<HTMLDivElement>) {
+  if (
+    target === scroller ||
+    !(target instanceof HTMLElement) ||
+    !scroller.contains(target) ||
+    scroller.scrollWidth <= scroller.clientWidth ||
+    !target.matches(':focus-visible')
+  )
+    return;
+
+  // Native Tab scroll can leave a partially visible control at the far edge
+  // of a horizontal scroller. Reveal the control and its ring when they fit.
+  const control = target.getBoundingClientRect();
+  const left = scroller.getBoundingClientRect().left + scroller.clientLeft;
+  const right = left + scroller.clientWidth;
+  const margin = parseFloat(getComputedStyle(target).scrollMarginLeft) || 0;
+  if (control.left - margin < left)
+    scroller.scrollLeft += control.left - margin - left;
+  else if (control.right + margin > right)
+    scroller.scrollLeft += control.right + margin - right;
+}
+
 export function DesignLab({
   close,
   headingRef,
@@ -396,6 +421,7 @@ export function DesignLab({
       <div
         ref={scroller}
         className="ui-lab-scroll"
+        onFocus={revealKeyboardFocus}
         role="region"
         aria-label="Light and dark comparison"
         tabIndex={0}

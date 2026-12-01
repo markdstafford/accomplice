@@ -390,7 +390,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `src/lab/design-lab.tsx`; `index.html`, `src/lab/main.tsx` and the UI Vite config form the
   standalone host. Each preview renders `component-gallery.tsx` using the public API, and
   `preview-toast.tsx` computes its clipped anchor outside the scroller. The lab reads computed
-  token specimens in each preview after density changes. `src/lab/lab.browser.test.ts` checks an
+  token specimens in each preview after density changes. The comparison's focus handler reveals
+  the full focused control and its outline when native Tab leaves it partly outside the horizontal
+  scrollport; CSS reserves the outline clearance for vertical focus scrolling.
+  `src/lab/lab.browser.test.ts` checks an
   independent inventory, live keyboard states, open overlays, axe, and clipped toast placement
   across both theme columns. `src/lab/font-bundle.test.ts` inspects built
   WOFF2 assets and the CSS that refers to them without starting a browser or listener.

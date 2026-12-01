@@ -8,38 +8,46 @@
   All 46 non-browser UI tests, 81 Mac tests, and 39 policy tests pass. Mac's web release guards
   exclude the gallery and lab shortcut from production and debug-mode web assets. The Mac-host
   DOM test runs three Escapes and observes focus return to the app.
-- **Pass (diagnostic):** pinned Chromium loaded the standalone build through routed assets. The
-  independent inventory, keyboard and focus checks passed in both themes and densities. Axe found
-  no violations in the full resting page or active overlay subtrees in the four surrounding
-  theme/density cases. Toast geometry and reduced motion checks passed, including scrolling,
+- **Pass (diagnostic):** all 17 browser tests passed with pinned Chromium loading the standalone
+  build through routed assets. The independent inventory, keyboard and focus checks passed in both
+  themes and densities. Axe found no violations in the full resting page or active overlay
+  subtrees in the four surrounding theme/density cases. Toast geometry and reduced motion
+  checks passed, including scrolling,
   resize, dismissal, and replacement.
 - **Unrun:** the normal loopback Playwright target and interactive standalone smoke are blocked by
-  `listen EPERM 127.0.0.1` in this sandbox. Common checks still uses the Vite loopback harness,
-  not the routed-build diagnostic.
+  `listen EPERM 127.0.0.1` in this sandbox. The local test target stopped at the suite's bind;
+  its 46 non-browser tests still passed. Common checks uses the Vite loopback harness, not the
+  routed-build diagnostic.
 - **Unrun:** native `mac:dev` with the service stopped, packaged shortcut, and Rust checks. The
-  Mac-host DOM test and release guards do not replace these checks in the native WebView.
+  `@accomplice/mac:dev` and `@accomplice/mac:rust-check` attempts both stopped at
+  `cargo: command not found`. The Mac-host DOM test and release guards do not replace these
+  checks in the native WebView.
 - **Unrun:** frozen install on the pinned toolchain. This sandbox has Node 24.22.3 rather than
-  26.13.1 and rejects pnpm's store operation lock even with the local pnpm 12.23.0 executable.
+  26.13.1; pnpm 12.23.0 stops at the engine constraint.
 - **Implementation gap:** the cache and sandbox registry access do not provide
-  `@radix-ui/react-toggle` or `@radix-ui/react-toggle-group`. The current icon toggle uses a
-  native pressed button, and segments use the installed Radix Radio Group, with single-choice
-  state and arrow navigation. Replace those internals with the specified primitives once the
-  eligible integrity-checked pins are available.
+  `@radix-ui/react-toggle` or `@radix-ui/react-toggle-group`. Both registry lookups failed
+  DNS resolution in round 2, and the npm/pnpm caches had neither package. The native pressed
+  button and Radio Group are not spec equivalents. Replace them when the registry metadata
+  and eligible integrity-checked packages are available.
 
 ### Standalone layout evidence
 
 Rounded CSS pixel measurements; offsets are relative to each preview's outer edge.
 
-| Viewport | Density | Light heading / form label / row / card | Dark heading / form label / row / card | Visual row review |
+| Viewport | Density | Light heading / form label / row / card | Dark heading / form label / row / card | Routed-build walkthrough (both previews) |
 | --- | --- | --- | --- | --- |
-| 1280×800 | compact, regular | 16 / 16 / 8 / 8 | 16 / 16 / 8 / 8 | Pass: text aligns; selection and focus are separate. |
-| 900×800 | compact, regular | 16 / 16 / 8 / 8 | 16 / 16 / 8 / 8 | Pass: state text truncates without covering chips or time. |
-| 680×800 | compact, regular | 16 / 16 / 8 / 8 | 16 / 16 / 8 / 8 | Pass: fills keep their edges; the comparison, not the page, scrolls. |
+| 1280×800 | compact, regular | 16 / 16 / 8 / 8 | 16 / 16 / 8 / 8 | Pass: text aligns, Tab focus is distinct from selection, and menus and toasts are within the viewport. |
+| 900×800 | compact, regular | 16 / 16 / 8 / 8 | 16 / 16 / 8 / 8 | Pass: state text truncates without covering chips or time; Tab order and overlay placement hold. |
+| 680×800 | compact, regular | 16 / 16 / 8 / 8 | 16 / 16 / 8 / 8 | Pass: both previews are reachable without page-wide overflow; controls and their rings come into view, and the menu and toast remain readable with the comparison offset. |
 
-Measurements and row screenshots came from the standalone build in Chromium. The first preview
-heading aligns with the toolbar at 16px. Full manual Tab/Shift+Tab flow, manual hover and press
-review, and manual inspection of every overlay after scrolling: **unrun**. The browser suite
-exercises those state transitions independently, including toast geometry at 1280px and 680px.
+Measurements and screenshots came from the standalone build in Chromium. The first preview
+heading aligns with the toolbar at 16px. The round-2 walkthrough used Tab then Shift+Tab through
+all 219 page stops (107 per preview plus five surrounding stops) at each width and density.
+It found vertically clipped outlines and partly clipped controls in the dark preview at 680px.
+After the fix, the stops reversed in the same order and every specimen's full ring fit. Observed
+primary-button hover and 1px press travel, the selected row's two rings, and readable sample
+menus and toasts in both previews and densities. The real standalone listener, an unaided
+desktop walkthrough of every overlay, and the native checks are still **unrun**.
 
 ### Component dependency pins
 

@@ -265,6 +265,7 @@ export function MacShell({
             key={connection.session?.id}
             view={view}
             list={list}
+            suspended={settingsActive}
             motion={motion}
             motionPreferenceKey={motionPreferenceKey}
             motionLayout={`${contentWidth}:${stacked ? 'stacked' : previewWidth}`}

@@ -21,24 +21,49 @@ type ChoiceMenu = {
 export function Select({
   label,
   options,
-  value: selection,
+  value,
   onValueChange,
   disabled,
-}: ChoiceMenu & { disabled?: boolean }) {
+  id,
+  name,
+  defaultValue,
+  required,
+  ref,
+  placeholder,
+}: Omit<ChoiceMenu, 'value' | 'onValueChange'> & {
+  value?: string | undefined;
+  onValueChange?: ((value: string) => void) | undefined;
+  disabled?: boolean | undefined;
+  id?: string;
+  name?: string;
+  defaultValue?: string | undefined;
+  required?: boolean;
+  ref?: React.Ref<HTMLButtonElement>;
+  placeholder?: string;
+}) {
+  const [draft, setDraft] = useState(defaultValue ?? '');
+  const selection = value ?? draft;
   const target = useOverlayTarget();
   const hints = useId();
   return (
     <SelectPrimitive.Root
       value={selection}
-      onValueChange={onValueChange}
+      onValueChange={(next) => {
+        if (value === undefined) setDraft(next);
+        onValueChange?.(next);
+      }}
       disabled={disabled}
+      name={name}
+      required={required}
     >
       <SelectPrimitive.Trigger
+        id={id}
+        ref={ref}
         aria-label={label}
         className="ac-ui-button"
         data-variant="secondary"
       >
-        <SelectPrimitive.Value />
+        <SelectPrimitive.Value placeholder={placeholder} />
         <SelectPrimitive.Icon asChild>
           <span>
             <Icon icon={ChevronDown} />

@@ -1,4 +1,6 @@
 import {
+  appearanceKeys,
+  configKeyParams,
   conversationResponseFor,
   type ConversationSelector,
   type ConversationLifecycleResponse,
@@ -156,6 +158,18 @@ interface Input {
   signal?: AbortSignal;
 }
 
+// Settings reconciles these four keys before offering an exact replay. Other
+// config keys keep the existing receipt-backed automatic retries.
+function isAppearanceWrite(id: string, params: unknown) {
+  if (id !== 'putConfig') return false;
+  const parsed = configKeyParams.safeParse(params);
+  return (
+    parsed.success &&
+    parsed.data.namespace === 'ui' &&
+    appearanceKeys.some((key) => key === parsed.data.key)
+  );
+}
+
 export function createTransport(options: ClientOptions) {
   const base = new URL(options.baseUrl);
   if (
@@ -285,6 +299,7 @@ export function createTransport(options: ClientOptions) {
                 id === 'createAiCredential' ||
                 id === 'updateAiCredential' ||
                 id === 'submitSlackTokens' ||
+                isAppearanceWrite(id, input.params) ||
                 attempt >= 3 ||
                 !isTemporary(error)
               )

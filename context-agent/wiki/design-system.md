@@ -6,7 +6,7 @@
 
 **Status:** The tokens, shared component baseline, and two-theme gallery are in `packages/ui`.
 The Mac app uses the shared base styles and opens the lab with ⌘⇧D in its development server.
-The Mac scratch shell uses the shared shell and feedback components. Existing Settings screens still use compatibility styles.
+The Mac scratch shell and Settings page use the shared shell, fields, and feedback components.
 
 ## Hard rules
 
@@ -143,7 +143,7 @@ traffic lights. Only the empty WebView drag layer opts into Tauri dragging. The 
 also shows future features: the scratch shell omits triage, view chips, chat mode, and view
 settings. Chat, View settings, and Search or ask are unavailable; the search key cap is
 decorative. The toolbar title and count come from the committed view, not the list length
-or the native window title. Settings remains a dialog in this increment.
+or the native window title. Settings reuses the toolbar with just its section title.
 
 - `ShellFrame`, `ShellToolbar`, `ViewsRegion`/`ViewsColumn`, and `ShellContent` provide the
   sunken toolbar, content grid, and overlay slots. The Mac passes in-place, overlay, and
@@ -231,6 +231,11 @@ lab in every state listed.
 | Switch, checkbox, radio | Plain label with a bordered track or mark, no outer button box. Off, on, focus, disabled. A radio uses an accent dot when selected. |
 | Segmented control | One joined control with a 4px outer radius and thin dividers. Single-selection Radix Toggle Group exposes radio semantics. Arrows move focus; Space or Enter commits. Activating the current segment keeps it selected. Selection uses the tint, body text, and weight 500; focus adds a separate outline. |
 | Form row | Label in a fixed left column, control, help or error text under the control. A "Saved" note sits in the margin beside the field so every field keeps the same edges. |
+| Settings page | Shell toolbar, section navigation, and a single scrollable column. Uses shared field edges for text, secrets, selects, checkboxes, and grouped choices. |
+| Field note | Fixed inline slot for pending, confirmed, and failed saves; optional Retry. The Saved note fades with the base motion token and does not animate under Reduce Motion. |
+| Checklist step | Open or collapsed, locally done, current sunken panel, or muted future step. Status text stays visible when collapsed. |
+| Detail list | A semantic list with no bullets or inset. The name is a ghost button with its fill 8px before the text edge; the name and detail lines share the text edge. |
+| Data table | Real headers and subtle row dividers; read-only tables scroll in their own region. Field tables share the surrounding form edges. |
 | Section label | 11px, 600, uppercase, 0.06em tracking, muted. |
 | Card, panel | Sunken, 6 or 8px radius, no border. |
 | Dialog, popover | The overlay treatment for the theme; 8px radius. Dialogs have a scrim. |
@@ -297,15 +302,43 @@ is held back (service down), the centered error state takes the banner's place.
 ## Settings pages
 
 - Page mode: the left column lists Sources, AI, Appearance, Keyboard, with "Back to app" first. The
-  toolbar title reads "Settings › Section". Content is one column, at most 680px wide, on the 16px edge.
+  toolbar title reads "Settings › Section" on the normal toolbar's vertical centerline. All five
+  left-column labels use the same row inset. Content is one column, at most 680px wide, on the 16px edge.
 - Save as you go. Text fields save on blur. Show "Saved" beside the field, then fade it. On failure show
   "Could not save" and Retry in the same place.
 - Anything that leaves the machine or cannot be quietly undone keeps an explicit button; destructive
   actions confirm in a dialog.
-- Sources: connected sources, then a checklist for the one being added. Finished steps collapse to a
+- Sources: connected sources (or one line when the loaded list is empty), then a checklist for the
+  one being added. Finished steps collapse to a
   line with a green mark; the current step is open on a sunken panel; later steps are muted. Progress
   persists, which means the service has to remember a half-finished setup. The kind picker shows sources that are not available yet as "Coming later".
-- Routing and usage are true data tables and keep a quiet row divider.
+- AI profiles and endpoints use detail lists. The name opens the editor; the lines below it are
+  read-only and align with the name.
+- Routing and usage are true data tables and keep a quiet row divider. Routing's editable field
+  column aligns with fields in the AI editors and Usage filters; stack filters above the Usage table.
+- All controls in a section share the same outer edges at a given size and density, including the secret
+  reveal button and the full segmented track. Reserve the note and Retry space beside the control on
+  wide pages. The narrow shell wraps navigation above the page and stacks labels above full-width
+  controls, with a reserved line below each save-on-change field. The motion segments stay on one line
+  at the 360px minimum window width. A section-wide outage gets one notice, not a note on every field.
+  Keep read-only table overflow within the table region.
+- Focus the Settings heading on entry and section changes. Back to app and unhandled Escape reveal
+  the live view without replaying row motion. A Select or confirmation handles Escape before the page.
+  Restore the invoker, or App settings and then the app heading when a source warning has cleared.
+  The Settings overlay target sits within the app's theme scope but outside the page scroller.
+- Confirmed theme mode, named accent, typeface and density apply to the whole app, including overlays.
+  System uses the current Latte or Macchiato scheme without a write. Inter and System change the UI
+  face; monospace content and secrets still use Fira Code.
+
+**Shipped in #51:** Settings always opens to Sources. Repeating the native Settings action while open
+leaves the section and its requests alone. Scope limits versus the target above:
+
+- Only routing, motion and the four new appearance choices show implicit save feedback. Applicable
+  text preferences saving on blur are follow-up work; text drafts, filters and secret inputs retain
+  their current triggers.
+- Slack checklist progress is local to the current Sources visit; leaving abandons it. Returning from
+  Slack or copying the manifest does not complete or verify a step. Persistent progress is #23.
+- Keyboard is a static placeholder; the keyboard shortcuts work will add the actions and rebinding.
 
 ## Chat
 
@@ -391,7 +424,7 @@ Four row-motion styles (the `ui.motion` setting) and a speed per style.
 | calm | None; the changed row carries a strong tint that fades | Same marker | Removed at once | 1800ms marker |
 
 - Speed steps multiply the base: slow 2, relaxed 1.5, normal 1, brisk 0.75, fast 0.5. Calm has no speed.
-  Appearance shows one speed control beside the style picker, acting on the selected style.
+  Appearance shows one speed control on the next field row, acting on the selected style.
 - Slide moves and arrivals use the design-system `--ease-ui-out` curve; exits ease in.
 - Lift moves ease in and out within each phase: lift off at 0–22%, travel at 22–78%, and
   land at 78–100%. Displaced rows hold until 22%, glide underneath from 22–78%, then rest.
@@ -414,7 +447,7 @@ Four row-motion styles (the `ui.motion` setting) and a speed per style.
   reflow.
 - `MotionControls` uses the shared segmented control and Select; the selected segment can be
   deliberately activated again to upgrade a legacy setting. Calm has no Speed control. Keep a
-  Select portal in the active dialog and outside its scrolling body.
+  Select portal inside the Settings theme scope and outside the page scroller. In a dialog, scope its portal to that dialog.
 
 ## The design lab
 
@@ -435,8 +468,8 @@ the listener, lab code, and lab assets.
   synthetic list with production row effects. Arrive, Move, Leave, and Reset drive both lists.
   Reset restores the fixture without playing motion or changing the local style or speeds.
   Lab-local Reduce Motion requests Calm and cannot override macOS Reduce Motion.
-- Mac compatibility styles are isolated in `@accomplice/ui/mac-compat.css`; never add new code
-  there or depend on its one-offs elsewhere.
+- Each preview has an invented Settings specimen for aligned fields, tables, checklist states,
+  save notes, and confirmations. The Mac page uses only the shared production styles.
 - Only invented data is used. Common checks run axe for both surrounding appearances and both
   densities with the two previews fixed, including the accent picker.
 

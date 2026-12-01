@@ -1,7 +1,12 @@
 import { registerLifecycleTuning } from '@accomplice/lifecycle';
 import { registerConversationTuning } from '@accomplice/conversations';
 import { backfillDays } from '@accomplice/source-slack';
-import { managerFieldLabel, motionPreference } from '@accomplice/contract';
+import {
+  appearanceKeys,
+  appearanceSchemas,
+  managerFieldLabel,
+  motionPreference,
+} from '@accomplice/contract';
 import { NamespaceRegistry, secretRef } from '@accomplice/store';
 import { z } from 'zod';
 
@@ -21,6 +26,8 @@ export function composeNamespaces(
 ): NamespaceRegistry {
   const registry = new NamespaceRegistry();
   registry.register('ui', motionPreference, 'motion');
+  for (const key of appearanceKeys)
+    registry.registerKey('ui', key, appearanceSchemas[key]);
   registry.register('slack', backfillDays, 'backfillDays');
   registry.registerKey('slack', 'managerFieldLabel', managerFieldLabel);
   registerConversationTuning(registry);

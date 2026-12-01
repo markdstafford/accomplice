@@ -402,3 +402,8 @@
   color: var(--color-text);
   font-size: var(--ui-base-size);
 }
+
+.ui-lab-settings {
+  --ac-shell-height: 420px;
+  margin-block: var(--spacing-ui-4);
+}

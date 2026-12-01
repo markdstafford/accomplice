@@ -24,7 +24,8 @@ superseded_by: null
   A shell epoch change fences health reports but never tears down a Sources action.
 
 **Constraints:** No width or health persistence, separate preview fetch, new action transport,
-or new Settings mode. The local scope and native HTTP/navigation guards are unchanged.
+or new Settings mode in #49. #51 adds a separate page mode while keeping these view and health lifetimes.
+The local scope and native HTTP/navigation guards are unchanged.
 
 **Rejected:** CSS-only breakpoints paired with separate input thresholds — the overlay could
 render in one mode but dismiss or focus as if it were in another.

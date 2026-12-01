@@ -1,8 +1,8 @@
-import * as Dialog from '@radix-ui/react-dialog';
-import { shellGeometry } from '@accomplice/ui';
+import { SettingsPage, ThemeScope, shellGeometry } from '@accomplice/ui';
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -12,9 +12,11 @@ import { ConnectionController } from './connection/controller.js';
 import { nativeClient, type NativeClient } from './connection/native.js';
 import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
 import { AiSettings } from './ai/settings.js';
+import { appearanceKeys, type AppearanceValues } from '@accomplice/contract';
 import { createClientCache } from './live/cache.js';
 import { LiveView, useLiveView } from './live/use-live-view.js';
 import { Appearance } from './motion/appearance.js';
+import { AppearancePreference } from './settings/preference.js';
 import { MotionPreference } from './motion/preference.js';
 import { effectiveMotion, useReducedMotion } from './motion/reduced-motion.js';
 import { Sources } from './sources/sources.js';
@@ -29,16 +31,23 @@ interface AppOptions {
   cache?: QueryClient;
 }
 
+const sections = ['Sources', 'AI', 'Appearance', 'Keyboard'] as const;
+type Section = (typeof sections)[number];
+const sharesMotion = (section: Section | undefined) =>
+  section === 'AI' || section === 'Appearance';
+
 type SettingsInvoker = HTMLElement | 'warning' | 'settings' | null;
 
 export function App({ fetch, native = nativeClient, cache }: AppOptions) {
   const [queries] = useState(() => cache ?? createClientCache());
-  const { view, connection, preference } = useMemo(() => {
+  const { view, connection, preference, appearance } = useMemo(() => {
     const view = new LiveView('scratch', queries);
+    const appearance = new AppearancePreference();
     return {
       view,
       connection: new ConnectionController(native, view, fetch),
-      preference: new MotionPreference(queries),
+      appearance,
+      preference: new MotionPreference(queries, undefined, appearance.read),
     };
   }, [queries, native, fetch]);
   const state = useSyncExternalStore(
@@ -46,31 +55,22 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
     connection.state.get,
   );
   const rendered = useLiveView(view, state.phase === 'ready' && state.healthy);
-  const [settings, setSettings] = useState(false);
-  const [showSources, setShowSources] = useState(false);
-  const enteringAppearance = useRef(false);
-  const [appearance, setAppearance] = useState(false);
-  const [settingsSection, setSettingsSection] = useState<'appearance' | 'ai'>(
-    'appearance',
-  );
+  const [section, setSection] = useState<Section>();
   const heading = useRef<HTMLHeadingElement>(null);
+  const settingsHeading = useRef<HTMLHeadingElement>(null);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const warningButton = useRef<HTMLButtonElement>(null);
   const warningPanel = useRef<HTMLDivElement>(null);
-  const sourcesHeading = useRef<HTMLHeadingElement>(null);
-  const restore = useRef<SettingsInvoker>(null);
-  const settingsActive = settings || appearance;
+  const restore = useRef<SettingsInvoker | undefined>(undefined);
+  const settingsActive = section !== undefined;
   const active = useRef(settingsActive);
   active.current = settingsActive;
-  const openSettings = useCallback(
-    (invoker: SettingsInvoker, sources = false) => {
-      if (active.current || activeModal()) return;
-      restore.current = invoker;
-      setShowSources(sources);
-      setSettings(true);
-    },
-    [],
-  );
+  const openSettings = useCallback((invoker: SettingsInvoker) => {
+    if (active.current || activeModal()) return;
+    active.current = true;
+    restore.current = invoker;
+    setSection('Sources');
+  }, []);
   const [previewShares, setPreviewShares] = useState<
     ReadonlyMap<string, number>
   >(() => new Map());
@@ -79,13 +79,21 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
       ? state.session
       : undefined,
     rendered.status === 'live' ? rendered.generation : undefined,
-    settings && showSources,
+    section === 'Sources',
   );
   const reduced = useReducedMotion();
   const { value } = useSyncExternalStore(
     preference.state.subscribe,
     preference.state.get,
   );
+  const fields = useSyncExternalStore(
+    appearance.state.subscribe,
+    appearance.state.get,
+  );
+  const theme = Object.fromEntries(
+    appearanceKeys.map((key) => [key, fields[key].value]),
+  ) as AppearanceValues;
+
   useEffect(() => {
     let listening = true;
     const stops: (() => void)[] = [];
@@ -121,6 +129,7 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
     const close = () => {
       connection.close();
       preference.dispose();
+      appearance.connect(undefined, false);
     };
     window.addEventListener('pagehide', close);
     connection.open();
@@ -130,25 +139,51 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
       for (const stop of stops) stop();
       close();
     };
-  }, [connection, native, openSettings, preference]);
-  useEffect(() => {
+  }, [appearance, connection, native, openSettings, preference]);
+  useLayoutEffect(() => {
+    appearance.connect(state.session, state.healthy);
     preference.connect(state.session, state.healthy);
-  }, [preference, state.session, state.healthy]);
+  }, [appearance, preference, state.session, state.healthy]);
 
-  // The Settings list hands off to the Appearance and AI dialog without
-  // restoring focus in between.
-  function openSection(section: 'appearance' | 'ai') {
-    enteringAppearance.current = true;
-    setSettings(false);
-    setSettingsSection(section);
-    setAppearance(true);
-    preference.refresh();
+  const closeSettings = useCallback(() => {
+    preference.discardFailedSave();
+    setSection(undefined);
+  }, [preference]);
+
+  function openSection(next: string) {
+    const choice = sections.find((item) => item === next);
+    if (!choice || section === choice) return;
+    if (!sharesMotion(section) && sharesMotion(choice)) preference.refresh();
+    setSection(choice);
   }
+
+  useLayoutEffect(() => {
+    if (section) focusAvailable(settingsHeading.current);
+    else if (restore.current !== undefined) restoreFocus();
+  }, [section]);
+
+  useEffect(() => {
+    if (!settingsActive) return;
+    function escape(event: KeyboardEvent) {
+      // Radix's document-level dismiss handlers are upstream of window.
+      if (
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        activeModal()
+      )
+        return;
+      event.preventDefault();
+      closeSettings();
+    }
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, [settingsActive, closeSettings]);
 
   function restoreFocus() {
     if (active.current || activeModal()) return;
     const target = restore.current;
-    restore.current = null;
+    restore.current = undefined;
     if (target === 'warning' && focusAvailable(warningButton.current)) return;
     if (target instanceof HTMLElement && focusAvailable(target)) return;
     if (
@@ -161,77 +196,60 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
 
   return (
     <QueryClientProvider client={queries}>
-      <MacShell
-        connection={state}
-        view={rendered}
-        motion={effectiveMotion(value, reduced)}
-        motionPreferenceKey={JSON.stringify([
-          value.style,
-          value.speeds.slide,
-          value.speeds.lift,
-          value.speeds.crossfade,
-          reduced,
-        ])}
-        reduced={reduced}
-        previewShare={
-          previewShares.get(view.viewId) ?? shellGeometry.previewShare
-        }
-        onPreviewShare={(share) =>
-          setPreviewShares((shares) => new Map(shares).set(view.viewId, share))
-        }
-        warning={warning?.detail}
-        settingsActive={settingsActive}
-        heading={heading}
-        settingsButton={settingsButton}
-        warningButton={warningButton}
-        warningPanel={warningPanel}
-        openSettings={() => openSettings('settings')}
-        openSources={() => openSettings('warning', true)}
-        retry={connection.retry}
-      />
-      <Dialog.Root open={settings} onOpenChange={setSettings}>
-        <Dialog.Portal>
-          <Dialog.Overlay className="appearance-overlay" />
-          <Dialog.Content
-            className="appearance"
-            aria-modal="true"
-            onOpenAutoFocus={(event) => {
-              if (showSources && sourcesHeading.current) {
-                event.preventDefault();
-                sourcesHeading.current.focus();
-              }
-            }}
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              if (enteringAppearance.current)
-                enteringAppearance.current = false;
-              else restoreFocus();
-            }}
+      <ThemeScope
+        mode={theme.themeMode}
+        accent={theme.accent}
+        density={theme.density}
+        font={theme.typeface}
+        reducedMotion={reduced}
+      >
+        <div hidden={settingsActive} inert={settingsActive}>
+          <MacShell
+            connection={state}
+            view={rendered}
+            motion={effectiveMotion(value, reduced)}
+            motionPreferenceKey={JSON.stringify([
+              value.style,
+              value.speeds.slide,
+              value.speeds.lift,
+              value.speeds.crossfade,
+              reduced,
+            ])}
+            reduced={reduced}
+            previewShare={
+              previewShares.get(view.viewId) ?? shellGeometry.previewShare
+            }
+            onPreviewShare={(share) =>
+              setPreviewShares((shares) =>
+                new Map(shares).set(view.viewId, share),
+              )
+            }
+            warning={warning?.detail}
+            settingsActive={settingsActive}
+            heading={heading}
+            settingsButton={settingsButton}
+            warningButton={warningButton}
+            warningPanel={warningPanel}
+            openSettings={() => openSettings('settings')}
+            openSources={() => openSettings('warning')}
+            retry={connection.retry}
+          />
+        </div>
+        {section && (
+          <SettingsPage
+            title={'Settings › ' + section}
+            sections={sections}
+            current={section}
+            select={openSection}
+            back={closeSettings}
+            heading={settingsHeading}
+            nativeDrag
           >
-            <Dialog.Title>Settings</Dialog.Title>
-            <Dialog.Description>
-              Manage Accomplice and your connected tools.
-            </Dialog.Description>
-            {!showSources && (
-              <>
-                <button onClick={() => setShowSources(true)}>Sources</button>
-                <button onClick={() => openSection('ai')}>AI</button>
-                <button onClick={() => openSection('appearance')}>
-                  Appearance
-                </button>
-              </>
-            )}
-            {showSources && (
-              <button onClick={() => setShowSources(false)}>
-                Back to Settings
-              </button>
-            )}
-            {showSources &&
+            {section === 'Sources' &&
               (state.healthy && state.session ? (
                 <Sources
                   key={state.session.id}
                   client={state.session.client}
-                  headingRef={sourcesHeading}
                   onSourceHealth={recordSource}
                   openSlack={() =>
                     native.openSlackSetup?.() ??
@@ -239,42 +257,32 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
                   }
                 />
               ) : (
-                <>
-                  <h2 ref={sourcesHeading} tabIndex={-1}>
-                    Sources
-                  </h2>
-                  <p role="status">
-                    Local Accomplice service is unavailable. Source status is
-                    not up to date.
-                  </p>
-                </>
+                <p role="status">
+                  Local Accomplice service is unavailable. Source status is not
+                  up to date.
+                </p>
               ))}
-            <Dialog.Close asChild>
-              <button type="button">Done</button>
-            </Dialog.Close>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
-      <Appearance
-        open={appearance}
-        setOpen={setAppearance}
-        preference={preference}
-        reduced={reduced}
-        section={settingsSection}
-        chooseSection={setSettingsSection}
-        ai={
-          appearance &&
-          settingsSection === 'ai' && (
-            <AiSettings
-              key={state.session?.id}
-              session={state.session}
-              healthy={state.phase === 'ready' && state.healthy}
-              cache={queries}
-            />
-          )
-        }
-        restoreFocus={restoreFocus}
-      />
+            {section === 'AI' && (
+              <AiSettings
+                key={state.session?.id}
+                session={state.session}
+                healthy={state.phase === 'ready' && state.healthy}
+                cache={queries}
+              />
+            )}
+            {section === 'Appearance' && (
+              <Appearance
+                appearance={appearance}
+                motion={preference}
+                reduced={reduced}
+              />
+            )}
+            {section === 'Keyboard' && (
+              <p>Keyboard shortcut settings are coming later.</p>
+            )}
+          </SettingsPage>
+        )}
+      </ThemeScope>
     </QueryClientProvider>
   );
 }

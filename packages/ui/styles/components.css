@@ -1,4 +1,5 @@
 @import './shell.css';
+@import './components/settings.css';
 
 .ac-ui-sr {
   position: absolute;
@@ -288,6 +289,23 @@
   background: var(--color-accent-tint);
   font-weight: var(--font-weight-ui-medium);
   color: var(--color-text);
+}
+
+.ac-ui-detail-list {
+  list-style: none;
+  margin: var(--spacing-ui-2) 0;
+  padding: 0;
+  overflow-wrap: anywhere;
+}
+.ac-ui-detail-list > li + li {
+  margin-block-start: var(--spacing-ui-2);
+}
+.ac-ui-detail-list > li > .ac-ui-button {
+  /* The fill begins one spacing step before the text and its detail lines. */
+  margin-inline-start: calc(-1 * var(--spacing-ui-2));
+  max-inline-size: calc(100% + var(--spacing-ui-2));
+  border: 0;
+  text-align: start;
 }
 
 .ac-ui-nav.ac-ui-button {

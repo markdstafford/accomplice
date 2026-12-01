@@ -7,7 +7,6 @@
     ".": "./src/index.ts",
     "./base.css": "./styles/base.css",
     "./theme.css": "./styles/theme.generated.css",
-    "./mac-compat.css": "./styles/mac-compat.css",
     "./lab": "./src/lab/design-lab.tsx",
     "./components.css": "./styles/components.css"
   },

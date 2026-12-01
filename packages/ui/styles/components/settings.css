@@ -1,0 +1,276 @@
+.ac-ui-theme-scope {
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--ui-typeface);
+  font-size: var(--ui-base-size);
+  font-weight: var(--font-weight-ui-normal);
+  line-height: var(--leading-ui-body);
+}
+.ac-ui-settings {
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  grid-template-columns: var(--ui-column-size) minmax(0, 1fr);
+  grid-template-rows: var(--ui-toolbar-size) minmax(0, 1fr);
+  block-size: var(--ac-shell-height, 100dvh);
+}
+.ac-ui-settings .ac-ui-shell-toolbar-content {
+  inset: 0 0 0 var(--ui-column-size);
+  grid-template-columns: minmax(0, 1fr);
+}
+.ac-ui-settings :is(.ac-ui-shell-controls, .ac-ui-shell-actions):empty {
+  display: none;
+}
+.ac-ui-settings-nav {
+  background: var(--color-bg-sunken);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--spacing-ui-1);
+  padding: var(--spacing-ui-2);
+  overflow: auto;
+}
+.ac-ui-settings-nav > button {
+  justify-content: flex-start;
+}
+.ac-ui-settings-scroll {
+  min-inline-size: 0;
+  overflow: auto;
+  scrollbar-gutter: stable;
+  container-type: inline-size;
+}
+.ac-ui-settings-content {
+  --settings-label: 128px;
+  --settings-note: 164px;
+  --settings-field-gap: var(--spacing-ui-2);
+  max-inline-size: 680px;
+  margin: var(--spacing-ui-4);
+  overflow-wrap: anywhere;
+}
+.ac-ui-settings-content :is(h2, h3, h4) {
+  font-size: var(--text-ui-heading);
+  font-weight: var(--font-weight-ui-semibold);
+}
+.ac-ui-settings-content :is(fieldset, .ac-ui-checklist) {
+  padding: 0;
+  margin: var(--spacing-ui-3) 0;
+  border: 0;
+  min-inline-size: 0;
+}
+.ac-ui-settings-content fieldset > legend {
+  font-weight: var(--font-weight-ui-semibold);
+  padding: 0;
+  margin-block-end: var(--spacing-ui-2);
+}
+.ac-ui-settings-content code,
+.ac-ui-code-excerpt {
+  font-family: var(--ui-code-typeface);
+}
+.ac-ui-settings-content .ac-ui-form-row,
+.ac-ui-settings-field {
+  display: grid;
+  grid-template-columns: var(--settings-label) minmax(0, 1fr);
+  align-items: start;
+  gap: var(--spacing-ui-1) var(--settings-field-gap);
+  margin-block: var(--spacing-ui-2);
+}
+.ac-ui-settings-content :is(.ac-ui-form-row, .ac-ui-settings-field) > label {
+  padding-block-start: var(--spacing-ui-1);
+}
+.ac-ui-settings-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--settings-note);
+  gap: var(--settings-field-gap);
+  min-inline-size: 0;
+}
+.ac-ui-settings-input,
+.ac-ui-settings-content .ac-ui-form-control {
+  min-inline-size: 0;
+}
+.ac-ui-settings-content .ac-ui-form-control {
+  padding-inline-end: calc(var(--settings-note) + var(--settings-field-gap));
+}
+.ac-ui-settings-content .ac-ui-form-message {
+  grid-column: 2;
+}
+.ac-ui-settings-content .ac-ui-form-row > .ac-ui-saved {
+  display: none;
+}
+.ac-ui-settings-input > :is(button, .ac-ui-segments, .ac-ui-choice) {
+  inline-size: 100%;
+}
+.ac-ui-settings-input > .ac-ui-segments {
+  display: flex;
+  box-sizing: border-box;
+  flex-wrap: nowrap;
+}
+.ac-ui-settings-input .ac-ui-segment {
+  flex: 1 1 auto;
+  padding-inline: var(--spacing-ui-1);
+  white-space: nowrap;
+}
+.ac-ui-settings-content .ac-ui-settings-input > [role='combobox'] {
+  justify-content: space-between;
+  text-align: start;
+}
+.ac-ui-field-note {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-ui-1);
+  min-inline-size: 0;
+  block-size: var(--ui-control-size);
+  line-height: var(--leading-ui-tight);
+  color: var(--color-text-muted);
+  font-size: var(--text-ui-small);
+}
+.ac-ui-field-note[data-feedback='failed'] {
+  color: var(--color-danger-text);
+}
+.ac-ui-field-note button {
+  flex: none;
+  white-space: nowrap;
+}
+.ac-ui-field-saved {
+  animation: ac-ui-save-fade var(--ui-motion-base) var(--ease-ui-out) 2s
+    forwards;
+}
+@keyframes ac-ui-save-fade {
+  to {
+    opacity: 0;
+  }
+}
+[data-reduced-motion='true'] .ac-ui-field-saved {
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ac-ui-field-saved {
+    animation: none;
+  }
+}
+.ac-ui-table-scroll {
+  max-inline-size: 100%;
+  overflow: auto;
+}
+.ac-ui-table-scroll .ac-ui-data-table {
+  min-inline-size: max-content;
+}
+.ac-ui-table-scroll:focus-visible {
+  outline: var(--ui-focus-width) solid var(--color-ring);
+  outline-offset: var(--ui-focus-offset);
+}
+.ac-ui-data-table {
+  border-spacing: 0;
+  inline-size: 100%;
+  text-align: start;
+}
+.ac-ui-data-table :is(th, td) {
+  text-align: start;
+  vertical-align: top;
+  padding: var(--spacing-ui-2);
+  border-block-end: 1px solid var(--color-border);
+}
+.ac-ui-data-table[data-fields='true'] {
+  table-layout: fixed;
+}
+.ac-ui-data-table[data-fields='true'] :is(th, td) {
+  padding-inline: 0;
+}
+.ac-ui-data-table[data-fields='true'] thead th:first-child {
+  inline-size: calc(var(--settings-label) + var(--settings-field-gap));
+}
+.ac-ui-data-table[data-fields='true'] tbody th {
+  padding-inline-end: var(--settings-field-gap);
+}
+.ac-ui-checklist {
+  list-style: none;
+}
+.ac-ui-checklist-step {
+  margin-block: var(--spacing-ui-2);
+}
+.ac-ui-checklist-step h3 {
+  display: inline-block;
+  margin: 0;
+}
+.ac-ui-checklist-step > span {
+  color: var(--color-text-muted);
+  font-size: var(--text-ui-small);
+}
+.ac-ui-checklist-step[data-complete='false'][data-current='false'] h3 button {
+  color: var(--color-text-muted);
+}
+.ac-ui-checklist-step[data-complete='true'] h3 span {
+  color: var(--color-ok-text);
+}
+.ac-ui-checklist-step[data-current='true'] {
+  background: var(--color-bg-sunken);
+  border-radius: var(--radius-ui-panel);
+  /* Extend the panel without moving any control's field edges. */
+  outline: var(--spacing-ui-1) solid var(--color-bg-sunken);
+}
+.ac-ui-code-excerpt {
+  max-block-size: 12rem;
+  overflow: auto;
+  padding: var(--spacing-ui-2);
+  background: var(--color-bg-sunken);
+}
+.ac-ui-settings-content [role='tablist'] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-ui-1);
+}
+.ac-ui-settings-content [role='tab'][aria-selected='true'] {
+  background: var(--color-accent-tint);
+  color: var(--color-accent-text);
+}
+
+@container (max-width: 560px) {
+  .ac-ui-settings-control {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .ac-ui-settings-control[data-feedback-slot] {
+    grid-template-rows: auto var(--ui-control-size);
+  }
+  .ac-ui-settings-control:not([data-feedback-slot]) .ac-ui-field-note {
+    display: none;
+  }
+  .ac-ui-settings-content .ac-ui-form-control {
+    padding-inline-end: 0;
+  }
+  .ac-ui-settings-content :is(.ac-ui-form-row, .ac-ui-settings-field) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ac-ui-settings-content :is(.ac-ui-form-control, .ac-ui-form-message) {
+    grid-column: 1;
+  }
+  .ac-ui-data-table[data-fields='true'],
+  .ac-ui-data-table[data-fields='true'] :is(thead, tbody, tr, th, td) {
+    display: block;
+  }
+  .ac-ui-data-table[data-fields='true'] tbody th {
+    border-block-end: 0;
+  }
+  .ac-ui-data-table[data-fields='true'] thead {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@media (max-width: 680px) {
+  .ac-ui-settings {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: var(--ui-toolbar-size) auto minmax(0, 1fr);
+  }
+  .ac-ui-settings .ac-ui-shell-toolbar-content {
+    inset-inline-start: 80px;
+  }
+  .ac-ui-settings-nav {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .ac-ui-settings-nav > .ac-ui-nav {
+    inline-size: auto;
+  }
+}

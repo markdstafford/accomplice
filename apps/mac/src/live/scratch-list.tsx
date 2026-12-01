@@ -39,6 +39,7 @@ export function ScratchList({
   motion,
   motionPreferenceKey,
   motionLayout,
+  suspended,
   list,
   onEmptyFocus,
   renderPanes,
@@ -47,6 +48,7 @@ export function ScratchList({
   motion: RowMotionPlayback;
   motionPreferenceKey: string;
   motionLayout: string;
+  suspended?: boolean;
   list: RefObject<HTMLDivElement | null>;
   onEmptyFocus: () => void;
   renderPanes: (list: ReactNode, title: string | undefined) => ReactNode;
@@ -89,6 +91,7 @@ export function ScratchList({
     previous.current = keys;
     if (selected !== active) setSelected(active);
     if (!keys.length && list.current === document.activeElement) onEmptyFocus();
+    if (suspended) restoreFocus.current = false;
     if (restoreFocus.current) {
       restoreFocus.current = false;
       if (document.activeElement === document.body) {
@@ -104,7 +107,14 @@ export function ScratchList({
         ?.scrollIntoView?.({ block: 'nearest' });
   }, [active, live, list, optionId]);
 
-  useRowMotion(live, motion, list, layer, motionLayout, motionPreferenceKey);
+  useRowMotion(
+    suspended ? undefined : live,
+    motion,
+    list,
+    layer,
+    motionLayout,
+    motionPreferenceKey,
+  );
 
   if (!live || !keys) return null;
   const empty = keys.length === 0;

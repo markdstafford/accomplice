@@ -1,6 +1,7 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import { useRef } from 'react';
 import { createRoot } from 'react-dom/client';
+import { focusAvailable } from '../shell/focus.js';
 import { DesignLab } from '@accomplice/ui/lab';
 
 function LabWindow({ close }: { close: () => void }) {
@@ -42,16 +43,10 @@ export function mountDesignLab(
     if (!container.isConnected) return;
     root.unmount();
     container.remove();
-    if (
-      previous instanceof HTMLElement &&
-      previous.isConnected &&
-      previous !== document.body
-    ) {
-      previous.focus({ preventScroll: true });
-    }
-    if (document.activeElement !== previous || previous === document.body) {
-      app.querySelector<HTMLElement>('h1')?.focus({ preventScroll: true });
-    }
+    if (!(previous instanceof HTMLElement && focusAvailable(previous)))
+      focusAvailable(
+        app.querySelector<HTMLHeadingElement>('h1:not([hidden] h1)'),
+      );
     onClose?.();
   };
   root.render(<LabWindow close={close} />);

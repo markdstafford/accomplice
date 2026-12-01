@@ -7,7 +7,6 @@ import { isClientApp, workspace } from './project-tags.mjs';
 const ui = resolve(workspace, 'packages/ui');
 const macImports = new Set([
   '@accomplice/ui/base.css',
-  '@accomplice/ui/mac-compat.css',
   '@accomplice/ui/theme.css',
   '@accomplice/ui/components.css',
 ]);

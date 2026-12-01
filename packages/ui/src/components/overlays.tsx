@@ -249,3 +249,69 @@ export function Tooltip({
     </TooltipPrimitive.Provider>
   );
 }
+
+export function Confirmation({
+  open,
+  onOpenChange,
+  title,
+  description,
+  children,
+  restoreFocus,
+  disabled,
+  confirm,
+  confirmLabel,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  description: string;
+  children?: ReactNode;
+  restoreFocus: () => void;
+  disabled?: boolean;
+  confirm: () => void;
+  confirmLabel: string;
+}) {
+  const target = useOverlayTarget();
+  return (
+    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+      {target && (
+        <DialogPrimitive.Portal container={target}>
+          <DialogPrimitive.Overlay className="ac-ui-scrim" />
+          <DialogPrimitive.Content
+            className="ac-ui-overlay ac-ui-dialog"
+            aria-modal="true"
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              restoreFocus();
+            }}
+          >
+            <div className="ac-ui-dialog-body">
+              <DialogPrimitive.Title className="ac-ui-overlay-title">
+                {title}
+              </DialogPrimitive.Title>
+              <DialogPrimitive.Description>
+                {description}
+              </DialogPrimitive.Description>
+              {children}
+              <DialogPrimitive.Close
+                className="ac-ui-button"
+                data-variant="secondary"
+              >
+                Cancel
+              </DialogPrimitive.Close>
+              <button
+                type="button"
+                className="ac-ui-button"
+                data-variant="primary"
+                disabled={disabled}
+                onClick={confirm}
+              >
+                {confirmLabel}
+              </button>
+            </div>
+          </DialogPrimitive.Content>
+        </DialogPrimitive.Portal>
+      )}
+    </DialogPrimitive.Root>
+  );
+}

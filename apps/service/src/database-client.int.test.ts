@@ -3,7 +3,11 @@ import {
   readLogHead,
   type ConfigRecord,
 } from '@accomplice/store';
-import { defaultMotionPreference, routes } from '@accomplice/contract';
+import {
+  appearanceKeys,
+  defaultMotionPreference,
+  routes,
+} from '@accomplice/contract';
 import { actionIdentity, type MutationRequest } from './actions.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -414,3 +418,91 @@ test('the emitted worker quarantines incompatible work before ready and runs hea
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test('appearance writes and receipts survive a restart of the emitted writer', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'accomplice-appearance-'));
+  const filename = join(root, 'data.sqlite');
+  const path = '/v1/config/ui';
+  const accessSecret = randomBytes(32);
+  const headers = {
+    host: 'localhost:43127',
+    authorization: 'Bearer ' + accessSecret.toString('base64url'),
+  };
+  const identities = appearanceKeys.map(() => randomUUID());
+  const values = {
+    themeMode: 'dark',
+    accent: 'teal',
+    typeface: 'system',
+    density: 'regular',
+  };
+  async function useWriter(
+    composition: 'standard' | 'development',
+    check: (app: ReturnType<typeof buildApp>) => Promise<void>,
+  ) {
+    const worker = new DatabaseWorker({ filename, composition }, () => {});
+    try {
+      await worker.ready;
+      const app = buildApp({
+        settings: readSettings({}),
+        accessSecret,
+        database: worker,
+        lifecycle: { status: 'ready' },
+        now: () => (composition === 'standard' ? 10 : 20),
+        version: 'test',
+      });
+      try {
+        await check(app);
+      } finally {
+        await app.close();
+      }
+    } finally {
+      await worker.close();
+    }
+  }
+  async function put(app: ReturnType<typeof buildApp>, i: number) {
+    const key = appearanceKeys[i]!;
+    const response = await app.inject({
+      url: path + '/' + key,
+      method: 'PUT',
+      headers: { ...headers, 'idempotency-key': identities[i]! },
+      payload: { value: values[key] },
+    });
+    expect(response.statusCode).toBe(200);
+    return response.json();
+  }
+  const committed: unknown[] = [];
+  try {
+    await useWriter('standard', async (app) => {
+      const initial = await app.inject({ url: path, headers });
+      expect(initial.statusCode).toBe(200);
+      expect(initial.json()).toEqual({ namespace: 'ui', records: [] });
+      for (const [i, key] of appearanceKeys.entries()) {
+        const saved = await put(app, i);
+        expect(saved).toMatchObject({
+          namespace: 'ui',
+          key,
+          value: values[key],
+          revision: 1,
+          updatedAtMs: 10,
+        });
+        committed.push(saved);
+      }
+    });
+    await useWriter('development', async (app) => {
+      const stored = await app.inject({ url: path, headers });
+      expect(stored.statusCode).toBe(200);
+      expect(stored.json()).toMatchObject({
+        namespace: 'ui',
+        records: expect.arrayContaining(committed),
+      });
+      expect(stored.json().records).toHaveLength(appearanceKeys.length);
+      for (const i of appearanceKeys.keys())
+        expect(await put(app, i)).toEqual(committed[i]);
+      expect((await app.inject({ url: path, headers })).json()).toEqual(
+        stored.json(),
+      );
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 15_000);

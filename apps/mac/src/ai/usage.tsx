@@ -2,6 +2,7 @@ import { useQuery, type QueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 import type { AiTask, RouteInput, RouteOutput } from '@accomplice/contract';
 import type { RestClient } from '@accomplice/sdk';
+import { Button, ChoiceField, DataTable, TextField } from '@accomplice/ui';
 import { taskLabels } from './labels.js';
 export function Usage({
   cache,
@@ -49,38 +50,33 @@ export function Usage({
         (row.missing[key] ? ' (' + row.missing[key] + ' missing)' : '');
   return (
     <>
-      <label>
-        From (UTC){' '}
-        <input
-          type="date"
-          value={from}
-          onChange={(event) => setFrom(event.target.value)}
-        />
-      </label>
-      <label>
-        Until (UTC, exclusive){' '}
-        <input
-          type="date"
-          value={to}
-          onChange={(event) => setTo(event.target.value)}
-        />
-      </label>
-      <label>
-        Group by{' '}
-        <select
-          value={groupBy}
-          onChange={(event) => setGroup(event.target.value as typeof groupBy)}
-        >
-          <option value="task">Task</option>
-          <option value="profileRevision">Profile revision</option>
-        </select>
-      </label>
+      <TextField
+        label="From (UTC)"
+        type="date"
+        value={from}
+        onChange={(event) => setFrom(event.target.value)}
+      />
+      <TextField
+        label="Until (UTC, exclusive)"
+        type="date"
+        value={to}
+        onChange={(event) => setTo(event.target.value)}
+      />
+      <ChoiceField
+        label="Group by"
+        value={groupBy}
+        onValueChange={(value) => setGroup(value as typeof groupBy)}
+        options={[
+          { value: 'task', label: 'Task' },
+          { value: 'profileRevision', label: 'Profile revision' },
+        ]}
+      />
       {!valid && <p role="status">Choose an end date after the start date.</p>}
       {valid && query.isPending && <p role="status">Loading usage…</p>}
       {query.isError && (
         <p role="status">
           Usage is unavailable.{' '}
-          <button onClick={() => void query.refetch()}>Retry usage</button>
+          <Button onClick={() => void query.refetch()}>Retry usage</Button>
         </p>
       )}
       {valid &&
@@ -89,7 +85,7 @@ export function Usage({
         (query.data.items.length === 0 ? (
           <p role="status">No calls in this period.</p>
         ) : (
-          <table aria-label="AI usage">
+          <DataTable label="AI usage">
             <thead>
               <tr>
                 {[
@@ -140,7 +136,7 @@ export function Usage({
                 </tr>
               ))}
             </tbody>
-          </table>
+          </DataTable>
         ))}
     </>
   );

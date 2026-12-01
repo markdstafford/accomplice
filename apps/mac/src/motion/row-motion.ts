@@ -141,12 +141,14 @@ export function useRowMotion(
   style: MotionStyle,
   list: RefObject<HTMLDivElement | null>,
   overlay: RefObject<HTMLDivElement | null>,
+  layout: string,
 ) {
   const effects = useRef(new Map<string, Running[]>());
   const last = useRef<{
     geometry: Map<string, Rect>;
     view: typeof view;
     style: MotionStyle;
+    layout: string;
   }>(undefined);
   useLayoutEffect(() => {
     const running = effects.current;
@@ -182,11 +184,12 @@ export function useRowMotion(
           ] as const,
       ),
     );
-    last.current = { geometry, view, style };
+    last.current = { geometry, view, style, layout };
     if (
       !prior?.view ||
       prior.view.generation !== view.generation ||
-      prior.style !== style
+      prior.style !== style ||
+      prior.layout !== layout
     ) {
       clear(effects.current);
       return;
@@ -258,5 +261,5 @@ export function useRowMotion(
       }
       if (tracks.length === 0) effects.current.delete(key);
     }
-  }, [view, style, list, overlay]);
+  }, [view, style, list, overlay, layout]);
 }

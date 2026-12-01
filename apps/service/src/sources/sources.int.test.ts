@@ -946,6 +946,12 @@ function query<T>(filename: string, sql: string, ...params: unknown[]): T[] {
 
 const historySettleTimeoutMs = 60_000;
 const historyTestTimeoutMs = historySettleTimeoutMs + 20_000;
+// The 12-place import is the largest fixture, and hosted macOS runners vary
+// widely: the same commit range took 37 s and 109 s for this test on main on
+// 2026-12-01, with every test in the file about 2.3 times slower in the second
+// run. This bounds a hung import; it is not a speed budget. The test's own
+// timeout is two of these waits plus 90 s.
+const largeImportSettleTimeoutMs = 180_000;
 const fixtureState = (description: string) => ({
   deadlineMs: 10_000,
   intervalMs: 100,
@@ -1289,7 +1295,11 @@ test('emitted service imports the 12-place workspace newest first, resumes the e
   await client.stop(true);
   workspace.places.push({ ...workspace.places[0]!, id: 'CJOINEDLATER' });
   const restarted = await launchHistory(f);
-  const finished = await waitForHistory(restarted.list, saved.id);
+  const finished = await waitForHistory(
+    restarted.list,
+    saved.id,
+    largeImportSettleTimeoutMs,
+  );
   expect(finished.health).toMatchObject({
     history: { status: 'complete' },
     live: { status: 'not-started' },
@@ -1451,11 +1461,15 @@ test('emitted service imports the 12-place workspace newest first, resumes the e
   const baselineSource = connected(
     (await fresh.request(tokens, 'POST', pair)).body,
   );
-  const baselineFinished = await waitForHistory(fresh.list, baselineSource.id);
+  const baselineFinished = await waitForHistory(
+    fresh.list,
+    baselineSource.id,
+    largeImportSettleTimeoutMs,
+  );
   expect(baselineFinished.health.history.status).toBe('complete');
   expect(normalizedRows(baseline.filename)).toEqual(afterCrashRows);
   expect(recordChanges(baseline.filename)).toEqual(afterCrashChanges);
-}, 150_000);
+}, 450_000);
 
 test('repeated invalid cursors exhaust the exact page; source restrictions and operational gaps persist across restart', async () => {
   const f = await fixture(true);

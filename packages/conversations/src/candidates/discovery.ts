@@ -252,6 +252,9 @@ export function candidateParts(
   for (const unit of units)
     for (const p of unitParts(db, unit))
       if (p.id > after && p.id !== self) keys.add(p.id);
+  // Parts reached through a reference or link. The rest are time-window
+  // neighbors, which only similarity can admit.
+  const explicit = new Set(keys);
   // Time-window neighbors can only qualify through similarity. Without a
   // serving vector for this part they cannot produce a signal, so don't walk
   // them: its publication wakes this scan again.
@@ -272,5 +275,5 @@ export function candidateParts(
       .all();
     for (const row of page) keys.add(row.id);
   }
-  return [...keys].sort().slice(0, limit);
+  return { ids: [...keys].sort().slice(0, limit), explicit };
 }

@@ -178,6 +178,8 @@ function start({
         vectors: {
           changed: (tx, id, action) =>
             embeddings.changed(tx, { kind: 'unit', id }, action),
+          near: (db, id, others, min) =>
+            embeddings.servingUnitsNear(db, id, others, min),
           compare: (db, a, b) => {
             const value = embeddings.compareServingUnits(db, a, b);
             if (value.status !== 'ready') return value;

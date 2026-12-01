@@ -113,9 +113,21 @@ runs the window scan then; the later-published side of a pair finds the pair.
 Do not put this back per pair. Every discovery page prepares up to 32 full
 pair inputs on the writer thread (about 4 ms each), and during a history
 import with no model that was units squared, ahead of `slack.history-page`
-in the same class. PR 59's CI failures were this. The window scan with ready
-vectors is still linear in the window per unit; it should come from the
-vector index, as the spec says.
+in the same class. PR 59's CI failures were this.
+
+With a ready vector, discovery screens up to 256 window neighbors per page
+through `GroupingVectors.near` (`Embeddings.servingUnitsNear`): stored serving
+vectors only, no input read, no support check. It prepares a pair input only
+for a neighbor at or above the cosine threshold, a reference or link
+candidate, or a pair that already has work, at most 32 per page. `compare`
+still confirms every hit. Measured on 150 same-author units becoming ready:
+22,350 pair inputs and 64 s without the screen, none and 1.2 s with it. The
+scan is still linear in the window, just cheap; `near` is optional so tests
+without it prepare everything.
+
+Discovery and judge jobs keep the top base priority in `normal`, above
+`slack.history-page`. Aging keeps import moving, and import-triggered work
+cannot be told from live work at enqueue.
 
 Query `conversation_grouping_work` for generations, admitted signals, and closed
 guard codes. `witness_budget` is a completed guard, not a provider failure.

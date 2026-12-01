@@ -28,8 +28,10 @@
   ledger drives bounded invalidation; the provider still owns durable upsert
   obligations for inputs newly visible or supported through a different source.
   With a unit or topic provider registered (the service registers units), every
-  material change writes an `embedding-material.changed` log entry and an
-  `embed.withdraw` job, even before any source is connected: participant setup
+  material change writes an `embedding-material.changed` log entry, even before
+  any source is connected. It queues `embed.withdraw` only when some entry is
+  supported by that material; otherwise an import left one blocked job per
+  message until the embedding system started. Participant setup
   writes four entries on a fresh install. The entry carries `viewHints: []`, so a
   stream can replay across it. Process tests must not assume an empty log or
   absolute positions on a fresh service; read the head first.

@@ -323,6 +323,11 @@ export class Embeddings {
       viewHints: [],
       data: {},
     });
+    // The job revalidates entries this material supports. With none there is
+    // nothing to do, and a later entry is checked against current support when
+    // it publishes. Before the embedding system starts these jobs only block,
+    // so an import would otherwise leave one behind per message.
+    if (!supportedEntries(tx.db, key, null, 1).length) return;
     this.jobs.enqueue(tx, {
       type: materialType,
       key: materialType + ':' + key,
@@ -373,6 +378,39 @@ export class Embeddings {
       versions: [left.version, right.version] as [number, number],
       support: [...l.support, ...r.support],
     };
+  }
+
+  /**
+   * Which of `others` have a stored serving vector scoring at least `min`
+   * against unit `id`. A screen only: it checks neither eligibility nor
+   * support, so confirm each hit with `compareServingUnits`.
+   */
+  servingUnitsNear(
+    db: ReadDatabase,
+    id: string,
+    others: readonly string[],
+    min: number,
+  ): Set<string> | undefined {
+    const space = activeSpaces(db).find((s) => s.status === 'serving');
+    if (!space || !this.#storage.vectorEnabled) return;
+    const definition = revisionById(db, space.definingRevisionId);
+    if (!definition) return;
+    const { dimension } = embeddingSettings.parse(definition.settings);
+    const read = (unit: string) => {
+      const entry = this.#storage.get(db, space.id, { kind: 'unit', id: unit });
+      return entry && this.#storage.vector(db, entry, dimension);
+    };
+    const x = read(id);
+    if (!x) return;
+    const near = new Set<string>();
+    for (const other of others) {
+      const y = read(other);
+      if (!y) continue;
+      let score = 0;
+      for (let i = 0; i < x.length; i++) score += x[i]! * y[i]!;
+      if (Math.max(-1, Math.min(1, score)) >= min) near.add(other);
+    }
+    return near;
   }
 
   similar(query: SimilarQuery) {

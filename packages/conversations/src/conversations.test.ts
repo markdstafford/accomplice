@@ -1550,11 +1550,17 @@ test('vector publication resumes the 72-hour, 0.65 similarity obligation without
 test('units waiting for vectors neither walk their 72-hour neighborhood nor queue a job per pair', async () => {
   let ready = false,
     position = 0,
-    neighbors = 0;
+    neighbors = 0,
+    close = '';
+  const screened: number[] = [];
   const f = groupingFixture(
     scripted((_prompt, ids) => same(ids)),
     {
       changed: () => ++position,
+      near: (_db, _id, others) => {
+        screened.push(others.length);
+        return new Set(others.filter((other) => other === close));
+      },
       compare: (_db, a, b) => {
         if (a !== b) neighbors++;
         return ready && a === b
@@ -1617,17 +1623,25 @@ test('units waiting for vectors neither walk their 72-hour neighborhood nor queu
     expect(judgeJobs()).toBe(0);
 
     // A published vector resumes that unit's own scan, and only that scan.
+    // Stored scores screen the window: only the neighbor at or above the
+    // threshold is prepared, not all eleven.
     ready = true;
-    f.db.transaction((tx) => {
-      const row = tx.db
-        .select()
-        .from(groupingParts)
-        .where(eq(groupingParts.anchor, anchors[0]!))
-        .get()!;
-      f.conversations.grouping!.vectorChanged(tx, row.id);
-    });
+    const partOf = (anchor: string) =>
+      f.db.read(
+        (db) =>
+          db
+            .select()
+            .from(groupingParts)
+            .where(eq(groupingParts.anchor, anchor))
+            .get()!.id,
+      );
+    close = partOf(anchors[1]!);
+    f.db.transaction((tx) =>
+      f.conversations.grouping!.vectorChanged(tx, partOf(anchors[0]!)),
+    );
     await groupingIdle(f);
-    expect(neighbors).toBe(units - 1);
+    expect(screened).toEqual([units - 1]);
+    expect(neighbors).toBe(1);
     expect(pairWorks(f)).toEqual([]);
     expect(judgeJobs()).toBe(0);
   } finally {

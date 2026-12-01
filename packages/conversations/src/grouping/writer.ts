@@ -116,6 +116,9 @@ const bucketPayload = target.extend({
     .optional(),
 });
 const pageSize = 32;
+// Window neighbors screened by stored score in one discovery page. Screening
+// is a pair of indexed reads; preparing a pair input is about 4 ms.
+const scanSize = 256;
 const scopePayload = z.strictObject({
   source: z.string(),
   author: z.string().optional(),
@@ -1028,6 +1031,7 @@ export class OutcomeGrouping {
       (cursor.success && cursor.data.revision !== scanRevision)
     )
       this.#wakePart(tx, id, false);
+    const similarity = vector?.status === 'ready';
     const page = candidateParts(
       tx.db,
       side,
@@ -1035,12 +1039,36 @@ export class OutcomeGrouping {
       viewer,
       id,
       after,
-      pageSize + 1,
-      vector?.status === 'ready',
+      scanSize + 1,
+      similarity,
     );
-    for (const other of page.slice(0, pageSize)) {
+    const slice = page.ids.slice(0, scanSize);
+    const near = similarity
+      ? this.vectors?.near?.(
+          tx.db,
+          id,
+          slice.filter((other) => !page.explicit.has(other)),
+          tuning.similarityCosine,
+        )
+      : undefined;
+    let prepared = 0;
+    let last: string | null = null;
+    let cut = false;
+    for (const other of slice) {
       const pair = { kind: 'pair' as const, parts: pairOf(id, other) };
       const exists = this.#work(tx.db, keyOf(pair));
+      // A window neighbor below the threshold, with no work yet, has no
+      // signal to admit.
+      if (!exists && near && !page.explicit.has(other) && !near.has(other)) {
+        last = other;
+        continue;
+      }
+      if (prepared === pageSize) {
+        cut = true;
+        break;
+      }
+      prepared++;
+      last = other;
       const input = this.#pairInput(tx.db, pair.parts);
       if (!input || input.kind !== 'prepared') continue;
       if (
@@ -1049,7 +1077,7 @@ export class OutcomeGrouping {
       )
         this.#enqueue(tx, pair);
     }
-    const next = page.length > pageSize ? page[pageSize - 1]! : null;
+    const next = cut || page.ids.length > scanSize ? last : null;
     tx.db
       .update(groupingWork)
       .set({

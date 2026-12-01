@@ -45,4 +45,16 @@ export interface GroupingVectors {
     action: 'upsert' | 'remove',
   ): number;
   compare(db: ReadDatabase, a: string, b: string): VectorPair;
+  /**
+   * Cheap filter for discovery: which of `others` have a stored serving vector
+   * scoring at least `min` against `id`. It reads no input and checks no
+   * support, so `compare` must still confirm each hit. Return undefined when
+   * the answer isn't available; discovery then prepares every candidate.
+   */
+  near?(
+    db: ReadDatabase,
+    id: string,
+    others: readonly string[],
+    min: number,
+  ): Set<string> | undefined;
 }

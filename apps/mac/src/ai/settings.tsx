@@ -302,7 +302,7 @@ export function AiSettings({
                           {taskLabels[task]}
                         </th>
                         <td role="cell">
-                          <SettingsControl feedback={notes[task]}>
+                          <SettingsControl feedback={notes[task] ?? null}>
                             <Select
                               label={taskLabels[task] + ' profile'}
                               value={route.profileId}

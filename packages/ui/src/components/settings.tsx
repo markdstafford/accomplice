@@ -50,9 +50,7 @@ export function SettingsPage({
           }
         />
         <nav className="ac-ui-settings-nav" aria-label="Settings sections">
-          <Button variant="ghost" onClick={back}>
-            Back to app
-          </Button>
+          <NavItem onActivate={back}>Back to app</NavItem>
           {sections.map((section) => (
             <NavItem
               key={section}
@@ -77,16 +75,16 @@ export function SettingsPage({
 }
 
 export type FieldFeedback =
-  | { kind: 'pending' | 'failed'; detail?: string; retry?: () => void }
+  | { kind: 'pending' | 'unavailable'; detail?: string }
+  | { kind: 'failed'; detail?: string; retry?: () => void }
   | { kind: 'saved'; at: number };
+
+// Null reserves room during idle states on fields that save on change.
+type FeedbackSlot = FieldFeedback | null | undefined;
 
 const savedMs = 2200;
 
-export function FieldNote({
-  feedback,
-}: {
-  feedback?: FieldFeedback | undefined;
-}) {
+export function FieldNote({ feedback }: { feedback?: FeedbackSlot }) {
   const [expired, setExpired] =
     useState<Extract<FieldFeedback, { kind: 'saved' }>['at']>();
   const saved = feedback?.kind === 'saved' ? feedback.at : undefined;
@@ -110,7 +108,8 @@ export function FieldNote({
     <div className="ac-ui-field-note" data-feedback={status}>
       <span role="status">
         {feedback?.kind === 'pending' && (feedback.detail ?? 'Saving…')}
-        {status === 'failed' && 'Could not save'}
+        {feedback?.kind === 'failed' && (feedback.detail ?? 'Could not save')}
+        {feedback?.kind === 'unavailable' && (feedback.detail ?? 'Unavailable')}
         {visible && (
           <span className="ac-ui-field-saved" key={saved}>
             Saved
@@ -131,10 +130,13 @@ export function SettingsControl({
   feedback,
 }: {
   children: ReactNode;
-  feedback?: FieldFeedback | undefined;
+  feedback?: FeedbackSlot;
 }) {
   return (
-    <div className="ac-ui-settings-control">
+    <div
+      className="ac-ui-settings-control"
+      data-feedback-slot={feedback !== undefined || undefined}
+    >
       <div className="ac-ui-settings-input">{children}</div>
       <FieldNote feedback={feedback} />
     </div>
@@ -145,7 +147,7 @@ export function ChoiceField({
   feedback,
   ...props
 }: Parameters<typeof Select>[0] & {
-  feedback?: FieldFeedback | undefined;
+  feedback?: FeedbackSlot;
 }) {
   const id = useId();
   return (

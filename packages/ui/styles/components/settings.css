@@ -15,7 +15,7 @@
   block-size: var(--ac-shell-height, 100dvh);
 }
 .ac-ui-settings .ac-ui-shell-toolbar-content {
-  inset-inline-start: var(--ui-column-size);
+  inset: 0 0 0 var(--ui-column-size);
   grid-template-columns: minmax(0, 1fr);
 }
 .ac-ui-settings :is(.ac-ui-shell-controls, .ac-ui-shell-actions):empty {
@@ -41,7 +41,7 @@
 }
 .ac-ui-settings-content {
   --settings-label: 128px;
-  --settings-note: 92px;
+  --settings-note: 164px;
   --settings-field-gap: var(--spacing-ui-2);
   max-inline-size: 680px;
   margin: var(--spacing-ui-4);
@@ -102,17 +102,24 @@
 .ac-ui-settings-input > .ac-ui-segments {
   display: flex;
   box-sizing: border-box;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 .ac-ui-settings-input .ac-ui-segment {
   flex: 1 1 auto;
+  padding-inline: var(--spacing-ui-1);
+  white-space: nowrap;
 }
 .ac-ui-settings-content .ac-ui-settings-input > [role='combobox'] {
   justify-content: space-between;
   text-align: start;
 }
 .ac-ui-field-note {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-ui-1);
   min-inline-size: 0;
+  block-size: var(--ui-control-size);
+  line-height: var(--leading-ui-tight);
   color: var(--color-text-muted);
   font-size: var(--text-ui-small);
 }
@@ -120,7 +127,8 @@
   color: var(--color-danger-text);
 }
 .ac-ui-field-note button {
-  display: block;
+  flex: none;
+  white-space: nowrap;
 }
 .ac-ui-field-saved {
   animation: ac-ui-save-fade var(--ui-motion-base) var(--ease-ui-out) 2s
@@ -215,7 +223,20 @@
   color: var(--color-accent-text);
 }
 
-@container (max-width: 460px) {
+@container (max-width: 560px) {
+  .ac-ui-settings-control {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .ac-ui-settings-control[data-feedback-slot] {
+    grid-template-rows: auto var(--ui-control-size);
+  }
+  .ac-ui-settings-control:not([data-feedback-slot]) .ac-ui-field-note {
+    display: none;
+  }
+  .ac-ui-settings-content .ac-ui-form-control {
+    padding-inline-end: 0;
+  }
   .ac-ui-settings-content :is(.ac-ui-form-row, .ac-ui-settings-field) {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -248,5 +269,8 @@
   .ac-ui-settings-nav {
     flex-direction: row;
     flex-wrap: wrap;
+  }
+  .ac-ui-settings-nav > .ac-ui-nav {
+    inline-size: auto;
   }
 }

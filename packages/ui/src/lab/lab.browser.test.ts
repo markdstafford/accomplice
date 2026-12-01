@@ -2075,7 +2075,11 @@ test('Settings specimen reserves field edges through save feedback and opens a s
             .closest('.ac-ui-settings-content')!
             .getBoundingClientRect();
           const rect = node.getBoundingClientRect();
-          return [rect.left - root.left, rect.right - root.left];
+          return [
+            rect.left - root.left,
+            rect.right - root.left,
+            rect.top - root.top,
+          ];
         });
       const original = await edges();
       for (const [action, label] of [

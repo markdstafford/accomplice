@@ -53,58 +53,83 @@ export function Appearance({
     motionFeedback?.field === 'speed' && choice.style === 'calm'
       ? 'style'
       : motionFeedback?.field;
-  const motionNote: FieldFeedback | undefined =
-    state.status === 'saving'
+  const anyAvailable = appearanceKeys.some((key) => fields[key].available);
+  const uncertain =
+    motionFeedback?.uncertain ||
+    appearanceKeys.some((key) => fields[key].intent?.stage === 'uncertain');
+  const sharedNotice =
+    state.status === 'offline'
+      ? 'Connect to Accomplice to change appearance settings.'
+      : !anyAvailable && state.status === 'loading'
+        ? 'Loading appearance settings…'
+        : !anyAvailable && state.status === 'unavailable'
+          ? 'Appearance settings are unavailable.'
+          : undefined;
+  const motionNote: FieldFeedback | undefined = sharedNotice
+    ? undefined
+    : state.status === 'saving'
       ? { kind: 'pending', detail: 'Saving motion setting…' }
-      : state.status === 'loading' && motionFeedback?.uncertain
-        ? { kind: 'pending', detail: 'Checking the save…' }
+      : state.status === 'loading'
+        ? {
+            kind: 'pending',
+            detail: motionFeedback?.uncertain
+              ? 'Checking the save…'
+              : 'Loading…',
+          }
         : state.issue ||
             (state.status === 'unavailable' && motionFeedback?.uncertain)
           ? {
               kind: 'failed',
+              ...((state.issue === 'unconfirmed' ||
+                motionFeedback?.uncertain) && { detail: 'Not confirmed' }),
               ...(state.status === 'ready' && { retry: motion.retry }),
             }
-          : motionFeedback?.saved !== undefined
-            ? { kind: 'saved', at: motionFeedback.saved }
-            : undefined;
+          : state.status === 'unavailable'
+            ? { kind: 'unavailable' }
+            : motionFeedback?.saved !== undefined
+              ? { kind: 'saved', at: motionFeedback.saved }
+              : undefined;
   return (
     <section aria-label="Appearance">
+      {sharedNotice && (
+        <p role="status">
+          {sharedNotice}
+          {uncertain && ' A change could not be confirmed.'}
+        </p>
+      )}
       <h2>Theme and layout</h2>
       {appearanceKeys.map((key) => {
         const field = fields[key];
         const stage = field.intent?.stage;
         const unresolved = stage === 'uncertain';
         const pending = stage === 'writing' || stage === 'checking';
-        const feedback: FieldFeedback | undefined = pending
-          ? { kind: 'pending' }
-          : unresolved || stage === 'failed'
-            ? {
-                kind: 'failed',
-                ...(field.available && { retry: () => appearance.retry(key) }),
-              }
-            : field.saved === undefined
-              ? undefined
-              : { kind: 'saved', at: field.saved };
+        const feedback: FieldFeedback | null = sharedNotice
+          ? null
+          : pending
+            ? { kind: 'pending' }
+            : unresolved || stage === 'failed'
+              ? {
+                  kind: 'failed',
+                  ...(unresolved && { detail: 'Not confirmed' }),
+                  ...(field.available && {
+                    retry: () => appearance.retry(key),
+                  }),
+                }
+              : !field.available
+                ? { kind: 'unavailable' }
+                : field.saved === undefined
+                  ? null
+                  : { kind: 'saved', at: field.saved };
         return (
-          <div key={key}>
-            <ChoiceField
-              label={labels[key]}
-              options={options(key)}
-              value={field.value}
-              disabled={!field.available || pending || unresolved}
-              onValueChange={(value) => appearance.choose(key, value)}
-              feedback={feedback}
-            />
-            {unresolved && (
-              <p role="status">
-                The change to {labels[key].toLowerCase()} could not be
-                confirmed.
-              </p>
-            )}
-            {!field.available && (
-              <p role="status">{labels[key]} is unavailable.</p>
-            )}
-          </div>
+          <ChoiceField
+            key={key}
+            label={labels[key]}
+            options={options(key)}
+            value={field.value}
+            disabled={!field.available || pending || unresolved}
+            onValueChange={(value) => appearance.choose(key, value)}
+            feedback={feedback}
+          />
         );
       })}
       <h2>Motion</h2>
@@ -120,25 +145,10 @@ export function Appearance({
         chooseSpeed={motion.chooseSpeed}
         disabled={state.status !== 'ready'}
         settings={{
-          style: feedbackField === 'style' ? motionNote : undefined,
+          style: feedbackField !== 'speed' ? motionNote : undefined,
           speed: feedbackField === 'speed' ? motionNote : undefined,
         }}
       />
-      <p role="status">
-        {state.status === 'loading'
-          ? 'Loading motion setting…'
-          : state.status === 'offline'
-            ? 'Connect to Accomplice to change this setting.'
-            : state.status === 'unavailable'
-              ? motionFeedback?.uncertain
-                ? 'The change could not be confirmed. The motion setting is unavailable.'
-                : 'The motion setting is unavailable.'
-              : state.issue === 'save-failed'
-                ? 'Could not save the motion setting.'
-                : state.issue === 'unconfirmed'
-                  ? 'The change could not be confirmed.'
-                  : ''}
-      </p>
     </section>
   );
 }

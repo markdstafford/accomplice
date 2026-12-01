@@ -475,6 +475,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `tokens/theme-scope.tsx` applies semantic tokens and the existing font/density attributes to the app
   and its overlays. `src/lab/settings-specimen.tsx` illustrates the pieces; the Mac
   `src/settings/browser.int.test.ts` checks the production page with a Vite fixture build.
+  `fixture.test-support.ts` supplies the same synthetic transport to that page and the Mac App unit
+  suite. Scratch projections must include an integer rank even though the generic snapshot schema
+  admits arbitrary fields; a missing rank stops the view and never enables Settings.
 - `apps/mac/src/styles.css` imports UI base and components only.
   `apps/mac/src/main.tsx` registers ⌘⇧D only under the `mac:dev` Vite gate and lazy-loads
   `src/dev/lab-host.tsx`. The host mounts a full-window Radix modal without unmounting the app.

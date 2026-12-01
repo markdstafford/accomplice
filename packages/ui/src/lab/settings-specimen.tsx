@@ -68,7 +68,7 @@ export function SettingsSpecimen({
                 options={options}
                 value={mode}
                 onValueChange={setMode}
-                feedback={feedback}
+                feedback={feedback ?? null}
                 disabled={feedback?.kind === 'pending'}
               />
               <Button onClick={() => setFeedback({ kind: 'pending' })}>

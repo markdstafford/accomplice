@@ -11,6 +11,7 @@ import {
   anotherSpace,
 } from './settings/ai.test-support.js';
 import { App } from './app.js';
+import { createSettingsFixture } from './settings/fixture.test-support.js';
 import { ScratchList } from './live/scratch-list.js';
 import type { ViewPresentation } from './live/use-live-view.js';
 import {
@@ -242,6 +243,12 @@ test('deliberately unconfigured composition without transport fails closed but s
   expect(service.start).not.toHaveBeenCalled();
   expect(service.calls).toHaveLength(0);
   expect(browserFetch).not.toHaveBeenCalled();
+  const statuses = [...settingsPage().querySelectorAll('[role="status"]')]
+    .map((note) => note.textContent?.trim())
+    .filter(Boolean);
+  expect(statuses).toEqual([
+    'Connect to Accomplice to change appearance settings.',
+  ]);
 });
 
 test.each(['invalid-port', 'conflicting-port'])(
@@ -2428,4 +2435,64 @@ test('appearance applies confirmed settings to the mounted shell and survives se
   expect(
     service.calls.filter(({ init }) => init.method === 'PUT'),
   ).toHaveLength(1);
+});
+
+test('the Settings browser fixture connects through the real client and loads each editable section', async () => {
+  const failedOnce = new Set<string>();
+  const { native, fetch, openNativeSettings } = createSettingsFixture(
+    new URLSearchParams({ scheme: 'dark', density: 'regular', font: 'system' }),
+    async (key) => {
+      const retry = failedOnce.has(key);
+      failedOnce.add(key);
+      return retry;
+    },
+  );
+  root = createRoot(host);
+  await act(async () => {
+    root!.render(<App native={native} fetch={fetch} />);
+  });
+  await tick();
+  expect(heading().textContent).toBe('Scratch view');
+  expect(options().map((option) => option.textContent)).toEqual([
+    'Invented item',
+  ]);
+
+  await act(async () => openNativeSettings());
+  await click('Slack');
+  await click('Mark app creation done');
+  await click('Mark installation done');
+  expect(passwordFields()).toHaveLength(2);
+  expect(passwordFields().every((input) => !input.matches(':disabled'))).toBe(
+    true,
+  );
+
+  await click('AI');
+  await tick(25);
+  expect(combo('Embedding profile').textContent).toBe('Local');
+  await chooseOption('Embedding profile', 'Alternate');
+  expect(combo('Embedding profile').textContent).toBe('Local');
+  expect(settingsPage().textContent).toContain('Could not save');
+  await chooseOption('Embedding profile', 'Alternate');
+  expect(combo('Embedding profile').textContent).toBe('Alternate');
+  await click('Profiles');
+  await click('Add profile');
+  expect(combo('Kind').textContent).toBe('Language');
+  await click('Endpoints and credentials');
+  await click('Add endpoint');
+  expect(combo('Protocol').disabled).toBe(false);
+  await click('Usage');
+  await tick(25);
+  expect(
+    settingsPage().querySelector('table[aria-label="AI usage"]')?.textContent,
+  ).toContain('Grouping judge');
+
+  await click('Appearance');
+  await tick();
+  expect(combo('Theme mode').textContent).toBe('Dark');
+  expect(combo('Density').textContent).toBe('Regular');
+  await chooseOption('Accent', 'Mauve');
+  expect(combo('Accent').textContent).toBe('Teal');
+  await click('Retry save');
+  expect(combo('Accent').textContent).toBe('Mauve');
+  expect(checked('slide')).toBe(true);
 });

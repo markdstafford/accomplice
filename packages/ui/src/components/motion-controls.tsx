@@ -73,11 +73,11 @@ export function MotionControls({
     <>
       <div className="ac-ui-settings-field">
         <span aria-hidden="true">Row motion</span>
-        <SettingsControl feedback={settings.style}>
+        <SettingsControl feedback={settings.style ?? null}>
           {stylePicker}
         </SettingsControl>
       </div>
-      {speed && <ChoiceField {...speed} feedback={settings.speed} />}
+      {speed && <ChoiceField {...speed} feedback={settings.speed ?? null} />}
     </>
   ) : (
     <div className="ac-ui-motion-controls">

@@ -72,7 +72,8 @@ async function open(page: Page, scheme: string, density: string, font: string) {
       '&density=' +
       density +
       '&font=' +
-      font,
+      font +
+      '&holdSaves=1',
   );
   await page.getByRole('heading', { name: 'Scratch view' }).waitFor();
 }
@@ -123,7 +124,7 @@ function measurements(page: Page) {
     const rows = await page
       .locator('.ac-ui-settings-content')
       .evaluate((content) => {
-        const start = content.getBoundingClientRect().left;
+        const column = content.getBoundingClientRect();
         return [
           ...content.querySelectorAll(
             '.ac-ui-settings-input > :first-child, .ac-ui-form-control > :first-child',
@@ -137,8 +138,9 @@ function measurements(page: Page) {
               name:
                 element.getAttribute('aria-label') ??
                 row?.querySelector('label')?.textContent,
-              left: rect.left - start,
-              right: rect.right - start,
+              left: rect.left - column.left,
+              right: rect.right - column.left,
+              top: rect.top - column.top,
             };
           });
       });
@@ -168,7 +170,58 @@ function measurements(page: Page) {
         .locator('.ac-ui-settings-scroll')
         .evaluate((node) => node.scrollWidth - node.clientWidth),
     ).toBeLessThanOrEqual(1);
+    return rows;
   };
+}
+
+async function toolbarTitleOffset(title: Locator) {
+  return title.evaluate((node) => {
+    const heading = node.getBoundingClientRect();
+    const toolbar = node
+      .closest('.ac-ui-shell-toolbar')!
+      .getBoundingClientRect();
+    return heading.top + heading.height / 2 - toolbar.top - toolbar.height / 2;
+  });
+}
+
+async function narrowAppearance(page: Page) {
+  const content = page.locator('.ac-ui-settings-content');
+  const geometry = await content.evaluate((column) => {
+    const bounds = column.getBoundingClientRect();
+    const controls = [
+      ...column.querySelectorAll('.ac-ui-settings-input > :first-child'),
+    ];
+    const track = column.querySelector('.ac-ui-segments')!;
+    return {
+      left: bounds.left,
+      edges: controls.map((node) => {
+        const rect = node.getBoundingClientRect();
+        return [rect.left - bounds.left, rect.right - bounds.right];
+      }),
+      segments: [...track.querySelectorAll('button')].map((button) => {
+        const rect = button.getBoundingClientRect();
+        return {
+          top: rect.top,
+          height: rect.height,
+          overflow: button.scrollWidth - button.clientWidth,
+        };
+      }),
+    };
+  });
+  expect(Math.abs(geometry.left - 16)).toBeLessThanOrEqual(1);
+  expect(geometry.edges).toHaveLength(6);
+  for (const [left, right] of geometry.edges) {
+    expect(Math.abs(left!)).toBeLessThanOrEqual(1);
+    expect(Math.abs(right!)).toBeLessThanOrEqual(1);
+  }
+  expect(geometry.segments).toHaveLength(4);
+  for (const { top, height, overflow } of geometry.segments) {
+    expect(Math.abs(top - geometry.segments[0]!.top)).toBeLessThanOrEqual(1);
+    expect(Math.abs(height - geometry.segments[0]!.height)).toBeLessThanOrEqual(
+      1,
+    );
+    expect(overflow).toBeLessThanOrEqual(1);
+  }
 }
 
 test.each(
@@ -185,10 +238,14 @@ test.each(
       colorScheme: scheme,
       reducedMotion: 'reduce',
     });
+    page.setDefaultTimeout(5_000);
     const measure = measurements(page);
     const font = density === 'compact' ? 'inter' : 'system';
     try {
       await open(page, scheme, density, font);
+      const appOffset = await toolbarTitleOffset(
+        page.getByRole('heading', { name: 'Scratch view' }),
+      );
       const invoker = button(page, 'App settings');
       await invoker.focus();
       await page.keyboard.press('Enter');
@@ -197,6 +254,30 @@ test.each(
           .getByRole('heading', { name: 'Settings › Sources' })
           .evaluate((node) => node === document.activeElement),
       ).toBe(true);
+      const title = page.getByRole('heading', { name: 'Settings › Sources' });
+      const settingsOffset = await toolbarTitleOffset(title);
+      expect(Math.abs(settingsOffset)).toBeLessThanOrEqual(1);
+      expect(Math.abs(settingsOffset - appOffset)).toBeLessThanOrEqual(1);
+      if (width === 1280) {
+        const navLabels = await page
+          .getByRole('navigation', { name: 'Settings sections' })
+          .locator('.ac-ui-nav-label')
+          .evaluateAll((labels) =>
+            labels.map((label) => ({
+              name: label.textContent,
+              left: label.getBoundingClientRect().left,
+            })),
+          );
+        expect(navLabels.map(({ name }) => name)).toEqual([
+          'Back to app',
+          'Sources',
+          'AI',
+          'Appearance',
+          'Keyboard',
+        ]);
+        for (const { left } of navLabels)
+          expect(Math.abs(left - 16)).toBeLessThanOrEqual(1);
+      }
       await page.keyboard.press('Tab');
       expect(
         await section(page, 'Back to app').evaluate(
@@ -217,16 +298,18 @@ test.each(
       await field(page, 'Embedding profile').waitFor();
       await measure('AI', ['Embedding profile', 'Grouping judge profile']);
       await choose(page, 'Embedding profile', 'Alternate');
-      const release = async (success: boolean) =>
-        page.evaluate(
-          (ok) =>
-            (
-              window as typeof window & {
-                finishSave?: (success: boolean) => void;
-              }
-            ).finishSave?.(ok),
-          success,
-        );
+      const release = async (success: boolean) => {
+        expect(
+          await page.evaluate((ok) => {
+            const { finishSave } = window as typeof window & {
+              finishSave?: (success: boolean) => void;
+            };
+            if (!finishSave) return false;
+            finishSave(ok);
+            return true;
+          }, success),
+        ).toBe(true);
+      };
       await page.getByText('Saving…', { exact: true }).waitFor();
       await measure('AI', ['Embedding profile']);
       await release(false);
@@ -280,6 +363,7 @@ test.each(
         'Credential',
         'Credential name',
         'Provider key',
+        'Replacement key',
       ]);
       await page
         .getByLabel('Base address', { exact: true })
@@ -297,26 +381,43 @@ test.each(
         'Row motion',
         'Speed',
       ];
-      await measure('Appearance', appearance);
-      await choose(
-        page,
-        'Density',
-        density === 'regular' ? 'Compact' : 'Regular',
-      );
-      await page.getByText('Saving…', { exact: true }).waitFor();
-      await measure('Appearance', appearance);
-      await release(false);
-      await page.getByText('Could not save', { exact: true }).waitFor();
-      await measure('Appearance', appearance);
+      const baseline = await measure('Appearance', appearance);
+      const assertAppearancePositions = async () => {
+        const current = await measure('Appearance', appearance);
+        expect(current.map(({ name }) => name)).toEqual(
+          baseline.map(({ name }) => name),
+        );
+        for (const [index, row] of current.entries())
+          expect(
+            Math.abs(row.top - baseline[index]!.top),
+            row.name,
+          ).toBeLessThanOrEqual(1);
+      };
+      const note = page
+        .locator('.ac-ui-settings-control', { has: field(page, 'Accent') })
+        .locator('.ac-ui-field-note');
       await choose(page, 'Accent', 'Mauve');
-      await page.getByText('Saving…', { exact: true }).waitFor();
+      await note.getByText('Saving…', { exact: true }).waitFor();
+      await assertAppearancePositions();
+      await release(false);
+      await note.getByText('Could not save', { exact: true }).waitFor();
+      await assertAppearancePositions();
+      await note.getByRole('button', { name: 'Retry save' }).click();
+      await note.getByText('Saving…', { exact: true }).waitFor();
+      await assertAppearancePositions();
       await release(true);
-      const saved = page.getByText('Saved', { exact: true });
+      const saved = note.getByText('Saved', { exact: true });
       await saved.waitFor();
       expect(
         await saved.evaluate((node) => getComputedStyle(node).animationName),
       ).toBe('none');
-      await measure('Appearance', appearance);
+      await assertAppearancePositions();
+      if (width === 390) {
+        await narrowAppearance(page);
+        await page.setViewportSize({ width: 360, height: 800 });
+        await narrowAppearance(page);
+        await page.setViewportSize({ width, height: 800 });
+      }
 
       const scope = page.locator('.ac-ui-theme-scope');
       expect(await scope.getAttribute('data-ui-theme')).toBe(scheme);

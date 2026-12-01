@@ -389,3 +389,8 @@ Run the focused Mac unit and browser tests with:
 ```sh
 pnpm nx run @accomplice/mac:test -- src/app.test.tsx src/settings
 ```
+
+For a manual walkthrough, run Vite from `apps/mac` with `pnpm exec vite` and open
+`/src/settings/browser.test-support.html` on its dev URL. This page uses only invented data; it
+does not connect to a service. It accepts `scheme`, `density`, and `font` query parameters.
+Without `holdSaves=1`, fixture saves settle automatically.

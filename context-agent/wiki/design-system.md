@@ -301,7 +301,8 @@ is held back (service down), the centered error state takes the banner's place.
 ## Settings pages
 
 - Page mode: the left column lists Sources, AI, Appearance, Keyboard, with "Back to app" first. The
-  toolbar title reads "Settings › Section". Content is one column, at most 680px wide, on the 16px edge.
+  toolbar title reads "Settings › Section" on the normal toolbar's vertical centerline. All five
+  left-column labels use the same row inset. Content is one column, at most 680px wide, on the 16px edge.
 - Save as you go. Text fields save on blur. Show "Saved" beside the field, then fade it. On failure show
   "Could not save" and Retry in the same place.
 - Anything that leaves the machine or cannot be quietly undone keeps an explicit button; destructive
@@ -312,9 +313,11 @@ is held back (service down), the centered error state takes the banner's place.
 - Routing and usage are true data tables and keep a quiet row divider. Routing's editable field
   column aligns with fields in the AI editors and Usage filters; stack filters above the Usage table.
 - All controls in a section share the same outer edges at a given size and density, including the secret
-  reveal button and the full segmented track. Controls and notes have independent tracks. The narrow
-  shell puts wrapping navigation above content; when the content is tight, stack labels above the
-  controls. Keep read-only table overflow within the table region.
+  reveal button and the full segmented track. Reserve the note and Retry space beside the control on
+  wide pages. The narrow shell wraps navigation above the page and stacks labels above full-width
+  controls, with a reserved line below each save-on-change field. The motion segments stay on one line
+  at the 360px minimum window width. A section-wide outage gets one notice, not a note on every field.
+  Keep read-only table overflow within the table region.
 - Focus the Settings heading on entry and section changes. Back to app and unhandled Escape reveal
   the live view without replaying row motion. A Select or confirmation handles Escape before the page.
   Restore the invoker, or App settings and then the app heading when a source warning has cleared.

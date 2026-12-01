@@ -16,13 +16,21 @@ export const ruleDetails = z.strictObject({
   ruleId: id,
   ruleVersion: versionSchema,
 });
-export const modelDetails = z.strictObject({
+const modelRoute = z.strictObject({
   task: id,
   provider: id,
   model: id,
   profileId: id,
   profileRevision: versionSchema,
 });
+export const conversationModelDetails = modelRoute.extend({
+  promptVersion: z.int().positive(),
+  messagesRead: z
+    .array(z.strictObject({ id: z.uuid(), version: versionSchema }))
+    .min(1),
+});
+export const modelDetails = z.union([modelRoute, conversationModelDetails]);
+export type ConversationModelDetails = z.infer<typeof conversationModelDetails>;
 export const userDetails = z.strictObject({
   setAt: time,
   note: z.string().optional(),
@@ -122,6 +130,7 @@ export const gateOpen = (
     elapsed >= 0 &&
     monotonic >= 0 &&
     now <= gate.validUntil &&
+    monotonic <= gate.validUntil - gate.validFrom &&
     Math.abs(elapsed - monotonic) <= 1000
   );
 };

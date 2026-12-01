@@ -64,8 +64,23 @@ export function broker(
     try {
       signal.throwIfAborted();
       if (inference.kind === 'language') {
+        const { outputLimit } = inference;
+        const settings = revision.settings;
+        const effective =
+          outputLimit !== undefined && !('dimension' in settings)
+            ? {
+                ...revision,
+                settings: {
+                  ...settings,
+                  maxOutputTokens: Math.min(
+                    settings.maxOutputTokens || outputLimit,
+                    outputLimit,
+                  ),
+                },
+              }
+            : revision;
         const value = await languageCall(
-          revision,
+          effective,
           key,
           inference.prompt,
           inference.jsonSchema,

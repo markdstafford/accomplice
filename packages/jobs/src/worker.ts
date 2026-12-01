@@ -140,6 +140,22 @@ export class Jobs {
   enqueue(tx: DatabaseTransaction, input: Enqueue): number {
     return this.#queue.enqueue(tx, input);
   }
+  hasObligation(
+    tx: DatabaseTransaction,
+    key: string,
+    includeRunning = true,
+  ): boolean {
+    return this.#queue.hasObligation(tx, key, includeRunning);
+  }
+
+  retireUnclaimed(
+    tx: DatabaseTransaction,
+    key: string,
+    blockedOnly = false,
+  ): void {
+    this.#queue.retireUnclaimed(tx, key, blockedOnly);
+  }
+
   ensureDue(
     tx: DatabaseTransaction,
     input: Enqueue,

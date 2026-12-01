@@ -22,6 +22,7 @@ import {
 } from './definitions.js';
 import {
   captureExternal,
+  conversationModelDetails,
   captureGate,
   materialGate,
   gateOpen,
@@ -41,6 +42,7 @@ import {
   versionMatches,
   versionSchema,
   type MaterialEvidence,
+  type ConversationModelDetails,
   type OriginDetails,
   type SourceDetails,
   type Support,
@@ -53,6 +55,7 @@ import {
   effectiveIdentity,
   load,
   canReadSlotMaterial,
+  computationSequence,
   pending,
   pruneUnregistered,
   reverse,
@@ -113,6 +116,8 @@ export class Properties {
   readonly #index: SearchIndex;
   readonly #now: () => number;
   readonly #handlers = new Map<string, ValueChangedHandler[]>();
+  readonly #batchMembers = new Set<string>();
+  readonly #computerMembers = new Set<string>();
   #reacting = false;
 
   constructor(
@@ -250,12 +255,123 @@ export class Properties {
       return load(db, addr).version;
     };
   }
+  /** Register an owner for model slots that are always published together. */
+  registerModelBatch(itemKind: string, names: readonly string[]) {
+    this.#definitions.assertOpen();
+    const required = new Set(names);
+    if (!required.size || required.size !== names.length)
+      throw new TypeError('Invalid model batch');
+    for (const name of required) {
+      const def = this.#definitions.get(itemKind, name);
+      if (def.origin !== 'model' || def.scope !== 'shared' || def.correctable)
+        throw new TypeError('Expected a shared model slot');
+      const key = propertyJobType(itemKind, name);
+      if (this.#batchMembers.has(key) || this.#computerMembers.has(key))
+        throw new TypeError('Duplicate model slot owner');
+    }
+    for (const name of required)
+      this.#batchMembers.add(propertyJobType(itemKind, name));
+    const addresses = (itemId: string) =>
+      [...required].map((name) => this.#addr({ itemKind, itemId }, name));
+    return {
+      notSuperseded: (db: ReadDatabase, itemId: string, sequence: number) =>
+        addresses(itemId).every(
+          (addr) => sequence > (computationSequence(db, addr) ?? 0),
+        ),
+      publish: (
+        tx: DatabaseTransaction,
+        itemId: string,
+        values: Readonly<Record<string, PublishedValue>>,
+        provenance: ConversationModelDetails,
+        evidence: readonly MaterialEvidence[],
+        sequence: number,
+        stale: boolean,
+      ) => {
+        const db = this.#writeScope(tx);
+        if (Object.keys(values).length !== required.size)
+          throw new TypeError('Incomplete model batch');
+        const details = conversationModelDetails.parse(provenance);
+        const inputs = new ReadSet();
+        for (const captured of sourceEvidenceSchema.parse(evidence)) {
+          const edge = direct(captured);
+          if (!isAccessible(db, edge) || (!stale && !versionMatches(db, edge)))
+            throw new PropertyAccessError();
+          inputs.add(edge);
+        }
+        const support = inputs.snapshot();
+        const covered = new Map(
+          support.map((edge) => [edge.materialRef, edge.observedVersion]),
+        );
+        if (
+          new Set(details.messagesRead.map(({ id }) => id)).size !==
+            details.messagesRead.length ||
+          details.messagesRead.some(
+            ({ id, version }) =>
+              covered.get(`source-message:${id}`) !== version,
+          )
+        )
+          throw new TypeError('Missing covered message version');
+        const at = this.#time();
+        // Prepare the entire batch before writing any slot or index row.
+        const prepared = addresses(itemId).map((addr) => {
+          const old = load(db, addr);
+          if (
+            !Number.isSafeInteger(sequence) ||
+            sequence <= (old.sequence ?? 0)
+          )
+            throw new TypeError('Superseded model batch');
+          if (!Object.hasOwn(values, addr.def.name))
+            throw new TypeError('Incomplete model batch');
+          const value = validateValue(addr.def, values[addr.def.name]);
+          if (!this.#requiredRefs(addr, value).every((ref) => covered.has(ref)))
+            throw new PropertyAccessError();
+          assertAcyclic(db, addr.key, support);
+          return {
+            addr,
+            old,
+            base: this.#slot(value, details, support, at, stale),
+          };
+        });
+        this.#atomic(tx, () => {
+          for (const { addr, old, base } of prepared)
+            this.#write(tx, addr, old, { ...old, sequence, base });
+        });
+      },
+    };
+  }
+
+  materialSnapshotAccessible(
+    db: ReadDatabase,
+    entries: readonly MaterialEvidence[],
+  ) {
+    return entries.every((entry) => isAccessible(db, entry));
+  }
+
+  materialSnapshotCurrent(
+    db: ReadDatabase,
+    entries: readonly MaterialEvidence[],
+  ) {
+    return entries.every((entry) => versionMatches(db, direct(entry)));
+  }
+
+  materialVisibility(db: ReadDatabase, ref: string): string | null {
+    return externalClock(db, externalRef(ref)).visibilityRef;
+  }
+
+  materialVersion(db: ReadDatabase, ref: string): number | null {
+    return externalClock(db, externalRef(ref)).currentVersion;
+  }
+
   registerComputer(registration: ComputerRegistration): void {
     this.#definitions.assertOpen();
+    const key = propertyJobType(registration.itemKind, registration.name);
+    if (this.#batchMembers.has(key))
+      throw new TypeError('Duplicate model slot owner');
     this.#computers.register(
       this.#definitions.get(registration.itemKind, registration.name),
       registration,
     );
+    this.#computerMembers.add(key);
   }
   onValueChanged(
     itemKind: string,
@@ -806,6 +922,10 @@ export class Properties {
       subjectId: itemId,
       data: { name },
       withdrawal,
+      // A partial withdrawal can leave the row visible. Force a safe
+      // resnapshot instead of dropping that continuing row until an enter.
+      requiresResnapshot:
+        withdrawal && this.#batchMembers.has(propertyJobType(itemKind, name)),
     });
     const handlers = this.#handlers.get(propertyJobType(itemKind, name));
     if (!handlers) return;

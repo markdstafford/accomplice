@@ -299,6 +299,10 @@ export class DatabaseWorker
     return (await this.#call({ op: 'source_commit', write })) as ContractReply;
   }
 
+  async advanceConversationFixtureClock(ms: number): Promise<void> {
+    await this.#call({ op: 'conversation_clock', ms });
+  }
+
   async conversationFixture(
     command: ConversationFixture,
   ): Promise<string | string[] | null> {
@@ -306,10 +310,14 @@ export class DatabaseWorker
       string | string[] | null;
   }
 
-  async conversation(address: string): Promise<ConversationRead> {
+  async conversation(
+    address: string,
+    generated = false,
+  ): Promise<ConversationRead> {
     return (await this.#call({
       op: 'conversation_read',
       address,
+      generated,
     })) as ConversationRead;
   }
 

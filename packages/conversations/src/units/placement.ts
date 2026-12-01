@@ -34,6 +34,7 @@ import {
   type Unit,
 } from './partition.js';
 import { closestMember, structuralParts } from './boundaries.js';
+import { messageRef } from '../identity/proof.js';
 import type { MessageFact } from '../visibility/facts.js';
 
 function selectPart(
@@ -147,7 +148,7 @@ export function place(
   invalidate: (tx: DatabaseTransaction, dependencies: string[]) => void,
   changed?: string,
   exclude?: string,
-): boolean {
+): false | { topology: boolean } {
   const db = tx.db;
   const key = and(
     eq(conversationNeighborhoods.sourceId, sourceId),
@@ -355,7 +356,8 @@ export function place(
   const messages = new Map(
     [...local, ...external.map(({ row }) => row)].map((m) => [m.id, m]),
   );
-  for (const edge of activeEdges(db, identityIds)) {
+  const edges = activeEdges(db, identityIds);
+  for (const edge of edges) {
     // Shared cohesion retains evidence edges until an explicit operation
     // closes them. Viewer admission separately checks every proof bundle.
     const left = edge.left.find((id) => messages.has(id));
@@ -431,5 +433,18 @@ export function place(
       set: row,
     })
     .run();
-  return revised;
+  return (
+    revised && {
+      topology:
+        changedGroups.length > 0 ||
+        tuningChanged ||
+        changedMessage?.deleted === true ||
+        (changed !== undefined &&
+          edges.some((edge) =>
+            edge.proof.some((bundle) =>
+              bundle.some((input) => input.materialRef === messageRef(changed)),
+            ),
+          )),
+    }
+  );
 }

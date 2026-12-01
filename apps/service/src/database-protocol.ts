@@ -91,6 +91,7 @@ export interface DatabaseStartup {
   slackLive?: { overlap?: number; testFaults?: true };
   /** Composition-only acceleration for synthetic emitted-worker tests. */
   slackHistoryTestSpeed?: number;
+  conversationFixtureClock?: true;
   conversationFixture?: true | 'pause-seed-after-first-place';
   syntheticParticipantDirectory?: true;
   composition: Composition;
@@ -118,7 +119,8 @@ export type SlackTestFault = 'intake-commit' | 'gap-disposition';
 export type Operation =
   | { op: 'slack_live'; command: LiveCommand }
   | { op: 'slack_test_fault'; fault: SlackTestFault; enabled: boolean }
-  | { op: 'conversation_read'; address: string }
+  | { op: 'conversation_clock'; ms: number }
+  | { op: 'conversation_read'; address: string; generated: boolean }
   | { op: 'conversation_fixture'; command: ConversationFixture }
   | { op: 'participant_list'; after: string; limit: number }
   | { op: 'participant_detail'; id: string }

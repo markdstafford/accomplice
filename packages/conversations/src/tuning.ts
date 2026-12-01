@@ -5,6 +5,8 @@ import type {
 } from '@accomplice/store';
 import { z } from 'zod';
 
+export const generatedTuning = { pauseMs: 60_000, maxWaitMs: 600_000 };
+
 const gap = z.int().positive();
 export const defaultGaps = {
   runGapMs: 45 * 60_000,

@@ -399,3 +399,24 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   Mac lint target checks its own stylesheets, and `boundary-check` checks repository-wide CSS
   and exercises the same policies on fixtures. `tools/hash-boundary-inputs.mjs` includes the
   policy scripts so policy-only changes cannot reuse cached lint results.
+
+## Generated conversation properties
+
+- `packages/conversations/src/generated/definitions.ts` registers the six model
+  slots and the two atomic publication groups. `recipe.ts` captures authorized
+  message text and evidence, bounds the serialized request, and owns the versioned
+  prompts and local Zod checks. `jobs.ts` owns debounce, seeding and the publication
+  fence; `projection.ts` maps effective Properties values to the public slots.
+- `conversations.ts` gathers CommonRecords and author changes before commit.
+  `visibility/replay.ts` reports changes to current identities. The model-batch
+  registration in `packages/properties/src/properties.ts` uses the standard slot,
+  support, withdrawal and `search.ts` FTS mechanisms.
+- `apps/service/src/database-worker.ts` connects both jobs to `AiJobs.generateStructured`;
+  the broker still performs final admission and records provider usage. The
+  `conversation-http.ts` permit, contract, and SDK select strict decoders for
+  legacy and opt-in readers. `conversation-clock.ts` is an emitted-worker synthetic
+  work clock; it never advances wall or monotonic Slack authorization.
+- `packages/conversations/src/generated/recipe.test.ts` tests wire bounds and
+  validation. `conversations.test.ts` covers fake-clock coalescing, staleness, access
+  and search. `apps/service/src/sources/sources.int.test.ts` checks the emitted
+  Slack-to-broker-to-API path. See the [operating notes](conversations.md#generated-properties).

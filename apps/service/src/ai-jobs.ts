@@ -30,7 +30,12 @@ import { z } from 'zod';
 
 type Job = JobContext['job'];
 type Inference =
-  | { kind: 'language'; prompt: string; jsonSchema: Record<string, unknown> }
+  | {
+      kind: 'language';
+      prompt: string;
+      jsonSchema: Record<string, unknown>;
+      outputLimit?: number;
+    }
   | { kind: 'embedding'; inputs: string[] };
 export type DispatchIdentity = {
   id: string;
@@ -219,13 +224,19 @@ export class AiJobs {
     schema: z.ZodType<T>,
     guards: DomainGuards,
     payload: unknown,
+    outputLimit?: number,
   ) {
     const jsonSchema = z.toJSONSchema(schema, { target: 'draft-7' });
     delete jsonSchema.$schema;
     return this.#run(
       ctx,
       task,
-      { kind: 'language', prompt: input, jsonSchema },
+      {
+        kind: 'language',
+        prompt: input,
+        jsonSchema,
+        ...(outputLimit !== undefined && { outputLimit }),
+      },
       (body) => {
         if (typeof body !== 'string') return;
         try {

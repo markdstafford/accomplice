@@ -417,12 +417,18 @@ function projectionCache(db: ReadDatabase, viewer: string): Row[] {
     }));
 }
 
+export type ProjectionChanges = (
+  changed: readonly Row[],
+  retired: readonly Row[],
+) => void;
+
 function cacheProjection(
   tx: DatabaseTransaction,
   viewer: string,
   position: number,
   permission: string,
   rows: Row[],
+  onChange?: ProjectionChanges,
 ): void {
   const db = tx.db;
   // Keep independent lineages in place, even when another lineage is dirty.
@@ -473,6 +479,11 @@ function cacheProjection(
         .values({ viewer, messageId, address: row.id, ordinal })
         .run();
   }
+  const active = new Set(changed.map((row) => row.id));
+  onChange?.(
+    changed,
+    [...existing.values()].filter((row) => !active.has(row.id)),
+  );
   const generation = { viewer, position, permission };
   db.insert(conversationProjectionGeneration)
     .values(generation)
@@ -483,7 +494,11 @@ function cacheProjection(
     .run();
 }
 
-export function project(tx: DatabaseTransaction, viewer: string): Row[] {
+export function project(
+  tx: DatabaseTransaction,
+  viewer: string,
+  onChange?: ProjectionChanges,
+): Row[] {
   const db = tx.db;
   // Cache hits are fenced by both the ordered ledger and current freshness,
   // not historical access or a time-based cached answer.
@@ -693,7 +708,7 @@ export function project(tx: DatabaseTransaction, viewer: string): Row[] {
         )
       : undefined) ??
     replay(through(suffix.length), state, viewer, readable).all();
-  cacheProjection(tx, viewer, head, permission, rows);
+  cacheProjection(tx, viewer, head, permission, rows, onChange);
   return rows;
 }
 

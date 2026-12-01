@@ -42,7 +42,8 @@ export class Maintenance {
       tx: DatabaseTransaction,
       dependencies: string[],
     ) => void,
-    private dirty: (tx: DatabaseTransaction) => void,
+    private dirty: (tx: DatabaseTransaction, topology: boolean) => void,
+    private seedReady: (tx: DatabaseTransaction) => void,
   ) {
     jobs.defineJobType({
       type: task,
@@ -198,19 +199,17 @@ export class Maintenance {
         changed,
       );
     }
-    if (
-      place(
-        tx,
-        source,
-        neighborhood,
-        tuning,
-        revision,
-        this.now(),
-        this.invalidate,
-        changed,
-      )
-    )
-      this.dirty(tx);
+    const result = place(
+      tx,
+      source,
+      neighborhood,
+      tuning,
+      revision,
+      this.now(),
+      this.invalidate,
+      changed,
+    );
+    if (result) this.dirty(tx, result.topology);
   }
 
   #step(tx: DatabaseTransaction, revision: number): void {
@@ -259,7 +258,10 @@ export class Maintenance {
         })
         .where(eq(conversationMaintenance.key, key))
         .run();
-      this.dirty(tx);
+      if (!current.seeded) {
+        this.dirty(tx, false);
+        this.seedReady(tx);
+      } else this.dirty(tx, true);
     }
   }
 }

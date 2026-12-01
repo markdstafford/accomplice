@@ -41,3 +41,19 @@ so one viewer's permitted inputs cannot overwrite another's. The rule
 Properties stores the collection evidence with the source and target evidence. The wire
 response carries readable evidence, not the collection cache's internal epochs,
 value version, or recomputation time.
+
+Generated slots are also shared and non-correctable, with model origin and the same
+viewer-row key. Their results may remain stale only while all recorded support is
+readable.
+
+| Name | Kind | Task | May be empty? |
+| --- | --- | --- | --- |
+| `title` | Text | `conversation-properties` | No |
+| `state` | Text | `conversation-properties` | No; describes the exchange, not the lifecycle state |
+| `mover` | Reference (multiple participants) | `conversation-properties` | Yes; no mover identified |
+| `outcome` | Text | `conversation-properties` | Yes; the aim, not #16's outcome status |
+| `progress` | Text | `conversation-properties` | Yes; no progress identified |
+| `summary` | Text | `conversation-summary` | No |
+
+Only set text enters FTS. Pending and computed empty do not match. The batch writer
+replaces slots, support, provenance, search projections, and invalidations together.

@@ -41,6 +41,8 @@ export const authorKey = ({ sourceId, identifier }: RecordIdentity) =>
   `author:${JSON.stringify([sourceId, identifier])}`;
 
 const kind = 'conversation';
+export const rowMaterial = (id: string) => `conversation-row:${id}`;
+export const rowItemId = (address: string) => `r-${address}`;
 const collection = (id: string) => `conversation-members:${id}`;
 const structure = (id: string) => `conversation-message-structure:${id}`;
 const ref = <T extends 'source-place' | 'participant'>(
@@ -92,7 +94,9 @@ function authorizedValue(value: PropertyValue): AuthorizedProperty {
     origin,
     details,
     support: support.filter(
-      (item) => !item.materialRef.startsWith('conversation-members:'),
+      (item) =>
+        !item.materialRef.startsWith('conversation-members:') &&
+        !item.materialRef.startsWith('conversation-row:'),
     ),
   };
   return value.state === 'set'
@@ -111,7 +115,7 @@ export class ConversationProperties {
     private properties: Properties,
     private author: AuthorLookup,
   ) {
-    properties.registerItemKind(kind, ({ itemId }) => collection(itemId));
+    properties.registerItemKind(kind, ({ itemId }) => rowMaterial(itemId));
     const base = { itemKind: kind, scope: 'shared', origin: 'rule' } as const;
     properties.defineProperty({
       ...base,
@@ -187,7 +191,9 @@ export class ConversationProperties {
     viewer: string,
     lineage: string[],
   ) {
-    const itemId = `r-${row.id}`;
+    const itemId = rowItemId(row.id);
+    this.properties.materialAccessGained(tx, [rowMaterial(itemId)]);
+    this.properties.materialChanged(tx, rowMaterial(itemId), 1);
     const target = { itemKind: kind, itemId };
     const dependencies = new Set(lineage);
     const common = new Set<string>();

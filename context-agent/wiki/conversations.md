@@ -67,3 +67,43 @@ Restart removes that connection-local trigger without changing the saved cursor.
 The intake fault trips when the writer flushes the conversation change entry;
 the test inspects rollback before the socket gap commits its own visibility
 events and jobs.
+
+## Generated properties
+
+Demo with `GET /v1/conversations/:address?properties=generated` and the same bearer,
+or use `client.getConversation({ params: { address }, query: { properties: 'generated' } })`.
+Without the query the SDK still decodes exactly the legacy row, including against an
+older service. Choices and not-found are identical for both requests. Each of the six
+slots is pending, set, or (mover, outcome, progress) explicitly empty. Only set/empty
+have model provenance. Reserve the title position and show `Pending` for an
+uncomputed slot; for empty slots use `No mover identified`,
+`No outcome identified`, or `No progress identified`. Render text literally,
+resolve mover references through the authorized participant projection, and
+show a visible `Stale` label independently of the state.
+
+The writer coalesces accepted CommonRecords changes before commit. Ordinary edits
+find rows by projected membership; topology changes use the replay projection's
+current-row deltas. Two normal-priority jobs use the same row input clock and independent
+accepted sequences. Each has a 60-second pause, a ten-minute cap, and at most one
+successor window. Upgrade seeding pages through current projected identities; it
+preserves existing pending and blocked jobs and never evaluates saved redirects.
+
+`conversation-members:` is deliberately expendable rule-cache evidence.
+`conversation-row:` binds generated results to a continuing viewer identity and
+advances freshness for changes even to omitted messages. Source-wide
+`conversation-source-access:`, place visibility, and actual recipe evidence fence
+access separately. A missed gate deadline suppresses reads and dispatch immediately;
+the writer clears prior source-wide support before reopening. Membership moves with
+unchanged access leave continuing results stale; source deletion and access loss
+withdraw dependent slots and FTS rows instead.
+
+Only actual prompt excerpts appear in ordered `messagesRead`; other support may
+include an authorized place, participant projection, or grouping proof. Prompts and
+provider response text are not job payloads or live events. Current live providers
+receive identifier-only invalidations; a model withdrawal forces a safe resnapshot
+so a consumer discards its previous copy before reading any current projection.
+
+The emitted fixture proves routing, request shape, validation, and persistence,
+not model quality. On a configured service, review synthetic decision,
+unresolved, and link-only exchanges separately: check the summary for missing
+asks/open points and invented decisions or claims about external work.

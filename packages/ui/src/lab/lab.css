@@ -258,7 +258,9 @@
   align-items: end;
 }
 
-[aria-label='Row motion specimen'] > .ac-ui-row-list {
+.ui-lab-motion-specimen > .ac-ui-row-list {
+  /* The heading keeps the 16px text edge; the rows use the 8px fill edge. */
+  margin-inline: calc(-1 * var(--spacing-ui-4));
   block-size: calc(4 * var(--ui-row-size) + 3 * var(--spacing-ui-1));
 }
 

@@ -412,8 +412,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   export. `components/shell.tsx` and `styles/shell.css` own shell sizing, pointer-captured
   separators, the toolbar and pane slots; `display.tsx` shares row presentation between button
   rows and listbox options. `motion-controls.tsx` shares the choice labels and controls.
-  `row-motion.ts` plans duration and keyframes; `row-effects.ts` measures committed slots and owns
-  Web Animations, stacking, and content-free effect lifetime. Shell CSS supplies the semantic
+  `row-motion.ts` plans duration, easing, and keyframes; `row-effects.ts` measures committed slots
+  and samples the previous transform before replacing an in-flight move. It owns Web Animations,
+  stacking, and content-free effect lifetime. Shell CSS supplies the semantic
   fills and non-interactive layers. View, generation, layout, or playback changes reset without
   motion. A withdrawal cancels a row's tracks without a departure or withdrawal-only reflow.
   `src/index.ts` exposes the shared controls and renderer without importing the lab or service
@@ -422,7 +423,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `src/lab/design-lab.tsx`; `index.html`, `src/lab/main.tsx` and the UI Vite config form the
   standalone host. Each preview renders `component-gallery.tsx`, `shell-specimen.tsx`, and
   `motion-specimen.tsx` using the public API. One set of local style and speed choices and
-  fixture actions drives both motion previews. The separate full-size disclosure uses the same shell specimen in a fixed
+  fixture actions drives both motion previews. The motion lists keep the 8px fill edge and are not
+  separate landmarks. Browser keyboard checks wait for Radix Select's deferred option focus before
+  pressing Enter. The separate full-size disclosure uses the same shell specimen in a fixed
   1280×800 compact viewport; the browser test measures pane offsets there. `preview-toast.tsx`
   computes its clipped anchor outside the scroller. The lab reads computed
   token specimens in each preview after density changes. The comparison's focus handler reveals

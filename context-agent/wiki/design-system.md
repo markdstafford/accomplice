@@ -387,18 +387,27 @@ Four row-motion styles (the `ui.motion` setting) and a speed per style.
 | --- | --- | --- | --- | --- |
 | slide | Glide to the new place | Slide in from the left with a fade | Slide out to the right with a fade | 280ms |
 | lift | The changed row grows 2% and gains a shadow, travels over the others, lands; displaced rows slide underneath | Lands from slightly enlarged | Lifts and fades | 1000ms |
-| crossfade | Fade out at the old place while fading in at the new | Fade in | Fade out | 360ms |
+| crossfade | Fade out at the changed row’s old place while fading in at the new; displaced rows only fade in | Fade in | Fade out | 360ms |
 | calm | None; the changed row carries a strong tint that fades | Same marker | Removed at once | 1800ms marker |
 
 - Speed steps multiply the base: slow 2, relaxed 1.5, normal 1, brisk 0.75, fast 0.5. Calm has no speed.
   Appearance shows one speed control beside the style picker, acting on the selected style.
+- Slide moves and arrivals use the design-system `--ease-ui-out` curve; exits ease in.
+- Lift moves ease in and out within each phase: lift off at 0–22%, travel at 22–78%, and
+  land at 78–100%. Displaced rows hold until 22%, glide underneath from 22–78%, then rest.
+  The planner eases the keyframe intervals so those percentages are elapsed time. Arrivals ease
+  in and out over 60% of the selected Lift duration; departures ease in and out over the full duration.
+- Crossfade eases in on the new row and eases out on the old silhouette. Only a rank-changing move
+  or ordinary departure creates a silhouette. Calm holds the strong tint at full opacity for the
+  first 30% of 1800ms, then fades linearly.
 - The row that caused the reorder travels on an opaque page surface (selected rows keep the
   opaque selection fill and ring). In Lift it grows to 102% and uses the shared elevation shadow
   token. Slide arrives from the left and leaves to the right by one 12px spacing step.
 - Travelling foreground rows stack by final index, later on top. Exits stack by previous index,
   above displaced rows and below the foreground. Animated exits and old crossfade slots use
   content-free silhouettes; the Calm tint sits behind current row text. Temporary layers are
-  not interactive or accessible.
+  not interactive or accessible. If another move interrupts ongoing travel, it starts from the
+  row’s in-flight position instead of snapping to its last layout slot.
 - Reduce Motion plays Calm without changing the setting. A preference change, view switch,
   holdback, or layout reset cancels obsolete tracks without replaying the last update.
   Withdrawal removes a row and its effect immediately, with no departure or withdrawal-only

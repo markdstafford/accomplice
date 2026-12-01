@@ -5,6 +5,7 @@ type Track = {
   target: 'row' | 'before' | 'tint';
   frames: Keyframe[];
   duration: number;
+  easing: string;
 };
 
 const base = { slide: 280, lift: 1000, crossfade: 360 } as const;
@@ -22,6 +23,14 @@ const fadeOut = [{ opacity: 1 }, { opacity: 0 }];
 const fadeIn = [{ opacity: 0 }, { opacity: 1 }];
 const enlarged = 'scale(var(--ui-row-lift-scale))';
 const shadow = 'var(--ui-row-lift-shadow), var(--ui-row-ring)';
+const liftOff = 0.22;
+const touchDown = 0.78;
+const liftEasing = 'ease-in-out';
+// Ease each phase, not the timeline: the offsets stay at 22% and 78% of elapsed time.
+const liftPhases = [0, liftOff, touchDown, 1].map((offset) => ({
+  offset,
+  easing: liftEasing,
+}));
 const noShadow = '0 0 0 transparent, var(--ui-row-ring)';
 
 export function rowMotionTracks(
@@ -34,7 +43,18 @@ export function rowMotionTracks(
   if (playback.style === 'calm')
     return change === 'leave' || !changed
       ? []
-      : [{ target: 'tint', frames: fadeOut, duration: tintDuration }];
+      : [
+          {
+            target: 'tint',
+            frames: [
+              { opacity: 1, offset: 0 },
+              { opacity: 1, offset: 0.3 },
+              { opacity: 0, offset: 1 },
+            ],
+            duration: tintDuration,
+            easing: 'linear',
+          },
+        ];
 
   const { style, speed } = playback;
   const duration = base[style] * multiplier[speed];
@@ -42,19 +62,46 @@ export function rowMotionTracks(
   const travel = shift(x, y);
   if (style === 'crossfade') {
     return [
-      ...(change === 'move'
-        ? [{ target: 'before' as const, frames: fadeOut, duration }]
+      ...(change === 'move' && changed
+        ? [
+            {
+              target: 'before' as const,
+              frames: fadeOut,
+              duration,
+              easing: 'ease-out',
+            },
+          ]
         : []),
-      { target, frames: change === 'leave' ? fadeOut : fadeIn, duration },
+      {
+        target,
+        frames: change === 'leave' ? fadeOut : fadeIn,
+        duration,
+        easing: change === 'leave' ? 'ease-out' : 'ease-in',
+      },
     ];
   }
 
-  if (change === 'move' && (style === 'slide' || !changed)) {
+  if (change === 'move' && style === 'slide') {
     return [
       {
         target,
         frames: [{ transform: travel }, { transform: atRest }],
         duration,
+        easing: '--ease-ui-out',
+      },
+    ];
+  }
+
+  if (change === 'move' && !changed) {
+    return [
+      {
+        target,
+        frames: liftPhases.map((phase) => ({
+          ...phase,
+          transform: phase.offset < touchDown ? travel : atRest,
+        })),
+        duration,
+        easing: 'linear',
       },
     ];
   }
@@ -75,10 +122,10 @@ export function rowMotionTracks(
   } else if (change === 'move') {
     frames = [
       { transform: `${travel} scale(1)`, boxShadow: noShadow },
-      { transform: `${travel} ${enlarged}`, boxShadow: shadow, offset: 0.18 },
-      { transform: `${atRest} ${enlarged}`, boxShadow: shadow, offset: 0.78 },
+      { transform: `${travel} ${enlarged}`, boxShadow: shadow },
+      { transform: `${atRest} ${enlarged}`, boxShadow: shadow },
       { transform: `${atRest} scale(1)`, boxShadow: noShadow },
-    ];
+    ].map((frame, index) => ({ ...frame, ...liftPhases[index] }));
   } else if (change === 'enter') {
     frames = [
       { transform: enlarged, boxShadow: shadow },
@@ -90,5 +137,20 @@ export function rowMotionTracks(
       { transform: enlarged, boxShadow: shadow, opacity: 0 },
     ];
   }
-  return [{ target, frames, duration }];
+  return [
+    {
+      target,
+      frames,
+      duration:
+        style === 'lift' && change === 'enter' ? duration * 0.6 : duration,
+      easing:
+        style === 'slide'
+          ? change === 'leave'
+            ? 'ease-in'
+            : '--ease-ui-out'
+          : change === 'move'
+            ? 'linear'
+            : liftEasing,
+    },
+  ];
 }

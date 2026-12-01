@@ -109,6 +109,30 @@ test('measured travel, departures, and three stacking bands follow slots, not tr
     expect(
       ['displaced', 'earlier', 'later'].map((key) => row(key).style.zIndex),
     ).toEqual(['', '6', '8']);
+
+    // In a real browser, this is the old track's computed transform at
+    // interruption, relative to the layout slot (now index 2).
+    const later = row('later');
+    const oldTrack = animate.mock.results[0]!.value;
+    const readStyle = getComputedStyle;
+    vi.stubGlobal('getComputedStyle', (node: HTMLElement) => {
+      const style = readStyle(node);
+      if (node === later) style.transform = 'matrix(1.02, 0, 0, 1.02, 4, -20)';
+      return style;
+    });
+    const matrix = vi.fn(function () {
+      return { m41: 4, m42: -20 };
+    });
+    vi.stubGlobal('DOMMatrixReadOnly', matrix);
+    animate.mockClear();
+    await act(async () => root.render(<Fixture rows={original} />));
+    const replacement = animate.mock.contexts.indexOf(later);
+    expect(replacement).toBeGreaterThanOrEqual(0);
+    expect(matrix).toHaveBeenCalledWith('matrix(1.02, 0, 0, 1.02, 4, -20)');
+    expect(oldTrack.cancel).toHaveBeenCalledOnce();
+    expect(animate.mock.calls[replacement]?.[0][0]?.transform).toBe(
+      'translate(4px, 44px) scale(1)',
+    );
   } finally {
     await act(async () => root.unmount());
     host.remove();

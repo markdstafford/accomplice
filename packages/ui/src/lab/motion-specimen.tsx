@@ -85,7 +85,7 @@ export function MotionSpecimen({
     preferenceKey,
   });
   return (
-    <section aria-label="Row motion specimen">
+    <section className="ui-lab-motion-specimen">
       <h3>Row motion specimen</h3>
       <RowList ref={list} role="list" aria-label="Invented rows">
         {commit.rows.map(({ key, title }) => (

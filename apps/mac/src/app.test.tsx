@@ -642,14 +642,49 @@ test('explicitly reselecting legacy Slide saves the object; Calm hides Speed', a
   expect(record.value).toEqual(motionValue('calm'));
 });
 
+test('Appearance saves a Speed picked by keyboard', async () => {
+  const service = new Fixture();
+  const value = motionValue('slide', { slide: 'brisk' });
+  service.saveMotion = () => json(motionRecord(value));
+  await mount(service);
+  await act(async () => service.menu?.());
+  await act(async () => button('Appearance').click());
+
+  // JSDOM does not implement scrolling; Radix scrolls the focused option into view.
+  Object.defineProperty(Element.prototype, 'scrollIntoView', {
+    configurable: true,
+    value: vi.fn(),
+  });
+  try {
+    const speed = document.querySelector<HTMLElement>(
+      '[role="combobox"][aria-label="Speed"]',
+    )!;
+    act(() => speed.focus());
+    await press('Enter', speed);
+    await tick(16);
+    const focused = () => document.activeElement as HTMLElement;
+    expect(focused().textContent).toBe('Normal');
+    await press('ArrowDown', focused());
+    await tick(1);
+    expect(focused().textContent).toBe('Brisk');
+    await press('Enter', focused());
+    await tick();
+    const write = service.calls.find(({ init }) => init.method === 'PUT');
+    expect(JSON.parse(String(write?.init.body))).toEqual({ value });
+    expect(speed.textContent).toBe('Brisk');
+  } finally {
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+  }
+});
+
 test.each([
-  ['slide', 280],
-  ['lift', 1000],
-  ['crossfade', 360],
-  ['calm', 1800],
+  ['slide', 280, 280],
+  ['lift', 600, 1000],
+  ['crossfade', 360, 360],
+  ['calm', 1800, null],
 ] as const)(
   '%s renders first arrival and last ordinary exit without waiting on motion',
-  async (style, duration) => {
+  async (style, arriveDuration, leaveDuration) => {
     const service = new Fixture();
     service.readView = () => json(snapshot([]));
     service.readMotion = () =>
@@ -673,7 +708,9 @@ test.each([
       caught(2),
     );
     expect(animate).toHaveBeenCalledTimes(1);
-    expect(animate.mock.calls[0]?.[1]).toMatchObject({ duration });
+    expect(animate.mock.calls[0]?.[1]).toMatchObject({
+      duration: arriveDuration,
+    });
     expect(options()[0]?.textContent).toBe('Invented arrival');
     expect(count()?.textContent).toBe('1 total');
     const arrival = animate.mock.results[0]?.value as { cancel: () => void };
@@ -701,7 +738,9 @@ test.each([
       expect(animate).not.toHaveBeenCalled();
     } else {
       expect(animate).toHaveBeenCalledTimes(1);
-      expect(animate.mock.calls[0]?.[1]).toMatchObject({ duration });
+      expect(animate.mock.calls[0]?.[1]).toMatchObject({
+        duration: leaveDuration,
+      });
       const silhouette = host.querySelector('.ac-ui-row-silhouette');
       expect(silhouette?.textContent).toBe('');
       expect(silhouette?.getAttribute('aria-hidden')).toBe('true');

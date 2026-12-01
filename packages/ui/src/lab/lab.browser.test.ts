@@ -342,7 +342,7 @@ test('the lab plays arrivals, rank moves and departures for every style, includi
     const speed = header.getByRole('combobox', { name: 'Speed' });
     const style = (name: string) =>
       header.getByRole('radio', { name, exact: true });
-    const previews = page.getByRole('region', { name: 'Row motion specimen' });
+    const previews = page.getByRole('list', { name: 'Invented rows' });
     const chooseSpeed = async (name: string) => {
       await speed.press('Enter');
       const menu = page.getByRole('listbox', { name: 'Speed' });
@@ -357,6 +357,8 @@ test('the lab plays arrivals, rank moves and departures for every style, includi
       ]);
       if (name === 'Brisk') await page.keyboard.press('ArrowDown');
       else await page.keyboard.press('Home');
+      // Radix schedules option focus after the navigation key event.
+      await expectFocus(menu.getByRole('option', { name, exact: true }));
       await page.keyboard.press('Enter');
       await expect.poll(() => speed.textContent()).toBe(name);
       await expectFocus(speed);
@@ -417,7 +419,7 @@ test('the lab plays arrivals, rank moves and departures for every style, includi
           {
             target: label === 'Calm' ? 'tint' : 'foreground',
             content: label === 'Calm' ? '' : 'Share notes',
-            duration,
+            duration: label === 'Lift' ? duration * 0.6 : duration,
             properties: arriveProps,
           },
         ]);
@@ -443,7 +445,7 @@ test('the lab plays arrivals, rank moves and departures for every style, includi
         if (label === 'Crossfade in place') {
           expect(
             effects.filter(({ target }) => target === 'silhouette'),
-          ).toHaveLength(3);
+          ).toHaveLength(1);
           for (const effect of effects)
             expect(effect.properties).toEqual(['opacity']);
         } else if (label !== 'Calm') {
@@ -474,6 +476,36 @@ test('the lab plays arrivals, rank moves and departures for every style, includi
         );
       }
       await finish();
+      if (label === 'Crossfade in place') {
+        // Leaving from the middle also displaces a neighbor, but only the
+        // departure may create a silhouette.
+        await control('Reset').press('Enter');
+        await control('Leave').press('Enter');
+        for (const index of [0, 1]) {
+          expect(await visuals(index)).toEqual(
+            expect.arrayContaining([
+              {
+                target: 'silhouette',
+                content: '',
+                duration,
+                properties: ['opacity'],
+              },
+              {
+                target: 'displaced',
+                content: 'Review checklist',
+                duration,
+                properties: ['opacity'],
+              },
+            ]),
+          );
+          expect(
+            (await visuals(index)).filter(
+              ({ target }) => target === 'silhouette',
+            ),
+          ).toHaveLength(1);
+        }
+        await finish();
+      }
       await expect
         .poll(() =>
           previews
@@ -517,6 +549,46 @@ test('the lab plays arrivals, rank moves and departures for every style, includi
     await page.close();
   }
 }, 30_000);
+
+test('Normal Lift still travels at 40% and can reverse from its in-flight position', async () => {
+  const page = await browser.newPage();
+  try {
+    await pauseRowAnimations(page);
+    await page.goto(url);
+    await page.getByRole('radio', { name: 'Lift', exact: true }).press('Enter');
+    const move = page.getByRole('button', { name: 'Move', exact: true });
+    await move.press('Enter');
+    const row = page
+      .locator('[data-preview="light"]')
+      .getByRole('listitem')
+      .filter({ hasText: 'Review checklist' });
+    const { start, pastLiftOff, middle, end } = await row.evaluate(
+      (element) => {
+        const [animation] = element.getAnimations();
+        const centerAt = (time: number) => {
+          animation!.currentTime = time;
+          const rect = element.getBoundingClientRect();
+          return rect.top + rect.height / 2;
+        };
+        const start = centerAt(0);
+        const pastLiftOff = centerAt(220);
+        const end = centerAt(999);
+        return { start, pastLiftOff, end, middle: centerAt(400) };
+      },
+    );
+    expect(pastLiftOff).toBeCloseTo(start, 1);
+    expect(start - middle).toBeGreaterThan(8);
+    expect(middle - end).toBeGreaterThan(8);
+    await move.press('Enter');
+    const restarted = await row.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.top + rect.height / 2;
+    });
+    expect(restarted).toBeCloseTo(middle, 1);
+  } finally {
+    await page.close();
+  }
+});
 
 test.each([
   ['light', 'compact'],

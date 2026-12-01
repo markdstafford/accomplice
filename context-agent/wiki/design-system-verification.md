@@ -21,6 +21,14 @@
   probe also stopped at macOS Mach-port registration, before loading a page. The new browser
   cases for motion, keyboard selection, and overlap still need a normal browser run.
 
+### Review follow-up
+
+The Motion section now records the approved curves. Focused tests cover Speed keyboard
+selection in Appearance, easing and phase offsets, one Crossfade silhouette per changed move
+or departure, and in-flight retargeting. The lab keyboard test now waits for Radix to focus
+the requested option before pressing Enter. The browser rerun still stopped at loopback bind;
+it must confirm the landmark and edge fixes and measure Normal Lift at 40% of its duration.
+
 ### Manual evidence still needed
 
 No native WebView walkthrough was performed. In the browser lab and on a desktop Mac, use

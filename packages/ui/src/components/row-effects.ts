@@ -80,6 +80,16 @@ function restack(effects: Map<string, Running[]>, slots: Map<string, Slot>) {
     }
 }
 
+// React has committed the new slot, but the old transform is still active.
+// Its translation is relative to the slot, so add it to the *previous* slot
+// to recover the last visual center before canceling the old track.
+function currentTranslation(node: HTMLElement) {
+  const transform = getComputedStyle(node).transform;
+  if (!transform || transform === 'none') return undefined;
+  const { m41: x, m42: y } = new DOMMatrixReadOnly(transform);
+  return { x, y };
+}
+
 /** Animate committed geometry; never retain row DOM or contents for a departure. */
 export function useRowEffects({
   commit,
@@ -176,9 +186,7 @@ export function useRowEffects({
     for (const key of prior.slots.keys())
       if (!purged.has(key)) previousOrder.set(key, previousOrder.size);
 
-    const easing =
-      getComputedStyle(parent).getPropertyValue('--ease-ui-out').trim() ||
-      'ease-out';
+    let easeUiOut: string | undefined;
     const effective: RowMotionPlayback =
       style === 'calm' || speed === undefined
         ? { style: 'calm' }
@@ -206,6 +214,14 @@ export function useRowEffects({
           clear(running, key);
         continue;
       }
+      const row = nodes.get(key);
+      const inFlight =
+        change === 'move' &&
+        (style === 'slide' || style === 'lift') &&
+        row &&
+        running.get(key)?.some((track) => track.node === row)
+          ? currentTranslation(row)
+          : undefined;
       clear(running, key);
       if (!commit.update) continue;
 
@@ -215,10 +231,9 @@ export function useRowEffects({
         effective,
         change,
         changed,
-        (before?.x ?? 0) - (after?.x ?? 0),
-        (before?.y ?? 0) - (after?.y ?? 0),
+        (before?.x ?? 0) - (after?.x ?? 0) + (inFlight?.x ?? 0),
+        (before?.y ?? 0) - (after?.y ?? 0) + (inFlight?.y ?? 0),
       )) {
-        const row = nodes.get(key);
         const kind =
           track.target === 'row'
             ? changed
@@ -246,7 +261,13 @@ export function useRowEffects({
 
         const animation = node.animate(track.frames, {
           duration: track.duration,
-          easing,
+          easing:
+            track.easing === '--ease-ui-out'
+              ? (easeUiOut ??=
+                  getComputedStyle(parent)
+                    .getPropertyValue(track.easing)
+                    .trim() || 'ease-out')
+              : track.easing,
         });
         const entry: Running = {
           animation,

@@ -39,7 +39,8 @@
     .ui-lab-toolbar,
     .ui-lab-controls,
     .ui-lab-motion-toggle,
-    .ui-lab-motion-demo
+    .ui-lab-motion-demo,
+    .ui-lab-motion-actions
   ) {
   display: flex;
   flex-wrap: wrap;
@@ -253,36 +254,12 @@
   height: var(--spacing-ui-2);
 }
 
-.ui-lab-motion-track {
-  box-sizing: border-box;
-  width: var(--ui-toolbar-size);
-  padding: var(--spacing-ui-1);
-  border: 1px solid var(--color-border-control);
-  border-radius: var(--radius-ui-full);
-  background: var(--color-bg-sunken);
+.ui-lab-motion-demo {
+  align-items: end;
 }
 
-.ui-lab-motion-track span {
-  display: block;
-  width: var(--spacing-ui-2);
-  height: var(--spacing-ui-2);
-  border-radius: var(--radius-ui-full);
-  background: var(--color-accent);
-  transition: transform var(--ui-motion-fast) var(--ease-ui-out);
-}
-
-.ui-lab-motion-track [data-moved='true'] {
-  transform: translateX(var(--spacing-ui-4));
-}
-
-.ui-lab[data-reduced-motion='true'] .ui-lab-motion-track span {
-  transition: none;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .ui-lab .ui-lab-motion-track span {
-    transition: none;
-  }
+[aria-label='Row motion specimen'] > .ac-ui-row-list {
+  block-size: calc(4 * var(--ui-row-size) + 3 * var(--spacing-ui-1));
 }
 
 .ui-lab-host {

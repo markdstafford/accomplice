@@ -392,9 +392,20 @@ Four row-motion styles (the `ui.motion` setting) and a speed per style.
 
 - Speed steps multiply the base: slow 2, relaxed 1.5, normal 1, brisk 0.75, fast 0.5. Calm has no speed.
   Appearance shows one speed control beside the style picker, acting on the selected style.
-- The row that caused the change travels above the others on an opaque background.
-- Reduced motion: play calm; do not change the saved choice.
-- A view switch is not a live change: show the new list with no motion.
+- The row that caused the reorder travels on an opaque page surface (selected rows keep the
+  opaque selection fill and ring). In Lift it grows to 102% and uses the shared elevation shadow
+  token. Slide arrives from the left and leaves to the right by one 12px spacing step.
+- Travelling foreground rows stack by final index, later on top. Exits stack by previous index,
+  above displaced rows and below the foreground. Animated exits and old crossfade slots use
+  content-free silhouettes; the Calm tint sits behind current row text. Temporary layers are
+  not interactive or accessible.
+- Reduce Motion plays Calm without changing the setting. A preference change, view switch,
+  holdback, or layout reset cancels obsolete tracks without replaying the last update.
+  Withdrawal removes a row and its effect immediately, with no departure or withdrawal-only
+  reflow.
+- `MotionControls` uses the shared segmented control and Select; the selected segment can be
+  deliberately activated again to upgrade a legacy setting. Calm has no Speed control. Keep a
+  Select portal in the active dialog and outside its scrolling body.
 
 ## The design lab
 
@@ -411,8 +422,10 @@ the listener, lab code, and lab assets.
 - Both preview columns show the required contrast pairings with measured ratios, targets and a
   written result. Type, spacing, radius, and size specimens show the computed token values;
   accent fills keep the geometry legible in both themes. The toolbar and first preview share
-  the 16px text edge, with the preview fill starting at 8px. Decorative overlays and a small
-  motion specimen are included. OS reduced motion cannot be overridden.
+  the 16px text edge, with the preview fill starting at 8px. Both themes render the same
+  synthetic list with production row effects. Arrive, Move, Leave, and Reset drive both lists.
+  Reset restores the fixture without playing motion or changing the local style or speeds.
+  Lab-local Reduce Motion requests Calm and cannot override macOS Reduce Motion.
 - Mac compatibility styles are isolated in `@accomplice/ui/mac-compat.css`; never add new code
   there or depend on its one-offs elsewhere.
 - Only invented data is used. Common checks run axe for both surrounding appearances and both

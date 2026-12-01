@@ -228,12 +228,14 @@ export function PaneFrame({
   list,
   preview,
   handle,
+  empty,
   stacked,
   previewWidth,
 }: {
   list: ReactNode;
   preview: ReactNode;
   handle?: ReactNode;
+  empty?: ReactNode;
   stacked: boolean;
   previewWidth: number;
 }) {
@@ -247,6 +249,7 @@ export function PaneFrame({
       <div className="ac-ui-list-pane">{list}</div>
       <div className="ac-ui-pane-gap">{handle}</div>
       {preview}
+      {empty && <div className="ac-ui-panes-empty">{empty}</div>}
     </div>
   );
 }

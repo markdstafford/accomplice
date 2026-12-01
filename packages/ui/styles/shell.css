@@ -281,14 +281,52 @@
   outline: var(--ui-focus-width) solid var(--color-ring);
   outline-offset: calc(-1 * var(--ui-focus-width));
 }
-.ac-ui-row-effects {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
+/* Keep the measured list surface mounted for a last ordinary exit. */
+.ac-ui-panes-empty {
+  grid-area: 1 / 1 / -1 / -1;
+  display: flex;
+  z-index: 1;
+  margin: calc(-1 * var(--spacing-ui-2)) calc(-1 * var(--spacing-ui-2))
+    calc(-1 * var(--spacing-ui-2)) 0;
 }
-.row-effect {
+.ac-ui-row-list {
+  isolation: isolate;
+}
+.ac-ui-row-list[data-motion-empty='true'] {
+  overflow: hidden;
+}
+.ac-ui-row-effects {
+  display: contents;
+}
+.ac-ui-row-silhouette,
+.ac-ui-row-tint {
   position: absolute;
-  box-sizing: border-box;
-  border: 1px solid var(--color-accent);
+  pointer-events: none;
+  border-radius: var(--radius-ui-row);
+}
+.ac-ui-row-silhouette {
   background: var(--color-accent-tint);
+  --ui-row-ring: 0 0 0 transparent;
+}
+.ac-ui-row-tint {
+  inset: 0;
+  z-index: -1;
+  background: var(--color-accent-tint-strong);
+}
+.ac-ui-row[aria-selected='true'] > .ac-ui-row-tint {
+  inset: var(--ui-selection-width);
+}
+.ac-ui-row[data-row-motion] {
+  position: relative;
+  --ui-row-ring: 0 0 0 transparent;
+}
+.ac-ui-row[data-row-motion='tint'] {
+  isolation: isolate;
+}
+.ac-ui-row[data-row-motion='foreground'] {
+  background: var(--color-bg);
+}
+.ac-ui-row[data-row-motion][aria-selected='true'] {
+  background: var(--color-accent-tint);
+  --ui-row-ring: inset 0 0 0 var(--ui-selection-width) var(--color-accent);
 }

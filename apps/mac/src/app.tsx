@@ -82,7 +82,7 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
     settings && showSources,
   );
   const reduced = useReducedMotion();
-  const { choice } = useSyncExternalStore(
+  const { value } = useSyncExternalStore(
     preference.state.subscribe,
     preference.state.get,
   );
@@ -164,7 +164,14 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
       <MacShell
         connection={state}
         view={rendered}
-        motion={effectiveMotion(choice, reduced)}
+        motion={effectiveMotion(value, reduced)}
+        motionPreferenceKey={JSON.stringify([
+          value.style,
+          value.speeds.slide,
+          value.speeds.lift,
+          value.speeds.crossfade,
+          reduced,
+        ])}
         reduced={reduced}
         previewShare={
           previewShares.get(view.viewId) ?? shellGeometry.previewShare

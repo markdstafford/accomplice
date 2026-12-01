@@ -144,7 +144,9 @@ jobs:
 
   native:
     name: macOS native checks
-    runs-on: macos-latest
+    # Set the repository variable MACOS_RUNNER to "self-hosted" to use a
+    # registered Mac; delete it to return to GitHub's runners.
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
     needs: common
     env:
       NX_BASE: ${{ needs.common.outputs.base }}

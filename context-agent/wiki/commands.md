@@ -37,6 +37,15 @@ Mac project. `.github/workflows/ci.yml` is an Nx shared input, so a workflow edi
 every project and runs every check. The initial push with no previous main
 commit runs Rust checks directly.
 
+The macOS job runs on `vars.MACOS_RUNNER`, or `macos-latest` when that repository
+variable is unset. GitHub's macOS arm64 runners were short on 2026-12-01: three jobs were
+cancelled unassigned after 15 minutes and others ran 2.3 times slower. To use a registered
+Mac, start its runner (`~/actions-runner/run.sh`) and run
+`gh variable set MACOS_RUNNER --body self-hosted`; `gh variable delete MACOS_RUNNER`
+switches back. The repository is public, so keep fork pull request approval at
+`all_external_contributors` and stop the runner when it is not needed: a pull request
+can edit the workflow to target any registered runner.
+
 CI passes `--parallel=1` to every unit test command. Hosted Linux runners have two cores and
 each Vitest run already uses two workers, so Nx's default of three concurrent test tasks only
 time-slices them. That inflated every test's wall-clock time about 14 times on PR 55 and pushed

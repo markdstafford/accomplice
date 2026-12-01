@@ -1,6 +1,7 @@
 import * as CheckboxPrimitive from '@radix-ui/react-checkbox';
 import * as RadioPrimitive from '@radix-ui/react-radio-group';
 import * as SwitchPrimitive from '@radix-ui/react-switch';
+import * as ToggleGroupPrimitive from '@radix-ui/react-toggle-group';
 import { Check } from 'lucide-react';
 import { Icon } from './keys.tsx';
 
@@ -58,37 +59,23 @@ type GroupProps = {
   disabled?: boolean;
 };
 
-function SingleChoice({
-  label,
-  options,
-  segmented,
-  ...props
-}: GroupProps & { segmented: boolean }) {
+export function RadioGroup({ label, options, ...props }: GroupProps) {
   return (
     <RadioPrimitive.Root
       {...props}
       orientation="horizontal"
       aria-label={label}
-      className={segmented ? 'ac-ui-segments' : 'ac-ui-radios'}
+      className="ac-ui-radios"
     >
       {options.map(({ label, value, disabled }) => (
         <RadioPrimitive.Item
           key={value}
           value={value}
           disabled={disabled}
-          className={
-            segmented
-              ? 'ac-ui-choice ac-ui-segment'
-              : 'ac-ui-choice ac-ui-radio'
-          }
+          className="ac-ui-choice ac-ui-radio"
         >
-          <span
-            className={segmented ? 'ac-ui-segment-mark' : 'ac-ui-radio-mark'}
-            aria-hidden="true"
-          >
-            <RadioPrimitive.Indicator>
-              {segmented && <Icon icon={Check} />}
-            </RadioPrimitive.Indicator>
+          <span className="ac-ui-radio-mark" aria-hidden="true">
+            <RadioPrimitive.Indicator />
           </span>
           {label}
         </RadioPrimitive.Item>
@@ -97,10 +84,39 @@ function SingleChoice({
   );
 }
 
-export function RadioGroup(props: GroupProps) {
-  return <SingleChoice {...props} segmented={false} />;
-}
-
-export function SegmentedControl(props: GroupProps) {
-  return <SingleChoice {...props} segmented />;
+export function SegmentedControl({
+  label,
+  options,
+  onValueChange,
+  value,
+  disabled,
+}: GroupProps) {
+  return (
+    <ToggleGroupPrimitive.Root
+      type="single"
+      orientation="horizontal"
+      aria-label={label}
+      className="ac-ui-segments"
+      value={value}
+      disabled={disabled}
+      onValueChange={(next) => {
+        // Activating the current segment keeps it selected.
+        if (next !== '') onValueChange(next);
+      }}
+    >
+      {options.map(({ label, value: optionValue, disabled }) => (
+        <ToggleGroupPrimitive.Item
+          key={optionValue}
+          value={optionValue}
+          disabled={disabled}
+          className="ac-ui-choice ac-ui-segment"
+        >
+          <span className="ac-ui-segment-mark" aria-hidden="true">
+            {value === optionValue && <Icon icon={Check} />}
+          </span>
+          {label}
+        </ToggleGroupPrimitive.Item>
+      ))}
+    </ToggleGroupPrimitive.Root>
+  );
 }

@@ -615,6 +615,7 @@ test.each(['compact', 'regular'] as const)(
           expect(await target.getAttribute('aria-pressed')).toBe(
             String(!pressed),
           );
+          await expectFocus(target);
         }
 
         const busyDemo = specimen(preview, 'button-become-busy');
@@ -702,6 +703,7 @@ test.each(['compact', 'regular'] as const)(
           for (const state of choiceStates) {
             const example = specimen(preview, kind + '-' + state);
             const group = kind === 'radio' || kind === 'segment';
+            const segmented = kind === 'segment';
             const selected = state === 'on' || state === 'selected-focus';
             const target = group
               ? example.getByRole('radio', {
@@ -713,10 +715,24 @@ test.each(['compact', 'regular'] as const)(
               group ? 'true' : String(selected),
             );
             expect(await target.isDisabled()).toBe(state === 'disabled');
+            if (segmented) {
+              const segments = example.getByRole('radiogroup', {
+                name: 'segment ' + state,
+              });
+              expect(
+                await segments.getByRole('radio', { checked: true }).count(),
+              ).toBe(1);
+              expect(
+                await segments
+                  .getByRole('radio', { name: 'Juniper' })
+                  .isDisabled(),
+              ).toBe(true);
+              expect(await target.getAttribute('data-state')).toBe('on');
+            }
             if (state === 'disabled') continue;
             await tabTo(page, target);
             await expectOutline(target);
-            if (kind === 'segment' && selected) {
+            if (segmented && selected) {
               expect(await target.locator('svg').count()).toBe(1);
               expect(
                 await target.evaluate(
@@ -729,16 +745,31 @@ test.each(['compact', 'regular'] as const)(
                 name: selected ? 'Birch' : 'Cedar',
                 exact: true,
               });
-              const key = selected ? 'ArrowLeft' : 'ArrowRight';
-              // Radix defers roving focus and selects on arrow-driven focus.
-              await page.keyboard.down(key);
-              try {
+              if (segmented) {
+                // Toggle Group arrows move focus without committing. From
+                // Cedar, Right skips disabled Juniper and wraps to Birch.
+                await page.keyboard.press('ArrowRight');
                 await expectFocus(other);
-                await expect
-                  .poll(() => other.getAttribute('aria-checked'))
-                  .toBe('true');
-              } finally {
-                await page.keyboard.up(key);
+                expect(await target.getAttribute('aria-checked')).toBe('true');
+                expect(await other.getAttribute('aria-checked')).toBe('false');
+                await page.keyboard.press(selected ? 'Space' : 'Enter');
+                expect(await other.getAttribute('aria-checked')).toBe('true');
+                expect(await other.getAttribute('data-state')).toBe('on');
+                await page.keyboard.press('Space');
+                expect(await other.getAttribute('aria-checked')).toBe('true');
+                await expectFocus(other);
+              } else {
+                const key = selected ? 'ArrowLeft' : 'ArrowRight';
+                // Radio Group selects on arrow-driven focus.
+                await page.keyboard.down(key);
+                try {
+                  await expectFocus(other);
+                  await expect
+                    .poll(() => other.getAttribute('aria-checked'))
+                    .toBe('true');
+                } finally {
+                  await page.keyboard.up(key);
+                }
               }
               expect(await target.getAttribute('aria-checked')).toBe('false');
             } else {

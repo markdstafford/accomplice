@@ -4,31 +4,23 @@
 
 ### Build and host evidence
 
-- **Pass:** UI, Mac, and policy build/lint/typecheck targets run with the installed dependencies.
-  All 46 non-browser UI tests, 81 Mac tests, and 39 policy tests pass. Mac's web release guards
-  exclude the gallery and lab shortcut from production and debug-mode web assets. The Mac-host
-  DOM test runs three Escapes and observes focus return to the app.
-- **Pass (diagnostic):** all 17 browser tests passed with pinned Chromium loading the standalone
-  build through routed assets. The independent inventory, keyboard and focus checks passed in both
-  themes and densities. Axe found no violations in the full resting page or active overlay
-  subtrees in the four surrounding theme/density cases. Toast geometry and reduced motion
-  checks passed, including scrolling,
-  resize, dismissal, and replacement.
-- **Unrun:** the normal loopback Playwright target and interactive standalone smoke are blocked by
-  `listen EPERM 127.0.0.1` in this sandbox. The local test target stopped at the suite's bind;
-  its 46 non-browser tests still passed. Common checks uses the Vite loopback harness, not the
-  routed-build diagnostic.
-- **Unrun:** native `mac:dev` with the service stopped, packaged shortcut, and Rust checks. The
-  `@accomplice/mac:dev` and `@accomplice/mac:rust-check` attempts both stopped at
-  `cargo: command not found`. The Mac-host DOM test and release guards do not replace these
-  checks in the native WebView.
-- **Unrun:** frozen install on the pinned toolchain. This sandbox has Node 24.22.3 rather than
-  26.13.1; pnpm 12.23.0 stops at the engine constraint.
-- **Implementation gap:** the cache and sandbox registry access do not provide
-  `@radix-ui/react-toggle` or `@radix-ui/react-toggle-group`. Both registry lookups failed
-  DNS resolution in round 2, and the npm/pnpm caches had neither package. The native pressed
-  button and Radio Group are not spec equivalents. Replace them when the registry metadata
-  and eligible integrity-checked packages are available.
+- **Pass (orchestrator):** a fresh clone at `f9d8ff6` passed
+  `pnpm install --frozen-lockfile --offline` on Node 26.13.1. That commit installed both Radix
+  toggle primitives and regenerated the lockfile with pnpm; no local reinstall was needed.
+- **Pass (local):** UI build, lint, typecheck, and all 49 focused non-browser tests passed with
+  the new wrappers. A targeted Chromium check against the built assets confirmed segment
+  navigation and activation, and icon-toggle press, tooltip, and focus in both themes and
+  densities. It did not use the loopback host or run axe.
+- **Earlier local evidence:** build, lint, and typecheck passed for the UI, Mac, and policy targets.
+  Mac web release guards excluded the lab and shortcut from production and debug-mode assets.
+  The Mac-host DOM test exercised three Escapes and focus return. Before the toggle wrappers
+  changed, the 17 routed-build Chromium tests passed, including the resting and open-overlay axe
+  audits. These were diagnostics, not the CI or native-host checks.
+- **Pending — verified in CI or on a native host by the orchestrator or owner.** The orchestrator
+  checks Common checks (including the standard loopback Playwright/axe suite) and macOS native
+  checks (including Rust) on the PR before merging. The owner's design reviewer checks the
+  standalone URL, `mac:dev` with the service stopped, nested Escape and focus return,
+  and the packaged-build shortcut. These checks have not been rerun in this sandbox.
 
 ### Standalone layout evidence
 
@@ -47,13 +39,15 @@ It found vertically clipped outlines and partly clipped controls in the dark pre
 After the fix, the stops reversed in the same order and every specimen's full ring fit. Observed
 primary-button hover and 1px press travel, the selected row's two rings, and readable sample
 menus and toasts in both previews and densities. The real standalone listener, an unaided
-desktop walkthrough of every overlay, and the native checks are still **unrun**.
+desktop walkthrough of every overlay, and the native checks are **pending CI or owner
+verification**, as described above.
 
 ### Component dependency pins
 
-Cached npm metadata records stable release dates and the matching integrity entries. Selection was
-2026-12-01 05:42 UTC (November 30 local time), with a two-week cutoff of
-2026-11-17 05:42 UTC. Lucide 1.74.0 was published at 06:12 UTC that day, after the cutoff.
+The pins from `c97a2eb` used the 2026-11-17 05:42 UTC cutoff, two weeks before selection.
+Lucide 1.74.0 was published at 06:12 UTC that day, after the cutoff; 1.82.0 was also too recent.
+The two pins added in `f9d8ff6` used the November 17 UTC cutoff and were the newest eligible
+stable releases.
 
 | Direct dependency | Exact pin | Release date (UTC) |
 | --- | --- | --- |
@@ -65,6 +59,8 @@ Cached npm metadata records stable release dates and the matching integrity entr
 | `@radix-ui/react-select` | 2.4.1 | 2026-10-12 |
 | `@radix-ui/react-switch` | 1.4.1 | 2026-10-12 |
 | `@radix-ui/react-toast` | 1.3.1 | 2026-10-12 |
+| `@radix-ui/react-toggle` | 1.2.1 | 2026-10-12 |
+| `@radix-ui/react-toggle-group` | 1.2.1 | 2026-10-12 |
 | `@radix-ui/react-tooltip` | 1.4.1 | 2026-10-12 |
 | `lucide-react` | 1.73.0 | 2026-11-14 |
 

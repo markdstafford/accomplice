@@ -1,3 +1,4 @@
+import * as TogglePrimitive from '@radix-ui/react-toggle';
 import type { ButtonHTMLAttributes, MouseEvent, ReactNode, Ref } from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { Icon, Keys } from './keys.tsx';
@@ -113,7 +114,6 @@ export function IconButton({
     'aria-disabled': blocked || undefined,
     'aria-busy': busy || undefined,
     'aria-keyshortcuts': shortcut,
-    'aria-pressed': pressed,
     type: 'button' as const,
   };
   return (
@@ -121,15 +121,22 @@ export function IconButton({
       label={label}
       hint={hint}
       trigger={
-        <button
-          {...props}
-          onClick={guard(
-            blocked,
-            pressed === undefined ? onClick : () => onPressedChange(!pressed),
-          )}
-        >
-          {content}
-        </button>
+        pressed === undefined ? (
+          <button {...props} onClick={guard(blocked, onClick)}>
+            {content}
+          </button>
+        ) : (
+          // Keep the trigger focusable for its tooltip. Prevent the click's
+          // default action to also block Radix's composed press handler.
+          <TogglePrimitive.Root
+            {...props}
+            pressed={pressed}
+            onPressedChange={onPressedChange}
+            onClick={guard(blocked)}
+          >
+            {content}
+          </TogglePrimitive.Root>
+        )
       }
     />
   );

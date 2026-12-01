@@ -383,7 +383,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `styles/base.css` imports fixed
   tokens, bundled fonts and Tailwind; `public/licenses/` is copied into both web bundles.
 - `packages/ui/src/components/` owns the production controls, fields, display components, keys,
-  overlay wrappers and `OverlayScope`. Their styles are a separate `@accomplice/ui/components.css`
+  overlay wrappers and `OverlayScope`. `buttons.tsx` uses Radix Toggle for persistent icon presses;
+  `choices.tsx` keeps Radio Group separate from the single-selection Radix Toggle Group that backs
+  segments. Their styles are a separate `@accomplice/ui/components.css`
   export. `src/index.ts` exposes the components alongside the earlier palette derivation,
   validated scope updater and narrow Mac row-effect geometry helper. It does not import the lab.
   `@accomplice/ui/lab` exports

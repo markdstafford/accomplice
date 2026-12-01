@@ -183,12 +183,12 @@ lab in every state listed.
 | Component | States and notes |
 | --- | --- |
 | Button | Primary, secondary, ghost, danger; default, hover, focus, pressed, disabled, busy. |
-| Icon button | As button, plus pressed (toggle). Always has a tooltip and an accessible name. |
+| Icon button | As button, plus a persistent Radix Toggle state. Always has a tooltip and an accessible name. |
 | Text field | Default, focus, filled, placeholder, disabled, invalid with error text, with help text. |
 | Secret field | As text field, monospace, masked, with a show button. Never echoes into state. |
 | Select, menu, context menu | Open, highlighted item, current item, disabled item, with key caps. |
 | Switch, checkbox, radio | Off, on, focus, disabled. |
-| Segmented control | Selected segment uses the tint. |
+| Segmented control | Single-selection Radix Toggle Group exposes radio semantics. Arrows move focus; Space or Enter commits. Activating the current segment keeps it selected. Selection shows a tint and check mark; focus adds a separate outline. |
 | Form row | Label in a fixed left column, control, help or error text under the control. A "Saved" note sits in the margin beside the field so every field keeps the same edges. |
 | Section label | 11px, 600, uppercase, 0.06em tracking, muted. |
 | Card, panel | Sunken, 6 or 8px radius, no border. |

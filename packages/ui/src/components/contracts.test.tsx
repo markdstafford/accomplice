@@ -1,9 +1,15 @@
 // @vitest-environment jsdom
 import { Eye, Pin } from 'lucide-react';
-import { act } from 'react';
+import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
-import { Button, IconButton, OverlayScope, SecretField } from '../index.ts';
+import {
+  Button,
+  IconButton,
+  OverlayScope,
+  SecretField,
+  SegmentedControl,
+} from '../index.ts';
 
 let app: HTMLDivElement;
 let target: HTMLDivElement;
@@ -88,6 +94,82 @@ test('the icon hint is not a binding; shortcut metadata is explicit', async () =
   expect(other?.getAttribute('aria-keyshortcuts')).toBe('Meta+K');
   await act(async () => pin?.click());
   expect(onPressedChange).toHaveBeenCalledWith(true);
+});
+
+test.each(['disabled', 'busy'] as const)(
+  'a %s icon toggle stays focusable and does not change its pressed state',
+  async (unavailable) => {
+    const change = vi.fn();
+    const submit = vi.fn((event: React.FormEvent) => event.preventDefault());
+    await act(async () =>
+      root.render(
+        <OverlayScope target={target}>
+          <form onSubmit={submit}>
+            <IconButton
+              {...{ [unavailable]: true }}
+              icon={Pin}
+              label="Pin sample"
+              pressed
+              onPressedChange={change}
+            />
+          </form>
+        </OverlayScope>,
+      ),
+    );
+    const button = app.querySelector('button')!;
+    await act(async () => button.focus());
+    expect(document.activeElement).toBe(button);
+    expect(target.querySelector('[role="tooltip"]')?.textContent).toBe(
+      'Pin sample',
+    );
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    expect(button.getAttribute('aria-busy')).toBe(
+      unavailable === 'busy' ? 'true' : null,
+    );
+    await act(async () => button.click());
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(change).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+  },
+);
+
+test('changing a segment keeps exactly one enabled choice selected', async () => {
+  const options = [
+    { value: 'birch', label: 'Birch' },
+    { value: 'cedar', label: 'Cedar' },
+    { value: 'juniper', label: 'Juniper', disabled: true },
+  ];
+  const change = vi.fn();
+  function Example() {
+    const [value, setValue] = useState('birch');
+    return (
+      <SegmentedControl
+        label="Tree"
+        options={options}
+        value={value}
+        onValueChange={(next) => {
+          change(next);
+          setValue(next);
+        }}
+      />
+    );
+  }
+  await act(async () => root.render(<Example />));
+  const group = app.querySelector('[role="radiogroup"][aria-label="Tree"]')!;
+  const [birch, cedar, juniper] =
+    group.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+  const chosen = () =>
+    Array.from(group.querySelectorAll('[aria-checked="true"]'));
+  expect(chosen()).toEqual([birch]);
+  await act(async () => juniper?.click());
+  expect(chosen()).toEqual([birch]);
+  await act(async () => cedar?.click());
+  expect(chosen()).toEqual([cedar]);
+  expect(cedar?.getAttribute('data-state')).toBe('on');
+  expect(birch?.getAttribute('data-state')).toBe('off');
+  await act(async () => cedar?.click());
+  expect(chosen()).toEqual([cedar]);
+  expect(change.mock.calls).toEqual([['cedar']]);
 });
 
 test('revealing a secret preserves the uncontrolled node and never copies its value into feedback', async () => {

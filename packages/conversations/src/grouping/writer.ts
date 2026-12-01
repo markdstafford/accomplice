@@ -268,7 +268,9 @@ export class OutcomeGrouping {
             .delete(groupingDirtyUnits)
             .where(inArray(groupingDirtyUnits.unit, page))
             .run();
-          this.unitsChanged(tx, page);
+          // Not "live": the units may come from an import, and this job
+          // cannot tell. Base priority then matches other background work.
+          this.unitsChanged(tx, page, false);
           if (page.length === refreshPage) return continueWith({});
         });
       },
@@ -276,6 +278,11 @@ export class OutcomeGrouping {
     jobs.defineJobType({
       ...run,
       type: discoverJob,
+      // Candidate search is catch-up work. After an import it runs for every
+      // unit, and in the normal class it held back other background jobs
+      // (the participant directory, embeddings) until it finished. A judgment
+      // it queues is still normal-class work.
+      priorityClass: 'background',
       debounceMs: 100,
       maxWaitMs: 500,
       payload: z.strictObject({

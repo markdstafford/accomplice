@@ -137,9 +137,11 @@ its similarity stays pending. Invalidation of existing work
 do this: slots are rarely contended, the writer thread is. Inline, this work
 made import 2.5 times slower than main; deferred, about 1.2 times.
 
-Discovery and judge jobs keep the top base priority in `normal`, above
-`slack.history-page`. Aging keeps import moving, and import-triggered work
-cannot be told from live work at enqueue.
+Discovery is a `background` job, and the refresh job queues it at the lowest
+base priority, so post-import catch-up shares the writer with other background
+work by age. In `normal` at the top base priority it ran ahead of
+`slack.participant-directory` for the whole catch-up, and the directory test
+on main missed an 8-second wait on a Linux runner. Judge jobs stay `normal`.
 
 Query `conversation_grouping_work` for generations, admitted signals, and closed
 guard codes. `witness_budget` is a completed guard, not a provider failure.

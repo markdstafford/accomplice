@@ -1,0 +1,369 @@
+import { and, eq, inArray } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
+import {
+  placeMaterial,
+  sourcePlaces,
+  type RecordIdentity,
+} from '@accomplice/sources';
+import {
+  PropertyAccessError,
+  type MaterialEvidence,
+  type Properties,
+  type PropertyPayload,
+  type PropertyValue,
+  type PublishedValue,
+  type RuleDetails,
+  type Support,
+} from '@accomplice/properties';
+import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
+import { messageRef } from '../identity/proof.js';
+import type { StoredMessage } from '../identity/storage.js';
+import {
+  conversationPropertyInputs,
+  conversationPropertyRows,
+} from '../schema/conversations.js';
+import { placeKey, ticks } from '../units/partition.js';
+import type { Row } from './replay.js';
+
+export type AuthorLookup = (
+  db: ReadDatabase,
+  ref: RecordIdentity,
+  viewer: string,
+) =>
+  | {
+      id: string;
+      kind: 'person' | 'bot' | 'agent';
+      material: string[];
+    }
+  | undefined;
+
+export const authorKey = ({ sourceId, identifier }: RecordIdentity) =>
+  `author:${JSON.stringify([sourceId, identifier])}`;
+
+const kind = 'conversation';
+const collection = (id: string) => `conversation-members:${id}`;
+const structure = (id: string) => `conversation-message-structure:${id}`;
+const ref = <T extends 'source-place' | 'participant'>(
+  itemKind: T,
+  itemId: string,
+) => ({ itemKind, itemId });
+const references = (
+  refs: ReadonlyMap<string, ReturnType<typeof ref>>,
+): PublishedValue =>
+  refs.size ? { state: 'set', value: [...refs.values()] } : { state: 'empty' };
+const set = (value: number): PublishedValue => ({ state: 'set', value });
+const activity = (messages: StoredMessage[]) => {
+  let latest = 0n;
+  for (const { timestamp, deleted, edited } of messages) {
+    const original = ticks(timestamp);
+    const edit = !deleted && edited ? ticks(edited) : original;
+    if (original > latest) latest = original;
+    if (edit > latest) latest = edit;
+  }
+  return Number(latest / 1_000_000_000n);
+};
+
+export const summary = (address: string, messages: StoredMessage[]) => ({
+  address,
+  startedAt: messages[0]!.sourceTime,
+  lastActivityAt: activity(messages),
+  messageCount: messages.length,
+});
+
+type AuthorizedProperty = (
+  { state: 'set'; value: PropertyPayload } | { state: 'empty' }
+) & {
+  stale: false;
+  provenance: { origin: 'rule'; details: RuleDetails; support: Support[] };
+};
+
+function authorizedValue(value: PropertyValue): AuthorizedProperty {
+  if (
+    value.state === 'pending' ||
+    value.provenance?.origin !== 'rule' ||
+    !('ruleId' in value.provenance.details) ||
+    value.stale
+  )
+    throw new PropertyAccessError();
+  const { origin, details, support } = value.provenance;
+  // Cache versions and recomputation times are internal, including the
+  // collection material clock (dirty reads can be triggered by hidden input).
+  const provenance = {
+    origin,
+    details,
+    support: support.filter(
+      (item) => !item.materialRef.startsWith('conversation-members:'),
+    ),
+  };
+  return value.state === 'set'
+    ? { state: value.state, value: value.value, stale: false, provenance }
+    : { state: value.state, stale: false, provenance };
+}
+
+export class ConversationProperties {
+  readonly #places;
+  readonly #participants;
+  readonly #startedAt;
+  readonly #lastActivityAt;
+  readonly #messageCount;
+
+  constructor(
+    private properties: Properties,
+    private author: AuthorLookup,
+  ) {
+    properties.registerItemKind(kind, ({ itemId }) => collection(itemId));
+    const base = { itemKind: kind, scope: 'shared', origin: 'rule' } as const;
+    properties.defineProperty({
+      ...base,
+      name: 'places',
+      kind: 'reference',
+      targetKind: 'source-place',
+      multiple: true,
+    });
+    properties.defineProperty({
+      ...base,
+      name: 'participants',
+      kind: 'reference',
+      targetKind: 'participant',
+      multiple: true,
+    });
+    properties.defineProperty({ ...base, name: 'startedAt', kind: 'date' });
+    properties.defineProperty({
+      ...base,
+      name: 'lastActivityAt',
+      kind: 'date',
+    });
+    properties.defineProperty({
+      ...base,
+      name: 'messageCount',
+      kind: 'number',
+    });
+    this.#places = properties.registerRuleProjection(kind, 'places');
+    this.#participants = properties.registerRuleProjection(
+      kind,
+      'participants',
+    );
+    this.#startedAt = properties.registerRuleProjection(kind, 'startedAt');
+    this.#lastActivityAt = properties.registerRuleProjection(
+      kind,
+      'lastActivityAt',
+    );
+    this.#messageCount = properties.registerRuleProjection(
+      kind,
+      'messageCount',
+    );
+  }
+
+  invalidate(tx: DatabaseTransaction, dependencies: string[]): void {
+    if (!dependencies.length) return;
+    const rows = tx.db
+      .selectDistinct({ id: conversationPropertyRows.itemId })
+      .from(conversationPropertyInputs)
+      .innerJoin(
+        conversationPropertyRows,
+        eq(conversationPropertyRows.itemId, conversationPropertyInputs.itemId),
+      )
+      .where(
+        and(
+          eq(conversationPropertyRows.dirty, false),
+          inArray(conversationPropertyInputs.dependency, dependencies),
+        ),
+      )
+      .all();
+    for (const { id } of rows) {
+      tx.db
+        .update(conversationPropertyRows)
+        .set({ dirty: true })
+        .where(eq(conversationPropertyRows.itemId, id))
+        .run();
+      this.properties.materialAccessLost(tx, [collection(id)]);
+    }
+  }
+
+  publish(
+    tx: DatabaseTransaction,
+    row: Row,
+    messages: StoredMessage[],
+    viewer: string,
+    lineage: string[],
+  ) {
+    const itemId = `r-${row.id}`;
+    const target = { itemKind: kind, itemId };
+    const dependencies = new Set(lineage);
+    const common = new Set<string>();
+    const places = new Map<string, ReturnType<typeof ref>>();
+    const placeSupport = new Set<string>();
+    const authors = new Map<string, ReturnType<typeof ref>>();
+    const authorSupport = new Set<string>();
+    const content = new Set<string>();
+    for (const message of messages) {
+      const place = { sourceId: message.sourceId, identifier: message.placeId };
+      const access = placeMaterial(place);
+      dependencies.add(placeKey(message));
+      dependencies.add(message.sourceId);
+      dependencies.add(message.id);
+      common.add(access);
+      const structural = structure(message.id);
+      this.properties.bindSourceMaterial(
+        tx,
+        structural,
+        message.sourceId,
+        access,
+      );
+      this.properties.materialAccessGained(tx, [structural]);
+      this.properties.materialChanged(tx, structural, 1);
+      common.add(structural);
+      const location = tx.db
+        .select({ id: sourcePlaces.id })
+        .from(sourcePlaces)
+        .where(
+          and(
+            eq(sourcePlaces.sourceId, place.sourceId),
+            eq(sourcePlaces.identifier, place.identifier),
+            eq(sourcePlaces.removed, false),
+          ),
+        )
+        .get();
+      if (location) {
+        try {
+          const evidence = this.properties.captureMaterial(
+            tx,
+            `source-place:${location.id}`,
+          );
+          placeSupport.add(evidence.materialRef);
+          places.set(location.id, ref('source-place', location.id));
+        } catch (error) {
+          if (!(error instanceof PropertyAccessError)) throw error;
+        }
+      }
+      if (message.deleted) continue;
+      content.add(messageRef(message.id));
+      if (!message.author) continue;
+      dependencies.add(authorKey(message.author));
+      const author = this.author(tx.db, message.author, viewer);
+      if (!author) continue;
+      try {
+        for (const input of author.material)
+          this.properties.captureMaterial(tx, input);
+      } catch (error) {
+        if (!(error instanceof PropertyAccessError)) throw error;
+        continue;
+      }
+      authors.set(author.id, ref('participant', author.id));
+      for (const input of author.material) {
+        authorSupport.add(input);
+        dependencies.add(input);
+      }
+    }
+    for (const bundle of row.explanations)
+      for (const input of bundle) dependencies.add(input.materialRef);
+    const signature = createHash('sha256')
+      .update(
+        JSON.stringify([
+          row.members,
+          [...places.keys()],
+          [...authors.keys()],
+          [...dependencies].sort(),
+        ]),
+      )
+      .digest('hex');
+    const previous = tx.db
+      .select()
+      .from(conversationPropertyRows)
+      .where(eq(conversationPropertyRows.itemId, itemId))
+      .get();
+    const version = previous
+      ? previous.version +
+        (previous.signature === signature && !previous.dirty ? 0 : 1)
+      : 1;
+    if (!previous || previous.version !== version) {
+      const cache = { itemId, signature, version, dirty: false };
+      tx.db
+        .insert(conversationPropertyRows)
+        .values(cache)
+        .onConflictDoUpdate({
+          target: conversationPropertyRows.itemId,
+          set: cache,
+        })
+        .run();
+      tx.db
+        .delete(conversationPropertyInputs)
+        .where(eq(conversationPropertyInputs.itemId, itemId))
+        .run();
+      for (const dependency of dependencies)
+        tx.db
+          .insert(conversationPropertyInputs)
+          .values({ itemId, dependency })
+          .run();
+      this.properties.materialAccessGained(tx, [collection(itemId)]);
+      this.properties.materialChanged(tx, collection(itemId), version);
+    }
+    common.add(collection(itemId));
+    const publish = (
+      name: string,
+      write: ReturnType<Properties['registerRuleProjection']>,
+      value: PublishedValue,
+      ...extra: Set<string>[]
+    ) => {
+      const support: MaterialEvidence[] = [
+        ...new Set([common, ...extra].flatMap((inputs) => [...inputs])),
+      ].map((r) => this.properties.captureMaterial(tx, r));
+      const previous = this.properties.readValue(tx, target, name);
+      const versions = (items: readonly MaterialEvidence[]) =>
+        items
+          .map((item) =>
+            JSON.stringify([
+              item.materialRef,
+              item.observedVersion,
+              item.accessEpoch,
+            ]),
+          )
+          .sort()
+          .join('\n');
+      if (
+        previous.state === value.state &&
+        !previous.stale &&
+        (previous.state !== 'set' ||
+          (value.state === 'set' &&
+            JSON.stringify(previous.value) === JSON.stringify(value.value))) &&
+        previous.provenance?.origin === 'rule' &&
+        'ruleVersion' in previous.provenance.details &&
+        previous.provenance.details.ruleVersion === 1 &&
+        versions(previous.provenance.support) === versions(support)
+      )
+        return authorizedValue(previous);
+      write(tx, target, {
+        base: {
+          value,
+          ruleId: 'conversation-visible-structure',
+          ruleVersion: 1,
+          support,
+        },
+      });
+      return authorizedValue(this.properties.readValue(tx, target, name));
+    };
+    const stats = summary(row.id, messages);
+    return {
+      places: publish('places', this.#places, references(places), placeSupport),
+      participants: publish(
+        'participants',
+        this.#participants,
+        references(authors),
+        content,
+        authorSupport,
+      ),
+      startedAt: publish('startedAt', this.#startedAt, set(stats.startedAt)),
+      lastActivityAt: publish(
+        'lastActivityAt',
+        this.#lastActivityAt,
+        set(stats.lastActivityAt),
+        content,
+      ),
+      messageCount: publish(
+        'messageCount',
+        this.#messageCount,
+        set(stats.messageCount),
+      ),
+    };
+  }
+}

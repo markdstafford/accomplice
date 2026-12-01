@@ -105,7 +105,11 @@ export function performAction(
   config: ConfigurationStore,
   request: MutationRequest,
   scopes?: ReceiptScopes,
-  onManagerFieldChanged?: (tx: DatabaseTransaction) => void,
+  onConfigurationChanged?: (
+    tx: DatabaseTransaction,
+    namespace: string,
+    key: string,
+  ) => void,
 ): ContractReply {
   const { identity, input, updatedAtMs } = request;
   return (
@@ -119,8 +123,7 @@ export function performAction(
           params: { namespace, key },
           body: { value },
         } = input;
-        const manager = namespace === 'slack' && key === 'managerFieldLabel';
-        const prior = manager ? config.list(namespace) : undefined;
+        const prior = config.get(tx.db, namespace, key);
         const result = config.putInTransaction(
           tx,
           namespace,
@@ -129,13 +132,11 @@ export function performAction(
           updatedAtMs,
         );
         if (
-          manager &&
           result.ok &&
-          prior?.ok &&
-          (prior.value.find((record) => record.key === key)?.value ?? null) !==
-            result.value.value
+          JSON.stringify(prior?.value ?? null) !==
+            JSON.stringify(result.value.value)
         )
-          onManagerFieldChanged?.(tx);
+          onConfigurationChanged?.(tx, namespace, key);
         return result.ok
           ? { status: 200, body: result.value }
           : errorReply(result.code);

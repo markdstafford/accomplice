@@ -191,11 +191,25 @@ export function slackAccessOpen(
     .from(slackLiveState)
     .where(eq(slackLiveState.sourceId, sourceId))
     .get();
+  return slackAccessAt(state, now, monotonicMilliseconds());
+}
+
+/** Evaluate the same Slack gate for a recorded transition and a live read. */
+export function slackAccessAt(
+  state:
+    | Pick<
+        typeof slackLiveState.$inferSelect,
+        'held' | 'opening' | 'confirmed' | 'confirmedMono'
+      >
+    | undefined,
+  now: number,
+  mono: number,
+): boolean {
   if (!state || (!state.held && state.opening === null)) return true;
   if (state.held || state.confirmed === null || state.confirmedMono === null)
     return false;
   const elapsed = now - state.confirmed;
-  const monoElapsed = monotonicMilliseconds() - state.confirmedMono;
+  const monoElapsed = mono - state.confirmedMono;
   return (
     elapsed >= 0 &&
     monoElapsed >= 0 &&
@@ -304,6 +318,12 @@ export type RecordProjectionChange =
   | { kind: Kind; id: string; change: Change }
   | { kind: 'reply-collection'; place: RecordIdentity }
   | {
+      kind: 'source-gate';
+      sourceId: string;
+      held: boolean;
+      validatedAt: number | null;
+    }
+  | {
       kind: 'place-access';
       place: RecordIdentity;
       viewer: string;
@@ -400,7 +420,7 @@ export class CommonRecords {
     validatedAt: number | null,
     validatedMono: number | null,
   ) {
-    this.properties.setSourceGate(
+    const changed = this.properties.setSourceGate(
       tx,
       sourceId,
       held,
@@ -408,6 +428,8 @@ export class CommonRecords {
       validatedMono,
       validatedAt === null ? null : validatedAt + 20_000,
     );
+    if (changed)
+      this.#project(tx, { kind: 'source-gate', sourceId, held, validatedAt });
   }
   onChange(
     kind: Kind,
@@ -616,13 +638,14 @@ export class CommonRecords {
         placeId: msg.place.identifier,
         timestamp: msg.timestamp,
         sourceTime: msg.sourceTime,
-        parentId: provided(
-          msg.parent === undefined
-            ? undefined
-            : (msg.parent?.identifier ?? null),
-          prior?.parentId,
-          null,
-        ),
+        // The source identity's placement does not change on content edits
+        // or deletions. A later observation may fill an omitted parent.
+        parentId: prior
+          ? (prior.parentId ??
+            (advances && !deleted && msg.sourceVersion.kind === 'original'
+              ? (msg.parent?.identifier ?? null)
+              : null))
+          : (msg.parent?.identifier ?? null),
         link: deleted ? null : (msg.link ?? prior?.link ?? null),
         author: deleted ? null : provided(msg.author, prior?.author, null),
         deleted,

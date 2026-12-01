@@ -1,3 +1,4 @@
+import { ConversationHttp } from './conversation-http.js';
 import { broker } from './ai-broker.js';
 import { AiHttp } from './ai-http.js';
 import type { AiFetch } from '@accomplice/ai';
@@ -259,6 +260,12 @@ export async function boot(
         if (!stopping) {
           stage = 'reader';
           reader = openCommittedReader(filename);
+          deps.conversations = new ConversationHttp(
+            reader,
+            permit,
+            worker,
+            app.log,
+          );
           deps.live = live = new LiveTransport(
             reader,
             permit,

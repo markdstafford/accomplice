@@ -1,3 +1,8 @@
+import {
+  conversationNotFound,
+  conversationParams,
+  conversationResponse,
+} from './conversations.js';
 import * as participants from './participants/index.js';
 import { z } from 'zod';
 import * as ai from './ai/index.js';
@@ -439,6 +444,17 @@ export const routes = {
     params: sourceIdParams,
     responses: { 204: { schema: z.undefined(), mediaType: '' } },
     errors: ['not_found', 'source_state_conflict'],
+  }),
+  getConversation: endpoint({
+    operationId: 'getConversation',
+    method: 'GET',
+    path: '/v1/conversations/:address',
+    params: conversationParams,
+    responses: {
+      200: json(conversationResponse),
+      404: json(conversationNotFound),
+    },
+    errors: ['not_found'],
   }),
   listParticipants: endpoint({
     operationId: 'listParticipants',

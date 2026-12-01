@@ -1,0 +1,497 @@
+import { eq, gt, inArray, sql } from 'drizzle-orm';
+import {
+  readSlackSource,
+  evidenceMaterial,
+  sourceEvidence,
+  sourceMessages,
+  sourcePlaces,
+  type CommonRecords,
+  type RecordIdentity,
+  type RecordProjectionChange,
+} from '@accomplice/sources';
+import {
+  PropertyAccessError,
+  type MaterialEvidence,
+  type Properties,
+} from '@accomplice/properties';
+import { z } from 'zod';
+import type { Jobs } from '@accomplice/jobs';
+import type {
+  ApplicationDatabase,
+  ConfigurationStore,
+  DatabaseTransaction,
+  ReadDatabase,
+} from '@accomplice/store';
+import { merge, split, type JoinEvidence } from './identity/mutations.js';
+import {
+  captureProof,
+  currentGroupingFact,
+  groupingFact,
+  messageRef,
+  messageIdOf,
+  InvalidConversationOperation,
+} from './identity/proof.js';
+import {
+  activeEdges,
+  conversationEvents,
+  recordOperation,
+  type StoredMessage,
+} from './identity/storage.js';
+import {
+  createLink,
+  maintainLinks,
+  retireLinkProof,
+  visibleLinks,
+  type LinkInput,
+} from './links/links.js';
+import { Maintenance } from './maintenance.js';
+import {
+  conversationHistory,
+  conversationHistoryMembers,
+  conversationMembership,
+  conversationReplay,
+} from './schema/conversations.js';
+import { placeKey, compareKey } from './units/partition.js';
+import {
+  authorKey,
+  ConversationProperties,
+  summary,
+  type AuthorLookup,
+} from './visibility/properties.js';
+import { destinations, project, type Row } from './visibility/replay.js';
+
+export interface ConversationScope {
+  readonly address: string;
+  readonly messageIds: readonly string[];
+}
+
+export class ConversationUnavailable extends Error {
+  constructor() {
+    super('Conversation projection unavailable');
+  }
+}
+
+const refresh = 'conversations.refresh';
+const guards = {
+  accessIntact: () => true,
+  inputsUnchanged: () => true,
+  notSuperseded: () => true,
+};
+
+export class Conversations {
+  readonly #maintenance;
+  readonly #projection;
+  readonly #dirty = new WeakSet<DatabaseTransaction>();
+  constructor(
+    private db: ApplicationDatabase,
+    private jobs: Jobs,
+    records: CommonRecords,
+    private properties: Properties,
+    config: ConfigurationStore,
+    authors: AuthorLookup,
+    private now = Date.now,
+  ) {
+    for (const kind of conversationEvents) db.changeLog.registerKind(kind, {});
+    this.#projection = new ConversationProperties(properties, authors);
+    this.#maintenance = new Maintenance(
+      db,
+      config,
+      jobs,
+      now,
+      (tx, dependencies) => this.#projection.invalidate(tx, dependencies),
+      (tx) => this.#schedule(tx),
+    );
+    jobs.defineJobType({
+      type: refresh,
+      payload: z.strictObject({}),
+      priorityClass: 'background',
+      retry: { kind: 'safe', maxAttempts: 5, baseDelayMs: 1000 },
+      onLeaseExpired: 'reclaim',
+      debounceMs: 250,
+      maxWaitMs: 2000,
+      handler: (ctx) => {
+        ctx.commitIfCurrent(guards, (tx) => {
+          if (!this.#maintenance.state(tx.db)?.seeded) return;
+          const source = readSlackSource(tx.db);
+          if (source) project(tx, source.identity.slackUserId);
+        });
+      },
+    });
+    records.onProjectionChange((tx, change) => this.#change(tx, change));
+  }
+
+  initialize(): void {
+    this.#maintenance.initialize();
+  }
+
+  tuningChanged(tx: DatabaseTransaction): void {
+    this.#maintenance.reflow(tx);
+  }
+
+  authorsChanged(
+    tx: DatabaseTransaction,
+    refs: readonly RecordIdentity[],
+  ): void {
+    this.#projection.invalidate(tx, refs.map(authorKey));
+  }
+
+  #schedule(tx: DatabaseTransaction): void {
+    if (this.#dirty.has(tx)) return;
+    this.#dirty.add(tx);
+    this.jobs.enqueue(tx, {
+      type: refresh,
+      key: refresh + ':installation',
+      payload: {},
+    });
+  }
+
+  #change(tx: DatabaseTransaction, input: RecordProjectionChange): void {
+    switch (input.kind) {
+      case 'message': {
+        const message = tx.db
+          .select()
+          .from(sourceMessages)
+          .where(eq(sourceMessages.id, input.id))
+          .get()!;
+        this.#maintenance.place(
+          tx,
+          message.sourceId,
+          message.placeId,
+          message.id,
+        );
+        maintainLinks(tx, message, this.now());
+        this.#projection.invalidate(tx, [messageRef(message.id)]);
+        break;
+      }
+      case 'place': {
+        if (input.change === 'access-changed') break;
+        const place = tx.db
+          .select()
+          .from(sourcePlaces)
+          .where(eq(sourcePlaces.id, input.id))
+          .get()!;
+        this.#maintenance.place(tx, place.sourceId, place.identifier);
+        break;
+      }
+      case 'evidence': {
+        const proof = groupingFact({ id: input.id, ...input.fact });
+        const before = input.previous
+          ? tx.db
+              .select()
+              .from(sourceEvidence)
+              .where(eq(sourceEvidence.id, input.previous))
+              .get()
+          : undefined;
+        const previous =
+          before && groupingFact(before)
+            ? evidenceMaterial(before.id)
+            : undefined;
+        if (!proof && !previous) break;
+        recordOperation(tx, 'visibility', 'proof-revised', this.now(), [], {
+          ...(proof ? { proofs: [proof] } : {}),
+          ...(previous ? { removedProofs: [previous] } : {}),
+        });
+        if (previous) {
+          retireLinkProof(tx, previous, this.now());
+          this.#projection.invalidate(tx, [previous]);
+        }
+        this.#schedule(tx);
+        break;
+      }
+      case 'place-access': {
+        const key = placeKey({
+          sourceId: input.place.sourceId,
+          placeId: input.place.identifier,
+        });
+        recordOperation(tx, 'visibility', 'place-access', this.now(), [], {
+          access: [{ key, viewer: input.viewer, visible: input.visible }],
+        });
+        this.#projection.invalidate(tx, [key]);
+        this.#schedule(tx);
+        break;
+      }
+      case 'source-gate': {
+        const { sourceId, held, validatedAt } = input;
+        const gate = {
+          sourceId,
+          held,
+          validFrom: validatedAt,
+          validUntil: validatedAt === null ? null : validatedAt + 20_000,
+        };
+        recordOperation(tx, 'visibility', 'source-gate', this.now(), [], {
+          gates: [gate],
+        });
+        if (held) this.#projection.invalidate(tx, [sourceId]);
+        this.#schedule(tx);
+        break;
+      }
+    }
+  }
+
+  #viewer(tx: DatabaseTransaction): string {
+    const bound = readSlackSource(tx.db);
+    if (!bound || bound.status !== 'connected' || bound.health.accessIssue)
+      throw new InvalidConversationOperation();
+    return bound.identity.slackUserId;
+  }
+
+  merge(
+    conversationIds: string[],
+    evidence: readonly JoinEvidence[],
+    judgment?: string,
+  ): string {
+    return this.db.transaction((tx) => {
+      const inputs = this.#members(tx, conversationIds);
+      const id = merge(
+        tx,
+        this.properties,
+        this.#viewer(tx),
+        conversationIds,
+        evidence,
+        this.now(),
+        judgment,
+      );
+      this.#projection.invalidate(tx, inputs);
+      this.#schedule(tx);
+      return id;
+    });
+  }
+
+  split(
+    conversationId: string,
+    messageIds: string[],
+    evidence: readonly (readonly MaterialEvidence[])[],
+    judgment?: string,
+  ): string[] {
+    return this.db.transaction((tx) => {
+      const inputs = this.#members(tx, [conversationId]);
+      const result = split(
+        tx,
+        this.properties,
+        this.#viewer(tx),
+        conversationId,
+        messageIds,
+        evidence,
+        this.now(),
+        judgment,
+      );
+      this.#projection.invalidate(tx, inputs);
+      this.#schedule(tx);
+      return result;
+    });
+  }
+
+  link(input: LinkInput): string {
+    return this.db.transaction((tx) =>
+      createLink(tx, this.properties, input, this.#viewer(tx), this.now()),
+    );
+  }
+
+  #members(tx: DatabaseTransaction, ids: string[]): string[] {
+    return tx.db
+      .select({ id: conversationMembership.messageId })
+      .from(conversationMembership)
+      .where(inArray(conversationMembership.conversationId, ids))
+      .all()
+      .map(({ id }) => id);
+  }
+
+  #current(tx: DatabaseTransaction, viewer: string): Row[] {
+    if (!this.#maintenance.state(tx.db)?.seeded)
+      throw new ConversationUnavailable();
+    return project(tx, viewer);
+  }
+
+  #messages(tx: DatabaseTransaction, row: Row): StoredMessage[] {
+    const indexed = new Map(
+      tx.db
+        .select()
+        .from(sourceMessages)
+        .where(inArray(sourceMessages.id, row.members))
+        .all()
+        .map((message) => [message.id, message]),
+    );
+    return row.members.map((id) => indexed.get(id)!);
+  }
+
+  #resolve(tx: DatabaseTransaction, address: string, viewer: string) {
+    const rows = this.#current(tx, viewer);
+    const found = destinations(tx.db, address, viewer, rows);
+    if (!found.length) return { kind: 'not_found' } as const;
+    if (found.length > 1) {
+      const choices = found
+        .map((row) => summary(row.id, this.#messages(tx, row)))
+        .sort(
+          (a, b) =>
+            a.startedAt - b.startedAt || compareKey(a.address, b.address),
+        );
+      return { kind: 'choices', choices } as const;
+    }
+    const row = found[0]!;
+    const messages = this.#messages(tx, row);
+    // Track the entire shared lineage's potential proof dependencies in the
+    // private index, including proofs not currently eligible for the viewer.
+    const ids = tx.db
+      .selectDistinct({ id: conversationMembership.conversationId })
+      .from(conversationMembership)
+      .where(inArray(conversationMembership.messageId, row.members))
+      .all()
+      .map(({ id }) => id);
+    const edges = activeEdges(tx.db, ids);
+    const proofIds = [
+      ...new Set(
+        edges.flatMap((edge) => [
+          ...edge.left,
+          ...edge.right,
+          ...edge.proof.flatMap((bundle) =>
+            bundle.flatMap(({ materialRef }) => messageIdOf(materialRef) ?? []),
+          ),
+        ]),
+      ),
+    ];
+    const dependencies = tx.db
+      .select({
+        sourceId: sourceMessages.sourceId,
+        placeId: sourceMessages.placeId,
+        id: sourceMessages.id,
+      })
+      .from(sourceMessages)
+      .where(inArray(sourceMessages.id, proofIds))
+      .all()
+      .flatMap((message) => [placeKey(message), messageRef(message.id)]);
+    for (const edge of edges)
+      for (const { materialRef } of edge.proof.flat()) {
+        const proof = currentGroupingFact(tx.db, materialRef);
+        if (proof) {
+          dependencies.push(materialRef);
+          if (proof.placeId !== null)
+            dependencies.push(
+              placeKey({ sourceId: proof.sourceId, placeId: proof.placeId }),
+            );
+        }
+      }
+    const properties = this.#projection.publish(
+      tx,
+      row,
+      messages,
+      viewer,
+      dependencies,
+    );
+    const links = visibleLinks(tx, row, rows, viewer, this.properties);
+    const mergeExplanations = row.explanations.map((bundle) => ({
+      support: bundle.map((input) => {
+        const captured = captureProof(tx, this.properties, viewer, input);
+        if (!captured) throw new PropertyAccessError();
+        return captured;
+      }),
+    }));
+    return {
+      kind: 'row',
+      row: {
+        address: row.id,
+        properties,
+        visibleMessageIds: row.members,
+        links,
+        mergeExplanations,
+        messages: messages.map(({ id, timestamp, deleted, text }) => ({
+          id,
+          sourceTime: timestamp,
+          deleted,
+          text: deleted ? null : text,
+        })),
+      },
+    } as const;
+  }
+
+  resolveAddress(address: string, viewer: string) {
+    return this.db.transaction((tx) => this.#resolve(tx, address, viewer));
+  }
+
+  readMeasurements(db: ReadDatabase, viewer?: string) {
+    const seed = this.#maintenance.state(db);
+    const now = this.now();
+    const position =
+      viewer === undefined
+        ? undefined
+        : db
+            .select({ position: conversationReplay.position })
+            .from(conversationReplay)
+            .where(eq(conversationReplay.viewer, viewer))
+            .get()?.position;
+    const next =
+      viewer === undefined
+        ? undefined
+        : db
+            .select({ time: conversationHistory.time })
+            .from(conversationHistory)
+            .where(gt(conversationHistory.sequence, position ?? 0))
+            .orderBy(conversationHistory.sequence)
+            .limit(1)
+            .get();
+    return {
+      seedMs: seed
+        ? Math.max(0, (seed.seedFinished ?? now) - seed.seedStarted)
+        : 0,
+      replayBacklogMs: next ? Math.max(0, now - next.time) : 0,
+    };
+  }
+
+  latestSourceCommit(db: ReadDatabase, ids: string[]): number | null {
+    if (!ids.length) return null;
+    const states = db.get<{ at: number | null }>(sql`
+      SELECT MAX(c.committed_at) AS at
+      FROM ${conversationHistoryMembers}
+      JOIN ${conversationHistory} ON ${conversationHistory.sequence} = ${conversationHistoryMembers.sequence}
+      JOIN change_log c ON c.position = ${conversationHistory.logPosition}
+      WHERE ${inArray(conversationHistoryMembers.messageId, ids)}
+        AND ${conversationHistoryMembers.beforeConversation} IS NULL
+    `);
+    return states?.at ?? null;
+  }
+
+  readInstallation(tx: DatabaseTransaction, address: string) {
+    if (!this.#maintenance.state(tx.db)?.seeded)
+      throw new ConversationUnavailable();
+    const source = readSlackSource(tx.db);
+    if (!source || source.status !== 'connected' || source.health.accessIssue)
+      return { kind: 'not_found' } as const;
+    try {
+      return this.#resolve(tx, address, source.identity.slackUserId);
+    } catch (error) {
+      if (error instanceof PropertyAccessError)
+        throw new ConversationUnavailable();
+      throw error;
+    }
+  }
+
+  scopeOf(address: string, viewer: string): ConversationScope | undefined {
+    return this.db.transaction((tx) => {
+      const rows = this.#current(tx, viewer);
+      const found = destinations(tx.db, address, viewer, rows);
+      if (found.length !== 1) return;
+      const row = found[0]!;
+      return Object.freeze({
+        address: row.id,
+        messageIds: Object.freeze([...row.members]),
+      });
+    });
+  }
+
+  rowsWithin(scope: ConversationScope, viewer: string): string[] {
+    const ids = new Set(scope.messageIds);
+    return this.db.transaction((tx) =>
+      this.#current(tx, viewer)
+        .filter((row) => row.members.some((id) => ids.has(id)))
+        .map((row) => row.id),
+    );
+  }
+
+  /** Internal lookup for a source-driven consumer, never an address export for a hidden row. */
+  addressOf(messageId: string, viewer: string): string | undefined {
+    return this.db.transaction(
+      (tx) =>
+        this.#current(tx, viewer).find((row) => row.members.includes(messageId))
+          ?.id,
+    );
+  }
+}

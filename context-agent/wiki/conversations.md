@@ -1,0 +1,69 @@
+# Slack conversation formation
+
+## Writer
+
+CommonRecords notifies Conversations synchronously after accepting a record.
+The same commit includes membership, operation history, identifier-only change
+entries, and durable follow-up. Trusted operations (merge, split, link) run only
+through the writer; there are no public mutation routes.
+
+A unit is a source/place-local structural group. Its members each have one
+shared conversation. Thread units use the native root identity, including
+before the root is present. Run/DM adjacency uses exact decimal Slack time,
+not the indexed millisecond bounds, which only find possible neighbors.
+Both gap settings live under `conversations`. Reflow has a durable source/place
+cursor and a revision. A live write uses the latest revision for its place.
+The local seed gates conversation reads, not general service readiness.
+
+## Visibility and retention
+
+Shared membership, history, split constraints, merge evidence, and anchored
+links are separate from viewer state. The history's replay deltas contain
+record IDs, structural facts, versions, and access decisions, not message
+text. A proof bundle can use Slack messages and current CommonRecords grouping
+facts; every item in a bundle must be readable.
+
+The retirement checkpoint stores the replay facts and last authorized rows
+alongside its position. Ordinary catch-up reads only newer operations and
+commits the new basis and retirement cohorts together. A cache reset or a change
+that can invalidate earlier permissions or proof may require replay from birth.
+A pre-0014 checkpoint hydrates its basis once, without repeating retirements.
+
+Slack confirms an open connection periodically. Continuous confirmations update
+the live freshness clocks but do not append conversation history, events, or
+jobs. Actual access transitions still enter history. Grouping and access
+operations sample the effective gate for historical replay, so the last
+recorded transition's original deadline cannot hide later authorized writes.
+Current projection and HTTP admission still check present freshness, including
+on cache hits.
+
+To reset a current projection, clear `conversation_projection_generation`,
+`conversation_projected_rows`, and `conversation_projected_members` together.
+Do not clear `conversation_replay`, `conversation_addresses`, or
+`conversation_address_members`. A current exact address takes precedence
+over any retirement entry. A scope is an immutable action-time set of IDs;
+it is not a redirect and never expands with future grants.
+
+## Read contract
+
+`GET /v1/conversations/:address` uses the existing installation bearer and
+takes no viewer parameter. It returns a current row, at least two current
+visible choices, or the same not-found body for a missing or inaccessible
+address. The HTTP thread validates the result and rechecks the committed head
+and current source gate under the writer publication permit before sending
+bytes. All responses are `no-store`. Source gates, proof paths, shared redirects,
+and retirement inputs are never sent as separate records.
+
+Read diagnostics record projection time, seed age/duration, replay backlog age,
+and the age of the newest visible placement commit, with no addresses or
+source content. Job failure and retry diagnostics use the existing worker logger.
+
+## Integration fixtures
+
+`apps/service/src/sources/sources.int.test.ts` drives the emitted app and its
+sole writer with fake Slack. The seed test starts from migration 0012 and uses a
+development-only temporary trigger to stop after the first committed place.
+Restart removes that connection-local trigger without changing the saved cursor.
+The intake fault trips when the writer flushes the conversation change entry;
+the test inspects rollback before the socket gap commits its own visibility
+events and jobs.

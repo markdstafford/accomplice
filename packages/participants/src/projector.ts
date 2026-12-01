@@ -247,6 +247,23 @@ export class Participants {
   readonly #inactive;
   readonly #relationship;
   readonly #importance;
+  readonly #authorObservers: ((
+    tx: DatabaseTransaction,
+    refs: readonly RecordIdentity[],
+  ) => void)[] = [];
+  onVisibleAuthorsChanged(
+    observe: (tx: DatabaseTransaction, refs: readonly RecordIdentity[]) => void,
+  ): void {
+    this.#authorObservers.push(observe);
+  }
+  #authorsChanged(tx: DatabaseTransaction, accounts: Account[]): void {
+    if (!accounts.length) return;
+    const refs = accounts.map(({ sourceId, identifier }) => ({
+      sourceId,
+      identifier,
+    }));
+    for (const observe of this.#authorObservers) observe(tx, refs);
+  }
   constructor(
     readonly database: ApplicationDatabase,
     readonly properties: Properties,
@@ -523,11 +540,13 @@ export class Participants {
       .orderBy(sql`source_accounts.rowid`)
       .all();
     const views = new Set<string>();
+    const newViews: Account[] = [];
     let allRelationships = false;
     const manager = selfManager(db, binding);
     for (const account of accounts) {
       const view = this.#ensureSingleton(tx, account, true);
       if (view) views.add(view.id);
+      if (view?.created) newViews.push(account);
       if (binding?.id !== account.sourceId) continue;
       const self = selfAccount(account, binding);
       if (self || account.identifier === manager) allRelationships = true;
@@ -537,6 +556,7 @@ export class Participants {
       }
     }
     this.#refresh(tx, allRelationships ? undefined : [...views]);
+    this.#authorsChanged(tx, newViews);
     if (queue.length === batchSize) this.#enqueue(tx, refreshJob);
   }
 
@@ -797,12 +817,41 @@ export class Participants {
           account.sourceId === binding?.id && account.identifier === manager,
       );
     this.#refresh(tx, accountIds && !directoryChanged ? touched : undefined);
+    if (retired.length || changed.length) this.#authorsChanged(tx, accounts);
   }
   #capture(tx: DatabaseTransaction, refs: readonly string[]) {
     return [...new Set(refs)]
       .sort()
       .map((ref) => this.properties.captureMaterial(tx, ref));
   }
+  /** A current, permission-checked view identity for an author in another concept. */
+  visibleAuthor(db: ReadDatabase, ref: RecordIdentity, viewer: string) {
+    const binding = readSlackSource(db);
+    if (
+      !binding ||
+      binding.id !== ref.sourceId ||
+      binding.identity.slackUserId !== viewer
+    )
+      return;
+    const match = replyAuthors(db, binding)(ref);
+    if (!match) return;
+    const view = visibleView(db, match.viewId);
+    if (!view) return;
+    const state = currentState(db, [view.id]);
+    const accounts = state.byView.get(view.id) ?? [];
+    const identity = this.#identity(db, view, accounts, binding);
+    if (!identity) return;
+    return {
+      id: view.id,
+      kind: identity.kind,
+      material: [
+        viewMaterial(view.id),
+        ...accounts.map(({ id }) => accountMaterial(id)),
+        ...identity.graph.facts.flatMap(factRefs),
+      ],
+    };
+  }
+
   #identity(
     db: ReadDatabase,
     view: View,

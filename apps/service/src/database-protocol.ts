@@ -42,6 +42,18 @@ export interface DatabaseFacade {
   mutate(request: MutationRequest): Promise<ContractReply>;
 }
 
+export interface ConversationRead {
+  reply: ContractReply;
+  head: number;
+  sourceId: string | null;
+  timings: {
+    projectionMs: number;
+    seedMs: number;
+    replayBacklogMs: number;
+    sourceCommitAt: number | null;
+  };
+}
+
 export interface AiDatabase {
   aiRead(read: AiRead): Promise<ContractReply>;
   aiPrepare(request: AiEditRequest): Promise<AiPrepared>;
@@ -79,6 +91,7 @@ export interface DatabaseStartup {
   slackLive?: { overlap?: number; testFaults?: true };
   /** Composition-only acceleration for synthetic emitted-worker tests. */
   slackHistoryTestSpeed?: number;
+  conversationFixture?: true | 'pause-seed-after-first-place';
   syntheticParticipantDirectory?: true;
   composition: Composition;
   jobFixture?: JobFixture;
@@ -90,11 +103,23 @@ export interface DatabaseStartup {
   publicationGate?: SharedArrayBuffer;
 }
 
+export type ConversationFixture =
+  | { kind: 'address'; messageId: string }
+  | { kind: 'merge'; left: string; right: string; proof: string }
+  | {
+      kind: 'split';
+      conversationId: string;
+      messages: string[];
+      proof: string;
+    };
+
 export type SlackTestFault = 'intake-commit' | 'gap-disposition';
 
 export type Operation =
   | { op: 'slack_live'; command: LiveCommand }
   | { op: 'slack_test_fault'; fault: SlackTestFault; enabled: boolean }
+  | { op: 'conversation_read'; address: string }
+  | { op: 'conversation_fixture'; command: ConversationFixture }
   | { op: 'participant_list'; after: string; limit: number }
   | { op: 'participant_detail'; id: string }
   | {
@@ -152,6 +177,8 @@ export type Response =
         | boolean
         | ConfigResult<ConfigRecord[]>
         | ContractReply
+        | ConversationRead
+        | string[]
         | SecretLocation
         | SourceState
         | StoredAction

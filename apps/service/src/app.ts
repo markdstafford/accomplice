@@ -1,3 +1,4 @@
+import type { ConversationHttp } from './conversation-http.js';
 import {
   participantHandlers,
   type ParticipantDatabase,
@@ -63,6 +64,7 @@ export interface AppDependencies {
   scratch?: boolean;
   live?: LiveTransport;
   ai?: AiHttp;
+  conversations?: ConversationHttp;
 }
 
 export { unavailableDuringBoot };
@@ -225,6 +227,10 @@ export function buildApp(deps: AppDependencies) {
   registerRoutes(
     app,
     {
+      async getConversation({ params }, reply) {
+        if (!deps.conversations) throw new StorageUnavailable();
+        await deps.conversations.read(params.address, reply);
+      },
       ...participantHandlers(
         () => {
           if (!deps.database.participantRequest) throw new StorageUnavailable();

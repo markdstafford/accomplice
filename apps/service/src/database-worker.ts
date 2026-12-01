@@ -1,3 +1,7 @@
+import {
+  Conversations,
+  ConversationUnavailable,
+} from '@accomplice/conversations';
 import { syntheticParticipantDirectory } from './participant-fixture.js';
 import { Participants } from '@accomplice/participants';
 import { performParticipantAction } from './participant-http.js';
@@ -15,7 +19,11 @@ import {
   backfillDays,
 } from '@accomplice/source-slack';
 import { workerSlackHistory } from './sources/history-transport.js';
-import { CommonRecords, registerSourceChanges } from '@accomplice/sources';
+import {
+  CommonRecords,
+  readSlackSource,
+  registerSourceChanges,
+} from '@accomplice/sources';
 import { AiDispatchWriter, AiJobs } from './ai-jobs.js';
 import { AiWorkerPort } from './ai-worker-port.js';
 import { registerAiFixture } from './ai-fixture.js';
@@ -60,6 +68,7 @@ function start({
   slackLive,
   slackHistoryTestSpeed,
   syntheticParticipantDirectory: directoryFixture,
+  conversationFixture,
 }: DatabaseStartup): void {
   let database: ApplicationDatabase | undefined;
   let stage: 'registry' | 'database' | 'migration' | 'recovery' = 'registry';
@@ -125,6 +134,19 @@ function start({
     const shutdown = new AbortController();
     const records = new CommonRecords(db, properties, jobs);
     const participants = new Participants(db, properties, jobs, records);
+    const conversations = new Conversations(
+      db,
+      jobs,
+      records,
+      properties,
+      config,
+      (snapshot, author, viewer) =>
+        participants.visibleAuthor(snapshot, author, viewer),
+    );
+    participants.onVisibleAuthorsChanged((tx, refs) =>
+      conversations.authorsChanged(tx, refs),
+    );
+    conversations.initialize();
     const session =
       slackHistoryPort &&
       new SlackSession(
@@ -211,6 +233,18 @@ function start({
     );
     if (jobFixture === 'seed-ai' || jobFixture === 'resume-ai')
       registerAiFixture(jobs, calls, jobFixture === 'seed-ai');
+    if (
+      composition === 'development' &&
+      conversationFixture === 'pause-seed-after-first-place'
+    )
+      db.transaction((tx) => {
+        // Fail the next seed commit after the first durable checkpoint.
+        // This connection-local fixture disappears when the writer restarts.
+        tx.db.run(sql`CREATE TEMP TRIGGER pause_conversation_seed
+          BEFORE UPDATE ON main.conversation_maintenance
+          WHEN OLD.seeded = 0 AND OLD.cursor_place <> ''
+          BEGIN SELECT RAISE(ABORT, 'synthetic seed pause'); END`);
+      });
     jobs.start();
     let closing = false;
     port!.on('message', (request: Request) => {
@@ -264,7 +298,7 @@ function start({
                   tx.db.run(
                     operation.enabled
                       ? sql`CREATE TEMP TRIGGER fail_intake BEFORE INSERT ON main.change_log
-                        WHEN NEW.kind='source-message.new' AND EXISTS (
+                        WHEN NEW.kind = 'conversation.membership.changed' AND EXISTS (
                           SELECT 1 FROM main.slack_event_receipt WHERE event_id='EvCrash'
                         ) BEGIN SELECT RAISE(ABORT, 'synthetic pre-commit failure'); END`
                       : sql`DROP TRIGGER IF EXISTS temp.fail_intake`,
@@ -285,6 +319,81 @@ function start({
             });
             value = true;
             break;
+          case 'conversation_fixture': {
+            if (composition !== 'development' || !conversationFixture)
+              throw new Error('Conversation fixture unavailable');
+            const command = operation.command;
+            if (command.kind === 'address') {
+              const source = db.read(readSlackSource);
+              value = source
+                ? (conversations.addressOf(
+                    command.messageId,
+                    source.identity.slackUserId,
+                  ) ?? null)
+                : null;
+            } else {
+              const proof = db.transaction((tx) => [
+                [
+                  properties.captureMaterial(
+                    tx,
+                    `source-message:${command.proof}`,
+                  ),
+                ],
+              ]);
+              value =
+                command.kind === 'merge'
+                  ? conversations.merge(
+                      [command.left, command.right],
+                      [
+                        {
+                          left: command.left,
+                          right: command.right,
+                          bundles: proof,
+                        },
+                      ],
+                    )
+                  : conversations.split(
+                      command.conversationId,
+                      command.messages,
+                      proof,
+                    );
+            }
+            break;
+          }
+          case 'conversation_read': {
+            const started = performance.now();
+            const result = db.transaction((tx) => {
+              const source = readSlackSource(tx.db);
+              const measurements = conversations.readMeasurements(
+                tx.db,
+                source?.identity.slackUserId,
+              );
+              const body = conversations.readInstallation(
+                tx,
+                operation.address,
+              );
+              return {
+                reply: { status: body.kind === 'not_found' ? 404 : 200, body },
+                sourceId:
+                  body.kind === 'not_found' ? null : (source?.id ?? null),
+                timings: {
+                  ...measurements,
+                  projectionMs: performance.now() - started,
+                  sourceCommitAt:
+                    body.kind === 'row'
+                      ? conversations.latestSourceCommit(
+                          tx.db,
+                          body.row.visibleMessageIds,
+                        )
+                      : null,
+                },
+              };
+            });
+            // Property publication reserves positions; the actual head
+            // advances with their commit, not inside its callback.
+            value = { ...result, head: db.changeLog.head() };
+            break;
+          }
           case 'participant_list':
             value = {
               status: 200,
@@ -362,8 +471,11 @@ function start({
               config,
               operation.mutation,
               metadata.installationReceipts,
-              (tx) => {
-                if (directory) directory.configure(tx);
+              (tx, namespace, key) => {
+                if (namespace === 'slack' && key === 'managerFieldLabel')
+                  directory?.configure(tx);
+                if (namespace === 'conversations')
+                  conversations.tuningChanged(tx);
               },
             );
             break;
@@ -390,9 +502,10 @@ function start({
           throw error;
         }
         send({
-          type: isSqliteFailure(error)
-            ? 'storage_unavailable'
-            : 'internal_error',
+          type:
+            error instanceof ConversationUnavailable || isSqliteFailure(error)
+              ? 'storage_unavailable'
+              : 'internal_error',
           id,
         });
       }

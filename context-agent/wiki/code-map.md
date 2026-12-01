@@ -272,6 +272,27 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `packages/contract/src/participants/` defines the wire schemas and SDK projection.
 - See [participant projection](participants.md) and [Slack evidence](../decisions/participants-slack-evidence.md).
 
+## Slack conversation formation
+
+- `packages/conversations/src/units/` owns exact Slack-time partitioning, gap-neighborhood
+  lookup, cut inheritance and placement. `identity/` owns shared continuation, anchored
+  evidence edges, and before/after history. `maintenance.ts` owns seed/reflow checkpoints.
+- `visibility/replay.ts` owns ordered historical retirement and current structural replay;
+  `visibility/properties.ts` owns the five rule projections and their dependency index.
+  `links/` admits direct citations and maintains proof on source changes. The package's
+  `schema/` exports tables to the store migration glob. Migration 0013 adds formation;
+  0014 adds the durable replay basis so ordinary catch-up reads only the suffix.
+- `database-worker.ts` installs the CommonRecords hook before Slack intake and connects
+  the Participants read/invalidation ports. Internal log kinds are
+  `conversation.membership.changed`, `conversation.merged`, `conversation.split`,
+  `conversation.link.changed`, and `conversation.visibility.changed`.
+  Durable `conversations.reflow` and `conversations.refresh` jobs use identifier-only work.
+  Slack confirmation renewals update the freshness clock without emitting a conversation event.
+- `apps/service/src/conversation-http.ts` admits the writer result under the publication
+  permit. `packages/contract/src/conversations.ts` owns the wire variants. See
+  [formation storage and API](conversations.md) and the
+  [identity decision](../decisions/conversation-identity.md).
+
 ## Local, gitignored working areas
 
 - `data/`: the real Slack sample (`data/slack-sample/`) and lab data scripts and outputs

@@ -23,3 +23,21 @@ All item references are authorized participant view IDs, not shared identity IDs
 The owner-projection registration in Properties does not enable the generic correction
 path. Participant actions anchor to the current account set; the core still validates
 material epochs, owns withdrawals and search, and emits `property.changed`.
+
+## Conversations
+
+All five rules are shared and non-correctable. The owner uses a viewer-row item key
+so one viewer's permitted inputs cannot overwrite another's. The rule
+`conversation-visible-structure` version 1 publishes these values:
+
+| Name | Kind | Origin | Scope | Inputs |
+| --- | --- | --- | --- | --- |
+| `places` | Reference (multiple) | Rule | Shared | Permitted source-place records; empty if none |
+| `participants` | Reference (multiple) | Rule | Shared | Current author joins and participant view targets; empty if none |
+| `startedAt` | Date | Rule | Shared | Earliest visible original message time |
+| `lastActivityAt` | Date | Rule | Shared | Latest visible original or accepted edit time; tombstones use original time |
+| `messageCount` | Number | Rule | Shared | Distinct visible members, including readable structural tombstones |
+
+Properties stores the collection evidence with the source and target evidence. The wire
+response carries readable evidence, not the collection cache's internal epochs,
+value version, or recomputation time.

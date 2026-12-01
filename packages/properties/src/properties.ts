@@ -24,6 +24,7 @@ import {
   captureExternal,
   captureGate,
   materialGate,
+  gateOpen,
   captureProperty,
   direct,
   externalClock,
@@ -291,7 +292,7 @@ export class Properties {
     validFrom: number | null,
     monotonicFrom: number | null,
     validUntil: number | null,
-  ) {
+  ): boolean {
     const db = this.#writeScope(tx);
     const prior = materialGate(db, sourceId);
     const row = {
@@ -306,6 +307,13 @@ export class Properties {
       .values(row)
       .onConflictDoUpdate({ target: materialSourceGates.sourceId, set: row })
       .run();
+    // Renewing a never-closed gate changes only freshness, not access.
+    const now = Date.now();
+    const mono = Number(process.hrtime.bigint() / 1_000_000n);
+    return (
+      (prior?.held ?? false) !== held ||
+      gateOpen(prior, now, mono) !== gateOpen(row, now, mono)
+    );
   }
   bindSourceMaterial(
     tx: DatabaseTransaction,

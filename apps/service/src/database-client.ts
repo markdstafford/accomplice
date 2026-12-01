@@ -1,3 +1,7 @@
+import type {
+  ConversationFixture,
+  ConversationRead,
+} from './database-protocol.js';
 import type { ParticipantDatabase } from './participant-http.js';
 import type {
   BeginCall,
@@ -293,6 +297,20 @@ export class DatabaseWorker
   }
   async commitSource(write: SourceWrite) {
     return (await this.#call({ op: 'source_commit', write })) as ContractReply;
+  }
+
+  async conversationFixture(
+    command: ConversationFixture,
+  ): Promise<string | string[] | null> {
+    return (await this.#call({ op: 'conversation_fixture', command })) as
+      string | string[] | null;
+  }
+
+  async conversation(address: string): Promise<ConversationRead> {
+    return (await this.#call({
+      op: 'conversation_read',
+      address,
+    })) as ConversationRead;
   }
 
   async participantRequest(

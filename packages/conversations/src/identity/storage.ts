@@ -1,0 +1,257 @@
+import { randomUUID } from 'node:crypto';
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import type { MaterialEvidence } from '@accomplice/properties';
+import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
+import {
+  monotonicMilliseconds,
+  slackAccessAt,
+  slackLiveState,
+  sourceMessages,
+} from '@accomplice/sources';
+import {
+  conversationHistory,
+  conversationHistoryMembers,
+  conversationMembership,
+  conversationMergeEdges,
+  conversationMergeEdgeAnchors,
+  conversationMergeEdgeSupport,
+  conversations,
+} from '../schema/conversations.js';
+import type { Delta, Edge, MessageFact, Proof } from '../visibility/facts.js';
+import type { Assignment, PartIdentity } from './components.js';
+import { grouped } from '../units/partition.js';
+
+const event = {
+  placement: 'conversation.membership.changed',
+  merge: 'conversation.merged',
+  split: 'conversation.split',
+  link: 'conversation.link.changed',
+  visibility: 'conversation.visibility.changed',
+} as const;
+export const conversationEvents = Object.values(event);
+export type Operation = typeof conversationHistory.$inferSelect;
+export type Membership = typeof conversationMembership.$inferSelect;
+export type StoredMessage = typeof sourceMessages.$inferSelect;
+
+export function fact(row: StoredMessage, part: string | null): MessageFact {
+  return {
+    id: row.id,
+    sourceId: row.sourceId,
+    placeId: row.placeId,
+    identifier: row.identifier,
+    timestamp: row.timestamp,
+    parentId: row.parentId,
+    part,
+    version: row.materialVersion,
+    deletion:
+      row.sourceVersion.kind === 'inferred-deleted'
+        ? 'inferred'
+        : row.deleted
+          ? 'explicit'
+          : 'none',
+  };
+}
+
+export function recordOperation(
+  tx: DatabaseTransaction,
+  kind: Operation['kind'],
+  reason: string,
+  now: number,
+  affected: string[],
+  delta: Delta,
+  support: MaterialEvidence[] = [],
+  judgment: string | null = null,
+): Operation {
+  const id = randomUUID();
+  const logPosition = tx.recordChange({
+    kind: event[kind],
+    subjectKind: 'conversation-operation',
+    subjectId: id,
+    data: {},
+  });
+  // Confirmation renewals are not ledger operations. Record the effective
+  // gate of actual replay inputs here, so an old renewal deadline cannot
+  // make later, authorized membership look unreadable on historical replay.
+  if (
+    delta.facts ||
+    delta.tuning ||
+    delta.opened ||
+    delta.closed ||
+    delta.access ||
+    delta.gates ||
+    delta.proofs ||
+    delta.removedProofs
+  ) {
+    const mono = monotonicMilliseconds();
+    delta = {
+      ...delta,
+      gateReadings: tx.db
+        .select()
+        .from(slackLiveState)
+        .all()
+        .map((state) => ({
+          sourceId: state.sourceId,
+          held: state.held,
+          validFrom: state.opening === null ? null : state.confirmed,
+          validUntil:
+            state.opening === null || state.confirmed === null
+              ? null
+              : state.confirmed + 20_000,
+          open: slackAccessAt(state, now, mono),
+        })),
+    };
+  }
+  const operation = tx.db
+    .insert(conversationHistory)
+    .values({
+      id,
+      logPosition,
+      time: now,
+      kind,
+      reason,
+      affected,
+      delta,
+      support,
+      judgment,
+    })
+    .returning()
+    .get();
+  return operation;
+}
+
+export function nextCreationOrder(db: ReadDatabase): number {
+  return db.get<{ value: number }>(
+    sql`SELECT COALESCE(MAX(creation_order), 0) + 1 AS value FROM conversations`,
+  )!.value;
+}
+
+export function recordAssignments(
+  tx: DatabaseTransaction,
+  operation: Operation,
+  assignments: Assignment[],
+  before: ReadonlyMap<string, Membership>,
+  placement: ReadonlyMap<string, { unitId: string; part: string | null }>,
+  audit: ReadonlySet<string>,
+): void {
+  const insert = (identity: PartIdentity) => {
+    tx.db
+      .insert(conversations)
+      .values({
+        id: identity.id,
+        created: operation.time,
+        creation: operation.sequence,
+        creationOrder: identity.born,
+        splitFrom: identity.splitFrom ?? null,
+      })
+      .onConflictDoNothing({ target: conversations.id })
+      .run();
+  };
+  for (const assignment of assignments) {
+    const { id, mergedFrom, members } = assignment;
+    insert(assignment);
+    for (const previous of mergedFrom) {
+      insert(previous);
+      tx.db
+        .update(conversations)
+        .set({ retired: operation.sequence, mergedInto: id })
+        .where(eq(conversations.id, previous.id))
+        .run();
+    }
+    for (const messageId of members) {
+      const prior = before.get(messageId);
+      const { unitId, part } = placement.get(messageId) ?? prior!;
+      const changed =
+        !prior ||
+        prior.unitId !== unitId ||
+        prior.part !== part ||
+        prior.conversationId !== id;
+      if (changed) {
+        const row = { messageId, unitId, conversationId: id, part };
+        tx.db
+          .insert(conversationMembership)
+          .values(row)
+          .onConflictDoUpdate({
+            target: conversationMembership.messageId,
+            set: row,
+          })
+          .run();
+      }
+      if (changed || audit.has(messageId))
+        tx.db
+          .insert(conversationHistoryMembers)
+          .values({
+            sequence: operation.sequence,
+            messageId,
+            beforeUnit: prior?.unitId ?? null,
+            beforeConversation: prior?.conversationId ?? null,
+            afterUnit: unitId,
+            afterConversation: id,
+          })
+          .run();
+    }
+  }
+}
+
+export const proofBundles = (
+  items: { bundle: number; evidence: MaterialEvidence }[],
+): Proof =>
+  [...grouped(items, ({ bundle }) => bundle).values()].map((bundle) =>
+    bundle.map((item) => item.evidence),
+  );
+
+export function activeEdges(
+  db: ReadDatabase,
+  conversationIds: string[],
+): Edge[] {
+  if (!conversationIds.length) return [];
+  const rows = db
+    .select()
+    .from(conversationMergeEdges)
+    .where(
+      and(
+        isNull(conversationMergeEdges.closed),
+        sql`EXISTS (
+      SELECT 1 FROM ${conversationMergeEdgeAnchors}
+      JOIN ${conversationMembership} USING(message_id)
+      WHERE ${conversationMergeEdgeAnchors.edgeId} = ${conversationMergeEdges.id}
+        AND ${inArray(conversationMembership.conversationId, conversationIds)}
+    )`,
+      ),
+    )
+    .all();
+  return rows.map(({ id, left, right }) => ({
+    id,
+    left,
+    right,
+    proof: proofBundles(
+      db
+        .select()
+        .from(conversationMergeEdgeSupport)
+        .where(eq(conversationMergeEdgeSupport.edgeId, id))
+        .all(),
+    ),
+  }));
+}
+export function openEdges(
+  tx: DatabaseTransaction,
+  operation: Operation,
+  edges: Edge[],
+): void {
+  for (const { id, left, right, proof } of edges) {
+    tx.db
+      .insert(conversationMergeEdges)
+      .values({ id, opened: operation.sequence, left, right })
+      .run();
+    for (const messageId of new Set([...left, ...right]))
+      tx.db
+        .insert(conversationMergeEdgeAnchors)
+        .values({ edgeId: id, messageId })
+        .run();
+    for (const [bundle, refs] of proof.entries())
+      for (const evidence of refs)
+        tx.db
+          .insert(conversationMergeEdgeSupport)
+          .values({ edgeId: id, bundle, ref: evidence.materialRef, evidence })
+          .run();
+  }
+}

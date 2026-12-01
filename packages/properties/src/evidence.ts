@@ -103,9 +103,12 @@ export function materialGate(db: ReadDatabase, sourceId: string | null) {
     .where(eq(materialSourceGates.sourceId, sourceId))
     .get();
 }
-const gateOpen = (gate: ReturnType<typeof materialGate>) => {
+export const gateOpen = (
+  gate: ReturnType<typeof materialGate>,
+  now = Date.now(),
+  mono = Number(process.hrtime.bigint() / 1_000_000n),
+) => {
   if (!gate) return true;
-  const now = Date.now();
   if (gate.held) return false;
   if (
     gate.validFrom === null ||
@@ -114,8 +117,7 @@ const gateOpen = (gate: ReturnType<typeof materialGate>) => {
   )
     return true;
   const elapsed = now - gate.validFrom;
-  const monotonic =
-    Number(process.hrtime.bigint() / 1_000_000n) - gate.monotonicFrom;
+  const monotonic = mono - gate.monotonicFrom;
   return (
     elapsed >= 0 &&
     monotonic >= 0 &&

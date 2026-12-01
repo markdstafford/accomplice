@@ -1,6 +1,7 @@
 import { z } from 'zod';
 
 const component = z.string().regex(/^[a-z][a-z0-9_-]{0,63}$/);
+const propertyName = z.string().regex(/^[a-z][A-Za-z0-9_-]{0,63}$/);
 export const itemIdSchema = z
   .string()
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/);
@@ -15,7 +16,7 @@ export const originSchema = z.enum(['source', 'rule', 'model', 'user']);
 export function propertyJobType(itemKind: string, name: string): string {
   if (
     !component.safeParse(itemKind).success ||
-    !component.safeParse(name).success
+    !propertyName.safeParse(name).success
   )
     throw new TypeError('Invalid property identity');
   const type = `property.${itemKind}.${name}`;
@@ -34,7 +35,7 @@ export function propertyKey(item: ItemRef, name: string): string {
 
 const common = z.strictObject({
   itemKind: component,
-  name: component,
+  name: propertyName,
   origin: originSchema,
   scope: scopeSchema,
   correctable: z.boolean().default(false),

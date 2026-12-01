@@ -163,7 +163,7 @@ function Preview({
       </h2>
       <div ref={setContent} data-preview-content>
         <OverlayScope target={target}>
-          <ComponentGallery showToast={showToast} />
+          <ComponentGallery showToast={showToast} scheme={scheme} />
           {toastId !== undefined && content && (
             <PreviewToast
               key={toastId}

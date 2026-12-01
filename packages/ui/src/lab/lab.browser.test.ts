@@ -1551,3 +1551,78 @@ test.each([1280, 900, 680])(
     }
   },
 );
+
+test('shell specimens exercise listbox focus, both separators, stacked panes and decorative loading', async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 800 },
+  });
+  try {
+    await page.goto(url);
+    for (const preview of await page.locator('[data-preview]').all()) {
+      const beside = preview.locator('[data-specimen="shell-in-place"]');
+      const current = beside.getByRole('option', { selected: true });
+      expect(
+        await current.evaluate((row) => getComputedStyle(row).boxShadow),
+      ).toContain('1.5px inset');
+      expect(
+        await current.evaluate((row) => getComputedStyle(row).outlineStyle),
+      ).toBe('none');
+      await tabTo(page, beside.getByRole('listbox'));
+      await expectOutline(current);
+      await page.keyboard.press('ArrowDown');
+      expect(
+        await beside.getByRole('option', { selected: true }).textContent(),
+      ).toBe('Paper lanterns');
+      expect(
+        await beside
+          .getByRole('region', { name: /^Sample preview,/ })
+          .textContent(),
+      ).toBe('Paper lanterns');
+
+      for (const [name, min, max, initial] of [
+        ['views', 200, 260, 210],
+        ['preview', 96, 164, 138],
+      ] as const) {
+        const divider = beside.getByRole('separator', {
+          name: `Resize sample ${name}`,
+        });
+        await tabTo(page, divider);
+        expect(
+          await divider.evaluate(
+            (node) => getComputedStyle(node, '::after').width,
+          ),
+        ).toBe('2px');
+        await page.keyboard.press('End');
+        expect(await divider.getAttribute('aria-valuenow')).toBe(String(max));
+        await page.keyboard.press('Home');
+        expect(await divider.getAttribute('aria-valuenow')).toBe(String(min));
+        await page.keyboard.press('Enter');
+        expect(await divider.getAttribute('aria-valuenow')).toBe(
+          String(initial),
+        );
+      }
+
+      const stacked = preview.locator('[data-specimen="shell-stacked"]');
+      expect(await stacked.getByRole('separator').count()).toBe(0);
+      const list = stacked.getByRole('listbox');
+      const listRect = await list.boundingBox();
+      const below = await stacked
+        .getByRole('region', { name: /^Sample preview,/ })
+        .boundingBox();
+      expect(below!.y).toBeGreaterThan(listRect!.y + listRect!.height);
+      await tabTo(page, list);
+      expect(await list.getAttribute('aria-activedescendant')).toBeNull();
+      expect(
+        await list.evaluate((node) => getComputedStyle(node).outlineStyle),
+      ).toBe('solid');
+
+      const loading = preview.locator('[data-specimen="shell-loading"]');
+      expect(await loading.getByRole('status').count()).toBe(1);
+      expect(
+        await loading.locator('[data-kind][aria-hidden="true"]').count(),
+      ).toBe(3);
+    }
+  } finally {
+    await page.close();
+  }
+});

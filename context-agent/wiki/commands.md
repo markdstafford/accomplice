@@ -349,3 +349,21 @@ To opt into the single paid Anthropic smoke call, provide
 `ACCOMPLICE_LIVE_AI_SMOKE=1 pnpm nx run @accomplice/ai:test --skip-nx-cache`.
 Optionally set `ACCOMPLICE_LIVE_AI_MODEL` to a structured-output-capable
 Anthropic model. With either the opt-in or the key unset, the test skips.
+
+### Scratch shell smoke checks
+
+Use the unsigned bundle above on a desktop that allows AppKit and WebView to launch.
+Before exercising the connected state, use the synthetic scratch service fixture documented
+under [live views](live-stream.md). Do not substitute workspace conversations.
+
+- With Accessibility Inspector (or a native window probe), subtract the native window frame's
+  left x-coordinate from its close button's left x-coordinate. Expect 16 logical points.
+  Record this separately from the WebView's CSS pixels. Resize and drag the toolbar's empty
+  background; verify that the native buttons, toolbar actions, and both splitters instead do
+  their own jobs. Confirm Mission Control still uses **Accomplice** and ⌘, reaches Settings.
+- At a 1280×800 WebView, compare text and fills to the 16px and 8px edges. Resize through
+  901/900 and 681/680. At 900, compare both pane widths before and after opening Views and
+  dragging its overlay. At 680, verify the selected title is still reachable below the list.
+- Repeat with light/dark, compact/regular, keyboard only, and macOS Reduce Motion. Check
+  warning-to-Sources focus handoff, create an edit and a withdrawal, then stop/recover the
+  service and exercise sleep/wake. Record each environment and any unrun checks.

@@ -6,14 +6,16 @@ import { Icon } from './keys.tsx';
 export function SectionLabel({
   children,
   id,
+  as: Element = 'h3',
 }: {
   children: ReactNode;
   id?: string;
+  as?: 'h2' | 'h3' | 'h4';
 }) {
   return (
-    <h3 id={id} className="ac-ui-section-label">
+    <Element id={id} className="ac-ui-section-label">
       {children}
-    </h3>
+    </Element>
   );
 }
 
@@ -78,6 +80,35 @@ export function Banner({
   );
 }
 
+type RowPresentation = {
+  title: string;
+  state?: string | undefined;
+  time?: string | undefined;
+  properties?: ReactNode;
+  unread?: boolean;
+};
+
+function RowBody({ title, state, time, properties, unread }: RowPresentation) {
+  return (
+    <>
+      <span className="ac-ui-row-gutter">
+        {unread && (
+          <>
+            <span className="ac-ui-dot" aria-hidden="true" />
+            <span className="ac-ui-sr">Unread: </span>
+          </>
+        )}
+      </span>
+      <span className="ac-ui-row-text">
+        <strong>{title}</strong>
+        {state !== undefined && <span>{state}</span>}
+      </span>
+      {properties && <span className="ac-ui-row-properties">{properties}</span>}
+      {time !== undefined && <time>{time}</time>}
+    </>
+  );
+}
+
 export function Row({
   title,
   state,
@@ -90,15 +121,11 @@ export function Row({
 }: Omit<
   ComponentPropsWithRef<'button'>,
   'children' | 'title' | 'onSelect' | 'onClick' | 'className' | 'style' | 'type'
-> & {
-  title: string;
-  state: string;
-  time: string;
-  properties?: ReactNode;
-  unread?: boolean;
-  selected?: boolean;
-  onSelect: () => void;
-}) {
+> &
+  RowPresentation & {
+    selected?: boolean;
+    onSelect: () => void;
+  }) {
   return (
     <button
       {...triggerProps}
@@ -108,21 +135,41 @@ export function Row({
       onClick={onSelect}
       data-unread={unread || undefined}
     >
-      <span className="ac-ui-row-gutter">
-        {unread && (
-          <>
-            <span className="ac-ui-dot" aria-hidden="true" />
-            <span className="ac-ui-sr">Unread: </span>
-          </>
-        )}
-      </span>
-      <span className="ac-ui-row-text">
-        <strong>{title}</strong>
-        <span>{state}</span>
-      </span>
-      {properties && <span className="ac-ui-row-properties">{properties}</span>}
-      <time>{time}</time>
+      <RowBody {...{ title, state, time, properties, unread }} />
     </button>
+  );
+}
+
+/** Use inside a listbox with caller-owned aria-activedescendant and selection. */
+export function ListOption({
+  title,
+  state,
+  time,
+  properties,
+  unread = false,
+  selected,
+  ...props
+}: Omit<
+  ComponentPropsWithRef<'div'>,
+  | 'children'
+  | 'title'
+  | 'className'
+  | 'style'
+  | 'role'
+  | 'aria-selected'
+  | 'tabIndex'
+> &
+  RowPresentation & { selected: boolean }) {
+  return (
+    <div
+      {...props}
+      className="ac-ui-row"
+      role="option"
+      aria-selected={selected}
+      data-unread={unread || undefined}
+    >
+      <RowBody {...{ title, state, time, properties, unread }} />
+    </div>
   );
 }
 
@@ -130,22 +177,33 @@ export function NavItem({
   current = false,
   children,
   count,
+  icon,
+  disabled = false,
   onActivate,
+  ref,
 }: {
   current?: boolean;
   children: ReactNode;
   count?: number;
-  onActivate: () => void;
+  icon?: ReactNode;
+  disabled?: boolean;
+  onActivate?: () => void;
+  ref?: ComponentPropsWithRef<'button'>['ref'];
 }) {
   return (
     <button
+      ref={ref}
       className="ac-ui-nav ac-ui-button"
       data-variant="ghost"
       type="button"
+      disabled={disabled}
       aria-current={current ? 'page' : undefined}
       onClick={onActivate}
     >
-      <span>{children}</span>
+      <span className="ac-ui-nav-label">
+        {icon}
+        {children}
+      </span>
       {count !== undefined && <span className="ac-ui-nav-count">{count}</span>}
     </button>
   );
@@ -182,7 +240,10 @@ export function StatePane({
   kind: 'empty' | 'error';
   title: string;
   detail: string;
-  action?: { label: string; onClick: () => void };
+  action?: {
+    label: string;
+    onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
+  };
 }) {
   return (
     <div className="ac-ui-state" data-tone={kind === 'empty' ? 'ok' : 'danger'}>
@@ -197,13 +258,20 @@ export function StatePane({
 export function Skeleton({
   kind,
   label = 'Loading',
+  decorative = false,
 }: {
   kind: 'row' | 'preview';
   label?: string;
+  decorative?: boolean;
 }) {
   return (
-    <div role="status" className="ac-ui-skeleton" data-kind={kind}>
-      <span className="ac-ui-sr">{label}</span>
+    <div
+      role={decorative ? undefined : 'status'}
+      aria-hidden={decorative || undefined}
+      className="ac-ui-skeleton"
+      data-kind={kind}
+    >
+      {!decorative && <span className="ac-ui-sr">{label}</span>}
       <span className="ac-ui-skeleton-line" aria-hidden="true" />
       <span className="ac-ui-skeleton-line" aria-hidden="true" />
       {kind === 'preview' && (

@@ -32,6 +32,7 @@ import {
   UndoMarker,
 } from '../index.ts';
 import type { KeyHint, Tone } from '../index.ts';
+import { ShellSpecimen } from './shell-specimen.tsx';
 
 const variants = ['primary', 'secondary', 'ghost', 'danger'] as const;
 const actionStates = [
@@ -631,7 +632,13 @@ function Feedback({ showToast }: { showToast: () => void }) {
   );
 }
 
-export function ComponentGallery({ showToast }: { showToast: () => void }) {
+export function ComponentGallery({
+  showToast,
+  scheme,
+}: {
+  showToast: () => void;
+  scheme: 'light' | 'dark';
+}) {
   return (
     <div className="ui-lab-gallery">
       <Actions />
@@ -648,6 +655,27 @@ export function ComponentGallery({ showToast }: { showToast: () => void }) {
           </Specimen>
         ))}
       </div>
+      <SectionLabel>Window shell</SectionLabel>
+      {(
+        [
+          'in-place',
+          'overlay',
+          'peek',
+          'stacked',
+          'empty',
+          'error',
+          'loading',
+        ] as const
+      ).map((mode) => (
+        <Specimen
+          key={mode}
+          id={`shell-${mode}`}
+          label={`Shell · ${mode}`}
+          fill
+        >
+          <ShellSpecimen mode={mode} scheme={scheme} />
+        </Specimen>
+      ))}
     </div>
   );
 }

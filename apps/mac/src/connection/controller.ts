@@ -16,11 +16,12 @@ type Phase =
   | 'reconnecting'
   | 'not-installed'
   | 'unavailable';
-interface ConnectionState {
+export interface ConnectionState {
   phase: Phase;
   session: Session | undefined;
   healthy: boolean;
   guidance?: string;
+  failure?: 'view';
 }
 
 interface Attempt {
@@ -135,12 +136,13 @@ export class ConnectionController {
     }
   };
 
-  #publish(phase: Phase, healthy = false, guidance?: string) {
+  #publish(phase: Phase, healthy = false, guidance?: string, failure?: 'view') {
     this.state.set({
       phase,
       healthy,
       session: this.#session,
       ...(guidance ? { guidance } : {}),
+      ...(failure ? { failure } : {}),
     });
   }
 
@@ -155,9 +157,13 @@ export class ConnectionController {
     this.#idle = undefined;
   }
 
-  #end(phase: 'unavailable' | 'not-installed', guidance?: string) {
+  #end(
+    phase: 'unavailable' | 'not-installed',
+    guidance?: string,
+    failure?: 'view',
+  ) {
     this.#cancel();
-    this.#publish(phase, false, guidance);
+    this.#publish(phase, false, guidance, failure);
     this.view.pause();
   }
 
@@ -393,7 +399,7 @@ export class ConnectionController {
   #viewFailed(error: unknown) {
     if (authorizationRejected(error) || noAnswer(error) || notReady(error))
       this.#lost(error);
-    else this.#fail(error);
+    else this.#end('unavailable', undefined, 'view');
   }
 
   #resnapshot(value: SnapshotRequiredReason) {
@@ -424,7 +430,9 @@ export class ConnectionController {
     })().catch((error: unknown) => {
       if (idle.signal.aborted || this.#session !== session) return;
       this.view.pause();
-      this.#viewFailed(error);
+      if (authorizationRejected(error) || noAnswer(error) || notReady(error))
+        this.#lost(error);
+      else this.#fail(error);
     });
   }
 }

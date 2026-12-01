@@ -2,7 +2,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog';
 import * as PopoverPrimitive from '@radix-ui/react-popover';
 import * as TooltipPrimitive from '@radix-ui/react-tooltip';
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
-import type { KeyboardEvent, ReactElement, ReactNode } from 'react';
+import type { KeyboardEvent, ReactElement, ReactNode, Ref } from 'react';
 import { Keys } from './keys.tsx';
 import type { KeyHint } from './keys.tsx';
 
@@ -106,7 +106,12 @@ export function Popover({
   children,
   open,
   onOpenChange,
-}: OverlayProps) {
+  contentRef,
+  onCloseAutoFocus,
+}: OverlayProps & {
+  contentRef?: Ref<HTMLDivElement>;
+  onCloseAutoFocus?: (event: Event) => void;
+}) {
   const target = useOverlayTarget();
   const origin = useRef<HTMLButtonElement>(null);
   const [internalOpen, setOpen] = useState(false);
@@ -156,6 +161,8 @@ export function Popover({
       {target && (
         <PopoverPrimitive.Portal container={target}>
           <PopoverPrimitive.Content
+            ref={contentRef}
+            {...(onCloseAutoFocus ? { onCloseAutoFocus } : {})}
             onKeyDownCapture={letTabLeave}
             className="ac-ui-overlay ac-ui-popover"
             sideOffset={8}

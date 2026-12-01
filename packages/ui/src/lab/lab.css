@@ -404,3 +404,8 @@
 .ui-lab [data-overlay-scope] .ac-ui-toast-viewport:not([data-placed]) {
   visibility: hidden;
 }
+
+.ui-lab-shell-specimen {
+  --ac-shell-height: 220px;
+  min-inline-size: 360px;
+}

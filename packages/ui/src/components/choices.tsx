@@ -11,6 +11,7 @@ type BinaryChoice = {
   onCheckedChange: (checked: boolean) => void;
   disabled?: boolean;
   name?: string;
+  required?: boolean;
 };
 
 export function Switch({ label, ...props }: BinaryChoice) {

@@ -173,6 +173,40 @@ export function ListOption({
   );
 }
 
+export function DetailList({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}) {
+  // WebKit may otherwise drop list semantics when markers are removed.
+  return (
+    <ul className="ac-ui-detail-list" role="list" aria-label={label}>
+      {children}
+    </ul>
+  );
+}
+
+export function DetailListItem({
+  name,
+  onActivate,
+  children,
+}: {
+  name: string;
+  onActivate: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <li>
+      <Button variant="ghost" onClick={onActivate}>
+        {name}
+      </Button>
+      {children}
+    </li>
+  );
+}
+
 export function NavItem({
   current = false,
   children,

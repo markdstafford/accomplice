@@ -1,0 +1,210 @@
+import { useRef, useState } from 'react';
+import {
+  Button,
+  ChoiceField,
+  CheckField,
+  CodeExcerpt,
+  Checklist,
+  ChecklistStep,
+  Confirmation,
+  DataTable,
+  DetailList,
+  DetailListItem,
+  MotionControls,
+  SecretField,
+  SettingsControl,
+  SettingsPage,
+  TextField,
+  ThemeScope,
+  type FieldFeedback,
+} from '../index.ts';
+import type { Accent, Scheme } from '../tokens/shipped.ts';
+
+const sections = ['Sources', 'AI', 'Appearance', 'Keyboard'];
+const options = [
+  { value: 'system', label: 'System' },
+  { value: 'light', label: 'Light' },
+];
+
+export function SettingsSpecimen({
+  scheme,
+  accent,
+  density,
+}: {
+  scheme: Scheme;
+  accent: Accent;
+  density: 'compact' | 'regular';
+}) {
+  const [section, select] = useState('Appearance');
+  const [mode, setMode] = useState('system');
+  const [feedback, setFeedback] = useState<FieldFeedback>();
+  const [open, setOpen] = useState(false);
+  const [step, setStep] = useState(1);
+  const [checked, setChecked] = useState(false);
+  const exampleName = useRef<HTMLInputElement>(null);
+  const confirm = useRef<HTMLButtonElement>(null);
+  const details = useRef<HTMLDetailsElement>(null);
+  return (
+    <details ref={details} className="ui-lab-settings">
+      <summary>Settings page specimen ({scheme})</summary>
+      <ThemeScope
+        mode={scheme}
+        accent={accent}
+        font="inter"
+        density={density}
+        reducedMotion={false}
+      >
+        <SettingsPage
+          as="section"
+          title={'Settings › ' + section}
+          sections={sections}
+          current={section}
+          select={select}
+          back={() => {
+            if (details.current) details.current.open = false;
+          }}
+        >
+          {section === 'Appearance' && (
+            <>
+              <ChoiceField
+                label="Theme mode"
+                options={options}
+                value={mode}
+                onValueChange={setMode}
+                feedback={feedback ?? null}
+                disabled={feedback?.kind === 'pending'}
+              />
+              <Button onClick={() => setFeedback({ kind: 'pending' })}>
+                Pending example
+              </Button>
+              <Button
+                onClick={() => setFeedback({ kind: 'saved', at: Date.now() })}
+              >
+                Saved example
+              </Button>
+              <Button
+                onClick={() =>
+                  setFeedback({
+                    kind: 'failed',
+                    retry: () => setFeedback({ kind: 'pending' }),
+                  })
+                }
+              >
+                Failed example
+              </Button>
+              <MotionControls
+                choice={{ style: 'slide', speed: 'normal' }}
+                choose={() => {}}
+                chooseSpeed={() => {}}
+                settings={{}}
+              />
+            </>
+          )}
+          {section === 'Sources' && (
+            <>
+              <Checklist>
+                <ChecklistStep
+                  title="Create the example app"
+                  open={step === 1}
+                  complete={step > 1}
+                  current={step === 1}
+                  toggle={() => setStep(1)}
+                >
+                  <CodeExcerpt>example: invented-manifest</CodeExcerpt>
+                  <Button onClick={() => setStep(2)}>Mark done locally</Button>
+                </ChecklistStep>
+                <ChecklistStep
+                  title="Enter the example keys"
+                  open={step === 2}
+                  complete={false}
+                  current={step === 2}
+                  toggle={() => setStep(2)}
+                >
+                  <SecretField label="Example access key" />
+                  <SecretField label="Example app key" />
+                </ChecklistStep>
+              </Checklist>
+              <Button ref={confirm} onClick={() => setOpen(true)}>
+                Disconnect sample
+              </Button>
+              <Confirmation
+                open={open}
+                onOpenChange={setOpen}
+                title="Disconnect sample?"
+                description="The example connection will be removed."
+                confirmLabel="Confirm disconnect"
+                confirm={() => setOpen(false)}
+                restoreFocus={() => confirm.current?.focus()}
+              />
+            </>
+          )}
+          {section === 'AI' && (
+            <>
+              <DetailList label="Example profiles">
+                <DetailListItem
+                  name="Fast example"
+                  onActivate={() => exampleName.current?.focus()}
+                >
+                  <div>Example model · Revision 1</div>
+                  <div>Target: Example provider</div>
+                </DetailListItem>
+              </DetailList>
+              <TextField
+                ref={exampleName}
+                label="Example name"
+                defaultValue="Fast example"
+                help="Local draft"
+              />
+              <CheckField
+                label="Example checkbox"
+                checked={checked}
+                onCheckedChange={setChecked}
+              />
+              <DataTable label="Example routes" fields>
+                <thead role="rowgroup">
+                  <tr role="row">
+                    <th scope="col" role="columnheader">
+                      Task
+                    </th>
+                    <th scope="col" role="columnheader">
+                      Profile
+                    </th>
+                  </tr>
+                </thead>
+                <tbody role="rowgroup">
+                  <tr role="row">
+                    <th scope="row" role="rowheader">
+                      Draft
+                    </th>
+                    <td role="cell">
+                      <SettingsControl>
+                        <Button>Example control</Button>
+                      </SettingsControl>
+                    </td>
+                  </tr>
+                </tbody>
+              </DataTable>
+              <DataTable label="Example usage">
+                <thead>
+                  <tr>
+                    <th scope="col">Task</th>
+                    <th scope="col">Calls</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <th scope="row">Draft</th>
+                    <td>2</td>
+                  </tr>
+                </tbody>
+              </DataTable>
+            </>
+          )}
+          {section === 'Keyboard' && (
+            <p>Keyboard shortcuts are coming later.</p>
+          )}
+        </SettingsPage>
+      </ThemeScope>
+    </details>
+  );
+}

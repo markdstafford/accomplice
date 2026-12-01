@@ -1,135 +1,154 @@
-import * as Dialog from '@radix-ui/react-dialog';
-import { MotionControls, OverlayScope } from '@accomplice/ui';
-import { useState, useSyncExternalStore, type ReactNode } from 'react';
+import {
+  appearanceKeys,
+  appearanceSchemas,
+  type AppearanceKey,
+} from '@accomplice/contract';
+import {
+  ChoiceField,
+  MotionControls,
+  type FieldFeedback,
+} from '@accomplice/ui';
+import { useSyncExternalStore } from 'react';
+import type { AppearancePreference } from '../settings/preference.js';
 import type { MotionPreference } from './preference.js';
-
 import { effectiveMotion } from './reduced-motion.js';
 
+const labels: Record<AppearanceKey, string> = {
+  themeMode: 'Theme mode',
+  accent: 'Accent',
+  typeface: 'Typeface',
+  density: 'Density',
+};
+const options = (key: AppearanceKey) =>
+  appearanceSchemas[key].options.map((value) => ({
+    value,
+    label:
+      value === 'inter'
+        ? 'Inter'
+        : value.charAt(0).toUpperCase() + value.slice(1),
+  }));
+
 export function Appearance({
-  open,
-  setOpen,
-  preference,
+  appearance,
+  motion,
   reduced,
-  restoreFocus,
-  section,
-  chooseSection,
-  ai,
 }: {
-  open: boolean;
-  setOpen: (open: boolean) => void;
-  preference: MotionPreference;
+  appearance: AppearancePreference;
+  motion: MotionPreference;
   reduced: boolean;
-  restoreFocus: () => void;
-  section: 'appearance' | 'ai';
-  chooseSection: (section: 'appearance' | 'ai') => void;
-  ai: ReactNode;
 }) {
-  const [portal, setPortal] = useState<HTMLDivElement | null>(null);
-  const state = useSyncExternalStore(
-    preference.state.subscribe,
-    preference.state.get,
+  const fields = useSyncExternalStore(
+    appearance.state.subscribe,
+    appearance.state.get,
   );
-  const message =
-    state.status === 'loading'
-      ? 'Loading motion setting…'
-      : state.status === 'saving'
-        ? 'Saving motion setting…'
-        : state.status === 'offline'
-          ? 'Connect to Accomplice to change this setting.'
-          : state.status === 'unavailable'
-            ? 'The motion setting is unavailable.'
-            : state.issue === 'save-failed'
-              ? 'Could not save the motion setting.'
-              : state.issue === 'unconfirmed'
-                ? 'The change could not be confirmed.'
-                : '';
-  return (
-    <Dialog.Root
-      open={open}
-      onOpenChange={(next) => {
-        if (!next) preference.discardFailedSave();
-        setOpen(next);
-      }}
-    >
-      <Dialog.Portal>
-        <Dialog.Overlay
-          className={section === 'ai' ? 'appearance-overlay' : 'ac-ui-scrim'}
-        />
-        <Dialog.Content
-          ref={setPortal}
-          aria-modal="true"
-          className={
-            section === 'ai'
-              ? 'appearance ai-settings'
-              : 'ac-ui-overlay ac-ui-dialog'
+  const state = useSyncExternalStore(motion.state.subscribe, motion.state.get);
+  const motionFeedback = useSyncExternalStore(
+    motion.feedback.subscribe,
+    motion.feedback.get,
+  );
+  const choice = effectiveMotion(state.value, false);
+  // A conflicting readback may hide Speed while its unresolved save can
+  // still be retried. In that case keep its recovery beside Row motion.
+  const feedbackField =
+    motionFeedback?.field === 'speed' && choice.style === 'calm'
+      ? 'style'
+      : motionFeedback?.field;
+  const anyAvailable = appearanceKeys.some((key) => fields[key].available);
+  const uncertain =
+    motionFeedback?.uncertain ||
+    appearanceKeys.some((key) => fields[key].intent?.stage === 'uncertain');
+  const sharedNotice =
+    state.status === 'offline'
+      ? 'Connect to Accomplice to change appearance settings.'
+      : !anyAvailable && state.status === 'loading'
+        ? 'Loading appearance settings…'
+        : !anyAvailable && state.status === 'unavailable'
+          ? 'Appearance settings are unavailable.'
+          : undefined;
+  const motionNote: FieldFeedback | undefined = sharedNotice
+    ? undefined
+    : state.status === 'saving'
+      ? { kind: 'pending', detail: 'Saving motion setting…' }
+      : state.status === 'loading'
+        ? {
+            kind: 'pending',
+            detail: motionFeedback?.uncertain
+              ? 'Checking the save…'
+              : 'Loading…',
           }
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            restoreFocus();
-          }}
-        >
-          {/* Keep nested Select portals in the dialog, but outside its scroller. */}
-          <div
-            className={
-              section === 'appearance' ? 'ac-ui-dialog-body' : undefined
+        : state.issue ||
+            (state.status === 'unavailable' && motionFeedback?.uncertain)
+          ? {
+              kind: 'failed',
+              ...((state.issue === 'unconfirmed' ||
+                motionFeedback?.uncertain) && { detail: 'Not confirmed' }),
+              ...(state.status === 'ready' && { retry: motion.retry }),
             }
-          >
-            <Dialog.Title>
-              {section === 'appearance' ? 'Appearance' : 'Settings › AI'}
-            </Dialog.Title>
-            <Dialog.Description>
-              {section === 'appearance'
-                ? 'Choose how rows move in Accomplice.'
-                : 'Manage providers, task routes, and usage.'}
-            </Dialog.Description>
-            <nav aria-label="Settings sections">
-              <button
-                type="button"
-                aria-current={section === 'appearance' ? 'page' : undefined}
-                onClick={() => chooseSection('appearance')}
-              >
-                Appearance
-              </button>
-              <button
-                type="button"
-                aria-current={section === 'ai' ? 'page' : undefined}
-                onClick={() => chooseSection('ai')}
-              >
-                AI
-              </button>
-            </nav>
-            {section === 'ai' ? (
-              ai
-            ) : (
-              <>
-                {reduced && (
-                  <p>
-                    macOS Reduce Motion is on. Accomplice uses Calm without
-                    changing your choice.
-                  </p>
-                )}
-                <OverlayScope target={portal}>
-                  <MotionControls
-                    choice={effectiveMotion(state.value, false)}
-                    choose={preference.choose}
-                    chooseSpeed={preference.chooseSpeed}
-                    disabled={state.status !== 'ready'}
-                  />
-                </OverlayScope>
-                <p role="status">{message}</p>
-                {state.issue && state.status === 'ready' && (
-                  <button type="button" onClick={preference.retry}>
-                    Retry save
-                  </button>
-                )}
-              </>
-            )}
-            <Dialog.Close asChild>
-              <button type="button">Done</button>
-            </Dialog.Close>
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+          : state.status === 'unavailable'
+            ? { kind: 'unavailable' }
+            : motionFeedback?.saved !== undefined
+              ? { kind: 'saved', at: motionFeedback.saved }
+              : undefined;
+  return (
+    <section aria-label="Appearance">
+      {sharedNotice && (
+        <p role="status">
+          {sharedNotice}
+          {uncertain && ' A change could not be confirmed.'}
+        </p>
+      )}
+      <h2>Theme and layout</h2>
+      {appearanceKeys.map((key) => {
+        const field = fields[key];
+        const stage = field.intent?.stage;
+        const unresolved = stage === 'uncertain';
+        const pending = stage === 'writing' || stage === 'checking';
+        const feedback: FieldFeedback | null = sharedNotice
+          ? null
+          : pending
+            ? { kind: 'pending' }
+            : unresolved || stage === 'failed'
+              ? {
+                  kind: 'failed',
+                  ...(unresolved && { detail: 'Not confirmed' }),
+                  ...(field.available && {
+                    retry: () => appearance.retry(key),
+                  }),
+                }
+              : !field.available
+                ? { kind: 'unavailable' }
+                : field.saved === undefined
+                  ? null
+                  : { kind: 'saved', at: field.saved };
+        return (
+          <ChoiceField
+            key={key}
+            label={labels[key]}
+            options={options(key)}
+            value={field.value}
+            disabled={!field.available || pending || unresolved}
+            onValueChange={(value) => appearance.choose(key, value)}
+            feedback={feedback}
+          />
+        );
+      })}
+      <h2>Motion</h2>
+      {reduced && (
+        <p>
+          macOS Reduce Motion is on. Accomplice uses Calm without changing your
+          choice.
+        </p>
+      )}
+      <MotionControls
+        choice={choice}
+        choose={motion.choose}
+        chooseSpeed={motion.chooseSpeed}
+        disabled={state.status !== 'ready'}
+        settings={{
+          style: feedbackField !== 'speed' ? motionNote : undefined,
+          speed: feedbackField === 'speed' ? motionNote : undefined,
+        }}
+      />
+    </section>
   );
 }

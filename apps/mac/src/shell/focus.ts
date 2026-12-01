@@ -8,6 +8,8 @@ export function focusAvailable(target: HTMLElement | null | undefined) {
     !target?.isConnected ||
     target === document.body ||
     target.closest('[hidden], [aria-hidden="true"], [inert]') ||
+    getComputedStyle(target).visibility === 'hidden' ||
+    getComputedStyle(target).display === 'none' ||
     target.matches(':disabled')
   )
     return false;

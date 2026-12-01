@@ -2,7 +2,7 @@ import { ticks, type Structure, type Unit } from './partition.js';
 
 type Side = 0 | 1;
 type Cut = [string, Side];
-export const cuts = (part: string | null): Cut[] =>
+const cuts = (part: string | null): Cut[] =>
   part === null ? [] : (JSON.parse(part) as Cut[]);
 
 export function cutPart(part: string | null, cut: string, side: Side): string {
@@ -62,22 +62,4 @@ export function structuralParts<T extends Structure>(
     groupsById.get(closest.id)!.members.push(m);
   }
   return groups.map((group) => group.members);
-}
-
-export function retainCuts(
-  part: string | null,
-  allowed: (id: string) => boolean,
-) {
-  const keep = cuts(part).filter(([id]) => allowed(id));
-  return keep.length ? JSON.stringify(keep) : null;
-}
-
-export function compatibleParts(
-  left: Iterable<string | null>,
-  right: Iterable<string | null>,
-): boolean {
-  const a = new Map([...left].flatMap(cuts));
-  return [...right]
-    .flatMap(cuts)
-    .every(([id, side]) => !a.has(id) || a.get(id) === side);
 }

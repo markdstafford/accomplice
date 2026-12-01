@@ -26,10 +26,7 @@ function containsKey(value: unknown, key: string): boolean {
     );
   return false;
 }
-export function safeBody(
-  raw: string | null,
-  key: string | null,
-): string | null {
+function safeBody(raw: string | null, key: string | null): string | null {
   if (raw === null || !key) return raw;
   if (raw.includes(key)) return null;
   try {

@@ -67,13 +67,11 @@ export class ApplicationDatabase {
     private readonly options: {
       beforeWrite?: () => () => void;
       readonly?: boolean;
-      fileMustExist?: boolean;
     } = {},
   ) {
     this.#sqlite = new Sqlite(filename, {
       timeout: 5000,
       readonly: options.readonly ?? false,
-      fileMustExist: options.fileMustExist ?? false,
     });
     try {
       const journal = this.#sqlite.pragma(
@@ -311,22 +309,6 @@ export class ApplicationDatabase {
       this.#reading = false;
       this.#sqlite.pragma('query_only = OFF');
     }
-  }
-
-  assertCurrentSchema(): void {
-    const expected = readMigrationFiles({ migrationsFolder }).at(-1);
-    const installed = this.readCommitted((db) =>
-      db.get<{ hash: string; createdAt: number }>(
-        sql`SELECT hash, created_at AS createdAt FROM __drizzle_migrations ORDER BY created_at DESC LIMIT 1`,
-      ),
-    );
-    if (
-      !expected ||
-      !installed ||
-      installed.hash !== expected.hash ||
-      installed.createdAt !== expected.folderMillis
-    )
-      throw new Error('Incompatible installation schema');
   }
 
   migrate(folder = migrationsFolder): void {

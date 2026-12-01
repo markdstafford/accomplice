@@ -14,12 +14,6 @@
 - Don't add sleeps or inflate timeouts to hide slow work. Reduce polling or fixture cost and
   use barriers for transient states. Drive deadline logic with a controlled clock; leave
   actual contention limits in the tests that measure them.
-- Hosted macOS runners can run the whole service suite two to three times slower from one
-  run to the next on unchanged code (192 s and 438 s on main on 2026-12-01). Before blaming
-  a change for a macOS-only timeout, compare every test's time with a main run from the
-  same hours. A deadline that guards against a hang needs that much room; measure speed
-  regressions locally against main instead, as `sources.int.test.ts` does for the 12-place
-  import with `largeImportSettleTimeoutMs`.
 - When a unit test times out only in CI, time it locally before touching its timeout. If
   every test and the import time in the file slowed by the same factor, the runner was
   starved; fix the scheduling in `.github/workflows/ci.yml`, not the test.

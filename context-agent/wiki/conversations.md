@@ -66,135 +66,6 @@ The intake fault trips when the writer flushes the conversation change entry;
 the test inspects rollback before the socket gap commits its own visibility
 events and jobs.
 
-## Grouping by outcome
-
-The grouping jobs use stable unordered unit-part keys, not current shared
-conversation IDs. Seeds, citation bucket scans, and discovery continue in pages.
-Changes enqueue follow-up in the source transaction. For a citation that
-disappears, rediscover the remaining citations in its old target bucket: a
-previously over-limit pair may have no reverse proof yet.
-
-Routine author and access changes enqueue paged scope jobs, not a full seed.
-Access recovery also finds affected pairs and dirty cuts through source/place
-reverse support. A source gate generation still fences an in-flight call,
-but a gate-only renewal does not change a settled candidate or recipe.
-Discovery skips completed, unchanged scans: a new neighbor initiates the
-comparison on its own side, while changed reference fan-out forces a bucket
-revisit. Recurrence reads only indexed starts from the resolved author's
-visible accounts and memoizes each start; start, identity and access changes
-invalidate that memo.
-
-Grouping settings are separate from the structural gap settings. Defaults are a
-seven-day reference window with at most six citing units, a 72-hour similarity
-window with cosine at least 0.65 and a shared resolved person, three recurring
-starts at 0.90 trigram cosine, and five distinct targets for a hub. Pair prompts
-allow 12,000 characters per side. Pair and split work debounce for two seconds,
-with a 30-second maximum wait; split checks default to five unchecked messages.
-The finished-outcome hook is available to lifecycle when that feature lands.
-
-Split progress follows accepted message IDs across restarts and identity
-changes. When the authorized conversation fits the budget, each check reviews
-it in one call, including previously checked outcomes. A full partition can
-split without a link; a related link needs its own verified support.
-An over-budget scan starts at the first unchecked message, with a pinned
-reviewed overlap anchor and up to two context-only messages. It keeps omitted
-messages with the original outcome. An unsupported partial partition does
-not consume progress or redispatch the same input. Changed evidence can wake
-that pending window. Each result fences only the captured read set, so a
-tail append stays unchecked without invalidating work already in flight.
-
-A unit that has no serving vector holds its own `pending_vectors` similarity
-row. It makes no pair rows or judge jobs for neighbors that are only pending,
-and it does not walk the 72-hour window: only reference and link candidates
-are prepared. Publication of that unit's vector changes its scan revision and
-runs the window scan then; the later-published side of a pair finds the pair.
-Do not put this back per pair. Every discovery page prepares up to 32 full
-pair inputs on the writer thread (about 4 ms each), and during a history
-import with no model that was units squared, ahead of `slack.history-page`
-in the same class. PR 59's CI failures were this.
-
-With a ready vector, discovery screens up to 256 window neighbors per page
-through `GroupingVectors.near` (`Embeddings.servingUnitsNear`): stored serving
-vectors only, no input read, no support check. It prepares a pair input only
-for a neighbor at or above the cosine threshold, a reference or link
-candidate, or a pair that already has work, at most 32 per page. `compare`
-still confirms every hit. Measured on 150 same-author units becoming ready:
-22,350 pair inputs and 64 s without the screen, none and 1.2 s with it. The
-scan is still linear in the window, just cheap; `near` is optional so tests
-without it prepare everything.
-
-Placement changes from a source transaction go through `unitsDirty`: one row
-in `conversation_grouping_dirty_units` (migration 0018) and the single
-`conversations.grouping.refresh` job. That job is debounced 250 ms with a
-10-second maximum wait, so busy intake keeps pushing it back and an import
-gets one page of 16 units per maximum wait. It calls `unitsChanged`, which
-syncs parts, versions the embedding input, queues discovery and counts split
-progress. Until it runs, a changed unit's embedding input reads as denied and
-its similarity stays pending. Invalidation of existing work
-(`sourceMessageChanged`) stays in the source transaction. A job class cannot
-do this: slots are rarely contended, the writer thread is. Inline, this work
-made import 2.5 times slower than main; deferred, about 1.2 times.
-
-Discovery is a `background` job, and the refresh job queues it at the lowest
-base priority, so post-import catch-up shares the writer with other background
-work by age. In `normal` at the top base priority it ran ahead of
-`slack.participant-directory` for the whole catch-up, and the directory test
-on main missed an 8-second wait on a Linux runner. Judge jobs stay `normal`.
-
-Query `conversation_grouping_work` for generations, admitted signals, and closed
-guard codes. `witness_budget` is a completed guard, not a provider failure.
-Unchanged startup scans do not advance its generation. `pending_vectors` waits
-for a publication, serving-space change, or startup reconciliation, not a poll
-while the model downloads. Explicit signals do not wait for vectors. Route setup
-uses Jobs' `needs-setup:route:grouping-judge`; both prompts use that existing task.
-Use job status and usage outcomes to distinguish placement delay, blocked
-setup, failed validation, and in-flight grouping work. Don't log prompts,
-model reasons, excerpts, or raw provider errors.
-
-Proof covers the authorized read set and the ground for the effect, not just
-the IDs cited by the model. Only the admitted explanation witnesses leave the
-writer in merge explanations and links. Reads can temporarily suppress an obsolete join
-without changing shared membership or closing its edge. Re-accepting current
-proof can restore the joined projection without a shared split/merge cycle.
-A cut fences the full components at discovery and commit, including indirect
-paths. Viewer replay applies the component constraint only with current,
-readable cut proof. Hiding that proof does not remove the writer fence. The
-edge replay fence is model-specific; an explicit #13 join can still cross a
-trusted structural cut.
-
-### Offline scoring
-
-Run `pnpm nx run conversations:eval-grouping` from the repository root. It
-reads `data/lab/grouping_review.json`, prints aggregate comparison tables, and
-atomically replaces `data/lab/grouping-eval-report.json`. An inline label wins
-over the same case's keyed label in optional `data/lab/grouping_labels.json`.
-Unlabeled cases with archived judgments measure earlier-model agreement, not
-ground truth. Gray-zone cases and incomplete guard metadata have separate
-counts. Default scoring uses archived judgments and needs no installation,
-locks, vector runtime, or provider.
-
-`pnpm nx run conversations:eval-grouping --model` sends selected excerpts to
-the configured `grouping-judge` provider and writes usage to the installation
-database. First start the upgraded service once to migrate, then stop it.
-Maintenance takes both existing service locks before opening the store or
-reading credentials. It does not migrate or create the store, start HTTP,
-enqueue work, or fall back to a different provider. Usage has an opaque
-maintenance attempt ID and no job ID. Interrupted reservations become
-`indeterminate`; they are never dispatched again.
-
-`conversations.test.ts`, `candidates/signals.test.ts`, and `judge/prompt.test.ts`
-cover writer behavior and rules. `sources/sources.int.test.ts` exercises the
-emitted writer, scripted route and authorized detail read. The outcome
-walkthroughs use the development-only `conversation_fixture` port to feed
-synthetic CommonRecords and simulate a finished-outcome notification. The
-emitted worker still owns all writes and the walkthroughs assert topology
-through the normal detail route. `grouping.test-support.ts` scripts both
-language results and vectors over the existing broker transport; there are
-no real provider calls. `evaluation.test.ts`
-uses synthetic fixtures and skips the real archive in CI or when absent.
-`grouping-maintenance.test.ts` injects a transport and checks locks and usage.
-Neither test path needs a live provider; keep private archives and reports out of Git.
-
 ## Generated properties
 
 Demo with `GET /v1/conversations/:address?properties=generated` and the same bearer,
@@ -244,6 +115,7 @@ an import marker. One debounced `conversations.refresh` obligation drains the
 committed suffix, including imported edits that did not change membership. It
 parks until the durable initial-history run finishes, then waits two seconds to
 let final receipts and Originals reads settle. Generation startup seeding parks
-for the same reason. A foreground read that catches up first applies the same reconciliation. This is
-separate from `conversations.grouping.refresh`, which drains dirty grouping units.
-Explicit permission loss still withdraws reverse-supported results synchronously.
+for the same reason. A foreground read that catches up first applies the same
+reconciliation, so it cannot consume a pending refresh without recording
+generation work. Explicit permission loss still withdraws reverse-supported
+results in the source transaction.

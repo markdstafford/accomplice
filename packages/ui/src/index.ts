@@ -45,7 +45,6 @@ export {
   Banner,
   Card,
   Chip,
-  ListOption,
   NavItem,
   Panel,
   Row,
@@ -69,26 +68,3 @@ export {
 } from './components/overlays.tsx';
 export type { OverlayProps } from './components/overlays.tsx';
 export { Toast } from './components/toast.tsx';
-
-export {
-  CenterPane,
-  clampWidth,
-  EdgeZone,
-  PaneFrame,
-  PreviewPane,
-  RowEffects,
-  RowList,
-  SearchPlaceholder,
-  ShellContent,
-  ShellCount,
-  ShellFrame,
-  shellGeometry,
-  shellIcons,
-  ShellIndicator,
-  ShellStatus,
-  ShellToolbar,
-  Splitter,
-  useShellWidth,
-  ViewsColumn,
-  ViewsRegion,
-} from './components/shell.tsx';

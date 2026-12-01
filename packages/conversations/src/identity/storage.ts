@@ -12,13 +12,7 @@ import {
   conversationMergeEdgeSupport,
   conversations,
 } from '../schema/conversations.js';
-import type {
-  Delta,
-  Edge,
-  MessageFact,
-  Proof,
-  ProofMaterial,
-} from '../visibility/facts.js';
+import type { Delta, Edge, MessageFact, Proof } from '../visibility/facts.js';
 import type { Assignment, PartIdentity } from './components.js';
 import { grouped } from '../units/partition.js';
 
@@ -162,7 +156,7 @@ export function recordAssignments(
 }
 
 export const proofBundles = (
-  items: { bundle: number; evidence: ProofMaterial }[],
+  items: { bundle: number; evidence: MaterialEvidence }[],
 ): Proof =>
   [...grouped(items, ({ bundle }) => bundle).values()].map((bundle) =>
     bundle.map((item) => item.evidence),
@@ -187,7 +181,6 @@ export function activeEdges(
     )`,
       ),
     )
-    .orderBy(conversationMergeEdges.opened)
     .all();
   return rows.map(({ id, left, right }) => ({
     id,

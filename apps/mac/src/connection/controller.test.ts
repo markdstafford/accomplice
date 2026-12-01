@@ -473,10 +473,9 @@ test.each(['/v1/views/scratch/snapshot', '/v1/stream'])(
     if (path.endsWith('snapshot'))
       service.readView = () => failure(403, 'forbidden');
     else service.openStream = () => failure(403, 'forbidden');
-    const { controller, phase } = setup(service);
+    const { phase } = setup(service);
     await tick(500);
     expect(phase()).toBe('unavailable');
-    expect(controller.state.get().failure).toBe('view');
     expect(
       service.calls.filter(({ url }) => url.pathname === '/health'),
     ).toHaveLength(1);

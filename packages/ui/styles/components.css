@@ -1,5 +1,3 @@
-@import './shell.css';
-
 .ac-ui-sr {
   position: absolute;
   inline-size: 1px;
@@ -299,11 +297,6 @@
   border: 0;
   border-radius: var(--radius-ui-row);
 }
-.ac-ui-nav-label {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-ui-2);
-}
 .ac-ui-nav-count {
   color: var(--color-text-muted);
   font-variant-numeric: tabular-nums;
@@ -552,7 +545,7 @@
 .ac-ui-row:hover {
   background: var(--color-bg-sunken);
 }
-.ac-ui-row:is([aria-pressed='true'], [aria-selected='true']) {
+.ac-ui-row[aria-pressed='true'] {
   background: var(--color-accent-tint);
   box-shadow: inset 0 0 0 var(--ui-selection-width) var(--color-accent);
 }
@@ -570,20 +563,6 @@
 .ac-ui-row-text strong {
   font-weight: var(--font-weight-ui-medium);
   white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.ac-ui-row[role='option'] {
-  cursor: pointer;
-  column-gap: 0;
-  scroll-margin-block: var(--spacing-ui-1);
-}
-.ac-ui-row[role='option'] :is(.ac-ui-row-properties, time) {
-  margin-inline-start: var(--spacing-ui-2);
-}
-.ac-ui-row-list:focus > .ac-ui-row[aria-selected='true'] {
-  outline: var(--ui-focus-width) solid var(--color-ring);
-  outline-offset: var(--ui-focus-offset);
 }
 .ac-ui-row[data-unread='true'] strong {
   font-weight: var(--font-weight-ui-semibold);
@@ -664,7 +643,7 @@
   }
 }
 @media (forced-colors: active) {
-  .ac-ui-row:is([aria-pressed='true'], [aria-selected='true']),
+  .ac-ui-row[aria-pressed='true'],
   .ac-ui-icon-button[aria-pressed='true']:not([data-action-disabled]) {
     border: 1px solid currentColor;
   }

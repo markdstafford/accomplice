@@ -28,7 +28,6 @@
 | `tools/boundary-check` | `boundary-check` | `type:tool` | Non-shipping lint policy conformance tests. |
 | `tools/service` | `service` | `type:tool` | Forwards the development launch-agent Nx targets. |
 | `tools/embeddings` | `embeddings` | `type:tool` | Uncached Experiment 9 local gate. |
-| `tools/conversations` | `conversations` | `type:tool` | Uncached offline grouping comparison and opt-in stopped-service dispatch. |
 | `tools/mac` | `mac` | `type:tool` | Short aliases for the scoped Mac dev and bundle targets. |
 
 Nx discovers the two apps as applications. Nx 24.1.0 also adds `npm:private` to nodes backed
@@ -120,13 +119,10 @@ by private workspace manifests. This is inferred package metadata, not a configu
   The separate `open_slack_setup` command opens only Slack’s fixed create-app destination.
   `src/power.rs` observes system sleep and wake through `NSWorkspace` and emits
   `service-power` (`will-sleep` or `did-wake`) only to the main WebView; it unregisters on exit.
-  `src-tauri/tauri.conf.json` configures the Overlay title bar and native traffic-light inset.
-  The main window capability admits Tauri's two title-bar commands without changing HTTP scope.
   Vite and the packaged WebView use the same IPC-only connection policy.
   Native Rust checks build the web assets first because Tauri embeds them at compile time.
 - `apps/mac/src/connection/controller.ts` owns health, startup, Retry, credential/session
-  identity, shared startup/recovery deadlines, and fixed local diagnostic codes. Only terminal
-  `LiveView.follow` failure after a healthy probe marks `unavailable` as a view failure.
+  identity, shared startup/recovery deadlines, and fixed local diagnostic codes.
   A pending Keychain read pauses the attempt budget and is shared across attempt replacement;
   only the current attempt can accept it. The controller logs only the event code,
   bounded readiness timing, or an approved resnapshot reason, never input data.
@@ -142,26 +138,15 @@ by private workspace manifests. This is inferred package metadata, not a configu
   view and motion entries. `use-live-view.ts` owns the subscription, cache writes,
   and SDK holdback. The render hook reads the committed projection directly from
   the QueryClient. `reducer.ts` stages ordinary frames and purges immediately.
-  `scratch-list.tsx` owns item-ref selection and list focus and passes the resolved current title
-  alongside its listbox to the shell. It stays mounted for same-session holdback. A current
-  projection that empties sends focus to the toolbar heading only if removing the listbox lost it.
+  `scratch-list.tsx` owns rendered list state, item-ref selection and focus.
   See [live views](live-stream.md) for the cache and checkpoint rules.
 - `apps/mac/src/motion/preference.ts` reads and writes `ui.motion` through the SDK
   and keeps the confirmed choice and revision in the same QueryClient. Closing
   Appearance or reselecting the saved style abandons a definite failure without
   writing; an uncertain save keeps its identity for reconciliation or Retry.
   `appearance.tsx` is the Radix dialog for the Appearance and AI sections; `reduced-motion.ts` observes the Mac
-  preference; `row-motion.ts` animates committed live changes using Web Animations. A pane
-  geometry change rebases row measurements and clears obsolete layout effects without creating tracks.
-- `apps/mac/src/shell/mac-shell.tsx` composes the toolbar, gated content, preview, and scoped
-  source popover. `views-column.tsx` owns wide visibility, explicit overlay visibility, and peek
-  separately. `actions.ts` names the shipped local actions; `focus.ts` handles valid targets and
-  captures focus before removing a surface. `content-state.tsx` maps safe status copy and owns the
-  cancellable 200ms skeleton timer, mounted beside the session-keyed list so credentials do not
-  restart a continuous wait. `source-health.ts` owns the bounded session- and view-generation
-  scoped source read and warning classification, not connection recovery. `App` owns the key-by-view
-  preview share, the live engine and cache, and the Settings handoff.
-- `eslint.config.mjs` owns the import policy. The Mac imports contract-scope libraries and the shared UI only.
+  preference; `row-motion.ts` animates committed live changes using Web Animations.
+- `eslint.config.mjs` owns the import policy. The Mac imports contract-scope libraries only.
   The service app can compose service and contract libraries. Platform code can import other
   platform code. Concepts can import platform and contract libraries, their own concept, and
   listed upstream concepts; lifecycle and topics cannot import each other. SDK can import
@@ -224,9 +209,6 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   AI and Appearance hand off to the `motion/appearance.tsx` dialog, which switches
   between those two sections.
   `sources/sources.tsx` owns the session-scoped five-second refresh, coverage and setup forms.
-  The shell suspends its own source read while Sources is open and takes only the warning
-  classification from that screen's accepted read before refreshing on close. Changing the shell
-  observer epoch does not replace the screen's client lifetime or cancel its actions.
   Password drafts stay in the masked inputs; only a retry key survives an uncertain result.
   The SDK does not retry token submissions automatically. The browser command accepts no URL
   from the WebView. See [test and real-workspace checks](slack-setup.md).
@@ -316,32 +298,6 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   permit. `packages/contract/src/conversations.ts` owns the wire variants. See
   [formation storage and API](conversations.md) and the
   [identity decision](../decisions/conversation-identity.md).
-
-### Grouping by outcome
-
-- `packages/conversations/src/candidates/` finds explicit and serving-vector candidates.
-  `guards/` owns hub and recurring/automated start rules. `judge/prompt.ts` owns the
-  two versioned prompts, witness budgets, and semantic result checks.
-- `grouping/writer.ts` handles discovery, reverse dependencies, pair/split jobs, and
-  position-pinned unit input versions. `grouping/inputs.ts` captures authorized support;
-  `grouping/split-scan.ts` fits a complete authorized split prompt or selects unchecked
-  messages and bounded overlap in exact source order.
-  `identity/grouping.ts` applies anchored edges and model cuts through formation history.
-  `visibility/replay.ts` admits cuts with their edge constraints as one effect.
-- `conversations.ts` connects CommonRecords changes, including removed citation targets.
-  `database-worker.ts` registers the grouping jobs before recovery and registers the unit
-  input provider before optional embedding setup. `embeddings-worker.ts` and
-  `packages/embeddings/src/embeddings.ts` wake grouping on publication or a serving-space change.
-- Migration 0015 and `packages/conversations/src/schema/grouping.ts` add grouping work,
-  dependencies, split progress, and effect ownership; migration 0016 updates the
-  `packages/ai/src/usage.ts` ledger for maintenance calls with no job ID. Migration
-  0017 indexes scoped unit pages, reverse work lookups and recurrence anchors.
-- `packages/conversations/scripts/eval-grouping.ts` and `grouping/evaluation.ts` normalize
-  and score the archive. `apps/service/src/grouping-maintenance.ts` handles the locked
-  provider path. See [grouping operation and tests](conversations.md#grouping-by-outcome).
-- `apps/service/src/sources/sources.int.test.ts` drives the formation walkthroughs over
-  the emitted detail route. The development-only writer fixture supplies CommonRecords
-  and finished-outcome inputs; `grouping.test-support.ts` scripts language and vector responses.
 
 ## Local, gitignored working areas
 
@@ -433,16 +389,12 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `menus.tsx` shares action/separator and radio rendering across dropdown and context menus.
   `choices.tsx` keeps Radio Group separate from the single-selection Radix Toggle Group that backs
   segments. Their styles are a separate `@accomplice/ui/components.css`
-  export. `components/shell.tsx` and `styles/shell.css` own shell sizing, pointer-captured
-  separators, the toolbar and pane slots; `display.tsx` shares row presentation between button
-  rows and listbox options. `src/index.ts` exposes the components alongside the earlier palette derivation,
+  export. `src/index.ts` exposes the components alongside the earlier palette derivation,
   validated scope updater and narrow Mac row-effect geometry helper. It does not import the lab.
   `@accomplice/ui/lab` exports
   `src/lab/design-lab.tsx`; `index.html`, `src/lab/main.tsx` and the UI Vite config form the
-  standalone host. Each preview renders `component-gallery.tsx` and `shell-specimen.tsx` using
-  the public API. The separate full-size disclosure uses the same shell specimen in a fixed
-  1280×800 compact viewport; the browser test measures pane offsets there. `preview-toast.tsx`
-  computes its clipped anchor outside the scroller. The lab reads computed
+  standalone host. Each preview renders `component-gallery.tsx` using the public API, and
+  `preview-toast.tsx` computes its clipped anchor outside the scroller. The lab reads computed
   token specimens in each preview after density changes. The comparison's focus handler reveals
   the full focused control and its outline when native Tab leaves it partly outside the horizontal
   scrollport; CSS reserves the outline clearance for vertical focus scrolling.
@@ -450,7 +402,7 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   independent inventory, live keyboard states, open overlays, axe, and clipped toast placement
   across both theme columns. `src/lab/font-bundle.test.ts` inspects built
   WOFF2 assets and the CSS that refers to them without starting a browser or listener.
-- `apps/mac/src/styles.css` imports UI base and components plus `mac-compat.css` for Settings only.
+- `apps/mac/src/styles.css` imports UI base plus `mac-compat.css` (old component rules only).
   `apps/mac/src/main.tsx` registers ⌘⇧D only under the `mac:dev` Vite gate and lazy-loads
   `src/dev/lab-host.tsx`. The host mounts a full-window Radix modal without unmounting the app.
   Release guard tests inspect production and development-mode web assets for local WOFF2 files
@@ -484,5 +436,5 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 
 Initial Slack message pages mark their transaction in `CommonRecords`. Placement
 records the marker in its history delta; the debounced `conversations.refresh`
-job and foreground replay reconcile generated work from that suffix. The separate
-`conversations.grouping.refresh` job handles grouping unit discovery and vectors.
+job and foreground replay reconcile generated work from that suffix. The importer
+does not replay viewer rows or fan out model work.

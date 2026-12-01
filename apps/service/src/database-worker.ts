@@ -112,7 +112,6 @@ function start({
     const aiPort = new AiWorkerPort(send);
     const dispatch = new AiDispatchWriter(db, jobs);
     const calls = new AiJobs(db, jobs, aiPort.call, dispatch);
-    let conversations: Conversations | undefined;
     const vectorWork = composeEmbeddings(
       db,
       jobs,
@@ -124,17 +123,10 @@ function start({
           event: { event: 'worker', type: 'embedding-system', outcome },
         }),
       downloadLocalModel === true ? globalThis.fetch : undefined,
-      (tx, ref) => {
-        if (!ref) conversations?.grouping?.seed(tx);
-        else if (ref.kind === 'unit')
-          conversations?.grouping?.vectorChanged(tx, ref.id);
-      },
     );
     const { embeddings } = vectorWork;
     const properties = new Properties(db, jobs, {
       onMaterialChanged: (tx, ref) => {
-        if (ref.startsWith('participant-view:'))
-          conversations?.groupingMaterialChanged(tx, ref);
         const split = ref.indexOf(':');
         embeddings.materialChanged(
           tx,
@@ -149,7 +141,7 @@ function start({
     const shutdown = new AbortController();
     const records = new CommonRecords(db, properties, jobs);
     const participants = new Participants(db, properties, jobs, records);
-    const formation = (conversations = new Conversations(
+    const conversations = new Conversations(
       db,
       jobs,
       records,
@@ -158,49 +150,6 @@ function start({
       (snapshot, author, viewer) =>
         participants.visibleAuthor(snapshot, author, viewer),
       Date.now,
-      {
-        judge: async (ctx, input, schema, guards, payload, validate) => {
-          const result = await calls.generateStructured(
-            ctx,
-            'grouping-judge',
-            input,
-            schema,
-            guards,
-            payload,
-            validate,
-          );
-          return result.kind !== 'result'
-            ? result
-            : {
-                ...result,
-                provenance: {
-                  ...result.provenance,
-                  provider:
-                    'protocol' in result.provenance
-                      ? result.provenance.protocol
-                      : result.provenance.runtime,
-                },
-              };
-        },
-        vectors: {
-          changed: (tx, id, action) =>
-            embeddings.changed(tx, { kind: 'unit', id }, action),
-          near: (db, id, others, min) =>
-            embeddings.servingUnitsNear(db, id, others, min),
-          compare: (db, a, b) => {
-            const value = embeddings.compareServingUnits(db, a, b);
-            if (value.status !== 'ready') return value;
-            return {
-              ...value,
-              support: value.support.map((s) => ({
-                materialRef: s.kind + ':' + s.id,
-                observedVersion: s.version,
-                accessEpoch: s.accessEpoch,
-              })),
-            };
-          },
-        },
-      },
       {
         priority: () => jobs.tuning.minBasePriority,
         async generate(job, task, prompt, schema, guards, payload) {
@@ -211,7 +160,6 @@ function start({
             schema,
             guards,
             payload,
-            undefined,
             conversationOutputBudget,
           );
           if (result.kind !== 'result') return result;
@@ -232,55 +180,11 @@ function start({
           };
         },
       },
-    ));
-    const grouping = formation.grouping!;
-    embeddings.inputs.register({
-      kind: 'unit',
-      changes: {
-        upsert: 'conversation-unit.upsert',
-        remove: 'conversation-unit.remove',
-      },
-      page: (db, position, cursor, limit) => {
-        const page = grouping.embeddingPage(db, position, cursor, limit);
-        return {
-          ...page,
-          inputs: page.inputs.map((input) => ({
-            kind: 'unit' as const,
-            ...input,
-          })),
-        };
-      },
-      versionAt: (db, id, position) =>
-        grouping.embeddingVersionAt(db, id, position),
-      read: (db, id) => {
-        const input = grouping.embeddingInput(db, id);
-        if (input.status !== 'permitted') return input;
-        return {
-          status: 'permitted',
-          version: input.version,
-          support: input.support.map((m) => {
-            const split = m.materialRef.indexOf(':');
-            return {
-              kind: m.materialRef.slice(0, split),
-              id: m.materialRef.slice(split + 1),
-              version: m.observedVersion,
-              accessEpoch: m.accessEpoch,
-            };
-          }),
-          fields: {
-            kind: 'unit',
-            fidelity: 'full',
-            places: input.side.places,
-            messages: input.side.messages.map((m) => ({ text: m.text })),
-            names: { users: new Map(), channels: new Map(), groups: new Map() },
-          },
-        };
-      },
-    });
-    participants.onVisibleAuthorsChanged((tx, refs) =>
-      formation.authorsChanged(tx, refs),
     );
-    formation.initialize();
+    participants.onVisibleAuthorsChanged((tx, refs) =>
+      conversations.authorsChanged(tx, refs),
+    );
+    conversations.initialize();
     const session =
       slackHistoryPort &&
       new SlackSession(
@@ -468,37 +372,11 @@ function start({
             if (command.kind === 'address') {
               const source = db.read(readSlackSource);
               value = source
-                ? (formation.addressOf(
+                ? (conversations.addressOf(
                     command.messageId,
                     source.identity.slackUserId,
                   ) ?? null)
                 : null;
-            } else if (command.kind === 'grouping-inputs') {
-              value = db.transaction((tx) => {
-                const source = readSlackSource(tx.db);
-                if (!source)
-                  throw new Error('Grouping fixture needs a bound source');
-                const viewer = source.identity.slackUserId;
-                const now = Date.now();
-                for (const account of command.accounts ?? [])
-                  records.account(tx, account, now);
-                for (const access of command.access ?? [])
-                  records.access(tx, access, now);
-                for (const place of command.places ?? [])
-                  records.place(tx, place, now, viewer);
-                return (command.messages ?? []).map(
-                  (row) => records.message(tx, row, now, viewer).id,
-                );
-              });
-            } else if (command.kind === 'after-outcome') {
-              db.transaction((tx) =>
-                formation.reconsiderAfterOutcome(
-                  tx,
-                  command.conversationId,
-                  command.messages,
-                ),
-              );
-              value = null;
             } else {
               const proof = db.transaction((tx) => [
                 [
@@ -510,7 +388,7 @@ function start({
               ]);
               value =
                 command.kind === 'merge'
-                  ? formation.merge(
+                  ? conversations.merge(
                       [command.left, command.right],
                       [
                         {
@@ -520,7 +398,7 @@ function start({
                         },
                       ],
                     )
-                  : formation.split(
+                  : conversations.split(
                       command.conversationId,
                       command.messages,
                       proof,
@@ -538,11 +416,11 @@ function start({
             const started = performance.now();
             const result = db.transaction((tx) => {
               const source = readSlackSource(tx.db);
-              const measurements = formation.readMeasurements(
+              const measurements = conversations.readMeasurements(
                 tx.db,
                 source?.identity.slackUserId,
               );
-              const body = formation.readInstallation(
+              const body = conversations.readInstallation(
                 tx,
                 operation.address,
                 operation.generated,
@@ -556,7 +434,7 @@ function start({
                   projectionMs: performance.now() - started,
                   sourceCommitAt:
                     body.kind === 'row'
-                      ? formation.latestSourceCommit(
+                      ? conversations.latestSourceCommit(
                           tx.db,
                           body.row.visibleMessageIds,
                         )
@@ -650,7 +528,7 @@ function start({
                 if (namespace === 'slack' && key === 'managerFieldLabel')
                   directory?.configure(tx);
                 if (namespace === 'conversations')
-                  formation.tuningChanged(tx, key);
+                  conversations.tuningChanged(tx);
               },
             );
             break;

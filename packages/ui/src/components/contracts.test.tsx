@@ -9,7 +9,6 @@ import {
   OverlayScope,
   SecretField,
   SegmentedControl,
-  Splitter,
 } from '../index.ts';
 
 let app: HTMLDivElement;
@@ -242,73 +241,4 @@ test('disabling a revealed secret clears reveal without replacing its input', as
   expect(input.getAttribute('value')).toBeNull();
   await act(async () => reveal.click());
   expect(input.type).toBe('text');
-});
-
-test('splitter bounds a captured drag and releases capture on cancellation and mode change', async () => {
-  const resize = vi.fn();
-  const reset = vi.fn();
-  const dragging = vi.fn();
-  const render = (mode: string) =>
-    act(async () =>
-      root.render(
-        <>
-          <div id="pane" />
-          <Splitter
-            label="Resize sample pane"
-            controls="pane"
-            value={244}
-            min={200}
-            max={420}
-            mode={mode}
-            onResize={resize}
-            onReset={reset}
-            onDragging={dragging}
-          />
-        </>,
-      ),
-    );
-  await render('in-place');
-  const divider = app.querySelector<HTMLElement>('[role="separator"]')!;
-  let captured: number | undefined;
-  const capture = vi.fn((pointer: number) => {
-    captured = pointer;
-  });
-  const release = vi.fn(() => {
-    captured = undefined;
-  });
-  Object.assign(divider, {
-    setPointerCapture: capture,
-    releasePointerCapture: release,
-    hasPointerCapture: (id: number) => captured === id,
-  });
-  const pointer = (type: string, clientX: number, pointerId = 1) =>
-    act(() =>
-      divider.dispatchEvent(
-        new PointerEvent(type, { bubbles: true, clientX, pointerId }),
-      ),
-    );
-
-  pointer('pointerdown', 244);
-  expect(capture).toHaveBeenCalledWith(1);
-  expect(document.activeElement).toBe(divider);
-  expect(dragging).toHaveBeenLastCalledWith(true);
-  pointer('pointermove', 600, 2);
-  expect(resize).not.toHaveBeenCalled();
-  pointer('pointermove', 600);
-  expect(resize).toHaveBeenLastCalledWith(420);
-  pointer('pointercancel', 600);
-  expect(release).toHaveBeenLastCalledWith(1);
-  expect(dragging.mock.lastCall?.[0]).toBe(false);
-
-  pointer('pointerdown', 244);
-  await render('overlay');
-  expect(app.querySelector('[role="separator"]')).toBe(divider);
-  expect(release).toHaveBeenCalledTimes(2);
-  resize.mockClear();
-  pointer('pointermove', 280);
-  expect(resize).not.toHaveBeenCalled();
-  act(() =>
-    divider.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })),
-  );
-  expect(reset).toHaveBeenCalledTimes(1);
 });

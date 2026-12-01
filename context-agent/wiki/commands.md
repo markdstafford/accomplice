@@ -37,17 +37,6 @@ Mac project. `.github/workflows/ci.yml` is an Nx shared input, so a workflow edi
 every project and runs every check. The initial push with no previous main
 commit runs Rust checks directly.
 
-The macOS job runs on `vars.MACOS_RUNNER`, or `macos-latest` when that repository
-variable is unset. GitHub's macOS arm64 runners were short on 2026-12-01: three jobs were
-cancelled unassigned after 15 minutes and others ran 2.3 times slower. To use a registered
-Mac, start its runner (`~/actions-runner/run.sh`) and run
-`gh variable set MACOS_RUNNER --body self-hosted`; `gh variable delete MACOS_RUNNER`
-switches back. The repository is public, so keep fork pull request approval at
-`all_external_contributors` and stop the runner when it is not needed: a pull request
-can edit the workflow to target any registered runner. The job skips the pnpm and cargo
-caches on a self-hosted runner: those paths are the owner's shared stores, and a cache
-save would upload them. Its logs are public and show local paths and the runner name.
-
 CI passes `--parallel=1` to every unit test command. Hosted Linux runners have two cores and
 each Vitest run already uses two workers, so Nx's default of three concurrent test tasks only
 time-slices them. That inflated every test's wall-clock time about 14 times on PR 55 and pushed
@@ -360,21 +349,3 @@ To opt into the single paid Anthropic smoke call, provide
 `ACCOMPLICE_LIVE_AI_SMOKE=1 pnpm nx run @accomplice/ai:test --skip-nx-cache`.
 Optionally set `ACCOMPLICE_LIVE_AI_MODEL` to a structured-output-capable
 Anthropic model. With either the opt-in or the key unset, the test skips.
-
-### Scratch shell smoke checks
-
-Use the unsigned bundle above on a desktop that allows AppKit and WebView to launch.
-Before exercising the connected state, use the synthetic scratch service fixture documented
-under [live views](live-stream.md). Do not substitute workspace conversations.
-
-- With Accessibility Inspector (or a native window probe), subtract the native window frame's
-  left x-coordinate from its close button's left x-coordinate. Expect 16 logical points.
-  Record this separately from the WebView's CSS pixels. Resize and drag the toolbar's empty
-  background; verify that the native buttons, toolbar actions, and both splitters instead do
-  their own jobs. Confirm Mission Control still uses **Accomplice** and ⌘, reaches Settings.
-- At a 1280×800 WebView, compare text and fills to the 16px and 8px edges. Resize through
-  901/900 and 681/680. At 900, compare both pane widths before and after opening Views and
-  dragging its overlay. At 680, verify the selected title is still reachable below the list.
-- Repeat with light/dark, compact/regular, keyboard only, and macOS Reduce Motion. Check
-  warning-to-Sources focus handoff, create an edit and a withdrawal, then stop/recover the
-  service and exercise sleep/wake. Record each environment and any unrun checks.

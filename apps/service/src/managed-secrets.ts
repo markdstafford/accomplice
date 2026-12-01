@@ -4,18 +4,6 @@ import { errorReply } from './actions.js';
 import { StorageUnavailable } from './database-client.js';
 import type { SecretDatabase } from './database-protocol.js';
 
-export async function readManagedAi(
-  database: Pick<SecretDatabase, 'locateSecret'>,
-  slots: Pick<SecretStore, 'get'>,
-  name: string,
-): Promise<string | null> {
-  if (!name.startsWith('ai:')) throw new Error('Invalid AI binding namespace');
-  const target = await database.locateSecret(name);
-  return target.kind === 'slot'
-    ? ((await slots.get(target.key)) ?? null)
-    : null;
-}
-
 // All logical reads, stages, activation and collection take a turn. No SQLite
 // transaction or publication permit spans a Keychain operation.
 export class ManagedSecrets {
@@ -87,15 +75,14 @@ export class ManagedSecrets {
   }
 
   readAi(name: string): Promise<string | null> {
-    return this.#serial(() =>
-      readManagedAi(
-        this.database,
-        {
-          get: (key) => this.#keychain(() => this.slots.get(key)),
-        },
-        name,
-      ),
-    );
+    if (!name.startsWith('ai:'))
+      throw new Error('Invalid AI binding namespace');
+    return this.#serial(async () => {
+      const target = await this.database.locateSecret(name);
+      return target.kind === 'slot'
+        ? ((await this.#keychain(() => this.slots.get(target.key))) ?? null)
+        : null;
+    });
   }
 
   async stageAi(

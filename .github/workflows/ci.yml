@@ -144,9 +144,7 @@ jobs:
 
   native:
     name: macOS native checks
-    # Set the repository variable MACOS_RUNNER to "self-hosted" to use a
-    # registered Mac; delete it to return to GitHub's runners.
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
+    runs-on: macos-latest
     needs: common
     env:
       NX_BASE: ${{ needs.common.outputs.base }}
@@ -160,9 +158,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
-          # A self-hosted Mac shares its pnpm store with the owner's other
-          # projects. Never upload that store to this public repository's cache.
-          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
+          cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
       - name: Select native checks
@@ -212,8 +208,7 @@ jobs:
           rustup toolchain install "$channel" --profile minimal --component rustfmt --component clippy
 
       - uses: actions/cache@v4
-        # Same for the owner's cargo registry on a self-hosted Mac.
-        if: steps.select.outputs.run == 'true' && runner.environment == 'github-hosted'
+        if: steps.select.outputs.run == 'true'
         with:
           path: ~/.cargo/registry
           key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/mac/src-tauri/Cargo.lock') }}

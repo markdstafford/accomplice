@@ -314,18 +314,9 @@ export function readWorkItemWithEvidence(
   );
 }
 
-type ReferenceTarget = Pick<
-  typeof sourceReferences.$inferSelect,
-  'namespace' | 'identifier'
->;
-type MessageGroupingChange = {
-  removedReferences?: readonly ReferenceTarget[];
-  previousAuthor?: RecordIdentity;
-};
-
 export type RecordProjectionChange =
   | { kind: 'history-finished' }
-  | ({ kind: Kind; id: string; change: Change } & MessageGroupingChange)
+  | { kind: Kind; id: string; change: Change }
   | { kind: 'reply-collection'; place: RecordIdentity }
   | {
       kind: 'source-gate';
@@ -465,7 +456,6 @@ export class CommonRecords {
     kind: Kind,
     id: string,
     change: Change,
-    grouping?: MessageGroupingChange,
   ): void {
     tx.recordChange({
       kind: `source-${kind}.${change}`,
@@ -473,7 +463,7 @@ export class CommonRecords {
       subjectId: id,
       data: {},
     });
-    this.#project(tx, { kind, id, change, ...grouping });
+    this.#project(tx, { kind, id, change });
     for (const follow of this.#followers.get(kind) ?? []) {
       const job = follow(id, change);
       if (job) this.jobs.enqueue(tx, job);
@@ -489,7 +479,6 @@ export class CommonRecords {
     place?: RecordIdentity,
     visible = true,
     inferred = false,
-    grouping?: MessageGroupingChange,
   ): void {
     const ref = material(kind, row.id);
     this.properties.bindSourceMaterial(
@@ -506,7 +495,7 @@ export class CommonRecords {
       if (visible) this.properties.materialAccessGained(tx, [ref]);
       if (visible) this.#provenance(tx, kind, row, value, now, place);
     }
-    this.#announce(tx, kind, row.id, change, grouping);
+    this.#announce(tx, kind, row.id, change);
   }
   #provenance(
     tx: DatabaseTransaction,
@@ -738,22 +727,6 @@ export class CommonRecords {
           msg.place,
           getPlaceAccess(tx.db, msg.place, viewer)?.visible === true,
           inferred,
-          {
-            removedReferences: priorRefs
-              .filter(
-                (previous) =>
-                  !refs.some(
-                    (ref) =>
-                      previous.namespace === ref.namespace &&
-                      previous.identifier === ref.identifier,
-                  ),
-              )
-              .map(({ namespace, identifier }) => ({ namespace, identifier })),
-            ...(prior?.author &&
-              !equal(prior.author, row.author) && {
-                previousAuthor: prior.author,
-              }),
-          },
         );
       }
       if (

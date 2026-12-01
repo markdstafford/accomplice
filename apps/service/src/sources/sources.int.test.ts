@@ -20,13 +20,10 @@ import { Jobs } from '@accomplice/jobs';
 import { Properties } from '@accomplice/properties';
 import {
   ApplicationDatabase,
-  ConfigurationStore,
-  NamespaceRegistry,
   openCommittedReader,
   MemorySecretStore,
   type SecretStore,
 } from '@accomplice/store';
-import { registerConversationTuning } from '@accomplice/conversations';
 import {
   CommonRecords,
   initialHealth,
@@ -54,15 +51,6 @@ import {
   type Source,
 } from '@accomplice/contract';
 import { afterEach, expect, test, vi } from 'vitest';
-import {
-  installGroupingRoute,
-  scriptedGrouping,
-  groupingTransport,
-  pairAnswer,
-  type ModelTurn,
-} from '../grouping.test-support.js';
-import type { ConversationFixture } from '../database-protocol.js';
-import type { AiFetch } from '@accomplice/ai';
 import { waitFor } from '../wait-for.test-support.js';
 // eslint-disable-next-line @nx/enforce-module-boundaries -- Shared synthetic protocol fixture; not a runtime edge.
 import {
@@ -187,7 +175,6 @@ async function fixture(realtime = false) {
     conversations = false,
     pauseConversationSeed = false,
     afterConversationRead,
-    groupingFetch,
     generatedProvider,
   }: {
     start?: boolean;
@@ -198,7 +185,6 @@ async function fixture(realtime = false) {
     conversations?: boolean;
     pauseConversationSeed?: boolean;
     afterConversationRead?: () => Promise<void>;
-    groupingFetch?: AiFetch;
     generatedProvider?: typeof fetch;
     afterRead?: (...args: Parameters<SlackReadTransport>) => Promise<void>;
   } = {}) {
@@ -251,8 +237,6 @@ async function fixture(realtime = false) {
       slots,
       () => events.push('cleanup-failed'),
     );
-    const provider = groupingFetch ?? generatedProvider;
-    if (provider) database.attachBroker(broker(database, secrets, provider));
     const wire = fakeSocketMode();
     const coordinator = live
       ? new SlackLiveCoordinator(
@@ -272,6 +256,8 @@ async function fixture(realtime = false) {
       () => coordinator?.refresh(),
     );
     const reader = permit ? openCommittedReader(filename) : undefined;
+    if (generatedProvider)
+      database.attachBroker(broker(database, secrets, generatedProvider));
     const app = buildApp({
       ...(generatedProvider && reader
         ? { ai: new AiHttp(database, secrets, reader, generatedProvider) }
@@ -960,12 +946,6 @@ function query<T>(filename: string, sql: string, ...params: unknown[]): T[] {
 
 const historySettleTimeoutMs = 60_000;
 const historyTestTimeoutMs = historySettleTimeoutMs + 20_000;
-// The 12-place import is the largest fixture, and hosted macOS runners vary
-// widely: the same commit range took 37 s and 109 s for this test on main on
-// 2026-12-01, with every test in the file about 2.3 times slower in the second
-// run. This bounds a hung import; it is not a speed budget. The test's own
-// timeout is two of these waits plus 90 s.
-const largeImportSettleTimeoutMs = 180_000;
 const fixtureState = (description: string) => ({
   deadlineMs: 10_000,
   intervalMs: 100,
@@ -1309,11 +1289,7 @@ test('emitted service imports the 12-place workspace newest first, resumes the e
   await client.stop(true);
   workspace.places.push({ ...workspace.places[0]!, id: 'CJOINEDLATER' });
   const restarted = await launchHistory(f);
-  const finished = await waitForHistory(
-    restarted.list,
-    saved.id,
-    largeImportSettleTimeoutMs,
-  );
+  const finished = await waitForHistory(restarted.list, saved.id);
   expect(finished.health).toMatchObject({
     history: { status: 'complete' },
     live: { status: 'not-started' },
@@ -1475,15 +1451,11 @@ test('emitted service imports the 12-place workspace newest first, resumes the e
   const baselineSource = connected(
     (await fresh.request(tokens, 'POST', pair)).body,
   );
-  const baselineFinished = await waitForHistory(
-    fresh.list,
-    baselineSource.id,
-    largeImportSettleTimeoutMs,
-  );
+  const baselineFinished = await waitForHistory(fresh.list, baselineSource.id);
   expect(baselineFinished.health.history.status).toBe('complete');
   expect(normalizedRows(baseline.filename)).toEqual(afterCrashRows);
   expect(recordChanges(baseline.filename)).toEqual(afterCrashChanges);
-}, 450_000);
+}, 150_000);
 
 test('repeated invalid cursors exhaust the exact page; source restrictions and operational gaps persist across restart', async () => {
   const f = await fixture(true);
@@ -3582,11 +3554,7 @@ test('emitted participant directory retains partial observations, clears complet
 
 // Use the real pre-formation migration journal so the first emitted writer
 // must migrate a database that already has Slack records and access grants.
-async function legacyConversationSeed(
-  filename: string,
-  now: number,
-  grouping = false,
-) {
+async function legacyConversationSeed(filename: string, now: number) {
   const previous = join(dirname(filename), 'pre-conversations-migrations');
   const migrations = new URL(
     '../../../../packages/store/migrations/',
@@ -3637,7 +3605,6 @@ async function legacyConversationSeed(
       );
       writeSourceHealth(tx, sourceId, initialHealth(now), now);
       lockSourceIdentity(tx, sourceId);
-      if (grouping) installGroupingRoute(tx);
       return ['C0', 'C8'].map((identifier) => {
         const place = { sourceId, identifier };
         const sourceVersion = { kind: 'snapshot', sequence: 1 } as const;
@@ -3673,19 +3640,7 @@ async function legacyConversationSeed(
               text: 'Invented legacy message in ' + identifier,
               mentions: [],
               links: [],
-              references:
-                grouping && identifier === 'C8'
-                  ? [
-                      {
-                        position: 0,
-                        namespace: 'slack',
-                        resolution: 'unresolved',
-                        identifier: 'synthetic.slack.com/C0/' + timestamp,
-                        label: null,
-                        nativeEvent: null,
-                      },
-                    ]
-                  : [],
+              references: [],
             },
           },
           now,
@@ -4308,1011 +4263,6 @@ test(
   liveTestTimeoutMs,
 );
 
-test('the emitted writer routes judgment and serves a saved address with only admitted grouping', async () => {
-  const f = await fixture(true);
-  const [first, second] = await legacyConversationSeed(
-    f.filename,
-    f.now(),
-    true,
-  );
-  let calls = 0;
-  const client = await f.restart({
-    start: false,
-    conversations: true,
-    groupingFetch: scriptedGrouping(() => calls++, true),
-  });
-  const saved = await waitFor(
-    async () => {
-      const seed = query<{ seeded: number }>(
-        f.filename,
-        'SELECT seeded FROM conversation_maintenance',
-      );
-      if (!seed[0]?.seeded) return;
-      const address = await client.database.conversationFixture({
-        kind: 'address',
-        messageId: second!,
-      });
-      return typeof address === 'string' && address ? address : undefined;
-    },
-    {
-      description: 'saved address after placement',
-      deadlineMs: 5_000,
-      intervalMs: 25,
-    },
-  );
-  const result = await waitFor(
-    async () => {
-      const response = await client.request('/v1/conversations/' + saved);
-      const parsed = conversationResponse.safeParse(response.body);
-      return parsed.success &&
-        parsed.data.kind === 'row' &&
-        parsed.data.row.visibleMessageIds.length === 2
-        ? response
-        : undefined;
-    },
-    {
-      description: 'accepted grouping judgment',
-      deadlineMs: 8_000,
-      intervalMs: 50,
-    },
-  );
-  expect(result).toMatchObject({
-    status: 200,
-    body: {
-      row: { visibleMessageIds: expect.arrayContaining([first, second]) },
-    },
-  });
-  expect(JSON.stringify(result)).not.toContain('Scripted common outcome');
-  expect(calls).toBe(2);
-  expect(
-    query(
-      f.filename,
-      'SELECT attempt_kind, outcome FROM ai_usage WHERE task = ? ORDER BY rowid',
-      'grouping-judge',
-    ),
-  ).toEqual([
-    { attempt_kind: 'job', outcome: 'invalid-output' },
-    { attempt_kind: 'job', outcome: 'success' },
-  ]);
-}, 15_000);
-
-type GroupingInputs = Extract<ConversationFixture, { kind: 'grouping-inputs' }>;
-type FixtureMessage = NonNullable<GroupingInputs['messages']>[number];
-const groupingSource = 'synthetic-outcomes';
-const groupingViewer = 'UOWNER';
-
-async function outcomeWalkthrough(
-  decide: (turn: ModelTurn) => unknown | Promise<unknown>,
-  vector?: (text: string) => number[],
-) {
-  const f = await fixture(true);
-  const now = f.now();
-  const db = new ApplicationDatabase(f.filename);
-  try {
-    db.migrate();
-    registerSourceChanges(db);
-    const namespaces = new NamespaceRegistry();
-    registerConversationTuning(namespaces);
-    const config = new ConfigurationStore(db, namespaces);
-    db.transaction((tx) => {
-      writeSlackConnection(
-        tx,
-        groupingSource,
-        {
-          workspaceId: 'TACME',
-          workspaceName: 'Synthetic outcomes',
-          workspaceDomain: 'synthetic',
-          slackUserId: groupingViewer,
-          slackUserDisplayName: null,
-          appId: 'ASYNTHETIC',
-          grantedScopes: [],
-        },
-        now,
-        false,
-      );
-      writeSourceHealth(tx, groupingSource, initialHealth(now), now);
-      lockSourceIdentity(tx, groupingSource);
-      installGroupingRoute(tx, vector ? 4 : undefined);
-      expect(
-        config.putInTransaction(tx, 'conversations', 'groupingQuietMs', 20, now)
-          .ok,
-      ).toBe(true);
-      expect(
-        config.putInTransaction(
-          tx,
-          'conversations',
-          'groupingMaxWaitMs',
-          100,
-          now,
-        ).ok,
-      ).toBe(true);
-    });
-  } finally {
-    db.close();
-  }
-
-  const calls: ModelTurn[] = [];
-  const client = await f.restart({
-    start: false,
-    collect: false,
-    conversations: true,
-    groupingFetch: groupingTransport((turn) => {
-      calls.push(turn);
-      return decide(turn);
-    }, vector),
-  });
-  const { database, request } = client;
-  const rows = <T>(sql: string, ...params: unknown[]) =>
-    query<T>(f.filename, sql, ...params);
-  const wait = <T>(
-    description: string,
-    read: () => T | undefined | Promise<T | undefined>,
-  ) => waitFor(read, { description, deadlineMs: 10_000, intervalMs: 40 });
-  await wait(
-    'emitted worker completed structural seed',
-    () =>
-      rows<{ seeded: number }>('SELECT seeded FROM conversation_maintenance')[0]
-        ?.seeded || undefined,
-  );
-  const send = async (input: Omit<GroupingInputs, 'kind'>) => {
-    const ids = await database.conversationFixture({
-      kind: 'grouping-inputs',
-      ...input,
-    });
-    if (!Array.isArray(ids)) throw new Error('Missing writer intake result');
-    return ids;
-  };
-  const snapshot = (sequence = 1) => ({ kind: 'snapshot', sequence }) as const;
-  const identity = (identifier: string) => ({
-    sourceId: groupingSource,
-    identifier,
-  });
-  const post = (
-    place: string,
-    offset: number,
-    text: string,
-    options: {
-      author?: string;
-      parent?: FixtureMessage;
-      cites?: FixtureMessage[];
-      references?: string[];
-    } = {},
-  ): FixtureMessage => {
-    const sourceTime = now - 60_000 + offset;
-    const timestamp = slackTime(sourceTime);
-    const targets = [
-      ...(options.cites ?? []).map((row) => ({
-        namespace: 'slack' as const,
-        identifier: 'synthetic.slack.com/' + row.identifier,
-      })),
-      ...(options.references ?? []).map((identifier) => ({
-        namespace: 'amp' as const,
-        identifier,
-      })),
-    ];
-    return {
-      ...identity(place + '/' + timestamp),
-      place: identity(place),
-      link: null,
-      timestamp,
-      sourceTime,
-      ...(options.author && { author: identity(options.author) }),
-      ...(options.parent && { parent: identity(options.parent.identifier) }),
-      sourceVersion: { kind: 'original', observation: 1 },
-      markup: {
-        text,
-        mentions: [],
-        links: [],
-        references: targets.map((target, position) => ({
-          ...target,
-          position,
-          label: null,
-          resolution: 'unresolved',
-          nativeEvent: null,
-        })),
-      },
-    };
-  };
-  const edit = (
-    previous: FixtureMessage,
-    patch: FixtureMessage,
-    revision = 2,
-  ): FixtureMessage => ({
-    ...previous,
-    markup: patch.markup!,
-    sourceVersion: {
-      kind: 'edited',
-      edited: slackTime(now + revision),
-      observation: revision,
-    },
-  });
-  const places = async (
-    entries: [string, 'channel' | 'private-channel' | 'group-dm' | 'dm'][],
-  ) =>
-    send({
-      access: entries.map(([id]) => ({
-        place: identity(id),
-        viewer: groupingViewer,
-        visible: true,
-        sourceVersion: snapshot(),
-      })),
-      places: entries.map(([id, type]) => ({
-        ...identity(id),
-        type,
-        name: id,
-        link: null,
-        sourceVersion: snapshot(),
-      })),
-    });
-  const access = (id: string, visible: boolean, sequence: number) =>
-    send({
-      access: [
-        {
-          place: identity(id),
-          viewer: groupingViewer,
-          visible,
-          sourceVersion: snapshot(sequence),
-        },
-      ],
-    });
-  const address = async (messageId: string) => {
-    const result = await database.conversationFixture({
-      kind: 'address',
-      messageId,
-    });
-    if (typeof result !== 'string')
-      throw new Error('Missing visible fixture address');
-    return result;
-  };
-  const detail = async (path: string) => {
-    const reply = await request('/v1/conversations/' + path);
-    expect(reply.status).toBe(200);
-    return conversationResponse.parse(reply.body);
-  };
-  const said = (
-    addr: string,
-    ids: string[],
-    links: { kind: 'related' | 'mentioned_in'; address: string }[] = [],
-  ) =>
-    wait('authorized detail has settled membership and links', async () => {
-      const result = await detail(addr);
-      if (
-        result.kind !== 'row' ||
-        !isDeepStrictEqual(result.row.visibleMessageIds, ids) ||
-        !isDeepStrictEqual(
-          result.row.links.map(({ kind, address }) => ({ kind, address })),
-          links,
-        )
-      )
-        return;
-      return result.row;
-    });
-  const idle = () =>
-    wait(
-      'grouping jobs have no queued or in-flight attempts',
-      () =>
-        rows(
-          'SELECT id FROM jobs WHERE type LIKE ? AND state IN (?, ?)',
-          'conversations.grouping.%',
-          'pending',
-          'running',
-        ).length === 0 || undefined,
-    );
-  const component = (id: string) =>
-    rows<{ conversation_id: string }>(
-      'SELECT conversation_id FROM conversation_membership WHERE message_id = ?',
-      id,
-    )[0]!.conversation_id;
-  const cutCount = () =>
-    rows('SELECT id FROM conversation_grouping_cuts').length;
-  const afterOutcome = (first: string, messages: string[]) =>
-    database.conversationFixture({
-      kind: 'after-outcome',
-      conversationId: component(first),
-      messages,
-    });
-  const hasVector = (id: string) =>
-    !!rows(
-      `SELECT 1 FROM embedding_entries e
-    JOIN conversation_grouping_parts p ON p.id = e.input_id
-    JOIN conversation_grouping_unit_versions u ON u.id = p.id AND u.position = e.input_version
-    WHERE p.anchor_id = ? AND e.space_id = 'space:scripted' AND e.has_vector
-      AND u.position = (SELECT max(v.position) FROM conversation_grouping_unit_versions v WHERE v.id = p.id)`,
-      id,
-    ).length;
-  const guard = (
-    a: string,
-    b: string,
-    code: string,
-    signal: string | null = null,
-  ) =>
-    !!rows(
-      `SELECT 1 FROM conversation_grouping_work w
-    JOIN conversation_grouping_parts a ON a.id = json_extract(w.operands, '$.parts[0]')
-    JOIN conversation_grouping_parts b ON b.id = json_extract(w.operands, '$.parts[1]')
-    JOIN json_each(w.guards) g
-    WHERE w.state = 'guarded' AND g.value = ?
-      AND (? IS NULL OR EXISTS (SELECT 1 FROM json_each(w.raw) s WHERE json_extract(s.value, '$.code') = ?))
-      AND ((a.anchor_id = ? AND b.anchor_id = ?) OR (a.anchor_id = ? AND b.anchor_id = ?))`,
-      code,
-      signal,
-      signal,
-      a,
-      b,
-      b,
-      a,
-    ).length;
-  return {
-    calls,
-    send,
-    post,
-    edit,
-    places,
-    account: (id: string, kind: 'person' | 'bot' = 'person') => ({
-      ...identity(id),
-      kind,
-      link: null,
-      name: id,
-      sourceVersion: snapshot(),
-    }),
-    address,
-    detail,
-    said,
-    idle,
-    component,
-    cutCount,
-    afterOutcome,
-    hasVector,
-    guard,
-    access,
-    rows,
-    wait,
-    request,
-    startVectors: () => database.startEmbeddings(),
-  };
-}
-
-test('outcome walkthrough: DM continuation, tangent, uncertainty, disconnected Amp, and digest', async () => {
-  const w = await outcomeWalkthrough((turn) => {
-    if (turn.kind !== 'pair') throw new Error('Unexpected split');
-    const text = [...turn.left, ...turn.right].map((m) => m.text).join(' ');
-    return text.includes('Views tangent')
-      ? pairAnswer(turn, 'related')
-      : text.includes('Uncertain continuation')
-        ? pairAnswer(turn, 'same', 'low')
-        : pairAnswer(turn);
-  });
-  await w.places([
-    ['GSPEND', 'group-dm'],
-    ['DSPEND', 'dm'],
-    ['CDOCS', 'channel'],
-    ['DVIEWS', 'dm'],
-    ['CUNCERTAIN', 'channel'],
-    ['DUNCERTAIN', 'dm'],
-    ['CAMP', 'channel'],
-    ['CDIGEST', 'channel'],
-    ...Array.from({ length: 6 }, (_, i): [string, 'channel'] => [
-      'CTARGET' + i,
-      'channel',
-    ]),
-  ]);
-  const first = w.post('GSPEND', -86_400_000, 'AI spend question');
-  const second = w.post('DSPEND', 1_000, 'AI spend continued elsewhere');
-  const [a, b] = await w.send({ messages: [first, second] });
-  const ba = await w.address(b!);
-  await w.idle();
-  await w.said(await w.address(a!), [a!]);
-  await w.said(ba, [b!]);
-  expect(w.calls).toHaveLength(0);
-  await w.send({
-    messages: [
-      w.edit(
-        second,
-        w.post('DSPEND', 1_000, 'AI spend with context', { cites: [first] }),
-      ),
-    ],
-  });
-  await w.said(ba, [a!, b!]);
-  expect(w.calls).toHaveLength(1);
-
-  const config = w.post('CDOCS', 10_000, 'Configuration question');
-  const question = w.post('CUNCERTAIN', 20_000, 'A different question');
-  const roots = await w.send({ messages: [config, question] });
-  const children = await w.send({
-    messages: [
-      w.post('DVIEWS', 11_000, 'Views tangent', { cites: [config] }),
-      w.post('DUNCERTAIN', 21_000, 'Uncertain continuation', {
-        cites: [question],
-      }),
-    ],
-  });
-  for (const [i, root] of roots.entries()) {
-    const child = children[i]!;
-    const aa = await w.address(root),
-      ab = await w.address(child);
-    await w.said(aa, [root], [{ kind: 'related', address: ab }]);
-    await w.said(ab, [child], [{ kind: 'related', address: aa }]);
-  }
-  expect(w.calls).toHaveLength(3);
-
-  const countRows = () =>
-    w.rows('SELECT id FROM conversations WHERE retired IS NULL').length;
-  const beforeAmp = countRows();
-  const amp = w.post('CAMP', 30_000, 'Slack links an Amp thread', {
-    references: ['T-synthetic-amp'],
-  });
-  const ampIds = await w.send({
-    messages: [
-      amp,
-      w.post('CAMP', 31_000, 'Slack relay found the cause', { parent: amp }),
-    ],
-  });
-  const ampRow = await w.said(await w.address(ampIds[0]!), ampIds);
-  expect(ampRow.messages.map(({ text }) => text)).toEqual([
-    'Slack links an Amp thread',
-    'Slack relay found the cause',
-  ]);
-  expect(countRows()).toBe(beforeAmp + 1);
-
-  const targets = Array.from({ length: 6 }, (_, i) =>
-    w.post('CTARGET' + i, 40_000 + i, 'Synthetic cited thread ' + i),
-  );
-  const targetIds = await w.send({ messages: targets });
-  const [digest] = await w.send({
-    messages: [
-      w.post('CDIGEST', 50_000, 'Weekly digest', {
-        cites: targets,
-        references: ['T-work-item-only'],
-      }),
-    ],
-  });
-  const da = await w.address(digest!);
-  for (const id of targetIds)
-    await w.said(
-      await w.address(id),
-      [id],
-      [{ kind: 'mentioned_in', address: da }],
-    );
-  await w.said(da, [digest!]);
-  await w.idle();
-  expect(w.calls).toHaveLength(3);
-}, 40_000);
-
-test('outcome walkthrough: serving similarity, automated and recurring starts, and independent explicit evidence', async () => {
-  const w = await outcomeWalkthrough(
-    (turn) => {
-      if (turn.kind !== 'pair') throw new Error('Unexpected split');
-      return pairAnswer(turn);
-    },
-    (text) =>
-      text.includes('issue report')
-        ? [0, 1, 0, 0]
-        : text.includes('Weekly reminder')
-          ? [0, 0, 1, 0]
-          : [1, 0, 0, 0],
-  );
-  const names = ['AI1', 'AI2', 'BOT1', 'BOT2', 'W1', 'W2', 'W3'];
-  await w.places(names.map((name) => [name, 'channel']));
-  await w.send({
-    accounts: [
-      w.account('UASK'),
-      w.account('UISSUE'),
-      w.account('UWEEK'),
-      w.account('APP', 'bot'),
-    ],
-  });
-  const questionA = w.post('AI1', 0, 'AI assistant question', {
-    author: 'UASK',
-  });
-  const questionB = w.post('AI2', 1_000, 'AI assistant question rephrased', {
-    author: 'UASK',
-  });
-  const issueA = w.post('BOT1', 2_000, 'Automated issue report A', {
-    author: 'APP',
-  });
-  const issueB = w.post('BOT2', 3_000, 'Automated issue report B', {
-    author: 'APP',
-  });
-  const reminders = ['W1', 'W2', 'W3'].map((place, i) =>
-    w.post(place, 4_000 + i, 'Weekly reminder: share review materials', {
-      author: 'UWEEK',
-    }),
-  );
-  const [a, b, issue1, issue2, , , r1, r2, r3] = await w.send({
-    messages: [
-      questionA,
-      questionB,
-      issueA,
-      issueB,
-      w.post('BOT1', 5_000, 'Human response A', {
-        parent: issueA,
-        author: 'UISSUE',
-      }),
-      w.post('BOT2', 6_000, 'Human response B', {
-        parent: issueB,
-        author: 'UISSUE',
-      }),
-      ...reminders,
-    ],
-  });
-  const addressB = await w.address(b!);
-  const issueAddr = await w.address(issue2!);
-  await w.idle();
-  expect(w.calls).toHaveLength(0);
-  w.startVectors();
-  await w.said(addressB, [a!, b!]);
-  await w.wait(
-    'serving vectors hit both start guards',
-    () =>
-      (w.guard(issue1!, issue2!, 'automated_start') &&
-        w.guard(r1!, r2!, 'recurring_start') &&
-        w.guard(r1!, r3!, 'recurring_start') &&
-        w.guard(r2!, r3!, 'recurring_start')) ||
-      undefined,
-  );
-  await w.idle();
-  expect(w.calls).toHaveLength(1);
-  for (const id of [r1!, r2!, r3!]) await w.said(await w.address(id), [id]);
-  const initialIssue = await w.detail(issueAddr);
-  expect(initialIssue).toMatchObject({
-    kind: 'row',
-    row: { visibleMessageIds: [issue2!, expect.any(String)], links: [] },
-  });
-  await w.send({
-    messages: [
-      w.edit(
-        issueB,
-        w.post('BOT2', 3_000, 'Automated issue report B cites A', {
-          cites: [issueA],
-        }),
-      ),
-    ],
-  });
-  const linked = await w.wait(
-    'explicit citation admits the automated thread pair',
-    async () => {
-      const read = await w.detail(issueAddr);
-      return read.kind === 'row' && read.row.visibleMessageIds.length === 4
-        ? read.row
-        : undefined;
-    },
-  );
-  expect(linked.visibleMessageIds).toEqual(
-    expect.arrayContaining([issue1, issue2]),
-  );
-  expect(w.calls).toHaveLength(2);
-}, 35_000);
-
-test('outcome walkthrough: finished rollout, interleaved confirmation, hiring, and cut races', async () => {
-  const hold = Promise.withResolvers<void>();
-  const fresh = Promise.withResolvers<void>();
-  let proposals = 0;
-  const w = await outcomeWalkthrough(
-    async (turn) => {
-      if (turn.kind === 'pair') {
-        if (
-          [...turn.left, ...turn.right].some(
-            ({ text }) => text === 'Held pre-cut proposal',
-          )
-        )
-          await (++proposals === 1 ? hold.promise : fresh.promise);
-        return pairAnswer(turn);
-      }
-      const messages = turn.messages;
-      const bug = messages.find(({ text }) => text === 'Bug report');
-      if (bug)
-        return {
-          segments: [
-            {
-              messageIds: messages
-                .filter(({ id }) => id !== bug.id)
-                .map(({ id }) => id),
-              outcome: 'Rollout',
-            },
-            {
-              messageIds: [bug.id],
-              outcome: 'Fix bug',
-              relation: 'related',
-              supportingMessageIds: [bug.id],
-            },
-          ],
-        };
-      const hiring = messages.filter(({ text }) => text.startsWith('Hiring'));
-      if (hiring.length)
-        return {
-          segments: [
-            {
-              messageIds: messages
-                .filter((m) => !hiring.includes(m))
-                .map(({ id }) => id),
-              outcome: 'Rollout options',
-            },
-            {
-              messageIds: hiring.map(({ id }) => id),
-              outcome: 'Hire',
-              relation: 'unrelated',
-              supportingMessageIds: [],
-            },
-          ],
-        };
-      return {
-        segments: [
-          {
-            messageIds: messages.map(({ id }) => id),
-            outcome: 'Still rolling out',
-          },
-        ],
-      };
-    },
-    () => [1, 0, 0, 0],
-  );
-  try {
-    await w.places([
-      ['CROLLOUT', 'channel'],
-      ['CHELD', 'channel'],
-      ['CBRIDGE', 'channel'],
-      ['CHIRING', 'channel'],
-    ]);
-    await w.send({ accounts: [w.account('UCUT')] });
-    const root = w.post('CROLLOUT', 0, 'Rollout shipped', { author: 'UCUT' });
-    const bug = w.post('CROLLOUT', 1_000, 'Bug report', {
-      author: 'UCUT',
-      parent: root,
-    });
-    const confirm = w.post('CROLLOUT', 2_000, "Confirmed, it's live", {
-      author: 'UCUT',
-      parent: root,
-    });
-    const [r, b, c] = await w.send({ messages: [root, bug, confirm] });
-    const ra = await w.address(r!);
-    const shared = w.component(r!);
-    const held = w.post('CHELD', 3_000, 'Held pre-cut proposal', {
-      cites: [bug],
-    });
-    const [heldId] = await w.send({ messages: [held] });
-    const ha = await w.address(heldId!);
-    await w.wait(
-      'pre-cut provider attempt entered the barrier',
-      () => w.calls.length === 1 || undefined,
-    );
-
-    // Fake the lifecycle event for the newly arrived replies, not a trusted split.
-    await w.afterOutcome(r!, [b!, c!]);
-    await w.wait(
-      'cut settled before held reply',
-      () => w.cutCount() === 1 || undefined,
-    );
-    const ba = await w.address(b!);
-    await w.said(ra, [r!, c!], [{ kind: 'related', address: ba }]);
-    await w.said(ba, [b!], [{ kind: 'related', address: ra }]);
-    expect(w.component(r!)).toBe(shared);
-    expect(w.component(b!)).not.toBe(shared);
-
-    hold.resolve();
-    await w.wait(
-      'late provider result accounted for but not accepted',
-      () =>
-        w.rows(
-          "SELECT id FROM ai_usage WHERE task = 'grouping-judge' AND outcome = 'success'",
-        ).length >= 2 || undefined,
-    );
-    expect(
-      w.rows(
-        "SELECT id FROM conversation_grouping_judgments WHERE kind = 'pair'",
-      ),
-    ).toEqual([]);
-    // The re-evaluation would now compare only the cited bug and the held post.
-    // Withdraw that citation before it can supply a new merge ground.
-    await w.send({
-      messages: [w.edit(held, w.post('CHELD', 3_000, 'Connection withdrawn'))],
-    });
-    fresh.resolve();
-    await w.idle();
-    await w.said(ha, [heldId!]);
-    await w.said(ba, [b!], [{ kind: 'related', address: ra }]);
-    expect(
-      w.rows(
-        "SELECT id FROM conversation_grouping_judgments WHERE kind = 'pair'",
-      ),
-    ).toEqual([]);
-    const beforeVectors = w.calls.length;
-
-    w.startVectors();
-    await w.wait(
-      'a fresh serving vector cannot cross the model fence',
-      () =>
-        (w.hasVector(r!) &&
-          w.hasVector(b!) &&
-          w.guard(r!, b!, 'cut', 'similarity')) ||
-        undefined,
-    );
-    await w.idle();
-    expect(w.calls).toHaveLength(beforeVectors);
-
-    const bridge = w.post('CBRIDGE', 4_000, 'Rollout side bridge', {
-      cites: [root],
-    });
-    const [bridgeId] = await w.send({ messages: [bridge] });
-    await w.said(ra, [r!, c!, bridgeId!], [{ kind: 'related', address: ba }]);
-    await w.send({
-      messages: [
-        w.edit(
-          bridge,
-          w.post('CBRIDGE', 4_000, 'Bridge now cites both sides', {
-            cites: [root, bug],
-          }),
-        ),
-      ],
-    });
-    await w.wait(
-      'a would-be third-unit bridge is guarded',
-      () => w.guard(b!, bridgeId!, 'cut') || undefined,
-    );
-    await w.said(ra, [r!, c!, bridgeId!], [{ kind: 'related', address: ba }]);
-    expect(
-      w.calls.some(
-        (turn) =>
-          turn.kind === 'pair' &&
-          [...turn.left, ...turn.right].some(({ id }) => id === bridgeId) &&
-          [...turn.left, ...turn.right].some(({ id }) => id === b),
-      ),
-    ).toBe(false);
-    await w.said(ba, [b!], [{ kind: 'related', address: ra }]);
-
-    const verifiedRoot = [r!, c!, bridgeId!];
-    const distinctBug = w.component(b!);
-    for (let batch = 0; batch < 2; batch++) {
-      const prior = w.calls.filter(({ kind }) => kind === 'split').length;
-      verifiedRoot.push(
-        ...(await w.send({
-          messages: Array.from({ length: 5 }, (_, i) =>
-            w.post(
-              'CROLLOUT',
-              10_000 + batch * 10_000 + i,
-              'Rollout confirmation',
-              { parent: root, author: 'UCUT' },
-            ),
-          ),
-        })),
-      );
-      await w.wait(
-        'regular split check settled after five distinct arrivals',
-        () =>
-          w.calls.filter(({ kind }) => kind === 'split').length === prior + 1 ||
-          undefined,
-      );
-      await w.idle();
-      await w.said(ra, verifiedRoot, [{ kind: 'related', address: ba }]);
-      await w.said(ba, [b!], [{ kind: 'related', address: ra }]);
-      expect(w.cutCount()).toBe(1);
-      expect(w.component(r!)).toBe(shared);
-      expect(w.component(b!)).toBe(distinctBug);
-    }
-    const options = await w.send({
-      messages: Array.from({ length: 5 }, (_, i) =>
-        w.post('CHIRING', 40_000 + i, 'Rollout option ' + i),
-      ),
-    });
-    const optionsAddress = await w.address(options[0]!);
-    await w.idle();
-    await w.said(optionsAddress, options);
-    expect(w.calls.filter(({ kind }) => kind === 'split')).toHaveLength(4);
-    expect(w.cutCount()).toBe(1);
-
-    const hiring = await w.send({
-      messages: Array.from({ length: 5 }, (_, i) =>
-        w.post('CHIRING', 41_000 + i, 'Hiring plan ' + i),
-      ),
-    });
-    await w.wait(
-      'hiring tangent cut committed',
-      () => w.cutCount() === 2 || undefined,
-    );
-    await w.said(optionsAddress, options);
-    await w.said(await w.address(hiring[0]!), hiring);
-    expect(w.calls.filter(({ kind }) => kind === 'split')).toHaveLength(5);
-  } finally {
-    hold.resolve();
-    fresh.resolve();
-  }
-}, 75_000);
-
-test('outcome walkthrough: citation edit, surviving evidence, and authoritative deletion follow saved addresses', async () => {
-  const held = Promise.withResolvers<void>();
-  const stale = Promise.withResolvers<void>();
-  let pairs = 0;
-  const w = await outcomeWalkthrough(async (turn) => {
-    if (turn.kind !== 'pair') throw new Error('Unexpected split');
-    if (++pairs === 2) await held.promise;
-    if (pairs === 3) await stale.promise;
-    return pairAnswer(turn);
-  });
-  try {
-    await w.places([
-      ['CSTART', 'channel'],
-      ['CCONTINUE', 'channel'],
-      ['CBRANCH1', 'channel'],
-      ['CBRANCH2', 'channel'],
-      ['CBRANCH3', 'channel'],
-    ]);
-    const first = w.post('CSTART', 0, 'Original question', {
-      references: ['same-external-thread'],
-    });
-    const bare = w.post('CCONTINUE', 1_000, 'No longer cites anything');
-    const second = w.post('CCONTINUE', 1_000, 'Continues the question', {
-      cites: [first],
-      references: ['same-external-thread'],
-    });
-    const [a, b] = await w.send({ messages: [first, bare] });
-    const aa = await w.address(a!),
-      saved = await w.address(b!);
-    await w.send({ messages: [w.edit(bare, second)] });
-    await w.said(saved, [a!, b!]);
-    const shared = w.component(a!);
-    await w.send({
-      messages: [
-        w.edit(
-          bare,
-          w.post('CCONTINUE', 1_000, 'Direct citation removed', {
-            references: ['same-external-thread'],
-          }),
-          3,
-        ),
-      ],
-    });
-    await w.wait(
-      'surviving reference gets a new judgment',
-      () => pairs === 2 || undefined,
-    );
-    const temp = await w.address(b!);
-    await w.said(saved, [b!]);
-    expect(w.component(b!)).toBe(shared);
-    held.resolve();
-    await w.said(temp, [a!, b!]);
-    expect(w.component(b!)).toBe(shared);
-
-    await w.send({ messages: [w.edit(bare, bare, 4)] });
-    await w.idle();
-    await w.said(saved, [b!]);
-    await w.said(aa, [a!]);
-    expect(pairs).toBe(2);
-    expect(w.component(b!)).not.toBe(shared);
-
-    const citation = w.post('CCONTINUE', 1_000, 'Cites the original again', {
-      cites: [first],
-    });
-    await w.send({ messages: [w.edit(bare, citation, 5)] });
-    await w.wait(
-      'provider dispatched before the citation edit',
-      () => pairs === 3 || undefined,
-    );
-    await w.send({ messages: [w.edit(bare, bare, 6)] });
-    stale.resolve();
-    await w.idle();
-    await w.said(saved, [b!]);
-    expect(
-      w.rows(
-        "SELECT id FROM conversation_grouping_judgments WHERE kind = 'pair'",
-      ),
-    ).toHaveLength(2);
-
-    await w.send({ messages: [w.edit(bare, citation, 7)] });
-    await w.said(saved, [a!, b!]);
-    await w.send({
-      messages: [{ ...bare, sourceVersion: { kind: 'deleted' } }],
-    });
-    await w.idle();
-    await w.said(aa, [a!]);
-    const tombstone = await w.said(saved, [b!]);
-    expect(tombstone.messages).toMatchObject([
-      { id: b, deleted: true, text: null },
-    ]);
-    expect(pairs).toBe(4);
-
-    const branch1 = w.post('CBRANCH1', 20_000, 'Branch one');
-    const branch2 = w.post('CBRANCH2', 21_000, 'Branch two', {
-      cites: [branch1],
-    });
-    const branch3 = w.post('CBRANCH3', 22_000, 'Branch three', {
-      cites: [branch1, branch2],
-    });
-    const branchIds = await w.send({ messages: [branch1, branch2, branch3] });
-    const branchAddr = await w.address(branchIds[2]!);
-    await w.idle();
-    await w.said(branchAddr, branchIds);
-    expect(pairs).toBe(7);
-    const splitCount = () =>
-      w.rows("SELECT id FROM conversation_history WHERE kind = 'split'").length;
-    const baseline = splitCount();
-    await w.send({
-      messages: [
-        w.edit(
-          branch3,
-          w.post('CBRANCH3', 22_000, 'Redundant citation gone', {
-            cites: [branch2],
-          }),
-        ),
-      ],
-    });
-    await w.idle();
-    await w.said(branchAddr, branchIds);
-    expect(pairs).toBe(8);
-    expect(splitCount()).toBe(baseline);
-    await w.send({
-      messages: [
-        w.edit(branch3, w.post('CBRANCH3', 22_000, 'Last citation gone'), 3),
-      ],
-    });
-    await w.idle();
-    await w.said(branchAddr, branchIds.slice(2));
-    await w.said(await w.address(branchIds[0]!), branchIds.slice(0, 2));
-    expect(splitCount()).toBe(baseline + 1);
-    expect(pairs).toBe(8);
-  } finally {
-    held.resolve();
-    stale.resolve();
-  }
-}, 60_000);
-
-test('outcome walkthrough: permission loss blocks a dispatched result, then recovery permits a fresh one', async () => {
-  const held = Promise.withResolvers<void>();
-  let pairs = 0;
-  const w = await outcomeWalkthrough(async (turn) => {
-    if (turn.kind !== 'pair') throw new Error('Unexpected split');
-    if (++pairs === 1) await held.promise;
-    return pairAnswer(turn);
-  });
-  try {
-    await w.places([
-      ['CPUBLIC', 'channel'],
-      ['GPRIVATE', 'private-channel'],
-    ]);
-    const first = w.post('CPUBLIC', 0, 'Public question');
-    const bare = w.post('GPRIVATE', 1_000, 'Private continuation');
-    const [a, b] = await w.send({ messages: [first, bare] });
-    const aa = await w.address(a!),
-      ba = await w.address(b!);
-    await w.send({
-      messages: [
-        w.edit(
-          bare,
-          w.post('GPRIVATE', 1_000, 'Private evidence', { cites: [first] }),
-        ),
-      ],
-    });
-    await w.wait(
-      'provider received the permitted pair',
-      () => pairs === 1 || undefined,
-    );
-    await w.access('GPRIVATE', false, 2);
-    held.resolve();
-    await w.idle();
-    expect(
-      w.rows(
-        "SELECT id FROM conversation_grouping_judgments WHERE kind = 'pair'",
-      ),
-    ).toEqual([]);
-    expect(await w.request('/v1/conversations/' + ba)).toEqual({
-      status: 404,
-      body: { kind: 'not_found' },
-    });
-    await w.said(aa, [a!]);
-    await w.access('GPRIVATE', true, 3);
-    await w.said(ba, [a!, b!]);
-    expect(pairs).toBe(2);
-    await w.access('GPRIVATE', false, 4);
-    await w.said(aa, [a!]);
-    expect(await w.request('/v1/conversations/' + ba)).toEqual({
-      status: 404,
-      body: { kind: 'not_found' },
-    });
-    expect(w.component(b!)).toBe(w.component(a!));
-    expect(pairs).toBe(2);
-  } finally {
-    held.resolve();
-  }
-}, 40_000);
-
 function generatedDone(filename: string) {
   return query<{ n: number }>(
     filename,
@@ -5414,47 +4364,28 @@ test.each([false, true])(
       expect(url.pathname).toBe('/v1/messages');
       const body = JSON.parse(String(init?.body));
       const prompt = body.messages[0].content as string;
-      let content: unknown;
-      if (prompt.startsWith('grouping-split:v1')) {
-        const reviewed = JSON.parse(
-          prompt.split('\nREVIEWED\n')[1]!.split('\n')[0]!,
-        ) as { id: string }[];
-        content = {
-          segments: [
-            { messageIds: reviewed.map(({ id }) => id), outcome: 'Rollout' },
-          ],
-        };
-      } else if (prompt.startsWith('grouping-pair:v1')) {
-        content = {
-          relation: 'neither',
-          confidence: 'high',
-          reason: 'Independent',
-          supportingMessageIds: [],
-        };
-      } else {
-        const summary = prompt.startsWith(
-          'Conversation task conversation-summary',
-        );
-        serialized.push({
-          model: body.model,
-          prompt,
-          schema: body.output_config.format.schema,
-        });
-        content = summary
-          ? {
-              summary:
-                ++summaryCalls === 1
-                  ? 'Five customers; monitoring unassigned.'
-                  : 'Monitoring is still open.',
-            }
-          : {
-              title: 'Rollout',
-              state: 'Discussion continues',
-              mover: ++shortCalls === 2 && !split ? ['not-a-participant'] : [],
-              outcome: null,
-              progress: null,
-            };
-      }
+      const summary = prompt.startsWith(
+        'Conversation task conversation-summary',
+      );
+      serialized.push({
+        model: body.model,
+        prompt,
+        schema: body.output_config.format.schema,
+      });
+      const content = summary
+        ? {
+            summary:
+              ++summaryCalls === 1
+                ? 'Five customers; monitoring unassigned.'
+                : 'Monitoring is still open.',
+          }
+        : {
+            title: 'Rollout',
+            state: 'Discussion continues',
+            mover: ++shortCalls === 2 && !split ? ['not-a-participant'] : [],
+            outcome: null,
+            progress: null,
+          };
       return Response.json({
         id: 'fixture',
         type: 'message',

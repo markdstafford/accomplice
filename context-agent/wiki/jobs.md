@@ -19,16 +19,6 @@ validation, interrupted-lease recovery, and idempotent recovery hooks.
   wake signals, not delivery. Retention runs inside `commitIfCurrent`, and commits one bounded
   prune batch, the next occurrence, and completion together.
 
-- **Keep source transactions cheap.** A hook that runs for every imported message
-  (a CommonRecords projection, a placement or material callback) runs on the single
-  writer inside the history page's transaction. Do no reads of content, versioning or
-  candidate search there. Record what changed (one row or an invalidation through a
-  reverse index) and enqueue one debounced job that drains it when intake is quiet.
-  A priority class alone does not help: free slots let a background job run beside
-  import, and both need the writer. `conversations.grouping.refresh` is the pattern.
-  The 12-place import test in `sources.int.test.ts` is the budget: on hosted CI main
-  takes about 37 s of its 60 s. If a feature slows it, fix the feature, not the deadline.
-
 ## Writing handlers
 
 - Register a stable type and synchronous Zod schema through `jobs.defineJobType`. Keep payloads

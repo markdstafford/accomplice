@@ -29,8 +29,11 @@ pnpm nx affected -t test -c integration --base="$BASE" --head="$HEAD" --parallel
 PR CI checks the comparison from `nrwl/nx-set-shas`, with a PR merge-base fallback, and
 runs boundary checks even if Nx did not select the tool. Main CI runs the full common target
 set. Common CI runs migration generation before affected selection, even for higher-layer
-schema changes. The macOS job runs backend tests including `plutil -lint`, shares the comparison,
-and skips Rust setup unless Nx selects the Mac project. The initial push with no previous main
+schema changes. The macOS job shares the comparison. On pull requests it runs the store and
+service backend tests (including `plutil -lint` and service integration) only when Nx selects
+`@accomplice/service`; on main it always runs them. It skips Rust setup unless Nx selects the
+Mac project. `.github/workflows/ci.yml` is an Nx shared input, so a workflow edit selects
+every project and runs every check. The initial push with no previous main
 commit runs Rust checks directly.
 
 ### CI-like tests

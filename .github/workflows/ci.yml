@@ -160,11 +160,6 @@ jobs:
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
-      - name: Check native SQLite and launch plist
-        run: pnpm nx run-many -t test -c unit -p @accomplice/store @accomplice/service
-      - name: Check service integration on macOS
-        run: pnpm nx run @accomplice/service:test:integration --parallel=1 --skip-nx-cache
-
       - name: Select native checks
         id: select
         shell: bash
@@ -172,23 +167,34 @@ jobs:
           test "$(git rev-parse HEAD)" = "$(git rev-parse --verify "$NX_HEAD^{commit}")"
           case "$NX_COMPARISON_MODE" in
             bootstrap)
-              echo 'Running rust-check directly on bootstrap.'
+              echo 'Running all native checks on bootstrap.'
+              service=true
               selected=true
               ;;
             affected)
               git rev-parse --verify "$NX_BASE^{commit}"
               echo "Nx comparison: $NX_BASE..$NX_HEAD"
               projects=$(pnpm nx show projects --affected --json)
+              service=$(node tools/project-selected.mjs @accomplice/service <<< "$projects")
               selected=$(node tools/project-selected.mjs @accomplice/mac <<< "$projects")
-              if [[ "$selected" == false ]]; then
-                echo 'Skipping native checks: apps/mac is not affected.'
-              else
-                echo 'Running native checks: apps/mac is affected.'
+              # Main always proves the service on macOS; pull requests only
+              # when the service or something it depends on changed.
+              if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+                service=true
               fi
+              echo "Service checks: $service. Rust checks: $selected."
               ;;
             *) echo 'Missing native comparison mode.' >&2; exit 1 ;;
           esac
+          echo "service=$service" >> "$GITHUB_OUTPUT"
           echo "run=$selected" >> "$GITHUB_OUTPUT"
+
+      - name: Check native SQLite and launch plist
+        if: steps.select.outputs.service == 'true'
+        run: pnpm nx run-many -t test -c unit -p @accomplice/store @accomplice/service
+      - name: Check service integration on macOS
+        if: steps.select.outputs.service == 'true'
+        run: pnpm nx run @accomplice/service:test:integration --parallel=1 --skip-nx-cache
 
       - name: Install the pinned Rust toolchain
         if: steps.select.outputs.run == 'true'

@@ -2,6 +2,7 @@
   "$schema": "./node_modules/nx/schemas/nx-schema.json",
   "namedInputs": {
     "sharedGlobals": [
+      "{workspaceRoot}/.github/workflows/ci.yml",
       "{workspaceRoot}/.gitignore",
       "{workspaceRoot}/.npmrc",
       "{workspaceRoot}/.node-version",

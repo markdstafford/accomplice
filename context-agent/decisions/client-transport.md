@@ -112,3 +112,43 @@ closed, and #24 is no longer blocked by it.
   - First launch can time out while Keychain prompts are open (#44).
   - The motion styles are hard to tell apart (design pass).
 - **Setup gotcha:** rustup needs `rustup default 1.100.1` before `mac:dev`.
+
+## First-connection authorization (#44)
+
+**Decision:** Await `connection_info` without a per-call timer and suspend the
+30 s attempt budget only while waiting for that lookup.
+
+**Rationale:** Aborting a JS wait cannot stop the native `spawn_blocking` read.
+Retry does nothing during this phase. A replacement attempt in the same
+controller (wake or reopen) can join the unsettled read, but canceled consumers
+cannot apply it. Discard the shared promise on settlement so later reads still go
+to Keychain.
+
+Keep the current status for the first 250 ms of a lookup so fast missing-item
+polls do not interrupt the starting status or its live announcement. Only the
+status is delayed; the deadline pauses and Retry is ignored from the start of
+the lookup.
+
+**Constraints:** Keep the remaining budget on missing-item polls and the one
+401 reread. Health, kickstart, and catch-up still consume that budget; the readiness
+elapsed diagnostic excludes Keychain waits. Per-item authorization, bearer validation,
+and ingress guards are unchanged.
+
+**Rejected:** Lengthening either timeout. The OS authorization has no predictable
+duration, and other operations still need their deadlines.
+
+**Native verification still needed:** This run did not have a disposable GUI login;
+no real prompts were observed and no service-side change was made. Both processes
+use `com.accomplice.service / local-access`. The service reads or creates it before
+binding HTTP, but its helper disables user interaction and has a 10 s subprocess
+deadline. The reported second dialog's label does not establish the requesting process,
+and an unsigned rebuild has not been confirmed as the cause.
+
+In a disposable logged-in account, run `pnpm nx run mac:dev` against a healthy,
+Keychain-mode development agent, then repeat with the agent registered but stopped.
+Use fresh client authorization in each case. Leave the first prompt unanswered for
+more than 30 s, approve prompts in order, and verify readiness without Retry. If
+a second prompt appears, correlate its timing with launchctl and the fixed startup
+stages in private `service.log` (especially `secrets` versus `bind`); record only
+non-secret diagnostics. An independent prompt that still prevents readiness blocks
+acceptance. See [workspace commands](../wiki/commands.md) for safe agent setup and health checks.

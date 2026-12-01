@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import {
   caught,
   changedSecret,
+  deferred,
   failure,
   Fixture,
   health,
@@ -14,6 +15,7 @@ import {
 import { createClientCache } from '../live/cache.js';
 import { LiveView } from '../live/use-live-view.js';
 import { attemptMs, ConnectionController } from './controller.js';
+import type { ConnectionInfo } from './native.js';
 
 let client: ConnectionController | undefined;
 const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
@@ -47,6 +49,99 @@ test('without an injected transport it does not read the bearer, start, or fetch
   expect(service.start).not.toHaveBeenCalled();
   expect(service.calls).toHaveLength(0);
 });
+
+test('Keychain can wait past both deadlines and ignores Retry until it settles', async () => {
+  const service = new Fixture();
+  const access = deferred<ConnectionInfo>();
+  service.info.mockReturnValueOnce(access.promise);
+  const { controller, phase, log } = setup(service);
+  const connecting = controller.state.get();
+  await tick(249);
+  controller.retry();
+  expect(controller.state.get()).toBe(connecting);
+  expect(phase()).toBe('connecting');
+  await tick(1);
+  expect(phase()).toBe('waiting-for-keychain');
+  await tick(6_000);
+  const waiting = controller.state.get();
+  controller.retry();
+  await tick(attemptMs);
+  controller.retry();
+
+  expect(phase()).toBe('waiting-for-keychain');
+  expect(controller.state.get()).toBe(waiting);
+  expect(service.info).toHaveBeenCalledTimes(1);
+  expect(service.start).not.toHaveBeenCalled();
+  expect(service.calls).toHaveLength(0);
+  expect(log).not.toHaveBeenCalled();
+
+  access.resolve({ baseUrl: origin, secret });
+  await tick();
+  expect(phase()).toBe('reconnecting');
+  expect(service.calls[0]?.url.pathname).toBe('/health');
+  expect(new Headers(service.calls[0]?.init.headers).get('authorization')).toBe(
+    'Bearer ' + secret,
+  );
+  service.streams[0]!.send(caught(1));
+  await tick();
+  expect(phase()).toBe('ready');
+  expect(service.info).toHaveBeenCalledTimes(1);
+});
+
+test.each(['close', 'sleep'])(
+  'a lookup settling after %s cannot be applied',
+  async (action) => {
+    const service = new Fixture();
+    const access = deferred<ConnectionInfo>();
+    service.info.mockReturnValueOnce(access.promise);
+    const { controller, view } = setup(service);
+    if (action === 'close') controller.close();
+    else controller.power('will-sleep');
+    const state = controller.state.get();
+    await tick(250);
+    expect(controller.state.get()).toBe(state);
+    access.resolve({ baseUrl: origin, secret });
+    await tick();
+    expect(controller.state.get()).toBe(state);
+    expect(service.calls).toHaveLength(0);
+    expect(service.start).not.toHaveBeenCalled();
+    expect(view.getCommitted()).toBeUndefined();
+  },
+);
+
+test.each(['reopen', 'wake'])(
+  '%s reuses an unsettled lookup but does not cache its result',
+  async (action) => {
+    const service = new Fixture();
+    const access = deferred<ConnectionInfo>();
+    service.info.mockReturnValueOnce(access.promise);
+    const { controller, phase } = setup(service);
+    await tick(6_000);
+    if (action === 'reopen') {
+      controller.close();
+      controller.open();
+    } else {
+      controller.power('will-sleep');
+      controller.power('did-wake');
+    }
+    await tick(attemptMs);
+    expect(phase()).toBe('waiting-for-keychain');
+    expect(service.info).toHaveBeenCalledTimes(1);
+    access.resolve({ baseUrl: origin, secret: changedSecret });
+    await tick();
+    expect(
+      service.calls.filter(({ url }) => url.pathname === '/health'),
+    ).toHaveLength(1);
+    service.streams[0]!.send(caught(1));
+    await tick();
+    expect(phase()).toBe('ready');
+
+    controller.retry();
+    await tick();
+    expect(service.info).toHaveBeenCalledTimes(2);
+    expect(controller.state.get().session?.id).toBe(2);
+  },
+);
 
 test('waits for first-start Keychain creation, requests one kickstart, and gates until catch-up', async () => {
   const service = new Fixture();
@@ -82,6 +177,49 @@ test('waits for first-start Keychain creation, requests one kickstart, and gates
   const output = JSON.stringify(log.mock.calls);
   for (const privateValue of [secret, title, marker])
     expect(output).not.toContain(privateValue);
+});
+
+test('fast missing-item polls keep the starting status and one deadline', async () => {
+  const service = new Fixture();
+  service.info.mockResolvedValue({ baseUrl: origin, secret: null });
+  const { controller, phase, log } = setup(service);
+  const phases = [phase()];
+  const stop = controller.state.subscribe(() => {
+    const next = phase();
+    if (next !== phases.at(-1)) phases.push(next);
+  });
+  await tick(attemptMs - 1);
+  stop();
+  expect(phase()).toBe('starting');
+  expect(phases).toEqual(['connecting', 'starting']);
+  expect(service.info.mock.calls.length).toBeGreaterThan(1);
+  expect(service.start).toHaveBeenCalledTimes(1);
+  expect(service.calls).toHaveLength(0);
+  await tick(1);
+  expect(phase()).toBe('unavailable');
+  expect(log.mock.calls).toEqual([
+    [{ code: 'start-requested' }],
+    [{ code: 'deadline-exceeded' }],
+  ]);
+});
+
+test('unresponsive health and kickstart still have per-call deadlines', async () => {
+  const service = new Fixture();
+  service.readHealth = () => new Promise(() => {});
+  service.start.mockReturnValue(new Promise(() => {}));
+  const { phase, log } = setup(service);
+  await tick(4_999);
+  expect(service.start).not.toHaveBeenCalled();
+  await tick(1);
+  expect(service.calls[0]?.init.signal?.aborted).toBe(true);
+  expect(service.start).toHaveBeenCalledTimes(1);
+  expect(phase()).toBe('starting');
+  await tick(5_000);
+  expect(phase()).toBe('unavailable');
+  expect(log.mock.calls).toEqual([
+    [{ code: 'start-requested' }],
+    [{ code: 'deadline-exceeded' }],
+  ]);
 });
 
 test('an answering service can be starting or ready with unavailable storage without requesting launchctl', async () => {
@@ -148,6 +286,38 @@ test.each([true, false])(
     } else expect(phase()).toBe('unavailable');
   },
 );
+
+test('a 401 reread pauses but does not reset the remaining catch-up budget', async () => {
+  const service = new Fixture();
+  const denied = deferred<Response>();
+  const access = deferred<ConnectionInfo>();
+  service.readHealth = vi
+    .fn()
+    .mockReturnValueOnce(denied.promise)
+    .mockImplementation(() => health());
+  service.info
+    .mockResolvedValueOnce({ baseUrl: origin, secret })
+    .mockReturnValueOnce(access.promise);
+  const { phase, log } = setup(service);
+
+  const spent = 4_000;
+  await tick(spent);
+  denied.resolve(failure(401, 'unauthorized'));
+  await tick(attemptMs + 1);
+  expect(phase()).toBe('waiting-for-keychain');
+  expect(log).not.toHaveBeenCalled();
+
+  access.resolve({ baseUrl: origin, secret: changedSecret });
+  await tick(attemptMs - spent - 1);
+  expect(phase()).toBe('reconnecting');
+  expect(service.streams).toHaveLength(1);
+  await tick(1);
+  expect(phase()).toBe('unavailable');
+  expect(service.streams[0]?.signal.aborted).toBe(true);
+  expect(service.info).toHaveBeenCalledTimes(2);
+  expect(service.start).not.toHaveBeenCalled();
+  expect(log.mock.calls).toEqual([[{ code: 'deadline-exceeded' }]]);
+});
 
 test('403 and malformed replies are terminal, not missing-registration probes', async () => {
   const service = new Fixture();
@@ -256,7 +426,7 @@ test('fixture-off opens no stream and periodically detects loss', async () => {
   expect(service.start).toHaveBeenCalledTimes(1);
 });
 
-test('a late snapshot or credential lookup cannot repopulate a superseded session', async () => {
+test('a late snapshot cannot repopulate a superseded session', async () => {
   const service = new Fixture();
   let previous: (response: Response) => void = () => {};
   service.readView = vi

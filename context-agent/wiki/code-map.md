@@ -124,10 +124,14 @@ by private workspace manifests. This is inferred package metadata, not a configu
   Native Rust checks build the web assets first because Tauri embeds them at compile time.
 - `apps/mac/src/connection/controller.ts` owns health, startup, Retry, credential/session
   identity, shared startup/recovery deadlines, and fixed local diagnostic codes.
-  It logs only the event code, bounded readiness timing, or an approved resnapshot
-  reason, never input data. `native.ts` wraps the pinned Tauri
+  A pending Keychain read pauses the attempt budget and is shared across attempt replacement;
+  only the current attempt can accept it. The controller logs only the event code,
+  bounded readiness timing, or an approved resnapshot reason, never input data.
+  `native.ts` wraps the pinned Tauri
   shell's fixed commands and two events. `app.tsx` passes the injected fetch to the
-  controller and subscribes to the native events. `main.tsx` injects
+  controller, subscribes to the native events, and announces the Keychain wait in its status region
+  only after a 250 ms grace period managed by the controller.
+  `main.tsx` injects
   `connection/native-http.ts`, which adapts the pinned plugin fetch for REST and SSE and
   handles the abort handoff from response headers to body reads. It never falls back to
   browser fetch. See [the transport decision and proof status](../decisions/client-transport.md).

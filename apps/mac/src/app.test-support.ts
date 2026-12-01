@@ -35,6 +35,16 @@ export const failure = (status: number, code: string) =>
 export const health = (status = 'ready', database = 'ok') =>
   json({ status, database, version: 'test' });
 
+export function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
 export class Fixture {
   readonly calls: { url: URL; init: RequestInit }[] = [];
   readonly streams: {

@@ -7,6 +7,7 @@ import { slackCreateAppUrl, type Source } from '@accomplice/contract';
 import { App } from './app.js';
 import {
   caught,
+  deferred,
   failure,
   Fixture,
   health,
@@ -16,6 +17,8 @@ import {
   snapshot,
 } from './app.test-support.js';
 import { createClientCache } from './live/cache.js';
+import { attemptMs } from './connection/controller.js';
+import type { ConnectionInfo } from './connection/native.js';
 import type { ViewState } from './live/reducer.js';
 
 let root: Root | undefined;
@@ -209,6 +212,30 @@ test.each(['invalid-port', 'conflicting-port'])(
     expect(service.calls).toHaveLength(0);
   },
 );
+
+test('announces Keychain waiting without Retry and offers a fresh attempt after denial', async () => {
+  const service = new Fixture();
+  const access = deferred<ConnectionInfo>();
+  service.info.mockReturnValueOnce(access.promise);
+  await mount(service);
+  await tick(attemptMs + 1);
+  const status = host.querySelector('[role="status"]');
+  expect(status?.textContent).toBe('Waiting for Keychain access…');
+  expect(status?.getAttribute('aria-live')).toBe('polite');
+  expect(status?.classList.contains('sr-only')).toBe(false);
+  expect(button('Retry')).toBeUndefined();
+
+  await act(async () => access.reject('keychain-unavailable'));
+  expect(host.textContent).toContain(
+    'Allow Accomplice to read its local access item in Keychain, then retry.',
+  );
+  expect(service.start).not.toHaveBeenCalled();
+  expect(service.calls).toHaveLength(0);
+  await act(async () => button('Retry').click());
+  await send(service, caught(1));
+  expect(service.info).toHaveBeenCalledTimes(2);
+  expect(status?.textContent).toBe('Accomplice is ready.');
+});
 
 test('holds back markup and effects on initial load, sleep and resume, using the acknowledged marker', async () => {
   const service = new Fixture();

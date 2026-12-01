@@ -4,12 +4,13 @@ import {
 } from '@accomplice/contract';
 import { ApiError, createClient, TransportError } from '@accomplice/sdk';
 import type { LiveView, Session } from '../live/use-live-view.js';
-import { bounded, Deadline, delay, paintStarting } from './async.js';
+import { bounded, Deadline, delay, paintStarting, wait } from './async.js';
 import type { ConnectionInfo, NativeClient, PowerEvent } from './native.js';
 import { State } from './state.js';
 
 type Phase =
   | 'connecting'
+  | 'waiting-for-keychain'
   | 'starting'
   | 'ready'
   | 'reconnecting'
@@ -24,8 +25,8 @@ interface ConnectionState {
 
 interface Attempt {
   abort: AbortController;
-  deadline: ReturnType<typeof setTimeout>;
-  startedAt: number;
+  deadline: ReturnType<typeof setTimeout> | undefined;
+  deadlineAt: number;
   resnapshots: Set<SnapshotRequiredReason>;
   checking: boolean;
   healthy: boolean;
@@ -46,6 +47,7 @@ type ConnectionDiagnostic =
 
 export const attemptMs = 30_000;
 const callMs = 5_000;
+const keychainStatusMs = 250;
 const absentProbeMs = 2_000;
 const authorizationRejected = (error: unknown) =>
   error instanceof ApiError && error.code === 'unauthorized';
@@ -69,6 +71,7 @@ export class ConnectionController {
     healthy: false,
   });
   #attempt: Attempt | undefined;
+  #pendingInfo: Promise<ConnectionInfo> | undefined;
   #idle: AbortController | undefined;
   #origin: string | undefined;
   #secret: string | null = null;
@@ -104,7 +107,8 @@ export class ConnectionController {
   }
 
   retry = () => {
-    if (this.#closed || this.#asleep) return;
+    if (this.#closed || this.#asleep || (this.#attempt && this.#pendingInfo))
+      return;
     this.view.pause();
     if (!this.fetch) {
       this.#end('unavailable', 'This build has no native service transport.');
@@ -178,12 +182,17 @@ export class ConnectionController {
     this.#end('unavailable');
   }
 
+  #armDeadline(attempt: Attempt, remainingMs: number) {
+    attempt.deadlineAt = performance.now() + remainingMs;
+    attempt.deadline = setTimeout(() => this.#deadlineExceeded(), remainingMs);
+  }
+
   #begin(phase: Phase, recovering: boolean): Attempt {
     this.#cancel();
     const attempt: Attempt = {
       abort: new AbortController(),
-      deadline: setTimeout(() => this.#deadlineExceeded(), attemptMs),
-      startedAt: performance.now(),
+      deadline: undefined,
+      deadlineAt: 0,
       resnapshots: new Set(),
       checking: false,
       healthy: false,
@@ -194,6 +203,7 @@ export class ConnectionController {
       backoff: 100,
     };
     this.#attempt = attempt;
+    this.#armDeadline(attempt, attemptMs);
     if (recovering) this.log({ code: 'reconnect' });
     this.#publish(phase);
     return attempt;
@@ -229,6 +239,35 @@ export class ConnectionController {
         : undefined;
   }
 
+  async #readInfo(attempt: Attempt) {
+    if (!this.#current(attempt)) return;
+    const remainingMs = attempt.deadlineAt - performance.now();
+    if (remainingMs <= 0) throw new Deadline();
+    clearTimeout(attempt.deadline);
+    attempt.deadline = undefined;
+    const { phase } = this.state.get();
+
+    // Security.framework can wait for user authorization. Cancel only the
+    // consumer; keep the same native read in flight through sleep or reopen.
+    this.#pendingInfo ??= this.native.connectionInfo().finally(() => {
+      this.#pendingInfo = undefined;
+    });
+    const pending = this.#pendingInfo;
+    // Only the announcement is delayed; the attempt budget is already paused.
+    const status = setTimeout(() => {
+      if (this.#current(attempt) && this.#pendingInfo === pending)
+        this.#publish('waiting-for-keychain');
+    }, keychainStatusMs);
+    const info = await wait(pending, attempt.abort.signal).finally(() =>
+      clearTimeout(status),
+    );
+    if (!this.#current(attempt)) return;
+
+    this.#armDeadline(attempt, remainingMs);
+    this.#accept(info);
+    this.#publish(phase);
+  }
+
   #pump(
     attempt: Attempt,
     options: { lookup?: boolean; delay?: boolean; defer?: boolean } = {},
@@ -252,15 +291,9 @@ export class ConnectionController {
     options: { lookup?: boolean; delay?: boolean; defer?: boolean },
   ) {
     const signal = attempt.abort.signal;
-    const readInfo = async () => {
-      const info = await bounded(signal, callMs, () =>
-        this.native.connectionInfo(),
-      );
-      if (this.#current(attempt)) this.#accept(info);
-    };
     if (options.delay) await this.#backoff(attempt);
     else if (options.defer) await delay(0, signal);
-    if (options.lookup) await readInfo();
+    if (options.lookup) await this.#readInfo(attempt);
     while (this.#current(attempt)) {
       if (attempt.reread) {
         if (attempt.retriedAuthorization)
@@ -268,7 +301,8 @@ export class ConnectionController {
         attempt.retriedAuthorization = true;
         attempt.reread = false;
         const rejected = this.#secret;
-        await readInfo();
+        await this.#readInfo(attempt);
+        if (!this.#current(attempt)) return;
         if (!this.#session || this.#secret === rejected)
           throw new Error('Rejected local access credential');
       }
@@ -312,7 +346,7 @@ export class ConnectionController {
         });
       }
       await this.#backoff(attempt);
-      if (!this.#session && this.#current(attempt)) await readInfo();
+      if (!this.#session) await this.#readInfo(attempt);
     }
   }
 
@@ -329,11 +363,12 @@ export class ConnectionController {
     clearTimeout(attempt.deadline);
     this.#attempt = undefined;
     this.#readyOnce = true;
+    const remainingMs = attempt.deadlineAt - performance.now();
     this.log({
       code: 'ready',
       elapsedMs: Math.min(
         attemptMs,
-        Math.max(0, Math.round(performance.now() - attempt.startedAt)),
+        Math.max(0, Math.round(attemptMs - remainingMs)),
       ),
     });
     this.#publish('ready', true);

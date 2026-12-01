@@ -2054,3 +2054,65 @@ test('the full-size compact shell matches the pane-relative alignment reference'
     await page.close();
   }
 });
+
+test('Settings specimen reserves field edges through save feedback and opens a scoped confirmation', async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 1000 },
+    reducedMotion: 'reduce',
+  });
+  try {
+    await page.goto(url);
+    await page.addScriptTag({ path: axe });
+    for (const scheme of ['light', 'dark']) {
+      const specimen = page
+        .locator('[data-preview="' + scheme + '"]')
+        .locator('details.ui-lab-settings');
+      await specimen.locator('summary').click();
+      const field = specimen.getByRole('combobox', { name: 'Theme mode' });
+      const edges = () =>
+        field.evaluate((node) => {
+          const root = node
+            .closest('.ac-ui-settings-content')!
+            .getBoundingClientRect();
+          const rect = node.getBoundingClientRect();
+          return [rect.left - root.left, rect.right - root.left];
+        });
+      const original = await edges();
+      for (const [action, label] of [
+        ['Pending example', 'Saving…'],
+        ['Saved example', 'Saved'],
+        ['Failed example', 'Could not save'],
+        ['Retry save', 'Saving…'],
+      ] as const) {
+        await specimen
+          .getByRole('button', { name: action, exact: true })
+          .click();
+        await specimen.getByText(label, { exact: true }).waitFor();
+        expect(await edges()).toEqual(original);
+      }
+      await specimen
+        .getByRole('button', { name: 'Sources', exact: true })
+        .click();
+      await specimen.getByRole('button', { name: 'Mark done locally' }).click();
+      const disconnect = specimen.getByRole('button', {
+        name: 'Disconnect sample',
+        exact: true,
+      });
+      await disconnect.click();
+      const dialog = specimen.getByRole('dialog', {
+        name: 'Disconnect sample?',
+      });
+      await dialog.waitFor();
+      await audit(page, scheme, dialog);
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      await expect
+        .poll(() =>
+          disconnect.evaluate((node) => document.activeElement === node),
+        )
+        .toBe(true);
+    }
+  } finally {
+    await page.close();
+  }
+});

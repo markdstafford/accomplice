@@ -12,7 +12,11 @@ import { activateSecret, performAction } from './actions.js';
 import { buildApp, type AppDependencies } from './app.js';
 import { ManagedSecrets } from './managed-secrets.js';
 import { StorageUnavailable } from './database-client.js';
-import { routes } from '@accomplice/contract';
+import {
+  appearanceKeys,
+  appearanceSchemas,
+  routes,
+} from '@accomplice/contract';
 import { LiveProviders } from './live/providers.js';
 import { PublicationPermit } from './live/permit.js';
 import { LiveTransport } from './live/transport.js';
@@ -647,4 +651,46 @@ test('draining secrets prevents queued cleanup or requests from starting helpers
   await Promise.all([drained, collecting]);
   expect(probe).not.toHaveBeenCalled();
   expect(remove).not.toHaveBeenCalled();
+});
+
+test('appearance settings use strict per-key schemas and ordinary action receipts', async () => {
+  deps.lifecycle.status = 'ready';
+  const path = '/v1/config/ui';
+  const put = (key: string, value: unknown, identity = randomUUID()) =>
+    request(path + '/' + key, {
+      method: 'PUT',
+      payload: { value },
+      headers: { 'idempotency-key': identity },
+    });
+  expect((await request(path)).json()).toEqual({
+    namespace: 'ui',
+    records: [],
+  });
+  const committed = [];
+  for (const key of appearanceKeys) {
+    let last: unknown;
+    for (const [index, value] of appearanceSchemas[key].options.entries()) {
+      const identity = randomUUID();
+      const saved = await put(key, value, identity);
+      expect(saved.statusCode).toBe(200);
+      last = saved.json();
+      expect(last).toEqual({
+        namespace: 'ui',
+        key,
+        value,
+        revision: index + 1,
+        updatedAtMs: 123,
+      });
+      expect((await put(key, value, identity)).json()).toEqual(last);
+    }
+    for (const invalid of [null, {}, ['system'], 1, 'SYSTEM', 'system '])
+      checkError(await put(key, invalid), 400, 'invalid_config');
+    committed.push(last);
+  }
+  checkError(await put('previewWidth', 'compact'), 400, 'invalid_config');
+  checkError(await put('motion', 'calm'), 400, 'invalid_config');
+  expect((await request(path)).json().records).toEqual(
+    expect.arrayContaining(committed),
+  );
+  expect((await request(path)).json().records).toHaveLength(4);
 });

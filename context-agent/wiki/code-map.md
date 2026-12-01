@@ -153,8 +153,9 @@ by private workspace manifests. This is inferred package metadata, not a configu
   style activation upgrades a legacy value; activating an unchanged object does not write.
   Closing Appearance or reselecting the saved object abandons a definite failure. An uncertain
   save (including a mismatched 2xx) only confirms against the complete stored object; Retry
-  reuses the original body and identity. `appearance.tsx` uses the shared controls and retains
-  the dialog's status and focus handling; `reduced-motion.ts` derives effective playback without
+  reuses the original body and identity. It schedules the existing config reads and supplies separate
+  feedback metadata; `motion/appearance.tsx` composes all Appearance fields. `reduced-motion.ts`
+  derives effective playback without
   changing the saved preference. `row-motion.ts` supplies the committed view identity, generation,
   row keys, ranks, and withdrawal barriers to the shared effects. No stream metadata was added.
 - `apps/mac/src/shell/mac-shell.tsx` composes the toolbar, gated content, preview, and scoped
@@ -224,12 +225,18 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   use the existing fenced collector. Private references are reserved by the API and
   configuration schema. Slack bindings (including tombstones) have installation scope,
   even if the test secret store has boot-local bytes.
-- `apps/mac/src/app.tsx` opens the Settings dialog with Sources, AI and Appearance.
-  AI and Appearance hand off to the `motion/appearance.tsx` dialog, which switches
-  between those two sections.
+- `apps/mac/src/app.tsx` owns the Settings page mode, section selection, connection and return focus.
+  Toolbar, native menu and warning entry begin at Sources. The hidden normal shell stays mounted but
+  inert, and the scratch list suspends row effects until return. The shared Settings layout puts the
+  portal outside its scroller and remounts the active section on navigation.
+- `apps/mac/src/settings/preference.ts` owns the session-scoped per-key writes and distributes the
+  existing motion config reads. Read serials and committed revisions fence stale results; a bounded
+  read or an exact replay resolves an uncertain write without polling. `packages/contract/src/appearance.ts`
+  owns keys, schemas and defaults; both service compositions register them in `namespaces.ts`. The SDK
+  suppresses automatic retries only for these four UI keys so the controller can observe uncertainty.
   `sources/sources.tsx` owns the session-scoped five-second refresh, coverage and setup forms.
   The shell suspends its own source read while Sources is open and takes only the warning
-  classification from that screen's accepted read before refreshing on close. Changing the shell
+  classification from that screen's accepted read before refreshing on exit. Changing the shell
   observer epoch does not replace the screen's client lifetime or cancel its actions.
   Password drafts stay in the masked inputs; only a retry key survives an uncertain result.
   The SDK does not retry token submissions automatically. The browser command accepts no URL
@@ -380,8 +387,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   from the catalog. Credential writes do not automatically retry a lost
   response; replay requires the original action key and re-entered key.
 - `apps/mac/src/ai/` owns the Settings task profile selectors, editors, usage
-  and embedding confirmation dialog. It shares the existing Settings window
-  and TanStack cache; password fields never feed React state or mutation
+  and scoped embedding confirmation dialog. Routing and Usage reuse the shared data table and field
+  layout. Queries share the app TanStack cache; password fields never feed React state or mutation
   cache. The Mac imports only SDK/contract surfaces.
 - See [AI integration notes](ai.md) and [rate basis](../decisions/ai-rates.md).
 
@@ -463,7 +470,12 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   across both theme columns. The row-motion fixture tests overlap using browser hit testing,
   with later-final foreground processed first. `src/lab/font-bundle.test.ts` inspects built
   WOFF2 assets and the CSS that refers to them without starting a browser or listener.
-- `apps/mac/src/styles.css` imports UI base and components plus `mac-compat.css` for Settings only.
+- `packages/ui/src/components/settings.tsx` owns the Settings layout, aligned choices, notes, checklist
+  and data tables. `styles/components/settings.css` shares field geometry across section subpanels.
+  `tokens/theme-scope.tsx` applies semantic tokens and the existing font/density attributes to the app
+  and its overlays. `src/lab/settings-specimen.tsx` illustrates the pieces; the Mac
+  `src/settings/browser.int.test.ts` checks the production page with a Vite fixture build.
+- `apps/mac/src/styles.css` imports UI base and components only.
   `apps/mac/src/main.tsx` registers ⌘⇧D only under the `mac:dev` Vite gate and lazy-loads
   `src/dev/lab-host.tsx`. The host mounts a full-window Radix modal without unmounting the app.
   Release guard tests inspect production and development-mode web assets for local WOFF2 files

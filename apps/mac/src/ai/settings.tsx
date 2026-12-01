@@ -1,11 +1,19 @@
 import { useQuery, type QueryClient } from '@tanstack/react-query';
-import * as Dialog from '@radix-ui/react-dialog';
+import {
+  Button,
+  Confirmation,
+  DataTable,
+  Select,
+  SettingsControl,
+  type FieldFeedback,
+} from '@accomplice/ui';
+import { focusAvailable } from '../shell/focus.js';
 import {
   aiTasks,
   type AiEmbeddingConflict,
   type RouteOutput,
 } from '@accomplice/contract';
-import { ApiError } from '@accomplice/sdk';
+import { ApiError, InvalidReplyError, TransportError } from '@accomplice/sdk';
 import { useId, useRef, useState, type KeyboardEvent } from 'react';
 import type { Session } from '../live/use-live-view.js';
 import {
@@ -27,6 +35,11 @@ const sections = [
 ] as const;
 type Section = (typeof sections)[number];
 type Route = RouteOutput<'updateAiRoute'>;
+type RouteEdit = {
+  task: Route['task'];
+  profileId: string;
+  expectedVersion: number;
+};
 type Editor = { section: 'Profiles' | 'Endpoints and credentials'; id: string };
 const endpointReasons = new Set<Route['reason']>([
   'missing-credential',
@@ -52,9 +65,24 @@ export function AiSettings({
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const [message, setMessage] = useState('');
+  const [notes, setNotes] = useState<
+    Partial<Record<Route['task'], FieldFeedback>>
+  >({});
+  const routeTriggers = useRef<
+    Partial<Record<Route['task'], HTMLButtonElement | null>>
+  >({});
+  function note(route: RouteEdit, feedback: FieldFeedback | undefined) {
+    setNotes((last) => {
+      const next = { ...last };
+      if (feedback) next[route.task] = feedback;
+      else delete next[route.task];
+      return next;
+    });
+  }
   const [approval, setApproval] = useState<{
     details: AiEmbeddingConflict;
     change: Change;
+    route?: RouteEdit;
   }>();
   const approvalInitiator = useRef<HTMLElement | null>(null);
   const tabId = useId();
@@ -96,33 +124,61 @@ export function AiSettings({
   );
   const refresh = () =>
     cache.invalidateQueries({ queryKey: ['ai', session?.id] });
-  async function change(run: Change, token?: string) {
+  async function change(run: Change, token?: string, route?: RouteEdit) {
     if (pending.current || !healthy) return;
     const initiator = document.activeElement;
     pending.current = true;
     setBusy(true);
     setMessage('');
+    if (route) note(route, { kind: 'pending' });
     try {
-      await run(token);
+      const result = await run(token);
+      if (route) {
+        const reply = result as Route;
+        if (
+          reply.task !== route.task ||
+          reply.profileId !== route.profileId ||
+          reply.version <= route.expectedVersion
+        )
+          throw new InvalidReplyError();
+      }
       await refresh();
-      setMessage('AI settings saved.');
+      if (route) note(route, { kind: 'saved', at: Date.now() });
+      else setMessage('AI settings saved.');
     } catch (error) {
       if (error instanceof ApiError && error.embedding) {
-        approvalInitiator.current =
-          initiator instanceof HTMLElement ? initiator : null;
-        setApproval({ details: error.embedding, change: run });
+        approvalInitiator.current = route
+          ? (routeTriggers.current[route.task] ?? null)
+          : initiator instanceof HTMLElement
+            ? initiator
+            : null;
+        if (route) note(route, undefined);
+        setApproval({
+          details: error.embedding,
+          change: run,
+          ...(route && { route }),
+        });
       } else if (
         error instanceof ApiError &&
         error.code === 'ai_edit_conflict'
       ) {
         await refresh();
         resetForms((n) => n + 1);
+        if (route) note(route, { kind: 'failed' });
         setMessage(
           'Settings changed. Review the current values before trying again.',
         );
       } else {
+        if (route) note(route, { kind: 'failed' });
+        const uncertain =
+          error instanceof TransportError ||
+          error instanceof InvalidReplyError ||
+          (error instanceof ApiError &&
+            (error.status >= 500 || error.code === 'idempotency_in_progress'));
         setMessage(
-          'Could not save AI settings. Check the configuration and try again.',
+          route && uncertain
+            ? 'The route change could not be confirmed. Review the refreshed settings before selecting again.'
+            : 'Could not save AI settings. Check the configuration and try again.',
         );
         await refresh();
       }
@@ -169,7 +225,7 @@ export function AiSettings({
     <>
       <div role="tablist" aria-label="AI settings sections">
         {sections.map((name, i) => (
-          <button
+          <Button
             key={name}
             type="button"
             role="tab"
@@ -184,7 +240,7 @@ export function AiSettings({
             onClick={() => setSection(name)}
           >
             {name}
-          </button>
+          </Button>
         ))}
       </div>
       <p role="status">
@@ -199,9 +255,9 @@ export function AiSettings({
                 : message}
       </p>
       {healthy && query.isError && (
-        <button type="button" onClick={() => void query.refetch()}>
+        <Button type="button" onClick={() => void query.refetch()}>
           Retry AI settings
-        </button>
+        </Button>
       )}
       {data && client && (
         <section
@@ -222,89 +278,112 @@ export function AiSettings({
                   AI routes need setup.
                 </p>
               )}
-              <ul aria-label="Task routes">
-                {aiTasks.map((task) => {
-                  const route = data.routes.find((row) => row.task === task);
-                  const profile = data.profiles.find(
-                    (row) => row.id === route?.profileId,
-                  );
-                  if (!route || !profile) return null;
-                  return (
-                    <li key={task}>
-                      <label>
-                        {taskLabels[task]}
-                        <select
-                          aria-label={taskLabels[task] + ' profile'}
-                          value={route.profileId}
-                          disabled={busy}
-                          onChange={(event) => {
-                            const profileId = event.target.value,
-                              expectedVersion = route.version;
-                            void change((embeddingConfirmation) =>
-                              client.updateAiRoute({
-                                params: { task },
-                                body: {
-                                  profileId,
-                                  expectedVersion,
-                                  ...(embeddingConfirmation && {
-                                    embeddingConfirmation,
-                                  }),
-                                },
-                              }),
-                            );
-                          }}
-                        >
-                          {data.profiles
-                            .filter(
-                              (item) =>
-                                item.kind ===
-                                (task === 'embedding'
-                                  ? 'embedding'
-                                  : 'language'),
-                            )
-                            .map((item) => (
-                              <option key={item.id} value={item.id}>
-                                {item.current.name}
-                              </option>
-                            ))}
-                        </select>
-                      </label>
-                      <p>
-                        {stateLabels[route.status]}
-                        {route.reason ? ': ' + reasonLabels[route.reason] : ''}
-                      </p>
-                      {task === 'embedding' && (
-                        <EmbeddingStatus
-                          status={
-                            embeddingStatus.isError
-                              ? undefined
-                              : embeddingStatus.data
-                          }
-                          loading={embeddingStatus.isPending}
-                          label={(profileId, model) =>
-                            data.profiles.find(
-                              (p) =>
-                                p.id === profileId && p.current.model === model,
-                            )?.current.name ?? labelModel(model)
-                          }
-                        />
-                      )}
-                      {route.reason &&
-                        route.reason !== 'runtime-unavailable' &&
-                        route.reason !== 'model-file-missing' && (
-                          <button
-                            type="button"
-                            onClick={() => editReason(route, profile)}
-                          >
-                            {endpointReasons.has(route.reason)
-                              ? 'Edit endpoint'
-                              : 'Edit profile'}
-                          </button>
-                        )}
-                    </li>
-                  );
-                })}
-              </ul>
+              <DataTable label="Task routes" fields>
+                <thead role="rowgroup">
+                  <tr role="row">
+                    <th scope="col" role="columnheader">
+                      Task
+                    </th>
+                    <th scope="col" role="columnheader">
+                      Profile
+                    </th>
+                  </tr>
+                </thead>
+                <tbody role="rowgroup">
+                  {aiTasks.map((task) => {
+                    const route = data.routes.find((row) => row.task === task);
+                    const profile = data.profiles.find(
+                      (row) => row.id === route?.profileId,
+                    );
+                    if (!route || !profile) return null;
+                    return (
+                      <tr key={task} role="row">
+                        <th role="rowheader" scope="row">
+                          {taskLabels[task]}
+                        </th>
+                        <td role="cell">
+                          <SettingsControl feedback={notes[task]}>
+                            <Select
+                              label={taskLabels[task] + ' profile'}
+                              value={route.profileId}
+                              disabled={busy}
+                              ref={(node) => {
+                                routeTriggers.current[task] = node;
+                              }}
+                              onValueChange={(profileId) => {
+                                if (profileId === route.profileId) return;
+                                const expectedVersion = route.version;
+                                void change(
+                                  (embeddingConfirmation) =>
+                                    client.updateAiRoute({
+                                      params: { task },
+                                      body: {
+                                        profileId,
+                                        expectedVersion,
+                                        ...(embeddingConfirmation && {
+                                          embeddingConfirmation,
+                                        }),
+                                      },
+                                    }),
+                                  undefined,
+                                  { task, profileId, expectedVersion },
+                                );
+                              }}
+                              options={data.profiles
+                                .filter(
+                                  (item) =>
+                                    item.kind ===
+                                    (task === 'embedding'
+                                      ? 'embedding'
+                                      : 'language'),
+                                )
+                                .map((item) => ({
+                                  value: item.id,
+                                  label: item.current.name,
+                                }))}
+                            />
+                          </SettingsControl>
+                          <p>
+                            {stateLabels[route.status]}
+                            {route.reason
+                              ? ': ' + reasonLabels[route.reason]
+                              : ''}
+                          </p>
+                          {task === 'embedding' && (
+                            <EmbeddingStatus
+                              status={
+                                embeddingStatus.isError
+                                  ? undefined
+                                  : embeddingStatus.data
+                              }
+                              loading={embeddingStatus.isPending}
+                              label={(profileId, model) =>
+                                data.profiles.find(
+                                  (p) =>
+                                    p.id === profileId &&
+                                    p.current.model === model,
+                                )?.current.name ?? labelModel(model)
+                              }
+                            />
+                          )}
+                          {route.reason &&
+                            route.reason !== 'runtime-unavailable' &&
+                            route.reason !== 'model-file-missing' && (
+                              <Button
+                                type="button"
+                                onClick={() => editReason(route, profile)}
+                              >
+                                {endpointReasons.has(route.reason)
+                                  ? 'Edit endpoint'
+                                  : 'Edit profile'}
+                              </Button>
+                            )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </DataTable>
             </>
           )}
           {section === 'Profiles' && (
@@ -312,12 +391,12 @@ export function AiSettings({
               <ul>
                 {data.profiles.map((profile) => (
                   <li key={profile.id}>
-                    <button
+                    <Button
                       type="button"
                       onClick={() => setEditor({ section, id: profile.id })}
                     >
                       {profile.current.name}
-                    </button>
+                    </Button>
                     {' — '}
                     {labelModel(profile.current.model)} · Revision{' '}
                     {profile.current.revisionNumber} ·{' '}
@@ -337,12 +416,12 @@ export function AiSettings({
                   </li>
                 ))}
               </ul>
-              <button
+              <Button
                 type="button"
                 onClick={() => setEditor({ section, id: 'new' })}
               >
                 Add profile
-              </button>
+              </Button>
               {editor?.section === 'Profiles' && (
                 <ProfileEditor
                   key={editor.id + ':' + formGeneration}
@@ -362,12 +441,12 @@ export function AiSettings({
               <ul>
                 {data.endpoints.map((endpoint) => (
                   <li key={endpoint.id}>
-                    <button
+                    <Button
                       type="button"
                       onClick={() => setEditor({ section, id: endpoint.id })}
                     >
                       {endpoint.name}
-                    </button>
+                    </Button>
                     <div>
                       {endpoint.protocol} · {endpoint.baseAddress} ·{' '}
                       {data.credentials.find(
@@ -390,12 +469,12 @@ export function AiSettings({
                   </li>
                 ))}
               </ul>
-              <button
+              <Button
                 type="button"
                 onClick={() => setEditor({ section, id: 'new' })}
               >
                 Add endpoint
-              </button>
+              </Button>
               {editor?.section === 'Endpoints and credentials' && (
                 <EndpointEditor
                   key={editor.id + ':' + formGeneration}
@@ -423,71 +502,54 @@ export function AiSettings({
           )}
         </section>
       )}
-      <Dialog.Root
+      <Confirmation
         open={!!approval && healthy}
         onOpenChange={(open) => {
           if (!open) setApproval(undefined);
         }}
+        title={
+          approval?.details.impact.kind === 'cancel-build'
+            ? 'Cancel the embedding build?'
+            : 'Start a new embedding space?'
+        }
+        description={
+          approval?.details.impact.kind === 'cancel-build'
+            ? 'The current building space will be discarded. The serving space will remain in use.'
+            : 'A new space will be recorded, replacing any building space. An existing serving space will stay available.'
+        }
+        restoreFocus={() => {
+          if (!focusAvailable(approvalInitiator.current))
+            focusAvailable(triggers.current[sections.indexOf(section)]);
+        }}
+        confirmLabel="Confirm"
+        confirm={() => {
+          if (!approval) return;
+          setApproval(undefined);
+          void change(
+            approval.change,
+            approval.details.embeddingConfirmation,
+            approval.route,
+          );
+        }}
       >
-        <Dialog.Portal>
-          <Dialog.Overlay className="appearance-overlay" />
-          <Dialog.Content
-            className="appearance"
-            onCloseAutoFocus={(event) => {
-              event.preventDefault();
-              const target = approvalInitiator.current;
-              (target?.isConnected
-                ? target
-                : triggers.current[sections.indexOf(section)]
-              )?.focus();
-            }}
-          >
-            <Dialog.Title>
-              {approval?.details.impact.kind === 'cancel-build'
-                ? 'Cancel the embedding build?'
-                : 'Start a new embedding space?'}
-            </Dialog.Title>
-            <Dialog.Description>
-              {approval?.details.impact.kind === 'cancel-build'
-                ? 'The current building space will be discarded. The serving space will remain in use.'
-                : 'A new space will be recorded, replacing any building space. An existing serving space will stay available.'}
-            </Dialog.Description>
-            {approval && (
-              <p>
-                Proposed model: {approval.details.impact.model}
-                {approval.details.impact.servingSpaceId && (
-                  <>
-                    <br />
-                    Serving: {approval.details.impact.servingSpaceId}
-                  </>
-                )}
-                {approval.details.impact.buildingSpaceId && (
-                  <>
-                    <br />
-                    Building: {approval.details.impact.buildingSpaceId}
-                  </>
-                )}
-              </p>
+        {approval && (
+          <p>
+            Proposed model: {approval.details.impact.model}
+            {approval.details.impact.servingSpaceId && (
+              <>
+                <br />
+                Serving: {approval.details.impact.servingSpaceId}
+              </>
             )}
-            <Dialog.Close asChild>
-              <button type="button">Cancel</button>
-            </Dialog.Close>
-            <button
-              type="button"
-              onClick={() => {
-                if (!approval) return;
-                setApproval(undefined);
-                void change(
-                  approval.change,
-                  approval.details.embeddingConfirmation,
-                );
-              }}
-            >
-              Confirm
-            </button>
-          </Dialog.Content>
-        </Dialog.Portal>
-      </Dialog.Root>
+            {approval.details.impact.buildingSpaceId && (
+              <>
+                <br />
+                Building: {approval.details.impact.buildingSpaceId}
+              </>
+            )}
+          </p>
+        )}
+      </Confirmation>
     </>
   );
 }

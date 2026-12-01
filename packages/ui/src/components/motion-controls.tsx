@@ -1,5 +1,10 @@
 import { SegmentedControl } from './choices.tsx';
 import { Select } from './menus.tsx';
+import {
+  ChoiceField,
+  SettingsControl,
+  type FieldFeedback,
+} from './settings.tsx';
 
 export const motionStyles = [
   { value: 'slide', label: 'Slide' },
@@ -26,44 +31,64 @@ export function MotionControls({
   choose,
   chooseSpeed,
   disabled = false,
+  settings,
 }: {
   choice: RowMotionPlayback;
   choose: (style: RowMotionStyle) => void;
   chooseSpeed: (speed: RowMotionSpeed) => void;
   disabled?: boolean;
+  settings?: {
+    style?: FieldFeedback | undefined;
+    speed?: FieldFeedback | undefined;
+  };
 }) {
   function chooseStyle(value: string) {
     const style = motionStyles.find((option) => option.value === value);
     if (style) choose(style.value);
   }
-  return (
+  const stylePicker = (
+    <SegmentedControl
+      label="Row motion"
+      options={motionStyles}
+      value={choice.style}
+      onValueChange={chooseStyle}
+      onReselect={() => choose(choice.style)}
+      disabled={disabled}
+    />
+  );
+  const speed =
+    choice.style === 'calm'
+      ? undefined
+      : {
+          label: 'Speed',
+          options: motionSpeeds,
+          value: choice.speed,
+          disabled,
+          onValueChange(value: string) {
+            const speed = motionSpeeds.find((option) => option.value === value);
+            if (speed) chooseSpeed(speed.value);
+          },
+        };
+  return settings ? (
+    <>
+      <div className="ac-ui-settings-field">
+        <span aria-hidden="true">Row motion</span>
+        <SettingsControl feedback={settings.style}>
+          {stylePicker}
+        </SettingsControl>
+      </div>
+      {speed && <ChoiceField {...speed} feedback={settings.speed} />}
+    </>
+  ) : (
     <div className="ac-ui-motion-controls">
       <div>
         <span aria-hidden="true">Row motion</span>
-        <SegmentedControl
-          label="Row motion"
-          options={motionStyles}
-          value={choice.style}
-          onValueChange={chooseStyle}
-          onReselect={() => choose(choice.style)}
-          disabled={disabled}
-        />
+        {stylePicker}
       </div>
-      {choice.style !== 'calm' && (
+      {speed && (
         <div>
           <span aria-hidden="true">Speed</span>
-          <Select
-            label="Speed"
-            options={motionSpeeds}
-            value={choice.speed}
-            disabled={disabled}
-            onValueChange={(value) => {
-              const speed = motionSpeeds.find(
-                (option) => option.value === value,
-              );
-              if (speed) chooseSpeed(speed.value);
-            }}
-          />
+          <Select {...speed} />
         </div>
       )}
     </div>

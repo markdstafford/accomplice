@@ -28,6 +28,7 @@ import {
   motionActions,
   MotionSpecimen,
 } from './motion-specimen.tsx';
+import { SettingsSpecimen } from './settings-specimen.tsx';
 import { ShellSpecimen } from './shell-specimen.tsx';
 import '../../styles/components.css';
 import './lab.css';
@@ -179,6 +180,7 @@ function Preview({
       <div ref={setContent} data-preview-content>
         <OverlayScope target={target}>
           <ComponentGallery showToast={showToast} scheme={scheme} />
+          <SettingsSpecimen scheme={scheme} accent={accent} density={density} />
           {toastId !== undefined && content && (
             <PreviewToast
               key={toastId}

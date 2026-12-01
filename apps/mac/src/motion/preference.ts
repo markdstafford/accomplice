@@ -1,6 +1,7 @@
 import {
   defaultMotionPreference,
   motionPreference,
+  type ConfigListResponse,
   type MotionPreferenceValue,
   type MotionSpeed,
   type MotionStyle,
@@ -20,6 +21,7 @@ interface Intent {
   value: MotionPreferenceValue;
   identity: string;
   uncertain: boolean;
+  field: 'style' | 'speed';
 }
 interface Appearance {
   value: MotionPreferenceValue;
@@ -82,6 +84,9 @@ export class MotionPreference {
     value: defaultMotionPreference,
     status: 'offline',
   });
+  readonly feedback = new State<
+    { field: Intent['field']; saved?: number; uncertain?: boolean } | undefined
+  >(undefined);
   #session: Session | undefined;
   #lifetime: AbortController | undefined;
   #read: AbortController | undefined;
@@ -91,6 +96,10 @@ export class MotionPreference {
   constructor(
     private readonly cache: QueryClient,
     private readonly identity = () => crypto.randomUUID(),
+    private readonly readConfig?: (
+      session: Session,
+      signal: AbortSignal,
+    ) => Promise<ConfigListResponse>,
   ) {}
 
   connect(session: Session | undefined, healthy: boolean) {
@@ -126,12 +135,27 @@ export class MotionPreference {
     this.#writing = false;
   }
 
-  #show(status: Appearance['status'], issue?: Appearance['issue']) {
+  #show(
+    status: Appearance['status'],
+    issue?: Appearance['issue'],
+    confirmed?: Intent,
+  ) {
     const value =
       status === 'saving' && this.#intent
         ? this.#intent.value
         : this.#confirmed().value;
-    this.state.set({ value, status, ...(issue ? { issue } : {}) });
+    const field = (confirmed ?? this.#intent)?.field;
+    this.feedback.set(
+      field
+        ? {
+            field,
+            ...(confirmed
+              ? { saved: Date.now() }
+              : { uncertain: this.#intent?.uncertain === true }),
+          }
+        : undefined,
+    );
+    this.state.set({ value, status, ...(issue && { issue }) });
   }
 
   #saveConfirmed(session: Session, saved: Saved) {
@@ -155,8 +179,11 @@ export class MotionPreference {
     const current = () => this.#lifetime === lifetime && this.#read === read;
     const signal = AbortSignal.any([lifetime.signal, read.signal]);
     this.#show('loading');
-    void bounded(signal, 5_000, (signal) =>
-      session.client.listConfig({ params: { namespace: 'ui' }, signal }),
+    void (
+      this.readConfig?.(session, signal) ??
+      bounded(signal, 5_000, (signal) =>
+        session.client.listConfig({ params: { namespace: 'ui' }, signal }),
+      )
     )
       .then((response) => {
         if (!current()) return;
@@ -170,16 +197,20 @@ export class MotionPreference {
           throw new InvalidReplyError();
         const saved = record ? resolve(record.value, record.revision) : absent;
         this.#saveConfirmed(session, saved);
+        let confirmed: Intent | undefined;
         if (
           this.#intent?.uncertain &&
           saved.format === 'object' &&
           matches(this.#intent.value, saved.value)
-        )
+        ) {
+          confirmed = this.#intent;
           this.#intent = undefined;
+        }
         this.#show(
           'ready',
           this.#intent &&
             (this.#intent.uncertain ? 'unconfirmed' : 'save-failed'),
+          confirmed,
         );
       })
       .catch(() => {
@@ -197,23 +228,28 @@ export class MotionPreference {
   };
 
   choose = (style: MotionStyle) => {
-    this.#edit({ ...this.#confirmed().value, style });
+    this.#edit({ ...this.#confirmed().value, style }, 'style');
   };
 
   chooseSpeed = (speed: MotionSpeed) => {
     const { style, speeds } = this.#confirmed().value;
     if (style !== 'calm')
-      this.#edit({ style, speeds: { ...speeds, [style]: speed } });
+      this.#edit({ style, speeds: { ...speeds, [style]: speed } }, 'speed');
   };
 
-  #edit(value: MotionPreferenceValue) {
+  #edit(value: MotionPreferenceValue, field: Intent['field']) {
     if (this.state.get().status !== 'ready') return;
     const confirmed = this.#confirmed();
     if (confirmed.format !== 'legacy' && matches(confirmed.value, value)) {
       this.discardFailedSave();
       return;
     }
-    this.#intent = { value, identity: this.identity(), uncertain: false };
+    this.#intent = {
+      value,
+      identity: this.identity(),
+      uncertain: false,
+      field,
+    };
     this.retry();
   }
 
@@ -260,7 +296,7 @@ export class MotionPreference {
         });
         this.#writing = false;
         this.#intent = undefined;
-        this.#show('ready');
+        this.#show('ready', undefined, intent);
       })
       .catch((error: unknown) => {
         if (!current()) return;

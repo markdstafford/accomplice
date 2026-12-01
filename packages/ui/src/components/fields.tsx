@@ -1,5 +1,11 @@
 import { Eye, EyeOff } from 'lucide-react';
-import { useId, useState } from 'react';
+import {
+  useId,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import type { InputHTMLAttributes, ReactNode, Ref } from 'react';
 import { IconButton } from './buttons.tsx';
 
@@ -52,6 +58,8 @@ type FieldProps = Omit<FormRowProps, 'children' | 'inputId'> &
     | 'autoComplete'
     | 'required'
     | 'onBlur'
+    | 'maxLength'
+    | 'readOnly'
   > & { ref?: Ref<HTMLInputElement> };
 type TextFieldProps = FieldProps &
   Pick<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'>;
@@ -79,8 +87,12 @@ export function TextField({
   error,
   saved,
   id,
+  type = 'text',
   ...input
-}: TextFieldProps) {
+}: TextFieldProps & {
+  type?: 'text' | 'number' | 'date' | 'url';
+  min?: number;
+}) {
   const a11y = useFieldDescription(id, help, error);
   return (
     <FormRow
@@ -90,7 +102,7 @@ export function TextField({
       error={error}
       saved={saved}
     >
-      <input {...input} {...a11y} className="ac-ui-input" type="text" />
+      <input {...input} {...a11y} className="ac-ui-input" type={type} />
     </FormRow>
   );
 }
@@ -102,12 +114,21 @@ export function SecretField({
   saved,
   id,
   disabled = false,
+  ref,
   ...input
 }: FieldProps) {
   const a11y = useFieldDescription(id, help, error);
   const [revealed, setRevealed] = useState(false);
   if (disabled && revealed) setRevealed(false);
   const showing = revealed && !disabled;
+  const node = useRef<HTMLInputElement>(null);
+  useImperativeHandle(ref, () => node.current!, []);
+  useLayoutEffect(() => {
+    const field = node.current;
+    return () => {
+      if (field) field.value = '';
+    };
+  }, []);
   return (
     <FormRow
       inputId={a11y.id}
@@ -120,6 +141,7 @@ export function SecretField({
         <input
           {...input}
           {...a11y}
+          ref={node}
           className="ac-ui-input ac-ui-secret-input"
           type={showing ? 'text' : 'password'}
           autoComplete="off"

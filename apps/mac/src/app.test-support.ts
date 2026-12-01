@@ -106,6 +106,10 @@ export class Fixture {
     json({ namespace: 'ui', records: [] });
   saveMotion: (init: RequestInit) => Response | Promise<Response> = () =>
     failure(400, 'invalid_config');
+  saveAppearance: (
+    key: string,
+    init: RequestInit,
+  ) => Response | Promise<Response> = () => failure(400, 'invalid_config');
   openStream = (init: RequestInit) => {
     let wire: ReadableStreamDefaultController<Uint8Array>;
     const body = new ReadableStream<Uint8Array>({
@@ -140,6 +144,8 @@ export class Fixture {
     if (url.pathname === '/v1/stream') return this.openStream(init);
     if (url.pathname === '/v1/config/ui') return this.readMotion();
     if (url.pathname === '/v1/config/ui/motion') return this.saveMotion(init);
+    if (url.pathname.startsWith('/v1/config/ui/'))
+      return this.saveAppearance(url.pathname.split('/').at(-1)!, init);
     throw new Error('Unexpected request');
   };
 }

@@ -7,6 +7,13 @@ import {
   type RestClient,
 } from '@accomplice/sdk';
 import { useRef, useState, type FormEvent } from 'react';
+import {
+  Button,
+  CheckField,
+  ChoiceField,
+  SecretField,
+  TextField,
+} from '@accomplice/ui';
 import { labelModel, reasonLabels } from './labels.js';
 
 export type Profile = RouteOutput<'createAiProfile'>;
@@ -33,6 +40,13 @@ export function ProfileEditor({
   sessionId: number;
 }) {
   const rev = profile?.current;
+  const [thinking, setThinking] = useState(
+    () =>
+      (rev &&
+        'thinking' in rev.settings &&
+        rev.settings.thinking === 'adaptive') ||
+      false,
+  );
   const [kind, setKind] = useState<'language' | 'embedding'>(
     profile?.kind ?? 'language',
   );
@@ -85,7 +99,8 @@ export function ProfileEditor({
         kind === 'language'
           ? {
               ...(value('max') && { maxOutputTokens: Number(value('max')) }),
-              ...(value('effort') && { effort: value('effort') }),
+              ...(value('effort') &&
+                value('effort') !== 'default' && { effort: value('effort') }),
               ...(value('thinking') && { thinking: 'adaptive' }),
             }
           : {
@@ -122,177 +137,154 @@ export function ProfileEditor({
       <form onSubmit={submit} aria-label="Profile editor">
         <fieldset disabled={disabled}>
           <legend>{profile ? 'Edit profile' : 'New profile'}</legend>
-          <label>
-            Name <input name="name" required defaultValue={rev?.name} />
-          </label>
-          <label>
-            Kind{' '}
-            <select
-              value={kind}
-              disabled={!!profile}
-              onChange={(e) => setKind(e.target.value as typeof kind)}
-            >
-              <option value="language">Language</option>
-              <option value="embedding">Embedding</option>
-            </select>
-          </label>
-          <label>
-            Model{' '}
-            <input
-              name="model"
-              required
-              placeholder="Choose a model"
-              defaultValue={
-                rev && labelModel(rev.model) !== 'Choose a model'
-                  ? rev.model
-                  : ''
-              }
-            />
-          </label>
+          <TextField
+            label="Name"
+            name="name"
+            required
+            defaultValue={rev?.name}
+          />
+          <ChoiceField
+            label="Kind"
+            value={kind}
+            disabled={disabled || !!profile}
+            options={[
+              { value: 'language', label: 'Language' },
+              { value: 'embedding', label: 'Embedding' },
+            ]}
+            onValueChange={(value) => setKind(value as typeof kind)}
+          />
+          <TextField
+            label="Model"
+            name="model"
+            required
+            placeholder="Choose a model"
+            defaultValue={
+              rev && labelModel(rev.model) !== 'Choose a model' ? rev.model : ''
+            }
+          />
           {kind === 'embedding' && (
-            <label>
-              Target{' '}
-              <select
-                value={target}
-                onChange={(e) => setTarget(e.target.value as typeof target)}
-              >
-                <option value="remote">Endpoint</option>
-                <option value="local">Local runtime</option>
-              </select>
-            </label>
+            <ChoiceField
+              label="Target"
+              value={target}
+              disabled={disabled}
+              options={[
+                { value: 'remote', label: 'Endpoint' },
+                { value: 'local', label: 'Local runtime' },
+              ]}
+              onValueChange={(value) => setTarget(value as typeof target)}
+            />
           )}
           {kind === 'language' || target === 'remote' ? (
             <>
-              <label>
-                Endpoint{' '}
-                <select
-                  name="endpoint"
-                  required
-                  defaultValue={
-                    rev?.target.kind === 'remote' ? rev.target.endpointId : ''
-                  }
-                >
-                  <option value="">Select endpoint</option>
-                  {endpoints
-                    .filter(
-                      (e) =>
-                        kind === 'language' ||
-                        e.protocol === 'openai-compatible',
-                    )
-                    .map((e) => (
-                      <option value={e.id} key={e.id}>
-                        {e.name}
-                      </option>
-                    ))}
-                </select>
-              </label>
+              <ChoiceField
+                label="Endpoint"
+                name="endpoint"
+                placeholder="Select endpoint"
+                required
+                disabled={disabled}
+                defaultValue={
+                  rev?.target.kind === 'remote' ? rev.target.endpointId : ''
+                }
+                options={endpoints
+                  .filter(
+                    (e) =>
+                      kind === 'language' || e.protocol === 'openai-compatible',
+                  )
+                  .map((e) => ({ value: e.id, label: e.name }))}
+              />
               {kind === 'embedding' && (
-                <label>
-                  Pinned model version{' '}
-                  <input
-                    name="pin"
-                    defaultValue={
-                      rev?.target.kind === 'remote'
-                        ? rev.target.pinnedModelVersion
-                        : ''
-                    }
-                  />
-                </label>
+                <TextField
+                  label="Pinned model version"
+                  name="pin"
+                  defaultValue={
+                    rev?.target.kind === 'remote'
+                      ? rev.target.pinnedModelVersion
+                      : ''
+                  }
+                />
               )}
             </>
           ) : (
             <>
               <p>Runtime: node-llama-cpp</p>
-              <label>
-                Model filename{' '}
-                <input
-                  name="file"
-                  required
-                  defaultValue={
-                    rev?.target.kind === 'local' ? rev.target.fileName : ''
-                  }
-                />
-              </label>
-              <label>
-                Checksum{' '}
-                <input
-                  name="checksum"
-                  required
-                  defaultValue={
-                    rev?.target.kind === 'local' ? rev.target.checksum : ''
-                  }
-                />
-              </label>
+              <TextField
+                label="Model filename"
+                name="file"
+                required
+                defaultValue={
+                  rev?.target.kind === 'local' ? rev.target.fileName : ''
+                }
+              />
+              <TextField
+                label="Checksum"
+                name="checksum"
+                required
+                defaultValue={
+                  rev?.target.kind === 'local' ? rev.target.checksum : ''
+                }
+              />
             </>
           )}
           {kind === 'language' ? (
             <>
-              <label>
-                Output limit{' '}
-                <input
-                  name="max"
-                  type="number"
-                  min={1}
-                  defaultValue={initialLanguage?.maxOutputTokens}
-                />
-              </label>
-              <label>
-                Effort{' '}
-                <select
-                  name="effort"
-                  defaultValue={initialLanguage?.effort ?? ''}
-                >
-                  <option value="">Provider default</option>
-                  {['low', 'medium', 'high', 'xhigh', 'max'].map((value) => (
-                    <option key={value}>{value}</option>
-                  ))}
-                </select>
-              </label>
-              <label>
-                <input
-                  type="checkbox"
-                  name="thinking"
-                  defaultChecked={initialLanguage?.thinking === 'adaptive'}
-                />{' '}
-                Adaptive thinking
-              </label>
+              <TextField
+                label="Output limit"
+                name="max"
+                type="number"
+                min={1}
+                defaultValue={initialLanguage?.maxOutputTokens}
+              />
+              <ChoiceField
+                label="Effort"
+                name="effort"
+                disabled={disabled}
+                defaultValue={initialLanguage?.effort ?? 'default'}
+                options={[
+                  { value: 'default', label: 'Provider default' },
+                  ...['low', 'medium', 'high', 'xhigh', 'max'].map((value) => ({
+                    value,
+                    label: value,
+                  })),
+                ]}
+              />
+              <CheckField
+                label="Adaptive thinking"
+                name="thinking"
+                checked={thinking}
+                onCheckedChange={setThinking}
+                disabled={disabled}
+              />
             </>
           ) : (
             <>
-              <label>
-                Dimension{' '}
-                <input
-                  name="dimension"
-                  required
-                  type="number"
-                  min={1}
-                  defaultValue={initialEmbedding?.dimension}
-                />
-              </label>
-              <label>
-                Unit recipe{' '}
-                <input
-                  name="unit"
-                  required
-                  defaultValue={initialEmbedding?.unitRecipeId}
-                />
-              </label>
-              <label>
-                Topic recipe{' '}
-                <input
-                  name="topic"
-                  required
-                  defaultValue={initialEmbedding?.topicRecipeId}
-                />
-              </label>
+              <TextField
+                label="Dimension"
+                name="dimension"
+                required
+                type="number"
+                min={1}
+                defaultValue={initialEmbedding?.dimension}
+              />
+              <TextField
+                label="Unit recipe"
+                name="unit"
+                required
+                defaultValue={initialEmbedding?.unitRecipeId}
+              />
+              <TextField
+                label="Topic recipe"
+                name="topic"
+                required
+                defaultValue={initialEmbedding?.topicRecipeId}
+              />
             </>
           )}
-          <button>Save profile</button>
+          <Button type="submit">Save profile</Button>
           <p role="status">{error}</p>
         </fieldset>
       </form>
       {profile && (
-        <button
+        <Button
           type="button"
           onClick={() => {
             setHistory((value) => !value);
@@ -300,15 +292,15 @@ export function ProfileEditor({
           }}
         >
           {history ? 'Hide revision history' : 'Show revision history'}
-        </button>
+        </Button>
       )}
       {history && (
         <>
           {historyQuery.isPending && <p role="status">Loading history…</p>}
           {historyQuery.isError && (
-            <button onClick={() => void historyQuery.refetch()}>
+            <Button onClick={() => void historyQuery.refetch()}>
               Retry history
-            </button>
+            </Button>
           )}
           <ol>
             {historyQuery.data?.items.map((revision) => (
@@ -329,12 +321,12 @@ export function ProfileEditor({
             ))}
           </ol>
           {historyQuery.data?.nextBeforeRevision && (
-            <button
+            <Button
               type="button"
               onClick={() => setBefore(historyQuery.data!.nextBeforeRevision!)}
             >
               Older revisions
-            </button>
+            </Button>
           )}
         </>
       )}
@@ -377,6 +369,7 @@ export function EndpointEditor({
   }
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (http && !acknowledged) return;
     const body = {
       name: String(new FormData(event.currentTarget).get('name')),
       protocol,
@@ -403,62 +396,66 @@ export function EndpointEditor({
       <form onSubmit={submit} aria-label="Endpoint editor">
         <fieldset disabled={disabled || testing}>
           <legend>{endpoint ? 'Edit endpoint' : 'New endpoint'}</legend>
-          <label>
-            Name <input name="name" required defaultValue={endpoint?.name} />
-          </label>
-          <label>
-            Protocol{' '}
-            <select
-              value={protocol}
-              onChange={(event) =>
-                setProtocol(event.target.value as Endpoint['protocol'])
-              }
-            >
-              <option value="anthropic-messages">Anthropic Messages</option>
-              <option value="openai-compatible">OpenAI-compatible</option>
-            </select>
-          </label>
-          <label>
-            Base address{' '}
-            <input
-              type="url"
-              required
-              value={address}
-              onChange={(event) => addressChanged(event.target.value)}
-            />
-          </label>
-          <label>
-            Credential{' '}
-            <select
-              value={http ? '' : credential}
-              disabled={http}
-              onChange={(event) => setCredential(event.target.value)}
-            >
-              <option value="">No credential</option>
-              {credentials.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          <TextField
+            label="Name"
+            name="name"
+            required
+            defaultValue={endpoint?.name}
+          />
+          <ChoiceField
+            label="Protocol"
+            value={protocol}
+            disabled={disabled || testing}
+            onValueChange={(value) =>
+              setProtocol(value as Endpoint['protocol'])
+            }
+            options={[
+              { value: 'anthropic-messages', label: 'Anthropic Messages' },
+              { value: 'openai-compatible', label: 'OpenAI-compatible' },
+            ]}
+          />
+          <TextField
+            label="Base address"
+            type="url"
+            required
+            value={address}
+            onChange={(event) => addressChanged(event.target.value)}
+          />
+          <ChoiceField
+            label="Credential"
+            value={http || !credential ? 'none' : credential}
+            disabled={disabled || testing || http}
+            onValueChange={(value) =>
+              setCredential(value === 'none' ? '' : value)
+            }
+            options={[
+              { value: 'none', label: 'No credential' },
+              ...credentials.map((item) => ({
+                value: item.id,
+                label: item.name,
+              })),
+            ]}
+          />
           {http && (
-            <label>
-              <input
-                type="checkbox"
+            <>
+              <p>
+                Calls to this local server are not encrypted. Use literal
+                127.0.0.1 or [::1] and no key.
+              </p>
+              <CheckField
+                label="Allow unencrypted loopback"
                 required
                 checked={acknowledged}
-                onChange={(event) => setAcknowledged(event.target.checked)}
+                onCheckedChange={setAcknowledged}
+                disabled={disabled || testing}
               />
-              Calls to this local server are not encrypted. Use literal
-              127.0.0.1 or [::1] and no key.
-            </label>
+            </>
           )}
-          <button>Save endpoint</button>
+          <Button type="submit">Save endpoint</Button>
         </fieldset>
       </form>
       {endpoint && (
-        <button
+        <Button
           type="button"
           disabled={disabled || testing}
           onClick={() => {
@@ -476,7 +473,7 @@ export function EndpointEditor({
           }}
         >
           Test saved endpoint
-        </button>
+        </Button>
       )}
       {test && (
         <div role="status">
@@ -605,30 +602,25 @@ export function CredentialEditor({
             · {credential.check.status}
           </p>
         )}
-        <label>
-          Credential name{' '}
-          <input
-            ref={nameInput}
-            name="name"
-            required
-            defaultValue={credential?.name}
-            readOnly={!!replay}
-          />
-        </label>
-        <label>
-          {credential ? 'Replacement key' : 'Provider key'}
-          <input
-            ref={secretInput}
-            type="password"
-            autoComplete="off"
-            spellCheck={false}
-            required={!credential || !!replay?.hasKey}
-            disabled={!!replay && !replay.hasKey}
-          />
-        </label>
-        <button>{replay ? 'Replay credential save' : 'Save credential'}</button>
+        <TextField
+          label="Credential name"
+          ref={nameInput}
+          name="name"
+          required
+          defaultValue={credential?.name}
+          readOnly={!!replay}
+        />
+        <SecretField
+          label={credential ? 'Replacement key' : 'Provider key'}
+          ref={secretInput}
+          required={!credential || !!replay?.hasKey}
+          disabled={busy || (!!replay && !replay.hasKey)}
+        />
+        <Button type="submit">
+          {replay ? 'Replay credential save' : 'Save credential'}
+        </Button>
         {replay && (
-          <button
+          <Button
             type="button"
             onClick={() => {
               setReplay(undefined);
@@ -636,7 +628,7 @@ export function CredentialEditor({
             }}
           >
             Start a new save
-          </button>
+          </Button>
         )}
         <p role="status">{busy ? 'Saving credential…' : message}</p>
       </fieldset>

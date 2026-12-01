@@ -91,3 +91,18 @@ export {
   ViewsColumn,
   ViewsRegion,
 } from './components/shell.tsx';
+
+export {
+  SettingsPage,
+  SettingsControl,
+  ChoiceField,
+  CheckField,
+  FieldNote,
+  DataTable,
+  Checklist,
+  ChecklistStep,
+  CodeExcerpt,
+} from './components/settings.tsx';
+export type { FieldFeedback } from './components/settings.tsx';
+export { ThemeScope, accentNames } from './tokens/theme-scope.tsx';
+export { Confirmation } from './components/overlays.tsx';

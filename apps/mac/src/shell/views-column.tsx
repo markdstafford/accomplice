@@ -110,7 +110,7 @@ export function useViewsColumn({
       setPeek(false);
   }, [mode, dragging]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     let outsideTimer: ReturnType<typeof setTimeout> | undefined;
     function keydown(event: KeyboardEvent) {
       if (modal || activeModal()) return;

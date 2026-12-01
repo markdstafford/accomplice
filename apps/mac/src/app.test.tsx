@@ -4,6 +4,12 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { QueryClient } from '@tanstack/react-query';
 import { slackCreateAppUrl, type Source } from '@accomplice/contract';
+import {
+  endpoint,
+  language,
+  embedding,
+  anotherSpace,
+} from './settings/ai.test-support.js';
 import { App } from './app.js';
 import { ScratchList } from './live/scratch-list.js';
 import type { ViewPresentation } from './live/use-live-view.js';
@@ -32,6 +38,22 @@ let root: Root | undefined;
 let host: HTMLDivElement;
 let media: EventTarget & { matches: boolean };
 let animate: ReturnType<typeof vi.fn>;
+const combo = (label: string) =>
+  document.querySelector<HTMLButtonElement>(
+    `[role="combobox"][aria-label="${label}"]`,
+  )!;
+async function chooseOption(label: string, option: string) {
+  const trigger = combo(label);
+  act(() => trigger.focus());
+  await press('Enter', trigger);
+  await tick(16);
+  const choice = options().find(
+    (node) => node.textContent === option,
+  ) as HTMLElement;
+  expect(choice, option).toBeDefined();
+  await press('Enter', choice);
+  await tick(25);
+}
 const tick = (ms = 0) =>
   act(async () => {
     await vi.advanceTimersByTimeAsync(ms);
@@ -40,7 +62,8 @@ const options = () => [...document.querySelectorAll('[role="option"]')];
 const count = () => document.querySelector('[aria-label="Item count"]');
 const list = () => document.querySelector<HTMLElement>('[role="listbox"]')!;
 const selection = () =>
-  document.querySelector('[aria-selected="true"]')?.textContent;
+  document.querySelector('[aria-selected="true"]:not([hidden] *)')?.textContent;
+const settingsPage = () => document.querySelector('.ac-ui-settings')!;
 const motionLabels: Record<string, string> = {
   slide: 'Slide',
   lift: 'Lift',
@@ -70,7 +93,19 @@ beforeEach(() => {
   vi.stubGlobal('innerWidth', 1280);
   media = Object.assign(new EventTarget(), { matches: false });
   vi.stubGlobal('matchMedia', () => media);
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
   animate = vi.fn(() => ({ cancel: vi.fn(), finished: new Promise(() => {}) }));
+  Object.defineProperty(Element.prototype, 'scrollIntoView', {
+    value: vi.fn(),
+    configurable: true,
+  });
   Object.defineProperty(Element.prototype, 'animate', {
     value: animate,
     configurable: true,
@@ -86,6 +121,7 @@ afterEach(async () => {
   root = undefined;
   host.remove();
   Reflect.deleteProperty(Element.prototype, 'animate');
+  Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
@@ -200,9 +236,7 @@ test('deliberately unconfigured composition without transport fails closed but s
   await act(async () => {
     button('Appearance').click();
   });
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-    'Appearance',
-  );
+  expect(settingsPage()?.textContent).toContain('Appearance');
   expect(radio('slide').matches(':disabled')).toBe(true);
   expect(service.info).not.toHaveBeenCalled();
   expect(service.start).not.toHaveBeenCalled();
@@ -466,7 +500,7 @@ test('native Appearance event supports optimistic save, rollback, Retry identity
   );
   expect(checked('lift')).toBe(true);
   await act(async () => {
-    button('Done').click();
+    button('Back to app').click();
   });
   await tick(1);
   expect(document.querySelector('[role="dialog"]')).toBeNull();
@@ -495,7 +529,7 @@ test.each(['close and reopen', 'reselect the saved choice'])(
 
     if (action === 'close and reopen') {
       await act(async () => {
-        button('Done').click();
+        button('Back to app').click();
       });
       expect(document.querySelector('[role="dialog"]')).toBeNull();
       await act(async () => {
@@ -577,21 +611,18 @@ test('Reduce Motion cancels active translation and does not overwrite a service-
   await act(async () => {
     button('Appearance').click();
   });
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-    'Accomplice uses Calm',
-  );
+  expect(settingsPage()?.textContent).toContain('Accomplice uses Calm');
   expect(checked('lift')).toBe(true);
   expect(
     document.querySelector('[role="combobox"][aria-label="Speed"]')
       ?.textContent,
   ).toContain('Brisk');
-  const tint = document.querySelector('.ac-ui-row-tint');
   animate.mockClear();
   await act(async () => {
     media.matches = false;
     media.dispatchEvent(new Event('change'));
   });
-  expect(tint?.isConnected).toBe(false);
+  expect(document.querySelector('.ac-ui-row-tint')).toBeNull();
   expect(animate).not.toHaveBeenCalled();
   await send(
     service,
@@ -604,6 +635,21 @@ test('Reduce Motion cancels active translation and does not overwrite a service-
       position: 4,
     },
     caught(4),
+  );
+  expect(animate).not.toHaveBeenCalled();
+  await click('Back to app');
+  expect(animate).not.toHaveBeenCalled();
+  await send(
+    service,
+    {
+      type: 'moved',
+      viewId: 'scratch',
+      itemRef: ref('c'),
+      index: 0,
+      fields: { rank: -3 },
+      position: 5,
+    },
+    caught(5),
   );
   expect(animate.mock.calls[0]?.[1]).toMatchObject({ duration: 750 });
   expect(
@@ -902,83 +948,7 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
   const cache = createClientCache();
   const baseFetch = service.fetch;
   const credentials: unknown[] = [];
-  const endpoint = {
-    id: 'anthropic-default',
-    name: 'Anthropic',
-    protocol: 'anthropic-messages',
-    baseAddress: 'https://api.anthropic.com',
-    credentialId: null,
-    allowInsecureLoopback: false,
-    version: 1,
-    check: { status: 'missing', reason: 'missing-credential', checkedAt: null },
-  };
-  const language = {
-    id: 'fast',
-    kind: 'language',
-    current: {
-      id: 'fast:1',
-      profileId: 'fast',
-      revisionNumber: 1,
-      name: 'Fast',
-      createdAtMs: 0,
-      model: 'claude-haiku-4-5-20251001',
-      settings: {},
-      target: {
-        kind: 'remote',
-        endpointId: endpoint.id,
-        protocol: endpoint.protocol,
-        baseAddress: endpoint.baseAddress,
-        credentialId: null,
-        allowInsecureLoopback: false,
-      },
-    },
-    check: {
-      status: 'needs-setup',
-      reason: 'missing-credential',
-      checkedAt: null,
-      modelVerified: false,
-    },
-  };
-  const embedding = {
-    id: 'local',
-    kind: 'embedding',
-    current: {
-      id: 'local:1',
-      profileId: 'local',
-      revisionNumber: 1,
-      name: 'Local',
-      createdAtMs: 0,
-      model: 'Qwen',
-      target: {
-        kind: 'local',
-        runtime: 'node-llama-cpp',
-        fileName: 'model.gguf',
-        checksum: 'owner-pending-checksum',
-      },
-      settings: {
-        dimension: 1024,
-        unitRecipeId: 'unit:v1',
-        topicRecipeId: 'topic:v1',
-      },
-    },
-    check: {
-      status: 'invalid',
-      reason: 'runtime-unavailable',
-      checkedAt: null,
-      modelVerified: false,
-    },
-  };
-  const anotherSpace = {
-    ...embedding,
-    id: 'alternate',
-    current: {
-      ...embedding.current,
-      id: 'alternate:1',
-      profileId: 'alternate',
-      name: 'Alternate',
-      settings: { ...embedding.current.settings, dimension: 512 },
-    },
-  };
+  const newProfiles: unknown[] = [];
   let ready = false;
   let embeddingWrites = 0;
   let statusRequests = 0;
@@ -1016,6 +986,10 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
           },
         ],
       });
+    if (path === '/v1/ai/profiles' && init.method === 'POST') {
+      newProfiles.push(JSON.parse(String(init.body)));
+      return json(language, 201);
+    }
     if (path === '/v1/ai/profiles')
       return json({ items: [language, embedding, anotherSpace] });
     if (path === '/v1/ai/endpoints') return json({ items: [endpoint] });
@@ -1130,7 +1104,7 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
   await act(() => button('AI').click());
   await tick(25);
   expect(
-    document.querySelector('[aria-label="Task routes"]')?.children,
+    document.querySelector('[aria-label="Task routes"] tbody')?.children,
   ).toHaveLength(7);
   expect(document.body.textContent).toContain('6 AI routes need setup.');
   expect(document.body.textContent).toContain(
@@ -1149,10 +1123,32 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
   expect(statusRequests).toBeGreaterThan(1);
   expect(document.body.textContent).toContain('Embedding status unavailable.');
   expect(
-    document.querySelector('[aria-label="Task routes"]')?.children,
+    document.querySelector('[aria-label="Task routes"] tbody')?.children,
   ).toHaveLength(7);
   await press('ArrowRight', button('Routing'));
   expect(document.activeElement).toBe(button('Profiles'));
+  await click('Add profile');
+  const profileForm = document.querySelector<HTMLFormElement>(
+    'form[aria-label="Profile editor"]',
+  )!;
+  profileForm.querySelector<HTMLInputElement>('input[name="name"]')!.value =
+    'Invented draft';
+  profileForm.querySelector<HTMLInputElement>('input[name="model"]')!.value =
+    'invented-model';
+  await chooseOption('Endpoint', 'Anthropic');
+  await chooseOption('Effort', 'high');
+  await click('Adaptive thinking');
+  expect(newProfiles).toHaveLength(0);
+  await click('Save profile');
+  expect(newProfiles).toEqual([
+    {
+      name: 'Invented draft',
+      kind: 'language',
+      model: 'invented-model',
+      target: { kind: 'remote', endpointId: endpoint.id },
+      settings: { effort: 'high', thinking: 'adaptive' },
+    },
+  ]);
   await press('ArrowRight', button('Profiles'));
   await act(() => button('Anthropic').click());
   await act(async () => {
@@ -1199,22 +1195,16 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
   expect(password.value).toBe('');
   expect(identities).toHaveLength(2);
   expect(identities[0]).toBe(identities[1]);
+  password.value = key;
   await act(() => button('Routing').click());
+  expect(password.isConnected).toBe(false);
+  expect(password.value).toBe('');
   expect(document.body.textContent).not.toContain('AI routes need setup');
   expect(document.body.textContent).toContain(
     'local embedding runtime is not available',
   );
-  const embeddingSelect = () =>
-    document.querySelector<HTMLSelectElement>(
-      '[aria-label="Embedding profile"]',
-    )!;
-  const requestChange = () =>
-    act(async () => {
-      embeddingSelect().focus();
-      embeddingSelect().value = 'alternate';
-      embeddingSelect().dispatchEvent(new Event('change', { bubbles: true }));
-      await vi.advanceTimersByTimeAsync(25);
-    });
+  const embeddingSelect = () => combo('Embedding profile');
+  const requestChange = () => chooseOption('Embedding profile', 'Alternate');
   await requestChange();
   expect(document.body.textContent).toContain('Start a new embedding space?');
   await act(async () => {
@@ -1222,7 +1212,7 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
     await vi.advanceTimersByTimeAsync(25);
   });
   expect(document.body.textContent).toContain('Review the current values');
-  expect(embeddingSelect().value).toBe('local');
+  expect(embeddingSelect().textContent).toContain('Local');
   expect(embeddingWrites).toBe(2);
   await requestChange();
   expect(embeddingWrites).toBe(3);
@@ -1237,9 +1227,7 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
   expect(table?.textContent).toContain('No per-call charge');
   expect(table?.textContent).toContain('Not reported');
   await act(() => button('Appearance').click());
-  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-    'Row motion',
-  );
+  expect(settingsPage()?.textContent).toContain('Row motion');
 });
 
 const slackGuide = {
@@ -1290,7 +1278,7 @@ async function showSources(service: Fixture) {
   await act(async () => {
     service.menu?.();
   });
-  await click('Sources');
+  expect(document.activeElement?.textContent).toBe('Settings › Sources');
 }
 
 test('a Scratch catch-up does not cancel an in-flight Sources action or leave it pending', async () => {
@@ -1308,9 +1296,10 @@ test('a Scratch catch-up does not cancel an in-flight Sources action or leave it
   expect(list()).toBeNull();
   await showSources(service);
   await click('Slack');
+  await click('I already have both tokens');
   copyPair();
   await click('Check and save');
-  const dialog = document.querySelector('[role="dialog"]')!;
+  const dialog = settingsPage();
   const submission = service.calls.find(({ url }) =>
     url.pathname.endsWith('/tokens'),
   )!;
@@ -1361,7 +1350,7 @@ test('Slack setup gives three steps, explains permissions, clears the form and s
     await showSources(service);
     expect(document.body.textContent).toContain('Add source');
     await click('Slack');
-    const dialog = document.querySelector('[role=dialog]')!;
+    const dialog = settingsPage();
     expect(dialog.textContent).toContain('Create your Slack app');
     expect(dialog.textContent).toContain('Install it and copy your user token');
     expect(dialog.textContent).toContain('connections:write');
@@ -1371,6 +1360,12 @@ test('Slack setup gives three steps, explains permissions, clears the form and s
     await click('Copy manifest');
     expect(copy).toHaveBeenCalledWith(slackGuide.manifest);
     expect(dialog.textContent).toContain('Manifest copied.');
+    expect(dialog.textContent).not.toContain('Done locally');
+    await click('Mark app creation done');
+    await click('Mark installation done');
+    expect(dialog.querySelectorAll('[data-complete="true"]')).toHaveLength(2);
+    expect(submissions).toBe(0);
+    await click('I already have both tokens');
     copyPair();
     await click('Check and save');
     expect(passwordFields().map((field) => field.value)).toEqual(['', '']);
@@ -1392,6 +1387,7 @@ test('Slack setup gives three steps, explains permissions, clears the form and s
       'reinstall the app with the current manifest (missing: search:read)',
     );
     expect(passwordFields().map((field) => field.value)).toEqual(['', '']);
+    await click('I already have both tokens');
     copyPair();
     await click('Check and save');
     expect(dialog.textContent).toContain('Connected as Priya in Acme');
@@ -1437,6 +1433,7 @@ test('Settings clears an abandoned or offline setup and retries an uncertain sub
   await click('Back to Sources');
   await click('Slack');
   expect(passwordFields().map((field) => field.value)).toEqual(['', '']);
+  await click('I already have both tokens');
   copyPair();
   await click('Check and save');
   expect(sequence.at(-1)).toBe('list');
@@ -1500,7 +1497,7 @@ test('refreshes independent coverage, rate delay and revocation, confirms discon
   };
   await mount(service);
   await showSources(service);
-  const dialog = document.querySelector('[role=dialog]')!;
+  const dialog = settingsPage();
   source.health.live = { status: 'current', since: 1 };
   source.health.history = {
     status: 'loading',
@@ -1562,7 +1559,7 @@ test('refreshes independent coverage, rate delay and revocation, confirms discon
   await click('Forget setup');
   await click('Confirm forget setup');
   expect(dialog.textContent).toContain('Add source');
-  await click('Done');
+  await click('Back to app');
   const reads = () =>
     service.calls.filter(({ url }) => url.pathname.startsWith('/v1/sources'))
       .length;
@@ -1588,7 +1585,7 @@ test('shows scoped Slack history, separates rate waits, and does not claim live 
   service.sources = () => json({ sources: [row] });
   await mount(service);
   await showSources(service);
-  const dialog = document.querySelector('[role=dialog]')!;
+  const dialog = settingsPage();
   expect(dialog.textContent).toContain('Loading: 0 places');
   expect(dialog.textContent).toContain(
     'Slack limited how often history can be read.',
@@ -1642,7 +1639,7 @@ test('Sources separates a new Slack place check, the global hold, and settled li
   service.sources = () => json({ sources: [source] });
   await mount(service);
   await showSources(service);
-  const dialog = document.querySelector('[role=dialog]')!;
+  const dialog = settingsPage();
   source.health.conversationCheckPending = true;
   await tick(5000);
   expect(dialog.textContent).toContain('Live since');
@@ -1679,7 +1676,9 @@ test('Sources separates a new Slack place check, the global hold, and settled li
 });
 
 const toolbarButton = (name: string) =>
-  host.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
+  host.querySelector<HTMLButtonElement>(
+    `button[aria-label="${name}"]:not([hidden] *)`,
+  )!;
 const column = () => host.querySelector<HTMLElement>('[data-mode]');
 const preview = () => host.querySelector<HTMLElement>('[aria-label="Preview"]');
 const heading = () => host.querySelector('h1')!;
@@ -1784,12 +1783,10 @@ test('nonmodal overlay yields its focus to Tab or a clicked control, and handles
     appSettings.focus();
     appSettings.click();
   });
-  expect(document.querySelector('[aria-modal="true"]')?.textContent).toContain(
-    'Settings',
-  );
+  expect(settingsPage()?.textContent).toContain('Settings › Sources');
   expect(column()).toBeNull();
   expect(toolbarButton('App settings')).toBeNull();
-  await click('Done');
+  await click('Back to app');
   await tick(1);
   expect(document.activeElement).toBe(toolbarButton('App settings'));
 
@@ -1886,7 +1883,7 @@ test('splitter ranges, arrows, and reset preserve the view-keyed share through s
   expect(read(handle())).toBe(820);
 
   act(() => toolbarButton('App settings').click());
-  await click('Done');
+  await click('Back to app');
   await tick(1);
   expect(read(handle())).toBe(820);
   await press('Enter', handle());
@@ -2072,8 +2069,8 @@ test.each([true, false])(
     await click('Open Sources');
     await tick(1);
     const title = document.activeElement!;
-    expect(title.textContent).toBe('Sources');
-    expect(title.closest('[aria-modal="true"]')).not.toBeNull();
+    expect(title.textContent).toBe('Settings › Sources');
+    expect(title.closest('.ac-ui-settings')).toBe(settingsPage());
     expect(toolbarButton('Source warning')).toBeNull();
     expect(toolbarButton('App settings')).toBeNull();
     expect(button('Open Sources')).toBeUndefined();
@@ -2082,7 +2079,7 @@ test.each([true, false])(
     await tick(30_000);
     expect(sourceReads(service)).toHaveLength(before + 6);
     expect(document.activeElement).toBe(title);
-    await click('Done');
+    await click('Back to app');
     await tick(1);
     expect(sourceReads(service)).toHaveLength(before + 7);
     expect(document.activeElement).toBe(
@@ -2253,12 +2250,12 @@ test('stacking after a deliberate blur does not focus the list; the menu restore
   act(() => settings.focus());
   await act(async () => service.menu?.());
   expect(settings.isConnected).toBe(false);
-  await click('Done');
+  await click('Back to app');
   await tick(1);
   expect(document.activeElement).toBe(toolbarButton('App settings'));
 });
 
-test('the Views shortcut ignores editable targets and Escape closes only the active modal over an overlay', async () => {
+test('the Views shortcut ignores editable targets and Escape closes only the active Settings page over an overlay', async () => {
   const service = new Fixture();
   resize(900);
   await mount(service);
@@ -2273,7 +2270,7 @@ test('the Views shortcut ignores editable targets and Escape closes only the act
   await press('[', toolbarButton('Views'));
   const browse = button('Browse all conversations');
   await act(async () => service.menu?.());
-  const done = button('Done');
+  const done = button('Back to app');
   await press('Escape', done);
   await tick(1);
   expect(document.querySelector('[aria-modal="true"]')).toBeNull();
@@ -2313,4 +2310,122 @@ test('Escape dismisses the source popover before the peek under it', async () =>
   await press('Escape', warning);
   expect(column()).toBeNull();
   expect(document.activeElement).toBe(warning);
+});
+
+test.each(['toolbar', 'native'])(
+  '%s Settings entry hands off one source reader and native re-entry leaves it alone',
+  async (from) => {
+    const service = new Fixture();
+    const polling = deferred<Response>();
+    let hold = true;
+    service.sources = () => (hold ? polling.promise : json({ sources: [] }));
+    await mount(service);
+    await send(service, caught(1));
+    const initial = sourceReads(service)[0]!;
+    const invoker = toolbarButton('App settings');
+    hold = false;
+    act(() => invoker.focus());
+    await act(async () =>
+      from === 'toolbar' ? invoker.click() : service.menu?.(),
+    );
+    expect(initial.init.signal?.aborted).toBe(true);
+    expect(sourceReads(service)).toHaveLength(2);
+    expect(document.activeElement?.textContent).toBe('Settings › Sources');
+    expect(button('Sources').getAttribute('aria-current')).toBe('page');
+    await tick(3000);
+    await act(async () => service.menu?.());
+    expect(sourceReads(service)).toHaveLength(2);
+    await tick(2000);
+    expect(sourceReads(service)).toHaveLength(3);
+    const configReads = () =>
+      service.calls.filter(({ url }) => url.pathname === '/v1/config/ui');
+    expect(configReads()).toHaveLength(1);
+    const beforeKeyboard = service.calls.length;
+    await click('Keyboard');
+    expect(document.activeElement?.textContent).toBe('Settings › Keyboard');
+    expect(
+      service.calls.slice(beforeKeyboard).map(({ url }) => url.pathname),
+    ).toEqual(['/v1/sources']);
+    const keyboardCalls = service.calls.length;
+    await act(async () => service.menu?.());
+    expect(document.activeElement?.textContent).toBe('Settings › Keyboard');
+    expect(service.calls).toHaveLength(keyboardCalls);
+    await click('Appearance');
+    expect(configReads()).toHaveLength(2);
+    await click('AI');
+    expect(configReads()).toHaveLength(2);
+    await click('Appearance');
+    expect(configReads()).toHaveLength(2);
+    await press('Escape', document.activeElement as HTMLElement);
+    expect(settingsPage()).toBeNull();
+    expect(document.activeElement).toBe(toolbarButton('App settings'));
+    expect(service.streams).toHaveLength(1);
+  },
+);
+
+test('appearance applies confirmed settings to the mounted shell and survives section switches', async () => {
+  const service = new Fixture();
+  const record = (key: string, value: string) => ({
+    namespace: 'ui',
+    key,
+    value,
+    revision: 1,
+    updatedAtMs: 0,
+  });
+  const saved = [
+    record('accent', 'teal'),
+    record('typeface', 'system'),
+    record('density', 'regular'),
+  ];
+  service.readMotion = () => json({ namespace: 'ui', records: saved });
+  const resolving = deferred<Response>();
+  service.saveAppearance = () => resolving.promise;
+  await mount(service);
+  await send(service, caught(1));
+  const theme = host.querySelector<HTMLElement>('.ac-ui-theme-scope')!;
+  expect(theme.dataset.uiTheme).toBe('light');
+  expect(theme.dataset.uiFont).toBe('system');
+  expect(theme.dataset.uiDensity).toBe('regular');
+  const lightAccent = theme.style.getPropertyValue('--color-accent');
+  await act(() => {
+    media.matches = true;
+    media.dispatchEvent(new Event('change'));
+  });
+  expect(theme.dataset.uiTheme).toBe('dark');
+  expect(theme.style.getPropertyValue('--color-accent')).not.toBe(lightAccent);
+  await act(async () => service.menu?.());
+  await click('Appearance');
+  expect(settingsPage().querySelector('.ac-ui-field-saved')).toBeNull();
+  await chooseOption('Theme mode', 'Light');
+  expect(combo('Theme mode').disabled).toBe(true);
+  expect(combo('Accent').disabled).toBe(false);
+  expect(theme.dataset.uiTheme).toBe('dark');
+  await click('Keyboard');
+  await click('Appearance');
+  expect(combo('Theme mode').disabled).toBe(true);
+  await act(async () => resolving.resolve(json(record('themeMode', 'light'))));
+  expect(combo('Theme mode').textContent).toBe('Light');
+  expect(theme.dataset.uiTheme).toBe('light');
+  expect(settingsPage().querySelector('.ac-ui-field-saved')?.textContent).toBe(
+    'Saved',
+  );
+  await act(() => {
+    media.matches = false;
+    media.dispatchEvent(new Event('change'));
+    media.matches = true;
+    media.dispatchEvent(new Event('change'));
+  });
+  expect(theme.dataset.uiTheme).toBe('light');
+  await click('Keyboard');
+  await click('Appearance');
+  expect(settingsPage().querySelector('.ac-ui-field-saved')).toBeNull();
+  await press('Enter', combo('Accent'));
+  await tick(16);
+  await press('Escape', document.activeElement as HTMLElement);
+  expect(settingsPage()).not.toBeNull();
+  await press('Escape', combo('Accent'));
+  expect(settingsPage()).toBeNull();
+  expect(
+    service.calls.filter(({ init }) => init.method === 'PUT'),
+  ).toHaveLength(1);
 });

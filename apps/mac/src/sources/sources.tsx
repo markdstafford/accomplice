@@ -5,7 +5,6 @@ import {
   useRef,
   useState,
   type FormEvent,
-  type RefObject,
 } from 'react';
 import {
   accessGuidance,
@@ -15,6 +14,23 @@ import {
   type SourceHealth,
 } from '@accomplice/contract';
 import { ApiError, type RestClient } from '@accomplice/sdk';
+import {
+  Button,
+  Checklist,
+  ChecklistStep,
+  CodeExcerpt,
+  Confirmation,
+  SecretField,
+} from '@accomplice/ui';
+import { focusAvailable } from '../shell/focus.js';
+
+function issueStepFor(issue: AccessIssue) {
+  if (issue.code === 'missing-scopes' && issue.credentialRole !== 'app')
+    return 1;
+  if (issue.code === 'wrong-token-type' && issue.credentialRole !== 'app')
+    return 2;
+  return 3;
+}
 
 const date = (value: number) => new Date(value).toLocaleString();
 
@@ -120,12 +136,10 @@ type Screen =
 export function Sources({
   client,
   openSlack,
-  headingRef,
   onSourceHealth,
 }: {
   client: RestClient;
   openSlack: () => Promise<void>;
-  headingRef?: RefObject<HTMLHeadingElement | null>;
   onSourceHealth?: (source: Source | undefined) => void;
 }) {
   const [rows, setRows] = useState<Source[]>();
@@ -141,8 +155,15 @@ export function Sources({
   const running = useRef(false);
   const read = useRef(0);
   const uncertain = useRef<string | undefined>(undefined);
-  const localHeading = useRef<HTMLHeadingElement>(null);
-  const heading = headingRef ?? localHeading;
+  const heading = useRef<HTMLHeadingElement>(null);
+  const setupHeading = useRef<HTMLHeadingElement>(null);
+  const stepFocus = useRef<HTMLHeadingElement>(null);
+  const focusStep = useRef(false);
+  const focusScreen = useRef(false);
+  const confirmInvoker = useRef<HTMLButtonElement | null>(null);
+  const [openStep, setOpenStep] = useState<number>();
+  const [currentStep, setCurrentStep] = useState(1);
+  const [completed, setCompleted] = useState<number[]>([]);
   const user = useRef<HTMLInputElement>(null);
   const app = useRef<HTMLInputElement>(null);
   const healthObserver = useRef(onSourceHealth);
@@ -195,11 +216,23 @@ export function Sources({
       lifetime.current = null;
     };
   }, [refresh]);
-  useEffect(() => {
-    heading.current?.focus();
-  }, [heading, screen.kind]);
+  useLayoutEffect(() => {
+    if (focusScreen.current)
+      focusAvailable(
+        screen.kind === 'form' ? setupHeading.current : heading.current,
+      );
+    if (focusStep.current) focusAvailable(stepFocus.current);
+    focusScreen.current = focusStep.current = false;
+  });
 
   function go(next: Screen) {
+    if (next.kind === 'form') {
+      setCompleted([]);
+      setCurrentStep(1);
+      setOpenStep(1);
+    }
+    if (next.kind === 'form' || screen.kind === 'form')
+      focusScreen.current = true;
     setScreen(next);
     setMessage('');
     setIssue(undefined);
@@ -287,10 +320,12 @@ export function Sources({
           setMessage('Slack access verified.');
         } else if (result.outcome === 'needs-attention') {
           setIssue(result.issue);
+          visit(issueStepFor(result.issue));
           setMessage('');
         } else {
           setRetryAt(result.notice.retryAt);
           setNeedsRetry(true);
+          visit(3);
           setMessage("Couldn't check Slack access. Please try again.");
         }
       } catch (error) {
@@ -369,12 +404,16 @@ export function Sources({
   const validationDelayed =
     (source?.health.validationNotice?.retryAt ?? 0) > now;
   const guidance = issue && accessGuidance(issue);
-  const issueStep =
-    issue?.code === 'missing-scopes' && issue.credentialRole !== 'app'
-      ? 1
-      : issue?.code === 'wrong-token-type' && issue.credentialRole !== 'app'
-        ? 2
-        : 3;
+  const issueStep = issue && issueStepFor(issue);
+  function visit(step: number) {
+    focusStep.current = true;
+    setCurrentStep(step);
+    setOpenStep(step);
+  }
+  function markDone(step: number) {
+    setCompleted((done) => (done.includes(step) ? done : [...done, step]));
+    visit(step + 1);
+  }
   const issueMessage = guidance && (
     <p role="status">
       Needs your attention: {guidance.reason}. {guidance.action}
@@ -390,13 +429,7 @@ export function Sources({
   return (
     <section aria-label="Sources">
       <h2 ref={heading} tabIndex={-1}>
-        {screen.kind === 'list'
-          ? 'Sources'
-          : screen.kind === 'form'
-            ? 'Set up Slack'
-            : screen.kind === 'forget'
-              ? 'Forget Slack setup?'
-              : 'Disconnect Slack?'}
+        Connected sources
       </h2>
       {offline && (
         <p role="status">
@@ -405,8 +438,7 @@ export function Sources({
             : 'Loading sources…'}
         </p>
       )}
-      {screen.kind === 'list' &&
-        !offline &&
+      {!offline &&
         (source ? (
           <>
             <h3>Slack</h3>
@@ -424,59 +456,86 @@ export function Sources({
                 {visibleDelay.reason} Next check: {date(visibleDelay.retryAt)}.
               </p>
             )}
-            {source.status === 'connected' ? (
-              <>
-                <button
-                  disabled={pending || validationDelayed}
-                  onClick={() => change('recheck', source)}
-                >
-                  Recheck
-                </button>
-                {source.canReplaceCredentials && (
-                  <button disabled={pending} onClick={() => start(source)}>
-                    Replace credentials
-                  </button>
-                )}
-                <button
-                  disabled={pending}
-                  onClick={() => go({ kind: 'disconnect', source })}
-                >
-                  Disconnect
-                </button>
-              </>
-            ) : (
-              <>
-                <button disabled={pending} onClick={() => start(source)}>
-                  Reconnect
-                </button>
-                {source.canForgetSetup && (
-                  <button
-                    disabled={pending}
-                    onClick={() => go({ kind: 'forget', source })}
+            {screen.kind !== 'form' &&
+              (source.status === 'connected' ? (
+                <>
+                  <Button
+                    disabled={pending || validationDelayed}
+                    onClick={() => change('recheck', source)}
                   >
-                    Forget setup
-                  </button>
-                )}
-              </>
-            )}
+                    Recheck
+                  </Button>
+                  {source.canReplaceCredentials && (
+                    <Button disabled={pending} onClick={() => start(source)}>
+                      Replace credentials
+                    </Button>
+                  )}
+                  <Button
+                    disabled={pending}
+                    onClick={(event) => {
+                      confirmInvoker.current = event.currentTarget;
+                      go({ kind: 'disconnect', source });
+                    }}
+                  >
+                    Disconnect
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button disabled={pending} onClick={() => start(source)}>
+                    Reconnect
+                  </Button>
+                  {source.canForgetSetup && (
+                    <Button
+                      disabled={pending}
+                      onClick={(event) => {
+                        confirmInvoker.current = event.currentTarget;
+                        go({ kind: 'forget', source });
+                      }}
+                    >
+                      Forget setup
+                    </Button>
+                  )}
+                </>
+              ))}
           </>
         ) : (
-          <fieldset disabled={pending}>
-            <legend>Add source</legend>
-            <button onClick={() => start()}>Slack</button>
-          </fieldset>
+          screen.kind !== 'form' && (
+            <fieldset disabled={pending}>
+              <legend>Add source</legend>
+              <Button onClick={() => start()}>Slack</Button>
+            </fieldset>
+          )
         ))}
       {screen.kind === 'form' && (
         <>
-          <ol>
-            <li>
-              <h3>Create your Slack app</h3>
+          <h2 ref={setupHeading} tabIndex={-1}>
+            Set up Slack
+          </h2>
+          <p>
+            Follow the steps in Slack. We only verify your connection after you
+            submit both tokens.
+          </p>
+          <Button disabled={pending} onClick={() => visit(3)}>
+            I already have both tokens
+          </Button>
+          <Checklist>
+            <ChecklistStep
+              title="Create your Slack app"
+              current={currentStep === 1}
+              complete={completed.includes(1)}
+              open={openStep === 1}
+              toggle={() =>
+                openStep === 1 ? setOpenStep(undefined) : visit(1)
+              }
+              headingRef={openStep === 1 ? stepFocus : undefined}
+            >
               <p>
                 This internal app is for your account only. Don’t share it with
                 coworkers. Your workspace admin may need to approve it. Choose
                 “From an app manifest” in Slack and paste this manifest.
               </p>
-              <button
+              <Button
                 disabled={pending}
                 onClick={() =>
                   void run('Opening Slack…', async (life) => {
@@ -487,8 +546,8 @@ export function Sources({
                 }
               >
                 Open Slack to create app
-              </button>
-              <button
+              </Button>
+              <Button
                 disabled={pending}
                 onClick={() =>
                   void run('Copying manifest…', async (life) => {
@@ -498,7 +557,7 @@ export function Sources({
                 }
               >
                 Copy manifest
-              </button>
+              </Button>
               <details>
                 <summary>Manifest and permissions</summary>
                 <ul>
@@ -510,20 +569,42 @@ export function Sources({
                     ),
                   )}
                 </ul>
-                <pre className="slack-manifest">{screen.setup.manifest}</pre>
+                <CodeExcerpt>{screen.setup.manifest}</CodeExcerpt>
               </details>
               {issueStep === 1 && issueMessage}
-            </li>
-            <li>
-              <h3>Install it and copy your user token</h3>
+              <Button disabled={pending} onClick={() => markDone(1)}>
+                Mark app creation done
+              </Button>
+            </ChecklistStep>
+            <ChecklistStep
+              title="Install it and copy your user token"
+              current={currentStep === 2}
+              complete={completed.includes(2)}
+              open={openStep === 2}
+              toggle={() =>
+                openStep === 2 ? setOpenStep(undefined) : visit(2)
+              }
+              headingRef={openStep === 2 ? stepFocus : undefined}
+            >
               <p>
                 Install the app in the intended workspace. In OAuth &amp;
                 Permissions, copy the User OAuth Token, not a bot token.
               </p>
               {issueStep === 2 && issueMessage}
-            </li>
-            <li>
-              <h3>Create the app-level token and enter both tokens</h3>
+              <Button disabled={pending} onClick={() => markDone(2)}>
+                Mark installation done
+              </Button>
+            </ChecklistStep>
+            <ChecklistStep
+              title="Create the app-level token and enter both tokens"
+              current={currentStep === 3}
+              complete={false}
+              open={openStep === 3}
+              toggle={() =>
+                openStep === 3 ? setOpenStep(undefined) : visit(3)
+              }
+              headingRef={openStep === 3 ? stepFocus : undefined}
+            >
               <p>
                 In Basic Information for the same app, create an app-level token
                 with <code>connections:write</code>. This permission opens
@@ -532,31 +613,25 @@ export function Sources({
               <form onSubmit={submit} autoComplete="off">
                 <fieldset disabled={pending || offline || (retryAt ?? 0) > now}>
                   <legend>Slack credentials</legend>
-                  <label>
-                    User OAuth Token{' '}
-                    <input
-                      ref={user}
-                      type="password"
-                      maxLength={4096}
-                      required
-                      autoComplete="off"
-                    />
-                  </label>
-                  <label>
-                    App-level token{' '}
-                    <input
-                      ref={app}
-                      type="password"
-                      maxLength={4096}
-                      required
-                      autoComplete="off"
-                    />
-                  </label>
-                  <button type="submit">
+                  <SecretField
+                    ref={user}
+                    label="User OAuth Token"
+                    maxLength={4096}
+                    required
+                    disabled={pending || offline}
+                  />
+                  <SecretField
+                    ref={app}
+                    label="App-level token"
+                    maxLength={4096}
+                    required
+                    disabled={pending || offline}
+                  />
+                  <Button type="submit">
                     {uncertain.current || needsRetry
                       ? 'Retry check'
                       : 'Check and save'}
-                  </button>
+                  </Button>
                 </fieldset>
               </form>
               {issueStep === 3 && issueMessage}
@@ -565,33 +640,41 @@ export function Sources({
                   Slack limited this check. Try again after {date(retryAt)}.
                 </p>
               )}
-            </li>
-          </ol>
-          <button onClick={() => go({ kind: 'list' })} disabled={pending}>
+            </ChecklistStep>
+          </Checklist>
+          <Button onClick={() => go({ kind: 'list' })} disabled={pending}>
             Back to Sources
-          </button>
+          </Button>
         </>
       )}
-      {(screen.kind === 'disconnect' || screen.kind === 'forget') && (
-        <>
-          <p>
-            {screen.kind === 'disconnect'
-              ? 'Remove the saved Slack credentials from Accomplice? Your Slack app stays installed.'
-              : 'Remove the saved connection details? You can then set up another Slack account.'}
-          </p>
-          <button disabled={pending} onClick={() => go({ kind: 'list' })}>
-            Cancel
-          </button>
-          <button
-            disabled={pending || offline}
-            onClick={() => change(screen.kind, screen.source)}
-          >
-            {screen.kind === 'disconnect'
-              ? 'Confirm disconnect'
-              : 'Confirm forget setup'}
-          </button>
-        </>
-      )}
+      <Confirmation
+        open={screen.kind === 'disconnect' || screen.kind === 'forget'}
+        onOpenChange={(open) => {
+          if (!open && !pending) go({ kind: 'list' });
+        }}
+        title={
+          screen.kind === 'forget' ? 'Forget Slack setup?' : 'Disconnect Slack?'
+        }
+        description={
+          screen.kind === 'forget'
+            ? 'Remove the saved connection details? You can then set up another Slack account.'
+            : 'Remove the saved Slack credentials from Accomplice? Your Slack app stays installed.'
+        }
+        confirmLabel={
+          screen.kind === 'forget'
+            ? 'Confirm forget setup'
+            : 'Confirm disconnect'
+        }
+        disabled={pending || offline}
+        restoreFocus={() => {
+          if (!focusAvailable(confirmInvoker.current))
+            focusAvailable(heading.current);
+        }}
+        confirm={() => {
+          if (screen.kind === 'disconnect' || screen.kind === 'forget')
+            change(screen.kind, screen.source);
+        }}
+      />
       <p role="status">{message}</p>
     </section>
   );

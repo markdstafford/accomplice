@@ -324,6 +324,7 @@ type MessageGroupingChange = {
 };
 
 export type RecordProjectionChange =
+  | { kind: 'history-finished' }
   | ({ kind: Kind; id: string; change: Change } & MessageGroupingChange)
   | { kind: 'reply-collection'; place: RecordIdentity }
   | {
@@ -347,6 +348,18 @@ export type RecordProjectionChange =
       fact: z.output<typeof evidenceInput>;
     };
 export class CommonRecords {
+  readonly #historyPages = new WeakSet<DatabaseTransaction>();
+  /** Heavy projections may batch historical messages behind a durable quiet trigger. */
+  markHistoryPage(tx: DatabaseTransaction): void {
+    this.#historyPages.add(tx);
+  }
+  isHistoryPage(tx: DatabaseTransaction): boolean {
+    return this.#historyPages.has(tx);
+  }
+
+  historyFinished(tx: DatabaseTransaction): void {
+    this.#project(tx, { kind: 'history-finished' });
+  }
   readonly #projections: ((
     tx: DatabaseTransaction,
     change: RecordProjectionChange,
@@ -590,7 +603,7 @@ export class CommonRecords {
         if (
           authoritative &&
           !prior!.deleted &&
-          canReadPlace(tx.db, msg.place, viewer)
+          getPlaceAccess(tx.db, msg.place, viewer)?.visible === true
         )
           this.#provenance(
             tx,
@@ -723,7 +736,7 @@ export class CommonRecords {
           deleted ? 'deleted' : prior ? 'edited' : 'new',
           now,
           msg.place,
-          canReadPlace(tx.db, msg.place, viewer),
+          getPlaceAccess(tx.db, msg.place, viewer)?.visible === true,
           inferred,
           {
             removedReferences: priorRefs
@@ -747,7 +760,7 @@ export class CommonRecords {
         same &&
         !deleted &&
         authoritative &&
-        canReadPlace(tx.db, msg.place, viewer)
+        getPlaceAccess(tx.db, msg.place, viewer)?.visible === true
       )
         this.#provenance(tx, 'message', row, row.text, now, msg.place, true);
       return decodeMessage(row)!;
@@ -843,7 +856,7 @@ export class CommonRecords {
       'edited',
       now,
       place,
-      canReadPlace(tx.db, place, viewer),
+      getPlaceAccess(tx.db, place, viewer)?.visible === true,
     );
     return decodeMessage(row)!;
   }
@@ -964,7 +977,7 @@ export class CommonRecords {
       'edited',
       now,
       place,
-      canReadPlace(tx.db, place, viewer),
+      getPlaceAccess(tx.db, place, viewer)?.visible === true,
     );
     return decodeMessage(row)!;
   }

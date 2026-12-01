@@ -1,7 +1,12 @@
 import {
   appearanceKeys,
   configKeyParams,
+  conversationGeneratedResponse,
+  conversationResponse,
   idempotencyKey,
+  type ConversationGeneratedResponse,
+  type ConversationNotFound,
+  type ConversationResponse,
   routes,
   validateError,
   type ErrorCode,
@@ -95,14 +100,35 @@ type RequestOptions<K extends OperationId> = {
     : object);
 
 type ReadWithoutInput = 'health' | 'listSources' | 'startSlackSetup';
+type ConversationRequest = Omit<RequestOptions<'getConversation'>, 'query'>;
 export type RestClient = {
+  getConversation(
+    input: ConversationRequest & {
+      query: { properties: 'generated' };
+    },
+  ): Promise<ConversationGeneratedResponse | ConversationNotFound>;
+  getConversation(
+    input: ConversationRequest & {
+      query?: { properties?: undefined };
+    },
+  ): Promise<ConversationResponse | ConversationNotFound>;
+  getConversation(
+    input: ConversationRequest & {
+      query?: RouteInput<'getConversation', 'query'>;
+    },
+  ): Promise<
+    ConversationGeneratedResponse | ConversationResponse | ConversationNotFound
+  >;
   listParticipants(input?: {
     query?: RouteInput<'listParticipants', 'query'>;
     signal?: AbortSignal;
   }): Promise<RouteOutput<'listParticipants'>>;
 } & {
   [
-    K in Exclude<OperationId, 'stream' | ReadWithoutInput | 'listParticipants'>
+    K in Exclude<
+      OperationId,
+      'stream' | ReadWithoutInput | 'listParticipants' | 'getConversation'
+    >
   ]: (input: RequestOptions<K>) => Promise<RouteOutput<K>>;
 } & {
   [K in ReadWithoutInput]: (
@@ -243,8 +269,13 @@ export function createTransport(options: ClientOptions) {
             try {
               const response = await request(prepared.url, prepared.init);
               const body = await responseBody(response, input.signal);
-              const validated =
-                definition.responses[response.status]?.schema.safeParse(body);
+              const schema =
+                id === 'getConversation' && response.status === 200
+                  ? prepared.url.searchParams.get('properties') === 'generated'
+                    ? conversationGeneratedResponse
+                    : conversationResponse
+                  : definition.responses[response.status]?.schema;
+              const validated = schema?.safeParse(body);
               if (validated?.success) return validated.data;
               throw apiError(definition, response.status, body);
             } catch (error) {

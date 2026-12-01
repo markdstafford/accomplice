@@ -23,3 +23,5 @@ export {
   EvalInputError,
   type GroupingEvalCase,
 } from './grouping/evaluation.js';
+export type { GeneratedOptions } from './generated/jobs.js';
+export { conversationOutputBudget } from './generated/recipe.js';

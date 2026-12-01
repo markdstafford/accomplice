@@ -36,6 +36,7 @@ export type {
   SourceDetails,
   RuleDetails,
   ModelDetails,
+  ConversationModelDetails,
   UserDetails,
 } from './evidence.js';
 export type { ComputerRegistration, ComputeReadContext } from './computers.js';

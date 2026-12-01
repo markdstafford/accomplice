@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import {
   canReadPlace,
   evidenceMaterial,
+  placeAccessEvidence,
   slackAccessOpen,
   sourceEvidence,
   sourceMessages,
@@ -137,7 +138,12 @@ export function captureProof(
   properties: Properties,
   viewer: string,
   input: MaterialEvidence,
+  lastKnown = false,
 ): MaterialEvidence | undefined {
+  const canRead = (place: Parameters<typeof canReadPlace>[1]) =>
+    lastKnown
+      ? placeAccessEvidence(tx.db, place, viewer)?.visible === true
+      : canReadPlace(tx.db, place, viewer);
   const { materialRef, observedVersion } = input;
   const id = messageIdOf(materialRef);
   if (id) {
@@ -153,11 +159,7 @@ export function captureProof(
     if (
       !row ||
       row.deleted ||
-      !canReadPlace(
-        tx.db,
-        { sourceId: row.sourceId, identifier: row.placeId },
-        viewer,
-      )
+      !canRead({ sourceId: row.sourceId, identifier: row.placeId })
     )
       return;
   } else {
@@ -165,21 +167,17 @@ export function captureProof(
     if (!fact && !metadataScope(tx.db, materialRef, viewer)) return;
     if (
       fact &&
-      (fact.viewer !== viewer || !slackAccessOpen(tx.db, fact.sourceId))
-    )
-      return;
-    if (
-      fact?.placeId != null &&
-      !canReadPlace(
-        tx.db,
-        { sourceId: fact.sourceId, identifier: fact.placeId },
-        viewer,
-      )
+      (fact.viewer !== viewer ||
+        (!lastKnown && !slackAccessOpen(tx.db, fact.sourceId)) ||
+        (fact.placeId !== null &&
+          !canRead({ sourceId: fact.sourceId, identifier: fact.placeId })))
     )
       return;
   }
   try {
-    const actual = properties.captureMaterial(tx, materialRef);
+    const actual = lastKnown
+      ? properties.captureLastKnownMaterial(tx, materialRef)
+      : properties.captureMaterial(tx, materialRef);
     if (actual.observedVersion === observedVersion) return actual;
   } catch (error) {
     if (!(error instanceof PropertyAccessError)) throw error;

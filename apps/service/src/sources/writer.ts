@@ -227,6 +227,7 @@ export class SourceWriter {
           { connectionChanged: true },
         );
         this.liveChanged?.(tx, readSlackSource(tx.db)!, 'disconnected');
+        this.bindingChange?.(tx, false, false);
       }
       return { status: 204 };
     }

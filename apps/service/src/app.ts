@@ -227,9 +227,13 @@ export function buildApp(deps: AppDependencies) {
   registerRoutes(
     app,
     {
-      async getConversation({ params }, reply) {
+      async getConversation({ params, query }, reply) {
         if (!deps.conversations) throw new StorageUnavailable();
-        await deps.conversations.read(params.address, reply);
+        await deps.conversations.read(
+          params.address,
+          reply,
+          query.properties === 'generated',
+        );
       },
       ...participantHandlers(
         () => {

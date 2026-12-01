@@ -232,6 +232,28 @@ export function canReadSlotMaterial(
     : undefined;
 }
 
+/** Inspect ordering without loading an old value or its provenance. */
+export function computationSequence(
+  db: ReadDatabase,
+  addr: Address,
+): number | null {
+  const { def, item } = addr;
+  const table = def.scope === 'shared' ? sharedValues : personalValues;
+  return (
+    db
+      .select({ sequence: table.computationSeq })
+      .from(table)
+      .where(
+        and(
+          eq(table.itemKind, item.itemKind),
+          eq(table.itemId, item.itemId),
+          eq(table.name, def.name),
+        ),
+      )
+      .get()?.sequence ?? null
+  );
+}
+
 export function load(
   db: ReadDatabase,
   addr: Address,

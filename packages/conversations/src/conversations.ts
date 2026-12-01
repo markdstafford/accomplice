@@ -1,10 +1,13 @@
 import { eq, gt, inArray, sql } from 'drizzle-orm';
 import {
   readSlackSource,
+  placeAccessEvidence,
+  slackAccessOpen,
   evidenceMaterial,
   sourceEvidence,
   sourceMessages,
   sourcePlaces,
+  slackHistoryRuns,
   type CommonRecords,
   type RecordIdentity,
   type RecordProjectionChange,
@@ -15,7 +18,7 @@ import {
   type Properties,
 } from '@accomplice/properties';
 import { z } from 'zod';
-import type { Jobs } from '@accomplice/jobs';
+import { blocked, type Jobs } from '@accomplice/jobs';
 import type {
   ApplicationDatabase,
   ConfigurationStore,
@@ -61,6 +64,8 @@ import {
   type AuthorLookup,
 } from './visibility/properties.js';
 import { destinations, project, type Row } from './visibility/replay.js';
+import { GeneratedJobs, type GeneratedOptions } from './generated/jobs.js';
+import { generatedProjection } from './generated/projection.js';
 
 export interface ConversationScope {
   readonly address: string;
@@ -74,6 +79,20 @@ export class ConversationUnavailable extends Error {
 }
 
 const refresh = 'conversations.refresh';
+const refreshKey = refresh + ':installation';
+const importInProgress = 'conversations-history-import';
+// Let the import's final receipts and immediate Originals requests settle.
+const importQuietMs = 2_000;
+function importing(db: ReadDatabase): boolean {
+  const source = readSlackSource(db);
+  if (source?.status !== 'connected') return false;
+  const phase = db
+    .select({ phase: slackHistoryRuns.phase })
+    .from(slackHistoryRuns)
+    .where(eq(slackHistoryRuns.sourceId, source.id))
+    .get()?.phase;
+  return phase !== undefined && phase !== 'done';
+}
 const guards = {
   accessIntact: () => true,
   inputsUnchanged: () => true,
@@ -84,16 +103,28 @@ export class Conversations {
   readonly #maintenance;
   readonly #projection;
   readonly grouping?: OutcomeGrouping;
+  readonly #generated?: GeneratedJobs;
+  readonly #generation = new WeakMap<
+    DatabaseTransaction,
+    {
+      topology: boolean;
+      messages: Set<string>;
+      authors: Map<string, RecordIdentity>;
+      places: Map<string, RecordIdentity>;
+      permissions: Set<string>;
+    }
+  >();
   readonly #dirty = new WeakSet<DatabaseTransaction>();
   constructor(
     private db: ApplicationDatabase,
     private jobs: Jobs,
-    records: CommonRecords,
+    private records: CommonRecords,
     private properties: Properties,
     config: ConfigurationStore,
     authors: AuthorLookup,
     private now = Date.now,
     grouping?: { judge: GroupingJudge; vectors?: GroupingVectors },
+    generated?: GeneratedOptions,
   ) {
     for (const kind of conversationEvents) db.changeLog.registerKind(kind, {});
     this.#projection = new ConversationProperties(properties, authors);
@@ -118,9 +149,12 @@ export class Conversations {
       jobs,
       now,
       (tx, dependencies) => this.#projection.invalidate(tx, dependencies),
-      (tx) => this.#schedule(tx),
+      (tx, topology, imported) => this.#schedule(tx, topology, imported),
       (tx, ids) => this.grouping?.unitsDirty(tx, ids),
-      (tx) => this.grouping?.seed(tx),
+      (tx) => {
+        this.grouping?.seed(tx);
+        this.#generated?.seed(tx);
+      },
     );
     jobs.defineJobType({
       type: refresh,
@@ -129,15 +163,33 @@ export class Conversations {
       retry: { kind: 'safe', maxAttempts: 5, baseDelayMs: 1000 },
       onLeaseExpired: 'reclaim',
       debounceMs: 250,
-      maxWaitMs: 2000,
+      maxWaitMs: 2_000,
       handler: (ctx) => {
+        // A quiet gap between history pages is not enough: row/task fan-out
+        // would make the job pump scan all pending model work on every page.
+        if (this.#generated && ctx.read(importing))
+          return blocked(importInProgress);
         ctx.commitIfCurrent(guards, (tx) => {
           if (!this.#maintenance.state(tx.db)?.seeded) return;
           const source = readSlackSource(tx.db);
-          if (source) project(tx, source.identity.slackUserId);
+          if (source) this.#project(tx, source.identity.slackUserId);
         });
       },
     });
+    if (generated)
+      this.#generated = new GeneratedJobs(
+        db,
+        jobs,
+        properties,
+        authors,
+        (tx, viewer) => {
+          if (!this.#maintenance.state(tx.db)?.seeded) return false;
+          this.#project(tx, viewer);
+          return true;
+        },
+        (db) => (importing(db) ? importInProgress : undefined),
+        generated,
+      );
     records.onProjectionChange((tx, change) => this.#change(tx, change));
   }
 
@@ -151,20 +203,106 @@ export class Conversations {
     else this.grouping?.tuningChanged(tx, key);
   }
 
+  /** Stored source permission changed, independently of connector liveness. */
+  bindingChanged(tx: DatabaseTransaction, sourceId: string): void {
+    this.#collect(tx)?.permissions.add(sourceId);
+    const source = readSlackSource(tx.db);
+    this.grouping?.accessChanged(
+      tx,
+      { sourceId },
+      source?.status === 'connected' && !source.health.accessIssue,
+    );
+    this.#projection.invalidate(tx, [sourceId]);
+    this.#schedule(tx);
+  }
+
   authorsChanged(
     tx: DatabaseTransaction,
     refs: readonly RecordIdentity[],
   ): void {
     this.#projection.invalidate(tx, refs.map(authorKey));
     this.grouping?.authorsChanged(tx, refs);
+    const changes = this.#collect(tx);
+    if (changes)
+      for (const ref of refs) changes.authors.set(authorKey(ref), ref);
   }
 
-  #schedule(tx: DatabaseTransaction): void {
+  #collect(tx: DatabaseTransaction) {
+    const generated = this.#generated;
+    if (!generated) return;
+    let changes = this.#generation.get(tx);
+    if (changes) return changes;
+    changes = {
+      topology: false,
+      messages: new Set(),
+      authors: new Map(),
+      places: new Map(),
+      permissions: new Set(),
+    };
+    this.#generation.set(tx, changes);
+    const { messages, authors, places, permissions } = changes;
+    const state = changes;
+    this.db.beforeCommit(tx, () => {
+      this.#generation.delete(tx);
+      const changed = new Set<string>();
+      const retired = new Set<string>();
+      const source = readSlackSource(tx.db);
+      if (source && this.#maintenance.state(tx.db)?.seeded) {
+        const viewer = source.identity.slackUserId;
+        let topology = state.topology;
+        // An inferred deletion can be reversed by a new authoritative observation
+        // without changing shared membership. Re-admit that visible slice.
+        if (!topology)
+          for (const id of messages) {
+            if (generated.forMessages(tx.db, viewer, [id]).length) continue;
+            const message = tx.db
+              .select({
+                sourceId: sourceMessages.sourceId,
+                identifier: sourceMessages.placeId,
+                deleted: sourceMessages.deleted,
+              })
+              .from(sourceMessages)
+              .where(eq(sourceMessages.id, id))
+              .get();
+            if (
+              message &&
+              !message.deleted &&
+              placeAccessEvidence(tx.db, message, viewer)?.visible === true
+            ) {
+              topology = true;
+              break;
+            }
+          }
+        if (topology)
+          project(tx, viewer, (after, removed, imported) => {
+            for (const row of after) changed.add(row.id);
+            for (const row of removed) retired.add(row.id);
+            for (const id of generated.forMessages(tx.db, viewer, imported))
+              changed.add(id);
+          });
+        for (const id of generated.forMessages(tx.db, viewer, [...messages]))
+          changed.add(id);
+        for (const ref of authors.values())
+          for (const id of generated.forAuthor(tx.db, viewer, ref))
+            changed.add(id);
+        for (const ref of places.values())
+          for (const id of generated.forPlace(tx.db, viewer, ref))
+            changed.add(id);
+      }
+      generated.reconcile(tx, changed, retired, permissions);
+    });
+    return changes;
+  }
+
+  #schedule(tx: DatabaseTransaction, topology = true, imported = false): void {
+    const changes = imported ? undefined : this.#collect(tx);
+    if (changes && topology) changes.topology = true;
     if (this.#dirty.has(tx)) return;
     this.#dirty.add(tx);
+    if (imported && this.jobs.hasObligation(tx, refreshKey)) return;
     this.jobs.enqueue(tx, {
       type: refresh,
-      key: refresh + ':installation',
+      key: refreshKey,
       payload: {},
     });
   }
@@ -177,11 +315,13 @@ export class Conversations {
           .from(sourceMessages)
           .where(eq(sourceMessages.id, input.id))
           .get()!;
+        const imported = this.records.isHistoryPage(tx);
         this.#maintenance.place(
           tx,
           message.sourceId,
           message.placeId,
           message.id,
+          imported,
         );
         maintainLinks(tx, message, this.now());
         this.grouping?.sourceMessageChanged(
@@ -191,6 +331,7 @@ export class Conversations {
           input.previousAuthor,
         );
         this.#projection.invalidate(tx, [messageRef(message.id)]);
+        if (!imported) this.#collect(tx)?.messages.add(message.id);
         break;
       }
       case 'place': {
@@ -202,6 +343,13 @@ export class Conversations {
           .where(eq(sourcePlaces.id, input.id))
           .get()!;
         this.#maintenance.place(tx, place.sourceId, place.identifier);
+        this.#collect(tx)?.places.set(
+          placeKey({ sourceId: place.sourceId, placeId: place.identifier }),
+          {
+            sourceId: place.sourceId,
+            identifier: place.identifier,
+          },
+        );
         break;
       }
       case 'account':
@@ -259,22 +407,18 @@ export class Conversations {
         this.#schedule(tx);
         break;
       }
-      case 'source-gate': {
-        const { sourceId, held, validatedAt } = input;
-        const gate = {
-          sourceId,
-          held,
-          validFrom: validatedAt,
-          validUntil: validatedAt === null ? null : validatedAt + 20_000,
-        };
-        recordOperation(tx, 'visibility', 'source-gate', this.now(), [], {
-          gates: [gate],
-        });
-        this.grouping?.accessChanged(tx, { sourceId }, !held);
-        if (held) this.#projection.invalidate(tx, [sourceId]);
-        this.#schedule(tx);
+      case 'history-finished':
+        if (this.#generated)
+          this.jobs.unblock(tx, importInProgress, importQuietMs);
         break;
-      }
+      case 'source-gate':
+        // A gate transition is a connector health event, not a row mutation.
+        // Wake only work already parked for this source.
+        if (!input.held && slackAccessOpen(tx.db, input.sourceId)) {
+          this.grouping?.accessChanged(tx, { sourceId: input.sourceId }, true);
+          this.#generated?.wakeSource(tx, input.sourceId);
+        }
+        break;
     }
   }
 
@@ -374,10 +518,26 @@ export class Conversations {
       .map(({ id }) => id);
   }
 
+  #project(tx: DatabaseTransaction, viewer: string): Row[] {
+    const generated = this.#generated;
+    if (!generated) return project(tx, viewer);
+    return project(tx, viewer, (changed, retired, imported) => {
+      generated.reconcile(
+        tx,
+        new Set([
+          ...changed.map(({ id }) => id),
+          ...generated.forMessages(tx.db, viewer, imported),
+        ]),
+        new Set(retired.map(({ id }) => id)),
+        new Set(),
+      );
+    });
+  }
+
   #current(tx: DatabaseTransaction, viewer: string): Row[] {
     if (!this.#maintenance.state(tx.db)?.seeded)
       throw new ConversationUnavailable();
-    return project(tx, viewer);
+    return this.#project(tx, viewer);
   }
 
   #messages(tx: DatabaseTransaction, row: Row): StoredMessage[] {
@@ -392,7 +552,12 @@ export class Conversations {
     return row.members.map((id) => indexed.get(id)!);
   }
 
-  #resolve(tx: DatabaseTransaction, address: string, viewer: string) {
+  #resolve(
+    tx: DatabaseTransaction,
+    address: string,
+    viewer: string,
+    generated = false,
+  ) {
     const rows = this.#current(tx, viewer);
     const found = destinations(tx.db, address, viewer, rows);
     if (!found.length) return { kind: 'not_found' } as const;
@@ -458,7 +623,7 @@ export class Conversations {
     const links = visibleLinks(tx, row, rows, viewer, this.properties);
     const mergeExplanations = row.explanations.map((bundle) => ({
       support: bundle.flatMap((input) => {
-        const captured = captureProof(tx, this.properties, viewer, input);
+        const captured = captureProof(tx, this.properties, viewer, input, true);
         if (!captured) throw new PropertyAccessError();
         return input.disclose === false ? [] : [captured];
       }),
@@ -467,7 +632,12 @@ export class Conversations {
       kind: 'row',
       row: {
         address: row.id,
-        properties,
+        properties: {
+          ...properties,
+          ...(generated
+            ? generatedProjection(tx, this.properties, row.id)
+            : {}),
+        },
         visibleMessageIds: row.members,
         links,
         mergeExplanations,
@@ -527,14 +697,18 @@ export class Conversations {
     return states?.at ?? null;
   }
 
-  readInstallation(tx: DatabaseTransaction, address: string) {
+  readInstallation(
+    tx: DatabaseTransaction,
+    address: string,
+    generated = false,
+  ) {
     if (!this.#maintenance.state(tx.db)?.seeded)
       throw new ConversationUnavailable();
     const source = readSlackSource(tx.db);
     if (!source || source.status !== 'connected' || source.health.accessIssue)
       return { kind: 'not_found' } as const;
     try {
-      return this.#resolve(tx, address, source.identity.slackUserId);
+      return this.#resolve(tx, address, source.identity.slackUserId, generated);
     } catch (error) {
       if (error instanceof PropertyAccessError)
         throw new ConversationUnavailable();

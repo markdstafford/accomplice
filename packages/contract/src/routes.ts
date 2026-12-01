@@ -1,7 +1,8 @@
 import {
+  conversationCatalogResponse,
   conversationNotFound,
   conversationParams,
-  conversationResponse,
+  conversationQuery,
 } from './conversations.js';
 import * as participants from './participants/index.js';
 import { z } from 'zod';
@@ -450,8 +451,9 @@ export const routes = {
     method: 'GET',
     path: '/v1/conversations/:address',
     params: conversationParams,
+    query: conversationQuery,
     responses: {
-      200: json(conversationResponse),
+      200: json(conversationCatalogResponse),
       404: json(conversationNotFound),
     },
     errors: ['not_found'],

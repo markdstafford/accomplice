@@ -2,12 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import type { MaterialEvidence } from '@accomplice/properties';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
-import {
-  monotonicMilliseconds,
-  slackAccessAt,
-  slackLiveState,
-  sourceMessages,
-} from '@accomplice/sources';
+import { sourceMessages } from '@accomplice/sources';
 import {
   conversationHistory,
   conversationHistoryMembers,
@@ -75,40 +70,6 @@ export function recordOperation(
     subjectId: id,
     data: {},
   });
-  // Confirmation renewals are not ledger operations. Record the effective
-  // gate of actual replay inputs here, so an old renewal deadline cannot
-  // make later, authorized membership look unreadable on historical replay.
-  if (
-    delta.modelCuts ||
-    delta.withdrawnCuts ||
-    delta.facts ||
-    delta.tuning ||
-    delta.opened ||
-    delta.closed ||
-    delta.access ||
-    delta.gates ||
-    delta.proofs ||
-    delta.removedProofs
-  ) {
-    const mono = monotonicMilliseconds();
-    delta = {
-      ...delta,
-      gateReadings: tx.db
-        .select()
-        .from(slackLiveState)
-        .all()
-        .map((state) => ({
-          sourceId: state.sourceId,
-          held: state.held,
-          validFrom: state.opening === null ? null : state.confirmed,
-          validUntil:
-            state.opening === null || state.confirmed === null
-              ? null
-              : state.confirmed + 20_000,
-          open: slackAccessAt(state, now, mono),
-        })),
-    };
-  }
   const operation = tx.db
     .insert(conversationHistory)
     .values({

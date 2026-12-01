@@ -18,6 +18,8 @@ rediscover it. Organize it however serves agents best; humans rarely look here.
   point-in-time specs). `notes/` holds gitignored working notes from roadmapping and planning.
 - `context-agent/`: yours. `decisions/` (terse technical decisions), `standards/`
   (coding, testing, and logging conventions), `wiki/` (domain notes, gotchas, and the **code map**).
+- **Interface work:** the design system is `context-agent/wiki/design-system.md`, and the rules for
+  writing interface code are `context-agent/standards/ui.md`. The product side is the `ux` concept.
 
 Concepts are product concepts (conversations, attention, views). Architecture (the service,
 the client, the stack) belongs in ADRs and the technical overview, not in `concepts/`.
@@ -25,7 +27,8 @@ the client, the stack) belongs in ADRs and the technical overview, not in `conce
 ## Rules
 
 1. Before coding, read the relevant `concepts/`, `context-agent/standards/`, and
-   `context-agent/wiki/code-map.md`; check `context-agent/decisions/` for an existing decision
+   `context-agent/wiki/code-map.md`; before any client interface work, also read
+   `context-agent/wiki/design-system.md`; check `context-agent/decisions/` for an existing decision
    before making a new one. Find concepts and ADRs through `context-human/concepts/index.md` and
    `context-human/adrs/index.md` rather than opening every file.
 2. **Keep `context-agent/wiki/code-map.md` current.** Update it whenever you add, move, or
@@ -39,6 +42,9 @@ the client, the stack) belongs in ADRs and the technical overview, not in `conce
 6. Keep `context-human/concepts/index.md` and `context-human/adrs/index.md` current.
 7. Never commit Slack data, tokens, or anything under `data/`. The sample data is real
    conversations from the user's workspace.
+8. Never define a one-off style in client code. Colors, type, spacing, and motion come from the design
+   system; if it lacks something, add it there, in the design lab, and in `design-system.md` together.
+   ADR-014 says how a genuine exception is recorded.
 
 ## Agent decision format (`context-agent/decisions/<topic>.md`)
 

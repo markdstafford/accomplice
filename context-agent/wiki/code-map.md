@@ -343,3 +343,13 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `packages/contract/src/ai/index.ts` and `routes.ts` define the typed status
   operation; `apps/mac/src/ai/embedding-status.tsx` renders it below the Routing
   selector with session-scoped polling. See [operating notes](embeddings.md).
+
+## Design system (decided, not yet built)
+
+- [The design system](design-system.md) holds the rules for how client screens are drawn, and
+  [the UI standard](../standards/ui.md) holds the rules for interface code. ADR-012 to ADR-015 record
+  the decisions.
+- The planned home is `packages/ui` (`@accomplice/ui`, client scope): tokens, the derivation function,
+  shared components on Radix primitives, and the design lab. Add it to the Nx table and the boundary
+  rules in `eslint.config.mjs` when it is created.
+- Until then the client's styles are `apps/mac/src/styles.css` and inline markup in the feature files.

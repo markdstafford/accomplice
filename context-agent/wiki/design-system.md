@@ -1,0 +1,342 @@
+# Design system
+
+> The rules for how the client's screens are drawn. Read this before writing any client UI. The product
+> behavior behind these rules is in `context-human/concepts/ux.md`; the decisions that shaped them are
+> ADR-012 to ADR-015. Keep this file current in the same change as any design-system change.
+
+**Status (2026-11-30):** decided in a prototyping session, not yet built. Values here are the ones the
+prototype used. When a value is settled differently during the build, change it here in that change.
+The prototype lives in the gitignored `/lab/` of the owner's checkout and is not in the repository; this
+file is the reference.
+
+## Hard rules
+
+1. Feature code never defines a style. No raw color values, no arbitrary Tailwind values (bracket
+   syntax), no inline `style`. Compose `@accomplice/ui` components and token-based utilities. The lint
+   rule (ADR-014) enforces this. A genuine exception is made in code, beside the line, with a comment
+   that says why.
+2. Components read semantic tokens only, never palette values.
+3. Every text and control color pair meets WCAG AA: 4.5:1 for text, 3:1 for control edges and meaningful
+   graphics. The derivation function guarantees it; do not hand-pick a color to "fix" contrast.
+4. Alignment is a first-order requirement. Each pane has one text edge at 16px and one fill edge at 8px.
+   Bars in neighboring panes share a center line. Measure before calling a screen done.
+5. Regions and rows are separated by space and tone, not lines. Lines appear in two places only: the row
+   divider inside a true data table, and the one-pixel edge of an overlay in themes where overlays cannot
+   be lighter than the page.
+6. Motion is for changes that happen to the user. Navigation the user chose (switching views, entering a
+   mode) does not animate list rows.
+7. US English in all UI copy.
+8. Synthetic data only in the design lab and in tests. Never real Slack data.
+
+## Tokens
+
+Tokens are Tailwind v4 theme variables. Two layers (ADR-012).
+
+### Palette layer
+
+Per theme: three background tones, a text color, a muted text color, an accent, and status hues (ok,
+warn, danger). The shipped palettes are Catppuccin Latte (light) and Macchiato (dark).
+
+### Semantic layer
+
+Produced from the palette by the derivation function.
+
+| Token | Role |
+| --- | --- |
+| `color-bg` | The page: list, content area. |
+| `color-bg-sunken` | The left column, the toolbar, the preview, cards. |
+| `color-bg-deep` | Hover on sunken surfaces, neutral tags, avatars. |
+| `color-text`, `color-text-muted` | Body text; secondary text and placeholders. |
+| `color-accent`, `color-on-accent` | Accent as a fill (primary button, unread dot) and the text on it. |
+| `color-accent-text` | Accent as text on the page or on a tint. |
+| `color-accent-tint`, `color-accent-tint-strong` | Selected and current fills; the changed-row marker. |
+| `color-ok-*`, `color-warn-*`, `color-danger-*` | Each as `-text` and `-tint`. |
+| `color-border`, `color-border-strong` | Decorative dividers (tables only) and key caps. |
+| `color-border-control` | The edge of inputs, selects, and unchecked controls. Must reach 3:1. |
+| `color-ring` | Focus ring. |
+| `overlay-bg`, `overlay-border`, `overlay-shadow` | The overlay treatment for the theme. |
+| `color-scrim` | Behind a dialog. |
+
+### Derivation rules
+
+- Text roles target 4.5:1 against every background they can sit on, including tints. Control edges and
+  the focus ring target 3:1.
+- To reach a target, change lightness and keep hue. A color that already passes is used unchanged.
+- In Latte the stock values fail for accent, status, muted text, and control borders, so the derived
+  values are darker. Measured in the prototype against Latte: sapphire 2.8:1, teal 3.3:1, green 3.0:1,
+  yellow 2.3:1, subtext0 4.4:1, surface2 1.9:1. Macchiato passes unchanged.
+- Muted text is the lightest text tone that passes on both the page and sunken backgrounds (Latte:
+  subtext1; Macchiato: subtext0).
+- Overlays: if the palette has a tone lighter than the page (dark themes), overlays use it with a soft
+  shadow and no edge. If not (light themes), overlays keep the page color and take a one-pixel
+  `color-border-strong` edge with a lighter shadow.
+- The function runs at build time for shipped palettes and in the client for a user's accent or an
+  imported palette. It never prompts.
+
+### Fixed tokens
+
+| Group | Values |
+| --- | --- |
+| Type | Inter by default (the UI typeface is a user setting: Inter or the system typeface), Fira Code (code and secrets, fixed). Fonts are bundled, never loaded over the network. Sizes 11, 12, 13 (base), 14, 16, 20. Line heights 16 and 20. Weights 400, 500, 600. Tabular numerals for counts and times. |
+| Spacing | A 4px unit: 4, 8, 12, 16, 20, 24. |
+| Radius | 4 (controls, tags, key caps), 6 (rows, cards), 8 (panels, overlays), full (pills, dots). |
+| Sizes, compact | Control 28, row 32, toolbar 40, left column 244 (chat: 320). |
+| Sizes, regular | Control 32, row 40, toolbar 44, base text 14. |
+| Motion | Fast 120ms, base 180ms, ease-out `cubic-bezier(.2, .8, .2, 1)`. |
+
+Density is one global user setting with two steps (ADR-013). It is a block of token overrides.
+
+### Themes, accent, icons
+
+- Theme mode: system, light, dark. Default accent: mauve. Default typeface: Inter.
+- Icons: lucide, 14px, 1.75 stroke, `currentColor`. Meaning is carried by shape as well as color.
+
+## The shell
+
+```
+┌ toolbar ───────────────────────────────────────────────────────────────┐
+│ ● ● ●  [views][chat] │ Title · 3 unread | 7 total   [ Search or ask ⌘K ]   [triage][view][app] │
+├ left column ─────────┬ content ─────────────────────────────────────────┤
+│ To do            7   │ list                     ║ preview              │
+│ PINNED               │                          ║                      │
+│ …                    │                          ║                      │
+└──────────────────────┴──────────────────────────────────────────────────┘
+```
+
+- **Toolbar.** One sunken bar across the window, toolbar height. Left group over the left column: the
+  macOS window buttons, then a views button and a chat button. The selected one is highlighted; pressing
+  it again hides the left column. Main group: the title with its counts, or view chips; the search field,
+  centered on the content column; then triage, view settings, and app settings.
+- **Counts.** "N unread | N total", on the same text baseline as the title. Hidden whenever the list may
+  be stale or unknown (loading, a failed view, the service down). They change when the user acts.
+- **Chips.** Shown when browsing a collection. Each chip carries the view's unread count as a key cap,
+  and no number when it is zero. Chips never wrap: the search field moves right to make room, and the
+  last chip is "N more…", which opens a menu of every view (search, drag to reorder, pin, New view). The
+  menu shows no counts and no check mark; the current view is highlighted.
+- **No footer.**
+- **Left column.** Sunken. Views: To do with its count, a Pinned section, an entry to browse all
+  conversations. Draggable right edge, 200 to 420px, double-click resets. When hidden, a 10px zone at the
+  window's left edge shows the views (never the chat) over the content at once, with a 220ms slide that
+  is off under reduced motion; they leave when the user picks a view or the pointer moves off. The zone must start a few pixels in from the real window
+  edge, which is the resize grip.
+- **Content.** List, an 8px gap that is the drag handle (double-click resets), and the preview (default
+  44% wide; width remembered per view). The preview is a sunken panel with an 8px radius and an 8px right margin.
+- **Full-screen modes.** Settings, full chat, and triage. In each, the app settings button is removed
+  from the toolbar.
+
+### Alignment reference
+
+Measured in the prototype at 1280×800, compact:
+
+- Left column: section labels, nav icons, and the window buttons start at 16px; nav fills start at 8px.
+- Main: title text, chip text, unread dots, and state text start at 16px; chip and row fills start at 8px.
+  Row titles start at 30px, after the unread-dot gutter.
+- The first nav item, the first row, and the preview share a top edge.
+- The search field and anything dropped from it (chat, search results) share a center line.
+
+### Window sizes
+
+| Width | Left column | Preview |
+| --- | --- | --- |
+| Above 900 | In place | Beside the list |
+| 900 and below | Hidden by default; the views button opens it over the content | Beside the list |
+| 680 and below | Same | Below the list (list keeps about 40% of the height). Never removed. |
+
+At 680 and below the toolbar drops the counts and the search key hint. Opening the left column over the content
+must not change the list's or the preview's width.
+
+## Rows and selection
+
+- A row: unread dot, title (600 weight when unread), state line (muted, takes the remaining width and
+  truncates), property chips right-aligned, time.
+- **Selected row:** `color-accent-tint` fill, an inset 1.5px `color-accent` ring, 6px radius. Row content
+  keeps its own colors.
+- **Current nav item and active chip:** the tint only, no ring.
+- **Keyboard focus:** a 2px `color-ring` outline, offset 2px outside the row. Never the same as selected.
+- **Tags** (multi-select values such as topics): squared, neutral fill, muted text. **Single-select
+  values** with a meaning: a tag with a colored dot; the label stays neutral. **Attention** is a property
+  like any other: a pill on the row by default, which each view can show, hide, or group by.
+- Pills are for status. Squared tags are for labels. Do not swap them.
+
+## The preview
+
+- Top line: the place name on the left; icon buttons on the right for done, mute, ask about this, open in
+  source, and more. No labels. Each has a tooltip with its name and key cap, an accessible name, and
+  `aria-keyshortcuts`.
+- Then the title, a property list (label column 72px), and the messages, separated by space, not a line.
+- The row's context menu carries the same actions with their shortcuts.
+
+## Components
+
+Built on Radix primitives wherever Radix provides one (ADR-010). Every component is shown in the design
+lab in every state listed.
+
+| Component | States and notes |
+| --- | --- |
+| Button | Primary, secondary, ghost, danger; default, hover, focus, pressed, disabled, busy. |
+| Icon button | As button, plus pressed (toggle). Always has a tooltip and an accessible name. |
+| Text field | Default, focus, filled, placeholder, disabled, invalid with error text, with help text. |
+| Secret field | As text field, monospace, masked, with a show button. Never echoes into state. |
+| Select, menu, context menu | Open, highlighted item, current item, disabled item, with key caps. |
+| Switch, checkbox, radio | Off, on, focus, disabled. |
+| Segmented control | Selected segment uses the tint. |
+| Form row | Label in a fixed left column, control, help or error text under the control. A "Saved" note sits in the margin beside the field so every field keeps the same edges. |
+| Section label | 11px, 600, uppercase, 0.06em tracking, muted. |
+| Card, panel | Sunken, 6 or 8px radius, no border. |
+| Dialog, popover | The overlay treatment for the theme; 8px radius. Dialogs have a scrim. |
+| Tooltip | Inverted (text color as background) in both themes. Shows on hover and on keyboard focus. |
+| Toast | Overlay treatment; bottom center of the content area; one at a time. |
+| Badge (pill) | ok, warn, danger, accent, plain; with or without a dot. |
+| Tag, select value | See Rows. |
+| Banner | Warn and danger tints. |
+| Key cap | See Keyboard. |
+| Undo marker | See Feedback. |
+| State pane | Empty, error. See States. |
+| Skeleton | Placeholder rows and preview. |
+
+## Feedback
+
+- **Undo marker.** When the affected row is on screen, replace it in place with a sunken line: what
+  happened, the item's title, and an Undo button. Each marker leaves after about five seconds (a future
+  setting), and the list then closes up with the user's motion style. Undo is a stack: the shortcut
+  undoes the most recent action, and its key cap is shown only on the marker it applies to next. Several
+  rows acted on together leave one marker at the first row's position.
+- **Toast.** Only when there is nowhere to put a marker: the item is not in the current list, the thing
+  is not a row, or the row is out of sight.
+- **Failure.** The row returns in place with "Could not …" and Retry.
+
+### States
+
+- **Empty:** centered in the content area, preview hidden; a green mark, a title, one line, at most one
+  button.
+- **Loading:** skeleton rows and preview, with a gentle pulse that stops under reduced motion. Show only
+  if loading takes more than a moment.
+- **View error and service down:** one shared layout, centered, preview hidden: a red mark, a title, a
+  line that says what is safe, one button. Service down also shows a red icon in the toolbar. Rows are
+  held back, never shown stale.
+
+### Trouble
+
+Nothing when healthy. Degraded: an amber warning icon in the toolbar; it opens a small panel that says
+what is wrong and links to Sources. Broken: the icon and a banner at the top of the list. When the list
+is held back (service down), the centered error state takes the banner's place.
+
+## Settings pages
+
+- Page mode: the left column lists Sources, AI, Appearance, Keyboard, with "Back to app" first. The
+  toolbar title reads "Settings › Section". Content is one column, at most 680px wide, on the 16px edge.
+- Save as you go. Text fields save on blur. Show "Saved" beside the field, then fade it. On failure show
+  "Could not save" and Retry in the same place.
+- Anything that leaves the machine or cannot be quietly undone keeps an explicit button; destructive
+  actions confirm in a dialog.
+- Sources: connected sources, then a checklist for the one being added. Finished steps collapse to a
+  line with a green mark; the current step is open on a sunken panel; later steps are muted. Progress
+  persists, which means the service has to remember a half-finished setup. The kind picker shows sources that are not available yet as "Coming later".
+- Routing and usage are true data tables and keep a quiet row divider.
+
+## Chat
+
+One surface, three places.
+
+| Place | How it is reached | Header |
+| --- | --- | --- |
+| Dropped from the search field | "Ask about …" in search results, or the ask shortcut | "Ask", a subject tag, then history, pin to left, fill |
+| Pinned in the left column | Pin, or the toolbar chat button | "Ask", a subject tag, then history, fill |
+| Filling the content area | Fill | None. The toolbar shows "Ask", the subject tag, and a leave button (inward arrows) |
+
+- Pinned, the chat replaces the views in the left column at 320px; the list and preview do not move.
+- In full mode the left column shows recent chats with the current one highlighted.
+- Leaving full mode returns to the place it was entered from.
+- There is no close button: Escape or the toolbar chat button closes it.
+- The dropped panel uses the overlay treatment, like menus, popovers, dialogs, and toasts.
+- The subject defaults to the current view, not the selected item.
+
+## Search
+
+Typing in the search field drops a panel up to 820px wide, centered under the field: grouped, ranked
+results on the left (conversations, topics and views, then "Ask about …"); a preview of the highlighted
+result on the right with its related items numbered 1 to 9; a footer of key hints.
+
+## Triage
+
+- A toggle button in the toolbar on any view; Escape also leaves. Left column hidden; toolbar title
+  "Triage" with the view name as a tag.
+- The item is a centered column up to 720px on a sunken panel. Progress ("3 of 7") is at its top right.
+- The queue is a rail of 16px circles 8px left of the item, no titles: a check for done, a gray mark for
+  muted, an empty ring for undecided, a ring around the current one. The title is a tooltip, using the
+  app's tooltip, not the system's.
+- A long queue shows a window of about nine circles and keeps the current one centered. How the ends of
+  the window are drawn is undecided (the prototype faded them; the owner is unsure).
+- Actions under the item are labeled buttons with key caps: Done (E), Mute (M), Open in source (V). A
+  decision saves at once and moves to the next item. J and K move without deciding, which is how an item
+  is skipped; there is no Skip action and no undo, because the user goes back and decides again.
+- The end of the queue shows a tally and a way back. Its design and the view it recommends are undecided.
+
+## View settings menu
+
+Opened by the view settings button; 360px; the overlay treatment. Modeled on Notion's. The owner accepted
+this first design as close enough to build from; expect refinement.
+
+- Main: a name field; rows for Layout, Properties, Filter, Sort, Group, each showing its current value
+  and a chevron; then Pin to sidebar (switch), Duplicate view, Delete view.
+- Each row opens a panel in the same menu with a back arrow.
+- Properties: a search field; "Shown on rows" (drag handle, name, eye) above "Hidden"; Hide all and Show
+  all; the title is always shown; a last row leads to the properties pinned in the preview.
+- Filter: "match All or Any of these", then rules of property, comparison, value, each removable.
+- Sort: an ordered, draggable list of property and direction.
+- Group: one property or none; a switch to hide empty groups.
+- Built-in views: Delete is disabled and says "Built in". To do's filter is read-only and says "Set by
+  attention".
+
+## Keyboard
+
+- **Grammar.** One key cap for a single key. Caps side by side for keys held together. A small "then"
+  between caps pressed in sequence. A small "or" between alternatives. The same drawing in tooltips,
+  menus, the shortcuts sheet, and Settings.
+- **Key cap.** 11px, 500, a 1px `color-border-strong` border with a 2px bottom edge, 4px radius.
+- **Sheet.** `?` opens a read-only dialog listing every shortcut in groups, searchable, with a button to
+  Settings.
+- **Rebinding.** Settings › Keyboard lists every action. Selecting a binding records a new one. A changed
+  binding is tinted and has Reset, and the page has Reset all. A conflict names what already uses the key
+  and changes nothing until the user chooses. Bindings are stored in the service (ADR-013).
+- **Rules.** Sequences for navigation only. Escape, Return, and the arrow keys are fixed.
+- **Defaults.** J/K or arrows move; E done; M mute; V open in source; S reserved for snooze; A ask about
+  this; T triage; `.` view settings; `[` and `]` show or hide the left column and the preview; ⌘J chat;
+  ⌘K search or ask; ⌘Z undo; ⌘, Settings; `?` shortcuts.
+
+## Motion
+
+Four row-motion styles (the `ui.motion` setting) and a speed per style.
+
+| Style | Move | Arrive | Leave | Base |
+| --- | --- | --- | --- | --- |
+| slide | Glide to the new place | Slide in from the left with a fade | Slide out to the right with a fade | 280ms |
+| lift | The changed row grows 2% and gains a shadow, travels over the others, lands; displaced rows slide underneath | Lands from slightly enlarged | Lifts and fades | 1000ms |
+| crossfade | Fade out at the old place while fading in at the new | Fade in | Fade out | 360ms |
+| calm | None; the changed row carries a strong tint that fades | Same marker | Removed at once | 1800ms marker |
+
+- Speed steps multiply the base: slow 2, relaxed 1.5, normal 1, brisk 0.75, fast 0.5. Calm has no speed.
+  Appearance shows one speed control beside the style picker, acting on the selected style.
+- The row that caused the change travels above the others on an opaque background.
+- Reduced motion: play calm; do not change the saved choice.
+- A view switch is not a live change: show the new list with no motion.
+
+## The design lab
+
+A screen in development builds of the Mac app, opened by a keyboard shortcut and absent from release
+builds. It also runs in a plain browser with no service.
+
+- Shows every component in every state in the Components table, including error states.
+- Side by side in light and dark, with switches for density, accent, and reduced motion.
+- Shows the four motion styles on a synthetic list with rows arriving, moving, and leaving.
+- Uses invented data only.
+- The accessibility check in ADR-014 runs over this screen.
+
+## Undecided
+
+Do not guess these; ask the owner.
+
+- The end of a triage queue, and which view it recommends.
+- How the triage rail shows that more items lie above and below.
+- Whether each kind of item gets its own entry in the left column.
+- The shortcut that opens the design lab.

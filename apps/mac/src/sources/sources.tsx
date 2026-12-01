@@ -1,9 +1,11 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type FormEvent,
+  type RefObject,
 } from 'react';
 import {
   accessGuidance,
@@ -118,9 +120,13 @@ type Screen =
 export function Sources({
   client,
   openSlack,
+  headingRef,
+  onSourceHealth,
 }: {
   client: RestClient;
   openSlack: () => Promise<void>;
+  headingRef?: RefObject<HTMLHeadingElement | null>;
+  onSourceHealth?: (source: Source | undefined) => void;
 }) {
   const [rows, setRows] = useState<Source[]>();
   const [screen, setScreen] = useState<Screen>({ kind: 'list' });
@@ -135,19 +141,29 @@ export function Sources({
   const running = useRef(false);
   const read = useRef(0);
   const uncertain = useRef<string | undefined>(undefined);
-  const heading = useRef<HTMLHeadingElement>(null);
+  const localHeading = useRef<HTMLHeadingElement>(null);
+  const heading = headingRef ?? localHeading;
   const user = useRef<HTMLInputElement>(null);
   const app = useRef<HTMLInputElement>(null);
+  const healthObserver = useRef(onSourceHealth);
+
+  // Shell epochs can change without replacing the Sources client or its
+  // in-flight actions. Only forward reads that still belong to that epoch.
+  useLayoutEffect(() => {
+    healthObserver.current = onSourceHealth;
+  }, [onSourceHealth]);
 
   const refresh = useCallback(
     async (life: AbortSignal) => {
       const ticket = ++read.current;
+      const observe = healthObserver.current;
       try {
         const result = await client.listSources({
           signal: AbortSignal.any([life, AbortSignal.timeout(5000)]),
         });
         if (life.aborted || ticket !== read.current) return;
         setRows(result.sources);
+        if (observe === healthObserver.current) observe?.(result.sources[0]);
         setUnavailable(false);
         setNow(Date.now());
         return result.sources;
@@ -156,13 +172,15 @@ export function Sources({
           if (user.current) user.current.value = '';
           if (app.current) app.current.value = '';
           setUnavailable(true);
+          if (observe === healthObserver.current) observe?.(undefined);
         }
       }
     },
     [client],
   );
 
-  useEffect(() => {
+  // Release the screen's request before the shell resumes its source read.
+  useLayoutEffect(() => {
     const live = new AbortController();
     lifetime.current = live;
     const poll = () => {
@@ -179,7 +197,7 @@ export function Sources({
   }, [refresh]);
   useEffect(() => {
     heading.current?.focus();
-  }, [screen.kind]);
+  }, [heading, screen.kind]);
 
   function go(next: Screen) {
     setScreen(next);

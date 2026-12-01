@@ -47,6 +47,8 @@ import {
   visibleLinks,
   type LinkInput,
 } from './links/links.js';
+import { OutcomeGrouping } from './grouping/writer.js';
+import type { GroupingJudge, GroupingVectors } from './grouping/ports.js';
 import { Maintenance } from './maintenance.js';
 import {
   conversationHistory,
@@ -100,6 +102,7 @@ const guards = {
 export class Conversations {
   readonly #maintenance;
   readonly #projection;
+  readonly grouping?: OutcomeGrouping;
   readonly #generated?: GeneratedJobs;
   readonly #generation = new WeakMap<
     DatabaseTransaction,
@@ -120,10 +123,26 @@ export class Conversations {
     config: ConfigurationStore,
     authors: AuthorLookup,
     private now = Date.now,
+    grouping?: { judge: GroupingJudge; vectors?: GroupingVectors },
     generated?: GeneratedOptions,
   ) {
     for (const kind of conversationEvents) db.changeLog.registerKind(kind, {});
     this.#projection = new ConversationProperties(properties, authors);
+    if (grouping)
+      this.grouping = new OutcomeGrouping(
+        db,
+        jobs,
+        properties,
+        config,
+        authors,
+        grouping.judge,
+        now,
+        (tx, ids) => {
+          this.#projection.invalidate(tx, ids);
+          this.#schedule(tx);
+        },
+        grouping.vectors,
+      );
     this.#maintenance = new Maintenance(
       db,
       config,
@@ -131,7 +150,11 @@ export class Conversations {
       now,
       (tx, dependencies) => this.#projection.invalidate(tx, dependencies),
       (tx, topology, imported) => this.#schedule(tx, topology, imported),
-      (tx) => this.#generated?.seed(tx),
+      (tx, ids) => this.grouping?.unitsDirty(tx, ids),
+      (tx) => {
+        this.grouping?.seed(tx);
+        this.#generated?.seed(tx);
+      },
     );
     jobs.defineJobType({
       type: refresh,
@@ -174,13 +197,21 @@ export class Conversations {
     this.#maintenance.initialize();
   }
 
-  tuningChanged(tx: DatabaseTransaction): void {
-    this.#maintenance.reflow(tx);
+  tuningChanged(tx: DatabaseTransaction, key?: string): void {
+    if (!key || key === 'runGapMs' || key === 'dmSegmentGapMs')
+      this.#maintenance.reflow(tx);
+    else this.grouping?.tuningChanged(tx, key);
   }
 
   /** Stored source permission changed, independently of connector liveness. */
   bindingChanged(tx: DatabaseTransaction, sourceId: string): void {
     this.#collect(tx)?.permissions.add(sourceId);
+    const source = readSlackSource(tx.db);
+    this.grouping?.accessChanged(
+      tx,
+      { sourceId },
+      source?.status === 'connected' && !source.health.accessIssue,
+    );
     this.#projection.invalidate(tx, [sourceId]);
     this.#schedule(tx);
   }
@@ -190,6 +221,7 @@ export class Conversations {
     refs: readonly RecordIdentity[],
   ): void {
     this.#projection.invalidate(tx, refs.map(authorKey));
+    this.grouping?.authorsChanged(tx, refs);
     const changes = this.#collect(tx);
     if (changes)
       for (const ref of refs) changes.authors.set(authorKey(ref), ref);
@@ -292,12 +324,19 @@ export class Conversations {
           imported,
         );
         maintainLinks(tx, message, this.now());
+        this.grouping?.sourceMessageChanged(
+          tx,
+          message.id,
+          input.removedReferences,
+          input.previousAuthor,
+        );
         this.#projection.invalidate(tx, [messageRef(message.id)]);
         if (!imported) this.#collect(tx)?.messages.add(message.id);
         break;
       }
       case 'place': {
         if (input.change === 'access-changed') break;
+        this.groupingMaterialChanged(tx, 'source-place:' + input.id);
         const place = tx.db
           .select()
           .from(sourcePlaces)
@@ -313,6 +352,14 @@ export class Conversations {
         );
         break;
       }
+      case 'account':
+      case 'account-access':
+        this.groupingMaterialChanged(
+          tx,
+          'source-account:' + input.id,
+          input.kind === 'account-access' && !input.visible,
+        );
+        break;
       case 'evidence': {
         const proof = groupingFact({ id: input.id, ...input.fact });
         const before = input.previous
@@ -326,6 +373,10 @@ export class Conversations {
           before && groupingFact(before)
             ? evidenceMaterial(before.id)
             : undefined;
+        if (input.previous)
+          this.grouping?.invalidate(tx, evidenceMaterial(input.previous), {
+            withdrawText: true,
+          });
         if (!proof && !previous) break;
         recordOperation(tx, 'visibility', 'proof-revised', this.now(), [], {
           ...(proof ? { proofs: [proof] } : {}),
@@ -346,6 +397,12 @@ export class Conversations {
         recordOperation(tx, 'visibility', 'place-access', this.now(), [], {
           access: [{ key, viewer: input.viewer, visible: input.visible }],
         });
+        this.grouping?.accessChanged(tx, input.place, input.visible);
+        if (!input.visible)
+          for (const ref of input.scopedEvidence)
+            this.grouping?.invalidate(tx, evidenceMaterial(ref), {
+              denied: true,
+            });
         this.#projection.invalidate(tx, [key]);
         this.#schedule(tx);
         break;
@@ -357,10 +414,38 @@ export class Conversations {
       case 'source-gate':
         // A gate transition is a connector health event, not a row mutation.
         // Wake only work already parked for this source.
-        if (!input.held && slackAccessOpen(tx.db, input.sourceId))
+        if (!input.held && slackAccessOpen(tx.db, input.sourceId)) {
+          this.grouping?.accessChanged(tx, { sourceId: input.sourceId }, true);
           this.#generated?.wakeSource(tx, input.sourceId);
+        }
         break;
     }
+  }
+
+  groupingMaterialChanged(
+    tx: DatabaseTransaction,
+    ref: string,
+    denied = false,
+  ): void {
+    if (!this.grouping?.hasDependencies(tx.db, ref)) return;
+    this.grouping.invalidate(tx, ref, { withdrawText: true, denied });
+    recordOperation(
+      tx,
+      'visibility',
+      'grouping-support-changed',
+      this.now(),
+      [],
+      { removedProofs: [ref] },
+    );
+    this.#schedule(tx);
+  }
+
+  reconsiderAfterOutcome(
+    tx: DatabaseTransaction,
+    conversationId: string,
+    messageIds: readonly string[],
+  ) {
+    this.grouping?.reconsiderAfterOutcome(tx, conversationId, messageIds);
   }
 
   #viewer(tx: DatabaseTransaction): string {
@@ -386,6 +471,7 @@ export class Conversations {
         this.now(),
         judgment,
       );
+      this.grouping?.placementsChanged(tx, inputs);
       this.#projection.invalidate(tx, inputs);
       this.#schedule(tx);
       return id;
@@ -410,6 +496,7 @@ export class Conversations {
         this.now(),
         judgment,
       );
+      this.grouping?.placementsChanged(tx, inputs);
       this.#projection.invalidate(tx, inputs);
       this.#schedule(tx);
       return result;
@@ -535,10 +622,10 @@ export class Conversations {
     );
     const links = visibleLinks(tx, row, rows, viewer, this.properties);
     const mergeExplanations = row.explanations.map((bundle) => ({
-      support: bundle.map((input) => {
+      support: bundle.flatMap((input) => {
         const captured = captureProof(tx, this.properties, viewer, input, true);
         if (!captured) throw new PropertyAccessError();
-        return captured;
+        return input.disclose === false ? [] : [captured];
       }),
     }));
     return {

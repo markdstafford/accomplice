@@ -8,7 +8,6 @@ const publicSupport = {
   'source-message': 'message',
   'source-place': 'place',
   'participant-view': 'participant',
-  'source-evidence': 'evidence',
 } as const;
 
 function slot(value: PropertyValue) {
@@ -20,6 +19,7 @@ function slot(value: PropertyValue) {
   )
     return pending;
   const { details, computedAt, support } = value.provenance;
+  const covered = new Set(details.messagesRead.map(({ id }) => id));
   const provenance = {
     origin: 'model' as const,
     ...details,
@@ -28,10 +28,12 @@ function slot(value: PropertyValue) {
       const split = materialRef.indexOf(':');
       const kind = materialRef.slice(0, split);
       if (!Object.hasOwn(publicSupport, kind)) return [];
+      const id = materialRef.slice(split + 1);
+      if (kind === 'source-message' && !covered.has(id)) return [];
       return [
         {
           kind: publicSupport[kind as keyof typeof publicSupport],
-          id: materialRef.slice(split + 1),
+          id,
           version: observedVersion,
         },
       ];

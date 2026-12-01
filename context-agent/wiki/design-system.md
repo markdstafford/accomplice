@@ -6,7 +6,7 @@
 
 **Status:** The tokens, shared component baseline, and two-theme gallery are in `packages/ui`.
 The Mac app uses the shared base styles and opens the lab with ⌘⇧D in its development server.
-The existing Mac screens do not adopt the new components.
+The Mac scratch shell uses the shared shell and feedback components. Existing Settings screens still use compatibility styles.
 
 ## Hard rules
 
@@ -94,7 +94,7 @@ Produced from the palette by the derivation function.
 | Radius | 4 (controls, tags, key caps), 6 (rows, cards), 8 (panels, overlays), full (pills, dots). |
 | Sizes, compact | Control 28, row 32, toolbar 40, left column 244 (chat: 320). |
 | Sizes, regular | Control 32, row 40, toolbar 44, base text 14. |
-| Motion | Fast 120ms, base 180ms, ease-out `cubic-bezier(.2, .8, .2, 1)`. |
+| Motion | Fast 120ms, base 180ms, edge peek 220ms, ease-out `cubic-bezier(.2, .8, .2, 1)`. |
 
 Density is one global user setting with two steps (ADR-013). It is a block of token overrides.
 
@@ -136,9 +136,44 @@ Density is one global user setting with two steps (ADR-013). It is a block of to
 - **Full-screen modes.** Settings, full chat, and triage. In each, the app settings button is removed
   from the toolbar.
 
+### Mac scratch shell
+
+The native Mac title bar is an overlay with the system title **Accomplice** and the AppKit
+traffic lights. Only the empty WebView drag layer opts into Tauri dragging. The design above
+also shows future features: the scratch shell omits triage, view chips, chat mode, and view
+settings. Chat, View settings, and Search or ask are unavailable; the search key cap is
+decorative. The toolbar title and count come from the committed view, not the list length
+or the native window title. Settings remains a dialog in this increment.
+
+- `ShellFrame`, `ShellToolbar`, `ViewsRegion`/`ViewsColumn`, and `ShellContent` provide the
+  sunken toolbar, content grid, and overlay slots. The Mac passes in-place, overlay, and
+  peek modes; CSS does not select a second set of breakpoints. The two overlay modes paint the
+  opaque `--color-overlay-bg` surface in both themes. `ShellCount` takes a known
+  total and optional known unread count.
+- `PaneFrame` keeps both pane slots mounted while changing their layout. `PreviewPane`
+  scrolls independently. `Splitter` takes controlled CSS-pixel bounds and a sizing edge.
+  It captures a pointer until release, cancellation, or a mode change. The two panes
+  leave an 8px divider and an 8px right gutter. Stacking uses two and three shares of
+  the remaining height, with no divider control. Numeric widths enter CSS only through
+  the library's two grid custom properties.
+- `RowList` and `ListOption` share the `Row` presentation without changing the caller's
+  listbox semantics. The unread gutter stays reserved even if the dot is absent.
+  Unsupported state, properties, and time slots are omitted. A selected option retains
+  its 1.5px inset ring when the list loses focus; the focused active option adds the
+  separate 2px outboard outline. A focused list without an active descendant gets
+  its own outline.
+- `ShellStatus` announces a wait separately from any skeletons. `Skeleton decorative`
+  contributes no live region or controls. `CenterPane` centers the shared empty and
+  error states; the red service indicator and the amber source-warning popover share
+  the toolbar message slot. The popover mounts outside the list and preview scrollers.
+
 ### Alignment reference
 
-Measured in the prototype at 1280×800, compact:
+The design lab's **Full-size shell (1280 × 800)** disclosure shows the reference at compact density
+independently of the comparison setting. The browser test measures the shared layout there.
+The comparison's narrower specimens exercise state changes and clipping, not reference geometry.
+
+At 1280×800, compact:
 
 - Left column: section labels, nav icons, and the window buttons start at 16px; nav fills start at 8px.
 - Main: title text, chip text, unread dots, and state text start at 16px; chip and row fills start at 8px.
@@ -155,7 +190,8 @@ Measured in the prototype at 1280×800, compact:
 | 680 and below | Same | Below the list (list keeps about 40% of the height). Never removed. |
 
 At 680 and below the toolbar drops the counts and the search key hint. Opening the left column over the content
-must not change the list's or the preview's width.
+must not change the list's or the preview's width. See [verification](design-system-verification.md)
+for measured scratch-shell offsets and the separate native measurement procedure.
 
 ## Rows and selection
 

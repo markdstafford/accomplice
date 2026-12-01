@@ -278,11 +278,18 @@ export class Queue {
           .get())
     )
       throw new TypeError('Job key belongs to another type');
+    const timing = definition.timing?.(tx.db) ?? definition;
+    if (
+      ![timing.debounceMs, timing.maxWaitMs].every(
+        (ms) => Number.isSafeInteger(ms) && ms >= 0,
+      )
+    )
+      throw new TypeError('Invalid dynamic job timing');
     const lastTriggerSeq = this.#sequence(tx);
     const maxWaitUntil =
-      existing?.maxWaitUntil ?? scheduledAt ?? now + definition.maxWaitMs;
+      existing?.maxWaitUntil ?? scheduledAt ?? now + timing.maxWaitMs;
     const runAfter =
-      scheduledAt ?? Math.min(now + definition.debounceMs, maxWaitUntil);
+      scheduledAt ?? Math.min(now + timing.debounceMs, maxWaitUntil);
     if (![now, maxWaitUntil, runAfter].every(Number.isSafeInteger))
       throw new RangeError('Invalid job time');
     this.database.afterCommit(tx, this.wake);

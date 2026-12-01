@@ -59,6 +59,7 @@ export function Appearance({
       <Dialog.Portal>
         <Dialog.Overlay className="appearance-overlay" />
         <Dialog.Content
+          aria-modal="true"
           className={section === 'ai' ? 'appearance ai-settings' : 'appearance'}
           onCloseAutoFocus={(event) => {
             event.preventDefault();

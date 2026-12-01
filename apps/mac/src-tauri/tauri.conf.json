@@ -15,7 +15,11 @@
       {
         "label": "main",
         "create": false,
-        "title": "Accomplice"
+        "title": "Accomplice",
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": { "x": 16, "y": 13 },
+        "minWidth": 360
       }
     ],
     "security": {

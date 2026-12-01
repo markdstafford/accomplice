@@ -9,14 +9,17 @@ export type UsageQuery = {
   to: string;
   groupBy: 'task' | 'profileRevision';
 };
-type Call = {
+export type UsageCall = {
   id: string;
-  jobId: number;
   attemptId: string;
   task: Task;
   revision: Revision;
-};
-export function startCall(db: AiWriter, call: Call, startedAtMs: number) {
+} & (
+  | { attemptKind?: 'job'; jobId: number }
+  | { attemptKind: 'maintenance'; jobId: null }
+);
+
+export function startCall(db: AiWriter, call: UsageCall, startedAtMs: number) {
   const { revision, ...details } = call;
   db.insert(aiUsage)
     .values({
@@ -31,7 +34,7 @@ export function startCall(db: AiWriter, call: Call, startedAtMs: number) {
 }
 export function finishCall(
   db: AiWriter,
-  call: Call,
+  call: UsageCall,
   finishedAtMs: number,
   outcome: 'success' | 'invalid-output' | 'failed',
   tokens: Tokens = emptyTokens,
@@ -140,4 +143,21 @@ export function readUsage(db: AiReader, { from, to, groupBy }: UsageQuery) {
         };
       }),
   };
+}
+
+export function recoverMaintenanceCalls(db: AiWriter) {
+  db.update(aiUsage)
+    .set({
+      outcome: 'indeterminate',
+      costKind: 'unknown',
+      amount: null,
+      currency: null,
+    })
+    .where(
+      and(
+        eq(aiUsage.attemptKind, 'maintenance'),
+        eq(aiUsage.outcome, 'started'),
+      ),
+    )
+    .run();
 }

@@ -87,61 +87,65 @@ Without that record, the pasted link alone does not carry the topic. Accomplice 
 
 ## Design spec
 
+Add Topics to the shipped [Settings page](enhancement-settings-page.md), following the [UX Settings contract](../concepts/ux.md#settings) and the [design system's Settings pages](../../context-agent/wiki/design-system.md#settings-pages). Settings still opens to Sources from the app. Topics is a section in the left column, not a dialog or a separate window.
+
 ### User flows
 
 ```mermaid
 flowchart TD
-    A[Open Settings] --> B[Topics]
+    A[Open the Settings page at Settings › Sources] -->|Select Topics in the left column| B[Settings › Topics]
     B --> C{New or existing topic?}
     C -->|New| D[Enter name and optional details]
     D --> E[Create topic]
-    E --> F[View and edit topic]
+    E --> F[View and edit topic in Settings › Topics]
     C -->|Existing| F
-    F --> G[Edit details or choose a weight]
+    F --> G[Edit a field or choose a weight]
     F --> H[Choose a visible Slack channel and add mapping]
-    G --> I{Save succeeded?}
+    G --> I{Save confirmed?}
     H --> I
-    I -->|Yes| J[Show Saved and current weights]
-    I -->|No| K[Keep draft and show Retry]
-    K --> I
+    I -->|Yes| J[Show confirmation and current values]
+    I -->|No| K[Keep draft and offer recovery]
+    B -->|Back to app| L[Return to the prior app view]
 ```
 
 ```mermaid
 flowchart TD
-    A[Open topic actions] --> B{Choose action}
-    B -->|Archive| C[Set Archived and show updated weights]
+    A[Open topic actions in Settings › Topics] --> B{Choose action}
+    B -->|Archive| C[Explain that assignments and overrides stay]
     B -->|Merge| D[Choose surviving topic]
     B -->|Delete| E[Explain that conversations stay]
-    D --> F[Confirm direction and what carries over]
-    E --> G{Confirm deletion?}
-    F --> H{Confirm merge?}
-    H -->|Yes| I[Open surviving topic]
-    G -->|Yes| J[Return to topic list]
-    H -->|Cancel| K[Return to original topic]
-    G -->|Cancel| K
+    C --> F{Confirm archive?}
+    D --> G{Confirm merge direction and what carries over?}
+    E --> H{Confirm deletion?}
+    F -->|Confirm| I[Show Archived and updated weights]
+    G -->|Confirm| J[Open surviving topic]
+    H -->|Confirm| K[Return to topic list]
+    F -->|Cancel| L[Return to original topic without a write]
+    G -->|Cancel| L
+    H -->|Cancel| L
 ```
 
 ### Components and states
 
-- **Topics list.** Add Topics to the existing Mac Settings navigation and panel; do not replace the Settings host. Use the single-column Settings layout. Show name and status, including archived topics, but omit merged aliases. Show New topic in the empty state, a placeholder for a delayed load, and a retryable load error distinct from an empty list.
-- **Topic editor.** A new draft starts Active with no labels selected. Require only a nonblank name to create; label Description optional and allow a blank description on create or edit. Use a deliberate Create button. Save existing text fields on blur and choice fields on change. Show saving, Saved, or Could not save with Retry beside the field, and keep failed edits. Use a participant picker and independent Owner, Contributor, and Following checkboxes. Show computed and effective weights. The weight picker offers Use computed weight and the three explicit weights.
-- **Mappings and assignments.** Let users add authorized Slack channels and remove mappings. Prevent duplicate additions. A saved target that is no longer visible shows `Unavailable mapping` without the cached name or source identifier; removal still works by mapping ID. Provide a read-only, paged assigned-conversations section. Show the permitted basis and explanation, not row or preview editing controls. Refreshing assignments does not block editing. Clear withdrawn explanations rather than retaining them under a loading state. A Slack reconnecting state by itself leaves last-known permitted details visible.
-- **Topic actions.** Archive changes status without removing assignments. Confirm `Merge [B] into [A]` and name the topic whose name, description, status, and people stay. Confirm that delete removes assignments but not conversations. Keep confirmation open on failure and prevent duplicate submissions. For a stale revision, ask the user to reload and review. Restore focus to the trigger on cancel and to the survivor or list on success.
+- **Navigation and list.** Reuse `@accomplice/ui`'s `SettingsPage`. Keep **Back to app** first and the relative order of Sources, AI, Appearance, and Keyboard; add Topics after Keyboard. Selecting it sets `aria-current="page"`, focuses the **Settings › Topics** toolbar heading, and mounts the section in the existing page. Keep the shared 680px content limit, 16px text edge, and narrow navigation layout. Show topic names and statuses, including archived topics but not merged aliases. Show New topic in the empty state, a placeholder for a delayed load, and a retryable error distinct from empty.
+- **Topic editor.** A new draft starts Active with no labels selected. Require only a nonblank name; Description is optional and may be cleared. Use a deliberate Create button. Save existing text fields on blur and ordinary choices, including labels, people, and weight, on change. Reuse Settings field wrappers and `FieldNote`: reserve the inline feedback slot, show pending while writing, and show a brief **Saved** note only after confirmed success or authoritative reconciliation, not on mount, focus, or a no-op. On failure show **Could not save** and offer safe retry without losing the edit. Keep the shared field edges across states, and use the existing reduced-motion behavior. Use a participant picker, independent relationship checkboxes, and separate computed and effective weights. The weight picker offers Use computed weight and the three explicit weights.
+- **Mappings and assignments.** Let users add authorized Slack channels and remove mappings with explicit buttons. Prevent duplicate additions. If a saved target is inaccessible, show `Unavailable mapping` without its cached name or source identifier; removal still works by mapping ID. Show read-only, paged assigned conversations with permitted reasons. Do not add row or preview editing. Clear withdrawn explanations before refetching. Refreshing assignments does not block editing. A Slack reconnecting state by itself leaves last-known permitted details visible.
+- **Topic actions.** Archive, merge, and delete require explicit confirmation in the page's existing overlay scope. For an existing topic, selecting Archived in the status field opens the same confirmation as the Archive action; it does not autosave. Confirming archives the topic and updates its weights without clearing assignments or an override. Other status changes save on change. Merge confirmation says `Merge [B] into [A]` and names the topic whose name, description, status, and people stay. Delete confirmation states that conversations stay. Keep confirmation open on failure, prevent duplicate submits, and ask the user to reload and review stale conflicts. Escape dismisses a confirmation before leaving Settings. Cancel restores focus to the invoking control; success focuses the updated topic, survivor, or list as appropriate.
 
 ```text
 Settings › Topics
-Launch                                       Active
-Description  Rollout, launch readiness, and release decisions
-People       [Add people…]
-Relationship [x] Owner  [ ] Contributor  [ ] Following
-Weight       Computed: High   Effective: High · Using computed weight
-Mappings     #launch                        Remove
-             [Add Slack channel…]
-Assignments  Launch checklist               Mapped Slack channel
-             Rollout options                Model judgment · Rollout decision
+Back to app   | Launch                                        Active
+Sources       | Description  Rollout, launch readiness, and release decisions
+AI            | People       [Add people…]
+Appearance    | Relationship [x] Owner  [ ] Contributor  [ ] Following
+Keyboard      | Weight       Computed: High   Effective: High · Using computed weight
+Topics        | Mappings     #launch                        Remove
+              |              [Add Slack channel…]
+              | Assignments  Launch checklist               Mapped Slack channel
+              |              Rollout options                Model judgment · Rollout decision
 ```
 
-Use shared `@accomplice/ui` controls, feedback, and semantic tokens. Add any missing shared control to the library, design lab, and design-system doc together. Follow the [UI standard](../../context-agent/standards/ui.md) and [design system](../../context-agent/wiki/design-system.md) for keyboard, focus, light/dark, density, and reduced motion. Read and write through `@accomplice/sdk` only and reuse the Settings TanStack Query pattern. Clear withdrawn data before refetch. On a service stream reset or disconnect, clear sensitive cached detail until a permitted snapshot arrives; a Slack source liveness hold is not a service stream reset or an access withdrawal.
+Use the existing Settings wiring in `apps/mac/src/app.tsx` and the patterns and fixtures under `apps/mac/src/settings/`. Follow the [UI standard](../../context-agent/standards/ui.md) for keyboard, focus, themes, densities, semantic tokens, and shared controls. If a control is missing, add it to `@accomplice/ui`, the design lab, and `context-agent/wiki/design-system.md` in the same change. Read and write through `@accomplice/sdk` only. Preserve the current section entry, heading focus, and return-to-app behavior. On service stream reset or disconnect, clear sensitive cached details until a permitted snapshot arrives; a Slack source liveness hold is neither a service stream reset nor an access withdrawal.
 
 ## Tech spec
 
@@ -149,7 +153,7 @@ Use shared `@accomplice/ui` controls, feedback, and semantic tokens. Add any mis
 
 The [topics concept](../concepts/topics.md) governs precedence, lifecycle, and weight. [Properties](../concepts/properties.md) governs evidence, provenance, and permission. [Participants](../concepts/participants.md), [conversations](../concepts/conversations.md), and [sources](../concepts/sources.md) supply referenced records and row semantics. A **basis** is an independent reason for or against membership. **Coverage** is the visible message set it considered, which can be larger than the cited set. A **row** is the conversation the viewer can currently see, not the underlying shared conversation or a grouping unit.
 
-This builds on the Mac shell (#5), configured AI (#7), local embeddings (#12), and conversations (#13). Follow [ADR-004](../adrs/adr-004-persistence.md), [ADR-005](../adrs/adr-005-api-and-live-updates.md), [ADR-006](../adrs/adr-006-ai-provider-configuration.md), [ADR-007](../adrs/adr-007-local-embeddings.md), [ADR-009](../adrs/adr-009-background-work.md), and [ADR-010](../adrs/adr-010-client-stack.md). `packages/topics` is a scaffold. The AI catalog already has `topic-assignment` with the Fast default, conversations expose `scopeOf` and `rowsWithin`, and embeddings has the topic recipe but no production topic producer. CommonRecords has work items; add the narrow typed fact support needed here, not connectors. The feature provides inputs for #19 and #23 without implementing them.
+This builds on the Mac shell (#5), configured AI (#7), local embeddings (#12), conversations (#13), and the shipped Settings page (#51). Follow [ADR-004](../adrs/adr-004-persistence.md), [ADR-005](../adrs/adr-005-api-and-live-updates.md), [ADR-006](../adrs/adr-006-ai-provider-configuration.md), [ADR-007](../adrs/adr-007-local-embeddings.md), [ADR-009](../adrs/adr-009-background-work.md), and [ADR-010](../adrs/adr-010-client-stack.md). `packages/topics` is a scaffold. The AI catalog already has `topic-assignment` with the Fast default, conversations expose `scopeOf` and `rowsWithin`, and embeddings has the topic recipe but no production topic producer. CommonRecords has work items; add the narrow typed fact support needed here, not connectors. The feature provides inputs for #19 and #23 without implementing them.
 
 The service keeps one debounced assignment obligation per viewer-row, blocks unauthorized publication, and commits a retried action only once. Follow the #15/#16 split between Slack liveness and stored access, including the owner decision tracked in [#61](https://github.com/markdstafford/accomplice/issues/61).
 
@@ -157,7 +161,7 @@ The service keeps one debounced assignment obligation per viewer-row, blocks una
 
 ```mermaid
 flowchart LR
-    Mac[Mac Settings] -->|SDK and contract| HTTP[Service HTTP and stream]
+    Mac[Mac Settings › Topics] -->|SDK and contract| HTTP[Service HTTP and stream]
     HTTP --> Writer[Service database writer]
     Writer --> Topics[Topics]
     Sources[CommonRecords] --> Writer
@@ -267,7 +271,7 @@ Add strict Zod routes to `packages/contract`, generate OpenAPI from the route ca
 | `POST /v1/topics` | Required name; optional description, status, people IDs, labels, and `weightOverride` | `201` detail. Defaults: empty description, active, no people, no labels, no override. |
 | `GET /v1/topics/:id` | ID; optional assigned-row `after`, `limit` | `200` canonical detail, optional alias indication, and page of current assigned rows with visible bases. |
 | `PATCH /v1/topics/:id` | Expected revision and at least one of name, description, status, people IDs, labels, or `weightOverride` (null clears only the override) | `200` detail. Omitted fields stay unchanged; `description: ""` clears the description. |
-| `POST /v1/topics/:id/archive` | Expected revision | `200` archived detail. |
+| `POST /v1/topics/:id/archive` | Expected revision | `200` archived detail. Settings calls this only after confirmation. |
 | `DELETE /v1/topics/:id` | Expected revision | `204` no body. |
 | `POST /v1/topics/:id/merge` | Path ID is survivor; `sourceTopicId` and both expected revisions | `200` survivor detail. |
 | `GET /v1/topics/:id/mappings` | Optional `after`, `limit` | `200` page of mappings, with opaque entries for unavailable targets. |
@@ -286,7 +290,7 @@ Validate trimmed nonblank name (max 128) and description strings (max 4,000; emp
 
 Derive the viewer from the authenticated installation, never from a supplied viewer ID. Authorize ownership, both sides of a topic merge, visible rows, participants, places, targets, and facts. A user choice is user-authored: while its scope still applies, keep it and return only visible coverage. Check authorization at ranking, dispatch, commit, and HTTP/stream admission. Use the publication permit for response/revocation races, including replays. Recheck each basis independently, including stale bases retained during a merge.
 
-A Slack gate hold or missed heartbeat is a liveness signal, not a permission signal. Read last-known permitted support in Properties and the visible-row projection; do not make the gate part of the permission predicate. Withdrawal requires a real access change: channel place-access loss, a retired viewer row, a source access issue such as token revocation or removed scope, or a source disconnect or identity change. Apply that signal even during a hold. An access revocation that Slack cannot report while offline takes effect when the connector first validates it after wake. The gate blocks new model dispatch through `dispatchBlock`; `wakeSource` does not grant access or restore withdrawn bases.
+A Slack gate hold or missed heartbeat is a liveness signal, not a permission signal. Read last-known permitted support in Properties and the visible-row projection; do not make the gate part of the permission predicate. Actual access loss includes channel place-access loss, a retired viewer row, a source access issue such as token revocation or removed scope, and a source disconnect or identity change. Apply that signal even during a hold. An access revocation that Slack cannot report while offline takes effect when the connector first validates it after wake. The gate blocks new model dispatch through `dispatchBlock`; `wakeSource` does not grant access or restore withdrawn bases.
 
 Only the configured language provider receives the vetted prompt. Treat source text and model output as untrusted data. The judge cannot call tools, follow links, or write choices. Render reasons as plain text, use parameterized Drizzle operations and strict wire decoders, and keep credentials in the existing broker path. No private content in diagnostics or synthetic fixtures.
 
@@ -297,11 +301,11 @@ Use existing job and AI usage reporting for queue age, latency, batch size, mapp
 ### Testing plan
 
 - **Unit:** test all weight cells, multiple labels, override clear, precedence and independent proofs, nonpropagating references, exact-floor and cap behavior, fallback through Archived, incompatible vectors, blank description recipe and judge input, structured-output rejection, rename-only refresh, and description/people invalidation.
-- **Service and contract:** drive the emitted service with authorized SDK and raw contract requests, synthetic CommonRecords and a scripted model. Test every operation and replay. Assert create with omitted and empty description returns and persists `""`; patch can clear a nonempty value; a 4,000-character value is accepted and 4,001 or null is rejected. Call `/v1/topic-mapping-options` and `/v1/topics/:id` against a seeded service and assert their distinct response schemas. Exercise historical mapping removal, old/new project endpoints, access loss with and without another basis, deletion and split during an in-flight call, and restart recovery. Assert REST, `topicsFor`, events, and the change log agree.
-- **Slack hold and real access loss:** start with settled mapping and model assignments and no due topic work. Hold the gate or expire its heartbeat, then reopen it without changing inputs. Assert REST and `topicsFor` keep the same permitted memberships and explanations, with no assignment enqueue, membership event, change-log transition, or model call from the cycle. Separately, make a genuine input change, pause admission with a hold, and verify the existing obligation parks and is woken without a duplicate on reopen. Use place-access loss during a hold as a contrasting case: withdraw the affected proof and explanation before the worker runs; preserve an independent visible basis when present. Exercise row retirement, source access issue, disconnect, and identity change as real withdrawal paths.
-- **Survivor continuity:** use a barrier to pause the judge after merging B into A. For an A-only model-assigned row with unchanged support and no new higher-priority basis, assert membership and `topicsFor` remain present before refresh, then release an equivalent positive result and assert no A removal or addition in events or the change log across both steps. A B-only judged row must not inherit an A signal from B's verdict. Also test that a failed refresh leaves a permitted A basis intact, but access loss during the paused refresh withdraws it immediately.
-- **Walkthrough:** verify Priya's mapped and inferred Launch assignments, creation as Owner, and High-to-Low weight change with no relationship label afterward; Enzo's upcoming Following-only Hiring topic and archived Low; owned Redesign falling from High to Low on archive and an explicit High surviving archive; Curtis's confirmed cross-source account link, model fallthrough without the fact, and neither-basis unassigned case; old and new topics on a project move; private loss with a manual or public-mapping alternative and without one; conflicting conversation choices through merge/split and choices made on the merged row; manual Launch surviving a topic merge with B's mappings and a scripted A judgment; and a row returning both MCP and Docs. Read after withdrawal commits but before the judge finishes as well as after settlement.
-- **Mac:** cover loading, empty, and error states, name-only create, clearing a description, autosave/retry, weight/relationship/status, both pickers, archive, delete and merge confirmation/cancel, and clearing a withdrawn explanation. Check focus and keyboard operation and smoke-test the native flow with synthetic data. Use fixture barriers or bounded waits, not sleeps.
+- **Service and contract:** drive the emitted service with authorized SDK and raw contract requests, synthetic CommonRecords, and a scripted model. Test every operation and replay. Assert create with omitted and empty description returns and persists `""`; patch can clear a nonempty value; a 4,000-character value is accepted and 4,001 or null is rejected. Call `/v1/topic-mapping-options` and `/v1/topics/:id` against a seeded service and assert their distinct response schemas. Exercise historical mapping removal, old/new project endpoints, access loss with and without another basis, deletion and split during an in-flight call, and restart recovery. Assert REST, `topicsFor`, events, and the change log agree.
+- **Slack hold and real access loss:** start with settled mapping and model assignments and no due topic work. Hold the gate or expire its heartbeat, then reopen it without changing inputs. Assert REST and `topicsFor` keep the same permitted memberships and explanations, with no assignment enqueue, membership event, change-log transition, or model call from the cycle. Separately, make a genuine input change, pause admission with a hold, and verify the existing obligation parks and wakes without a duplicate on reopen. Test place-access loss during a hold: withdraw the affected proof and explanation before the worker runs, preserving an independent visible basis when present. Exercise row retirement, source access issue, disconnect, and identity change as real withdrawal paths.
+- **Survivor continuity:** use a barrier to pause the judge after merging B into A. For an A-only model-assigned row with unchanged support and no new higher-priority basis, assert membership and `topicsFor` remain present before refresh. Release an equivalent positive result and assert no A removal or addition in events or the change log across both steps. A B-only judged row must not inherit an A signal from B's verdict. A failed refresh leaves a permitted A basis intact, but access loss during the paused refresh withdraws it immediately.
+- **Walkthrough:** verify Priya's mapped and inferred Launch assignments, creation as Owner, and High-to-Low weight change with no relationship label afterward; Enzo's upcoming Following-only Hiring topic and archived Low; owned Redesign falling from High to Low on archive and explicit High surviving archive; Curtis's confirmed cross-source account link, model fallthrough without the fact, and neither-basis unassigned case; old and new topics on a project move; private loss with a manual or public-mapping alternative and without one; conflicting conversation choices through merge/split and choices made on the merged row; manual Launch surviving a topic merge with B's mappings and a scripted A judgment; and a row returning both MCP and Docs. Read after withdrawal commits but before the judge finishes as well as after settlement.
+- **Mac:** use the existing Settings component and browser fixtures. Assert normal entry still opens Sources with no Topics request, selecting Topics focuses the toolbar heading and marks it current, and Back to app restores the prior view and focus. Cover loading, empty, and error states, name-only create, description clear, both pickers, and permission withdrawals. For change-triggered saves assert a field-local **Saved** note only after confirmation and a safe retry on failure. Assert archive, merge, and delete send no write on opening or cancellation and send the intended write on confirmation, including Archived selected in the status field. Check shared field alignment at wide and narrow sizes, both themes and densities, keyboard and Escape behavior, and reduced motion. Smoke-test native Settings with synthetic data. Use fixture barriers or bounded waits, not sleeps.
 
 ### Alternatives considered
 
@@ -408,22 +412,23 @@ Land and verify the service slice before Mac Settings. This plan does not author
       - [ ] Update `context-agent/wiki/property-schema.md` and `context-agent/wiki/code-map.md`; record durable implementation decisions in `context-agent/decisions/`.
     - **Dependencies**: Task: Expose topic routes and SDK methods; Task: Park model dispatch during Slack liveness holds
 - [ ] **Story: Manage topics in Mac Settings**
-  - [ ] **Task: Add the Topics panel and editor**
-    - **Description**: Extend the existing Settings host with list, detail, creation, and field saves through the SDK and shared UI controls.
+  - [ ] **Task: Add the Topics section and editor**
+    - **Description**: Add Topics to the shipped Settings page's section navigation. Build list, detail, creation, and field saves through the SDK with the existing page, field, and feedback components.
     - **Acceptance criteria**:
+      - [ ] Normal entry still opens Sources without loading Topics. Selecting Topics in the left column marks it current and focuses the `Settings › Topics` heading; Back to app restores the previous view and focus.
       - [ ] Component tests cover loading, empty, and error states, name-only create, clearing a description, no implicit Owner, participant selection, and status, labels, and weight edits.
-      - [ ] A failed save retains the draft and retries safely; keyboard focus remains usable.
-    - **Dependencies**: Task: Verify service walkthroughs and update agent docs; #5 Mac shell
+      - [ ] Text saves on blur and ordinary choices save on change. The shared field note shows Saved only after confirmation; no-ops show no note, and a failed save retains the draft and offers safe retry.
+    - **Dependencies**: Task: Verify service walkthroughs and update agent docs; #5 Mac shell; #51 shipped Settings page
   - [ ] **Task: Add mapping and assignment sections**
-    - **Description**: Use the standalone SDK channel picker and add mapping removal and paged read-only assignment explanations.
+    - **Description**: Use the standalone SDK channel picker and add mapping removal and paged read-only assignment explanations within Settings › Topics.
     - **Acceptance criteria**:
       - [ ] Component tests cover selection, duplicate prevention, removal, and unavailable mappings without cached target details.
-      - [ ] The panel distinguishes mapping and model bases, keeps permitted explanations during a Slack liveness hold, and clears a withdrawn explanation before refetch.
-    - **Dependencies**: Task: Add the Topics panel and editor
-  - [ ] **Task: Add archive, merge, and delete controls**
-    - **Description**: Add archive and destructive confirmations; verify the full Settings walkthrough.
+      - [ ] The section distinguishes mapping and model bases, keeps permitted explanations during a Slack liveness hold, and clears a withdrawn explanation before refetch.
+    - **Dependencies**: Task: Add the Topics section and editor
+  - [ ] **Task: Add archive, merge, and delete confirmations**
+    - **Description**: Use the Settings page overlay scope for all three confirmations and verify the complete Settings walkthrough.
     - **Acceptance criteria**:
-      - [ ] Component tests cover cancel, retry, merge direction, opening the survivor, and returning to the list on delete without deleting conversations.
+      - [ ] Each action, including Archived selected in the status field, waits for explicit confirmation. Cancel and Escape send no write and restore focus. Tests cover retry, correct merge direction, opening the survivor, and delete returning to the list without deleting conversations.
       - [ ] The Mac shows both Launch assignment paths, the High-to-Low ownership change, and the surviving description and mapping after merge.
-      - [ ] Update the code map for Mac modules; new shared controls have design lab and design-system coverage.
+      - [ ] Browser tests cover section navigation, aligned field edges in wide and narrow layouts, and the shared feedback and overlay states. Update the Mac code map and the Settings section inventory in `context-agent/wiki/design-system.md`; add any new shared control to `@accomplice/ui`, the design lab, and that guide in the same change.
     - **Dependencies**: Task: Add mapping and assignment sections

@@ -10,7 +10,6 @@ import {
   sourceMessages,
   sourceEvidence,
   sourcePlaceAccess,
-  slackLiveState,
 } from '@accomplice/sources';
 import { z } from 'zod';
 import { groupingFact } from './identity/proof.js';
@@ -42,7 +41,11 @@ export class Maintenance {
       tx: DatabaseTransaction,
       dependencies: string[],
     ) => void,
-    private dirty: (tx: DatabaseTransaction) => void,
+    private dirty: (
+      tx: DatabaseTransaction,
+      topology: boolean,
+      imported?: boolean,
+    ) => void,
     private unitsChanged?: (tx: DatabaseTransaction, ids: string[]) => void,
     private seedComplete?: (tx: DatabaseTransaction) => void,
   ) {
@@ -78,19 +81,6 @@ export class Maintenance {
     this.db.transaction((tx) => {
       if (this.state(tx.db)) return;
       this.#reset(tx, 0);
-      const gates = tx.db
-        .select()
-        .from(slackLiveState)
-        .all()
-        .map((row) => ({
-          sourceId: row.sourceId,
-          held: row.held,
-          validFrom: row.opening === null ? null : row.confirmed,
-          validUntil:
-            row.opening === null || row.confirmed === null
-              ? null
-              : row.confirmed + 20_000,
-        }));
       const access = tx.db
         .select()
         .from(sourcePlaceAccess)
@@ -106,10 +96,9 @@ export class Maintenance {
         .where(eq(sourceEvidence.current, true))
         .all()
         .flatMap((record) => groupingFact(record) ?? []);
-      if (access.length || gates.length || proofs.length)
+      if (access.length || proofs.length)
         recordOperation(tx, 'visibility', 'seed-baseline', this.now(), [], {
           access,
-          gates,
           proofs,
         });
       if (
@@ -168,6 +157,7 @@ export class Maintenance {
     source: string,
     neighborhood: string,
     changed?: string,
+    imported = false,
   ): void {
     const state = this.state(tx.db);
     const revision = state?.revision ?? 0;
@@ -201,21 +191,20 @@ export class Maintenance {
         this.unitsChanged,
       );
     }
-    if (
-      place(
-        tx,
-        source,
-        neighborhood,
-        tuning,
-        revision,
-        this.now(),
-        this.invalidate,
-        changed,
-        undefined,
-        this.unitsChanged,
-      )
-    )
-      this.dirty(tx);
+    const result = place(
+      tx,
+      source,
+      neighborhood,
+      tuning,
+      revision,
+      this.now(),
+      this.invalidate,
+      changed,
+      undefined,
+      this.unitsChanged,
+      imported,
+    );
+    if (result) this.dirty(tx, result.topology, imported);
   }
 
   #step(tx: DatabaseTransaction, revision: number): void {
@@ -264,8 +253,11 @@ export class Maintenance {
         })
         .where(eq(conversationMaintenance.key, key))
         .run();
-      this.dirty(tx);
-      this.seedComplete?.(tx);
+      if (!current.seeded) {
+        this.dirty(tx, false);
+        this.seedComplete?.(tx);
+      } else this.dirty(tx, true);
+      if (current.seeded) this.seedComplete?.(tx);
     }
   }
 }

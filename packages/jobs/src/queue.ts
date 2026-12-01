@@ -330,6 +330,54 @@ export class Queue {
       .get().id;
   }
 
+  /** Observe an obligation without resetting its debounce or blocked state. */
+  hasObligation(
+    tx: DatabaseTransaction,
+    key: string,
+    includeRunning = true,
+  ): boolean {
+    this.database.requireTransaction(tx);
+    return !!tx.db
+      .select({ id: jobRows.id })
+      .from(jobRows)
+      .where(
+        and(
+          eq(jobRows.key, key),
+          or(
+            eq(jobRows.state, 'pending'),
+            eq(jobRows.state, 'blocked'),
+            includeRunning ? eq(jobRows.state, 'running') : undefined,
+          ),
+        ),
+      )
+      .get();
+  }
+
+  /** Retire unclaimed replaceable handler work. A live handler remains lease-fenced. */
+  retireUnclaimed(
+    tx: DatabaseTransaction,
+    key: string,
+    blockedOnly = false,
+  ): void {
+    this.database.requireTransaction(tx);
+    const rows = tx.db
+      .select()
+      .from(jobRows)
+      .where(
+        and(
+          eq(jobRows.key, key),
+          eq(jobRows.executionMode, 'handler'),
+          blockedOnly
+            ? eq(jobRows.state, 'blocked')
+            : or(eq(jobRows.state, 'pending'), eq(jobRows.state, 'blocked')),
+        ),
+      )
+      .all();
+    const now = this.now();
+    for (const row of rows) this.#terminal(tx, row, now, 'done', 'retired');
+    if (rows.length) this.database.afterCommit(tx, this.wake);
+  }
+
   ensureDue(
     tx: DatabaseTransaction,
     input: Enqueue,
@@ -408,10 +456,17 @@ export class Queue {
       .get()?.state;
   }
 
-  unblock(tx: DatabaseTransaction, reason: string): void {
+  unblock(tx: DatabaseTransaction, reason: string, delayMs = 0): void {
     this.database.requireTransaction(tx);
     if (!opaque.test(reason)) throw new TypeError('Invalid block reason');
     const now = this.now();
+    const readyAt = now + delayMs;
+    if (
+      !Number.isSafeInteger(readyAt) ||
+      !Number.isSafeInteger(delayMs) ||
+      delayMs < 0
+    )
+      throw new TypeError('Invalid unblock delay');
     const previous = this.#unblockSequence(tx);
     if (!Number.isSafeInteger(previous + 1))
       throw new RangeError('Unblock sequence overflow');
@@ -427,7 +482,15 @@ export class Queue {
       .orderBy(jobRows.id)
       .all();
     for (const row of rows)
-      this.#requeue(tx, row, now, now, 0, row.attempts, row.lastError);
+      this.#requeue(
+        tx,
+        row,
+        now,
+        readyAt,
+        delayMs ? readyAt : 0,
+        row.attempts,
+        row.lastError,
+      );
     this.database.afterCommit(tx, this.wake);
   }
 
@@ -783,7 +846,10 @@ export class Queue {
       const budget = row.attempts - (row.executionMode === 'handler' ? 1 : 0);
       if (!failed && result?.kind === 'blocked' && opaque.test(result.reason)) {
         this.#finish(tx, row, now, 'blocked');
-        if (this.#unblockSequence(tx) !== claim.unblockSeq)
+        if (
+          this.#unblockSequence(tx) !== claim.unblockSeq ||
+          (row.executionMode === 'handler' && this.pending(tx, row.key))
+        )
           this.#requeue(tx, row, now, now, 0, budget, null);
         else
           this.#update(

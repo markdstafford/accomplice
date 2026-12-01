@@ -450,6 +450,7 @@ export class SlackBackfill {
       case 'users.profile.get':
         throw new Error('Unexpected directory response in history');
       default:
+        this.records.markHistoryPage(tx);
         for (const raw of response.rows) {
           const mapped = mapMessage(ctx, page.place, raw);
           if (
@@ -763,6 +764,7 @@ export class SlackBackfill {
       if (run.phase === 'done')
         this.initialDiscovery?.(tx, readSlackSource(tx.db)!);
     }
+    if (run.phase === 'done') this.records.historyFinished(tx);
     refreshDelay(tx, record, at);
   }
 }

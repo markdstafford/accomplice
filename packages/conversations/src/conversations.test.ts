@@ -9,6 +9,7 @@ import {
   sourceMessages,
   sourceAccounts,
   slackLiveState,
+  slackHistoryRuns,
   sourceEvidence,
   evidenceMaterial,
   type messageInput,
@@ -52,6 +53,9 @@ import {
 } from './schema/grouping.js';
 import { project } from './visibility/replay.js';
 import type { AuthorLookup } from './visibility/properties.js';
+import type { GeneratedOptions } from './generated/jobs.js';
+import { shortTask, summaryTask } from './generated/definitions.js';
+import { generatedTuning } from './tuning.js';
 
 const viewer = 'U1';
 const version = (sequence: number) => ({ kind: 'snapshot', sequence }) as const;
@@ -73,12 +77,26 @@ function fixture(
   judge?: GroupingJudge,
   vectors?: GroupingVectors,
   authors: AuthorLookup = () => undefined,
+  generated?: GeneratedOptions,
 ) {
   const db = new ApplicationDatabase(file);
   db.migrate();
   registerSourceChanges(db);
   cleanup.push(() => db.close());
-  const jobs = new Jobs(db);
+  const jobs = new Jobs(
+    db,
+    generated
+      ? {
+          clock: {
+            now: () => Date.now(),
+            timer(ms, fn) {
+              const handle = setTimeout(fn, ms);
+              return () => clearTimeout(handle);
+            },
+          },
+        }
+      : {},
+  );
   const properties = new Properties(db, jobs);
   const records = new CommonRecords(db, properties, jobs);
   properties.registerItemKind(
@@ -98,6 +116,7 @@ function fixture(
         authors,
         clock,
         judge && { judge, ...(vectors && { vectors }) },
+        generated,
       )
     : undefined;
   conversations?.initialize();
@@ -196,6 +215,7 @@ function fixture(
     db,
     jobs,
     records,
+    properties,
     config,
     conversations: conversations!,
     channel,
@@ -944,8 +964,8 @@ test('continuous Slack gate renewals do not grow history, jobs, or the change lo
       f.db.read((db) => db.get(sql`SELECT job_trigger_seq FROM meta`)),
     ).toEqual(before.jobs);
 
-    // Historical catch-up must use the fresh confirmation on these writes,
-    // not the long-expired deadline of the original opening operation.
+    // The address cohort tracks permission and structure, not the
+    // deadline of the original opening operation.
     const b2 = f.write(message('B', '3.000000'));
     f.conversations.merge(
       [ai, bi],
@@ -960,10 +980,10 @@ test('continuous Slack gate renewals do not grow history, jobs, or the change lo
 
     const beforeTimeout = f.count();
     advance(20_001);
-    expect(f.read(saved)).toEqual({ kind: 'not_found' });
-    expect(f.count()).toBe(beforeTimeout); // Freshness alone doesn't write history.
+    expect(f.read(saved)).toEqual(choices);
+    expect(f.count()).toBe(beforeTimeout);
     confirm();
-    expect(f.count()).toBe(beforeTimeout + 1); // Reopening after an actual lapse does.
+    expect(f.count()).toBe(beforeTimeout);
     expect(f.read(saved)).toEqual(choices);
   } finally {
     monotonic.mockRestore();
@@ -2715,5 +2735,871 @@ test('an unsupported partial partition keeps its window pending until the eviden
     expect(reviewed()).toEqual([...history, ...fresh].sort());
   } finally {
     await f.jobs.stop();
+  }
+});
+
+function model(
+  script: (task: string, prompt: string) => unknown | Promise<unknown>,
+): GeneratedOptions {
+  return {
+    priority: () => 0,
+    async generate(_job, task, prompt, schema) {
+      return {
+        kind: 'result',
+        value: schema.parse(await script(task, prompt)),
+        provenance: {
+          task,
+          provider: 'scripted',
+          model: 'test',
+          profileId: task === summaryTask ? 'stronger' : 'fast',
+          profileRevision: 1,
+        },
+      };
+    },
+  };
+}
+const shortOutput = {
+  title: 'Rollout',
+  state: 'Discussion continues',
+  mover: [],
+  outcome: null,
+  progress: null,
+};
+const generatedSlots = (f: ReturnType<typeof fixture>, address: string) => {
+  const result = f.db.transaction((tx) =>
+    f.conversations.readInstallation(tx, address, true),
+  );
+  if (result.kind !== 'row') throw new Error('Expected a readable row');
+  return result.row.properties as Record<string, unknown>;
+};
+
+test.each([false, true])(
+  'debounces ten stored messages per task with split burst = %s',
+  async (split) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(10_000);
+    const calls = vi.fn((task: string) =>
+      task === summaryTask ? { summary: 'Rollout synopsis' } : shortOutput,
+    );
+    const f = fixture(
+      ':memory:',
+      true,
+      true,
+      Date.now,
+      undefined,
+      undefined,
+      undefined,
+      model(calls),
+    );
+    f.jobs.start();
+    try {
+      f.channel('C1');
+      let address: string | undefined;
+      const ids: string[] = [];
+      for (let n = 1; n <= 10; n++) {
+        const id = f.write(
+          message('C1', n + '.000001', n > 1 ? '1.000001' : undefined),
+        );
+        ids.push(id);
+        address ??= f.address(id);
+        await vi.advanceTimersByTimeAsync(
+          split && n === 5 ? generatedTuning.pauseMs + 10 : 300,
+        );
+      }
+      expect(calls).toHaveBeenCalledTimes(split ? 2 : 0);
+      expect(generatedSlots(f, address!).summary).toMatchObject({
+        state: split ? 'set' : 'pending',
+        stale: split,
+      });
+      await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+      expect(
+        calls.mock.calls.filter(([task]) => task === shortTask),
+      ).toHaveLength(split ? 2 : 1);
+      expect(
+        calls.mock.calls.filter(([task]) => task === summaryTask),
+      ).toHaveLength(split ? 2 : 1);
+      const slots = generatedSlots(f, address!);
+      expect(slots.summary).toMatchObject({
+        state: 'set',
+        stale: false,
+        provenance: {
+          messagesRead: ids.map((id) => ({ id, version: 1 })),
+          profileId: 'stronger',
+        },
+      });
+      for (const name of ['mover', 'outcome', 'progress'])
+        expect(slots[name]).toMatchObject({
+          state: 'empty',
+          stale: false,
+          provenance: { profileId: 'fast' },
+        });
+      expect(
+        f.db.read((db) =>
+          f.properties.searchText(db, 'synopsis', { itemKind: 'conversation' }),
+        ),
+      ).toEqual([{ itemKind: 'conversation', itemId: 'r-' + address }]);
+    } finally {
+      const stopped = f.jobs.stop();
+      await vi.advanceTimersByTimeAsync(1);
+      await stopped;
+      vi.useRealTimers();
+    }
+  },
+);
+
+test('the cap admits a continuous burst; a held, authorized result commits stale without overlapping its successor', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(10_000);
+  let releaseFirst!: () => void;
+  let releaseSuccessor!: () => void;
+  const first = new Promise<void>((resolve) => {
+    releaseFirst = resolve;
+  });
+  const successor = new Promise<void>((resolve) => {
+    releaseSuccessor = resolve;
+  });
+  let summaryCalls = 0;
+  const f = fixture(
+    ':memory:',
+    true,
+    true,
+    Date.now,
+    undefined,
+    undefined,
+    undefined,
+    model(async (task) => {
+      if (task !== summaryTask) return shortOutput;
+      if (++summaryCalls === 1) await first;
+      else await successor;
+      return { summary: 'Snapshot ' + summaryCalls };
+    }),
+  );
+  f.jobs.start();
+  try {
+    f.channel('C1');
+    const id = f.write(message('C1', '1.000001'));
+    const address = f.address(id);
+    for (let n = 2; n <= 13; n++) {
+      await vi.advanceTimersByTimeAsync(49_000);
+      f.write(message('C1', n + '.000001', '1.000001'));
+    }
+    expect(summaryCalls).toBe(0);
+    await vi.advanceTimersByTimeAsync(12_001);
+    expect(summaryCalls).toBe(1);
+    f.write(message('C1', '14.000001', '1.000001'));
+    await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+    expect(summaryCalls).toBe(1);
+    releaseFirst();
+    // Keep the replacement in its own held call long enough to observe the commit log.
+    await vi.advanceTimersByTimeAsync(5);
+    expect(summaryCalls).toBe(2);
+    const commits = f.db.read((db) =>
+      db.all<{ outcome: string }>(sql`
+      SELECT a.outcome FROM job_attempts a JOIN jobs j ON a.job_id=j.id
+      WHERE j.type='conversations.conversation-summary' ORDER BY a.job_id`),
+    );
+    expect(commits.map(({ outcome }) => outcome)).toContain('committed-stale');
+    expect(generatedSlots(f, address).summary).toMatchObject({
+      stale: true,
+      value: 'Snapshot 1',
+    });
+    releaseSuccessor();
+    await vi.advanceTimersByTimeAsync(5);
+    expect(generatedSlots(f, address).summary).toMatchObject({
+      stale: false,
+      value: 'Snapshot 2',
+    });
+  } finally {
+    releaseFirst();
+    releaseSuccessor();
+    const stopped = f.jobs.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    await stopped;
+    vi.useRealTimers();
+  }
+});
+
+test('access loss clears all consumed results and search and fences an in-flight summary across regain', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(10_000);
+  let release!: () => void;
+  let holdNext = false;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const prompts: string[] = [];
+  const f = fixture(
+    ':memory:',
+    true,
+    true,
+    Date.now,
+    undefined,
+    undefined,
+    undefined,
+    model(async (task, prompt) => {
+      prompts.push(prompt);
+      const privateInput = prompt.includes('classified private text');
+      if (task === summaryTask && holdNext) {
+        holdNext = false;
+        await held;
+      }
+      if (task === summaryTask && prompt.includes('unrelated marker'))
+        return { summary: 'Independent synopsis' };
+      if (task === summaryTask)
+        return {
+          summary: privateInput ? 'Classified synopsis' : 'Public synopsis',
+        };
+      return {
+        ...shortOutput,
+        outcome: privateInput ? 'Classified goal' : null,
+      };
+    }),
+  );
+  f.jobs.start();
+  try {
+    f.channel('PUBLIC');
+    f.channel('PRIVATE', 'private-channel');
+    f.channel('OTHER');
+    const other = message('OTHER', '3.000001');
+    const unrelatedAddress = f.address(
+      f.write({
+        ...other,
+        markup: { ...other.markup!, text: 'unrelated marker' },
+      }),
+    );
+    const visible = { ...message('PUBLIC', '1.000001') };
+    const secret = message('PRIVATE', '2.000001');
+    const a = f.write(visible);
+    const b = f.write({
+      ...secret,
+      markup: { ...secret.markup!, text: 'classified private text' },
+    });
+    const address = f.address(a);
+    const ai = f.conversation(a),
+      bi = f.conversation(b);
+    f.conversations.merge(
+      [ai, bi],
+      [{ left: ai, right: bi, bundles: f.proof(a) }],
+    );
+    await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+    const initial = generatedSlots(f, address);
+    expect(initial.summary).toMatchObject({ value: 'Classified synopsis' });
+    expect(initial.outcome).toMatchObject({ value: 'Classified goal' });
+    const search = (word: string) =>
+      f.db.read((db) =>
+        f.properties.searchText(db, word, { itemKind: 'conversation' }),
+      );
+    expect(search('Classified')).toHaveLength(1);
+    const unrelated = generatedSlots(f, unrelatedAddress);
+
+    holdNext = true;
+    const revise = (version: string, text: string) =>
+      f.write({
+        ...secret,
+        sourceVersion: { kind: 'edited', edited: version },
+        markup: { ...secret.markup!, text },
+      });
+    revise('3.000001', 'classified private text revised');
+    expect(generatedSlots(f, address).summary).toMatchObject({
+      stale: true,
+      value: 'Classified synopsis',
+    });
+    expect(search('Classified')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+    expect(holdNext).toBe(false);
+    f.access('PRIVATE', false, 2);
+    expect(generatedSlots(f, address).summary).toEqual({
+      state: 'pending',
+      stale: false,
+    });
+    expect(generatedSlots(f, address).outcome).toEqual({
+      state: 'pending',
+      stale: false,
+    });
+    expect(search('Classified')).toEqual([]);
+    expect(generatedSlots(f, unrelatedAddress)).toEqual(unrelated);
+    expect(search('Independent')).toEqual([
+      { itemKind: 'conversation', itemId: 'r-' + unrelatedAddress },
+    ]);
+    const log = () =>
+      f.db.read((db) =>
+        db.all<{ data: string; withdrawal: number }>(sql`
+      SELECT data, withdrawal FROM change_log WHERE kind='property.changed' AND subject_id=${'r-' + address}`),
+      );
+    expect(
+      log().some(
+        (row) => row.withdrawal && JSON.stringify(row.data).includes('summary'),
+      ),
+    ).toBe(true);
+    expect(JSON.stringify(log())).not.toContain('Classified');
+    f.access('PRIVATE', true, 3);
+    release();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(generatedSlots(f, address).summary).toEqual({
+      state: 'pending',
+      stale: false,
+    });
+    expect(search('Classified')).toEqual([]);
+
+    f.access('PRIVATE', false, 4);
+    const promptCount = prompts.length;
+    revise('4.000001', 'classified private text that must never be sent');
+    await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+    expect(prompts.slice(promptCount)).toHaveLength(2);
+    expect(
+      prompts
+        .slice(promptCount)
+        .every((prompt) => !prompt.includes('classified private text')),
+    ).toBe(true);
+    expect(generatedSlots(f, address).summary).toMatchObject({
+      value: 'Public synopsis',
+      stale: false,
+      provenance: { messagesRead: [{ id: a, version: 1 }] },
+    });
+    expect(search('Public')).toHaveLength(1);
+    revise('5.000001', 'classified private text again');
+    await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+    expect(prompts.slice(promptCount)).toHaveLength(2);
+
+    f.write({
+      ...visible,
+      sourceVersion: { kind: 'deleted' },
+      markup: undefined,
+    });
+    expect(generatedSlots(f, address).summary).toEqual({
+      state: 'pending',
+      stale: false,
+    });
+    expect(search('Public')).toEqual([]);
+    await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+    expect(prompts.slice(promptCount)).toHaveLength(2);
+  } finally {
+    release();
+    const stopped = f.jobs.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    await stopped;
+    vi.useRealTimers();
+  }
+});
+
+test('a continuing split keeps permitted stale results, does not copy them, and replaces set text with empty', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(10_000);
+  const f = fixture(
+    ':memory:',
+    true,
+    true,
+    Date.now,
+    undefined,
+    undefined,
+    undefined,
+    model((task, prompt) => {
+      const joined = prompt.includes('secondary marker');
+      return task === summaryTask
+        ? { summary: joined ? 'Joint synopsis' : 'Single synopsis' }
+        : { ...shortOutput, outcome: joined ? 'Enjoined goal' : null };
+    }),
+  );
+  f.jobs.start();
+  try {
+    f.channel('MAIN');
+    f.channel('SIDE');
+    const a = f.write(message('MAIN', '1.000001'));
+    const secondary = message('SIDE', '2.000001');
+    const b = f.write({
+      ...secondary,
+      markup: { ...secondary.markup!, text: 'secondary marker' },
+    });
+    const address = f.address(a);
+    const retired = f.address(b);
+    await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+    expect(generatedSlots(f, retired).summary).toMatchObject({ state: 'set' });
+    const ai = f.conversation(a),
+      bi = f.conversation(b);
+    f.conversations.merge(
+      [ai, bi],
+      [{ left: ai, right: bi, bundles: f.proof(a) }],
+    );
+    expect(generatedSlots(f, address).summary).toMatchObject({
+      stale: true,
+      value: 'Single synopsis',
+    });
+    const search = (word: string) =>
+      f.db.read((db) =>
+        f.properties.searchText(db, word, { itemKind: 'conversation' }),
+      );
+    expect(search('Single')).not.toContainEqual({
+      itemKind: 'conversation',
+      itemId: 'r-' + retired,
+    });
+    await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+    expect(generatedSlots(f, address).summary).toMatchObject({
+      stale: false,
+      value: 'Joint synopsis',
+    });
+
+    f.conversations.split(ai, [b], f.proof(a));
+    const next = f.address(b);
+    expect(next).not.toBe(retired);
+    expect(next).not.toBe(address);
+    expect(generatedSlots(f, next).summary).toEqual({
+      state: 'pending',
+      stale: false,
+    });
+    expect(generatedSlots(f, address).summary).toMatchObject({
+      stale: true,
+      value: 'Joint synopsis',
+      provenance: {
+        messagesRead: [
+          { id: a, version: 1 },
+          { id: b, version: 1 },
+        ],
+      },
+    });
+    expect(search('Enjoined')).toContainEqual({
+      itemKind: 'conversation',
+      itemId: 'r-' + address,
+    });
+    await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+    expect(generatedSlots(f, address).outcome).toMatchObject({
+      state: 'empty',
+      stale: false,
+    });
+    expect(search('Enjoined')).not.toContainEqual({
+      itemKind: 'conversation',
+      itemId: 'r-' + address,
+    });
+  } finally {
+    const stopped = f.jobs.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    await stopped;
+    vi.useRealTimers();
+  }
+});
+
+test('an edit outside coverage marks the old summary stale but leaves its exact support unchanged', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(10_000);
+  const f = fixture(
+    ':memory:',
+    true,
+    true,
+    Date.now,
+    undefined,
+    undefined,
+    undefined,
+    model((task) =>
+      task === summaryTask ? { summary: 'Long summary' } : shortOutput,
+    ),
+  );
+  f.jobs.start();
+  try {
+    f.channel('LONG');
+    const records = Array.from({ length: 20 }, (_, i) => {
+      const msg = message(
+        'LONG',
+        i + 1 + '.000001',
+        i ? '1.000001' : undefined,
+      );
+      return {
+        ...msg,
+        markup: { ...msg.markup!, text: 'Support '.repeat(350) + i },
+      };
+    });
+    const ids = records.map(f.write);
+    const address = f.address(ids[0]!);
+    await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+    const before = generatedSlots(f, address).summary as {
+      provenance: { messagesRead: { id: string; version: number }[] };
+    };
+    const covered = before.provenance.messagesRead;
+    const omitted = ids.findIndex((id) => !covered.some((m) => m.id === id));
+    expect(omitted).toBeGreaterThan(0);
+    const msg = records[omitted]!;
+    f.write({
+      ...msg,
+      sourceVersion: { kind: 'edited', edited: '50.000001' },
+      markup: { ...msg.markup!, text: 'More evidence '.repeat(250) },
+    });
+    expect(generatedSlots(f, address).summary).toMatchObject({
+      state: 'set',
+      stale: true,
+      provenance: { messagesRead: covered },
+    });
+  } finally {
+    const stopped = f.jobs.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    await stopped;
+    vi.useRealTimers();
+  }
+});
+
+test('generated provenance keeps proof-only witnesses internal but still withdraws on their access loss', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(10_000);
+  const f = fixture(
+    ':memory:',
+    true,
+    true,
+    Date.now,
+    undefined,
+    undefined,
+    undefined,
+    model((task) =>
+      task === summaryTask ? { summary: 'Joined discussion' } : shortOutput,
+    ),
+  );
+  f.jobs.start();
+  try {
+    f.channel('A');
+    f.channel('B');
+    f.channel('PROOF', 'private-channel');
+    const a = f.write(message('A', '1.000001'));
+    const b = f.write(message('B', '2.000001'));
+    const witness = f.write(message('PROOF', '3.000001'));
+    const fact = f.db.transaction((tx) => {
+      f.records.evidence(tx, {
+        sourceId: identity('PROOF').sourceId,
+        subject: identity('work-item'),
+        subjectKind: 'work-item',
+        factKey: 'grouping-reference',
+        visibility: { viewer, place: identity('PROOF') },
+        sourceVersion: version(1),
+        assertion: {
+          state: 'asserted',
+          value: { kind: 'grouping', identifier: 'join-proof' },
+        },
+      });
+      return tx.db
+        .select({ id: sourceEvidence.id })
+        .from(sourceEvidence)
+        .where(eq(sourceEvidence.factKey, 'grouping-reference'))
+        .get()!.id;
+    });
+    const [left, right] = [f.conversation(a), f.conversation(b)];
+    f.conversations.merge(
+      [left, right],
+      [
+        {
+          left,
+          right,
+          bundles: [
+            [
+              ...f.proof(witness)[0]!,
+              ...f.proof(a, evidenceMaterial(fact))[0]!,
+            ],
+          ],
+        },
+      ],
+    );
+    const address = f.address(a);
+    await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+    const value = f.db.read((db) =>
+      f.properties.readValue(
+        db,
+        { itemKind: 'conversation', itemId: 'r-' + address },
+        'summary',
+      ),
+    );
+    expect(value.provenance?.support).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ materialRef: 'source-message:' + witness }),
+        expect.objectContaining({ materialRef: evidenceMaterial(fact) }),
+      ]),
+    );
+    const summary = generatedSlots(f, address).summary as {
+      provenance: { support: { kind: string; id: string; version: number }[] };
+    };
+    expect(summary).toMatchObject({
+      state: 'set',
+      provenance: {
+        messagesRead: [a, b].map((id) => ({ id, version: 1 })),
+      },
+    });
+    expect(
+      new Set(
+        summary.provenance.support.filter(
+          ({ kind }) => kind === 'message' || kind === 'evidence',
+        ),
+      ),
+    ).toEqual(
+      new Set([a, b].map((id) => ({ kind: 'message', id, version: 1 }))),
+    );
+
+    f.access('PROOF', false, 2);
+    expect(generatedSlots(f, address).summary).toEqual({
+      state: 'pending',
+      stale: false,
+    });
+  } finally {
+    const stopped = f.jobs.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    await stopped;
+    vi.useRealTimers();
+  }
+});
+
+test.each(['hold', 'expiry'] as const)(
+  'a Slack %s keeps every saved slot and only wakes work that already exists',
+  async (offline) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(10_000);
+    const calls = vi.fn((task: string) =>
+      task === summaryTask ? { summary: 'Gate synopsis' } : shortOutput,
+    );
+    const f = fixture(
+      ':memory:',
+      true,
+      true,
+      Date.now,
+      undefined,
+      undefined,
+      undefined,
+      model(calls),
+    );
+    f.jobs.start();
+    try {
+      f.channel('C1');
+      const first = message('C1', '1.000001');
+      const address = f.address(f.write(first));
+      await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+      const read = () =>
+        f.db.transaction((tx) =>
+          f.conversations.readInstallation(tx, address, true),
+        );
+      const search = () =>
+        f.db.read((db) =>
+          f.properties.searchText(db, 'Gate', { itemKind: 'conversation' }),
+        );
+      const jobs = () =>
+        f.db.read((db) =>
+          db.all<{ id: number; state: string; blocked_reason: string }>(sql`
+        SELECT id, state, blocked_reason FROM jobs WHERE type IN
+        ('conversations.conversation-properties', 'conversations.conversation-summary') ORDER BY id`),
+        );
+      const gate = (held = false) =>
+        f.db.transaction((tx) => {
+          const sourceId = identity('C1').sourceId;
+          const wall = Date.now();
+          const mono = Number(process.hrtime.bigint() / 1_000_000n);
+          const patch = {
+            held,
+            opening: held ? null : wall,
+            confirmed: held ? null : wall,
+            confirmedMono: held ? null : mono,
+          };
+          tx.db
+            .insert(slackLiveState)
+            .values({
+              sourceId,
+              binding: 'synthetic-binding',
+              connectionGeneration: 1,
+              accessGeneration: 0,
+              membershipFence: 0,
+              stopped: false,
+              ...patch,
+            })
+            .onConflictDoUpdate({ target: slackLiveState.sourceId, set: patch })
+            .run();
+          f.records.setSourceGate(
+            tx,
+            sourceId,
+            held,
+            patch.confirmed,
+            patch.confirmedMono,
+          );
+        });
+      gate();
+      const saved = read();
+      const originalJobs = jobs();
+      const originalLog = f.db.changeLog.head();
+      expect(saved).toMatchObject({
+        row: {
+          messages: [{ text: 'synthetic' }],
+          properties: { summary: { state: 'set', stale: false } },
+        },
+      });
+      const goOffline = async () => {
+        if (offline === 'hold') gate(true);
+        else await vi.advanceTimersByTimeAsync(20_001);
+      };
+      await goOffline();
+      await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+      expect(read()).toEqual(saved);
+      expect(search()).toHaveLength(1);
+      gate();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(read()).toEqual(saved);
+      expect(jobs()).toEqual(originalJobs);
+      expect(f.db.changeLog.head()).toBe(originalLog);
+      expect(calls).toHaveBeenCalledTimes(2);
+
+      await goOffline();
+      f.write({
+        ...first,
+        sourceVersion: { kind: 'edited', edited: '2.000001' },
+        markup: { ...first.markup!, text: 'edited while held' },
+      });
+      expect(read()).toMatchObject({
+        row: {
+          messages: [{ text: 'edited while held' }],
+          properties: { summary: { state: 'set', stale: true } },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+      const parked = jobs().slice(-2);
+      expect(parked).toHaveLength(2);
+      expect(
+        parked.every(
+          ({ state, blocked_reason }) =>
+            state === 'blocked' &&
+            blocked_reason === 'conversation-source-held:test-source',
+        ),
+      ).toBe(true);
+      expect(calls).toHaveBeenCalledTimes(2);
+      gate();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(
+        jobs()
+          .slice(-2)
+          .map(({ id, state }) => ({ id, state })),
+      ).toEqual(parked.map(({ id }) => ({ id, state: 'done' })));
+      expect(calls).toHaveBeenCalledTimes(4);
+      expect(read()).toMatchObject({
+        row: { properties: { summary: { state: 'set', stale: false } } },
+      });
+    } finally {
+      const stopped = f.jobs.stop();
+      await vi.advanceTimersByTimeAsync(1);
+      await stopped;
+      vi.useRealTimers();
+    }
+  },
+);
+
+test('history pages defer generated topology and scheduling to the quiet refresh', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(10_000);
+  const calls = vi.fn((task: string) =>
+    task === summaryTask ? { summary: 'Imported synopsis' } : shortOutput,
+  );
+  const f = fixture(
+    ':memory:',
+    true,
+    true,
+    Date.now,
+    undefined,
+    undefined,
+    undefined,
+    model(calls),
+  );
+  f.jobs.start();
+  try {
+    await vi.advanceTimersByTimeAsync(1);
+    f.channel('HISTORY');
+    await vi.advanceTimersByTimeAsync(251);
+    const first = message('HISTORY', '1.000001');
+    f.db.transaction((tx) =>
+      tx.db
+        .insert(slackHistoryRuns)
+        .values({
+          id: 'synthetic-history',
+          sourceId: first.sourceId,
+          from: 0,
+          to: 10,
+          depth: 30,
+          phase: 'history',
+          window: 0,
+          windowTo: 10,
+          discoveryComplete: true,
+        })
+        .run(),
+    );
+    const readJobs = () =>
+      f.db.read(
+        (db) =>
+          db.all<{ n: number }>(
+            sql`SELECT count(*) AS n FROM jobs WHERE type IN ('conversations.conversation-properties','conversations.conversation-summary')`,
+          )[0]!.n,
+      );
+    const projectedRows = () =>
+      f.db.read((db) => db.select().from(conversationProjectedRows).all());
+    const id = f.db.transaction((tx) => {
+      f.records.markHistoryPage(tx);
+      const { id } = f.records.message(tx, first, Date.now(), viewer);
+      for (let i = 2; i <= 10; i++)
+        f.records.message(
+          tx,
+          message('HISTORY', i + '.000001', '1.000001'),
+          Date.now(),
+          viewer,
+        );
+      return id;
+    });
+    expect(readJobs()).toBe(0);
+    expect(projectedRows()).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(251);
+    f.db.transaction((tx) => {
+      f.records.markHistoryPage(tx);
+      f.records.message(
+        tx,
+        message('HISTORY', '11.000001', '1.000001'),
+        Date.now(),
+        viewer,
+      );
+    });
+    await vi.advanceTimersByTimeAsync(251);
+    expect(projectedRows()).toHaveLength(0);
+    expect(readJobs()).toBe(0);
+    expect(
+      f.db.read((db) =>
+        db.all<{ state: string }>(
+          sql`SELECT state FROM jobs WHERE type = 'conversations.refresh' AND state IN ('pending','running','blocked')`,
+        ),
+      ),
+    ).toEqual([{ state: 'blocked' }]);
+    f.db.transaction((tx) => {
+      tx.db.update(slackHistoryRuns).set({ phase: 'done' }).run();
+      f.records.historyFinished(tx);
+    });
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(readJobs()).toBe(0);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(projectedRows()).toHaveLength(1);
+    expect(readJobs()).toBe(2);
+    await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+    expect(calls).toHaveBeenCalledTimes(2);
+
+    f.db.transaction((tx) => {
+      f.records.markHistoryPage(tx);
+      f.records.message(
+        tx,
+        {
+          ...first,
+          sourceVersion: { kind: 'edited', edited: '11.000001' },
+          markup: { ...first.markup!, text: 'Edited historical input' },
+        },
+        Date.now(),
+        viewer,
+      );
+    });
+    expect(readJobs()).toBe(2);
+    await vi.advanceTimersByTimeAsync(251);
+    expect(readJobs()).toBe(4);
+    await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+    expect(calls).toHaveBeenCalledTimes(4);
+    const address = f.address(id);
+    expect(generatedSlots(f, address).summary).toMatchObject({
+      state: 'set',
+      stale: false,
+      provenance: {
+        messagesRead: expect.arrayContaining([{ id, version: 2 }]),
+      },
+    });
+  } finally {
+    const stopped = f.jobs.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    await stopped;
+    vi.useRealTimers();
   }
 });

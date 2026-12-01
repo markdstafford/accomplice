@@ -314,7 +314,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `conversation.membership.changed`, `conversation.merged`, `conversation.split`,
   `conversation.link.changed`, and `conversation.visibility.changed`.
   Durable `conversations.reflow` and `conversations.refresh` jobs use identifier-only work.
-  Slack confirmation renewals update the freshness clock without emitting a conversation event.
+  Slack liveness updates health without writing conversation history. The source issue hook
+  in `live/intake.ts` reports real permission loss separately.
 - `apps/service/src/conversation-http.ts` admits the writer result under the publication
   permit. `packages/contract/src/conversations.ts` owns the wire variants. See
   [formation storage and API](conversations.md) and the
@@ -473,3 +474,29 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   boundaries. UI and Mac lint each check their stylesheets; `boundary-check` checks repository-wide CSS
   and exercises the same policies on fixtures. `tools/hash-boundary-inputs.mjs` includes the
   policy scripts so policy-only changes cannot reuse cached lint results.
+
+## Generated conversation properties
+
+- `packages/conversations/src/generated/definitions.ts` registers the six model
+  slots and the two atomic publication groups. `recipe.ts` captures authorized
+  message text and evidence, bounds the serialized request, and owns the versioned
+  prompts and local Zod checks. `jobs.ts` owns debounce, seeding and the publication
+  fence; `projection.ts` maps effective Properties values to the public slots.
+- `conversations.ts` gathers CommonRecords and author changes before commit.
+  `visibility/replay.ts` reports changes to current identities. The model-batch
+  registration in `packages/properties/src/properties.ts` uses the standard slot,
+  support, withdrawal and `search.ts` FTS mechanisms.
+- `apps/service/src/database-worker.ts` connects both jobs to `AiJobs.generateStructured`;
+  the broker rechecks Slack liveness before dispatch and records provider usage. The
+  `conversation-http.ts` permit, contract, and SDK select strict decoders for
+  legacy and opt-in readers; both keep last-known permitted content during a hold.
+  `conversation-clock.ts` advances emitted-worker job timing, not Slack liveness.
+- `packages/conversations/src/generated/recipe.test.ts` tests wire bounds and
+  validation. `conversations.test.ts` covers fake-clock coalescing, staleness, access
+  and search. `apps/service/src/sources/sources.int.test.ts` checks the emitted
+  Slack-to-broker-to-API path. See the [operating notes](conversations.md#generated-properties).
+
+Initial Slack message pages mark their transaction in `CommonRecords`. Placement
+records the marker in its history delta; the debounced `conversations.refresh`
+job and foreground replay reconcile generated work from that suffix. The separate
+`conversations.grouping.refresh` job handles grouping unit discovery and vectors.

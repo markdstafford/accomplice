@@ -1,7 +1,12 @@
 import type { FastifyReply } from 'fastify';
-import { routes, validateReply } from '@accomplice/contract';
+import {
+  conversationResponse,
+  conversationGeneratedResponse,
+  routes,
+  validateReply,
+} from '@accomplice/contract';
 import { readLogHead, type CommittedReader } from '@accomplice/store';
-import { readSlackSource, slackAccessOpen } from '@accomplice/sources';
+import { readSlackSource } from '@accomplice/sources';
 import type { ConversationRead } from './database-protocol.js';
 import { StorageUnavailable } from './database-client.js';
 import type { PublicationPermit } from './live/permit.js';
@@ -11,17 +16,29 @@ export class ConversationHttp {
     private reader: CommittedReader,
     private permit: PublicationPermit,
     private worker: {
-      conversation(address: string): Promise<ConversationRead>;
+      conversation(
+        address: string,
+        generated?: boolean,
+      ): Promise<ConversationRead>;
     },
     private log: { debug(fields: object, message: string): void },
   ) {}
 
-  async read(address: string, reply: FastifyReply): Promise<void> {
+  async read(
+    address: string,
+    reply: FastifyReply,
+    generated = false,
+  ): Promise<void> {
     const started = performance.now();
     for (let attempt = 0; attempt < 2; attempt++) {
-      const result = await this.worker.conversation(address);
+      const result = await this.worker.conversation(address, generated);
       const body = JSON.stringify(
-        validateReply(routes.getConversation, result.reply),
+        result.reply.status === 200
+          ? (generated
+              ? conversationGeneratedResponse
+              : conversationResponse
+            ).parse(result.reply.body)
+          : validateReply(routes.getConversation, result.reply),
       );
       const admitted = await this.permit.run(() => {
         if (reply.raw.destroyed || reply.raw.writableEnded)
@@ -33,8 +50,7 @@ export class ConversationHttp {
           return (
             source?.id === result.sourceId &&
             source.status === 'connected' &&
-            !source.health.accessIssue &&
-            slackAccessOpen(db, source.id)
+            !source.health.accessIssue
           );
         });
         if (!current) return false;

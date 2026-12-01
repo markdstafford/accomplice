@@ -839,7 +839,7 @@ export class Participants {
     if (!view) return;
     const state = currentState(db, [view.id]);
     const accounts = state.byView.get(view.id) ?? [];
-    const identity = this.#identity(db, view, accounts, binding);
+    const identity = this.#identity(db, view, accounts, binding, true);
     if (!identity) return;
     return {
       id: view.id,
@@ -857,13 +857,14 @@ export class Participants {
     view: View,
     accounts: Account[],
     binding: Binding,
+    lastKnown = false,
   ) {
     if (
       !accounts.length ||
       accountSet(accounts.map((account) => account.id)) !== view.accountSet
     )
       return;
-    const graph = viewGraph(db, view, accounts, binding, this.trust);
+    const graph = viewGraph(db, view, accounts, binding, this.trust, lastKnown);
     if (graph.components.length !== 1) return;
     const kind = graph.kinds.get(accounts[0]!.id)!;
     return {

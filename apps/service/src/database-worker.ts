@@ -1,6 +1,7 @@
 import {
   Conversations,
   ConversationUnavailable,
+  conversationOutputBudget,
 } from '@accomplice/conversations';
 import { syntheticParticipantDirectory } from './participant-fixture.js';
 import { Participants } from '@accomplice/participants';
@@ -32,6 +33,7 @@ import { SourceWriter } from './sources/writer.js';
 import { activateSecret, performAction } from './actions.js';
 import { registerScratch } from './dev/scratch/actions.js';
 import { WriterGateTimeout, writerPermit } from './live/permit.js';
+import { conversationFixtureClock } from './conversation-clock.js';
 import { composeJobs } from './jobs.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import {
@@ -69,6 +71,7 @@ function start({
   slackHistoryTestSpeed,
   syntheticParticipantDirectory: directoryFixture,
   conversationFixture,
+  conversationFixtureClock: enableFixtureClock,
 }: DatabaseStartup): void {
   let database: ApplicationDatabase | undefined;
   let stage: 'registry' | 'database' | 'migration' | 'recovery' = 'registry';
@@ -94,11 +97,15 @@ function start({
     db.changeLog.subscribe(() => send({ type: 'head' }));
     const metadata = new SecretMetadata(db, memorySecretBoot);
     registerSourceChanges(db);
+    const fixtureClock =
+      composition === 'development' && enableFixtureClock && conversationFixture
+        ? conversationFixtureClock()
+        : undefined;
     const jobs = composeJobs(
       db,
       (event) => send({ type: 'job_event', event }),
       jobFixture,
-      {},
+      fixtureClock ? { clock: fixtureClock.clock } : {},
       receiptRetentionMs,
       (tx, limit) => metadata.pruneRetiredBoots(tx, limit),
     );
@@ -194,6 +201,37 @@ function start({
           },
         },
       },
+      {
+        priority: () => jobs.tuning.minBasePriority,
+        async generate(job, task, prompt, schema, guards, payload) {
+          const result = await calls.generateStructured(
+            job,
+            task,
+            prompt,
+            schema,
+            guards,
+            payload,
+            undefined,
+            conversationOutputBudget,
+          );
+          if (result.kind !== 'result') return result;
+          const route = result.provenance;
+          if (!('protocol' in route) || !route.protocol)
+            throw new Error(
+              'Conversation generation requires a remote provider',
+            );
+          return {
+            ...result,
+            provenance: {
+              task,
+              provider: route.protocol,
+              model: route.model,
+              profileId: route.profileId,
+              profileRevision: route.revisionNumber,
+            },
+          };
+        },
+      },
     ));
     const grouping = formation.grouping!;
     embeddings.inputs.register({
@@ -254,7 +292,11 @@ function start({
         workerSlackHistory(slackHistoryPort),
         Date.now,
         (event) => send({ type: 'slack_history_event', event }),
-        (tx) => participants.bindingChanged(tx, false),
+        (tx) => {
+          participants.bindingChanged(tx, false);
+          const source = readSlackSource(tx.db);
+          if (source) conversations.bindingChanged(tx, source.id);
+        },
       );
     const fixture =
       directoryFixture && composition === 'development'
@@ -306,6 +348,8 @@ function start({
         slackLive.overlap,
       );
     if (intake && history) {
+      intake.onPermissionLost = (tx, sourceId) =>
+        conversations.bindingChanged(tx, sourceId);
       history.session.onCredentialIssue = (tx, record, issue) =>
         intake.credentialIssue(tx, record, issue);
       history.initialDiscovery = (tx, record) =>
@@ -320,6 +364,8 @@ function start({
       intake && ((tx, record, kind) => intake.changed(tx, record, kind)),
       (tx, visible, restart) => {
         participants.bindingChanged(tx, visible);
+        const source = readSlackSource(tx.db);
+        if (source) conversations.bindingChanged(tx, source.id);
         if (visible && directory) directory.configure(tx, restart);
       },
     );
@@ -482,6 +528,12 @@ function start({
             }
             break;
           }
+          case 'conversation_clock':
+            if (!fixtureClock)
+              throw new Error('Conversation fixture clock disabled');
+            fixtureClock.advance(operation.ms);
+            value = null;
+            break;
           case 'conversation_read': {
             const started = performance.now();
             const result = db.transaction((tx) => {
@@ -490,7 +542,11 @@ function start({
                 tx.db,
                 source?.identity.slackUserId,
               );
-              const body = formation.readInstallation(tx, operation.address);
+              const body = formation.readInstallation(
+                tx,
+                operation.address,
+                operation.generated,
+              );
               return {
                 reply: { status: body.kind === 'not_found' ? 404 : 200, body },
                 sourceId:

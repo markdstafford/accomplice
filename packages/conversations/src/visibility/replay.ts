@@ -1,11 +1,7 @@
 import { createHash } from 'node:crypto';
 import { and, desc, eq, gt, lte } from 'drizzle-orm';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
-import {
-  readSlackSource,
-  slackAccessOpen,
-  sourcePlaceAccess,
-} from '@accomplice/sources';
+import { readSlackSource, sourcePlaceAccess } from '@accomplice/sources';
 import {
   Components,
   continueIdentities,
@@ -37,8 +33,6 @@ import { structuralParts, retainCuts } from '../units/boundaries.js';
 import type {
   Delta,
   Edge,
-  Gate,
-  GateReading,
   MessageFact,
   ModelCut,
   ReplayBasis,
@@ -55,7 +49,6 @@ interface Facts {
   cuts: Map<string, ModelCut>;
   proofRefs: Set<string>;
   access: Map<string, boolean>;
-  gates: Map<string, Gate>;
 }
 export type Row = Identity & { members: string[]; explanations: Edge['proof'] };
 
@@ -69,7 +62,6 @@ const empty = (): Facts => ({
   cuts: new Map(),
   proofRefs: new Set(),
   access: new Map(),
-  gates: new Map(),
 });
 function apply(state: Facts, delta: Delta, viewer: string): void {
   for (const m of delta.facts ?? []) {
@@ -97,7 +89,6 @@ function apply(state: Facts, delta: Delta, viewer: string): void {
   for (const edge of delta.closed ?? []) state.edges.delete(edge);
   for (const access of delta.access ?? [])
     if (access.viewer === viewer) state.access.set(access.key, access.visible);
-  for (const gate of delta.gates ?? []) state.gates.set(gate.sourceId, gate);
 }
 
 function restore(basis: ReplayBasis | null | undefined): Facts {
@@ -108,7 +99,6 @@ function restore(basis: ReplayBasis | null | undefined): Facts {
     {
       facts: basis.messages,
       proofs: basis.proofs,
-      gates: basis.gates,
       opened: basis.edges,
       ...(basis.modelCuts && { modelCuts: basis.modelCuts }),
     },
@@ -120,11 +110,7 @@ function restore(basis: ReplayBasis | null | undefined): Facts {
   return state;
 }
 
-function storeBasis(
-  state: Facts,
-  priorTime: number,
-  unreadSinceLastTransition: boolean,
-): ReplayBasis {
+function storeBasis(state: Facts): ReplayBasis {
   return {
     messages: [...state.messages.values()],
     proofs: [...state.proofs.values()],
@@ -133,9 +119,6 @@ function storeBasis(
     modelCuts: [...state.cuts.values()],
     proofRefs: [...state.proofRefs],
     access: [...state.access],
-    gates: [...state.gates.values()],
-    priorTime,
-    unreadSinceLastTransition,
   };
 }
 
@@ -245,31 +228,13 @@ function nextRows(
   }));
 }
 
-function readAt(
-  state: Facts,
-  time: number,
-  m: VisibleFact,
-  readings?: GateReading[],
-): boolean {
-  const gate = state.gates.get(m.sourceId);
-  if (m.deletion === 'inferred' || gate?.held) return false;
-  if (
-    m.placeId !== null &&
-    !state.access.get(placeKey({ sourceId: m.sourceId, placeId: m.placeId }))
-  )
-    return false;
-  if (readings) {
-    // Recent operations have their own observed freshness. The latest ledger
-    // gate event need not be the latest Slack confirmation.
-    return (
-      readings.find(({ sourceId }) => sourceId === m.sourceId)?.open ?? true
-    );
-  }
-  // Old ledgers included each renewal instead of sampling at each operation.
+function readAt(state: Facts, fact: VisibleFact): boolean {
   return (
-    !gate ||
-    ((gate.validFrom === null || time >= gate.validFrom) &&
-      (gate.validUntil === null || time <= gate.validUntil))
+    fact.deletion !== 'inferred' &&
+    (fact.placeId === null ||
+      state.access.get(
+        placeKey({ sourceId: fact.sourceId, placeId: fact.placeId }),
+      ) === true)
   );
 }
 
@@ -463,12 +428,20 @@ function projectionCache(db: ReadDatabase, viewer: string): Row[] {
     }));
 }
 
+export type ProjectionChanges = (
+  changed: readonly Row[],
+  retired: readonly Row[],
+  imported: readonly string[],
+) => void;
+
 function cacheProjection(
   tx: DatabaseTransaction,
   viewer: string,
   position: number,
   permission: string,
   rows: Row[],
+  onChange?: ProjectionChanges,
+  imported: readonly string[] = [],
 ): void {
   const db = tx.db;
   // Keep independent lineages in place, even when another lineage is dirty.
@@ -519,6 +492,12 @@ function cacheProjection(
         .values({ viewer, messageId, address: row.id, ordinal })
         .run();
   }
+  const active = new Set(changed.map((row) => row.id));
+  onChange?.(
+    changed,
+    [...existing.values()].filter((row) => !active.has(row.id)),
+    imported,
+  );
   const generation = { viewer, position, permission };
   db.insert(conversationProjectionGeneration)
     .values(generation)
@@ -532,17 +511,24 @@ function cacheProjection(
 function currentSupport(db: ReadDatabase, fact: SupportFact) {
   if (fact.ref.startsWith('source-evidence:') && !fact.metadata) return true;
   try {
-    return readMaterialEvidence(db, fact.ref).observedVersion === fact.version;
+    return (
+      readMaterialEvidence(db, fact.ref, false, true).observedVersion ===
+      fact.version
+    );
   } catch (error) {
     if (!(error instanceof PropertyAccessError)) throw error;
     return false;
   }
 }
 
-export function project(tx: DatabaseTransaction, viewer: string): Row[] {
+export function project(
+  tx: DatabaseTransaction,
+  viewer: string,
+  onChange?: ProjectionChanges,
+): Row[] {
   const db = tx.db;
-  // Cache hits are fenced by both the ordered ledger and current freshness,
-  // not historical access or a time-based cached answer.
+  // Cache hits are fenced by the ledger and current stored permissions.
+  // A connector hold or expired heartbeat does not change the row cohort.
   const head =
     db
       .select({ position: conversationHistory.sequence })
@@ -552,9 +538,7 @@ export function project(tx: DatabaseTransaction, viewer: string): Row[] {
       .get()?.position ?? 0;
   const source = readSlackSource(db);
   const connected =
-    source?.status === 'connected' &&
-    !source.health.accessIssue &&
-    slackAccessOpen(db, source.id);
+    source?.status === 'connected' && !source.health.accessIssue;
   const access = new Map(
     connected
       ? db
@@ -576,7 +560,7 @@ export function project(tx: DatabaseTransaction, viewer: string): Row[] {
       : [],
   );
   const permission = createHash('sha256')
-    .update(JSON.stringify([connected, ...access]))
+    .update(JSON.stringify(['stored-permissions', connected, ...access]))
     .digest('hex');
   const generation = db
     .select()
@@ -603,6 +587,9 @@ export function project(tx: DatabaseTransaction, viewer: string): Row[] {
     .from(conversationReplay)
     .where(checkpointKey)
     .get();
+  // Older checkpoints could have retired rows during a temporary hold. The
+  // permission cache key above changes with this replay policy.
+  const legacyBasis = !!checkpoint?.basis && 'gates' in checkpoint.basis;
   let prefix: Operation[] | undefined;
   const readPrefix = () =>
     (prefix ??=
@@ -621,73 +608,29 @@ export function project(tx: DatabaseTransaction, viewer: string): Row[] {
     .orderBy(conversationHistory.sequence)
     .all();
   const state = restore(checkpoint?.basis);
-  let priorTime = checkpoint?.basis?.priorTime ?? 0;
-  let unreadSinceLastTransition =
-    checkpoint?.basis?.unreadSinceLastTransition ?? false;
   if (!checkpoint?.basis) {
     // One-time hydration of a checkpoint written before the basis was stored.
-    for (const operation of readPrefix()) {
-      apply(state, operation.delta, viewer);
-      priorTime = operation.time;
-    }
+    for (const operation of readPrefix()) apply(state, operation.delta, viewer);
   }
+  const admitted = (fact: VisibleFact) => readAt(state, fact);
   const projectedAtCheckpoint =
     checkpoint?.rows.map((row) => ({ ...row, explanations: [] })) ?? [];
-  let projected = new RowIndex(projectedAtCheckpoint, state);
+  let projected = legacyBasis
+    ? replay(readPrefix(), state, viewer, admitted)
+    : new RowIndex(projectedAtCheckpoint, state);
   const through = (count: number) => [
     ...readPrefix(),
     ...suffix.slice(0, count),
   ];
   for (const [index, operation] of suffix.entries()) {
-    const { delta, time } = operation;
-    const readings = delta.gateReadings;
-    const gateTransition = delta.gates?.some((gate) => {
-      if (readings) return true; // New gate events already represent transitions.
-      const before = state.gates.get(gate.sourceId);
-      return (
-        (before?.held ?? false) !== gate.held ||
-        (before?.validUntil != null && time > before.validUntil)
-      );
-    });
+    const { delta } = operation;
     const accessTransition = delta.access?.some((row) => row.viewer === viewer);
     const eligibilityTransition = changesPastEligibility(state, delta);
     const affected = affectedPlaces(state, delta);
-    const structural = eligibilityTransition || affected.size > 0;
-    const relevant = gateTransition || accessTransition || structural;
-    if (!relevant) {
-      apply(state, delta, viewer);
-      priorTime = time;
-      continue;
-    }
-    // A freshness timeout is not itself a retirement. Keep the last
-    // authorized rows for a later explicit hold, even if a write arrives
-    // while the connection is stale. There is one Slack source per service.
-    const timedOut = readings?.some((gate) => !gate.held && !gate.open);
-    if (!gateTransition && !accessTransition && timedOut) {
-      apply(state, delta, viewer);
-      priorTime = time;
-      unreadSinceLastTransition = true;
-      continue;
-    }
-    const legacyExpired =
-      !readings &&
-      !gateTransition &&
-      !accessTransition &&
-      [...state.gates.values()].some(
-        (gate) =>
-          gate.validUntil !== null &&
-          priorTime <= gate.validUntil &&
-          time > gate.validUntil,
-      );
-    const admitted = (fact: VisibleFact) => readAt(state, time, fact, readings);
-    if (
-      legacyExpired ||
-      (unreadSinceLastTransition && !gateTransition && !accessTransition)
-    )
-      projected = replay(through(index), state, viewer, admitted);
     apply(state, delta, viewer);
+    if (!accessTransition && !eligibilityTransition && !affected.size) continue;
     let transition: { before: Row[]; after: Row[] };
-    if (gateTransition || accessTransition || eligibilityTransition) {
+    if (accessTransition || eligibilityTransition) {
       const before = projected.all();
       projected = replay(through(index + 1), state, viewer, admitted);
       transition = { before, after: projected.all() };
@@ -704,14 +647,12 @@ export function project(tx: DatabaseTransaction, viewer: string): Row[] {
     const active = new Set(transition.after.map((row) => row.id));
     for (const row of transition.before)
       if (!active.has(row.id)) freeze(tx, viewer, operation.sequence, row);
-    unreadSinceLastTransition = false;
-    priorTime = time;
   }
-  if (!checkpoint?.basis || position !== head) {
+  if (!checkpoint?.basis || legacyBasis || position !== head) {
     const rows = projected
       .all()
       .map(({ id, born, members }) => ({ id, born, members }));
-    const basis = storeBasis(state, priorTime, unreadSinceLastTransition);
+    const basis = storeBasis(state);
     const next = { viewer, position: head, rows, basis };
     db.insert(conversationReplay)
       .values(next)
@@ -721,12 +662,11 @@ export function project(tx: DatabaseTransaction, viewer: string): Row[] {
       })
       .run();
   }
-  // Don't replace a usable current cache with an ephemeral freshness hold.
-  // The permission check still suppresses publication on every read.
+  // Preserve the last cohort across a binding loss; it is never readable
+  // until permissions are restored and the projection is reconciled.
   if (!connected) return [];
 
-  // Current access is read independently of the historical replay. In
-  // particular an expired source gate is not itself a registry transition.
+  // Current permissions are read independently of the historical replay.
   const readable = (fact: VisibleFact) =>
     (!('ref' in fact) || !fact.ref.startsWith('source-message:')) &&
     connected &&
@@ -751,7 +691,21 @@ export function project(tx: DatabaseTransaction, viewer: string): Row[] {
         )
       : undefined) ??
     replay(through(suffix.length), state, viewer, readable).all();
-  cacheProjection(tx, viewer, head, permission, rows);
+  cacheProjection(
+    tx,
+    viewer,
+    head,
+    permission,
+    rows,
+    onChange,
+    onChange
+      ? suffix.flatMap(({ kind, delta }) =>
+          kind !== 'placement' && delta.imported
+            ? (delta.facts ?? []).map(({ id }) => id)
+            : [],
+        )
+      : [],
+  );
   return rows;
 }
 

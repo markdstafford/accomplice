@@ -368,14 +368,20 @@ test('a shutdown signal during migration closes HTTP before the worker settles a
         );
         if (reply.status === 200) expect(reply.json().status).toBe('starting');
       } catch (error) {
+        // Only a refusal proves the listener is gone. Shutdown also tears down
+        // the probe's pooled connection, which surfaces as a reset, a broken
+        // pipe, or an unspecified socket close; the next probe reconnects.
         if (connectionRefused(error)) return true;
-        if (error instanceof TypeError) {
-          const code = (error.cause as NodeJS.ErrnoException | undefined)?.code;
-          // Shutdown can reset an in-flight connection before the next probe
-          // would see a refusal. An unspecified socket close still needs a retry.
-          if (code === 'ECONNRESET') return true;
-          if (code === 'UND_ERR_SOCKET') return;
-        }
+        const code =
+          error instanceof TypeError
+            ? (error.cause as NodeJS.ErrnoException | undefined)?.code
+            : undefined;
+        if (
+          code === 'ECONNRESET' ||
+          code === 'EPIPE' ||
+          code === 'UND_ERR_SOCKET'
+        )
+          return;
         throw error;
       }
     }, forState('the listener to stop accepting connections'));

@@ -14,6 +14,13 @@
 - Don't add sleeps or inflate timeouts to hide slow work. Reduce polling or fixture cost and
   use barriers for transient states. Drive deadline logic with a controlled clock; leave
   actual contention limits in the tests that measure them.
+- Once an emitted service or writer is ready, it owns the only live SQLite writer. Seed or
+  edit the database directly only before launch or after stop.
+- A process fixture must say why it failed. Tag IPC requests and replies with an id, report
+  the child's error and exit reason, and print them with the child's stderr when the test
+  fails (`onTestFailed`). The SDK's `TransportError` carries no cause.
+- When probing a listener through shutdown, only `ECONNREFUSED` proves it closed. Retry
+  `ECONNRESET`, `EPIPE`, and `UND_ERR_SOCKET`; they come from the pooled connection.
 - Test emitted service behavior with `process.execPath`, not an import of its TypeScript
   source. Assert the complete stdout, stderr, exit status, and a bounded timeout.
   Do not pass through Nx's `FORCE_COLOR` to children whose stderr must be empty: Node warns

@@ -154,7 +154,10 @@ pnpm nx run @accomplice/service:test-gui
 ### Migrations
 
 After a schema change, generate and inspect the SQL and journal/snapshot metadata together.
-With a clean committed baseline, generation must leave all migration files unchanged:
+With a clean committed baseline, generation must leave all migration files unchanged.
+Schema files import built workspace packages, so the target builds the service first.
+drizzle-kit exits 0 when it cannot load a schema; the target's wrapper turns that into a
+failure. Don't call drizzle-kit directly in a check.
 
 ```sh
 pnpm nx run @accomplice/store:generate-migrations

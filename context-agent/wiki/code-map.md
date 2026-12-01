@@ -41,8 +41,9 @@ by private workspace manifests. This is inferred package metadata, not a configu
   the default `test` target still runs both. The separate `local-model` mode keeps
   `*.local.test.*` opt-in. `apps/service/src/wait-for.test-support.ts` owns
   bounded fixture polling and `network.test-support.ts` specializes it for service health.
-  The shutdown probe in `main.int.test.ts` accepts TCP refusal or reset after SIGTERM,
-  while still holding the migration lock. Startup polling does not accept resets.
+  The shutdown probe in `main.int.test.ts` succeeds only on TCP refusal after SIGTERM,
+  while still holding the migration lock. It retries a reset, broken pipe, or socket close:
+  shutdown tears down the probe's pooled connection first. Startup polling does not accept resets.
 - `apps/service/src/main.ts` and `development.ts` select fixed compositions and call `boot.ts`.
   `settings.ts` owns launch settings and private paths; `lock.ts` holds the account and data locks.
   `access.ts` bootstraps and checks the bearer; `app.ts` owns guards, readiness and versioned routes.
@@ -89,7 +90,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `packages/store/src/database.ts` owns the SQLite connection, immediate write transactions, and
   migration runner, including rollback-only transactions for failed multi-step writers.
   `src/schema/`, `drizzle.config.ts`, and `migrations/` hold the schema, discovery
-  glob, and migration history. `src/change-log.ts` validates kinds, reads ordered positions and
+  glob, and migration history. `generate-migrations.mjs` wraps drizzle-kit for the Nx target
+  and fails when generation does not finish. `src/change-log.ts` validates kinds, reads ordered positions and
   snapshot heads, signals commits, and prunes retained prefixes. `src/configuration.ts` provides the registry and typed record API;
   `src/actions.ts` owns durable receipts and retention, with its tables and the
   scratch table in `src/schema/actions.ts`.

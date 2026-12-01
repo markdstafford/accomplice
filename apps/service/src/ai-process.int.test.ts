@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Sqlite from 'better-sqlite3';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, onTestFailed, test, vi } from 'vitest';
 import { ApiError, createClient } from '@accomplice/sdk';
 import { aiTasks, type AiEmbeddingConflict } from '@accomplice/contract';
 import { ApplicationDatabase, openCommittedReader } from '@accomplice/store';
@@ -67,32 +67,62 @@ async function launch(
   child.stdout!.on('data', (chunk) => (stdout += String(chunk)));
   child.stderr!.on('data', (chunk) => (stderr += String(chunk)));
   const bearer = randomBytes(32).toString('base64url');
+  // Replies carry the request's id, so a late or concurrent reply can't
+  // settle another request.
+  const pending = new Map<number, (reply: Error | object) => void>();
+  let sequence = 0;
+  // The SDK reports every fetch failure as a causeless TransportError. Keep
+  // the reasons, and print them with the child's stderr if the test fails.
+  const failures: string[] = [];
+  onTestFailed(() => {
+    if (failures.length || stderr)
+      console.error(
+        ['AI test service diagnostics:', ...failures, stderr]
+          .filter(Boolean)
+          .join('\n'),
+      );
+  });
+  child.on('message', ({ id, ...reply }: { id: number }) =>
+    pending.get(id)?.(reply),
+  );
+  child.once('close', (code, signal) => {
+    const exited = new Error(
+      `AI test service exited (code ${code}, signal ${signal}) before replying`,
+    );
+    for (const settle of pending.values()) settle(exited);
+  });
   function send<T>(message: object): Promise<T> {
-    return new Promise((resolve, reject) => {
-      const cleanup = () => {
-        clearTimeout(timer);
-        child.off('message', reply);
-        child.off('close', exited);
-      };
-      const reply = (value: unknown) => {
-        cleanup();
-        resolve(value as T);
-      };
+    const id = ++sequence;
+    return new Promise<T>((resolve, reject) => {
       const fail = (error: Error) => {
-        cleanup();
-        reject(error);
+        failures.push(error.message);
+        settle(error);
       };
-      const exited = () =>
-        fail(new Error('AI test service exited before replying'));
       const timer = setTimeout(
         () => fail(new Error('AI test service did not reply within 15 s')),
         15_000,
       );
-      child.once('message', reply);
-      child.once('close', exited);
-      child.send(message, (error) => {
-        if (error) fail(error);
-      });
+      const settle = (reply: Error | object) => {
+        clearTimeout(timer);
+        pending.delete(id);
+        if (reply instanceof Error) reject(reply);
+        else if ('failed' in reply)
+          fail(
+            new Error(
+              `AI test service failed: ${(reply as { error?: string }).error}`,
+            ),
+          );
+        else resolve(reply as T);
+      };
+      pending.set(id, (reply) =>
+        reply instanceof Error ? fail(reply) : settle(reply),
+      );
+      if (child.exitCode !== null || child.signalCode !== null)
+        fail(new Error('AI test service already exited'));
+      else
+        child.send({ id, ...message }, (error) => {
+          if (error) fail(error);
+        });
     });
   }
   expect(await send({ directory, bearer, fixture, trackedKeys })).toEqual({
@@ -752,6 +782,8 @@ test('endpoint and route writes reject invalid configuration and seed replay pre
       .get(),
   );
   expect(key).toBe(identityKey(defaultLocal));
+  // The service owns the only live writer; stop it before the direct write.
+  await restarted.stop();
   expect(() =>
     db(
       (db) =>
@@ -761,12 +793,16 @@ test('endpoint and route writes reject invalid configuration and seed replay pre
       false,
     ),
   ).toThrow('immutable');
-  await restarted.stop();
 }, 45_000);
 
 test('usage separates currencies and costs and uses the start-time half-open interval', async () => {
-  const server = await launch(),
-    { client } = server;
+  // Seed before launch: once ready, the service owns the only live writer.
+  const setup = new ApplicationDatabase(join(directory, 'db.sqlite'));
+  try {
+    setup.migrate();
+  } finally {
+    setup.close();
+  }
   const first = Date.parse('2026-01-01T00:00:00Z'),
     last = Date.parse('2026-01-02T00:00:00Z');
   db((db) => {
@@ -782,6 +818,8 @@ test('usage separates currencies and costs and uses the start-time half-open int
     add.run('unknown', first + 4, null, null, 'unknown', null, null);
     add.run('outside', last, 10, 50, 'estimate', 'USD', 17);
   }, false);
+  const server = await launch(),
+    { client } = server;
   const report = await client.getAiUsage({
     query: {
       from: new Date(first).toISOString(),

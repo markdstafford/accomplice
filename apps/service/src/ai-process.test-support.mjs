@@ -11,9 +11,15 @@ import { broker } from '../dist/ai-broker.js';
 import { ManagedSecrets } from '../dist/managed-secrets.js';
 import { readSettings } from '../dist/settings.js';
 
-process.once('message', async ({ directory, bearer, fixture, trackedKeys }) => {
+process.once('message', async (init) => {
+  const { directory, bearer, fixture, trackedKeys } = init;
   const safe = (value) =>
     !trackedKeys.some((key) => JSON.stringify(value).includes(key));
+  // Say why before exiting; the parent prints stderr when its test fails.
+  const exit = (reason) => {
+    process.stderr.write(`AI test service: ${reason}\n`);
+    process.exit(1);
+  };
   let leaked = false;
   const post = Worker.prototype.postMessage;
   Worker.prototype.postMessage = function (message, ...rest) {
@@ -30,9 +36,10 @@ process.once('message', async ({ directory, bearer, fixture, trackedKeys }) => {
       composition: 'development',
       ...(fixture && { jobFixture: fixture }),
     },
-    () => process.exit(1),
+    () => exit('database worker exited'),
   );
-  if (await worker.ready) process.exit(1);
+  const startupFailure = await worker.ready;
+  if (startupFailure) exit(`database worker failed at ${startupFailure}`);
   const reader = openCommittedReader(filename);
   const slotsPath = join(directory, 'fake-keychain');
   let failStage = false;
@@ -200,6 +207,7 @@ process.once('message', async ({ directory, bearer, fixture, trackedKeys }) => {
                   .key;
         }
         process.send({
+          id: command.id,
           calls,
           secretReads,
           presenceChecks,
@@ -215,11 +223,20 @@ process.once('message', async ({ directory, bearer, fixture, trackedKeys }) => {
         });
         if (leaked || !safe(result.body) || !safe(logs))
           throw new Error('Credential escaped');
-        process.send({ status: result.statusCode, body: result.body });
+        process.send({
+          id: command.id,
+          status: result.statusCode,
+          body: result.body,
+        });
       }
-    } catch {
-      process.send({ failed: true });
+    } catch (error) {
+      const reason = String(error?.stack ?? error);
+      process.send({
+        id: command.id,
+        failed: true,
+        error: safe(reason) && !reason.includes(bearer) ? reason : 'redacted',
+      });
     }
   });
-  process.send({ ready: true });
+  process.send({ id: init.id, ready: true });
 });

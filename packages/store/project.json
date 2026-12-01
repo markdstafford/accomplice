@@ -21,7 +21,8 @@
     "test": {},
     "generate-migrations": {
       "cache": false,
-      "command": "node packages/store/node_modules/drizzle-kit/bin.cjs generate --config packages/store/drizzle.config.ts"
+      "dependsOn": [{ "projects": ["@accomplice/service"], "target": "build" }],
+      "command": "node packages/store/generate-migrations.mjs"
     }
   }
 }

@@ -9,9 +9,12 @@ import {
 import type { MaterialEvidence, Properties } from '@accomplice/properties';
 import {
   canReadPlace,
+  readSlackSource,
   recordReferenceInput,
+  sourceAccounts,
   sourceEvidence,
   sourceMessages,
+  sourcePlaces,
   type RecordIdentity,
 } from '@accomplice/sources';
 import type {
@@ -45,7 +48,7 @@ import {
   withdrawModelCut,
 } from '../identity/grouping.js';
 import { messageIdOf, messageRef, metadataScope } from '../identity/proof.js';
-import { recordOperation } from '../identity/storage.js';
+import { recordOperation, type StoredMessage } from '../identity/storage.js';
 import {
   buildPairPrompt,
   buildSplitPrompt,
@@ -78,6 +81,7 @@ import {
   type GroupingOperands,
 } from '../schema/grouping.js';
 import { defaultGrouping, readGroupingTuning } from '../tuning.js';
+import type { GroupingTuning } from '../tuning.js';
 import { compareSource } from '../units/partition.js';
 import type { AuthorLookup } from '../visibility/properties.js';
 import {
@@ -98,8 +102,10 @@ import type {
   GroupingProvenance,
   GroupingVectors,
 } from './ports.js';
+import { splitWindow } from './split-scan.js';
 
 const seedJob = 'conversations.grouping.seed';
+const scopeJob = 'conversations.grouping.scope';
 const discoverJob = 'conversations.grouping.discover';
 const bucketJob = 'conversations.grouping.reference-removed';
 const judgeJob = 'conversations.grouping.judge';
@@ -110,6 +116,43 @@ const bucketPayload = target.extend({
     .optional(),
 });
 const pageSize = 32;
+const scopePayload = z.strictObject({
+  source: z.string(),
+  author: z.string().optional(),
+  place: z.string().optional(),
+  dependency: z.string().optional(),
+  dirtyOnly: z.boolean().optional(),
+  after: z.string(),
+});
+type Scope = z.infer<typeof scopePayload>;
+const accessRef = (source: string, place?: string) =>
+  'grouping-access:' + fingerprint([source, place]);
+// A gap in the source gate fences an in-flight result, but doesn't by itself
+// change a previously judged prompt or an embedding recipe.
+const semanticEvidence = (items: Iterable<MaterialEvidence>) =>
+  Array.from(
+    items,
+    ({ materialRef, observedVersion, accessEpoch, visibilityEpoch }) => [
+      materialRef,
+      observedVersion,
+      accessEpoch,
+      visibilityEpoch,
+    ],
+  );
+const discoveryCursor = z.strictObject({
+  revision: z.string(),
+  after: z.string().nullable(),
+});
+const pairPolicy = (t: GroupingTuning) => [
+  t.referenceWindowMs,
+  t.referenceUnitLimit,
+  t.similarityWindowMs,
+  t.similarityCosine,
+  t.recurrenceCount,
+  t.recurrenceCosine,
+  t.hubTargetCount,
+  t.promptSideChars,
+];
 const idle: DomainGuards = {
   accessIntact: () => true,
   notSuperseded: () => true,
@@ -141,6 +184,10 @@ const distinctSupport = (items: MaterialEvidence[]) => {
 };
 
 export class OutcomeGrouping {
+  readonly #recurrence = new Map<
+    string,
+    Map<string, { recurring: boolean; proof: MaterialEvidence[] }>
+  >();
   constructor(
     private database: ApplicationDatabase,
     private jobs: Jobs,
@@ -172,6 +219,8 @@ export class OutcomeGrouping {
             tx,
             units.map((u) => u.id),
             false,
+            true,
+            true,
           );
           if (units.length === pageSize)
             return continueWith({ after: units.at(-1)!.id });
@@ -180,14 +229,24 @@ export class OutcomeGrouping {
     });
     jobs.defineJobType({
       ...run,
+      type: scopeJob,
+      priorityClass: 'background',
+      payload: scopePayload,
+      handler: (ctx, input) => {
+        ctx.commitIfCurrent(idle, (tx) => this.#refreshScope(tx, input));
+      },
+    });
+    jobs.defineJobType({
+      ...run,
       type: discoverJob,
       debounceMs: 100,
       maxWaitMs: 500,
-      payload: z.strictObject({ id: z.string(), after: z.string().optional() }),
+      payload: z.strictObject({
+        id: z.string(),
+        after: z.string().optional(),
+      }),
       handler: (ctx, input) => {
-        ctx.commitIfCurrent(idle, (tx) =>
-          this.#discover(tx, input.id, input.after),
-        );
+        ctx.commitIfCurrent(idle, (tx) => this.#discover(tx, input.id));
       },
     });
     jobs.defineJobType({
@@ -206,7 +265,8 @@ export class OutcomeGrouping {
             input.after,
           )) {
             const id = partIdForMember(tx.db, row.unit, row.message.id);
-            if (id) this.#enqueue(tx, { kind: 'similarity', part: id });
+            if (id)
+              this.#enqueue(tx, { kind: 'similarity', part: id }, true, true);
             if (++count === pageSize)
               return continueWith({
                 ...input,
@@ -247,6 +307,89 @@ export class OutcomeGrouping {
       key: seedJob + ':all',
       payload: { after: '' },
     });
+  }
+  #queueScope(tx: DatabaseTransaction, scope: Omit<Scope, 'after'>) {
+    this.jobs.enqueue(tx, {
+      type: scopeJob,
+      key: workKey(
+        'scope',
+        scope.source,
+        scope.author ?? '',
+        scope.place ?? '',
+        scope.dependency ?? '',
+      ),
+      payload: { ...scope, after: '' },
+    });
+  }
+  authorsChanged(tx: DatabaseTransaction, refs: readonly RecordIdentity[]) {
+    const viewer = viewerOf(tx.db);
+    for (const ref of refs) {
+      const author = viewer && this.authors(tx.db, ref, viewer);
+      if (author) this.#recurrence.delete(author.id);
+      this.#queueScope(tx, { source: ref.sourceId, author: ref.identifier });
+    }
+  }
+  #refreshScope(tx: DatabaseTransaction, scope: Scope) {
+    if (!viewerOf(tx.db)) return;
+    if (scope.dependency) {
+      const page = tx.db
+        .selectDistinct({ work: groupingWork })
+        .from(groupingSupport)
+        .innerJoin(groupingWork, eq(groupingWork.key, groupingSupport.key))
+        .where(
+          and(
+            eq(groupingSupport.ref, scope.dependency),
+            gt(groupingSupport.key, scope.after),
+            scope.dirtyOnly ? eq(groupingWork.state, 'dirty') : undefined,
+          ),
+        )
+        .orderBy(groupingSupport.key)
+        .limit(pageSize)
+        .all();
+      for (const { work } of page) {
+        if (
+          work.kind === 'pair' ||
+          (work.kind === 'split' && work.state === 'dirty')
+        )
+          this.#enqueue(tx, work.operands, false);
+      }
+      if (page.length === pageSize)
+        return continueWith({ ...scope, after: page.at(-1)!.work.key });
+      return;
+    }
+    const page =
+      scope.author === undefined
+        ? tx.db
+            .select({ id: conversationUnits.id })
+            .from(conversationUnits)
+            .where(
+              and(
+                eq(conversationUnits.sourceId, scope.source),
+                gt(conversationUnits.id, scope.after),
+                scope.place === undefined
+                  ? undefined
+                  : eq(conversationUnits.placeId, scope.place),
+              ),
+            )
+            .orderBy(conversationUnits.id)
+            .limit(pageSize)
+            .all()
+        : tx.db.all<{ id: string }>(sql`
+        SELECT DISTINCT m.unit_id AS id
+        FROM source_messages s INDEXED BY source_messages_author_time
+        JOIN conversation_membership m ON m.message_id = s.id
+        WHERE s.source_id = ${scope.source} AND json_extract(s.author,'$.identifier') = ${scope.author}
+          AND m.unit_id > ${scope.after}
+        ORDER BY m.unit_id LIMIT ${pageSize}`);
+    this.unitsChanged(
+      tx,
+      page.map(({ id }) => id),
+      false,
+      true,
+      true,
+    );
+    if (page.length === pageSize)
+      return continueWith({ ...scope, after: page.at(-1)!.id });
   }
   tuningChanged(tx: DatabaseTransaction, key: string) {
     this.seed(tx);
@@ -291,12 +434,23 @@ export class OutcomeGrouping {
       .run();
     return key;
   }
-  #enqueue(tx: DatabaseTransaction, o: GroupingOperands, live = true) {
+  #enqueue(
+    tx: DatabaseTransaction,
+    o: GroupingOperands,
+    live = true,
+    force = false,
+  ) {
     const key = this.#row(tx, o);
     const priority = live
       ? this.jobs.tuning.maxBasePriority
       : this.jobs.tuning.minBasePriority;
     if (o.kind === 'similarity') {
+      if (force)
+        tx.db
+          .update(groupingWork)
+          .set({ state: 'dirty' })
+          .where(eq(groupingWork.key, key))
+          .run();
       this.jobs.enqueue(tx, {
         type: discoverJob,
         key: discoverJob + ':' + o.part,
@@ -304,6 +458,37 @@ export class OutcomeGrouping {
         priority,
       });
     } else {
+      if (o.kind === 'pair') {
+        // Keep a reverse route even if access is lost before the first capture.
+        for (const id of o.parts) {
+          const p = tx.db
+            .select()
+            .from(groupingParts)
+            .where(eq(groupingParts.id, id))
+            .get();
+          const unit =
+            p &&
+            tx.db
+              .select()
+              .from(conversationUnits)
+              .where(eq(conversationUnits.id, p.unit))
+              .get();
+          for (const ref of [
+            partRef(id),
+            ...(unit
+              ? [
+                  accessRef(unit.sourceId),
+                  accessRef(unit.sourceId, unit.placeId),
+                ]
+              : []),
+          ])
+            tx.db
+              .insert(groupingSupport)
+              .values({ key, ref, role: 'input' })
+              .onConflictDoNothing()
+              .run();
+        }
+      }
       this.jobs.enqueue(tx, { type: judgeJob, key, payload: o, priority });
     }
   }
@@ -320,7 +505,13 @@ export class OutcomeGrouping {
       .where(and(eq(groupingSupport.key, key), eq(groupingSupport.role, role)))
       .run();
     const materials = new Map(proof.map((item) => [item.materialRef, item]));
-    for (const ref of new Set([...refs, ...materials.keys()])) {
+    const accesses =
+      role !== 'signal'
+        ? [...materials.keys()].flatMap((ref) =>
+            this.#materialAccess(tx.db, ref),
+          )
+        : [];
+    for (const ref of new Set([...refs, ...materials.keys(), ...accesses])) {
       const item = materials.get(ref);
       tx.db
         .insert(groupingSupport)
@@ -333,6 +524,62 @@ export class OutcomeGrouping {
         })
         .run();
     }
+  }
+
+  #materialAccess(db: ReadDatabase, ref: string) {
+    const id = messageIdOf(ref);
+    if (id) {
+      const row = db
+        .select({
+          source: sourceMessages.sourceId,
+          place: sourceMessages.placeId,
+        })
+        .from(sourceMessages)
+        .where(eq(sourceMessages.id, id))
+        .get();
+      return row
+        ? [accessRef(row.source), accessRef(row.source, row.place)]
+        : [];
+    }
+    if (ref.startsWith('source-place:')) {
+      const row = db
+        .select()
+        .from(sourcePlaces)
+        .where(eq(sourcePlaces.id, ref.slice(13)))
+        .get();
+      return row
+        ? [accessRef(row.sourceId), accessRef(row.sourceId, row.identifier)]
+        : [];
+    }
+    if (ref.startsWith('source-evidence:')) {
+      const row = db
+        .select()
+        .from(sourceEvidence)
+        .where(eq(sourceEvidence.id, ref.slice(16)))
+        .get();
+      return row
+        ? [
+            accessRef(row.sourceId),
+            ...(row.visibility.place
+              ? [
+                  accessRef(
+                    row.visibility.place.sourceId,
+                    row.visibility.place.identifier,
+                  ),
+                ]
+              : []),
+          ]
+        : [];
+    }
+    if (ref.startsWith('source-account:')) {
+      const row = db
+        .select()
+        .from(sourceAccounts)
+        .where(eq(sourceAccounts.id, ref.slice(15)))
+        .get();
+      return row ? [accessRef(row.sourceId)] : [];
+    }
+    return [];
   }
 
   hasDependencies(db: ReadDatabase, ref: string) {
@@ -349,6 +596,8 @@ export class OutcomeGrouping {
     ref: string,
     options: { denied?: boolean; withdrawText?: boolean } = {},
   ) {
+    if (ref.startsWith('participant-view:'))
+      this.#recurrence.delete(ref.slice('participant-view:'.length));
     const rows = tx.db
       .selectDistinct({ work: groupingWork })
       .from(groupingSupport)
@@ -361,7 +610,7 @@ export class OutcomeGrouping {
         .update(groupingJudgments)
         .set({ decision: null })
         .where(
-          sql`EXISTS (
+          sql`${groupingJudgments.decision} IS NOT NULL AND EXISTS (
         SELECT 1 FROM json_each(${groupingJudgments.manifest})
         WHERE json_extract(json_each.value, '$.materialRef') = ${ref}
       )`,
@@ -403,13 +652,14 @@ export class OutcomeGrouping {
     place: { sourceId: string; identifier?: string },
     visible: boolean,
   ) {
+    this.#recurrence.clear();
     if (!visible) {
       // Manifest references without source text are retained for lineage; only derived text is scrubbed.
       tx.db
         .update(groupingJudgments)
         .set({ decision: null })
         .where(
-          sql`EXISTS (
+          sql`${groupingJudgments.decision} IS NOT NULL AND EXISTS (
         SELECT 1 FROM json_each(${groupingJudgments.manifest})
         JOIN ${sourceMessages} ON 'source-message:' || ${sourceMessages.id} = json_extract(json_each.value, '$.materialRef')
         WHERE ${sourceMessages.sourceId} = ${place.sourceId}
@@ -418,8 +668,20 @@ export class OutcomeGrouping {
         )
         .run();
     }
-    this.seed(tx);
-    if (visible) this.#wakeDirtyCuts(tx);
+    const scope = {
+      source: place.sourceId,
+      ...(place.identifier !== undefined && { place: place.identifier }),
+    };
+    if (visible) this.#queueScope(tx, scope);
+    if (visible || viewerOf(tx.db)) {
+      this.#queueScope(tx, {
+        ...scope,
+        dependency: accessRef(place.sourceId, place.identifier),
+        dirtyOnly:
+          place.identifier === undefined &&
+          readSlackSource(tx.db)?.id === place.sourceId,
+      });
+    }
   }
 
   placementsChanged(tx: DatabaseTransaction, ids: string[]) {
@@ -471,7 +733,7 @@ export class OutcomeGrouping {
           return visible ? [visible.id] : [];
         }),
       );
-      for (const author of authors) this.invalidate(tx, recurrenceRef(author));
+      for (const author of authors) this.#wakeRecurrence(tx, author);
     }
     for (const ref of references(tx.db, [id]))
       this.invalidate(tx, targetRef(referenceKey(ref)));
@@ -493,7 +755,10 @@ export class OutcomeGrouping {
     ids: readonly string[],
     live = true,
     discover = true,
+    scoped = false,
   ) {
+    const affectedStarts = new Set<string>();
+    const viewer = viewerOf(tx.db);
     for (const id of new Set(ids)) {
       const current = unitParts(tx.db, id);
       const prior = tx.db
@@ -504,6 +769,7 @@ export class OutcomeGrouping {
       const kept = new Set(current.map((p) => p.id));
       for (const existing of prior) {
         if (kept.has(existing.id)) continue;
+        affectedStarts.add(existing.anchor);
         tx.db
           .delete(groupingParts)
           .where(eq(groupingParts.id, existing.id))
@@ -514,23 +780,27 @@ export class OutcomeGrouping {
       }
       const conversations = new Set<string>();
       for (const { members, ...entry } of current) {
+        if (!prior.some((p) => p.id === entry.id))
+          affectedStarts.add(entry.anchor);
         tx.db
           .insert(groupingParts)
           .values(entry)
           .onConflictDoUpdate({ target: groupingParts.id, set: entry })
           .run();
-        const viewer = viewerOf(tx.db);
         const side = viewer && readSide(tx.db, members, viewer, this.authors);
         if (side)
           this.#embeddingRevision(
             tx,
             entry.id,
             'upsert',
-            fingerprint([side.prompt, [...side.evidence.values()]]),
+            fingerprint([
+              side.prompt,
+              semanticEvidence(side.evidence.values()),
+            ]),
           );
         if (discover) {
           this.#enqueue(tx, { kind: 'similarity', part: entry.id }, live);
-          this.#wakePart(tx, entry.id, live);
+          if (!scoped) this.#wakePart(tx, entry.id, live);
         }
         const conversation = componentOf(tx.db, entry.anchor);
         if (conversation) conversations.add(conversation);
@@ -538,6 +808,21 @@ export class OutcomeGrouping {
       for (const conversation of conversations)
         if (discover) this.#considerSplit(tx, conversation, live);
     }
+    if (viewer)
+      for (const anchor of affectedStarts) {
+        const m = tx.db
+          .select()
+          .from(sourceMessages)
+          .where(eq(sourceMessages.id, anchor))
+          .get();
+        const author = m?.author && this.authors(tx.db, m.author, viewer);
+        if (author) this.#wakeRecurrence(tx, author.id);
+      }
+  }
+
+  #wakeRecurrence(tx: DatabaseTransaction, author: string) {
+    this.#recurrence.delete(author);
+    this.invalidate(tx, recurrenceRef(author));
   }
 
   #wakePart(tx: DatabaseTransaction, id: string, live: boolean) {
@@ -618,7 +903,7 @@ export class OutcomeGrouping {
     if (
       !input ||
       version === null ||
-      fingerprint([input.prompt, [...input.evidence.values()]]) !==
+      fingerprint([input.prompt, semanticEvidence(input.evidence.values())]) !==
         this.#embeddingVersion(db, id, version)?.revision
     )
       return { status: 'denied' as const };
@@ -630,7 +915,7 @@ export class OutcomeGrouping {
     };
   }
 
-  #discover(tx: DatabaseTransaction, id: string, after = '') {
+  #discover(tx: DatabaseTransaction, id: string) {
     const o = { kind: 'similarity', part: id } as const;
     const key = this.#row(tx, o);
     const viewer = viewerOf(tx.db);
@@ -642,14 +927,13 @@ export class OutcomeGrouping {
         this.#retire(tx, key, viewer);
         tx.db
           .update(groupingWork)
-          .set({ state: 'none' })
+          .set({ state: 'none', revision: null, cursor: null })
           .where(eq(groupingWork.key, key))
           .run();
       }
       return;
     }
     const tuning = readGroupingTuning(this.config, tx.db);
-    const neighborhood = candidateParts(tx.db, side, tuning, viewer);
     const refs = side.references.map((r) => targetRef(referenceKey(r)));
     const vector = this.vectors?.compare(tx.db, id, id);
     const targets = side.references
@@ -663,15 +947,16 @@ export class OutcomeGrouping {
       });
     const revision = fingerprint([
       side.prompt,
-      [...side.evidence.values()],
+      semanticEvidence(side.evidence.values()),
       tuning.hubTargetCount,
       targets.map(([citation, target, version]) => [
         citation.messageId,
         target.id,
-        version,
+        semanticEvidence([version]),
       ]),
     ]);
     const work = this.#work(tx.db, key);
+    const force = work?.state === 'dirty';
     const state = vector?.status === 'pending' ? 'pending_vectors' : 'none';
     if (work?.revision !== revision) {
       if (this.#hidden(tx.db, key, viewer)) return;
@@ -721,15 +1006,38 @@ export class OutcomeGrouping {
       }
       this.#depend(tx, key, refs, [...side.evidence.values()]);
     }
-    tx.db
-      .update(groupingWork)
-      .set({ revision, state })
-      .where(eq(groupingWork.key, key))
-      .run();
-    const page = [...neighborhood]
-      .filter((other) => other > after && other !== id)
-      .sort()
-      .slice(0, pageSize + 1);
+    // Changes on the other side (including newly inserted neighbors) schedule
+    // themselves. Only bucket reconsideration can reveal new pairs without a
+    // revision change on either operand.
+    const scanRevision = fingerprint([revision, pairPolicy(tuning), vector]);
+    const cursor = discoveryCursor.safeParse(
+      work?.cursor ? JSON.parse(work.cursor) : null,
+    );
+    if (
+      !force &&
+      cursor.success &&
+      cursor.data.revision === scanRevision &&
+      cursor.data.after === null
+    )
+      return;
+    const after =
+      !force && cursor.success && cursor.data.revision === scanRevision
+        ? (cursor.data.after ?? '')
+        : '';
+    if (
+      work?.revision !== revision ||
+      (cursor.success && cursor.data.revision !== scanRevision)
+    )
+      this.#wakePart(tx, id, false);
+    const page = candidateParts(
+      tx.db,
+      side,
+      tuning,
+      viewer,
+      id,
+      after,
+      pageSize + 1,
+    );
     for (const other of page.slice(0, pageSize)) {
       const pair = { kind: 'pair' as const, parts: pairOf(id, other) };
       const exists = this.#work(tx.db, keyOf(pair));
@@ -741,52 +1049,116 @@ export class OutcomeGrouping {
       )
         this.#enqueue(tx, pair);
     }
-    if (page.length > pageSize)
-      return continueWith({ id, after: page[pageSize - 1]! });
+    const next = page.length > pageSize ? page[pageSize - 1]! : null;
+    tx.db
+      .update(groupingWork)
+      .set({
+        revision,
+        state,
+        cursor: JSON.stringify({ revision: scanRevision, after: next }),
+      })
+      .where(eq(groupingWork.key, key))
+      .run();
+    if (next) return continueWith({ id });
   }
 
   #recurs(
     db: ReadDatabase,
     side: Side,
     viewer: string,
-    tuning: ReturnType<typeof readGroupingTuning>,
+    tuning: GroupingTuning,
   ) {
     const m = side.rows[0]!;
     const start = side.perMessage.get(m.id);
     const proof: MaterialEvidence[] = [];
     if (!start) return { recurring: false, proof };
-    let cursor = '',
-      count = 0;
-    for (;;) {
-      const rows = db
-        .select({ message: sourceMessages })
-        .from(groupingParts)
-        .innerJoin(sourceMessages, eq(sourceMessages.id, groupingParts.anchor))
-        .where(gt(groupingParts.anchor, cursor))
-        .orderBy(groupingParts.anchor)
-        .limit(pageSize)
-        .all();
-      for (const { message } of rows) {
-        const author =
-          message.author && this.authors(db, message.author, viewer);
-        if (
-          author?.id !== start.id ||
-          !readable(db, message, viewer) ||
-          trigramCosine(m.text ?? '', message.text ?? '') <
-            tuning.recurrenceCosine
-        )
-          continue;
-        const inputs = [messageRef(message.id), ...author.material].map((ref) =>
-          capture(db, ref),
-        );
-        if (inputs.some((ref) => !ref)) continue;
-        proof.push(...(inputs as MaterialEvidence[]));
-        if (++count >= tuning.recurrenceCount)
-          return { recurring: true, proof };
+
+    // The authorized participant view supplies its native accounts. Drive the
+    // SQL from those accounts' indexed starts, not from every unit's anchor.
+    const refs = start.material.flatMap((ref) =>
+      ref.startsWith('source-account:') ? [ref.slice(15)] : [],
+    );
+    const accounts = refs.length
+      ? db
+          .select({
+            sourceId: sourceAccounts.sourceId,
+            identifier: sourceAccounts.identifier,
+          })
+          .from(sourceAccounts)
+          .where(inArray(sourceAccounts.id, refs))
+          .all()
+      : m.author
+        ? [m.author]
+        : [];
+    const key = fingerprint([
+      viewer,
+      m.id,
+      m.materialVersion,
+      start.material,
+      tuning.recurrenceCount,
+      tuning.recurrenceCosine,
+    ]);
+    const actorMemo = this.#recurrence.get(start.id) ?? new Map();
+    const cached = actorMemo.get(key);
+    if (cached) return cached;
+
+    const matched = new Set<string>();
+    const include = (candidate: Pick<StoredMessage, 'id' | 'text'>) => {
+      if (
+        matched.has(candidate.id) ||
+        trigramCosine(m.text ?? '', candidate.text ?? '') <
+          tuning.recurrenceCosine
+      )
+        return;
+      const item = capture(db, messageRef(candidate.id));
+      if (!item) return;
+      matched.add(candidate.id);
+      proof.push(item);
+    };
+    include(m);
+    for (const account of accounts) {
+      let after: { time: number; id: string } = { time: -1, id: '' };
+      while (matched.size < tuning.recurrenceCount) {
+        const rows = db.all<{
+          time: number;
+          id: string;
+          text: string | null;
+          sourceId: string;
+          placeId: string;
+        }>(sql`
+          SELECT s.id, s.text, s.source_time_ms AS time, s.source_id AS sourceId, s.place_id AS placeId
+          FROM source_messages s INDEXED BY source_messages_author_time
+          WHERE s.source_id = ${account.sourceId} AND json_extract(s.author,'$.identifier') = ${account.identifier}
+            AND (s.source_time_ms, s.id) > (${after.time}, ${after.id}) AND NOT s.deleted
+            AND EXISTS (SELECT 1 FROM conversation_grouping_parts p WHERE p.anchor_id = s.id)
+          ORDER BY s.source_time_ms, s.id LIMIT ${pageSize}`);
+        for (const candidate of rows) {
+          if (
+            !canReadPlace(
+              db,
+              { sourceId: candidate.sourceId, identifier: candidate.placeId },
+              viewer,
+            )
+          )
+            continue;
+          include(candidate);
+          if (matched.size >= tuning.recurrenceCount) break;
+        }
+        if (rows.length < pageSize) break;
+        after = rows.at(-1)!;
       }
-      if (rows.length < pageSize) return { recurring: false, proof };
-      cursor = rows.at(-1)!.message.id;
+      if (matched.size >= tuning.recurrenceCount) break;
     }
+    // The author's identity and kind evidence are already in this side's read
+    // set. The cache stores only the additional matching messages.
+    const result = { recurring: matched.size >= tuning.recurrenceCount, proof };
+    if (actorMemo.size >= pageSize)
+      actorMemo.delete(actorMemo.keys().next().value!);
+    actorMemo.set(key, result);
+    if (!this.#recurrence.has(start.id) && this.#recurrence.size >= 128)
+      this.#recurrence.delete(this.#recurrence.keys().next().value!);
+    this.#recurrence.set(start.id, actorMemo);
+    return result;
   }
 
   #pairInput(db: ReadDatabase, ids: [string, string]) {
@@ -900,22 +1272,12 @@ export class OutcomeGrouping {
         : []),
     ]);
     const metadata = new Map([...l.metadata, ...r.metadata]);
-    const policy = [
-      tuning.referenceWindowMs,
-      tuning.referenceUnitLimit,
-      tuning.similarityWindowMs,
-      tuning.similarityCosine,
-      tuning.recurrenceCount,
-      tuning.recurrenceCosine,
-      tuning.hubTargetCount,
-      tuning.promptSideChars,
-    ] as const;
     const revision = fingerprint([
       viewer,
       a.members.map((m) => m.id),
       b.members.map((m) => m.id),
-      materials,
-      policy,
+      semanticEvidence(materials),
+      pairPolicy(tuning),
       explicit.raw,
       admitted,
       codes,
@@ -1216,6 +1578,7 @@ export class OutcomeGrouping {
       .some(({ ref }) => {
         const id = messageIdOf(ref);
         if (!id) {
+          if (ref.startsWith('grouping-access:')) return false;
           if (ref.startsWith('source-evidence:')) {
             // A retired assertion is invalid evidence, not lost access.
             const fact = db
@@ -1351,37 +1714,49 @@ export class OutcomeGrouping {
       });
   }
 
-  // Split progress is attached to messages, not a conversation ID that can be retired or divided.
-  #considerSplit(tx: DatabaseTransaction, id: string, live: boolean) {
-    const count =
-      tx.db.get<{
-        total: number;
-      }>(sql`SELECT count(*) AS total FROM ${conversationMembership}
-      LEFT JOIN ${groupingReviewed} USING(message_id)
-      JOIN ${sourceMessages} ON ${sourceMessages.id} = ${conversationMembership.messageId}
-      WHERE ${conversationMembership.conversationId} = ${id} AND ${groupingReviewed.message} IS NULL AND NOT ${sourceMessages.deleted}`)
-        ?.total ?? 0;
-    const forced = tx.db
-      .select()
+  #splitEligible(db: ReadDatabase, id: string, threshold: number) {
+    const forced = db
+      .select({ id: groupingAfterOutcome.message })
       .from(groupingAfterOutcome)
       .innerJoin(
         conversationMembership,
         eq(conversationMembership.messageId, groupingAfterOutcome.message),
       )
+      .innerJoin(
+        sourceMessages,
+        eq(sourceMessages.id, groupingAfterOutcome.message),
+      )
       .where(
         and(
           eq(conversationMembership.conversationId, id),
           eq(groupingAfterOutcome.checked, false),
+          eq(sourceMessages.deleted, false),
         ),
       )
       .get();
-    if (
-      forced ||
-      count >= readGroupingTuning(this.config, tx.db).splitMessageCount
-    )
-      this.#enqueue(tx, { kind: 'split', conversation: id }, live);
+    if (forced) return true;
+    return !!db.get(sql`SELECT 1 FROM ${conversationMembership}
+      JOIN ${sourceMessages} ON ${sourceMessages.id} = ${conversationMembership.messageId}
+      LEFT JOIN ${groupingReviewed} USING(message_id)
+      WHERE ${conversationMembership.conversationId} = ${id}
+        AND ${groupingReviewed.message} IS NULL AND NOT ${sourceMessages.deleted}
+      LIMIT 1 OFFSET ${threshold - 1}`);
   }
 
+  // Progress follows membership. A continuation can drain fewer than five
+  // remaining messages, but a new scan still needs the threshold or event.
+  #considerSplit(tx: DatabaseTransaction, id: string, live: boolean) {
+    const o = { kind: 'split', conversation: id } as const;
+    if (
+      this.#work(tx.db, keyOf(o))?.cursor ||
+      this.#splitEligible(
+        tx.db,
+        id,
+        readGroupingTuning(this.config, tx.db).splitMessageCount,
+      )
+    )
+      this.#enqueue(tx, o, live);
+  }
   reconsiderAfterOutcome(
     tx: DatabaseTransaction,
     conversation: string,
@@ -1398,130 +1773,71 @@ export class OutcomeGrouping {
     this.#considerSplit(tx, conversation, true);
   }
 
-  #splitInput(db: ReadDatabase, conversation: string, after?: string | null) {
-    const viewer = viewerOf(db);
-    if (!viewer) return;
-    const rows = db
-      .select({ m: sourceMessages })
-      .from(conversationMembership)
-      .innerJoin(
-        sourceMessages,
-        eq(sourceMessages.id, conversationMembership.messageId),
-      )
-      .where(eq(conversationMembership.conversationId, conversation))
-      .all()
-      .map(({ m }) => m)
-      .sort(compareSource);
-    const side = readSide(db, rows, viewer, this.authors);
-    if (
-      !side ||
-      side.rows.length !==
-        rows.filter((m) =>
-          m.deleted && m.sourceVersion.kind !== 'inferred-deleted'
-            ? false
-            : true,
-        ).length
-    )
-      return;
-    const tuning = readGroupingTuning(this.config, db);
-    const revision = fingerprint([
-      side.prompt,
-      [...side.evidence.values()],
-      rows.map((m) => m.id),
-      tuning.splitMessageCount,
-      tuning.promptSideChars,
-      splitPromptVersion,
-    ]);
-    const missing =
-      db.get<{
-        total: number;
-      }>(sql`SELECT count(*) AS total FROM ${conversationMembership}
-      JOIN ${sourceMessages} ON ${sourceMessages.id} = ${conversationMembership.messageId}
-      LEFT JOIN ${groupingReviewed} USING(message_id) WHERE ${conversationMembership.conversationId} = ${conversation}
-      AND ${groupingReviewed.message} IS NULL AND NOT ${sourceMessages.deleted}`)
-        ?.total ?? 0;
-    const forced = db
-      .select()
-      .from(groupingAfterOutcome)
-      .innerJoin(
-        conversationMembership,
-        eq(conversationMembership.messageId, groupingAfterOutcome.message),
-      )
-      .where(
-        and(
-          eq(conversationMembership.conversationId, conversation),
-          eq(groupingAfterOutcome.checked, false),
-        ),
-      )
-      .get();
-    if (!forced && missing < tuning.splitMessageCount) return;
-    const start = after
-      ? side.prompt.messages.findIndex((m) => m.id === after) + 1
-      : 0;
-    const budget = tuning.promptSideChars * 2;
-    const context = side.prompt.messages
-      .slice(Math.max(0, start - 2), start)
-      .map((m) => ({ ...m, text: m.text.slice(0, 500) }));
-    const reviewed = [];
-    let prompt: string | undefined;
-    for (const message of side.prompt.messages.slice(start)) {
-      reviewed.push({
-        ...message,
-        text:
-          message.text.length > 1800
-            ? message.text.slice(0, 1800) + '…'
-            : message.text,
-      });
-      const next = buildSplitPrompt(reviewed, context, budget);
-      if (!next) {
-        reviewed.pop();
-        break;
-      }
-      prompt = next;
-    }
-    return {
-      viewer,
-      side,
-      rows,
-      revision,
-      prompt,
-      reviewed,
-      context,
-      complete: start + reviewed.length === side.rows.length,
-    };
-  }
-
   async #split(
     ctx: JobContext,
     o: Extract<GroupingOperands, { kind: 'split' }>,
   ) {
     const key = keyOf(o);
-    const { input, work } = ctx.read((db) => {
+    const prepared = ctx.read((db) => {
+      const viewer = viewerOf(db);
       const work = this.#work(db, key);
-      const first = this.#splitInput(db, o.conversation);
-      return {
-        work,
-        input:
-          first?.revision === work?.revision && work?.cursor
-            ? this.#splitInput(db, o.conversation, work.cursor)
-            : first,
-      };
+      if (!viewer || !work) return;
+      const { promptSideChars, splitMessageCount } = readGroupingTuning(
+        this.config,
+        db,
+      );
+      if (
+        !work.cursor &&
+        !this.#splitEligible(db, o.conversation, splitMessageCount)
+      )
+        return;
+      const input = splitWindow(
+        db,
+        o.conversation,
+        viewer,
+        promptSideChars * 2,
+      );
+      return { viewer, work, input, promptSideChars };
     });
-    if (!input?.prompt || !work) {
-      ctx.commitIfCurrent(idle, () => {});
+    if (!prepared?.input) {
+      // If all remaining candidates vanished, close that pass. If an authorized
+      // window cannot yet be built, no progress is consumed.
+      ctx.commitIfCurrent(idle, (tx) => {
+        if (
+          prepared?.work.cursor &&
+          !this.#splitEligible(tx.db, o.conversation, 1)
+        )
+          tx.db
+            .update(groupingWork)
+            .set({ cursor: null })
+            .where(eq(groupingWork.key, key))
+            .run();
+      });
       return;
     }
-    const { viewer, reviewed, context, revision, rows, side } = input;
-    const manifest = distinctSupport(
-      [...context, ...reviewed].map((m) =>
-        side.evidence.get(messageRef(m.id))!,
-      ),
-    );
+    const { viewer, work, input, promptSideChars } = prepared;
+    const { reviewed, context, manifest } = input;
     const ids = reviewed.map((m) => m.id);
+    const revision = fingerprint([
+      viewer,
+      o.conversation,
+      ids,
+      manifest,
+      promptSideChars,
+      splitPromptVersion,
+    ]);
     const guards = this.#guards(
       viewer,
       manifest,
-      (db) => this.#splitInput(db, o.conversation)?.revision === revision,
+      (db) =>
+        readGroupingTuning(this.config, db).promptSideChars ===
+          promptSideChars &&
+        manifest.every(
+          ({ materialRef, observedVersion }) =>
+            componentOf(db, messageIdOf(materialRef)!) === o.conversation &&
+            capture(db, materialRef)?.observedVersion === observedVersion,
+        ),
+      (db) => this.#work(db, key)?.generation === work.generation,
     );
     const result = await this.call(
       ctx,
@@ -1546,94 +1862,27 @@ export class OutcomeGrouping {
         manifest,
         [...context.map((message) => message.id), ...ids],
       );
-      const [root, ...later] = result.value.segments;
-      const split =
-        later.length > 0 &&
-        ((input.complete && !context.length) ||
-          later.every(
-            (segment) =>
-              'supportingMessageIds' in segment &&
-              this.#splitLink(
-                tx.db,
-                side,
-                root!.messageIds,
-                segment.messageIds,
-                segment.supportingMessageIds,
-              ),
-          ));
-      if (split) {
-        const move = new Set(later.flatMap((s) => s.messageIds));
-        const rootIds = rows.filter((m) => !move.has(m.id)).map((m) => m.id);
-        // In a partial scan, do not expel the historical earliest member.
-        if (rootIds[0] === rows[0]!.id) {
-          const segments = [rootIds, ...later.map((s) => s.messageIds)];
-          const cut = applyModelCut(
-            tx,
-            this.properties,
-            viewer,
-            o.conversation,
-            segments,
-            manifest,
-            this.now(),
-            judgment,
-            ids,
-          );
-          const owner = this.#row(tx, {
-            kind: 'split',
-            conversation: o.conversation,
-            cut,
-          });
-          tx.db
-            .update(groupingWork)
-            .set({ state: 'judged' })
-            .where(eq(groupingWork.key, owner))
-            .run();
-          tx.db
-            .insert(groupingCuts)
-            .values({ id: cut, reviewed: ids, segments })
-            .run();
-          this.#effect(tx, owner, 'cut', cut);
-          this.#depend(tx, owner, [], manifest, 'proof');
-          this.#publishSplitLinks(
-            tx,
-            owner,
-            viewer,
-            side,
-            result.value,
-            manifest,
-            judgment,
-          );
-          this.unitsChanged(
-            tx,
-            rows.flatMap(
-              (m) =>
-                tx.db
-                  .select({ id: conversationMembership.unitId })
-                  .from(conversationMembership)
-                  .where(eq(conversationMembership.messageId, m.id))
-                  .get()?.id ?? [],
-            ),
-          );
-          this.topologyChanged(
-            tx,
-            rows.map((m) => m.id),
-          );
-        }
-      }
-      if (input.complete || split) {
-        for (const id of input.complete ? side.rows.map((m) => m.id) : ids) {
-          tx.db
-            .insert(groupingReviewed)
-            .values({ message: id })
-            .onConflictDoNothing()
-            .run();
-          tx.db
-            .update(groupingAfterOutcome)
-            .set({ checked: true })
-            .where(eq(groupingAfterOutcome.message, id))
-            .run();
-        }
-      }
+      // Only fresh messages in this accepted window consume progress. In
+      // particular, an append during the provider call is still unchecked.
+      tx.db
+        .insert(groupingReviewed)
+        .values(input.fresh.map((message) => ({ message })))
+        .onConflictDoNothing()
+        .run();
+      tx.db
+        .update(groupingAfterOutcome)
+        .set({ checked: true })
+        .where(inArray(groupingAfterOutcome.message, input.fresh))
+        .run();
+
+      this.#applySplitWindow(
+        tx,
+        o.conversation,
+        viewer,
+        input,
+        judgment,
+        result.value,
+      );
       this.#depend(tx, key, [], manifest);
       tx.db
         .update(groupingWork)
@@ -1642,22 +1891,117 @@ export class OutcomeGrouping {
           state: 'judged',
           judgment,
           revision,
-          cursor: input.complete || split ? null : ids.at(-1)!,
-          watermark: input.complete
-            ? side.rows.map((m) => m.id)
-            : work.watermark,
+          cursor: input.complete ? null : input.fresh.at(-1)!,
+          watermark: input.complete ? input.fresh : work.watermark,
         })
         .where(eq(groupingWork.key, key))
         .run();
-      if (!input.complete && !split) return continueWith(o);
+      if (!input.complete) return continueWith(o);
     });
   }
 
+  #applySplitWindow(
+    tx: DatabaseTransaction,
+    conversation: string,
+    viewer: string,
+    input: NonNullable<ReturnType<typeof splitWindow>>,
+    judgment: string,
+    value: z.infer<typeof splitDecision>,
+  ) {
+    const [root, ...later] = value.segments;
+    // Overlap anchors the original outcome; it is never a movable message.
+    if (
+      !later.length ||
+      (input.overlap && !root!.messageIds.includes(input.overlap))
+    )
+      return;
+    const current = tx.db
+      .select({ row: sourceMessages, unit: conversationMembership.unitId })
+      .from(conversationMembership)
+      .innerJoin(
+        sourceMessages,
+        eq(sourceMessages.id, conversationMembership.messageId),
+      )
+      .where(eq(conversationMembership.conversationId, conversation))
+      .all()
+      .sort((a, b) => compareSource(a.row, b.row));
+    if (
+      current.some(
+        ({ row }) =>
+          row.sourceVersion.kind === 'inferred-deleted' ||
+          (!row.deleted && !readable(tx.db, row, viewer)),
+      )
+    )
+      return;
+    const ids = input.reviewed.map((m) => m.id);
+    const side = { rows: input.rows, references: references(tx.db, ids) };
+    if (
+      !input.full &&
+      !later.every(
+        (segment) =>
+          'supportingMessageIds' in segment &&
+          this.#splitLink(
+            tx.db,
+            side,
+            root!.messageIds,
+            segment.messageIds,
+            segment.supportingMessageIds,
+          ),
+      )
+    )
+      return;
+    const move = new Set(later.flatMap((s) => s.messageIds));
+    const rootIds = current
+      .filter(({ row }) => !move.has(row.id))
+      .map(({ row }) => row.id);
+    if (rootIds[0] !== current[0]?.row.id) return;
+    const segments = [rootIds, ...later.map((s) => s.messageIds)];
+    const cut = applyModelCut(
+      tx,
+      this.properties,
+      viewer,
+      conversation,
+      segments,
+      input.manifest,
+      this.now(),
+      judgment,
+      ids,
+    );
+    const owner = this.#row(tx, { kind: 'split', conversation, cut });
+    tx.db
+      .update(groupingWork)
+      .set({ state: 'judged' })
+      .where(eq(groupingWork.key, owner))
+      .run();
+    tx.db
+      .insert(groupingCuts)
+      .values({ id: cut, reviewed: ids, segments })
+      .run();
+    this.#effect(tx, owner, 'cut', cut);
+    this.#depend(tx, owner, [], input.manifest, 'proof');
+    this.#publishSplitLinks(
+      tx,
+      owner,
+      viewer,
+      side,
+      value,
+      input.manifest,
+      judgment,
+    );
+    this.unitsChanged(
+      tx,
+      current.map(({ unit }) => unit),
+    );
+    this.topologyChanged(
+      tx,
+      current.map(({ row }) => row.id),
+    );
+  }
   #publishSplitLinks(
     tx: DatabaseTransaction,
     owner: string,
     viewer: string,
-    side: Side,
+    side: Pick<Side, 'rows' | 'references'>,
     value: z.infer<typeof splitDecision>,
     proof: MaterialEvidence[],
     judgment: string,
@@ -1922,7 +2266,7 @@ export class OutcomeGrouping {
 
   #splitLink(
     db: ReadDatabase,
-    side: Side,
+    side: Pick<Side, 'rows' | 'references'>,
     root: string[],
     later: string[],
     support: string[],

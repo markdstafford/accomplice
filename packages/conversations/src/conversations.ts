@@ -156,7 +156,7 @@ export class Conversations {
     refs: readonly RecordIdentity[],
   ): void {
     this.#projection.invalidate(tx, refs.map(authorKey));
-    this.grouping?.seed(tx);
+    this.grouping?.authorsChanged(tx, refs);
   }
 
   #schedule(tx: DatabaseTransaction): void {

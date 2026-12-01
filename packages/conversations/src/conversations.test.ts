@@ -1037,7 +1037,10 @@ function scripted(
   decide: (input: string, ids: string[]) => unknown | Promise<unknown>,
 ): GroupingJudge {
   return async (_ctx, input, schema, _guards, _payload, validate) => {
-    const ids = [...input.matchAll(/"id":"([^"]+)","text":/gu)].map(
+    const reviewed = input.startsWith('grouping-split')
+      ? input.split('\nREVIEWED\n')[1]!
+      : input;
+    const ids = [...reviewed.matchAll(/"id":"([^"]+)","text":/gu)].map(
       (match) => match[1]!,
     );
     const value = schema.parse(await decide(input, ids));
@@ -2078,3 +2081,341 @@ test('a cut fences a dispatched result, a vector publication, and a third-unit b
     await f.jobs.stop();
   }
 }, 12_000);
+
+const groupingIdle = (f: ReturnType<typeof fixture>) =>
+  vi.waitFor(
+    () => {
+      expect(
+        f.db.read((db) =>
+          db.all(sql`SELECT id FROM jobs
+    WHERE type LIKE 'conversations.grouping.%' AND state IN ('pending', 'running')`),
+        ),
+      ).toEqual([]);
+    },
+    { timeout: 5000 },
+  );
+
+test('live author and place-access changes only schedule discovery for affected parts', async () => {
+  let resolved = false;
+  let compared = 0;
+  const f = groupingFixture(
+    scripted((_prompt, ids) => same(ids)),
+    {
+      changed: (() => {
+        let position = 0;
+        return () => ++position;
+      })(),
+      compare: (_db, a, b) => {
+        if (a !== b) compared++;
+        return { status: 'none' };
+      },
+    },
+    (db, ref) => {
+      if (
+        ref.identifier !== 'previous-author' &&
+        (!resolved || ref.identifier !== 'new-author')
+      )
+        return;
+      const entry = db
+        .select()
+        .from(sourceAccounts)
+        .where(eq(sourceAccounts.identifier, 'new-author'))
+        .get();
+      return (
+        entry && {
+          id: entry.id,
+          kind: 'person',
+          material: ['source-account:' + entry.id],
+        }
+      );
+    },
+  );
+  const author = identity('new-author');
+  f.db.transaction((tx) =>
+    f.records.account(
+      tx,
+      { ...author, link: null, sourceVersion: version(1) },
+      Date.now(),
+    ),
+  );
+  f.channel('A');
+  f.channel('B');
+  const a = f.write({ ...message('A', '1.000000'), author });
+  f.write({ ...message('B', '2.000000'), author: identity('previous-author') });
+  const after = () =>
+    f.db.read(
+      (db) => db.get<{ id: number }>(sql`SELECT max(id) AS id FROM jobs`)!.id,
+    );
+  const affected = () =>
+    f.db.read(
+      (db) =>
+        db
+          .select()
+          .from(groupingParts)
+          .where(eq(groupingParts.anchor, a))
+          .get()!.id,
+    );
+  const jobsAfter = (baseline: number) =>
+    f.db.read((db) =>
+      db.all<{
+        type: string;
+        part: string;
+      }>(sql`SELECT type, json_extract(payload, '$.id') AS part
+      FROM jobs WHERE id > ${baseline} AND type IN ('conversations.grouping.seed', 'conversations.grouping.discover')`),
+    );
+  f.jobs.start();
+  try {
+    await groupingIdle(f);
+    let baseline = after();
+    resolved = true;
+    f.db.transaction((tx) => f.conversations.authorsChanged(tx, [author]));
+    await groupingIdle(f);
+    expect(jobsAfter(baseline)).toEqual([
+      { type: 'conversations.grouping.discover', part: affected() },
+    ]);
+    expect(compared).toBeGreaterThan(0);
+
+    baseline = after();
+    f.access('A', false, 2);
+    f.access('A', true, 3);
+    await groupingIdle(f);
+    expect(jobsAfter(baseline)).toEqual([
+      { type: 'conversations.grouping.discover', part: affected() },
+    ]);
+
+    // An unchanged scoped wake completes without comparing the neighborhood.
+    baseline = after();
+    compared = 0;
+    f.db.transaction((tx) => f.conversations.authorsChanged(tx, [author]));
+    await groupingIdle(f);
+    expect(jobsAfter(baseline)).toHaveLength(1);
+    expect(compared).toBe(0);
+
+    const flip = (sourceId: string) => {
+      f.db.transaction((tx) =>
+        f.records.setSourceGate(tx, sourceId, true, null, null),
+      );
+      f.db.transaction((tx) =>
+        f.records.setSourceGate(
+          tx,
+          sourceId,
+          false,
+          Date.now(),
+          Number(process.hrtime.bigint() / 1_000_000n),
+        ),
+      );
+    };
+    baseline = after();
+    flip('unrelated-source');
+    await groupingIdle(f);
+    expect(jobsAfter(baseline)).toEqual([]);
+
+    baseline = after();
+    flip(author.sourceId);
+    await groupingIdle(f);
+    expect(jobsAfter(baseline).map(({ type }) => type)).toEqual([
+      'conversations.grouping.discover',
+      'conversations.grouping.discover',
+    ]);
+    expect(compared).toBe(0);
+  } finally {
+    await f.jobs.stop();
+  }
+});
+
+test('recurrence does not resolve unrelated authors when a similarity pair is reconsidered', async () => {
+  let ready = false,
+    unrelatedReads = 0,
+    position = 0;
+  const f = groupingFixture(
+    scripted((_prompt, ids) => same(ids)),
+    {
+      changed: () => ++position,
+      compare: (db, a, b) => {
+        if (!ready) return { status: 'pending' };
+        const support = [...new Set([a, b])].map((id) => {
+          const anchor = db
+            .select()
+            .from(groupingParts)
+            .where(eq(groupingParts.id, id))
+            .get()!.anchor;
+          return readMaterialEvidence(db, 'source-message:' + anchor);
+        });
+        return {
+          status: 'ready',
+          score: 0.8,
+          space: 'test-serving',
+          versions: [1, 1],
+          support,
+        };
+      },
+    },
+    (db, ref) => {
+      if (ref.identifier === 'other') unrelatedReads++;
+      const entry = db
+        .select()
+        .from(sourceAccounts)
+        .where(eq(sourceAccounts.identifier, ref.identifier))
+        .get();
+      return (
+        entry && {
+          id: entry.id,
+          kind: 'person',
+          material: ['source-account:' + entry.id],
+        }
+      );
+    },
+  );
+  f.db.transaction((tx) => {
+    for (const name of ['peer', 'other'])
+      f.records.account(
+        tx,
+        { ...identity(name), link: null, sourceVersion: version(1) },
+        Date.now(),
+      );
+  });
+  f.channel('A');
+  f.channel('B');
+  f.channel('Other');
+  const a = f.write({ ...message('A', '1.000000'), author: identity('peer') });
+  const b = f.write({ ...message('B', '2.000000'), author: identity('peer') });
+  for (let i = 0; i < 24; i++)
+    f.write({
+      ...message('Other', `${500000 + 300_000 * i}.000000`),
+      author: identity('other'),
+    });
+  f.jobs.start();
+  try {
+    await groupingIdle(f);
+    expect(pairWorks(f)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ state: 'pending_vectors' }),
+      ]),
+    );
+    unrelatedReads = 0;
+    ready = true;
+    f.db.transaction((tx) => {
+      const part = tx.db
+        .select()
+        .from(groupingParts)
+        .where(eq(groupingParts.anchor, a))
+        .get()!;
+      f.conversations.grouping!.vectorChanged(tx, part.id);
+    });
+    await vi.waitFor(() => expect(f.conversation(a)).toBe(f.conversation(b)), {
+      timeout: 3500,
+    });
+    expect(unrelatedReads).toBe(0);
+  } finally {
+    await f.jobs.stop();
+  }
+});
+
+test('split windows make bounded progress through sustained appends and retry only an edited window', async () => {
+  const open = new Map<number, () => void>();
+  const incremental: string[][] = [];
+  let watching = false;
+  const f = groupingFixture(
+    scripted(async (_input, ids) => {
+      if (watching) {
+        incremental.push(ids);
+        if (incremental.length <= 3)
+          await new Promise<void>((resolve) =>
+            open.set(incremental.length, resolve),
+          );
+      }
+      return {
+        segments: [{ messageIds: ids, outcome: 'Same ongoing outcome' }],
+      };
+    }),
+  );
+  f.db.transaction((tx) =>
+    expect(
+      f.config.putInTransaction(
+        tx,
+        'conversations',
+        'promptSideChars',
+        1500,
+        Date.now(),
+      ).ok,
+    ).toBe(true),
+  );
+  f.channel('LONG');
+  const draft = (n: number) => {
+    const row = message('LONG', `${n}.000000`, n > 1 ? '1.000000' : undefined);
+    return {
+      ...row,
+      markup: {
+        ...row.markup!,
+        text: 'Synthetic long update ' + 'x'.repeat(1500),
+      },
+    };
+  };
+  const history = Array.from({ length: 14 }, (_, i) => f.write(draft(i + 1)));
+  const reviewed = () =>
+    new Set(
+      f.db
+        .read((db) =>
+          db.all<{ id: string }>(
+            sql`SELECT message_id AS id FROM conversation_grouping_reviewed`,
+          ),
+        )
+        .map(({ id }) => id),
+    );
+  const wait = (check: () => void) => vi.waitFor(check, { timeout: 5000 });
+  f.jobs.start();
+  try {
+    await wait(() => expect(reviewed().size).toBe(history.length));
+    await groupingIdle(f);
+    watching = true;
+
+    const fresh = Array.from({ length: 5 }, (_, i) => f.write(draft(i + 15)));
+    await wait(() => expect(open.has(1)).toBe(true));
+    expect(incremental[0]![0]).toBe(history.at(-1));
+    expect(incremental[0]).toContain(fresh[0]);
+    fresh.push(f.write(draft(20)));
+    open.get(1)!();
+
+    await wait(() => expect(open.has(2)).toBe(true));
+    expect(reviewed().has(fresh[0]!)).toBe(true);
+    const retried = incremental[1]!.at(-1)!;
+    const ordinal = fresh.indexOf(retried);
+    expect(ordinal).toBeGreaterThan(0);
+    f.write(
+      edits(draft(ordinal + 15), 'Edited in-flight window ' + 'y'.repeat(1500)),
+    );
+    fresh.push(f.write(draft(21)));
+    open.get(2)!();
+
+    await wait(() => expect(open.has(3)).toBe(true));
+    expect(incremental[2]).toEqual(incremental[1]);
+    fresh.push(f.write(draft(22)));
+    open.get(3)!();
+
+    await wait(() =>
+      expect(reviewed().size).toBe(history.length + fresh.length),
+    );
+    await groupingIdle(f);
+    expect(fresh.every((id) => reviewed().has(id))).toBe(true);
+    expect(incremental.flat().filter((id) => history.includes(id))).toEqual([
+      history.at(-1),
+    ]);
+    expect(incremental.length).toBeLessThanOrEqual(fresh.length + 1);
+    expect(
+      f.db.read((db) =>
+        db
+          .select()
+          .from(groupingWork)
+          .where(eq(groupingWork.kind, 'split'))
+          .get(),
+      ),
+    ).toMatchObject({
+      cursor: null,
+      watermark: expect.arrayContaining([fresh.at(-1)]),
+    });
+  } finally {
+    watching = false;
+    for (const resolve of open.values()) resolve();
+    await f.jobs.stop();
+  }
+}, 18_000);

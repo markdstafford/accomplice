@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, gte, lte, or } from 'drizzle-orm';
+import { and, asc, eq, gt, gte, lte, ne, or } from 'drizzle-orm';
 import { sourceMessages, sourceReferences } from '@accomplice/sources';
 import type { ReadDatabase } from '@accomplice/store';
 import {
@@ -199,6 +199,9 @@ export function candidateParts(
   side: Side,
   tuning: GroupingTuning,
   viewer: string,
+  self: string,
+  after: string,
+  limit: number,
 ) {
   const units = new Set<string>();
   const addMessage = (message: typeof sourceMessages.$inferSelect) => {
@@ -245,24 +248,23 @@ export function candidateParts(
     for (const r of bucket(db, 'slack', target)) addMessage(r.message);
   }
   const keys = new Set<string>();
-  for (const unit of units) for (const p of unitParts(db, unit)) keys.add(p.id);
-  let cursor = '';
-  for (;;) {
-    const page = db
-      .select({ id: groupingParts.id })
-      .from(groupingParts)
-      .where(
-        and(
-          gt(groupingParts.id, cursor),
-          gte(groupingParts.end, side.prompt.start - tuning.similarityWindowMs),
-          lte(groupingParts.start, side.prompt.end + tuning.similarityWindowMs),
-        ),
-      )
-      .orderBy(groupingParts.id)
-      .limit(128)
-      .all();
-    for (const row of page) keys.add(row.id);
-    if (page.length < 128) return keys;
-    cursor = page.at(-1)!.id;
-  }
+  for (const unit of units)
+    for (const p of unitParts(db, unit))
+      if (p.id > after && p.id !== self) keys.add(p.id);
+  const page = db
+    .select({ id: groupingParts.id })
+    .from(groupingParts)
+    .where(
+      and(
+        gt(groupingParts.id, after),
+        ne(groupingParts.id, self),
+        gte(groupingParts.end, side.prompt.start - tuning.similarityWindowMs),
+        lte(groupingParts.start, side.prompt.end + tuning.similarityWindowMs),
+      ),
+    )
+    .orderBy(groupingParts.id)
+    .limit(limit)
+    .all();
+  for (const row of page) keys.add(row.id);
+  return [...keys].sort().slice(0, limit);
 }

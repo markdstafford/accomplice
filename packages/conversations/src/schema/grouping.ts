@@ -110,7 +110,7 @@ export const groupingSupport = sqliteTable(
   },
   (t) => [
     primaryKey({ columns: [t.key, t.role, t.ref] }),
-    index('conversation_grouping_reverse').on(t.ref),
+    index('conversation_grouping_reverse').on(t.ref, t.key),
   ],
 );
 export const groupingEffects = sqliteTable(
@@ -162,6 +162,7 @@ export const groupingParts = sqliteTable(
   },
   (t) => [
     index('conversation_grouping_part_unit').on(t.unit),
+    index('conversation_grouping_part_anchor').on(t.anchor),
     index('conversation_grouping_part_span').on(t.start, t.end, t.id),
   ],
 );

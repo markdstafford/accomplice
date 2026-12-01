@@ -76,6 +76,16 @@ Changes enqueue follow-up in the source transaction. For a citation that
 disappears, rediscover the remaining citations in its old target bucket: a
 previously over-limit pair may have no reverse proof yet.
 
+Routine author and access changes enqueue paged scope jobs, not a full seed.
+Access recovery also finds affected pairs and dirty cuts through source/place
+reverse support. A source gate generation still fences an in-flight call,
+but a gate-only renewal does not change a settled candidate or recipe.
+Discovery skips completed, unchanged scans: a new neighbor initiates the
+comparison on its own side, while changed reference fan-out forces a bucket
+revisit. Recurrence reads only indexed starts from the resolved author's
+visible accounts and memoizes each start; start, identity and access changes
+invalidate that memo.
+
 Grouping settings are separate from the structural gap settings. Defaults are a
 seven-day reference window with at most six citing units, a 72-hour similarity
 window with cosine at least 0.65 and a shared resolved person, three recurring
@@ -83,6 +93,14 @@ starts at 0.90 trigram cosine, and five distinct targets for a hub. Pair prompts
 allow 12,000 characters per side. Pair and split work debounce for two seconds,
 with a 30-second maximum wait; split checks default to five unchecked messages.
 The finished-outcome hook is available to lifecycle when that feature lands.
+
+Split progress follows accepted message IDs across restarts and identity
+changes. A window starts at the first unchecked message, with a pinned
+reviewed overlap anchor and up to two context-only messages. Only the
+captured window fences the result, so a tail append stays unchecked
+without invalidating work already in flight. An edit retries that window,
+not completed history. Apply a cut only to reviewed movable messages and
+keep the overlap and omitted messages with the original outcome.
 
 Query `conversation_grouping_work` for generations, admitted signals, and closed
 guard codes. `witness_budget` is a completed guard, not a provider failure.

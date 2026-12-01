@@ -58,6 +58,8 @@ export const conversationUnits = sqliteTable(
   },
   (t) => [
     unique().on(t.sourceId, t.placeId, t.kind, t.key),
+    index('conversation_units_source_page').on(t.sourceId, t.id),
+    index('conversation_units_place_page').on(t.sourceId, t.placeId, t.id),
     index('conversation_units_place_start').on(
       t.sourceId,
       t.placeId,

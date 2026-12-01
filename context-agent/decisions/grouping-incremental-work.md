@@ -10,7 +10,8 @@ superseded_by: null
 **Rationale:**
 - The changed side of a candidate is responsible for finding new neighbors. Unchanged parts need not repeat that work.
 - A connection renewal is an authorization fence, not a semantic model input change.
-- Reviewed membership survives merges, splits, retries and appends. The next window needs only unchecked messages and bounded previous context.
+- Reviewed membership survives merges, splits, retries and appends. Small conversations fit a complete check; only over-budget scans need unchecked messages and bounded overlap.
+- A full partition does not need a related link. An unsupported partial partition leaves its messages unchecked rather than silently completing the window.
 - Recurrence applies to a resolved person's visible native accounts, not to unrelated starts.
 
 **Constraints:** Keep permission and freshness checks at dispatch and commit; pin the reviewed overlap to the first outcome; do not move omitted messages.

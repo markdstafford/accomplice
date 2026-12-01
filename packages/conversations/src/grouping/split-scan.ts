@@ -16,6 +16,96 @@ const sourceOrder = [
   sourceMessages.sourceId,
   sourceMessages.identifier,
 ] as const;
+const unchecked = or(
+  isNull(groupingReviewed.message),
+  eq(groupingAfterOutcome.checked, false),
+)!;
+// Even an empty excerpt takes up JSON structure. Use a lower bound to
+// rule out a full prompt before loading historical message bodies.
+const minMessageChars = JSON.stringify({ id: '', text: '', time: 0 }).length;
+
+function captureMessage(
+  db: ReadDatabase,
+  row: typeof sourceMessages.$inferSelect,
+  viewer: string,
+  maxChars = Infinity,
+) {
+  const evidence = readable(db, row, viewer) && capture(db, messageRef(row.id));
+  if (!evidence) return;
+  const text = row.text ?? '';
+  const message: PromptMessage = {
+    id: row.id,
+    time: row.sourceTime,
+    text: text.length > maxChars ? text.slice(0, maxChars) + '…' : text,
+  };
+  return { row, evidence, message };
+}
+
+function fullWindow(
+  db: ReadDatabase,
+  conversation: string,
+  viewer: string,
+  budget: number,
+) {
+  const min = db.get<{ chars: number }>(sql`
+    SELECT coalesce(sum(chars), 0) AS chars FROM (
+      SELECT ${minMessageChars} + length(${sourceMessages.id}) +
+        coalesce(length(${sourceMessages.text}), 0) AS chars
+      FROM ${conversationMembership}
+      JOIN ${sourceMessages} ON ${sourceMessages.id} = ${conversationMembership.messageId}
+      WHERE ${conversationMembership.conversationId} = ${conversation} AND NOT ${sourceMessages.deleted}
+      LIMIT ${Math.floor(budget / minMessageChars) + 1}
+    )`);
+  if (!min?.chars || min.chars > budget) return;
+
+  const rows = db
+    .select({
+      row: sourceMessages,
+      unchecked: sql<boolean>`${unchecked}`.mapWith(Boolean),
+    })
+    .from(conversationMembership)
+    .innerJoin(
+      sourceMessages,
+      eq(sourceMessages.id, conversationMembership.messageId),
+    )
+    .leftJoin(
+      groupingReviewed,
+      eq(groupingReviewed.message, conversationMembership.messageId),
+    )
+    .leftJoin(
+      groupingAfterOutcome,
+      eq(groupingAfterOutcome.message, conversationMembership.messageId),
+    )
+    .where(
+      and(
+        eq(conversationMembership.conversationId, conversation),
+        eq(sourceMessages.deleted, false),
+      ),
+    )
+    .orderBy(...sourceOrder.map(asc))
+    .all();
+  const fresh = rows.flatMap(({ row, unchecked }) =>
+    unchecked ? [row.id] : [],
+  );
+  if (!fresh.length) return;
+  const readSet = rows.map(({ row }) => captureMessage(db, row, viewer));
+  if (readSet.some((item) => !item)) return;
+  const reviewed = readSet.map((item) => item!.message);
+  const context: PromptMessage[] = [];
+  const prompt = buildSplitPrompt(reviewed, context, budget);
+  if (!prompt) return;
+  return {
+    prompt,
+    context,
+    reviewed,
+    complete: true,
+    full: true,
+    overlap: undefined,
+    fresh,
+    manifest: readSet.map((item) => item!.evidence),
+    rows: rows.map(({ row }) => row),
+  };
+}
 
 // Match compareSource without converting fractions to REAL (Slack times can
 // differ by less than a millisecond).
@@ -24,7 +114,12 @@ export function splitWindow(
   conversation: string,
   viewer: string,
   budget: number,
+  continuing: boolean,
 ) {
+  if (!continuing) {
+    const full = fullWindow(db, conversation, viewer, budget);
+    if (full) return full;
+  }
   const pending = db
     .select({ message: sourceMessages })
     .from(conversationMembership)
@@ -44,10 +139,7 @@ export function splitWindow(
       and(
         eq(conversationMembership.conversationId, conversation),
         eq(sourceMessages.deleted, false),
-        or(
-          isNull(groupingReviewed.message),
-          eq(groupingAfterOutcome.checked, false),
-        ),
+        unchecked,
       ),
     )
     .orderBy(...sourceOrder.map(asc))
@@ -76,28 +168,23 @@ export function splitWindow(
     .all()
     .map(({ message }) => message)
     .reverse();
-  const read = (row: typeof first, maxChars: number) => {
-    const evidence =
-      readable(db, row, viewer) && capture(db, messageRef(row.id));
-    if (!evidence) return;
-    const text = row.text ?? '';
-    const message: PromptMessage = {
-      id: row.id,
-      time: row.sourceTime,
-      text: text.length > maxChars ? text.slice(0, maxChars) + '…' : text,
-    };
-    return { row, evidence, message };
-  };
   const before = preceding.flatMap(
-    (row) => read(row, Math.min(500, Math.floor(budget / 12))) ?? [],
+    (row) =>
+      captureMessage(db, row, viewer, Math.min(500, Math.floor(budget / 12))) ??
+      [],
   );
   const overlap = before.pop();
   const context = before.map(({ message }) => message);
   const reviewed = overlap ? [overlap.message] : [];
-  const fresh: NonNullable<ReturnType<typeof read>>[] = [];
+  const fresh: NonNullable<ReturnType<typeof captureMessage>>[] = [];
   let prompt: string | undefined;
   for (const row of pending.slice(0, maxWindowMessages)) {
-    const item = read(row, Math.min(1800, Math.floor(budget / 4)));
+    const item = captureMessage(
+      db,
+      row,
+      viewer,
+      Math.min(1800, Math.floor(budget / 4)),
+    );
     if (!item) break;
     reviewed.push(item.message);
     const next = buildSplitPrompt(
@@ -116,20 +203,12 @@ export function splitWindow(
   if (!prompt) return;
   const readSet = [...before, ...(overlap ? [overlap] : []), ...fresh];
   const complete = pending.length === fresh.length;
-  const full =
-    complete &&
-    !preceding.length &&
-    db.get<{ total: number }>(sql`
-    SELECT count(*) AS total FROM ${conversationMembership}
-    JOIN ${sourceMessages} ON ${sourceMessages.id} = ${conversationMembership.messageId}
-    WHERE ${conversationMembership.conversationId} = ${conversation} AND NOT ${sourceMessages.deleted}
-  `)?.total === fresh.length;
   return {
     prompt,
     context,
     reviewed,
     complete,
-    full,
+    full: false,
     overlap: overlap?.message.id,
     fresh: fresh.map(({ message }) => message.id),
     manifest: readSet.map(({ evidence }) => evidence),

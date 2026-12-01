@@ -95,12 +95,15 @@ with a 30-second maximum wait; split checks default to five unchecked messages.
 The finished-outcome hook is available to lifecycle when that feature lands.
 
 Split progress follows accepted message IDs across restarts and identity
-changes. A window starts at the first unchecked message, with a pinned
-reviewed overlap anchor and up to two context-only messages. Only the
-captured window fences the result, so a tail append stays unchecked
-without invalidating work already in flight. An edit retries that window,
-not completed history. Apply a cut only to reviewed movable messages and
-keep the overlap and omitted messages with the original outcome.
+changes. When the authorized conversation fits the budget, each check reviews
+it in one call, including previously checked outcomes. A full partition can
+split without a link; a related link needs its own verified support.
+An over-budget scan starts at the first unchecked message, with a pinned
+reviewed overlap anchor and up to two context-only messages. It keeps omitted
+messages with the original outcome. An unsupported partial partition does
+not consume progress or redispatch the same input. Changed evidence can wake
+that pending window. Each result fences only the captured read set, so a
+tail append stays unchecked without invalidating work already in flight.
 
 Query `conversation_grouping_work` for generations, admitted signals, and closed
 guard codes. `witness_budget` is a completed guard, not a provider failure.

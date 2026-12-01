@@ -5060,22 +5060,29 @@ test('outcome walkthrough: finished rollout, interleaved confirmation, hiring, a
       expect(w.component(r!)).toBe(shared);
       expect(w.component(b!)).toBe(distinctBug);
     }
+    const options = await w.send({
+      messages: Array.from({ length: 5 }, (_, i) =>
+        w.post('CHIRING', 40_000 + i, 'Rollout option ' + i),
+      ),
+    });
+    const optionsAddress = await w.address(options[0]!);
+    await w.idle();
+    await w.said(optionsAddress, options);
+    expect(w.calls.filter(({ kind }) => kind === 'split')).toHaveLength(4);
+    expect(w.cutCount()).toBe(1);
+
     const hiring = await w.send({
-      messages: [
-        'Rollout option one',
-        'Rollout option two',
-        'Hiring plan',
-        'Hiring schedule',
-        'Hiring panel',
-      ].map((text, i) => w.post('CHIRING', 40_000 + i, text)),
+      messages: Array.from({ length: 5 }, (_, i) =>
+        w.post('CHIRING', 41_000 + i, 'Hiring plan ' + i),
+      ),
     });
     await w.wait(
       'hiring tangent cut committed',
       () => w.cutCount() === 2 || undefined,
     );
-    await w.said(await w.address(hiring[0]!), hiring.slice(0, 2));
-    await w.said(await w.address(hiring[2]!), hiring.slice(2));
-    expect(w.calls.filter(({ kind }) => kind === 'split')).toHaveLength(4);
+    await w.said(optionsAddress, options);
+    await w.said(await w.address(hiring[0]!), hiring);
+    expect(w.calls.filter(({ kind }) => kind === 'split')).toHaveLength(5);
   } finally {
     hold.resolve();
     fresh.resolve();

@@ -2419,3 +2419,140 @@ test('split windows make bounded progress through sustained appends and retry on
     await f.jobs.stop();
   }
 }, 18_000);
+
+test.each(['unrelated', 'related'] as const)(
+  'the second full split check separates a %s tangent without a link',
+  async (relation) => {
+    const windows: string[][] = [];
+    const f = groupingFixture(
+      scripted((_prompt, ids) => {
+        windows.push(ids);
+        if (windows.length === 1)
+          return { segments: [{ messageIds: ids, outcome: 'Rollout' }] };
+        return {
+          segments: [
+            { messageIds: ids.slice(0, 5), outcome: 'Rollout' },
+            {
+              messageIds: ids.slice(5),
+              outcome: 'Hiring',
+              relation,
+              supportingMessageIds: relation === 'related' ? [ids[5]] : [],
+            },
+          ],
+        };
+      }),
+    );
+    f.channel('A');
+    const rollout = Array.from({ length: 5 }, (_, i) =>
+      f.write(message('A', `${i + 1}.000000`)),
+    );
+    const saved = f.address(rollout[0]!);
+    const original = f.conversation(rollout[0]!);
+    f.jobs.start();
+    try {
+      await groupingIdle(f);
+      expect(windows).toEqual([rollout]);
+      expect(f.read(saved)).toMatchObject({
+        row: { visibleMessageIds: rollout, links: [] },
+      });
+
+      const hiring = Array.from({ length: 5 }, (_, i) =>
+        f.write(message('A', `${i + 6}.000000`)),
+      );
+      await groupingIdle(f);
+      expect(windows).toEqual([rollout, [...rollout, ...hiring]]);
+      expect(f.conversation(rollout[0]!)).toBe(original);
+      expect(f.conversation(hiring[0]!)).not.toBe(original);
+      expect(f.read(saved)).toMatchObject({
+        row: { visibleMessageIds: rollout, links: [] },
+      });
+      expect(f.read(f.address(hiring[0]!))).toMatchObject({
+        row: { visibleMessageIds: hiring, links: [] },
+      });
+    } finally {
+      await f.jobs.stop();
+    }
+  },
+);
+
+test('an unsupported partial partition keeps its window pending until the evidence changes', async () => {
+  let stage: 'seed' | 'reject' | 'resolve' = 'seed';
+  let attempts = 0;
+  const f = groupingFixture(
+    scripted((_prompt, ids) => {
+      if (stage !== 'seed') attempts++;
+      if (stage === 'reject')
+        return {
+          segments: [
+            { messageIds: ids.slice(0, 1), outcome: 'Rollout' },
+            {
+              messageIds: ids.slice(1),
+              outcome: 'Hiring',
+              relation: 'related',
+              supportingMessageIds: [ids[1]],
+            },
+          ],
+        };
+      return { segments: [{ messageIds: ids, outcome: 'Rollout' }] };
+    }),
+  );
+  f.db.transaction((tx) =>
+    expect(
+      f.config.putInTransaction(
+        tx,
+        'conversations',
+        'promptSideChars',
+        1500,
+        Date.now(),
+      ).ok,
+    ).toBe(true),
+  );
+  f.channel('LONG');
+  const post = (n: number) => {
+    const draft = message('LONG', `${n}.000000`);
+    return {
+      ...draft,
+      markup: {
+        ...draft.markup!,
+        text: 'Synthetic update ' + 'x'.repeat(1500),
+      },
+    };
+  };
+  const history = Array.from({ length: 5 }, (_, i) => f.write(post(i + 1)));
+  const saved = f.address(history[0]!);
+  const reviewed = () =>
+    f.db
+      .read((db) =>
+        db.all<{ id: string }>(
+          sql`SELECT message_id AS id FROM conversation_grouping_reviewed`,
+        ),
+      )
+      .map(({ id }) => id)
+      .sort();
+  f.jobs.start();
+  try {
+    await groupingIdle(f);
+    expect(reviewed()).toEqual([...history].sort());
+
+    stage = 'reject';
+    const fresh = Array.from({ length: 5 }, (_, i) => f.write(post(i + 6)));
+    await groupingIdle(f);
+    expect(attempts).toBe(1);
+    expect(reviewed()).toEqual([...history].sort());
+    expect(f.read(saved)).toMatchObject({
+      row: { visibleMessageIds: [...history, ...fresh], links: [] },
+    });
+
+    f.db.transaction((tx) => f.conversations.grouping!.seed(tx));
+    await groupingIdle(f);
+    expect(attempts).toBe(1);
+
+    stage = 'resolve';
+    f.write(edits(post(6), 'Edited boundary evidence ' + 'y'.repeat(1500)));
+    await groupingIdle(f);
+    expect(attempts).toBeGreaterThan(1);
+    expect(reviewed()).toEqual([...history, ...fresh].sort());
+  } finally {
+    await f.jobs.stop();
+  }
+});

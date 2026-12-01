@@ -628,21 +628,20 @@ export class OutcomeGrouping {
           .get();
         if (current) this.unitsChanged(tx, [current.unit], true, false);
       }
-      // Split checks are arrival-driven; an edit does not increment the watermark.
-      if (
+      // Edits do not increment the watermark, but they can resolve an
+      // already pending boundary or invalidate an applied cut.
+      const reconsiderSplit =
         work.operands.kind === 'split' &&
-        work.operands.cut &&
-        !options.denied
-      )
+        !options.denied &&
+        (work.operands.cut ||
+          (work.state === 'dirty' && work.revision !== null));
+      if (reconsiderSplit)
         tx.db
           .update(groupingWork)
           .set({ state: 'dirty' })
           .where(eq(groupingWork.key, work.key))
           .run();
-      if (
-        work.kind !== 'split' ||
-        (work.operands.kind === 'split' && work.operands.cut && !options.denied)
-      )
+      if (work.kind !== 'split' || reconsiderSplit)
         this.#enqueue(tx, work.operands);
     }
   }
@@ -1796,6 +1795,7 @@ export class OutcomeGrouping {
         o.conversation,
         viewer,
         promptSideChars * 2,
+        work.cursor !== null && work.state !== 'dirty',
       );
       return { viewer, work, input, promptSideChars };
     });
@@ -1825,7 +1825,14 @@ export class OutcomeGrouping {
       manifest,
       promptSideChars,
       splitPromptVersion,
+      input.full,
     ]);
+    // A rejected partial partition stays unchecked. Wait for a material
+    // change rather than repeatedly dispatching the identical window.
+    if (work.state === 'dirty' && work.revision === revision) {
+      ctx.commitIfCurrent(idle, () => {});
+      return;
+    }
     const guards = this.#guards(
       viewer,
       manifest,
@@ -1862,20 +1869,7 @@ export class OutcomeGrouping {
         manifest,
         [...context.map((message) => message.id), ...ids],
       );
-      // Only fresh messages in this accepted window consume progress. In
-      // particular, an append during the provider call is still unchecked.
-      tx.db
-        .insert(groupingReviewed)
-        .values(input.fresh.map((message) => ({ message })))
-        .onConflictDoNothing()
-        .run();
-      tx.db
-        .update(groupingAfterOutcome)
-        .set({ checked: true })
-        .where(inArray(groupingAfterOutcome.message, input.fresh))
-        .run();
-
-      this.#applySplitWindow(
+      const placement = this.#applySplitWindow(
         tx,
         o.conversation,
         viewer,
@@ -1883,20 +1877,43 @@ export class OutcomeGrouping {
         judgment,
         result.value,
       );
+      const accepted = placement !== false;
+      if (accepted) {
+        // Only fresh messages in an accepted window consume progress. Both
+        // previously reviewed context and in-flight appends are unaffected.
+        tx.db
+          .insert(groupingReviewed)
+          .values(input.fresh.map((message) => ({ message })))
+          .onConflictDoNothing()
+          .run();
+        tx.db
+          .update(groupingAfterOutcome)
+          .set({ checked: true })
+          .where(inArray(groupingAfterOutcome.message, input.fresh))
+          .run();
+      }
+      if (typeof placement === 'object') {
+        this.unitsChanged(tx, placement.units);
+        this.topologyChanged(tx, placement.messages);
+      }
       this.#depend(tx, key, [], manifest);
       tx.db
         .update(groupingWork)
         .set({
           generation: work.generation + 1,
-          state: 'judged',
+          state: accepted ? 'judged' : 'dirty',
           judgment,
           revision,
-          cursor: input.complete ? null : input.fresh.at(-1)!,
-          watermark: input.complete ? input.fresh : work.watermark,
+          cursor: accepted
+            ? input.complete
+              ? null
+              : input.fresh.at(-1)!
+            : work.cursor,
+          watermark: accepted && input.complete ? input.fresh : work.watermark,
         })
         .where(eq(groupingWork.key, key))
         .run();
-      if (!input.complete) return continueWith(o);
+      if (accepted && !input.complete) return continueWith(o);
     });
   }
 
@@ -1910,11 +1927,9 @@ export class OutcomeGrouping {
   ) {
     const [root, ...later] = value.segments;
     // Overlap anchors the original outcome; it is never a movable message.
-    if (
-      !later.length ||
-      (input.overlap && !root!.messageIds.includes(input.overlap))
-    )
-      return;
+    if (!later.length) return true;
+    if (input.overlap && !root!.messageIds.includes(input.overlap))
+      return false;
     const current = tx.db
       .select({ row: sourceMessages, unit: conversationMembership.unitId })
       .from(conversationMembership)
@@ -1932,7 +1947,7 @@ export class OutcomeGrouping {
           (!row.deleted && !readable(tx.db, row, viewer)),
       )
     )
-      return;
+      return false;
     const ids = input.reviewed.map((m) => m.id);
     const side = { rows: input.rows, references: references(tx.db, ids) };
     if (
@@ -1949,12 +1964,12 @@ export class OutcomeGrouping {
           ),
       )
     )
-      return;
+      return false;
     const move = new Set(later.flatMap((s) => s.messageIds));
     const rootIds = current
       .filter(({ row }) => !move.has(row.id))
       .map(({ row }) => row.id);
-    if (rootIds[0] !== current[0]?.row.id) return;
+    if (rootIds[0] !== current[0]?.row.id) return false;
     const segments = [rootIds, ...later.map((s) => s.messageIds)];
     const cut = applyModelCut(
       tx,
@@ -1988,14 +2003,10 @@ export class OutcomeGrouping {
       input.manifest,
       judgment,
     );
-    this.unitsChanged(
-      tx,
-      current.map(({ unit }) => unit),
-    );
-    this.topologyChanged(
-      tx,
-      current.map(({ row }) => row.id),
-    );
+    return {
+      units: current.map(({ unit }) => unit),
+      messages: current.map(({ row }) => row.id),
+    };
   }
   #publishSplitLinks(
     tx: DatabaseTransaction,

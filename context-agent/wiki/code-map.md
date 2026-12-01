@@ -302,7 +302,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   two versioned prompts, witness budgets, and semantic result checks.
 - `grouping/writer.ts` handles discovery, reverse dependencies, pair/split jobs, and
   position-pinned unit input versions. `grouping/inputs.ts` captures authorized support;
-  `grouping/split-scan.ts` selects unchecked messages and bounded overlap in exact source order.
+  `grouping/split-scan.ts` fits a complete authorized split prompt or selects unchecked
+  messages and bounded overlap in exact source order.
   `identity/grouping.ts` applies anchored edges and model cuts through formation history.
   `visibility/replay.ts` admits cuts with their edge constraints as one effect.
 - `conversations.ts` connects CommonRecords changes, including removed citation targets.

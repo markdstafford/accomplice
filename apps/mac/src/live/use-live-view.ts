@@ -26,7 +26,12 @@ export interface Session {
   client: ReturnType<typeof createClient>;
 }
 
-type LiveStatus = { status: 'live'; generation: number; update: boolean };
+type LiveStatus = {
+  status: 'live';
+  viewId: string;
+  generation: number;
+  update: boolean;
+};
 type ViewStatus = { status: 'held' | 'absent' } | LiveStatus;
 export type ViewPresentation =
   | Exclude<ViewStatus, LiveStatus>
@@ -256,6 +261,7 @@ export class LiveView {
     if (!this.#get()) throw new Error('No reconciled view');
     this.presentation.set({
       status: 'live',
+      viewId: this.viewId,
       update,
       generation: this.#generation,
     });

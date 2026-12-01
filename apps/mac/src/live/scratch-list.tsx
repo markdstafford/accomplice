@@ -1,5 +1,9 @@
-import { ListOption, RowEffects, RowList } from '@accomplice/ui';
-import type { MotionStyle } from '@accomplice/contract';
+import {
+  ListOption,
+  RowEffects,
+  RowList,
+  type RowMotionPlayback,
+} from '@accomplice/ui';
 import {
   useCallback,
   useId,
@@ -32,14 +36,16 @@ export function resolveSelection(
 
 export function ScratchList({
   view,
-  motionStyle,
+  motion,
+  motionPreferenceKey,
   motionLayout,
   list,
   onEmptyFocus,
   renderPanes,
 }: {
   view: ViewPresentation;
-  motionStyle: MotionStyle;
+  motion: RowMotionPlayback;
+  motionPreferenceKey: string;
   motionLayout: string;
   list: RefObject<HTMLDivElement | null>;
   onEmptyFocus: () => void;
@@ -82,6 +88,7 @@ export function ScratchList({
     if (!keys) return;
     previous.current = keys;
     if (selected !== active) setSelected(active);
+    if (!keys.length && list.current === document.activeElement) onEmptyFocus();
     if (restoreFocus.current) {
       restoreFocus.current = false;
       if (document.activeElement === document.body) {
@@ -90,7 +97,6 @@ export function ScratchList({
       }
     }
   });
-  useRowMotion(live, motionStyle, list, layer, motionLayout);
   useLayoutEffect(() => {
     if (active !== undefined && list.current === document.activeElement)
       document
@@ -98,15 +104,20 @@ export function ScratchList({
         ?.scrollIntoView?.({ block: 'nearest' });
   }, [active, live, list, optionId]);
 
-  if (!live || !keys?.length) return null;
+  useRowMotion(live, motion, list, layer, motionLayout, motionPreferenceKey);
+
+  if (!live || !keys) return null;
+  const empty = keys.length === 0;
   const index = active === undefined ? -1 : keys.indexOf(active);
   const title = (value: unknown) => (typeof value === 'string' ? value : '');
   return renderPanes(
     <RowList
       ref={attach}
-      role="listbox"
-      aria-label="Scratch items"
-      tabIndex={0}
+      role={empty ? undefined : 'listbox'}
+      aria-label={empty ? undefined : 'Scratch items'}
+      aria-hidden={empty || undefined}
+      data-motion-empty={empty || undefined}
+      tabIndex={empty ? undefined : 0}
       aria-activedescendant={
         active === undefined ? undefined : optionId(active)
       }

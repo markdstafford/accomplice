@@ -3,7 +3,7 @@ import {
   readLogHead,
   type ConfigRecord,
 } from '@accomplice/store';
-import { defaultMotionStyle, motionStyle, routes } from '@accomplice/contract';
+import { defaultMotionPreference, routes } from '@accomplice/contract';
 import { actionIdentity, type MutationRequest } from './actions.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
@@ -17,6 +17,10 @@ import { scratchProvider } from './dev/scratch/provider.js';
 import { PublicationPermit } from './live/permit.js';
 import { LiveProviders } from './live/providers.js';
 import { LiveTransport } from './live/transport.js';
+import {
+  invalidMotionValues,
+  motionValues,
+} from './motion-config.test-support.js';
 import { readSettings } from './settings.js';
 import { waitFor } from './wait-for.test-support.js';
 
@@ -280,11 +284,11 @@ test('the emitted writer validates ui.motion in standard and keeps it on develop
   try {
     expect(await worker.ready).toBeUndefined();
     expect(await worker.list('ui')).toEqual({ ok: true, value: [] });
-    expect(defaultMotionStyle).toBe('slide');
+    expect(defaultMotionPreference.style).toBe('slide');
 
     for (const invalid of [
-      mutation('other', 'calm'),
-      mutation('motion', { mode: 'calm' }),
+      mutation('other', motionValues[0]!),
+      ...invalidMotionValues.map((value) => mutation('motion', value)),
     ]) {
       expect(await worker.mutate(invalid)).toMatchObject({
         status: 400,
@@ -292,9 +296,10 @@ test('the emitted writer validates ui.motion in standard and keeps it on develop
       });
     }
     expect(await worker.list('ui')).toEqual({ ok: true, value: [] });
-    const calm = mutation('motion', 'calm');
-    for (const [index, value] of motionStyle.options.entries()) {
-      const write = value === 'calm' ? calm : mutation('motion', value);
+    const calmValue = motionValues.at(-1)!;
+    const calm = mutation('motion', calmValue);
+    for (const [index, value] of motionValues.entries()) {
+      const write = value.style === 'calm' ? calm : mutation('motion', value);
       expect(await worker.mutate(write)).toMatchObject({
         status: 200,
         body: { value, revision: index + 1 },
@@ -310,15 +315,26 @@ test('the emitted writer validates ui.motion in standard and keeps it on develop
     const saved = {
       namespace: 'ui',
       key: 'motion',
-      value: 'calm',
-      revision: 5,
+      value: calmValue,
+      revision: motionValues.length,
       updatedAtMs: 32,
     };
     expect(await worker.mutate({ ...calm, updatedAtMs: 50 })).toEqual({
       status: 200,
       body: saved,
     });
+    for (const value of invalidMotionValues)
+      expect(await worker.mutate(mutation('motion', value))).toMatchObject({
+        status: 400,
+        body: { error: { code: 'invalid_config' } },
+      });
     expect(await worker.list('ui')).toEqual({ ok: true, value: [saved] });
+    expect(
+      await worker.mutate(mutation('motion', motionValues[0]!)),
+    ).toMatchObject({
+      status: 200,
+      body: { value: motionValues[0], revision: saved.revision + 1 },
+    });
   } finally {
     await worker.close();
     rmSync(root, { recursive: true, force: true });

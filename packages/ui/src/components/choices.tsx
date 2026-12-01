@@ -88,9 +88,10 @@ export function SegmentedControl({
   label,
   options,
   onValueChange,
+  onReselect,
   value,
   disabled,
-}: GroupProps) {
+}: GroupProps & { onReselect?: () => void }) {
   return (
     <ToggleGroupPrimitive.Root
       type="single"
@@ -102,6 +103,7 @@ export function SegmentedControl({
       onValueChange={(next) => {
         // Activating the current segment keeps it selected.
         if (next !== '') onValueChange(next);
+        else onReselect?.();
       }}
     >
       {options.map(({ label, value: optionValue, disabled }) => (

@@ -18,18 +18,17 @@ export function applyPalette(scope: HTMLElement, palette: Palette): boolean {
   return true;
 }
 
-/** Compatibility only: position the measured Mac live-row effect. */
-export function positionRowEffect(
-  element: HTMLElement,
-  rect: Pick<DOMRectReadOnly, 'x' | 'y' | 'width' | 'height'>,
-): void {
-  Object.assign(element.style, {
-    top: `${rect.y}px`,
-    left: `${rect.x}px`,
-    width: `${rect.width}px`,
-    height: `${rect.height}px`,
-  });
-}
+export {
+  MotionControls,
+  motionStyles,
+  motionSpeeds,
+} from './components/motion-controls.tsx';
+export type {
+  RowMotionPlayback,
+  RowMotionStyle,
+  RowMotionSpeed,
+} from './components/motion-controls.tsx';
+export { useRowEffects } from './components/row-effects.ts';
 
 export { Button, IconButton, UndoMarker } from './components/buttons.tsx';
 export type { ButtonVariant } from './components/buttons.tsx';

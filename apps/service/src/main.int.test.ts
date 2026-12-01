@@ -9,7 +9,11 @@ import type {
   ViewMarker,
   ViewSnapshot,
 } from '@accomplice/contract';
-import { defaultMotionStyle, motionStyle } from '@accomplice/contract';
+import { defaultMotionPreference } from '@accomplice/contract';
+import {
+  invalidMotionValues,
+  motionValues,
+} from './motion-config.test-support.js';
 import {
   ReleasedContract,
   mediaType,
@@ -289,17 +293,18 @@ test('ui.motion persists across compositions and retry does not write a second r
   const initial = await standard.request(namespace);
   expect(initial.status).toBe(200);
   expect(initial.json()).toEqual({ namespace: 'ui', records: [] });
-  expect(defaultMotionStyle).toBe('slide');
+  expect(defaultMotionPreference.style).toBe('slide');
 
-  const unauthorized = await requester(port)(path, 'PUT', { value: 'spring' });
+  const unauthorized = await requester(port)(path, 'PUT', {
+    value: motionValues[0],
+  });
   expect([unauthorized.status, unauthorized.json().error.code]).toEqual([
     401,
     'unauthorized',
   ]);
   for (const [key, value] of [
-    ['other', 'slide'],
-    ['motion', 'Slide'],
-    ['motion', { mode: 'spring' }],
+    ['other', motionValues[0]],
+    ...invalidMotionValues.map((value) => ['motion', value] as const),
   ] as const) {
     const invalid = await standard.request(`${namespace}/${key}`, 'PUT', {
       value,
@@ -318,7 +323,7 @@ test('ui.motion persists across compositions and retry does not write a second r
   ]);
 
   let committed: unknown;
-  for (const [index, value] of motionStyle.options.entries()) {
+  for (const [index, value] of motionValues.entries()) {
     const identity = randomUUID();
     const saved = await standard.request(path, 'PUT', { value }, identity);
     expect(saved.status).toBe(200);
@@ -341,6 +346,12 @@ test('ui.motion persists across compositions and retry does not write a second r
   const after = await development.request(namespace);
   expect(after.status).toBe(200);
   expect(after.json()).toEqual({ namespace: 'ui', records: [committed] });
+  const invalid = await development.request(path, 'PUT', { value: 'calm' });
+  expect([invalid.status, invalid.json().error.code]).toEqual([
+    400,
+    'invalid_config',
+  ]);
+  expect((await development.request(namespace)).json()).toEqual(after.json());
   development.child.kill('SIGTERM');
   await development.verifyExit(0);
 }, 30_000);

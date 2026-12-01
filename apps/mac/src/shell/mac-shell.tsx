@@ -25,8 +25,8 @@ import {
   shellIcons,
   Splitter,
   useShellWidth,
+  type RowMotionPlayback,
 } from '@accomplice/ui';
-import type { MotionStyle } from '@accomplice/contract';
 import type { ConnectionState } from '../connection/controller.js';
 import { ScratchList } from '../live/scratch-list.js';
 import type { ViewPresentation } from '../live/use-live-view.js';
@@ -41,6 +41,7 @@ export function MacShell({
   connection,
   view,
   motion,
+  motionPreferenceKey,
   reduced,
   previewShare,
   onPreviewShare,
@@ -56,7 +57,8 @@ export function MacShell({
 }: {
   connection: ConnectionState;
   view: ViewPresentation;
-  motion: MotionStyle;
+  motion: RowMotionPlayback;
+  motionPreferenceKey: string;
   reduced: boolean;
   previewShare: number;
   onPreviewShare: (share: number) => void;
@@ -247,21 +249,24 @@ export function MacShell({
           <ShellStatus loading={state.kind === 'loading'}>
             {'message' in state ? state.message : state.title}
           </ShellStatus>
-          <ContentFallback
-            state={state}
-            stacked={stacked}
-            previewWidth={previewWidth}
-            retry={(event) => {
-              if (document.activeElement === event.currentTarget)
-                focusedRetry.current = event.currentTarget;
-              retry();
-            }}
-          />
+          {(view.status !== 'live' || state.kind !== 'empty') && (
+            <ContentFallback
+              state={state}
+              stacked={stacked}
+              previewWidth={previewWidth}
+              retry={(event) => {
+                if (document.activeElement === event.currentTarget)
+                  focusedRetry.current = event.currentTarget;
+                retry();
+              }}
+            />
+          )}
           <ScratchList
             key={connection.session?.id}
             view={view}
             list={list}
-            motionStyle={motion}
+            motion={motion}
+            motionPreferenceKey={motionPreferenceKey}
             motionLayout={`${contentWidth}:${stacked ? 'stacked' : previewWidth}`}
             onEmptyFocus={() => {
               if (!settingsActive && !activeModal())
@@ -272,14 +277,30 @@ export function MacShell({
                 stacked={stacked}
                 previewWidth={previewWidth}
                 list={listbox}
+                empty={
+                  state.kind === 'empty' ? (
+                    <ContentFallback
+                      state={state}
+                      stacked={stacked}
+                      previewWidth={previewWidth}
+                      retry={retry}
+                    />
+                  ) : undefined
+                }
                 preview={
-                  <PreviewPane id={previewId} tabIndex={0} aria-label="Preview">
-                    {title === undefined ? (
-                      <p>Select an item to preview</p>
-                    ) : (
-                      <h2>{title}</h2>
-                    )}
-                  </PreviewPane>
+                  state.kind === 'empty' ? null : (
+                    <PreviewPane
+                      id={previewId}
+                      tabIndex={0}
+                      aria-label="Preview"
+                    >
+                      {title === undefined ? (
+                        <p>Select an item to preview</p>
+                      ) : (
+                        <h2>{title}</h2>
+                      )}
+                    </PreviewPane>
+                  )
                 }
                 handle={
                   showHandle ? (

@@ -315,6 +315,353 @@ test.each([
   30_000,
 );
 
+async function pauseRowAnimations(page: Page) {
+  await page.addInitScript(() => {
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (...args) {
+      const result = animate.apply(this, args);
+      if (
+        this.matches('[data-row-key], .ac-ui-row-silhouette, .ac-ui-row-tint')
+      ) {
+        result.pause();
+        result.currentTime = 0;
+      }
+      return result;
+    };
+  });
+}
+
+test('the lab plays arrivals, rank moves and departures for every style, including both reduced-motion sources', async () => {
+  const page = await browser.newPage();
+  try {
+    await pauseRowAnimations(page);
+    await page.goto(url);
+    const header = page.locator('.ui-lab > header');
+    const control = (label: string) =>
+      header.getByRole('button', { name: label, exact: true });
+    const speed = header.getByRole('combobox', { name: 'Speed' });
+    const style = (name: string) =>
+      header.getByRole('radio', { name, exact: true });
+    const previews = page.getByRole('list', { name: 'Invented rows' });
+    const chooseSpeed = async (name: string) => {
+      await speed.press('Enter');
+      const menu = page.getByRole('listbox', { name: 'Speed' });
+      await menu.waitFor();
+      await expectFocus(menu.getByRole('option', { name: 'Normal' }));
+      expect(await menu.getByRole('option').allTextContents()).toEqual([
+        'Slow',
+        'Relaxed',
+        'Normal',
+        'Brisk',
+        'Fast',
+      ]);
+      if (name === 'Brisk') await page.keyboard.press('ArrowDown');
+      else await page.keyboard.press('Home');
+      // Radix schedules option focus after the navigation key event.
+      await expectFocus(menu.getByRole('option', { name, exact: true }));
+      await page.keyboard.press('Enter');
+      await expect.poll(() => speed.textContent()).toBe(name);
+      await expectFocus(speed);
+    };
+    const visuals = (index: number) =>
+      previews.nth(index).evaluate((element) =>
+        element.getAnimations({ subtree: true }).map((animation) => {
+          const effect = animation.effect as KeyframeEffect;
+          const node = effect.target as HTMLElement;
+          const keys = new Set(
+            effect.getKeyframes().flatMap((frame) => Object.keys(frame)),
+          );
+          return {
+            target:
+              node.dataset.rowMotion ??
+              (node.matches('.ac-ui-row-tint') ? 'tint' : 'silhouette'),
+            content: node.textContent,
+            duration: effect.getTiming().duration,
+            properties: ['transform', 'opacity', 'boxShadow'].filter((key) =>
+              keys.has(key),
+            ),
+          };
+        }),
+      );
+    const finish = async () =>
+      previews.evaluateAll((elements) => {
+        for (const element of elements)
+          for (const animation of element.getAnimations({ subtree: true }))
+            animation.finish();
+      });
+    for (const [label, duration, arriveProps, travelProps, departProps] of [
+      [
+        'Slide',
+        210,
+        ['transform', 'opacity'],
+        ['transform'],
+        ['transform', 'opacity'],
+      ],
+      [
+        'Lift',
+        2000,
+        ['transform', 'boxShadow'],
+        ['transform', 'boxShadow'],
+        ['transform', 'opacity', 'boxShadow'],
+      ],
+      ['Crossfade in place', 360, ['opacity'], ['opacity'], ['opacity']],
+      ['Calm', 1800, ['opacity'], ['opacity'], []],
+    ] as const) {
+      await style(label).press('Enter');
+      if (label === 'Slide') await chooseSpeed('Brisk');
+      if (label === 'Lift') await chooseSpeed('Slow');
+      if (label === 'Calm') expect(await speed.count()).toBe(0);
+      await control('Reset').press('Enter');
+      for (const index of [0, 1]) expect(await visuals(index)).toEqual([]);
+      await control('Arrive').press('Space');
+      for (const index of [0, 1]) {
+        expect(await visuals(index)).toEqual([
+          {
+            target: label === 'Calm' ? 'tint' : 'foreground',
+            content: label === 'Calm' ? '' : 'Share notes',
+            duration,
+            properties: arriveProps,
+          },
+        ]);
+      }
+      await finish();
+      await control('Move').press('Enter');
+      for (const index of [0, 1]) {
+        expect(
+          await previews.nth(index).getByRole('listitem').allTextContents(),
+        ).toEqual([
+          'Review checklist',
+          'Draft agenda',
+          'Sketch layout',
+          'Share notes',
+        ]);
+        const effects = await visuals(index);
+        expect(effects).toContainEqual({
+          target: label === 'Calm' ? 'tint' : 'foreground',
+          content: label === 'Calm' ? '' : 'Review checklist',
+          duration,
+          properties: travelProps,
+        });
+        if (label === 'Crossfade in place') {
+          expect(
+            effects.filter(({ target }) => target === 'silhouette'),
+          ).toHaveLength(1);
+          for (const effect of effects)
+            expect(effect.properties).toEqual(['opacity']);
+        } else if (label !== 'Calm') {
+          expect(
+            effects
+              .filter(({ target }) => target === 'displaced')
+              .map(({ properties }) => properties),
+          ).toEqual([['transform'], ['transform']]);
+        }
+      }
+      await finish();
+      await control('Leave').press('Enter');
+      for (const index of [0, 1]) {
+        expect(await previews.nth(index).getByText('Share notes').count()).toBe(
+          0,
+        );
+        expect(await visuals(index)).toEqual(
+          departProps.length
+            ? [
+                {
+                  target: 'silhouette',
+                  content: '',
+                  duration,
+                  properties: departProps,
+                },
+              ]
+            : [],
+        );
+      }
+      await finish();
+      if (label === 'Crossfade in place') {
+        // Leaving from the middle also displaces a neighbor, but only the
+        // departure may create a silhouette.
+        await control('Reset').press('Enter');
+        await control('Leave').press('Enter');
+        for (const index of [0, 1]) {
+          expect(await visuals(index)).toEqual(
+            expect.arrayContaining([
+              {
+                target: 'silhouette',
+                content: '',
+                duration,
+                properties: ['opacity'],
+              },
+              {
+                target: 'displaced',
+                content: 'Review checklist',
+                duration,
+                properties: ['opacity'],
+              },
+            ]),
+          );
+          expect(
+            (await visuals(index)).filter(
+              ({ target }) => target === 'silhouette',
+            ),
+          ).toHaveLength(1);
+        }
+        await finish();
+      }
+      await expect
+        .poll(() =>
+          previews
+            .locator(
+              '.ac-ui-row-silhouette, .ac-ui-row-tint, [data-row-motion]',
+            )
+            .count(),
+        )
+        .toBe(0);
+    }
+    await style('Slide').press('Space');
+    expect(await speed.textContent()).toBe('Brisk');
+    await style('Lift').press('Space');
+    expect(await speed.textContent()).toBe('Slow');
+    await control('Move').press('Enter');
+    expect(
+      (await visuals(0)).some(({ properties }) =>
+        properties.includes('transform'),
+      ),
+    ).toBe(true);
+
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect.poll(() => visuals(0)).toEqual([]);
+    const local = header.getByRole('checkbox', { name: /Reduced motion/ });
+    expect(await local.isDisabled()).toBe(true);
+    await control('Move').press('Enter');
+    expect(await visuals(0)).toEqual([
+      { target: 'tint', content: '', duration: 1800, properties: ['opacity'] },
+    ]);
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await expect.poll(() => visuals(0)).toEqual([]);
+    await local.press('Space');
+    await control('Move').press('Enter');
+    expect(await visuals(0)).toEqual([
+      { target: 'tint', content: '', duration: 1800, properties: ['opacity'] },
+    ]);
+    await control('Reset').press('Enter');
+    expect(await visuals(0)).toEqual([]);
+    expect(await speed.textContent()).toBe('Slow');
+  } finally {
+    await page.close();
+  }
+}, 30_000);
+
+test('Normal Lift still travels at 40% and can reverse from its in-flight position', async () => {
+  const page = await browser.newPage();
+  try {
+    await pauseRowAnimations(page);
+    await page.goto(url);
+    await page.getByRole('radio', { name: 'Lift', exact: true }).press('Enter');
+    const move = page.getByRole('button', { name: 'Move', exact: true });
+    await move.press('Enter');
+    const row = page
+      .locator('[data-preview="light"]')
+      .getByRole('listitem')
+      .filter({ hasText: 'Review checklist' });
+    const { start, pastLiftOff, middle, end } = await row.evaluate(
+      (element) => {
+        const [animation] = element.getAnimations();
+        const centerAt = (time: number) => {
+          animation!.currentTime = time;
+          const rect = element.getBoundingClientRect();
+          return rect.top + rect.height / 2;
+        };
+        const start = centerAt(0);
+        const pastLiftOff = centerAt(220);
+        const end = centerAt(999);
+        return { start, pastLiftOff, end, middle: centerAt(400) };
+      },
+    );
+    expect(pastLiftOff).toBeCloseTo(start, 1);
+    expect(start - middle).toBeGreaterThan(8);
+    expect(middle - end).toBeGreaterThan(8);
+    await move.press('Enter');
+    const restarted = await row.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.top + rect.height / 2;
+    });
+    expect(restarted).toBeCloseTo(middle, 1);
+  } finally {
+    await page.close();
+  }
+});
+
+test.each([
+  ['light', 'compact'],
+  ['dark', 'compact'],
+  ['light', 'regular'],
+  ['dark', 'regular'],
+])(
+  'foreground stacking is opaque in %s / %s and follows final order',
+  async (theme, density) => {
+    const page = await browser.newPage();
+    try {
+      await pauseRowAnimations(page);
+      await page.goto(
+        `${url}/row-motion-test-fixture.html?theme=${theme}&density=${density}`,
+      );
+      const lift = page.getByRole('radio', { name: 'Lift' });
+      await lift.press('Space');
+      await lift.click();
+      expect(await page.locator('output').textContent()).toBe('2');
+      await page.getByRole('button', { name: 'Move rows' }).press('Enter');
+      const result = await page
+        .getByRole('listbox', { name: 'Overlap fixture' })
+        .evaluate((list) => {
+          const node = (key: string) =>
+            list.querySelector<HTMLElement>(`[data-row-key="${key}"]`)!;
+          const earlier = node('earlier');
+          const later = node('later');
+          const displaced = node('displaced');
+          // Put all three at the same visible slot, independent of wall-clock timing.
+          const animation = later.getAnimations()[0]!;
+          const rect = earlier.getBoundingClientRect();
+          let lower = 0;
+          let upper = 1000;
+          for (let i = 0; i < 20; i++) {
+            const at = (lower + upper) / 2;
+            animation.currentTime = at;
+            const laterRect = later.getBoundingClientRect();
+            if (laterRect.top < rect.top) lower = at;
+            else upper = at;
+          }
+          displaced.getAnimations()[0]!.currentTime = 999;
+          const stack = document
+            .elementsFromPoint(
+              rect.x + rect.width / 2,
+              rect.y + rect.height / 2,
+            )
+            .flatMap((element) => {
+              const key = (element as HTMLElement).dataset.rowKey;
+              return key ? [key] : [];
+            });
+          return {
+            stack,
+            background: getComputedStyle(later).backgroundColor,
+            changed: [earlier.dataset.rowMotion, later.dataset.rowMotion],
+            displaced: displaced.dataset.rowMotion,
+            order: [
+              ...list.querySelectorAll<HTMLElement>('[data-row-key]'),
+            ].map((row) => row.dataset.rowKey),
+          };
+        });
+      expect(result).toEqual({
+        stack: ['later', 'earlier', 'displaced'],
+        order: ['earlier', 'displaced', 'later'],
+        background: previewBackground(theme === 'light' ? 'light' : 'dark'),
+        changed: ['foreground', 'foreground'],
+        displaced: 'displaced',
+      });
+    } finally {
+      await page.close();
+    }
+  },
+);
+
 test('the comparison scrolls at narrow widths and OS reduced motion wins', async () => {
   const page = await browser.newPage({
     viewport: { width: 320, height: 700 },
@@ -349,10 +696,6 @@ test('the comparison scrolls at narrow widths and OS reduced motion wins', async
     const reduce = page.getByRole('checkbox', { name: /Reduced motion/ });
     expect(await reduce.isChecked()).toBe(true);
     expect(await reduce.isDisabled()).toBe(true);
-    const time = () =>
-      page
-        .locator('.ui-lab-motion-track span')
-        .evaluate((element) => getComputedStyle(element).transitionDuration);
     const pulse = () =>
       page
         .locator('.ac-ui-skeleton-line')
@@ -361,14 +704,11 @@ test('the comparison scrolls at narrow widths and OS reduced motion wins', async
             elements.map((element) => getComputedStyle(element).animationName),
           ),
         ]);
-    expect(await time()).toBe('0s');
     expect(await pulse()).toEqual(['none']);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await expect.poll(() => reduce.isEnabled()).toBe(true);
-    await expect.poll(time).toBe('0.12s');
     await expect.poll(pulse).toEqual(['ac-ui-pulse']);
     await reduce.press('Space');
-    await expect.poll(time).toBe('0s');
     await expect.poll(pulse).toEqual(['none']);
   } finally {
     await page.close();

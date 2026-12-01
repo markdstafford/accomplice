@@ -1,5 +1,10 @@
-import type { StreamEvent, ViewSnapshot } from '@accomplice/contract';
-import { marker } from '@accomplice/contract';
+import type {
+  MotionPreferenceValue,
+  MotionStyle,
+  StreamEvent,
+  ViewSnapshot,
+} from '@accomplice/contract';
+import { defaultMotionPreference, marker } from '@accomplice/contract';
 import { vi } from 'vitest';
 import type { NativeClient, PowerEvent } from './connection/native.js';
 
@@ -34,6 +39,21 @@ export const failure = (status: number, code: string) =>
   json({ error: { code, message: 'Synthetic error' } }, status);
 export const health = (status = 'ready', database = 'ok') =>
   json({ status, database, version: 'test' });
+
+export const motionValue = (
+  style: MotionStyle,
+  speeds: Partial<MotionPreferenceValue['speeds']> = {},
+): MotionPreferenceValue => ({
+  style,
+  speeds: { ...defaultMotionPreference.speeds, ...speeds },
+});
+export const motionRecord = (value: unknown) => ({
+  namespace: 'ui',
+  key: 'motion',
+  value,
+  revision: 1,
+  updatedAtMs: 0,
+});
 
 export function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -82,7 +102,8 @@ export class Fixture {
         row('c', 3, 'Third'),
       ]),
     );
-  readMotion = () => json({ namespace: 'ui', records: [] });
+  readMotion: () => Response | Promise<Response> = () =>
+    json({ namespace: 'ui', records: [] });
   saveMotion: (init: RequestInit) => Response | Promise<Response> = () =>
     failure(400, 'invalid_config');
   openStream = (init: RequestInit) => {

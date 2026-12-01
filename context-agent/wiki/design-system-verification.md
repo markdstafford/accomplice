@@ -1,5 +1,43 @@
 # Design system build verification
 
+## Row motion (#50, 2026-12-01)
+
+### Automated checks
+
+- The contract, service, Mac web, and UI builds, lint, and type checks passed. So did
+  132 Mac tests, 80 non-browser UI tests, 6 contract tests, 39 boundary tests, and
+  51 service unit tests. The emitted-writer motion case passed in both compositions,
+  including rejection without revision changes and replay of the original receipt.
+- The full service integration run passed 61 tests. The 15 emitted HTTP cases (including
+  the motion round trip) stopped at loopback bind with `EPERM`; the optional GUI test was
+  skipped. Rerun the normal integration target on a runner that permits loopback.
+- After building the contract, `node packages/contract/scripts/openapi.mjs --check` passed
+  both with the checked-in baseline and with the baseline extracted using the normal CI
+  comparison from merge base `4942cd0`. The baseline was not changed. On 2026-12-01 the owner
+  approved the in-place break from a string to `{ style, speeds: { slide, lift, crossfade } }`
+  at `ui.motion`; there are no users or deployed clients. Config remains generic JSON in
+  OpenAPI, so the key-specific service tests are needed to verify the break.
+- The lab's Chromium/axe suite stopped at loopback bind with `EPERM`. A standalone Chromium
+  probe also stopped at macOS Mach-port registration, before loading a page. The new browser
+  cases for motion, keyboard selection, and overlap still need a normal browser run.
+
+### Review follow-up
+
+The Motion section now records the approved curves. Focused tests cover Speed keyboard
+selection in Appearance, easing and phase offsets, one Crossfade silhouette per changed move
+or departure, and in-flight retargeting. The lab keyboard test now waits for Radix to focus
+the requested option before pressing Enter. The browser rerun still stopped at loopback bind;
+it must confirm the landmark and edge fixes and measure Normal Lift at 40% of its duration.
+
+### Manual evidence still needed
+
+No native WebView walkthrough was performed. In the browser lab and on a desktop Mac, use
+invented rows to compare Arrive, Move, and Leave for all four styles at both densities in light
+and dark. Check selection and preview, foreground opacity and overlap, keyboard-only style and
+speed selection, and switching Reduce Motion during movement. Use synthetic stream frames for
+ordinary departures in the Mac; scratch hide is a withdrawal. Keep these observations separate
+from automated results in the eventual PR.
+
 ## Mac scratch shell (#49)
 
 ### Automated checks

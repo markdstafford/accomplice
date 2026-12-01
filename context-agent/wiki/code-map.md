@@ -66,7 +66,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
 - `packages/contract/src/routes.ts` owns catalog metadata, `service.ts` REST wire
   schemas, `sources/` Slack lifecycle and health wire schemas, `live.ts` snapshots/markers/SSE
   unions, and `scratch.ts` dev schemas.
-  `motion.ts` defines the `ui.motion` enum and default without changing the wire catalog.
+  `motion.ts` defines the strict `ui.motion` preference, style and speed sets, and defaults.
+  Config values remain generic JSON in the wire catalog.
   `openapi.ts` derives full and released projections; `compatibility.ts` compares
   resolved schemas. `openapi/v1.json` is generated; `openapi/baseline/v1.json`
   records the first released projection. `tools/contract` exposes the generator.
@@ -143,16 +144,19 @@ by private workspace manifests. This is inferred package metadata, not a configu
   and SDK holdback. The render hook reads the committed projection directly from
   the QueryClient. `reducer.ts` stages ordinary frames and purges immediately.
   `scratch-list.tsx` owns item-ref selection and list focus and passes the resolved current title
-  alongside its listbox to the shell. It stays mounted for same-session holdback. A current
-  projection that empties sends focus to the toolbar heading only if removing the listbox lost it.
+  alongside its listbox to the shell. It stays mounted for same-session holdback. When a live
+  projection empties, the list loses its role and tab stop immediately and the current list's
+  focus goes to the toolbar heading. A geometry-only surface stays mounted for the last exit.
   See [live views](live-stream.md) for the cache and checkpoint rules.
-- `apps/mac/src/motion/preference.ts` reads and writes `ui.motion` through the SDK
-  and keeps the confirmed choice and revision in the same QueryClient. Closing
-  Appearance or reselecting the saved style abandons a definite failure without
-  writing; an uncertain save keeps its identity for reconciliation or Retry.
-  `appearance.tsx` is the Radix dialog for the Appearance and AI sections; `reduced-motion.ts` observes the Mac
-  preference; `row-motion.ts` animates committed live changes using Web Animations. A pane
-  geometry change rebases row measurements and clears obsolete layout effects without creating tracks.
+- `apps/mac/src/motion/preference.ts` owns the full confirmed object, record format and revision
+  in the session QueryClient. It accepts legacy values only on read. An explicit unchanged
+  style activation upgrades a legacy value; activating an unchanged object does not write.
+  Closing Appearance or reselecting the saved object abandons a definite failure. An uncertain
+  save (including a mismatched 2xx) only confirms against the complete stored object; Retry
+  reuses the original body and identity. `appearance.tsx` uses the shared controls and retains
+  the dialog's status and focus handling; `reduced-motion.ts` derives effective playback without
+  changing the saved preference. `row-motion.ts` supplies the committed view identity, generation,
+  row keys, ranks, and withdrawal barriers to the shared effects. No stream metadata was added.
 - `apps/mac/src/shell/mac-shell.tsx` composes the toolbar, gated content, preview, and scoped
   source popover. `views-column.tsx` owns wide visibility, explicit overlay visibility, and peek
   separately. `actions.ts` names the shipped local actions; `focus.ts` handles valid targets and
@@ -434,12 +438,21 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   segments. Their styles are a separate `@accomplice/ui/components.css`
   export. `components/shell.tsx` and `styles/shell.css` own shell sizing, pointer-captured
   separators, the toolbar and pane slots; `display.tsx` shares row presentation between button
-  rows and listbox options. `src/index.ts` exposes the components alongside the earlier palette derivation,
-  validated scope updater and narrow Mac row-effect geometry helper. It does not import the lab.
+  rows and listbox options. `motion-controls.tsx` shares the choice labels and controls.
+  `row-motion.ts` plans duration, easing, and keyframes; `row-effects.ts` measures committed slots
+  and samples the previous transform before replacing an in-flight move. It owns Web Animations,
+  stacking, and content-free effect lifetime. Shell CSS supplies the semantic
+  fills and non-interactive layers. View, generation, layout, or playback changes reset without
+  motion. A withdrawal cancels a row's tracks without a departure or withdrawal-only reflow.
+  `src/index.ts` exposes the shared controls and renderer without importing the lab or service
+  contract.
   `@accomplice/ui/lab` exports
   `src/lab/design-lab.tsx`; `index.html`, `src/lab/main.tsx` and the UI Vite config form the
-  standalone host. Each preview renders `component-gallery.tsx` and `shell-specimen.tsx` using
-  the public API. The separate full-size disclosure uses the same shell specimen in a fixed
+  standalone host. Each preview renders `component-gallery.tsx`, `shell-specimen.tsx`, and
+  `motion-specimen.tsx` using the public API. One set of local style and speed choices and
+  fixture actions drives both motion previews. The motion lists keep the 8px fill edge and are not
+  separate landmarks. Browser keyboard checks wait for Radix Select's deferred option focus before
+  pressing Enter. The separate full-size disclosure uses the same shell specimen in a fixed
   1280×800 compact viewport; the browser test measures pane offsets there. `preview-toast.tsx`
   computes its clipped anchor outside the scroller. The lab reads computed
   token specimens in each preview after density changes. The comparison's focus handler reveals
@@ -447,7 +460,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   scrollport; CSS reserves the outline clearance for vertical focus scrolling.
   `src/lab/lab.browser.test.ts` checks an
   independent inventory, live keyboard states, open overlays, axe, and clipped toast placement
-  across both theme columns. `src/lab/font-bundle.test.ts` inspects built
+  across both theme columns. The row-motion fixture tests overlap using browser hit testing,
+  with later-final foreground processed first. `src/lab/font-bundle.test.ts` inspects built
   WOFF2 assets and the CSS that refers to them without starting a browser or listener.
 - `apps/mac/src/styles.css` imports UI base and components plus `mac-compat.css` for Settings only.
   `apps/mac/src/main.tsx` registers ⌘⇧D only under the `mac:dev` Vite gate and lazy-loads

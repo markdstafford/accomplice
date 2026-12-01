@@ -1,6 +1,8 @@
 import {
-  defaultMotionStyle,
-  motionStyle,
+  defaultMotionPreference,
+  motionPreference,
+  type MotionPreferenceValue,
+  type MotionSpeed,
   type MotionStyle,
 } from '@accomplice/contract';
 import { ApiError, InvalidReplyError, TransportError } from '@accomplice/sdk';
@@ -10,18 +12,59 @@ import { State } from '../connection/state.js';
 import type { Session } from '../live/use-live-view.js';
 
 interface Saved {
-  choice: MotionStyle;
+  value: MotionPreferenceValue;
+  format: 'object' | 'legacy' | 'absent';
   revision: number;
 }
 interface Intent {
-  choice: MotionStyle;
+  value: MotionPreferenceValue;
   identity: string;
   uncertain: boolean;
 }
 interface Appearance {
-  choice: MotionStyle;
+  value: MotionPreferenceValue;
   status: 'offline' | 'loading' | 'unavailable' | 'ready' | 'saving';
   issue?: 'save-failed' | 'unconfirmed';
+}
+
+const absent: Saved = {
+  value: defaultMotionPreference,
+  format: 'absent',
+  revision: 0,
+};
+
+function resolve(value: unknown, revision: number): Saved {
+  const parsed = motionPreference.safeParse(value);
+  if (parsed.success) return { value: parsed.data, format: 'object', revision };
+  switch (value) {
+    case 'slide':
+    case 'crossfade':
+    case 'calm':
+    case 'spring':
+    case 'highlight-then-move':
+      return {
+        value: {
+          ...defaultMotionPreference,
+          style:
+            value === 'spring' || value === 'highlight-then-move'
+              ? 'slide'
+              : value,
+        },
+        format: 'legacy',
+        revision,
+      };
+    default:
+      throw new InvalidReplyError();
+  }
+}
+
+function matches(left: MotionPreferenceValue, right: MotionPreferenceValue) {
+  return (
+    left.style === right.style &&
+    left.speeds.slide === right.speeds.slide &&
+    left.speeds.lift === right.speeds.lift &&
+    left.speeds.crossfade === right.speeds.crossfade
+  );
 }
 
 function uncertain(error: unknown) {
@@ -36,7 +79,7 @@ function uncertain(error: unknown) {
 
 export class MotionPreference {
   readonly state = new State<Appearance>({
-    choice: defaultMotionStyle,
+    value: defaultMotionPreference,
     status: 'offline',
   });
   #session: Session | undefined;
@@ -84,22 +127,22 @@ export class MotionPreference {
   }
 
   #show(status: Appearance['status'], issue?: Appearance['issue']) {
-    const choice =
+    const value =
       status === 'saving' && this.#intent
-        ? this.#intent.choice
-        : this.#confirmedChoice();
-    this.state.set({ choice, status, ...(issue ? { issue } : {}) });
+        ? this.#intent.value
+        : this.#confirmed().value;
+    this.state.set({ value, status, ...(issue ? { issue } : {}) });
   }
 
   #saveConfirmed(session: Session, saved: Saved) {
     this.cache.setQueryData(['motion', session.id], saved);
   }
 
-  #confirmedChoice() {
+  #confirmed(): Saved {
     const confirmed =
       this.#session &&
       this.cache.getQueryData<Saved>(['motion', this.#session.id]);
-    return confirmed?.choice ?? defaultMotionStyle;
+    return confirmed ?? absent;
   }
 
   refresh = () => {
@@ -125,14 +168,13 @@ export class MotionPreference {
           (record && record.namespace !== 'ui')
         )
           throw new InvalidReplyError();
-        const saved = record
-          ? {
-              choice: motionStyle.parse(record.value),
-              revision: record.revision,
-            }
-          : { choice: defaultMotionStyle, revision: 0 };
+        const saved = record ? resolve(record.value, record.revision) : absent;
         this.#saveConfirmed(session, saved);
-        if (this.#intent?.uncertain && this.#intent.choice === saved.choice)
+        if (
+          this.#intent?.uncertain &&
+          saved.format === 'object' &&
+          matches(this.#intent.value, saved.value)
+        )
           this.#intent = undefined;
         this.#show(
           'ready',
@@ -154,16 +196,26 @@ export class MotionPreference {
     this.#show(this.state.get().status);
   };
 
-  choose = (choice: MotionStyle) => {
+  choose = (style: MotionStyle) => {
+    this.#edit({ ...this.#confirmed().value, style });
+  };
+
+  chooseSpeed = (speed: MotionSpeed) => {
+    const { style, speeds } = this.#confirmed().value;
+    if (style !== 'calm')
+      this.#edit({ style, speeds: { ...speeds, [style]: speed } });
+  };
+
+  #edit(value: MotionPreferenceValue) {
     if (this.state.get().status !== 'ready') return;
-    if (choice === this.#confirmedChoice()) {
+    const confirmed = this.#confirmed();
+    if (confirmed.format !== 'legacy' && matches(confirmed.value, value)) {
       this.discardFailedSave();
       return;
     }
-    if (this.#intent?.choice !== choice)
-      this.#intent = { choice, identity: this.identity(), uncertain: false };
+    this.#intent = { value, identity: this.identity(), uncertain: false };
     this.retry();
-  };
+  }
 
   retry = () => {
     const session = this.#session;
@@ -186,21 +238,24 @@ export class MotionPreference {
     void bounded(lifetime.signal, 5_000, (signal) =>
       session.client.putConfig({
         params: { namespace: 'ui', key: 'motion' },
-        body: { value: intent.choice },
+        body: { value: intent.value },
         identity: intent.identity,
         signal,
       }),
     )
       .then((record) => {
         if (!current()) return;
+        const parsed = motionPreference.safeParse(record.value);
         if (
           record.namespace !== 'ui' ||
           record.key !== 'motion' ||
-          record.value !== intent.choice
+          !parsed.success ||
+          !matches(parsed.data, intent.value)
         )
           throw new InvalidReplyError();
         this.#saveConfirmed(session, {
-          choice: intent.choice,
+          value: parsed.data,
+          format: 'object',
           revision: record.revision,
         });
         this.#writing = false;
@@ -212,10 +267,11 @@ export class MotionPreference {
         this.#writing = false;
         if (error instanceof ApiError && error.code === 'unknown_namespace') {
           this.#show('unavailable');
-        } else if (intent.uncertain || uncertain(error)) {
+        } else if (uncertain(error)) {
           intent.uncertain = true;
           this.refresh();
         } else {
+          intent.uncertain = false;
           this.#show('ready', 'save-failed');
         }
       });

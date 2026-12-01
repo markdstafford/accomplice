@@ -8,15 +8,26 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { CSSProperties, FocusEvent, RefObject } from 'react';
+import type { CSSProperties, FocusEvent, ReactNode, RefObject } from 'react';
 import { ratio } from '../tokens/contrast.ts';
 import { pairings } from '../tokens/pairings.ts';
 import { accentNames, schemes, shippedTheme } from '../tokens/shipped.ts';
 import type { Accent, Scheme } from '../tokens/shipped.ts';
 import { themeVariables } from '../tokens/variables.ts';
-import { OverlayScope } from '../index.ts';
+import { Button, MotionControls, OverlayScope } from '../index.ts';
+import type {
+  RowMotionPlayback,
+  RowMotionSpeed,
+  RowMotionStyle,
+} from '../index.ts';
 import { ComponentGallery } from './component-gallery.tsx';
 import { PreviewToast } from './preview-toast.tsx';
+import {
+  changeMotion,
+  initialMotion,
+  motionActions,
+  MotionSpecimen,
+} from './motion-specimen.tsx';
 import { ShellSpecimen } from './shell-specimen.tsx';
 import '../../styles/components.css';
 import './lab.css';
@@ -120,6 +131,7 @@ function Preview({
   toastId,
   showToast,
   dismissToast,
+  motion,
 }: {
   scheme: Scheme;
   accent: Accent;
@@ -129,6 +141,7 @@ function Preview({
   toastId: number | undefined;
   showToast: () => void;
   dismissToast: (id: number) => void;
+  motion: ReactNode;
 }) {
   const heading = useId();
   const scope = useRef<HTMLElement>(null);
@@ -162,6 +175,7 @@ function Preview({
       <h2 id={heading}>
         {scheme === 'light' ? 'Light · Latte' : 'Dark · Macchiato'}
       </h2>
+      {motion}
       <div ref={setContent} data-preview-content>
         <OverlayScope target={target}>
           <ComponentGallery showToast={showToast} scheme={scheme} />
@@ -366,12 +380,24 @@ export function DesignLab({
   const dismissToast = useCallback((id: number) => {
     setToast((current) => (current?.id === id ? undefined : current));
   }, []);
-  const [moved, move] = useState(false);
+  const [motion, setMotion] = useState(initialMotion);
+  const [style, setStyle] = useState<RowMotionStyle>('slide');
+  const [speeds, setSpeeds] = useState<
+    Record<Exclude<RowMotionStyle, 'calm'>, RowMotionSpeed>
+  >({
+    slide: 'normal',
+    lift: 'normal',
+    crossfade: 'normal',
+  });
+  const [motionTarget, setMotionTarget] = useState<HTMLDivElement | null>(null);
   const systemReduced = useSyncExternalStore(
     subscribeMotion,
     readMotion,
     () => false,
   );
+  const choice: RowMotionPlayback =
+    style === 'calm' ? { style } : { style, speed: speeds[style] };
+  const reduced = systemReduced || reduce;
   const portalThemes = useMemo(
     () =>
       schemes.map(
@@ -427,19 +453,32 @@ export function DesignLab({
             Reduced motion{systemReduced && ' · enforced by system'}
           </label>
         </div>
+        <div className="ui-lab-motion-demo">
+          <OverlayScope target={motionTarget}>
+            <MotionControls
+              choice={choice}
+              choose={setStyle}
+              chooseSpeed={(speed) => {
+                if (style !== 'calm') setSpeeds({ ...speeds, [style]: speed });
+              }}
+            />
+            <div ref={setMotionTarget} />
+          </OverlayScope>
+          <div className="ui-lab-motion-actions">
+            {motionActions.map((action) => (
+              <Button
+                key={action}
+                variant="secondary"
+                onClick={() =>
+                  setMotion((state) => changeMotion(state, action))
+                }
+              >
+                {action}
+              </Button>
+            ))}
+          </div>
+        </div>
       </header>
-      <div className="ui-lab-motion-demo">
-        <button
-          type="button"
-          className="ui-lab-button"
-          onClick={() => move(!moved)}
-        >
-          Play motion specimen
-        </button>
-        <span className="ui-lab-motion-track" aria-hidden="true">
-          <span data-moved={moved} />
-        </span>
-      </div>
       <div
         ref={scroller}
         className="ui-lab-scroll"
@@ -462,6 +501,18 @@ export function DesignLab({
                 setToast({ scheme, id: ++toastSequence.current })
               }
               dismissToast={dismissToast}
+              motion={
+                <MotionSpecimen
+                  commit={motion}
+                  playback={reduced ? { style: 'calm' } : choice}
+                  layout={density}
+                  preferenceKey={JSON.stringify([
+                    choice,
+                    systemReduced,
+                    reduce,
+                  ])}
+                />
+              }
             />
           ))}
         </div>

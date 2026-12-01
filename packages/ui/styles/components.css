@@ -669,3 +669,17 @@
     border: 1px solid currentColor;
   }
 }
+
+.ac-ui-motion-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--spacing-ui-2);
+}
+.ac-ui-motion-controls > div {
+  display: grid;
+  gap: var(--spacing-ui-1);
+}
+.ac-ui-motion-controls > div > span {
+  color: var(--color-text-muted);
+}

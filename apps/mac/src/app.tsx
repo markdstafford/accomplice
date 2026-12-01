@@ -20,6 +20,7 @@ import { effectiveMotion, useReducedMotion } from './motion/reduced-motion.js';
 
 const messages = {
   connecting: 'Connecting to Accomplice…',
+  'waiting-for-keychain': 'Waiting for Keychain access…',
   starting: 'Starting Accomplice…',
   ready: '',
   reconnecting: 'Reconnecting…',

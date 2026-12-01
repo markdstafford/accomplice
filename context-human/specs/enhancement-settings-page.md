@@ -9,19 +9,19 @@ specced_by: autocatalyst
 
 ## Parent feature
 
-[Open the Mac client and render a live view](feature-mac-client-live-view.md) supplies the native Settings entry and service-backed Appearance controls. This enhancement replaces the Settings handoff in [#49, Rebuild the Mac app shell](enhancement-mac-app-shell.md), using [#48, Shared component baseline](enhancement-shared-component-baseline.md). It changes the presentation, not the behavior, of [AI configuration](feature-ai-provider-configuration.md) and [Slack setup and health](feature-slack-app-setup-and-connector-health.md). The source branch includes #48, #49, and [#50, Row motion styles and speeds](enhancement-row-motion-styles.md), so Appearance includes the motion style and its speed where applicable.
+[Open the Mac client and render a live view](feature-mac-client-live-view.md) supplies the native Settings entry and service-backed Appearance controls. This enhancement replaces the Settings handoff in [#49, Rebuild the Mac app shell](enhancement-mac-app-shell.md), using [#48, Shared component baseline](enhancement-shared-component-baseline.md). It restyles [AI configuration](feature-ai-provider-configuration.md) and [Slack setup and health](feature-slack-app-setup-and-connector-health.md) without changing their actions. The source branch includes #48, #49, and [#50, Row motion styles and speeds](enhancement-row-motion-styles.md), so Appearance includes motion style and speed where applicable.
 
 ## What
 
-Settings fills the Mac window instead of opening chained dialogs. Its left column lists Sources, AI, Appearance, and Keyboard; **Back to app** returns to the view the user left. Appearance adds theme mode, accent, typeface, and density, which save to the service when changed. Fields that already save on change show a brief **Saved** note when the change is confirmed. Actions that already require a button or confirmation still do.
+Settings fills the Mac window instead of opening chained dialogs. It opens to Sources, and its left column lists Sources, AI, Appearance, and Keyboard. **Back to app** returns to the view the user left. Appearance adds theme mode, accent, typeface, and density, which save to the service when changed. Fields that already save on change show a brief **Saved** note when the change is confirmed. Actions that already require a button or confirmation still do.
 
 ## Why
 
-Slack setup instructions, AI editors, and usage tables need more room than the dialogs provide. A dedicated page puts each section one click away. A note beside the changed field tells the user what saved without making them look for a page-wide Save button, and deliberate actions still require an explicit choice.
+Slack setup instructions, AI editors, and usage tables need more room than the dialogs provide. A dedicated page shows source status on entry and puts each other section one click away. A note beside the changed field tells the user what saved, and deliberate actions still require an explicit choice.
 
 ## User stories
 
-- A reader can open Settings from the toolbar or native menu, move between sections without opening another dialog, and return to the same view.
+- A reader can open Settings to Sources from the toolbar or native menu, move between sections without opening another dialog, and return to the same view.
 - A reader can open Sources directly from a health warning and follow the Slack setup checklist without mistaking an external step for a verified connection.
 - A reader can edit an AI route and tell whether it saved or still needs attention, without changing how provider keys or embedding changes are confirmed.
 - A reader can change the app's appearance and get the same choices after relaunch, without having to reopen Settings to apply them.
@@ -34,21 +34,23 @@ Slack setup instructions, AI editors, and usage tables need more room than the d
 
 ```mermaid
 flowchart TD
-  A[Normal app view] -->|Toolbar Settings or native menu| K[Settings › Keyboard introduction]
-  A -->|Source warning: Open Sources| S[Settings › Sources]
-  K --> N[Choose a section in the left column]
-  S --> N
-  N --> P[Settings › selected section]
-  P -->|Existing action needs confirmation| D[Action confirmation dialog]
-  D -->|Confirm or cancel| P
-  P -->|Back to app| R[Return to the current app view]
-  K -->|Back to app| R
-  S -->|Back to app| R
+  A[Normal app view] -->|Toolbar Settings or native menu| S[Settings › Sources]
+  A -->|Source warning: Open Sources| S
+  S -->|Choose a section| P[Settings › selected section]
+  P -->|Choose Sources| S
+  S -->|Existing source action needs confirmation| D[Source action confirmation dialog]
+  D -->|Confirm or cancel| S
+  P -->|Existing AI action needs confirmation| E[AI action confirmation dialog]
+  E -->|Confirm or cancel| P
+  S -->|Back to app| R[Return to the current app view]
+  P -->|Back to app| R
 ```
 
 Use the [UX concept](../concepts/ux.md#settings) and the [design system's Settings pages](../../context-agent/wiki/design-system.md#settings-pages) as references. Reuse the shell toolbar and keep the native traffic lights and window title **Accomplice**. Put **Back to app** first in the Settings column, then **Sources**, **AI**, **Appearance**, and **Keyboard** in that order. Mark the active section with `aria-current="page"`. The visible heading is **Settings › Section**. View counts, search, view controls, the source warning, and the app settings button are not available in this mode.
 
-Ordinary entry opens Keyboard, the static section, with a short introduction and a note that shortcut settings are coming later. This preserves today's no-section-read entry; defaulting to a data-backed section or restoring the last section would fetch merely by opening Settings. **Open Sources** bypasses this landing. Repeating the native Settings action while in Settings does not navigate or refetch. Focus the toolbar heading on entry and section changes; within a section, keep focus behavior for editors, steps, and confirmations. **Back to app** or unhandled Escape returns to the app. Open menus, selects, and confirmation dialogs get Escape first. Restore focus to the invoking control if it is still available; for a source warning that cleared, use App settings, then the app toolbar heading. Never focus a hidden or detached element.
+The toolbar button, native Settings menu, and source warning's **Open Sources** all open **Settings › Sources** from the app. Do not restore the last section on a new entry. Repeating the native Settings action while Settings is already open leaves the active section and its state alone; it starts no refresh. Keyboard remains a static placeholder reachable from the column.
+
+Focus the toolbar heading on entry and section changes; within a section, keep focus behavior for editors, steps, and confirmations. **Back to app** or unhandled Escape returns to the app. Open menus, selects, and confirmation dialogs get Escape first. Restore focus to the invoking control if it is still available; for a source warning that cleared, use App settings, then the app toolbar heading. Never focus a hidden or detached element.
 
 ### Field alignment
 
@@ -63,7 +65,7 @@ Give the Routing table a field column that uses the shared edges. Stack Usage fi
 | Sources | Show the connected source and its health, then the checklist when adding, reconnecting, or replacing credentials. Completed steps collapse to a line with a check and a text state; the current step is on a sunken panel; later steps are muted but can be opened. | Keep the Slack app link and manifest, token fields and **Check and save**, health and coverage details, Recheck, reconnect, replacement, disconnect, and eligible Forget setup. Disconnect and Forget setup still require confirmation. Do not add connector actions for unavailable sources; if shown in the picker, they read **Coming later**. |
 | AI | Keep the existing subnavigation and default Routing panel. Compose providers (endpoints and credentials), profiles, routing, and usage from shared controls. Use semantic data tables for Routing and Usage, with headers and a quiet row divider. | Preserve editor drafts, explicit submits, provider checks, profile history, routing and readiness, embedding status and confirmation, and usage filters and totals. |
 | Appearance | Add Theme mode, Accent, Typeface, and Density. Reuse the motion controls; show speed for the selected style, except Calm. | Preserve separate speeds by style and the reduced-motion override. System Reduce Motion affects playback without changing the stored choice. |
-| Keyboard | Show static placeholder content. | No shortcut editor, rebinding, additional key registrations, or Settings requests. |
+| Keyboard | Show static placeholder content. | No shortcut editor, rebinding, additional key registrations, or section requests. |
 
 In the Slack checklist, use the existing three steps: create the app; install it and copy the user token; create the app-level token and submit both tokens. Users can mark the external instruction steps done locally, reopen any step, or jump to token entry if they already have both tokens. These are presentation controls, not prerequisites or claims of Slack verification. Opening Slack, copying the manifest, or returning from the browser does not mark a step verified. Preserve error guidance at the relevant step and reopen that step when needed. Only the existing accepted connection result can show a verified connection. Leaving Sources abandons the setup draft; switching to the browser without leaving Sources does not.
 
@@ -73,17 +75,21 @@ For existing change-triggered controls (AI routing and motion) and the four new 
 
 ### Scope boundary and target differences
 
-The UX concept and the design-system Settings pages describe the target. This increment intentionally stops short in three places:
+**Approved exception to #51's API-timing criterion:** Ordinary Settings entry from the toolbar or native menu used to show a section list without starting the Sources reader. As directed in human review, it now opens Sources, so its existing initial read, five-second polling, and shell source-health reader handoff start at entry instead of waiting for the user to select Sources. Leaving Sources releases its reader as before. The source warning's **Open Sources** already entered Sources directly and does not change. This exception moves the start of an existing lifecycle; it does not authorize a second load, a new endpoint, or different Sources action triggers.
 
-- **Save on blur:** The target saves applicable text preferences on blur. #51 adds feedback to controls that already save on change and adds four choice fields. Existing text drafts, filters, and secret fields keep their current triggers; adding blur saves to any eligible text preference is separate work, not part of #51. Deliberate submits remain deliberate in the target too.
+The UX concept and design-system Settings pages describe the target. This increment intentionally stops short in three places:
+
+- **Save on blur:** The target saves applicable text preferences on blur. #51 adds feedback to controls that already save on change and adds four choice fields. Existing text drafts, filters, and secret fields keep their current triggers; adding blur saves to any eligible text preference is separate work. Deliberate submits remain deliberate in the target too.
 - **Setup progress:** The target resumes an abandoned setup. #51 keeps checklist progress in the open Sources screen only; service-backed drafts belong to [#23](https://github.com/markdstafford/accomplice/issues/23).
-- **Keyboard:** The target lists actions and supports rebinding. #51 provides a static landing section until the keyboard shortcuts issue implements those controls.
+- **Keyboard:** The target lists actions and supports rebinding. #51 provides a static placeholder until the keyboard shortcuts issue implements those controls.
 
-Keep `context-human/concepts/ux.md` unchanged as the target. In `context-agent/wiki/design-system.md`, retain the target rules, add a note under **Settings pages** naming these three limits and the follow-ups, and replace stale descriptions of Settings as a dialog or a compatibility-styled surface. Theme import, preview-width persistence, and redesign of AI or source behavior are out of scope. There are no deployed clients or users to migrate. Do not add compatibility versions, old-client branches, or preference backfill. This enhancement does not reopen the existing #50 motion contract or its tests.
+Keep `context-human/concepts/ux.md` unchanged as the target. In `context-agent/wiki/design-system.md`, retain the target rules, note the Sources default and these three limits and follow-ups under **Settings pages**, and replace stale descriptions of Settings as a dialog or a compatibility-styled surface. Theme import, preview-width persistence, and redesign of AI or source behavior are out of scope. There are no deployed clients or users to migrate. Do not add compatibility versions, old-client branches, or preference backfill. This enhancement does not reopen the existing #50 motion contract or its tests.
 
 ## Technical changes
 
 ### Affected files
+
+*(Populated during the tech specs stage.)*
 
 - `apps/mac/src/app.tsx`, `apps/mac/src/shell/mac-shell.tsx`, and `apps/mac/src/shell/focus.ts` — replace dialog mode with a Settings page and preserve the shell's return state and focus rules.
 - `apps/mac/src/sources/sources.tsx`, `apps/mac/src/ai/{settings,editors,usage}.tsx`, and `apps/mac/src/motion/appearance.tsx` — compose shared section markup around current handlers; remove the Appearance/AI dialog wrapper.
@@ -95,19 +101,23 @@ Keep `context-human/concepts/ux.md` unchanged as the target. In `context-agent/w
 
 ### Changes
 
+*(Added by the tech specs stage — delta on the existing shell, settings, and configuration paths.)*
+
 #### Shell and request lifetimes
 
-Use [ADR-012](../adrs/adr-012-design-tokens.md), [ADR-013](../adrs/adr-013-design-settings.md), [ADR-014](../adrs/adr-014-design-system-enforcement.md), [ADR-015](../adrs/adr-015-design-system-library.md), and the [UI standard](../../context-agent/standards/ui.md). `App` owns mode, section, connection, query cache, and return focus. Make Settings a shell content mode, not a portal or a second window. Keep the live view subscription, selection, and shell width state alive. While Settings is active, exclude the normal surface from pointer, keyboard, and accessibility navigation and suppress its row effects. Returning reveals the current committed view without a new subscription or an animation replay. Keep action dialogs scoped to their active section; mount their overlay target inside the themed scope and outside the page scroller. Product state and SDK calls stay in `apps/mac`; shared components receive data and handlers only.
+Use [ADR-012](../adrs/adr-012-design-tokens.md), [ADR-013](../adrs/adr-013-design-settings.md), [ADR-014](../adrs/adr-014-design-system-enforcement.md), [ADR-015](../adrs/adr-015-design-system-library.md), and the [UI standard](../../context-agent/standards/ui.md). `App` owns mode, section, connection, query cache, and return focus. Make Settings a shell content mode, not a portal or a second window. Keep the live view subscription, selection, and shell width state alive. While Settings is active, exclude the normal surface from pointer, keyboard, and accessibility navigation and suppress its row effects. Returning reveals the current committed view without a new subscription or an animation replay. Keep action dialogs scoped to their active section; mount their overlay target inside the themed scope and outside the page scroller. Product state and SDK calls stay in `apps/mac`; shared components receive data and handlers only. Keep the development-only Cmd-Shift-D design lab entry working and out of packaged builds.
 
-Preserve these request boundaries with the existing SDK methods, payloads, guards, polling intervals, invalidation, and retry policies:
+Apart from the approved Sources entry timing change and the four new preferences, preserve request methods, payloads, guards, triggers, polling intervals, invalidation, and retry policies. On ordinary Settings entry, start the same single lifecycle that used to start on selecting Sources. Do not keep a parallel shell source-health reader running or add a separate Settings-level load.
 
-| Trigger | Contract to preserve |
+| Trigger | Request boundary |
 | --- | --- |
-| Open Settings normally or show Keyboard | No section fetch. Do not restart the view or the connection. |
-| Activate Sources (including **Open Sources**) | Start the existing Sources lifecycle. Suspend the shell's source-health reader only while Sources owns the read; release Sources before the shell resumes. Preserve five-second polling, existing action-triggered refreshes and uncertainty handling, and the observer fence so scratch catch-up does not cancel a source action. |
+| Open Settings from the toolbar or native menu | Show Sources and start its existing lifecycle at entry, subject to the existing connection guards. This is the timing exception. Do not fetch for another section or restart the view or connection. Repeating the native action while Settings is open does not navigate, start a request, or reset a poll. |
+| Open Sources from a warning, or select Sources from the Settings column | Start the existing Sources lifecycle when Sources is shown. The warning path keeps its existing entry timing. |
+| Show or leave Sources | Suspend the shell's source-health reader while Sources owns the read; release Sources before the shell resumes. Preserve existing health guards, five-second polling, action-triggered refreshes and uncertainty handling, and the observer fence so scratch catch-up does not cancel a source action. |
 | Activate AI | Start the current AI settings queries. Keep five-second settings polling and Routing-only embedding-status polling; Usage and profile history retain their current scope, filters, and triggers. Stop section observers when leaving. |
 | Enter AI or Appearance from outside that pair | Keep the existing motion refresh at the former dialog-entry boundary. Switching directly between AI and Appearance does not add another refresh. Startup/reconnect motion loads and motion retries keep their current triggers. |
-| Edit a field or use a button | Existing actions call the same SDK methods at the same commit point. New requests are limited to writing the four preferences and, if needed, reconciling an uncertain write to one of them. No background settings polling, requests on draft edits, or new reads just to render feedback. |
+| Show Keyboard | Start no section requests. The previous section releases its observers as usual. |
+| Edit a field or use a button | Existing actions call the same SDK methods at the same commit point. Additional requests for the four preferences are limited to writes and recovery for uncertain writes. No new background settings polling, requests on draft edits, or reads just to render feedback. |
 
 #### Service-backed appearance
 
@@ -131,15 +141,15 @@ Use the existing SQLite `config_records` rows keyed by `(namespace, key)`. No sc
 
 #### Security and observability
 
-Keep Slack tokens and provider keys in uncontrolled masked inputs until explicit submit. Shared field wrappers must not receive secret values or copy them into React state, the query or mutation cache, persistent storage, telemetry, or errors. Read from the input only on submit, clear the DOM value on submit, abandonment, or session loss, and keep only non-secret action metadata for uncertain retries. Preserve re-entry and existing server-side Keychain handling. Keep the native Slack launch command fixed and use invented data in the lab and tests. Reuse existing sanitized diagnostics and status handling; do not add preference telemetry or log settings bodies, form drafts, or credentials.
+Keep Slack tokens and provider keys in uncontrolled masked inputs until explicit submit. Shared field wrappers must not receive secret values or copy them into React state, the query or mutation cache, persistent storage, telemetry, or errors. Read from the input only on submit, clear the DOM value on submit, abandonment, or session loss, and keep only non-secret action metadata for uncertain retries. Preserve re-entry, existing server-side Keychain handling, and existing Keychain prompt behavior. Keep the native Slack launch command fixed and use invented data in the lab and tests. Reuse existing sanitized diagnostics and status handling; do not add preference telemetry or log settings bodies, form drafts, or credentials.
 
 #### Verification, alternatives, and risks
 
-Use the existing Mac SDK fixtures with fake time to compare request methods, payloads, counts, and triggers for section entry and exit, polling, writes, confirmations, and retry. Keep all Settings behavior assertions; change selectors or navigation steps only where the markup or page flow changed. Exercise config validation and receipt replay through the service writer and prove persistence after restart.
+Use the existing Mac SDK fixtures with fake time to compare request methods, payloads, counts, and triggers for section entry and exit, polling, writes, confirmations, and retry. In a healthy session, verify that toolbar and native entry now start one Sources read immediately and continue with the existing five-second polling, just as selecting Sources did previously. Verify that the source warning path retains its timing, that the shell reader is suspended during Sources polling and resumes only after Sources releases it, and that repeated native Settings actions neither add a read nor reset the poll or change sections. Verify that Keyboard starts no section fetch. Beyond the approved timing change, permit only the four preference writes and their recovery. Keep all Settings behavior assertions; change selectors or navigation steps only where the markup or page flow changed. Exercise config validation and receipt replay through the service writer and prove persistence after restart.
 
-Use a browser test with invented data to visit every field-bearing section and subpanel, including opened checklist steps and AI editors. Measure the left and right edges of the visible field control with `getBoundingClientRect()`, relative to the Settings content column. For each viewport and density, each edge must be within 1 CSS px of its section's shared field edge, including across subpanels and across default, pending, saved, and error states where applicable. The test must explicitly find both Slack token controls, AI editor and credential fields, routing selects, usage filters, the four appearance choices, and motion style and speed at a non-Calm style. Check wide and narrow layouts in both themes and densities; run axe with open overlays, and check keyboard-only flow, both typefaces, and reduced motion. Smoke-test native menu entry and focus return in the Mac window.
+Use a browser test with invented data to visit every field-bearing section and subpanel, including opened checklist steps and AI editors. Measure the left and right edges of the visible field control with `getBoundingClientRect()`, relative to the Settings content column. For each viewport and density, each edge must be within 1 CSS px of its section's shared field edge, including across subpanels and across default, pending, saved, and error states where applicable. The test must explicitly find both Slack token controls, AI editor and credential fields, routing selects, usage filters, the four appearance choices, and motion style and speed at a non-Calm style. Check wide and narrow layouts in both themes and densities; run axe with open overlays, and check keyboard-only flow, both typefaces, and reduced motion. Smoke-test native menu entry and focus return in the Mac window, and check the dev design lab shortcut. In the eventual implementation PR, name any native Tauri or bundle checks that could not run.
 
-Keeping the dialogs would reduce shell changes but would not give tables and setup instructions the required space. Defaulting to Sources would be more direct for setup but would fetch on ordinary Settings entry; the static Keyboard landing avoids that change. Local-only preferences would render before the service answers but would introduce a second source of truth. Use service records and accept that the stock theme can appear briefly until the first valid read. Cover the main regression risks—duplicate queries, late writes changing a new session, and controlled secret fields—with request traces, stale-completion tests, and credential-cache assertions.
+Keeping the dialogs would reduce shell changes but would not give tables and setup instructions the required space. A static Keyboard landing would keep ordinary entry free of section requests but would repeatedly land users on an unfinished screen. Open to Sources instead and accept the earlier start of its existing lifecycle. Local-only preferences would render before the service answers but would introduce a second source of truth. Use service records and accept that the stock theme can appear briefly until the first valid read. Cover the main regression risks—duplicate queries, late writes changing a new session, and controlled secret fields—with request traces, stale-completion tests, and credential-cache assertions.
 
 ## Task list
 
@@ -149,7 +159,7 @@ Keeping the dialogs would reduce shell changes but would not give tables and set
   - [ ] **Task: Replace the dialog handoff with page navigation**
     - **Description**: Add the Settings shell mode using the shared toolbar and section navigation. Wire toolbar, native menu, and Open Sources entry, section focus, Back to app, and Escape. Keep the live view and shell state alive behind the mode.
     - **Acceptance criteria**:
-      - [ ] Ordinary entry shows Settings › Keyboard without a section request; Open Sources goes directly to Settings › Sources. No Settings page-level dialog or Done button remains.
+      - [ ] Toolbar, native menu, and Open Sources entry show Settings › Sources and start the same single Sources lifecycle, subject to the existing connection guards. For toolbar and native entry this begins at open rather than on a later section choice. Repeating the native action does not navigate or refetch. Keyboard is a static section reachable from the column and starts no section request. No Settings page-level dialog or Done button remains.
       - [ ] Section navigation, active state, heading focus, and Escape priority work by keyboard. Return restores the invoker or the documented fallback when a source warning clears.
       - [ ] Entry and exit keep the subscription, current selection when still present, and pane widths; hidden view controls are not focusable and no hidden row effect replays on return.
     - **Dependencies**: #48 Shared component baseline; #49 Rebuild the Mac app shell.
@@ -189,13 +199,13 @@ Keeping the dialogs would reduce shell changes but would not give tables and set
     - **Description**: Compose the four preference fields and existing style and speed controls as a page section. Apply confirmed values to the app and overlay scopes using shared tokens.
     - **Acceptance criteria**:
       - [ ] All choices persist and reapply after relaunch. System follows scheme changes without a write; accent meets existing contrast checks in both schemes, and font and density apply equally to content and portals.
-      - [ ] Motion retains per-style speeds, no speed control for Calm, and the system reduced-motion override. Appearance and routing make no extra existing requests for save feedback.
+      - [ ] Motion retains per-style speeds, no speed control for Calm, and the system reduced-motion override. Appearance and routing make no extra requests just to show save feedback.
     - **Dependencies**: Task: Replace the dialog handoff with page navigation; Task: Add shared Settings layout patterns; Task: Load and save appearance through the existing config path.
 - [ ] **Story: Verify the Settings cutover and record the new wiring**
   - [ ] **Task: Verify parity and remove compatibility styling**
     - **Description**: Delete `packages/ui/styles/mac-compat.css`; remove its Mac stylesheet import, package export, and policy allowlist entry. Verify the whole page with the existing Settings suites, request traces, browser checks, and a native smoke test. Update the agent code map, design system, and config notes.
     - **Acceptance criteria**:
-      - [ ] Existing behavior assertions pass, with selector or navigation changes limited to the page conversion. Request traces cover idle entry, section reads and polling, confirmations, and retries; deviations are limited to the four new preference writes and their recovery.
-      - [ ] Browser tests find every field per the verification inventory and measure both edges within 1 CSS px of the shared edges for that section, including across subpanels. Keyboard and theme checks pass, and tests cover secret clearing and absence from caches.
-      - [ ] The compatibility file, import, export, and allowlist entry are gone. No chained Settings dialog remains. The code map identifies the page owner and config path; the Settings pages wiki distinguishes shipped behavior from the blur-save, setup-resume, and keyboard targets without editing the UX concept.
+      - [ ] Request traces show the approved timing exception: toolbar and native entry now start one existing Sources lifecycle immediately, with the same polling and reader handoff as selecting Sources. The warning entry still starts Sources at the same point as before; a repeated native action adds no fetch. Other request behavior is unchanged except for the four new preference writes and their recovery.
+      - [ ] Existing behavior assertions pass, with selector or navigation changes limited to the page conversion. Browser tests find every field per the verification inventory and measure both edges within 1 CSS px of the shared edges for that section, including across subpanels. Keyboard and theme checks pass, and tests cover secret clearing and absence from caches.
+      - [ ] The compatibility file, import, export, and allowlist entry are gone. No chained Settings dialog remains. The code map identifies the page owner and config path; the Settings pages wiki notes the Sources default and distinguishes shipped behavior from the blur-save, setup-resume, and keyboard targets without editing the UX concept.
     - **Dependencies**: Task: Restyle Sources and the Slack checklist; Task: Restyle AI panels and route feedback; Task: Build Appearance controls and apply confirmed tokens.

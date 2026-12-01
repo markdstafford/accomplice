@@ -82,15 +82,33 @@ plaintext Keychain fallback, or trusting caller options for redirects and proxie
   smoke, normal unsigned-bundle smoke, and the synthetic ordinary-departure
   motion matrix. This run did not have an owner-assisted disposable GUI login.
 
-## Proof still required for #30
+## Owner hands-on proof (2026-11-29, revision db4838e)
 
-Use the [approved bundle proof and smoke plan](../../context-human/specs/feature-mac-client-native-http-transport.md#testing-plan)
-in a disposable macOS GUI login with synthetic scratch data and the existing
-Keychain-mode development agent on a nondefault port. Do not substitute Vitest,
-a debug WebView, compilation, or cached results.
+Disposable macOS 27.2 account (Mac17,4), Keychain-mode development agent with
+fixtures on, port 43199. Accepted by the owner with the gaps below; #30 is
+closed, and #24 is no longer blocked by it.
 
-Record the tested revision and environment, separately for bundle ingress,
-transport closure/scope/CSP, and smoke in each mode. For ingress record only the
-endpoint label, observed HTTP status, and Origin presence; keep listener counts,
-closure, and bounded timings separate. Do not log the bearer, request details,
-or user data. Until the proof passes, #30 remains incomplete and #24 is blocked.
+- **Ingress:** unauthenticated `/health` returned 401; authenticated `/health` returned 200 ready.
+- **Scope and CSP (packaged WebView console):**
+  - `globalThis.fetch` to the service was blocked by `connect-src`.
+  - The plugin fetch to another 127.0.0.1 port was rejected by scope.
+  - The plugin fetch to the service's own port reached it (401 without a bearer).
+- **`mac:dev` smoke passed:**
+  - connect;
+  - all six scratch mutations live;
+  - keyboard selection when a row is hidden (restoring the row doesn't move selection back);
+  - stop and recover;
+  - menus, Settings and Cmd+,;
+  - the service stays up after the client quits;
+  - all five motion styles persist, and Reduce Motion works.
+- **Unsigned bundle smoke passed:** connect, stop and recover, Settings opens, and fixtures off shows an empty shell.
+- **Not run:**
+  - sleep/wake (both modes);
+  - in the bundle: live-update timing, keyboard, menus and the post-quit check, and motion;
+  - stream abort and closure timing;
+  - zero-connection listener counts.
+  Recheck sleep/wake with the design pass.
+- **Found:**
+  - First launch can time out while Keychain prompts are open (#44).
+  - The motion styles are hard to tell apart (design pass).
+- **Setup gotcha:** rustup needs `rustup default 1.100.1` before `mac:dev`.

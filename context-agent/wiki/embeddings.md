@@ -27,6 +27,12 @@
   Properties reports material changes in the producer transaction. The reverse
   ledger drives bounded invalidation; the provider still owns durable upsert
   obligations for inputs newly visible or supported through a different source.
+  With a unit or topic provider registered (the service registers units), every
+  material change writes an `embedding-material.changed` log entry and an
+  `embed.withdraw` job, even before any source is connected: participant setup
+  writes four entries on a fresh install. The entry carries `viewHints: []`, so a
+  stream can replay across it. Process tests must not assume an empty log or
+  absolute positions on a fresh service; read the head first.
 - Migration `0008_local_embeddings.sql` adds the ledgers, coverage indexes, cleanup
   clock and membership triggers. Native vec0 tables are writer-created on demand
   with unambiguous UTF-16LE hex space keys. The store resolves the installed

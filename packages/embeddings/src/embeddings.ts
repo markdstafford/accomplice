@@ -318,6 +318,9 @@ export class Embeddings {
       kind: materialChanged,
       subjectKind: 'embedding-material',
       subjectId: key,
+      // Bookkeeping for rebuild replay only. Saying it touches no view keeps a
+      // stream that resumes across it replayable.
+      viewHints: [],
       data: {},
     });
     this.jobs.enqueue(tx, {

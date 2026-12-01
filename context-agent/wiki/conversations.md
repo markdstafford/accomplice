@@ -67,3 +67,67 @@ Restart removes that connection-local trigger without changing the saved cursor.
 The intake fault trips when the writer flushes the conversation change entry;
 the test inspects rollback before the socket gap commits its own visibility
 events and jobs.
+
+## Grouping by outcome
+
+The grouping jobs use stable unordered unit-part keys, not current shared
+conversation IDs. Seeds, citation bucket scans, and discovery continue in pages.
+Changes enqueue follow-up in the source transaction. For a citation that
+disappears, rediscover the remaining citations in its old target bucket: a
+previously over-limit pair may have no reverse proof yet.
+
+Grouping settings are separate from the structural gap settings. Defaults are a
+seven-day reference window with at most six citing units, a 72-hour similarity
+window with cosine at least 0.65 and a shared resolved person, three recurring
+starts at 0.90 trigram cosine, and five distinct targets for a hub. Pair prompts
+allow 12,000 characters per side. Pair and split work debounce for two seconds,
+with a 30-second maximum wait; split checks default to five unchecked messages.
+The finished-outcome hook is available to lifecycle when that feature lands.
+
+Query `conversation_grouping_work` for generations, admitted signals, and closed
+guard codes. `witness_budget` is a completed guard, not a provider failure.
+Unchanged startup scans do not advance its generation. `pending_vectors` waits
+for a publication, serving-space change, or startup reconciliation, not a poll
+while the model downloads. Explicit signals do not wait for vectors. Route setup
+uses Jobs' `needs-setup:route:grouping-judge`; both prompts use that existing task.
+Use job status and usage outcomes to distinguish placement delay, blocked
+setup, failed validation, and in-flight grouping work. Don't log prompts,
+model reasons, excerpts, or raw provider errors.
+
+Proof covers the authorized read set and the ground for the effect, not just
+the IDs cited by the model. Only the admitted explanation witnesses leave the
+writer in merge explanations and links. Reads can temporarily suppress an obsolete join
+without changing shared membership or closing its edge. Re-accepting current
+proof can restore the joined projection without a shared split/merge cycle.
+A cut fences the full components at discovery and commit, including indirect
+paths. Viewer replay applies the component constraint only with current,
+readable cut proof. Hiding that proof does not remove the writer fence. The
+edge replay fence is model-specific; an explicit #13 join can still cross a
+trusted structural cut.
+
+### Offline scoring
+
+Run `pnpm nx run conversations:eval-grouping` from the repository root. It
+reads `data/lab/grouping_review.json`, prints aggregate comparison tables, and
+atomically replaces `data/lab/grouping-eval-report.json`. An inline label wins
+over the same case's keyed label in optional `data/lab/grouping_labels.json`.
+Unlabeled cases with archived judgments measure earlier-model agreement, not
+ground truth. Gray-zone cases and incomplete guard metadata have separate
+counts. Default scoring uses archived judgments and needs no installation,
+locks, vector runtime, or provider.
+
+`pnpm nx run conversations:eval-grouping --model` sends selected excerpts to
+the configured `grouping-judge` provider and writes usage to the installation
+database. First start the upgraded service once to migrate, then stop it.
+Maintenance takes both existing service locks before opening the store or
+reading credentials. It does not migrate or create the store, start HTTP,
+enqueue work, or fall back to a different provider. Usage has an opaque
+maintenance attempt ID and no job ID. Interrupted reservations become
+`indeterminate`; they are never dispatched again.
+
+`conversations.test.ts`, `candidates/signals.test.ts`, and `judge/prompt.test.ts`
+cover writer behavior and rules. `sources/sources.int.test.ts` exercises the
+emitted writer, scripted route and authorized detail read. `evaluation.test.ts`
+uses synthetic fixtures and skips the real archive in CI or when absent.
+`grouping-maintenance.test.ts` injects a transport and checks locks and usage.
+Neither test path needs a live provider; keep private archives and reports out of Git.

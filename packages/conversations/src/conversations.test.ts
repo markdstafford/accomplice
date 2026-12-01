@@ -1,5 +1,5 @@
 import { Jobs } from '@accomplice/jobs';
-import { Properties } from '@accomplice/properties';
+import { Properties, readMaterialEvidence } from '@accomplice/properties';
 import {
   CommonRecords,
   registerSourceChanges,
@@ -7,6 +7,7 @@ import {
   writeSlackConnection,
   writeSourceHealth,
   sourceMessages,
+  sourceAccounts,
   slackLiveState,
   sourceEvidence,
   evidenceMaterial,
@@ -28,6 +29,8 @@ import {
   Conversations,
   InvalidConversationOperation,
   registerConversationTuning,
+  type GroupingJudge,
+  type GroupingVectors,
 } from './index.js';
 import {
   conversationAddressMembers,
@@ -42,7 +45,13 @@ import {
 import { grouped } from './units/partition.js';
 import { conversationEvents } from './identity/storage.js';
 import { readTuning } from './tuning.js';
+import {
+  groupingWork,
+  groupingJudgments,
+  groupingParts,
+} from './schema/grouping.js';
 import { project } from './visibility/replay.js';
+import type { AuthorLookup } from './visibility/properties.js';
 
 const viewer = 'U1';
 const version = (sequence: number) => ({ kind: 'snapshot', sequence }) as const;
@@ -61,6 +70,9 @@ function fixture(
   bind = true,
   startFormation = true,
   clock = now,
+  judge?: GroupingJudge,
+  vectors?: GroupingVectors,
+  authors: AuthorLookup = () => undefined,
 ) {
   const db = new ApplicationDatabase(file);
   db.migrate();
@@ -71,7 +83,7 @@ function fixture(
   const records = new CommonRecords(db, properties, jobs);
   properties.registerItemKind(
     'participant',
-    ({ itemId }) => `synthetic-participant:${itemId}`,
+    ({ itemId }) => `source-account:${itemId}`,
   );
   const namespaces = new NamespaceRegistry();
   registerConversationTuning(namespaces);
@@ -83,8 +95,9 @@ function fixture(
         records,
         properties,
         config,
-        () => undefined,
+        authors,
         clock,
+        judge && { judge, ...(vectors && { vectors }) },
       )
     : undefined;
   conversations?.initialize();
@@ -1012,4 +1025,600 @@ test('a restarted writer advances both projections from the durable replay basis
   const after = currentCheckpoint(second)!;
   expect(after.position).toBe(before.position + 1);
   expect(after.basis?.messages.map(({ id }) => id)).toEqual([a, b]);
+});
+
+const provenance = {
+  task: 'grouping-judge',
+  provider: 'scripted',
+  model: 'test',
+  revisionId: 'test-revision',
+};
+function scripted(
+  decide: (input: string, ids: string[]) => unknown | Promise<unknown>,
+): GroupingJudge {
+  return async (_ctx, input, schema, _guards, _payload, validate) => {
+    const ids = [...input.matchAll(/"id":"([^"]+)","text":/gu)].map(
+      (match) => match[1]!,
+    );
+    const value = schema.parse(await decide(input, ids));
+    if (!validate(value)) throw new Error('Invalid scripted result');
+    return { kind: 'result', value, provenance };
+  };
+}
+const citing = (
+  place: string,
+  time: string,
+  target: string,
+  parent?: string,
+) => ({
+  ...message(place, time, parent),
+  markup: {
+    text: 'continues earlier work',
+    mentions: [],
+    links: [],
+    references: [
+      {
+        namespace: 'slack' as const,
+        resolution: 'unresolved' as const,
+        identifier: 'test.slack.com/' + target,
+        label: null,
+        nativeEvent: null,
+        position: 0,
+      },
+    ],
+  },
+});
+function groupingFixture(
+  judge: GroupingJudge,
+  vectors?: GroupingVectors,
+  authors?: AuthorLookup,
+) {
+  const f = fixture(':memory:', true, true, Date.now, judge, vectors, authors);
+  f.db.transaction((tx) => {
+    for (const name of ['groupingQuietMs', 'groupingMaxWaitMs']) {
+      expect(
+        f.config.putInTransaction(tx, 'conversations', name, 5, Date.now()).ok,
+      ).toBe(true);
+    }
+  });
+  return f;
+}
+function pairWorks(f: ReturnType<typeof fixture>) {
+  return f.db.read((db) =>
+    db.select().from(groupingWork).where(eq(groupingWork.kind, 'pair')).all(),
+  );
+}
+const same = (ids: string[]) => ({
+  relation: 'same',
+  confidence: 'high',
+  reason: 'Same question',
+  supportingMessageIds: [ids[0], ids.at(-1)],
+});
+const edits = (
+  row: z.input<typeof messageInput>,
+  text: string,
+  timestamp = '120.000000',
+) => ({
+  ...row,
+  sourceVersion: { kind: 'edited' as const, edited: timestamp, observation: 2 },
+  markup: { ...row.markup!, text },
+});
+
+test('model joins cited slices, suppresses stale proof on an uncited edit, then reuses shared identity', async () => {
+  let dispatched = 0;
+  let release: (() => void) | undefined;
+  const refresh = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const f = groupingFixture(
+    scripted(async (_prompt, ids) => {
+      if (++dispatched > 1) await refresh;
+      return same(ids.filter((id) => id !== more));
+    }),
+  );
+  f.channel('A');
+  f.channel('B', 'dm');
+  const a = f.write(message('A', '1.000000'));
+  const extra = message('A', '2.000000');
+  const more = f.write(extra);
+  const b = f.write(citing('B', '5.000000', 'A/1.000000'));
+  const address = f.address(b);
+  expect(f.read(address)).toMatchObject({
+    kind: 'row',
+    row: { visibleMessageIds: [b], links: [] },
+  });
+  f.jobs.start();
+  try {
+    await vi.waitFor(() =>
+      expect(pairWorks(f).map((w) => w.state)).toEqual(['judged']),
+    );
+    const shared = f.conversation(a);
+    expect(f.conversation(b)).toBe(shared);
+    const joined = f.read(address);
+    expect(joined).toMatchObject({ row: { visibleMessageIds: [a, more, b] } });
+    if (joined.kind !== 'row') throw new Error('Expected joined row');
+    expect(
+      joined.row.mergeExplanations
+        .flatMap(({ support }) => support.map((item) => item.materialRef))
+        .sort(),
+    ).toEqual([a, b].map((id) => 'source-message:' + id).sort());
+    f.write(edits(extra, 'typo fixed'));
+    const temporary = f.address(b);
+    expect(f.read(temporary)).toMatchObject({
+      row: { visibleMessageIds: [b], mergeExplanations: [] },
+    });
+    expect(f.conversation(b)).toBe(shared);
+    await vi.waitFor(() => expect(dispatched).toBe(2));
+    release?.();
+    await vi.waitFor(() =>
+      expect(f.read(temporary)).toMatchObject({
+        row: { visibleMessageIds: [a, more, b] },
+      }),
+    );
+    expect(f.conversation(a)).toBe(shared);
+    expect(
+      f.db.read((db) =>
+        db
+          .select()
+          .from(conversationHistory)
+          .where(eq(conversationHistory.kind, 'split'))
+          .all(),
+      ),
+    ).toEqual([]);
+  } finally {
+    release?.();
+    await f.jobs.stop();
+  }
+});
+
+test('an impossible prompt finishes one guarded generation and retries only changed inputs', async () => {
+  let dispatched = 0;
+  const f = groupingFixture(
+    scripted((_prompt, ids) => {
+      dispatched++;
+      return same(ids);
+    }),
+  );
+  const budget = (value: number) =>
+    f.db.transaction((tx) => {
+      expect(
+        f.config.putInTransaction(
+          tx,
+          'conversations',
+          'promptSideChars',
+          value,
+          Date.now(),
+        ).ok,
+      ).toBe(true);
+      f.conversations.tuningChanged(tx, 'promptSideChars');
+    });
+  budget(12);
+  f.channel('A');
+  f.channel('B');
+  f.write(message('A', '1.000000'));
+  f.write(citing('B', '2.000000', 'A/1.000000'));
+  f.jobs.start();
+  try {
+    await vi.waitFor(() =>
+      expect(pairWorks(f)).toMatchObject([
+        { state: 'guarded', generation: 1, guards: ['witness_budget'] },
+      ]),
+    );
+    f.db.transaction((tx) => f.conversations.grouping!.seed(tx));
+    expect(dispatched).toBe(0);
+    expect(
+      f.db.read((db) => db.select().from(groupingJudgments).all()),
+    ).toEqual([]);
+    budget(12_000);
+    await vi.waitFor(() =>
+      expect(pairWorks(f)).toMatchObject([{ state: 'judged', generation: 2 }]),
+    );
+    expect(dispatched).toBe(1);
+  } finally {
+    await f.jobs.stop();
+  }
+});
+
+test('a hub publishes one-way mentions without an AI call and an edited citation removes its mention', async () => {
+  let dispatched = 0;
+  const f = groupingFixture(
+    scripted((_prompt, ids) => {
+      dispatched++;
+      return same(ids);
+    }),
+  );
+  f.channel('Digest');
+  const targets = Array.from({ length: 5 }, (_, i) => {
+    const place = 'P' + i;
+    f.channel(place);
+    return { id: f.write(message(place, '1.000000')), place };
+  });
+  const draft = message('Digest', '9.000000');
+  const digest = {
+    ...draft,
+    markup: {
+      ...draft.markup!,
+      references: targets.map(({ place }, position) => ({
+        ...citing('Digest', '9.000000', place + '/1.000000').markup
+          .references[0]!,
+        position,
+      })),
+    },
+  };
+  const hub = f.write(digest);
+  f.jobs.start();
+  try {
+    const read = (i: number) => f.read(f.address(targets[i]!.id));
+    await vi.waitFor(() =>
+      expect(read(0)).toMatchObject({
+        row: { links: [{ kind: 'mentioned_in', address: f.address(hub) }] },
+      }),
+    );
+    expect(f.read(f.address(hub))).toMatchObject({
+      row: { visibleMessageIds: [hub], links: [] },
+    });
+    const update = edits(digest, 'four references remain');
+    update.markup.references = update.markup.references?.slice(1) ?? [];
+    f.write(update);
+    await vi.waitFor(() =>
+      expect(read(1)).toMatchObject({ row: { links: [] } }),
+    );
+    expect(read(0)).toMatchObject({ row: { links: [] } });
+    expect(dispatched).toBe(0);
+  } finally {
+    await f.jobs.stop();
+  }
+});
+
+test('finished-outcome reconsideration partitions interleaved replies and fences a later citation', async () => {
+  let pairs = 0;
+  const f = groupingFixture(
+    scripted((prompt, ids) => {
+      if (prompt.startsWith('grouping-pair')) {
+        pairs++;
+        return same(ids);
+      }
+      return {
+        segments: [
+          { messageIds: [ids[0], ids[2]], outcome: 'rollout' },
+          {
+            messageIds: [ids[1]],
+            outcome: 'bug',
+            relation: 'related',
+            supportingMessageIds: [ids[1]],
+          },
+        ],
+      };
+    }),
+  );
+  f.channel('A');
+  const root = f.write(message('A', '1.000000'));
+  const bug = f.write(message('A', '2.000000', '1.000000'));
+  const confirm = f.write(message('A', '3.000000', '1.000000'));
+  f.db.transaction((tx) =>
+    f.conversations.reconsiderAfterOutcome(tx, f.conversation(root), [
+      bug,
+      confirm,
+      bug,
+    ]),
+  );
+  f.jobs.start();
+  try {
+    await vi.waitFor(() =>
+      expect(f.read(f.address(root))).toMatchObject({
+        row: {
+          visibleMessageIds: [root, confirm],
+          links: [{ kind: 'related', address: f.address(bug) }],
+        },
+      }),
+    );
+    // A link from the bug back to a rollout message finds the pair but may not undo the cut.
+    const linked = edits(
+      citing('A', '2.000000', 'A/1.000000', '1.000000'),
+      'bug cites the rollout',
+    );
+    // Restore equivalent proof for the cut on reconsideration; no cut-crossing call is allowed.
+    f.write(linked);
+    await vi.waitFor(() =>
+      expect(pairWorks(f).some((item) => item.guards.includes('cut'))).toBe(
+        true,
+      ),
+    );
+    expect(f.conversation(root)).not.toBe(f.conversation(bug));
+    expect(pairs).toBe(0);
+  } finally {
+    await f.jobs.stop();
+  }
+});
+
+test('automatic edge retirement does not widen a remaining A–B proof to C', async () => {
+  const f = groupingFixture(scripted((_prompt, ids) => same(ids)));
+  f.channel('A');
+  f.channel('B');
+  f.channel('C');
+  const a = f.write(message('A', '1.000000'));
+  const b = f.write(citing('B', '2.000000', 'A/1.000000'));
+  const c = f.write(citing('C', '3.000000', 'B/2.000000'));
+  const saved = f.address(c);
+  f.jobs.start();
+  try {
+    await vi.waitFor(() =>
+      expect(f.read(saved)).toMatchObject({
+        row: { visibleMessageIds: [a, b, c] },
+      }),
+    );
+    f.write(edits(message('C', '3.000000'), 'no citation now'));
+    await vi.waitFor(() =>
+      expect(f.conversation(c)).not.toBe(f.conversation(b)),
+    );
+    expect(f.conversation(a)).toBe(f.conversation(b));
+    expect(f.read(saved)).toMatchObject({ row: { visibleMessageIds: [c] } });
+  } finally {
+    await f.jobs.stop();
+  }
+});
+
+test('removing the citation that exceeded fan-out discovers a previously unadmitted pair', async () => {
+  let dispatched = 0;
+  const f = groupingFixture(
+    scripted((_prompt, ids) => {
+      dispatched++;
+      return same(ids);
+    }),
+  );
+  f.db.transaction((tx) => {
+    expect(
+      f.config.putInTransaction(
+        tx,
+        'conversations',
+        'referenceUnitLimit',
+        2,
+        Date.now(),
+      ).ok,
+    ).toBe(true);
+  });
+  const shared = (place: string) => {
+    const row = message(place, '1.000000');
+    return {
+      ...row,
+      markup: {
+        ...row.markup!,
+        references: [
+          {
+            namespace: 'linear' as const,
+            identifier: 'ISSUE-14',
+            position: 0,
+            label: null,
+            resolution: 'unresolved' as const,
+            nativeEvent: null,
+          },
+        ],
+      },
+    };
+  };
+  for (const name of ['A', 'B', 'C']) f.channel(name);
+  const a = f.write(shared('A'));
+  const b = f.write(shared('B'));
+  f.write(shared('C'));
+  f.jobs.start();
+  try {
+    await vi.waitFor(() => {
+      const states = f.db.read((db) =>
+        db
+          .select()
+          .from(groupingWork)
+          .where(eq(groupingWork.kind, 'similarity'))
+          .all()
+          .map(({ state }) => state),
+      );
+      expect(states).toEqual(['none', 'none', 'none']);
+    });
+    expect(dispatched).toBe(0);
+    expect(pairWorks(f)).toEqual([]);
+    f.write(edits(message('C', '1.000000'), 'citation removed'));
+    await vi.waitFor(() => expect(f.conversation(a)).toBe(f.conversation(b)));
+    expect(dispatched).toBe(1);
+  } finally {
+    await f.jobs.stop();
+  }
+});
+
+test('vector publication resumes the 72-hour, 0.65 similarity obligation without another message', async () => {
+  let ready = false,
+    position = 0,
+    dispatched = 0;
+  const f = groupingFixture(
+    scripted((_prompt, ids) => {
+      dispatched++;
+      return same(ids);
+    }),
+    {
+      changed: () => ++position,
+      compare: (db, a, b) => {
+        if (!ready) return { status: 'pending' };
+        const support = [...new Set([a, b])].map((id) => {
+          const anchor = db
+            .select()
+            .from(groupingParts)
+            .where(eq(groupingParts.id, id))
+            .get()!.anchor;
+          return readMaterialEvidence(db, 'source-message:' + anchor);
+        });
+        return {
+          status: 'ready',
+          score: 0.65,
+          space: 'test-serving',
+          versions: [1, 2],
+          support,
+        };
+      },
+    },
+    (db, ref) => {
+      const account = db
+        .select()
+        .from(sourceAccounts)
+        .where(eq(sourceAccounts.identifier, ref.identifier))
+        .get();
+      return (
+        account && {
+          id: account.id,
+          kind: 'person',
+          material: ['source-account:' + account.id],
+        }
+      );
+    },
+  );
+  f.db.transaction((tx) =>
+    f.records.account(
+      tx,
+      {
+        ...identity('person'),
+        link: null,
+        sourceVersion: version(1),
+      },
+      Date.now(),
+    ),
+  );
+  f.channel('A');
+  f.channel('B');
+  const author = identity('person');
+  const a = f.write({ ...message('A', '1.000000'), author });
+  const b = f.write({ ...message('B', '259201.000000'), author });
+  f.jobs.start();
+  try {
+    await vi.waitFor(() =>
+      expect(pairWorks(f)).toMatchObject([{ state: 'pending_vectors' }]),
+    );
+    expect(dispatched).toBe(0);
+    ready = true;
+    f.db.transaction((tx) => {
+      const row = tx.db
+        .select()
+        .from(groupingParts)
+        .where(eq(groupingParts.anchor, a))
+        .get()!;
+      f.conversations.grouping!.vectorChanged(tx, row.id);
+    });
+    await vi.waitFor(() =>
+      expect(f.read(f.address(b))).toMatchObject({
+        row: { visibleMessageIds: [a, b] },
+      }),
+    );
+    expect(pairWorks(f)).toMatchObject([
+      {
+        admitted: [
+          {
+            code: 'similarity',
+            score: 0.65,
+            space: 'test-serving',
+            versions: [1, 2],
+          },
+        ],
+      },
+    ]);
+    expect(dispatched).toBe(1);
+  } finally {
+    await f.jobs.stop();
+  }
+});
+
+test('a result racing access loss cannot publish, and restoration allows a fresh judgment', async () => {
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let calls = 0;
+  const f = groupingFixture(
+    scripted(async (_prompt, ids) => {
+      if (++calls === 1) await waiting;
+      return { ...same(ids), confidence: 'low' };
+    }),
+  );
+  f.channel('A');
+  f.channel('B', 'private-channel');
+  const a = f.write(message('A', '1.000000'));
+  const b = f.write(citing('B', '2.000000', 'A/1.000000'));
+  const saved = f.address(b);
+  f.jobs.start();
+  try {
+    await vi.waitFor(() => expect(calls).toBe(1));
+    f.access('B', false, 2);
+    release();
+    await vi.waitFor(() =>
+      expect(
+        f.db.read((db) =>
+          db.get<{ n: number }>(sql`
+      SELECT count(*) AS n FROM jobs WHERE type = 'conversations.grouping.judge' AND state = 'running'
+    `),
+        ),
+      ).toEqual({ n: 0 }),
+    );
+    expect(
+      f.db.read((db) => db.select().from(groupingJudgments).all()),
+    ).toEqual([]);
+    expect(f.read(saved)).toEqual({ kind: 'not_found' });
+    expect(f.read(f.address(a))).toMatchObject({
+      row: { visibleMessageIds: [a], links: [] },
+    });
+    f.access('B', true, 3);
+    await vi.waitFor(() =>
+      expect(f.read(saved)).toMatchObject({
+        row: {
+          visibleMessageIds: [b],
+          links: [{ kind: 'related', address: f.address(a) }],
+        },
+      }),
+    );
+    expect(f.read(f.address(a))).toMatchObject({
+      row: {
+        visibleMessageIds: [a],
+        links: [{ kind: 'related', address: f.address(b) }],
+      },
+    });
+    expect(calls).toBe(2);
+  } finally {
+    release();
+    await f.jobs.stop();
+  }
+});
+
+test('the fifth distinct arrival schedules an active check without another unit', async () => {
+  let calls = 0;
+  const f = groupingFixture(
+    scripted((prompt, ids) => {
+      expect(prompt).toMatch(/^grouping-split:v1/u);
+      calls++;
+      return { segments: [{ messageIds: ids, outcome: 'one outcome' }] };
+    }),
+  );
+  f.channel('A');
+  const drafts = Array.from({ length: 5 }, (_, i) =>
+    message('A', `${i + 1}.000000`),
+  );
+  const ids = drafts.slice(0, 4).map(f.write);
+  f.write(drafts[2]!);
+  f.write(edits(drafts[2]!, 'an edit is not an arrival'));
+  const work = () =>
+    f.db.read((db) =>
+      db
+        .select()
+        .from(groupingWork)
+        .where(eq(groupingWork.kind, 'split'))
+        .all(),
+    );
+  expect(work()).toEqual([]);
+  ids.push(f.write(drafts[4]!));
+  f.jobs.start();
+  try {
+    await vi.waitFor(() =>
+      expect(work()).toMatchObject([{ state: 'judged', watermark: ids }]),
+    );
+    f.write(drafts[4]!);
+    expect(calls).toBe(1);
+    expect(f.read(f.address(ids[0]!))).toMatchObject({
+      row: { visibleMessageIds: ids },
+    });
+  } finally {
+    await f.jobs.stop();
+  }
 });

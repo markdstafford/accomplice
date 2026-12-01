@@ -13,6 +13,7 @@ import {
 } from '@accomplice/ai';
 import {
   Embeddings,
+  type InputRef,
   LocalBatches,
   LocalModels,
   managedArtifact,
@@ -20,7 +21,10 @@ import {
 } from '@accomplice/embeddings';
 import { continueWith, type Jobs } from '@accomplice/jobs';
 import { materialEvidenceCurrent } from '@accomplice/properties';
-import type { ApplicationDatabase } from '@accomplice/store';
+import type {
+  ApplicationDatabase,
+  DatabaseTransaction,
+} from '@accomplice/store';
 import type { AiJobs } from './ai-jobs.js';
 import type { AiWriter } from './ai-writer.js';
 
@@ -31,6 +35,7 @@ export function composeEmbeddings(
   directory: string,
   log: (event: string) => void,
   fetchModel?: typeof fetch,
+  published?: (tx: DatabaseTransaction, ref?: InputRef) => void,
 ) {
   let vectorEnabled = false;
   const local = new LocalModels(
@@ -49,6 +54,7 @@ export function composeEmbeddings(
   const embeddings = new Embeddings(db, jobs, {
     vectorEnabled: () => vectorEnabled,
     log,
+    ...(published && { published }),
     download: () => local.download,
     checkSupport: (db, edge) =>
       materialEvidenceCurrent(db, {

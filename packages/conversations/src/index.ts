@@ -8,3 +8,18 @@ export { registerConversationTuning, defaultGaps } from './tuning.js';
 export { InvalidConversationOperation } from './identity/proof.js';
 export type { JoinEvidence } from './identity/mutations.js';
 export type { LinkInput } from './links/links.js';
+
+export type { GroupingJudge, GroupingVectors } from './grouping/ports.js';
+export {
+  buildPairPrompt,
+  pairDecision,
+  pairPromptVersion,
+  validatePair,
+} from './judge/prompt.js';
+export type { PromptSide, PairDecision } from './judge/prompt.js';
+export {
+  normalizeGroupingArchive,
+  evaluateGrouping,
+  EvalInputError,
+  type GroupingEvalCase,
+} from './grouping/evaluation.js';

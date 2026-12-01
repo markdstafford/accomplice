@@ -28,6 +28,7 @@
 | `tools/boundary-check` | `boundary-check` | `type:tool` | Non-shipping lint policy conformance tests. |
 | `tools/service` | `service` | `type:tool` | Forwards the development launch-agent Nx targets. |
 | `tools/embeddings` | `embeddings` | `type:tool` | Uncached Experiment 9 local gate. |
+| `tools/conversations` | `conversations` | `type:tool` | Uncached offline grouping comparison and opt-in stopped-service dispatch. |
 | `tools/mac` | `mac` | `type:tool` | Short aliases for the scoped Mac dev and bundle targets. |
 
 Nx discovers the two apps as applications. Nx 24.1.0 also adds `npm:private` to nodes backed
@@ -293,6 +294,26 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   permit. `packages/contract/src/conversations.ts` owns the wire variants. See
   [formation storage and API](conversations.md) and the
   [identity decision](../decisions/conversation-identity.md).
+
+### Grouping by outcome
+
+- `packages/conversations/src/candidates/` finds explicit and serving-vector candidates.
+  `guards/` owns hub and recurring/automated start rules. `judge/prompt.ts` owns the
+  two versioned prompts, witness budgets, and semantic result checks.
+- `grouping/writer.ts` handles discovery, reverse dependencies, pair/split jobs, and
+  position-pinned unit input versions. `grouping/inputs.ts` captures authorized support;
+  `identity/grouping.ts` applies anchored edges and model cuts through formation history.
+  `visibility/replay.ts` admits cuts with their edge constraints as one effect.
+- `conversations.ts` connects CommonRecords changes, including removed citation targets.
+  `database-worker.ts` registers the grouping jobs before recovery and registers the unit
+  input provider before optional embedding setup. `embeddings-worker.ts` and
+  `packages/embeddings/src/embeddings.ts` wake grouping on publication or a serving-space change.
+- Migration 0015 and `packages/conversations/src/schema/grouping.ts` add grouping work,
+  dependencies, split progress, and effect ownership; migration 0016 updates the
+  `packages/ai/src/usage.ts` ledger for maintenance calls with no job ID.
+- `packages/conversations/scripts/eval-grouping.ts` and `grouping/evaluation.ts` normalize
+  and score the archive. `apps/service/src/grouping-maintenance.ts` handles the locked
+  provider path. See [grouping operation and tests](conversations.md#grouping-by-outcome).
 
 ## Local, gitignored working areas
 

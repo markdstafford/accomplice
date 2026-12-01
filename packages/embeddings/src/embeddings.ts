@@ -98,6 +98,7 @@ export type ComputeOne = (
 type Options = {
   vectorEnabled: boolean | (() => boolean);
   checkSupport: CheckSupport;
+  published?: (tx: DatabaseTransaction, ref?: InputRef) => void;
   compute: ComputeOne;
   download?: () => DownloadStatus;
   now?: () => number;
@@ -185,11 +186,18 @@ export class Embeddings {
       payload: spacePayload,
       handler: (ctx, payload) => {
         if (!this.#started) return blocked(starting);
-        ctx.commitIfCurrent(maintenance, (tx) =>
-          this.#rebuilds.step(tx, payload.spaceId)
-            ? continueWith(payload)
-            : undefined,
-        );
+        ctx.commitIfCurrent(maintenance, (tx) => {
+          const before = activeSpaces(tx.db).find(
+            (s) => s.status === 'serving',
+          )?.id;
+          const more = this.#rebuilds.step(tx, payload.spaceId);
+          if (
+            before !==
+            activeSpaces(tx.db).find((s) => s.status === 'serving')?.id
+          )
+            options.published?.(tx);
+          if (more) return continueWith(payload);
+        });
         this.#refreshReservation();
       },
     });
@@ -317,6 +325,51 @@ export class Embeddings {
       key: materialType + ':' + key,
       payload: { key, after: null },
     });
+  }
+
+  compareServingUnits(db: ReadDatabase, a: string, b: string) {
+    const space = activeSpaces(db).find((s) => s.status === 'serving');
+    if (
+      !space ||
+      !this.#storage.vectorEnabled ||
+      !selectEmbeddingRevision(db, space.id)
+    )
+      return { status: 'pending' as const };
+    const first = { kind: 'unit' as const, id: a },
+      second = { kind: 'unit' as const, id: b };
+    const left = this.#storage.get(db, space.id, first),
+      right = this.#storage.get(db, space.id, second);
+    if (
+      (left && this.#storage.eligible(db, left) && !left.hasVector) ||
+      (right && this.#storage.eligible(db, right) && !right.hasVector)
+    )
+      return { status: 'none' as const };
+    if (
+      !left ||
+      !right ||
+      !this.#storage.eligible(db, left) ||
+      !this.#storage.eligible(db, right)
+    )
+      return { status: 'pending' as const };
+    const definition = revisionById(db, space.definingRevisionId);
+    if (!definition) return { status: 'pending' as const };
+    const { dimension } = embeddingSettings.parse(definition.settings);
+    const x = this.#storage.vector(db, left, dimension),
+      y = this.#storage.vector(db, right, dimension);
+    if (!x || !y) return { status: 'pending' as const };
+    const l = this.inputs.read(db, first),
+      r = this.inputs.read(db, second);
+    if (l.status !== 'permitted' || r.status !== 'permitted')
+      return { status: 'pending' as const };
+    let score = 0;
+    for (let i = 0; i < x.length; i++) score += x[i]! * y[i]!;
+    return {
+      status: 'ready' as const,
+      space: space.id,
+      score: Math.max(-1, Math.min(1, score)),
+      versions: [left.version, right.version] as [number, number],
+      support: [...l.support, ...r.support],
+    };
   }
 
   similar(query: SimilarQuery) {
@@ -538,6 +591,12 @@ export class Embeddings {
           .where(byInput(spaceId, payload))
           .run();
       }
+      if (
+        activeSpaces(tx.db).some(
+          (space) => space.id === spaceId && space.status === 'serving',
+        )
+      )
+        this.options.published?.(tx, payload);
       if (this.#rebuilds.published(tx, spaceId, payload, ctx.job.id))
         this.jobs.ensureDue(tx, rebuildFor(spaceId));
     });

@@ -50,6 +50,11 @@ import {
   type Source,
 } from '@accomplice/contract';
 import { afterEach, expect, test, vi } from 'vitest';
+import {
+  installGroupingRoute,
+  scriptedGrouping,
+} from '../grouping.test-support.js';
+import type { AiFetch } from '@accomplice/ai';
 import { waitFor } from '../wait-for.test-support.js';
 // eslint-disable-next-line @nx/enforce-module-boundaries -- Shared synthetic protocol fixture; not a runtime edge.
 import {
@@ -64,6 +69,9 @@ import { fakeSocketMode } from '../../../../packages/source-slack/test/fake-slac
 
 const dist = (filename: string) =>
   new URL('../../dist/' + filename, import.meta.url).href;
+const { broker } = (await import(
+  /* @vite-ignore */ dist('ai-broker.js')
+)) as typeof import('../ai-broker.js');
 const { buildApp } = (await import(
   /* @vite-ignore */ dist('app.js')
 )) as typeof import('../app.js');
@@ -168,6 +176,7 @@ async function fixture(realtime = false) {
     conversations = false,
     pauseConversationSeed = false,
     afterConversationRead,
+    groupingFetch,
   }: {
     start?: boolean;
     collect?: boolean;
@@ -177,6 +186,7 @@ async function fixture(realtime = false) {
     conversations?: boolean;
     pauseConversationSeed?: boolean;
     afterConversationRead?: () => Promise<void>;
+    groupingFetch?: AiFetch;
     afterRead?: (...args: Parameters<SlackReadTransport>) => Promise<void>;
   } = {}) {
     const read = createSlackReadTransport(
@@ -227,6 +237,8 @@ async function fixture(realtime = false) {
       slots,
       () => events.push('cleanup-failed'),
     );
+    if (groupingFetch)
+      database.attachBroker(broker(database, secrets, groupingFetch));
     const wire = fakeSocketMode();
     const coordinator = live
       ? new SlackLiveCoordinator(
@@ -3535,7 +3547,11 @@ test('emitted participant directory retains partial observations, clears complet
 
 // Use the real pre-formation migration journal so the first emitted writer
 // must migrate a database that already has Slack records and access grants.
-async function legacyConversationSeed(filename: string, now: number) {
+async function legacyConversationSeed(
+  filename: string,
+  now: number,
+  grouping = false,
+) {
   const previous = join(dirname(filename), 'pre-conversations-migrations');
   const migrations = new URL(
     '../../../../packages/store/migrations/',
@@ -3586,6 +3602,7 @@ async function legacyConversationSeed(filename: string, now: number) {
       );
       writeSourceHealth(tx, sourceId, initialHealth(now), now);
       lockSourceIdentity(tx, sourceId);
+      if (grouping) installGroupingRoute(tx);
       return ['C0', 'C8'].map((identifier) => {
         const place = { sourceId, identifier };
         const sourceVersion = { kind: 'snapshot', sequence: 1 } as const;
@@ -3621,7 +3638,19 @@ async function legacyConversationSeed(filename: string, now: number) {
               text: 'Invented legacy message in ' + identifier,
               mentions: [],
               links: [],
-              references: [],
+              references:
+                grouping && identifier === 'C8'
+                  ? [
+                      {
+                        position: 0,
+                        namespace: 'slack',
+                        resolution: 'unresolved',
+                        identifier: 'synthetic.slack.com/C0/' + timestamp,
+                        label: null,
+                        nativeEvent: null,
+                      },
+                    ]
+                  : [],
             },
           },
           now,
@@ -4243,3 +4272,71 @@ test(
   },
   liveTestTimeoutMs,
 );
+
+test('the emitted writer routes judgment and serves a saved address with only admitted grouping', async () => {
+  const f = await fixture(true);
+  const [first, second] = await legacyConversationSeed(
+    f.filename,
+    f.now(),
+    true,
+  );
+  let calls = 0;
+  const client = await f.restart({
+    start: false,
+    conversations: true,
+    groupingFetch: scriptedGrouping(() => calls++, true),
+  });
+  const saved = await waitFor(
+    async () => {
+      const seed = query<{ seeded: number }>(
+        f.filename,
+        'SELECT seeded FROM conversation_maintenance',
+      );
+      if (!seed[0]?.seeded) return;
+      const address = await client.database.conversationFixture({
+        kind: 'address',
+        messageId: second!,
+      });
+      return typeof address === 'string' && address ? address : undefined;
+    },
+    {
+      description: 'saved address after placement',
+      deadlineMs: 5_000,
+      intervalMs: 25,
+    },
+  );
+  const result = await waitFor(
+    async () => {
+      const response = await client.request('/v1/conversations/' + saved);
+      const parsed = conversationResponse.safeParse(response.body);
+      return parsed.success &&
+        parsed.data.kind === 'row' &&
+        parsed.data.row.visibleMessageIds.length === 2
+        ? response
+        : undefined;
+    },
+    {
+      description: 'accepted grouping judgment',
+      deadlineMs: 8_000,
+      intervalMs: 50,
+    },
+  );
+  expect(result).toMatchObject({
+    status: 200,
+    body: {
+      row: { visibleMessageIds: expect.arrayContaining([first, second]) },
+    },
+  });
+  expect(JSON.stringify(result)).not.toContain('Scripted common outcome');
+  expect(calls).toBe(2);
+  expect(
+    query(
+      f.filename,
+      'SELECT attempt_kind, outcome FROM ai_usage WHERE task = ? ORDER BY rowid',
+      'grouping-judge',
+    ),
+  ).toEqual([
+    { attempt_kind: 'job', outcome: 'invalid-output' },
+    { attempt_kind: 'job', outcome: 'success' },
+  ]);
+}, 15_000);

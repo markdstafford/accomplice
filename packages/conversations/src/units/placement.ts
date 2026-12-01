@@ -33,6 +33,7 @@ import {
   type Neighborhood,
   type Unit,
 } from './partition.js';
+import { connectEdge } from '../identity/grouping.js';
 import { closestMember, structuralParts } from './boundaries.js';
 import type { MessageFact } from '../visibility/facts.js';
 
@@ -147,6 +148,7 @@ export function place(
   invalidate: (tx: DatabaseTransaction, dependencies: string[]) => void,
   changed?: string,
   exclude?: string,
+  unitsChanged?: (tx: DatabaseTransaction, ids: string[]) => void,
 ): boolean {
   const db = tx.db;
   const key = and(
@@ -358,9 +360,12 @@ export function place(
   for (const edge of activeEdges(db, identityIds)) {
     // Shared cohesion retains evidence edges until an explicit operation
     // closes them. Viewer admission separately checks every proof bundle.
-    const left = edge.left.find((id) => messages.has(id));
-    const right = edge.right.find((id) => messages.has(id));
-    if (left && right) graph.join(left, right);
+    connectEdge(
+      graph,
+      edge,
+      [...messages.keys()],
+      (id) => (placement.get(id) ?? prior.get(id))?.part ?? null,
+    );
   }
   const groups = [...grouped(messages.keys(), (id) => graph.root(id)).values()];
   let order: number | undefined;
@@ -431,5 +436,10 @@ export function place(
       set: row,
     })
     .run();
+  if (revised)
+    unitsChanged?.(tx, [
+      ...oldUnits.map((u) => u.id),
+      ...[...placement.values()].map((m) => m.unitId),
+    ]);
   return revised;
 }

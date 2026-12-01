@@ -1,7 +1,9 @@
 import type { MaterialEvidence } from '@accomplice/properties';
 import type { Neighborhood, Structure } from '../units/partition.js';
 
-export type Proof = MaterialEvidence[][];
+/** The full bundle gates the effect; only designated witnesses explain it. */
+export type ProofMaterial = MaterialEvidence & { disclose?: boolean };
+export type Proof = ProofMaterial[][];
 export interface Edge {
   id: string;
   left: string[];
@@ -14,6 +16,7 @@ export interface MessageFact extends Structure {
   version: number;
 }
 export interface SupportFact {
+  metadata?: true;
   ref: string;
   sourceId: string;
   placeId: string | null;
@@ -33,7 +36,14 @@ export interface GateReading extends Gate {
 }
 
 /** Historical replay basis at a committed position, never a read permission grant. */
+export type ModelCut = {
+  id: string;
+  cohort: string[];
+  proof: Proof;
+};
+
 export interface ReplayBasis {
+  modelCuts?: ModelCut[];
   messages: MessageFact[];
   proofs: SupportFact[];
   neighborhoods: [string, Neighborhood][];
@@ -50,6 +60,9 @@ export interface Access {
   visible: boolean;
 }
 export interface Delta {
+  cutVersion?: 1;
+  modelCuts?: ModelCut[];
+  withdrawnCuts?: string[];
   facts?: MessageFact[];
   proofs?: SupportFact[];
   removedProofs?: string[];

@@ -11,8 +11,11 @@
   The writer owns the model directory, native runtime, similarity reads and all
   per-space writes. The HTTP process still owns AI credentials and remote calls.
   The SDK derives `GET /v1/ai/embeddings/status` from the route catalog.
-- Register input providers before calling `start()`. The service has no real unit
-  or topic provider in this slice. In the input producer's transaction call
+- Register input providers before calling `start()`. The service registers
+  readable conversation units and parts through grouping; there is no topic
+  provider yet. Grouping compares only current inputs in the serving space.
+  A serving-space change or unit publication wakes discovery without a model
+  poll. In the input producer's transaction call
   `embeddings.changed` and persist provider history at the returned log position.
   Pages and `versionAt` must prove the requested position or return unavailable.
   Use monotonic versions that include read-set and name changes. A topic rename

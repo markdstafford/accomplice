@@ -9,7 +9,7 @@
 | --- | --- | --- | --- |
 | `apps/service` | `@accomplice/service` | `type:app`, `scope:service` | Service entry point and composition root. |
 | `apps/mac` | `@accomplice/mac` | `type:app`, `scope:client`, `purpose:client-app` | React web shell and native Tauri window. |
-| `packages/ui` | `@accomplice/ui` | `type:lib`, `scope:client`, `purpose:ui` | Shared presentation, contrast-safe tokens, and standalone token lab. |
+| `packages/ui` | `@accomplice/ui` | `type:lib`, `scope:client`, `purpose:ui` | Shared components, contrast-safe tokens, and two-theme design lab. |
 | `packages/contract` | `@accomplice/contract` | `scope:contract` | Shared API schemas and types. |
 | `packages/sdk` | `@accomplice/sdk` | `scope:contract` | Client access through the contract. |
 | `packages/store` | `@accomplice/store` | `scope:service`, `layer:platform` | Persistence. |
@@ -382,12 +382,17 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   emits or checks `styles/theme.generated.css`; both hosts use it. Prettier skips that generated CSS.
   `styles/base.css` imports fixed
   tokens, bundled fonts and Tailwind; `public/licenses/` is copied into both web bundles.
-- `packages/ui/src/index.ts` exposes palette derivation, a validated scope updater and the narrow
-  Mac row-effect geometry helper. It does not import the lab. `@accomplice/ui/lab` exports
+- `packages/ui/src/components/` owns the production controls, fields, display components, keys,
+  overlay wrappers and `OverlayScope`. Their styles are a separate `@accomplice/ui/components.css`
+  export. `src/index.ts` exposes the components alongside the earlier palette derivation,
+  validated scope updater and narrow Mac row-effect geometry helper. It does not import the lab.
+  `@accomplice/ui/lab` exports
   `src/lab/design-lab.tsx`; `index.html`, `src/lab/main.tsx` and the UI Vite config form the
-  standalone host. The lab reads computed specimen values in each preview after density changes.
-  `src/lab/lab.browser.test.ts` drives both theme columns under four surrounding
-  appearance/density cases with Playwright and axe. `src/lab/font-bundle.test.ts` inspects built
+  standalone host. Each preview renders `component-gallery.tsx` using the public API, and
+  `preview-toast.tsx` computes its clipped anchor outside the scroller. The lab reads computed
+  token specimens in each preview after density changes. `src/lab/lab.browser.test.ts` checks an
+  independent inventory, live keyboard states, open overlays, axe, and clipped toast placement
+  across both theme columns. `src/lab/font-bundle.test.ts` inspects built
   WOFF2 assets and the CSS that refers to them without starting a browser or listener.
 - `apps/mac/src/styles.css` imports UI base plus `mac-compat.css` (old component rules only).
   `apps/mac/src/main.tsx` registers ⌘⇧D only under the `mac:dev` Vite gate and lazy-loads
@@ -395,7 +400,7 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   Release guard tests inspect production and development-mode web assets for local WOFF2 files
   and the absence of lab code, assets, and shortcut registration.
 - `eslint.config.mjs` gates the UI library by client-app and UI-purpose tags.
-  `tools/style-policy/` owns the Mac one-off style ESLint rule and CSS import boundary; the
-  Mac lint target checks its own stylesheets, and `boundary-check` checks repository-wide CSS
+  `tools/style-policy/` owns the Mac one-off style and UI semantic-color rules and CSS import
+  boundaries. UI and Mac lint each check their stylesheets; `boundary-check` checks repository-wide CSS
   and exercises the same policies on fixtures. `tools/hash-boundary-inputs.mjs` includes the
   policy scripts so policy-only changes cannot reuse cached lint results.

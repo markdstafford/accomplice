@@ -9,7 +9,7 @@ import {
 } from './contrast.ts';
 import type { Color } from './contrast.ts';
 import { pairings } from './pairings.ts';
-import type { ColorRole, Foreground, Surface } from './pairings.ts';
+import type { ColorRole, DerivedForeground, Surface } from './pairings.ts';
 
 const sourceRoles = [
   'page',
@@ -81,7 +81,7 @@ export function deriveTheme(input: Palette): Theme {
       border: p.border,
       'border-strong': p.borderStrong,
     };
-    const sources: Record<Foreground, Color> = {
+    const sources: Record<DerivedForeground, Color> = {
       text: p.text,
       'text-muted': p.muted,
       accent: p.accent,
@@ -93,8 +93,9 @@ export function deriveTheme(input: Palette): Theme {
       'border-control': p.borderStrong,
       ring: p.accent,
     };
-    // Accent fill resolves before on-accent text. Decorative borders are not checked.
-    for (const foreground of Object.keys(sources) as Foreground[]) {
+    // Accent fill resolves before on-accent text. The inverted tooltip uses
+    // the already enforced text-on-bg constraint in reverse.
+    for (const foreground of Object.keys(sources) as DerivedForeground[]) {
       const rows = pairings.filter(
         (pairing) => pairing.foreground === foreground,
       );

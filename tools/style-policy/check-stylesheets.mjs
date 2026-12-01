@@ -9,6 +9,7 @@ const macImports = new Set([
   '@accomplice/ui/base.css',
   '@accomplice/ui/mac-compat.css',
   '@accomplice/ui/theme.css',
+  '@accomplice/ui/components.css',
 ]);
 const isUnder = (root, file) => {
   const path = relative(root, file);
@@ -49,6 +50,49 @@ export function checkStylesheet(source, file) {
         'Mac stylesheets may only import approved UI stylesheets.',
       );
     }
+  }
+  if (
+    project === ui &&
+    /^components(?:[/.]|$)/.test(relative(resolve(ui, 'styles'), path))
+  ) {
+    const roles =
+      /^(?:bg(?:-sunken|-deep)?|overlay-bg|text(?:-muted)?|accent(?:-text|-tint(?:-strong)?)?|on-accent|(?:ok|warn|danger)-(?:text|tint)|border(?:-strong|-control)?|ring|scrim)$/;
+    tree.walkDecls((node) => {
+      const functions =
+        /#[\da-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color(?:-mix)?|light-dark)\s*\(/i;
+      const references = Array.from(
+        node.value.matchAll(/var\(\s*(--[\w-]+)/gi),
+        ([, name]) => name,
+      );
+      const readsPalette = references.some(
+        (name) =>
+          /^--(?:palette-|catppuccin-)/i.test(name) ||
+          (/^--color-/i.test(name) && !roles.test(name.slice(8))),
+      );
+      const cssValue = node.value.replace(/var\(\s*--[\w-]+\s*,?/gi, '(');
+      const words =
+        cssValue
+          .replace(/['"][^'"]*['"]/g, '')
+          .match(/(?<![\w-])[a-z][\w-]*/gi) ?? [];
+      if (
+        readsPalette ||
+        functions.test(cssValue) ||
+        (/(?:color|background|border|shadow|outline|fill|stroke)/i.test(
+          node.prop,
+        ) &&
+          words.some(
+            (word) =>
+              !/^(?:none|transparent|currentcolor|inherit|initial|unset|solid|dashed|dotted|double|inset|auto|border|box|calc)$/i.test(
+                word,
+              ),
+          ))
+      )
+        report(
+          node,
+          'ui-semantic-color',
+          'Use a semantic design-system color.',
+        );
+    });
   }
   tree.walkAtRules(/^import$/i, (node) => {
     const specifier = readImport(node.params)?.replace(/[?#].*$/, '');

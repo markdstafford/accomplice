@@ -41,9 +41,9 @@
   --color-accent: #8839ef;
   --color-accent-text: #7f2ce4;
   --color-on-accent: #eff1f5;
-  --color-ok-text: #1e7900;
-  --color-warn-text: #975c00;
-  --color-danger-text: #cc0035;
+  --color-ok-text: #1c7300;
+  --color-warn-text: #8e5700;
+  --color-danger-text: #c80034;
   --color-border-control: #797c88;
   --color-ring: #8839ef;
   --color-scrim: color-mix(in srgb, var(--color-bg-deep) 60%, transparent);
@@ -125,9 +125,9 @@
     --color-accent: #8839ef;
     --color-accent-text: #7f2ce4;
     --color-on-accent: #eff1f5;
-    --color-ok-text: #1e7900;
-    --color-warn-text: #975c00;
-    --color-danger-text: #cc0035;
+    --color-ok-text: #1c7300;
+    --color-warn-text: #8e5700;
+    --color-danger-text: #c80034;
     --color-border-control: #797c88;
     --color-ring: #8839ef;
     --color-scrim: color-mix(in srgb, var(--color-bg-deep) 60%, transparent);

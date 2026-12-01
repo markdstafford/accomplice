@@ -1,5 +1,6 @@
 import * as Dialog from '@radix-ui/react-dialog';
 import {
+  useCallback,
   useId,
   useLayoutEffect,
   useMemo,
@@ -7,13 +8,17 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import type { CSSProperties } from 'react';
+import type { CSSProperties, RefObject } from 'react';
 import { ratio } from '../tokens/contrast.ts';
 import { pairings } from '../tokens/pairings.ts';
 import type { Foreground } from '../tokens/pairings.ts';
 import { accentNames, schemes, shippedTheme } from '../tokens/shipped.ts';
 import type { Accent, Scheme } from '../tokens/shipped.ts';
 import { themeVariables } from '../tokens/variables.ts';
+import { OverlayScope } from '../index.ts';
+import { ComponentGallery } from './component-gallery.tsx';
+import { PreviewToast } from './preview-toast.tsx';
+import '../../styles/components.css';
 import './lab.css';
 
 const motionQuery = '(prefers-reduced-motion: reduce)';
@@ -111,14 +116,25 @@ function Preview({
   scheme,
   accent,
   density,
+  target,
+  scroller,
+  toastId,
+  showToast,
+  dismissToast,
 }: {
   scheme: Scheme;
   accent: Accent;
   density: Density;
+  target: HTMLElement | null;
+  scroller: RefObject<HTMLDivElement | null>;
+  toastId: number | undefined;
+  showToast: () => void;
+  dismissToast: (id: number) => void;
 }) {
   const heading = useId();
   const scope = useRef<HTMLElement>(null);
   const theme = useMemo(() => shippedTheme(scheme, accent), [scheme, accent]);
+  const [content, setContent] = useState<HTMLDivElement | null>(null);
   const [specimens, setSpecimens] = useState<Record<string, string>>({});
   useLayoutEffect(() => {
     if (!scope.current) return;
@@ -147,126 +163,140 @@ function Preview({
       <h2 id={heading}>
         {scheme === 'light' ? 'Light · Latte' : 'Dark · Macchiato'}
       </h2>
-      <h3>Color roles and ratios</h3>
-      <table className="ui-lab-pairs" aria-label="Contrast pairings">
-        <thead>
-          <tr>
-            <th scope="col">Pairing</th>
-            <th scope="col">Ratio</th>
-            <th scope="col">Target</th>
-            <th scope="col">Result</th>
-          </tr>
-        </thead>
-        <tbody>
-          {pairings.map(({ foreground, background, minimum }) => {
-            const measured = ratio(
-              theme.colors[foreground],
-              theme.colors[background],
-            );
-            return (
-              <tr key={`${foreground}/${background}`}>
-                <td>
-                  <span
-                    className="ui-lab-swatch"
-                    style={
-                      {
-                        '--swatch-bg': `var(--color-${background})`,
-                        '--swatch-fg': `var(--color-${foreground})`,
-                      } as CSSProperties
-                    }
-                    aria-hidden="true"
-                  >
-                    {controlRoles.has(foreground) ? (
-                      <span
-                        className={`ui-lab-mark ui-lab-mark-${foreground}`}
-                      />
-                    ) : (
-                      'Aa'
-                    )}
-                  </span>
-                  <span>
-                    {foreground} on {background}
-                  </span>
-                </td>
-                <td>{displayRatio(measured)}:1</td>
-                <td>{minimum}:1</td>
-                <td>{measured >= minimum ? 'Pass' : 'Fail'}</td>
-              </tr>
-            );
-          })}
-        </tbody>
-      </table>
-      <h3>Decorative roles</h3>
-      <p className="ui-lab-muted">No standalone contrast targets.</p>
-      <div className="ui-lab-decorations">
-        <div className="ui-lab-overlay-sample">
-          Overlay:{' '}
-          {theme.overlay === 'edge'
-            ? 'decorative edge and light shadow'
-            : 'lighter surface and soft shadow'}
+      <div ref={setContent} data-preview-content>
+        <OverlayScope target={target}>
+          <ComponentGallery showToast={showToast} />
+          {toastId !== undefined && content && (
+            <PreviewToast
+              key={toastId}
+              id={toastId}
+              preview={content}
+              scroller={scroller}
+              dismiss={dismissToast}
+            />
+          )}
+        </OverlayScope>
+        <h3>Color roles and ratios</h3>
+        <table className="ui-lab-pairs" aria-label="Contrast pairings">
+          <thead>
+            <tr>
+              <th scope="col">Pairing</th>
+              <th scope="col">Ratio</th>
+              <th scope="col">Target</th>
+              <th scope="col">Result</th>
+            </tr>
+          </thead>
+          <tbody>
+            {pairings.map(({ foreground, background, minimum }) => {
+              const measured = ratio(
+                theme.colors[foreground],
+                theme.colors[background],
+              );
+              return (
+                <tr key={`${foreground}/${background}`}>
+                  <td>
+                    <span
+                      className="ui-lab-swatch"
+                      style={
+                        {
+                          '--swatch-bg': `var(--color-${background})`,
+                          '--swatch-fg': `var(--color-${foreground})`,
+                        } as CSSProperties
+                      }
+                      aria-hidden="true"
+                    >
+                      {controlRoles.has(foreground) ? (
+                        <span
+                          className={`ui-lab-mark ui-lab-mark-${foreground}`}
+                        />
+                      ) : (
+                        'Aa'
+                      )}
+                    </span>
+                    <span>
+                      {foreground} on {background}
+                    </span>
+                  </td>
+                  <td>{displayRatio(measured)}:1</td>
+                  <td>{minimum}:1</td>
+                  <td>{measured >= minimum ? 'Pass' : 'Fail'}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        <h3>Decorative roles</h3>
+        <p className="ui-lab-muted">No standalone contrast targets.</p>
+        <div className="ui-lab-decorations">
+          <div className="ui-lab-overlay-sample">
+            Overlay:{' '}
+            {theme.overlay === 'edge'
+              ? 'decorative edge and light shadow'
+              : 'lighter surface and soft shadow'}
+          </div>
+          <p className="ui-lab-divider-sample">Table divider</p>
+          <p className="ui-lab-scrim-sample">
+            <span>Scrim</span>
+          </p>
         </div>
-        <p className="ui-lab-divider-sample">Table divider</p>
-        <p className="ui-lab-scrim-sample">
-          <span>Scrim</span>
-        </p>
+        <h3>Type scale</h3>
+        <ul className="ui-lab-specimens">
+          {typeTokens.map((token) => (
+            <li key={token} style={{ fontSize: `var(${typeVariable(token)})` }}>
+              {token}
+              {value(typeVariable(token))} · Item 123
+            </li>
+          ))}
+          <li className="ui-lab-muted">Muted · Item 123</li>
+          <li>
+            <code>Code · const item = 123;</code>
+          </li>
+        </ul>
+        <h3>Spacing, radius, and sizes</h3>
+        <ul className="ui-lab-specimens">
+          {spaceTokens.map((token) => (
+            <li key={token}>
+              <span
+                aria-hidden="true"
+                className="ui-lab-space"
+                style={{ width: `var(${spaceVariable(token)})` }}
+              />{' '}
+              Space {token}
+              {value(spaceVariable(token))}
+            </li>
+          ))}
+          {radiusTokens.map((token) => (
+            <li key={token}>
+              <span
+                aria-hidden="true"
+                className="ui-lab-radius"
+                style={{ borderRadius: `var(${radiusVariable(token)})` }}
+              />{' '}
+              Radius: {token}
+              {value(radiusVariable(token))}
+            </li>
+          ))}
+          {sizeTokens.map((token) => (
+            <li key={token}>
+              <span
+                aria-hidden="true"
+                className={
+                  token.endsWith('column')
+                    ? 'ui-lab-size ui-lab-size-column'
+                    : 'ui-lab-size'
+                }
+                style={
+                  {
+                    '--specimen-size': `var(${sizeVariable(token)})`,
+                  } as CSSProperties
+                }
+              />{' '}
+              Size: {token.replace('-', ' ')}
+              {value(sizeVariable(token))}
+            </li>
+          ))}
+        </ul>
       </div>
-      <h3>Type scale</h3>
-      <ul className="ui-lab-specimens">
-        {typeTokens.map((token) => (
-          <li key={token} style={{ fontSize: `var(${typeVariable(token)})` }}>
-            {token}
-            {value(typeVariable(token))} · Item 123
-          </li>
-        ))}
-        <li className="ui-lab-muted">Muted · Item 123</li>
-        <li>
-          <code>Code · const item = 123;</code>
-        </li>
-      </ul>
-      <h3>Spacing, radius, and sizes</h3>
-      <ul className="ui-lab-specimens">
-        {spaceTokens.map((token) => (
-          <li key={token}>
-            <span
-              aria-hidden="true"
-              className="ui-lab-space"
-              style={{ width: `var(${spaceVariable(token)})` }}
-            />{' '}
-            Space {token}
-            {value(spaceVariable(token))}
-          </li>
-        ))}
-        {radiusTokens.map((token) => (
-          <li key={token}>
-            <span
-              aria-hidden="true"
-              className="ui-lab-radius"
-              style={{ borderRadius: `var(${radiusVariable(token)})` }}
-            />{' '}
-            Radius: {token}
-            {value(radiusVariable(token))}
-          </li>
-        ))}
-        {sizeTokens.map((token) => (
-          <li key={token}>
-            <span
-              aria-hidden="true"
-              className={
-                token.endsWith('column')
-                  ? 'ui-lab-size ui-lab-size-column'
-                  : 'ui-lab-size'
-              }
-              style={
-                {
-                  '--specimen-size': `var(${sizeVariable(token)})`,
-                } as CSSProperties
-              }
-            />{' '}
-            Size: {token.replace('-', ' ')}
-            {value(sizeVariable(token))}
-          </li>
-        ))}
-      </ul>
     </section>
   );
 }
@@ -281,11 +311,27 @@ export function DesignLab({
   const [accent, setAccent] = useState<Accent>('mauve');
   const [density, setDensity] = useState<Density>('compact');
   const [reduce, setReduce] = useState(false);
+  const scroller = useRef<HTMLDivElement>(null);
+  const [lightTarget, setLightTarget] = useState<HTMLDivElement | null>(null);
+  const [darkTarget, setDarkTarget] = useState<HTMLDivElement | null>(null);
+  const toastSequence = useRef(0);
+  const [toast, setToast] = useState<{ scheme: Scheme; id: number }>();
+  const dismissToast = useCallback((id: number) => {
+    setToast((current) => (current?.id === id ? undefined : current));
+  }, []);
   const [moved, move] = useState(false);
   const systemReduced = useSyncExternalStore(
     subscribeMotion,
     readMotion,
     () => false,
+  );
+  const portalThemes = useMemo(
+    () =>
+      schemes.map(
+        (scheme) =>
+          themeVariables(shippedTheme(scheme, accent)) as CSSProperties,
+      ),
+    [accent],
   );
   return (
     <main
@@ -348,6 +394,7 @@ export function DesignLab({
         </span>
       </div>
       <div
+        ref={scroller}
         className="ui-lab-scroll"
         role="region"
         aria-label="Light and dark comparison"
@@ -360,10 +407,26 @@ export function DesignLab({
               scheme={scheme}
               accent={accent}
               density={density}
+              target={scheme === 'light' ? lightTarget : darkTarget}
+              scroller={scroller}
+              toastId={toast?.scheme === scheme ? toast.id : undefined}
+              showToast={() =>
+                setToast({ scheme, id: ++toastSequence.current })
+              }
+              dismissToast={dismissToast}
             />
           ))}
         </div>
       </div>
+      {schemes.map((scheme, index) => (
+        <div
+          key={scheme}
+          ref={scheme === 'light' ? setLightTarget : setDarkTarget}
+          data-overlay-scope={scheme}
+          data-ui-theme={scheme}
+          style={portalThemes[index]}
+        />
+      ))}
     </main>
   );
 }

@@ -4,9 +4,9 @@
 > behavior behind these rules is in `context-human/concepts/ux.md`; the decisions that shaped them are
 > ADR-012 to ADR-015. Keep this file current in the same change as any design-system change.
 
-**Status:** The token library and standalone token lab are in `packages/ui`. The Mac app uses the
-shared base styles and opens the lab with ⌘⇧D in its development server. Shell and component designs
-below remain the design baseline, not a claim that the current app implements them.
+**Status:** The tokens, shared component baseline, and two-theme gallery are in `packages/ui`.
+The Mac app uses the shared base styles and opens the lab with ⌘⇧D in its development server.
+The existing Mac screens do not adopt the new components.
 
 ## Hard rules
 
@@ -60,8 +60,9 @@ Produced from the palette by the derivation function.
 
 - `packages/ui/src/tokens/pairings.ts` is the usage inventory. Body and muted text (including
   placeholders) are checked on all four structural surfaces and all five tints. Accent text is checked
-  on the page and both accent tints; status text on the page and its matching tint. On-accent text
-  is checked on its final fill. These text pairings target 4.5:1.
+  on the page, the neutral tag surface and both accent tints; status text on the page, the neutral
+  tag surface and its matching tint. On-accent text is checked on its final fill. These text
+  pairings target 4.5:1. The inverted tooltip checks the reversed `bg` on `text` pair.
 - Accent fills used as meaningful marks, control borders, and focus rings target 3:1 on all listed
   structural surfaces and tints. A focus ring is measured against the outer surface. Add a pairing
   before relying on a new token combination. Tints alone are not meaningful selection indicators.
@@ -192,7 +193,7 @@ lab in every state listed.
 | Section label | 11px, 600, uppercase, 0.06em tracking, muted. |
 | Card, panel | Sunken, 6 or 8px radius, no border. |
 | Dialog, popover | The overlay treatment for the theme; 8px radius. Dialogs have a scrim. |
-| Tooltip | Inverted (text color as background) in both themes. Shows on hover and on keyboard focus. |
+| Tooltip | One inverted surface in both themes: `color-text` fills to the edge; `color-bg` colors text and key glyphs. Use the standard overlay edge and shadow, but no `overlay-bg` frame or separate inner surface. Opens on hover and keyboard focus, dismisses with Escape, and contains no interactive controls. |
 | Toast | Overlay treatment; bottom center of the content area; one at a time. |
 | Badge (pill) | ok, warn, danger, accent, plain; with or without a dot. |
 | Tag, select value | See Rows. |
@@ -201,6 +202,28 @@ lab in every state listed.
 | Undo marker | See Feedback. |
 | State pane | Empty, error. See States. |
 | Skeleton | Placeholder rows and preview. |
+
+### Shared API and gallery
+
+- Import `@accomplice/ui/base.css` and the optional `@accomplice/ui/components.css`. Production
+  components are named exports of `@accomplice/ui`; the gallery only ships through the separate
+  `@accomplice/ui/lab` entry. The component styles use semantic roles only.
+- Buttons and choice controls take caller-owned handlers and values. `IconButton` requires a
+  nonblank `label`, uses it for its name and tooltip, and stays focusable when unavailable.
+  `Keys` takes display grammar, not a key binding; set `shortcut` only for a real binding.
+  `TextField` and `SecretField` link help and errors through stable IDs. A secret stays in the DOM
+  input, and caller-owned save state is announced by the form row.
+- Provide an `OverlayScope` with a mounted target for tooltip, menu, select, dialog, popover, and
+  toast. The target shares the invoking tokens and lives within any active modal. A gallery preview
+  and its portal target use the same accent and theme and inherit density, type, and reduced motion
+  from the lab. Nested overlays mount in the specimen dialog, not in the global preview portal.
+- The gallery has labeled, invented specimens for both themes and densities, with actual
+  interactive hover, focus, press, and open states. `required-specimens.test-support.ts` is the
+  independent, spec-derived browser test inventory. It must not import gallery fixtures.
+- The toast anchors to the visible intersection of the invoking preview content, comparison
+  scroller client area, and viewport. It wraps if necessary, leaves an 8px bottom gap, and
+  dismisses if the intersection disappears or becomes too small. Opening a second toast replaces
+  the first. Toast routing and undo expiry fixtures are lab-local, not product logic.
 
 ## Feedback
 

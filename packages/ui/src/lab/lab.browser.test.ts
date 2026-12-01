@@ -1,12 +1,26 @@
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright-core';
-import type { Browser, Page } from 'playwright-core';
+import type { Browser, Locator, Page } from 'playwright-core';
 import { createServer } from 'vite';
 import type { ViteDevServer } from 'vite';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { pairings } from '../tokens/pairings.ts';
 import { shippedTheme } from '../tokens/shipped.ts';
+
+import {
+  actions,
+  variants,
+  actionStates,
+  fields,
+  fieldStates,
+  choices,
+  choiceStates,
+  badgeTones,
+  iconToggles,
+  overlays,
+  requiredSpecimens,
+} from './required-specimens.test-support.ts';
 
 const require = createRequire(import.meta.url);
 const axe = require.resolve('axe-core/axe.min.js');
@@ -36,21 +50,29 @@ afterAll(async () => {
   await server?.close();
 });
 
-async function audit(page: Page, context: string) {
-  const defects = await page.evaluate(async () => {
-    const { axe } = window as unknown as {
-      axe: {
-        run(): Promise<{
-          violations: Array<{ id: string; nodes: Array<{ target: string[] }> }>;
-        }>;
+async function audit(page: Page, context: string, overlay?: Locator) {
+  // Check the full page at rest. Modal primitives hide the rest of the page
+  // from AT while trapping focus; audit the active subtree when a layer is open.
+  const defects = await page.evaluate(
+    async (surface) => {
+      const { axe } = window as unknown as {
+        axe: {
+          run(surface?: Element): Promise<{
+            violations: Array<{
+              id: string;
+              nodes: Array<{ target: string[] }>;
+            }>;
+          }>;
+        };
       };
-    };
-    const results = await axe.run();
-    return results.violations.map(({ id, nodes }) => ({
-      id,
-      targets: nodes.map(({ target }) => target),
-    }));
-  });
+      const results = await axe.run(surface ?? undefined);
+      return results.violations.map(({ id, nodes }) => ({
+        id,
+        targets: nodes.map(({ target }) => target),
+      }));
+    },
+    overlay ? await overlay.elementHandle() : null,
+  );
   expect(defects, context).toEqual([]);
 }
 
@@ -331,13 +353,903 @@ test('the comparison scrolls at narrow widths and OS reduced motion wins', async
       page
         .locator('.ui-lab-motion-track span')
         .evaluate((element) => getComputedStyle(element).transitionDuration);
+    const pulse = () =>
+      page
+        .locator('.ac-ui-skeleton-line')
+        .evaluateAll((elements) => [
+          ...new Set(
+            elements.map((element) => getComputedStyle(element).animationName),
+          ),
+        ]);
     expect(await time()).toBe('0s');
+    expect(await pulse()).toEqual(['none']);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
     await expect.poll(() => reduce.isEnabled()).toBe(true);
     await expect.poll(time).toBe('0.12s');
+    await expect.poll(pulse).toEqual(['ac-ui-pulse']);
     await reduce.press('Space');
     await expect.poll(time).toBe('0s');
+    await expect.poll(pulse).toEqual(['none']);
   } finally {
     await page.close();
   }
 });
+
+const specimen = (preview: Locator, id: string) =>
+  preview.locator('[data-specimen="' + id + '"]');
+const matrix = [
+  ['light', 'compact'],
+  ['light', 'regular'],
+  ['dark', 'compact'],
+  ['dark', 'regular'],
+] as const;
+const previews = ['light', 'dark'] as const;
+const previewFor = (page: Page, theme: string) =>
+  page.locator('[data-preview="' + theme + '"]');
+const portalFor = (page: Page, theme: string) =>
+  page.locator('[data-overlay-scope="' + theme + '"]');
+const buttonIn = (preview: Locator, id: string) =>
+  specimen(preview, id).getByRole('button');
+const isFocused = (target: Locator) =>
+  target.evaluate((el) => el === document.activeElement);
+async function expectFocus(target: Locator) {
+  await expect.poll(() => isFocused(target)).toBe(true);
+}
+async function tabTo(page: Page, target: Locator) {
+  // Use the preceding tab stop to re-enter with a real keyboard event.
+  await target.scrollIntoViewIfNeeded();
+  await target.focus();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await expectFocus(target);
+}
+async function expectOutline(target: Locator) {
+  expect(
+    await target.evaluate((el) => {
+      const css = getComputedStyle(el);
+      return [
+        css.outlineStyle,
+        css.outlineWidth,
+        css.outlineOffset,
+        css.outlineColor,
+      ];
+    }),
+  ).toEqual([
+    'solid',
+    '2px',
+    '2px',
+    await target.evaluate((el) => {
+      const reference = document.createElement('span');
+      reference.style.color = 'var(--color-ring)';
+      el.parentElement!.append(reference);
+      const ring = getComputedStyle(reference).color;
+      reference.remove();
+      return ring;
+    }),
+  ]);
+}
+const closedTooltip = (page: Page) =>
+  page.getByRole('tooltip').waitFor({ state: 'hidden' });
+async function checkTip(
+  page: Page,
+  portal: Locator,
+  target: Locator,
+  label: string,
+) {
+  await closedTooltip(page);
+  expect(await target.ariaSnapshot()).toContain('button "' + label + '"');
+  const tip = portal.getByRole('tooltip');
+  await page.mouse.move(0, 0);
+  await target.hover();
+  await tip.waitFor();
+  expect(await tip.locator(':scope > span').first().textContent()).toBe(label);
+  await page.keyboard.press('Escape');
+  await closedTooltip(page);
+  await tabTo(page, target);
+  await tip.waitFor();
+  expect(await tip.locator(':scope > span').first().textContent()).toBe(label);
+  await page.keyboard.press('Escape');
+  await closedTooltip(page);
+  await expectFocus(target);
+}
+
+test.each(['compact', 'regular'] as const)(
+  '%s: required specimens and real control states',
+  async (density) => {
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 800 },
+    });
+    page.setDefaultTimeout(4000);
+    try {
+      await page.goto(url);
+      await page.getByLabel('Density').selectOption(density);
+      for (const theme of previews) {
+        const preview = previewFor(page, theme);
+        const portal = portalFor(page, theme);
+        const ids = await preview
+          .locator('[data-specimen]')
+          .evaluateAll((nodes) =>
+            nodes.map((node) => node.getAttribute('data-specimen')),
+          );
+        expect(ids.sort(), theme).toEqual([...requiredSpecimens].sort());
+        expect(
+          await preview.evaluate((el) => [
+            getComputedStyle(el).colorScheme,
+            getComputedStyle(el).getPropertyValue('--ui-control-size'),
+          ]),
+        ).toEqual([theme, density === 'compact' ? '28px' : '32px']);
+        const activations = preview.locator('[data-activations]');
+        let count = 0;
+        for (const kind of actions)
+          for (const variant of variants)
+            for (const state of actionStates) {
+              const id = [kind, variant, state].join('-');
+              const target = buttonIn(preview, id);
+              expect(await target.getAttribute('data-variant'), id).toBe(
+                variant,
+              );
+              const blocked = state === 'disabled' || state === 'busy';
+              expect(await target.isDisabled(), id).toBe(blocked);
+              expect(await target.getAttribute('aria-busy')).toBe(
+                state === 'busy' ? 'true' : null,
+              );
+              if (kind === 'icon') {
+                expect(
+                  await target.getAttribute('aria-keyshortcuts'),
+                ).toBeNull();
+                await checkTip(
+                  page,
+                  portal,
+                  target,
+                  'Add sample, ' + variant + ' ' + state,
+                );
+              }
+              if (state === 'hover' || state === 'press') {
+                await target.hover();
+                expect(
+                  await target.evaluate((el) => el.matches(':hover')),
+                ).toBe(true);
+                expect(
+                  await target.evaluate(
+                    (el) => getComputedStyle(el).borderStyle,
+                  ),
+                ).toBe('dashed');
+              }
+              if (state === 'press') {
+                await page.mouse.down();
+                expect(
+                  await target.evaluate((el) => [
+                    el.matches(':active'),
+                    getComputedStyle(el).transform,
+                  ]),
+                ).toEqual([true, 'matrix(1, 0, 0, 1, 0, 1)']);
+                await page.mouse.up();
+                count++;
+              }
+              if (state === 'focus') {
+                await tabTo(page, target);
+                await expectOutline(target);
+              }
+              if (state !== 'disabled' || kind === 'icon') {
+                await target.press('Space');
+                if (!blocked) count++;
+              }
+              if (blocked) {
+                await target.scrollIntoViewIfNeeded();
+                const box = (await target.boundingBox())!;
+                await page.mouse.click(
+                  box.x + box.width / 2,
+                  box.y + box.height / 2,
+                );
+              }
+              await expect
+                .poll(() => activations.textContent(), { message: id })
+                .toBe('Sample activations: ' + count);
+              await page.mouse.move(0, 0);
+              await page.keyboard.press('Escape');
+              await closedTooltip(page);
+            }
+
+        for (const state of iconToggles) {
+          const target = buttonIn(preview, 'icon-toggle-' + state);
+          await checkTip(page, portal, target, 'Pin sample, ' + state);
+          const pressed = state !== 'off';
+          expect(await target.getAttribute('aria-pressed')).toBe(
+            String(pressed),
+          );
+          if (state === 'pressed-focus') {
+            await expectOutline(target);
+            expect(
+              await target.evaluate((el) => getComputedStyle(el).boxShadow),
+            ).toContain('inset');
+          }
+          await page.keyboard.press('Space');
+          expect(await target.getAttribute('aria-pressed')).toBe(
+            String(!pressed),
+          );
+        }
+
+        const busyDemo = specimen(preview, 'button-become-busy');
+        const begin = busyDemo.getByRole('button', { name: 'Begin sample' });
+        await tabTo(page, begin);
+        await page.keyboard.press('Enter');
+        expect(await begin.getAttribute('aria-busy')).toBe('true');
+        await expectFocus(begin);
+        await page.keyboard.press('Tab');
+        await expectFocus(
+          busyDemo.getByRole('button', { name: 'Reset sample' }),
+        );
+        await page.keyboard.press('Space');
+        expect(await begin.getAttribute('aria-busy')).toBeNull();
+
+        for (const kind of fields)
+          for (const state of fieldStates) {
+            const example = specimen(preview, kind + '-' + state);
+            const input = example.getByLabel(
+              kind === 'text' ? 'Project name' : 'Access phrase',
+              { exact: true },
+            );
+            expect(await input.getAttribute('type')).toBe(
+              kind === 'secret' ? 'password' : 'text',
+            );
+            expect(await input.isDisabled()).toBe(state === 'disabled');
+            if (state === 'filled')
+              expect(
+                await input.evaluate(
+                  (el) => (el as HTMLInputElement).value.length > 0,
+                ),
+              ).toBe(true);
+            if (state === 'placeholder')
+              expect(await input.getAttribute('placeholder')).toBe(
+                'Example only',
+              );
+            if (state === 'focus') {
+              await tabTo(page, input);
+              await expectOutline(input);
+            }
+            if (state === 'invalid' || state === 'help') {
+              const invalid = state === 'invalid';
+              expect(await input.getAttribute('aria-invalid')).toBe(
+                invalid ? 'true' : null,
+              );
+              expect(
+                await input.evaluate(
+                  (el) =>
+                    document.getElementById(
+                      el.getAttribute('aria-describedby') ?? '',
+                    )?.textContent,
+                ),
+              ).toBe(
+                invalid
+                  ? 'This field is required.'
+                  : 'Use an invented value for this demo.',
+              );
+            }
+            if (kind === 'secret') {
+              const reveal = example.getByRole('button');
+              await checkTip(page, portal, reveal, 'Show secret');
+              await page.keyboard.press('Space');
+              expect(await input.getAttribute('type')).toBe(
+                state === 'disabled' ? 'password' : 'text',
+              );
+              await expectFocus(reveal);
+              if (state !== 'disabled') {
+                const preservesValue = () =>
+                  input.evaluate(
+                    (el) => (el as HTMLInputElement).value === 'demo-sentinel',
+                  );
+                if (state === 'filled')
+                  expect(await preservesValue()).toBe(true);
+                await checkTip(page, portal, reveal, 'Hide secret');
+                await page.keyboard.press('Enter');
+                expect(await input.getAttribute('type')).toBe('password');
+                if (state === 'filled')
+                  expect(await preservesValue()).toBe(true);
+                await expectFocus(reveal);
+              }
+            }
+          }
+
+        for (const kind of choices)
+          for (const state of choiceStates) {
+            const example = specimen(preview, kind + '-' + state);
+            const group = kind === 'radio' || kind === 'segment';
+            const selected = state === 'on' || state === 'selected-focus';
+            const target = group
+              ? example.getByRole('radio', {
+                  name: selected ? 'Cedar' : 'Birch',
+                  exact: true,
+                })
+              : example.getByRole(kind === 'switch' ? 'switch' : 'checkbox');
+            expect(await target.getAttribute('aria-checked')).toBe(
+              group ? 'true' : String(selected),
+            );
+            expect(await target.isDisabled()).toBe(state === 'disabled');
+            if (state === 'disabled') continue;
+            await tabTo(page, target);
+            await expectOutline(target);
+            if (kind === 'segment' && selected) {
+              expect(await target.locator('svg').count()).toBe(1);
+              expect(
+                await target.evaluate(
+                  (el) => getComputedStyle(el).backgroundColor,
+                ),
+              ).toBe(schemeColor(shippedTheme(theme).colors['accent-tint']));
+            }
+            if (group) {
+              const other = example.getByRole('radio', {
+                name: selected ? 'Birch' : 'Cedar',
+                exact: true,
+              });
+              const key = selected ? 'ArrowLeft' : 'ArrowRight';
+              // Radix defers roving focus and selects on arrow-driven focus.
+              await page.keyboard.down(key);
+              try {
+                await expectFocus(other);
+                await expect
+                  .poll(() => other.getAttribute('aria-checked'))
+                  .toBe('true');
+              } finally {
+                await page.keyboard.up(key);
+              }
+              expect(await target.getAttribute('aria-checked')).toBe('false');
+            } else {
+              await page.keyboard.press('Space');
+              expect(await target.getAttribute('aria-checked')).toBe(
+                String(!selected),
+              );
+              await expectFocus(target);
+            }
+          }
+
+        for (const state of [
+          'read',
+          'unread',
+          'selected',
+          'focus',
+          'selected-focus',
+        ]) {
+          const row = buttonIn(preview, 'row-' + state);
+          const selected = state.includes('selected');
+          expect(await row.getAttribute('aria-pressed')).toBe(String(selected));
+          expect(await row.getAttribute('data-unread')).toBe(
+            state === 'read' ? null : 'true',
+          );
+          if (state.includes('focus')) {
+            await tabTo(page, row);
+            await expectOutline(row);
+            if (selected) {
+              const css = await row.evaluate((el) => [
+                getComputedStyle(el).boxShadow,
+                getComputedStyle(el).borderRadius,
+              ]);
+              expect(css).toEqual([
+                schemeColor(shippedTheme(theme).colors.accent) +
+                  ' 0px 0px 0px 1.5px inset',
+                '6px',
+              ]);
+            }
+            await page.keyboard.press('Enter');
+            expect(await row.getAttribute('aria-pressed')).toBe(
+              String(!selected),
+            );
+          }
+        }
+
+        for (const [id, attribute] of [
+          ['nav-current', 'aria-current'],
+          ['chip-active', 'aria-pressed'],
+        ] as const) {
+          const target = buttonIn(preview, id);
+          await tabTo(page, target);
+          await expectOutline(target);
+          expect(await target.locator('svg').count()).toBe(1);
+          expect(await target.getAttribute(attribute)).toBe(
+            id === 'nav-current' ? 'page' : 'true',
+          );
+          expect(
+            await target.evaluate((el) => [
+              getComputedStyle(el).backgroundColor,
+              getComputedStyle(el).boxShadow,
+            ]),
+          ).toEqual([
+            schemeColor(shippedTheme(theme).colors['accent-tint']),
+            'none',
+          ]);
+          await page.keyboard.press('Space');
+          expect(await target.locator('svg').count()).toBe(0);
+        }
+        for (const tone of badgeTones)
+          for (const dot of [true, false]) {
+            const badge = specimen(
+              preview,
+              'badge-' + tone + (dot ? '-dot' : '-plain'),
+            ).locator('.ac-ui-badge');
+            expect(await badge.getAttribute('data-tone')).toBe(tone);
+            expect(await badge.locator('.ac-ui-dot').count()).toBe(Number(dot));
+          }
+        const section = specimen(preview, 'section-label').getByRole('heading');
+        expect(await section.textContent()).toBe('Recent samples');
+        expect(
+          await section.evaluate((el) => {
+            const css = getComputedStyle(el);
+            return [css.fontSize, css.fontWeight, css.textTransform];
+          }),
+        ).toEqual(['11px', '600', 'uppercase']);
+        for (const [kind, radius] of [
+          ['card', '6px'],
+          ['panel', '8px'],
+        ] as const) {
+          const surface = specimen(preview, kind).locator('.ac-ui-' + kind);
+          expect(
+            await surface.evaluate((el) => {
+              const css = getComputedStyle(el);
+              return [
+                css.borderRadius,
+                css.borderTopWidth,
+                css.backgroundColor,
+              ];
+            }),
+          ).toEqual([
+            radius,
+            '0px',
+            schemeColor(shippedTheme(theme).colors['bg-sunken']),
+          ]);
+        }
+        expect(
+          await specimen(preview, 'tag').locator('.ac-ui-tag').textContent(),
+        ).toBe('Garden');
+        const value = specimen(preview, 'select-value').locator('.ac-ui-tag');
+        expect(await value.textContent()).toBe('Ready');
+        expect(await value.locator('.ac-ui-dot').count()).toBe(1);
+        for (const tone of ['warn', 'danger']) {
+          const banner = specimen(preview, 'banner-' + tone).locator(
+            '.ac-ui-banner',
+          );
+          expect(await banner.getAttribute('data-tone')).toBe(tone);
+          expect(await banner.locator('svg').count()).toBe(1);
+        }
+        for (const kind of ['empty', 'error']) {
+          const pane = specimen(preview, 'state-' + kind).locator(
+            '.ac-ui-state',
+          );
+          expect(await pane.locator('svg').count()).toBe(1);
+          expect(await pane.locator('strong').textContent()).toBe(
+            kind === 'empty' ? 'No samples yet' : 'Could not load samples',
+          );
+          expect(await pane.getByRole('button').count()).toBe(
+            kind === 'empty' ? 0 : 1,
+          );
+          expect(await pane.locator('.ac-ui-row, .ac-ui-panel').count()).toBe(
+            0,
+          );
+          if (kind === 'error') {
+            await tabTo(page, pane.getByRole('button'));
+            await page.keyboard.press('Enter');
+            expect(
+              await specimen(preview, 'state-error')
+                .getByRole('status')
+                .textContent(),
+            ).toBe('Demo retries: 1');
+          }
+        }
+        for (const kind of ['row', 'preview']) {
+          const skeleton = specimen(preview, 'skeleton-' + kind).getByRole(
+            'status',
+          );
+          expect(
+            await skeleton.locator('button, input, a, [tabindex]').count(),
+          ).toBe(0);
+          expect(await skeleton.locator('.ac-ui-skeleton-line').count()).toBe(
+            kind === 'row' ? 2 : 3,
+          );
+        }
+        for (const id of ['undo', 'undo-next']) {
+          const example = specimen(preview, id);
+          const undo = example.getByRole('button', { name: /^Undo/ });
+          expect(await undo.locator('kbd').count()).toBe(
+            id === 'undo-next' ? 2 : 0,
+          );
+          await tabTo(page, undo);
+          await page.keyboard.press('Enter');
+          expect(await example.getByRole('status').textContent()).toBe(
+            'Demo action undone.',
+          );
+          await expectFocus(
+            example.getByRole('button', { name: 'Reset undo example' }),
+          );
+          await page.keyboard.press('Enter');
+          await page.keyboard.press('Enter');
+          expect(await example.getByRole('status').textContent()).toBe(
+            'Undo expired.',
+          );
+          expect(await undo.count()).toBe(0);
+        }
+        const saved = specimen(preview, 'form-saved');
+        const input = saved.getByRole('textbox');
+        await tabTo(page, input);
+        await page.keyboard.type('s');
+        expect(await saved.getByRole('status').textContent()).toBe('');
+        await page.keyboard.press('Tab');
+        expect(await saved.getByRole('status').textContent()).toBe('Saved');
+        expect(await isFocused(input)).toBe(false);
+        for (const [kind, spoken] of [
+          ['key', 'E'],
+          ['combination', 'Command plus K'],
+          ['sequence', 'G then J'],
+          ['alternatives', 'J or Down arrow'],
+        ]) {
+          expect(
+            await specimen(preview, 'keys-' + kind)
+              .locator('.ac-ui-sr')
+              .textContent(),
+          ).toBe(spoken);
+          expect(
+            await specimen(preview, 'keys-' + kind)
+              .locator('.ac-ui-key-part[aria-hidden="true"]')
+              .count(),
+          ).toBe(kind === 'key' ? 1 : 2);
+        }
+      }
+    } finally {
+      await page.close();
+    }
+  },
+  90_000,
+);
+
+async function assertOverlayStyle(
+  surface: Locator,
+  theme: 'light' | 'dark',
+  density: string,
+  inverted = false,
+) {
+  const tokens = shippedTheme(theme, 'red').colors;
+  const values = await surface.evaluate((el) => {
+    const css = getComputedStyle(el);
+    const reference = document.createElement('span');
+    reference.style.boxShadow = 'var(--overlay-shadow)';
+    el.append(reference);
+    const shadow = getComputedStyle(reference).boxShadow;
+    reference.remove();
+    return {
+      scheme: css.colorScheme,
+      measure: css.getPropertyValue('--ui-control-size'),
+      accent: css.getPropertyValue('--color-accent'),
+      background: css.backgroundColor,
+      foreground: css.color,
+      edge: css.borderTopWidth,
+      shadow: css.boxShadow,
+      expectedShadow: shadow,
+      descendants: Array.from(el.querySelectorAll('*'), (child) => [
+        getComputedStyle(child).backgroundColor,
+        getComputedStyle(child).color,
+      ]),
+    };
+  });
+  expect(values.scheme).toBe(theme);
+  expect(values.measure).toBe(density === 'compact' ? '28px' : '32px');
+  expect(values.accent).toBe(tokens.accent);
+  expect(values.edge).toBe(theme === 'light' ? '1px' : '0px');
+  expect(values.shadow).not.toBe('none');
+  expect(values.shadow).toBe(values.expectedShadow);
+  expect(values.background).toBe(
+    schemeColor(tokens[inverted ? 'text' : 'overlay-bg']),
+  );
+  expect(values.foreground).toBe(schemeColor(tokens[inverted ? 'bg' : 'text']));
+  if (inverted) {
+    expect(values.descendants.length).toBeGreaterThan(1);
+    expect(
+      values.descendants.every(
+        ([bg, fg]) => bg === 'rgba(0, 0, 0, 0)' && fg === values.foreground,
+      ),
+    ).toBe(true);
+  }
+}
+
+test.each(matrix)(
+  '%s / %s: open overlays, keyboard, scoped colors and axe',
+  async (scheme, density) => {
+    const page = await browser.newPage({
+      colorScheme: scheme,
+      viewport: { width: 1280, height: 800 },
+    });
+    page.setDefaultTimeout(4000);
+    try {
+      await page.goto(url);
+      await page.addScriptTag({ path: axe });
+      await page.getByLabel('Density').selectOption(density);
+      await page.getByRole('button', { name: /Accent: mauve/i }).press('Enter');
+      await page
+        .getByRole('radio', { name: 'red', exact: true })
+        .press('Space');
+      await page.keyboard.press('Escape');
+      await page
+        .getByRole('dialog', { name: 'Preview accent' })
+        .waitFor({ state: 'hidden' });
+      for (const theme of previews) {
+        const preview = previewFor(page, theme);
+        const portal = portalFor(page, theme);
+        for (const [
+          id,
+          [role, triggerName, surfaceRole, surfaceName],
+        ] of Object.entries(overlays)) {
+          const trigger = specimen(preview, id).getByRole(role, {
+            name: triggerName,
+            exact: true,
+          });
+          const overlay = portal.getByRole(surfaceRole, {
+            name: surfaceRole === 'tooltip' ? /^Sample tooltip/ : surfaceName,
+          });
+          await tabTo(page, trigger);
+          if (id !== 'tooltip')
+            await page.keyboard.press(
+              id === 'context-menu' ? 'Shift+F10' : 'Enter',
+            );
+          await overlay.waitFor();
+          await assertOverlayStyle(overlay, theme, density, id === 'tooltip');
+          const context = [scheme, density, theme, id].join('/');
+          if (['menu', 'select', 'context-menu'].includes(id)) {
+            const itemRole = id === 'select' ? 'option' : 'menuitemradio';
+            const current = overlay.getByRole(itemRole, { name: /^Birch/ });
+            const other = overlay.getByRole(itemRole, { name: /^Cedar/ });
+            const disabled = overlay.getByRole(itemRole, { name: /^Juniper/ });
+            const selected = id === 'select' ? 'aria-selected' : 'aria-checked';
+            expect(await current.getAttribute(selected)).toBe('true');
+            expect(await disabled.isDisabled()).toBe(true);
+            expect(await overlay.locator('kbd').count()).toBe(5);
+            if (id !== 'select') await page.keyboard.press('Home');
+            await expectFocus(current);
+            await page.keyboard.press('ArrowDown');
+            await expectFocus(other);
+            expect(await other.getAttribute('data-highlighted')).toBe('');
+            expect(await current.getAttribute(selected)).toBe('true');
+            await audit(page, context + '/highlighted and current', overlay);
+            await page.keyboard.press('ArrowDown');
+            expect(await isFocused(disabled)).toBe(false);
+            await page.keyboard.press('b');
+            await expectFocus(current);
+            await page.keyboard.press('ArrowDown');
+            await expectFocus(other);
+            await page.keyboard.press('Enter');
+            await overlay.waitFor({ state: 'hidden' });
+            await expectFocus(trigger);
+            if (id === 'select')
+              expect(await trigger.textContent()).toBe('Cedar');
+            else
+              expect(
+                await specimen(preview, id).getByText('Current: cedar').count(),
+              ).toBe(1);
+            if (id === 'context-menu') {
+              await trigger.click({ button: 'right' });
+              await overlay.waitFor();
+              await page.keyboard.press('Escape');
+              await overlay.waitFor({ state: 'hidden' });
+              await expectFocus(trigger);
+              await page.keyboard.press('ContextMenu');
+              await overlay.waitFor();
+              await page.keyboard.press('Escape');
+              await overlay.waitFor({ state: 'hidden' });
+            }
+          } else {
+            await audit(page, context + '/open', overlay);
+            if (id === 'dialog') {
+              const nestedTrigger = overlay.getByRole('button', {
+                name: 'Open nested popover',
+              });
+              const close = overlay.getByRole('button', {
+                name: 'Close dialog',
+              });
+              await expectFocus(nestedTrigger);
+              await page.keyboard.press('Shift+Tab');
+              await expectFocus(close);
+              await page.keyboard.press('Tab');
+              await expectFocus(nestedTrigger);
+              expect(
+                await portal.locator('.ac-ui-scrim').evaluate((el) => {
+                  const proof = document.createElement('span');
+                  proof.style.backgroundColor = 'var(--color-scrim)';
+                  el.append(proof);
+                  const matching =
+                    getComputedStyle(el).backgroundColor ===
+                    getComputedStyle(proof).backgroundColor;
+                  proof.remove();
+                  return matching;
+                }),
+              ).toBe(true);
+              await page.keyboard.press('Enter');
+              const nested = overlay.getByRole('dialog', {
+                name: 'Nested details',
+              });
+              await nested.waitFor();
+              await expectFocus(
+                nested.getByRole('button', { name: 'Inspect nested sample' }),
+              );
+              await assertOverlayStyle(nested, theme, density);
+              await audit(page, context + '/nested popover', nested);
+              await page.keyboard.press('Escape');
+              await nested.waitFor({ state: 'hidden' });
+              await expectFocus(nestedTrigger);
+              expect(await overlay.isVisible()).toBe(true);
+            }
+            await page.keyboard.press('Escape');
+            await overlay.waitFor({ state: 'hidden' });
+            await expectFocus(trigger);
+            if (id === 'popover') {
+              await page.keyboard.press('Enter');
+              await overlay.waitFor();
+              await page.keyboard.press('Tab');
+              await overlay.waitFor({ state: 'hidden' });
+              await expectFocus(buttonIn(preview, 'tooltip'));
+              await page.keyboard.press('Escape');
+              await closedTooltip(page);
+            }
+          }
+        }
+
+        const toast = portal.locator('.ac-ui-toast');
+        const show = buttonIn(preview, 'toast');
+        await tabTo(page, show);
+        await page.keyboard.press('Enter');
+        await toast.waitFor();
+        await expectFocus(show);
+        await portal
+          .getByRole('status')
+          .filter({ hasText: 'Sample saved.' })
+          .waitFor();
+        await assertOverlayStyle(toast, theme, density);
+        await audit(
+          page,
+          [scheme, density, theme, 'toast/open'].join('/'),
+          toast,
+        );
+        await page.keyboard.press('Escape');
+        await toast.waitFor({ state: 'hidden' });
+        await expectFocus(show);
+      }
+    } finally {
+      await page.close();
+    }
+  },
+  90_000,
+);
+
+async function centeredToast(preview: Locator, toast: Locator) {
+  const area = await preview
+    .locator('[data-preview-content]')
+    .evaluate((el) => {
+      const pane = el.getBoundingClientRect();
+      const clip = el.closest('.ui-lab-scroll')!;
+      const region = clip.getBoundingClientRect();
+      const x = region.left + clip.clientLeft;
+      const y = region.top + clip.clientTop;
+      return {
+        left: Math.max(pane.left, x, 0),
+        right: Math.min(pane.right, x + clip.clientWidth, innerWidth),
+        top: Math.max(pane.top, y, 0),
+        bottom: Math.min(pane.bottom, y + clip.clientHeight, innerHeight),
+      };
+    });
+  const rect = await toast.boundingBox();
+  if (!rect) return false;
+  return (
+    Math.abs(rect.x + rect.width / 2 - (area.left + area.right) / 2) <= 1 &&
+    Math.abs(area.bottom - (rect.y + rect.height) - 8) <= 1 &&
+    rect.x >= area.left - 0.5 &&
+    rect.x + rect.width <= area.right + 0.5 &&
+    rect.y >= area.top
+  );
+}
+
+test.each([1280, 680])(
+  'toast geometry tracks the clipped preview at %ipx',
+  async (width) => {
+    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    page.setDefaultTimeout(4000);
+    try {
+      await page.goto(url);
+      const scroller = page.getByRole('region', {
+        name: 'Light and dark comparison',
+      });
+      const allToasts = page.locator('.ac-ui-toast');
+      for (const theme of previews) {
+        const preview = previewFor(page, theme);
+        const show = buttonIn(preview, 'toast');
+        const toast = portalFor(page, theme).locator('.ac-ui-toast');
+        await show.focus();
+        if (width === 680)
+          await scroller.evaluate((el) => {
+            el.scrollLeft = 24;
+          });
+        await page.keyboard.press('Enter');
+        await toast.waitFor();
+        await expectFocus(show);
+        expect(await allToasts.count()).toBe(1);
+        expect(
+          await toast.evaluate((el) => getComputedStyle(el).colorScheme),
+        ).toBe(theme);
+        await expect.poll(() => centeredToast(preview, toast)).toBe(true);
+        const before = (await toast.boundingBox())!;
+        await page.setViewportSize({ width, height: 740 });
+        await expect.poll(() => centeredToast(preview, toast)).toBe(true);
+        expect((await toast.boundingBox())?.y).toBeLessThan(before.y);
+        await page.setViewportSize({ width, height: 800 });
+        if (width === 680) {
+          await scroller.evaluate((el) => {
+            el.scrollLeft += 12;
+          });
+          await expect.poll(() => centeredToast(preview, toast)).toBe(true);
+        }
+      }
+      await page.setViewportSize({ width: 320, height: 800 });
+      await scroller.evaluate((el) => {
+        el.scrollLeft = 0;
+      });
+      await allToasts.waitFor({ state: 'hidden' });
+    } finally {
+      await page.close();
+    }
+  },
+  30_000,
+);
+
+test.each([1280, 900, 680])(
+  'both preview alignment edges at %ipx',
+  async (width) => {
+    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    page.setDefaultTimeout(4000);
+    try {
+      await page.goto(url);
+      for (const density of ['compact', 'regular']) {
+        await page.getByLabel('Density').selectOption(density);
+        for (const theme of previews) {
+          const preview = previewFor(page, theme);
+          expect(
+            await preview.evaluate((el) => {
+              const origin = el.getBoundingClientRect().left;
+              return [
+                '.ui-lab-gallery > h3',
+                '[data-specimen="form-base"] label',
+                '.ac-ui-row',
+                '.ac-ui-card',
+              ].map((selector) =>
+                Math.round(
+                  el.querySelector(selector)!.getBoundingClientRect().left -
+                    origin,
+                ),
+              );
+            }),
+          ).toEqual([16, 16, 8, 8]);
+          expect(
+            await preview.evaluate((el) => {
+              const fields = Array.from(
+                el.querySelectorAll(
+                  '[data-specimen^="form-"] label, [data-specimen^="form-"] input',
+                ),
+              );
+              return (
+                new Set(
+                  fields
+                    .filter((node) => node.tagName === 'LABEL')
+                    .map((node) => node.getBoundingClientRect().left),
+                ).size === 1 &&
+                new Set(
+                  fields
+                    .filter((node) => node.tagName === 'INPUT')
+                    .map((node) => node.getBoundingClientRect().left),
+                ).size === 1
+              );
+            }),
+          ).toBe(true);
+        }
+        expect(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth === innerWidth,
+          ),
+        ).toBe(true);
+      }
+    } finally {
+      await page.close();
+    }
+  },
+);

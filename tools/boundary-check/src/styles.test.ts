@@ -59,7 +59,48 @@ test.each([
     );
 });
 
-test('the Mac stylesheet target and the client-app boundary use the real CSS checker', () => {
+test.each([
+  [
+    'raw color',
+    'const c = "#aabbee"; export const sample = <span color={c} />;',
+    1,
+  ],
+  ['palette variable', 'export const sample = "var(--palette-mauve)";', 1],
+  [
+    'palette import',
+    'import "../tokens/shipped.ts"; export const sample = null;',
+    1,
+  ],
+  ['semantic role', 'export const sample = "var(--color-accent-text)";', 0],
+] as const)(
+  'UI component lint evaluates %s through the ESLint config',
+  (name, source, status) => {
+    const result = spawnSync(
+      process.execPath,
+      [
+        eslint,
+        '--stdin',
+        '--stdin-filename',
+        'src/components/style-policy-fixture.tsx',
+        '--format',
+        'json',
+      ],
+      { cwd: join(root, 'packages/ui'), input: source, encoding: 'utf8' },
+    );
+    expect(result.error).toBeUndefined();
+    expect(result.status, result.stderr).toBe(status);
+    const [{ messages }] = JSON.parse(result.stdout);
+    if (status === 0) expect(messages).toEqual([]);
+    else
+      expect(messages).toContainEqual(
+        expect.objectContaining({
+          ruleId: name === 'palette import' ? 'no-restricted-imports' : rule,
+        }),
+      );
+  },
+);
+
+test('the UI and Mac stylesheet targets and the client-app boundary use the real CSS checker', () => {
   const script = join(root, 'tools/style-policy/check-stylesheets.mjs');
   const production = spawnSync(process.execPath, [script], {
     cwd: root,
@@ -70,6 +111,31 @@ test('the Mac stylesheet target and the client-app boundary use the real CSS che
   const fixtures = [
     ['apps/mac/src/fixture.css', 'body {color: #abc;}', 'mac-import-only'],
     ['apps/mac/src/fixture.css', '@import "@accomplice/ui/base.css";', ''],
+    [
+      'apps/mac/src/fixture.css',
+      '@import "@accomplice/ui/components.css";',
+      '',
+    ],
+    [
+      'packages/ui/styles/components.css',
+      'a { color: #abc; }',
+      'ui-semantic-color',
+    ],
+    [
+      'packages/ui/styles/components.css',
+      'a { border-color: var(--palette-mauve, currentColor); }',
+      'ui-semantic-color',
+    ],
+    [
+      'packages/ui/styles/components.css',
+      'a { background: var(--color-latte-mauve); }',
+      'ui-semantic-color',
+    ],
+    [
+      'packages/ui/styles/components.css',
+      'a { background: var(--color-bg); color: var(--color-text); }',
+      '',
+    ],
     [
       'apps/service/src/fixture.css',
       '@import url("@accomplice/ui/theme.css");',

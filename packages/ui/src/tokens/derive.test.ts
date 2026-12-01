@@ -37,11 +37,18 @@ const backgrounds = [
 ] as const;
 const required = {
   text: backgrounds,
+  bg: ['text'],
   'text-muted': backgrounds,
-  'accent-text': ['bg', 'accent-tint', 'accent-tint-strong'],
-  'ok-text': ['bg', 'ok-tint'],
-  'warn-text': ['bg', 'warn-tint'],
-  'danger-text': ['bg', 'danger-tint'],
+  'accent-text': [
+    'bg',
+    'bg-sunken',
+    'bg-deep',
+    'accent-tint',
+    'accent-tint-strong',
+  ],
+  'ok-text': ['bg', 'bg-sunken', 'bg-deep', 'ok-tint'],
+  'warn-text': ['bg', 'bg-sunken', 'bg-deep', 'warn-tint'],
+  'danger-text': ['bg', 'bg-sunken', 'bg-deep', 'danger-tint'],
   'on-accent': ['accent'],
   accent: backgrounds,
   'border-control': backgrounds,

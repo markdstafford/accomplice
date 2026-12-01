@@ -18,7 +18,7 @@
   font-size: var(--text-ui-title);
 }
 
-.ui-lab :is(h2, h3) {
+.ui-lab :is(h2, h3:not(.ac-ui-section-label)) {
   font-size: var(--text-ui-heading);
 }
 
@@ -26,11 +26,11 @@
   font-weight: var(--font-weight-ui-semibold);
 }
 
-.ui-lab :is(h2, h3) {
+.ui-lab :is(h2, h3:not(.ac-ui-section-label)) {
   margin-block-end: var(--spacing-ui-2);
 }
 
-.ui-lab h3 {
+.ui-lab h3:not(.ac-ui-section-label) {
   margin-block-start: var(--spacing-ui-6);
 }
 
@@ -104,20 +104,21 @@
 }
 
 .ui-lab-scroll {
-  margin-inline: calc(-1 * var(--spacing-ui-2));
+  position: relative;
+  margin-inline: calc(-1 * var(--spacing-ui-4));
   overflow: auto;
   border-radius: var(--radius-ui-panel);
 }
 
 .ui-lab-columns {
   display: grid;
-  grid-template-columns: repeat(2, minmax(var(--ui-chat-column-size), 1fr));
+  grid-template-columns: repeat(2, minmax(var(--ui-dialog-size), 1fr));
   gap: var(--spacing-ui-2);
 }
 
 .ui-lab-preview {
   min-width: 0;
-  padding: var(--spacing-ui-3) var(--spacing-ui-2);
+  padding: var(--spacing-ui-3) var(--spacing-ui-4);
   border-radius: var(--radius-ui-panel);
   background: var(--color-bg);
   color: var(--color-text);
@@ -339,4 +340,50 @@
   .ui-lab input:checked::before {
     display: none;
   }
+}
+
+.ui-lab-gallery {
+  display: grid;
+  gap: var(--spacing-ui-3);
+  padding-block: var(--spacing-ui-3);
+}
+
+.ui-lab-gallery > .ac-ui-section-label:not(:first-child) {
+  margin-block-start: var(--spacing-ui-4);
+}
+
+.ui-lab-action-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--spacing-ui-3) var(--spacing-ui-2);
+}
+
+.ui-lab-specimen {
+  min-width: 0;
+}
+
+.ui-lab-specimen .ui-lab-specimen-label {
+  margin-block-end: var(--spacing-ui-1);
+  color: var(--color-text-muted);
+  font-size: var(--text-ui-caption);
+}
+
+.ui-lab-fill {
+  margin-inline: calc(-1 * var(--spacing-ui-2));
+}
+
+.ui-lab-fill .ui-lab-specimen-label {
+  margin-inline: var(--spacing-ui-2);
+}
+
+.ui-lab-specimen[data-specimen^='form-'] label {
+  white-space: nowrap;
+}
+
+.ui-lab [data-overlay-scope] {
+  color: var(--color-text);
+}
+
+.ui-lab [data-overlay-scope] .ac-ui-toast-viewport:not([data-placed]) {
+  visibility: hidden;
 }

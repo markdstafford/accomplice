@@ -10,7 +10,7 @@ const surfaces = [
   'danger-tint',
 ] as const;
 export type Surface = (typeof surfaces)[number];
-export type Foreground =
+export type DerivedForeground =
   | 'text'
   | 'text-muted'
   | 'accent-text'
@@ -21,9 +21,10 @@ export type Foreground =
   | 'accent'
   | 'border-control'
   | 'ring';
+export type Foreground = DerivedForeground | 'bg';
 export type Pairing = Readonly<{
   foreground: Foreground;
-  background: Surface | 'accent';
+  background: Surface | 'accent' | 'text';
   minimum: 4.5 | 3;
 }>;
 export type ColorRole = Surface | Foreground | 'border' | 'border-strong';
@@ -37,11 +38,18 @@ const against = (
 
 export const pairings: readonly Pairing[] = [
   ...against('text', 4.5, surfaces),
+  ...against('bg', 4.5, ['text']),
   ...against('text-muted', 4.5, surfaces),
-  ...against('accent-text', 4.5, ['bg', 'accent-tint', 'accent-tint-strong']),
-  ...against('ok-text', 4.5, ['bg', 'ok-tint']),
-  ...against('warn-text', 4.5, ['bg', 'warn-tint']),
-  ...against('danger-text', 4.5, ['bg', 'danger-tint']),
+  ...against('accent-text', 4.5, [
+    'bg',
+    'bg-sunken',
+    'bg-deep',
+    'accent-tint',
+    'accent-tint-strong',
+  ]),
+  ...against('ok-text', 4.5, ['bg', 'bg-sunken', 'bg-deep', 'ok-tint']),
+  ...against('warn-text', 4.5, ['bg', 'bg-sunken', 'bg-deep', 'warn-tint']),
+  ...against('danger-text', 4.5, ['bg', 'bg-sunken', 'bg-deep', 'danger-tint']),
   ...against('on-accent', 4.5, ['accent']),
   ...against('accent', 3, surfaces),
   ...against('border-control', 3, surfaces),

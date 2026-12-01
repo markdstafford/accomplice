@@ -1,5 +1,70 @@
 # Design system build verification
 
+## Shared component baseline (#48)
+
+### Build and host evidence
+
+- **Pass:** UI, Mac, and policy build/lint/typecheck targets run with the installed dependencies.
+  All 46 non-browser UI tests, 81 Mac tests, and 39 policy tests pass. Mac's web release guards
+  exclude the gallery and lab shortcut from production and debug-mode web assets. The Mac-host
+  DOM test runs three Escapes and observes focus return to the app.
+- **Pass (diagnostic):** pinned Chromium loaded the standalone build through routed assets. The
+  independent inventory, keyboard and focus checks passed in both themes and densities. Axe found
+  no violations in the full resting page or active overlay subtrees in the four surrounding
+  theme/density cases. Toast geometry and reduced motion checks passed, including scrolling,
+  resize, dismissal, and replacement.
+- **Unrun:** the normal loopback Playwright target and interactive standalone smoke are blocked by
+  `listen EPERM 127.0.0.1` in this sandbox. Common checks still uses the Vite loopback harness,
+  not the routed-build diagnostic.
+- **Unrun:** native `mac:dev` with the service stopped, packaged shortcut, and Rust checks. The
+  Mac-host DOM test and release guards do not replace these checks in the native WebView.
+- **Unrun:** frozen install on the pinned toolchain. This sandbox has Node 24.22.3 rather than
+  26.13.1 and rejects pnpm's store operation lock even with the local pnpm 12.23.0 executable.
+- **Implementation gap:** the cache and sandbox registry access do not provide
+  `@radix-ui/react-toggle` or `@radix-ui/react-toggle-group`. The current icon toggle uses a
+  native pressed button, and segments use the installed Radix Radio Group, with single-choice
+  state and arrow navigation. Replace those internals with the specified primitives once the
+  eligible integrity-checked pins are available.
+
+### Standalone layout evidence
+
+Rounded CSS pixel measurements; offsets are relative to each preview's outer edge.
+
+| Viewport | Density | Light heading / form label / row / card | Dark heading / form label / row / card | Visual row review |
+| --- | --- | --- | --- | --- |
+| 1280×800 | compact, regular | 16 / 16 / 8 / 8 | 16 / 16 / 8 / 8 | Pass: text aligns; selection and focus are separate. |
+| 900×800 | compact, regular | 16 / 16 / 8 / 8 | 16 / 16 / 8 / 8 | Pass: state text truncates without covering chips or time. |
+| 680×800 | compact, regular | 16 / 16 / 8 / 8 | 16 / 16 / 8 / 8 | Pass: fills keep their edges; the comparison, not the page, scrolls. |
+
+Measurements and row screenshots came from the standalone build in Chromium. The first preview
+heading aligns with the toolbar at 16px. Full manual Tab/Shift+Tab flow, manual hover and press
+review, and manual inspection of every overlay after scrolling: **unrun**. The browser suite
+exercises those state transitions independently, including toast geometry at 1280px and 680px.
+
+### Component dependency pins
+
+Cached npm metadata records stable release dates and the matching integrity entries. Selection was
+2026-12-01 05:42 UTC (November 30 local time), with a two-week cutoff of
+2026-11-17 05:42 UTC. Lucide 1.74.0 was published at 06:12 UTC that day, after the cutoff.
+
+| Direct dependency | Exact pin | Release date (UTC) |
+| --- | --- | --- |
+| `@radix-ui/react-checkbox` | 1.4.1 | 2026-10-12 |
+| `@radix-ui/react-context-menu` | 2.4.1 | 2026-10-12 |
+| `@radix-ui/react-dropdown-menu` | 2.2.1 | 2026-10-12 |
+| `@radix-ui/react-popover` | 1.3.1 | 2026-10-12 |
+| `@radix-ui/react-radio-group` | 1.5.1 | 2026-10-12 |
+| `@radix-ui/react-select` | 2.4.1 | 2026-10-12 |
+| `@radix-ui/react-switch` | 1.4.1 | 2026-10-12 |
+| `@radix-ui/react-toast` | 1.3.1 | 2026-10-12 |
+| `@radix-ui/react-tooltip` | 1.4.1 | 2026-10-12 |
+| `lucide-react` | 1.73.0 | 2026-11-14 |
+
+Dialog 1.3.1 (2026-10-12) reuses the existing workspace pin. Each of these was the newest
+eligible stable version in the cached registry metadata.
+
+## Token library baseline (#47)
+
 ## Local evidence
 
 - The orchestrator verified a fresh clone with `pnpm install --frozen-lockfile --offline` at

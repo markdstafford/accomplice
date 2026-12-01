@@ -1,0 +1,218 @@
+import * as DialogPrimitive from '@radix-ui/react-dialog';
+import * as PopoverPrimitive from '@radix-ui/react-popover';
+import * as TooltipPrimitive from '@radix-ui/react-tooltip';
+import { createContext, useContext, useRef, useState } from 'react';
+import type { KeyboardEvent, ReactElement, ReactNode } from 'react';
+import { Keys } from './keys.tsx';
+import type { KeyHint } from './keys.tsx';
+
+const PortalTarget = createContext<HTMLElement | null | undefined>(undefined);
+
+/** The target owns this scope's tokens and must be inside any enclosing modal. */
+export function OverlayScope({
+  target,
+  children,
+}: {
+  target: HTMLElement | null;
+  children: ReactNode;
+}) {
+  return (
+    <PortalTarget.Provider value={target}>{children}</PortalTarget.Provider>
+  );
+}
+
+export function useOverlayTarget() {
+  const target = useContext(PortalTarget);
+  if (target === undefined)
+    throw new Error('Shared overlays require an OverlayScope');
+  return target;
+}
+
+export type OverlayProps = {
+  trigger: ReactElement;
+  title: string;
+  description?: string | undefined;
+  children: ReactNode;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+};
+
+export function Dialog({
+  trigger,
+  title,
+  description,
+  children,
+  open,
+  onOpenChange,
+}: OverlayProps) {
+  const target = useOverlayTarget();
+  return (
+    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+      <DialogPrimitive.Trigger asChild>{trigger}</DialogPrimitive.Trigger>
+      {target && (
+        <DialogPrimitive.Portal container={target}>
+          <DialogPrimitive.Overlay className="ac-ui-scrim" />
+          <DialogBody title={title} description={description}>
+            {children}
+          </DialogBody>
+        </DialogPrimitive.Portal>
+      )}
+    </DialogPrimitive.Root>
+  );
+}
+
+function DialogBody({
+  title,
+  description,
+  children,
+}: Pick<OverlayProps, 'title' | 'description' | 'children'>) {
+  // Using the content itself as the nested target keeps portalled focus and
+  // accessibility inside this modal without putting fixed content in its scroller.
+  const [content, setContent] = useState<HTMLDivElement | null>(null);
+  const descriptionProps = description ? {} : { 'aria-describedby': undefined };
+  return (
+    <DialogPrimitive.Content
+      ref={setContent}
+      className="ac-ui-overlay ac-ui-dialog"
+      aria-modal="true"
+      {...descriptionProps}
+    >
+      <div className="ac-ui-dialog-body">
+        <DialogPrimitive.Title className="ac-ui-overlay-title">
+          {title}
+        </DialogPrimitive.Title>
+        {description && (
+          <DialogPrimitive.Description>
+            {description}
+          </DialogPrimitive.Description>
+        )}
+        <OverlayScope target={content}>{children}</OverlayScope>
+        <DialogPrimitive.Close
+          className="ac-ui-button"
+          data-variant="secondary"
+        >
+          Close dialog
+        </DialogPrimitive.Close>
+      </div>
+    </DialogPrimitive.Content>
+  );
+}
+
+export function Popover({
+  trigger,
+  title,
+  description,
+  children,
+  open,
+  onOpenChange,
+}: OverlayProps) {
+  const target = useOverlayTarget();
+  const origin = useRef<HTMLButtonElement>(null);
+  const [internalOpen, setOpen] = useState(false);
+  function change(next: boolean) {
+    if (open === undefined) setOpen(next);
+    onOpenChange?.(next);
+  }
+  function letTabLeave(event: KeyboardEvent<HTMLElement>) {
+    if (
+      event.key !== 'Tab' ||
+      event.altKey ||
+      event.ctrlKey ||
+      event.metaKey ||
+      !event.currentTarget.contains(event.target as Node)
+    )
+      return;
+    // Radix loops even for a non-modal popover. At the boundary, let Tab
+    // continue from the trigger, not from the portal's physical DOM order.
+    const candidates = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>(
+        'a[href], button, input, select, textarea, [tabindex], [contenteditable="true"]',
+      ),
+    ).filter(
+      (element) =>
+        element.tabIndex >= 0 &&
+        !element.matches(':disabled') &&
+        !element.closest('[inert], [aria-hidden="true"]') &&
+        element.getClientRects().length > 0 &&
+        getComputedStyle(element).visibility === 'visible',
+    );
+    const edge = event.shiftKey ? candidates[0] : candidates.at(-1);
+    if (edge && edge !== document.activeElement) return;
+    if (!origin.current?.isConnected) return;
+    event.stopPropagation();
+    origin.current.focus({ preventScroll: true });
+    change(false);
+  }
+  return (
+    <PopoverPrimitive.Root
+      open={open ?? internalOpen}
+      onOpenChange={change}
+      modal={false}
+    >
+      <PopoverPrimitive.Trigger asChild ref={origin}>
+        {trigger}
+      </PopoverPrimitive.Trigger>
+      {target && (
+        <PopoverPrimitive.Portal container={target}>
+          <PopoverPrimitive.Content
+            onKeyDownCapture={letTabLeave}
+            className="ac-ui-overlay ac-ui-popover"
+            sideOffset={8}
+            collisionPadding={8}
+          >
+            <PopoverPrimitive.Title>
+              <strong>{title}</strong>
+            </PopoverPrimitive.Title>
+            {description && (
+              <PopoverPrimitive.Description>
+                {description}
+              </PopoverPrimitive.Description>
+            )}
+            {children}
+          </PopoverPrimitive.Content>
+        </PopoverPrimitive.Portal>
+      )}
+    </PopoverPrimitive.Root>
+  );
+}
+
+export function Tooltip({
+  trigger,
+  label,
+  hint,
+}: {
+  trigger: ReactElement;
+  label: string;
+  hint?: KeyHint | undefined;
+}) {
+  const target = useOverlayTarget();
+  const [open, setOpen] = useState(false);
+  return (
+    <TooltipPrimitive.Provider>
+      <TooltipPrimitive.Root open={open} onOpenChange={setOpen}>
+        <TooltipPrimitive.Trigger
+          asChild
+          onPointerEnter={(event) => {
+            // A fresh pointer entry must open even after a keyboard action changed
+            // the trigger label while it was focused.
+            if (event.pointerType !== 'touch') setOpen(true);
+          }}
+        >
+          {trigger}
+        </TooltipPrimitive.Trigger>
+        {target && (
+          <TooltipPrimitive.Portal container={target}>
+            <TooltipPrimitive.Content
+              className="ac-ui-overlay ac-ui-tooltip"
+              sideOffset={8}
+              collisionPadding={8}
+            >
+              <span>{label}</span>
+              {hint && <Keys hint={hint} />}
+            </TooltipPrimitive.Content>
+          </TooltipPrimitive.Portal>
+        )}
+      </TooltipPrimitive.Root>
+    </TooltipPrimitive.Provider>
+  );
+}

@@ -1,4 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  readFileSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Sqlite from 'better-sqlite3';
@@ -157,4 +164,49 @@ test('batched before-commit writes see the final transaction and roll back toget
   ).toThrow('batch failed');
   expect(after).toBe(false);
   expect(db.read((r) => r.all(sql`SELECT id FROM example`))).toEqual([]);
+});
+
+test('the maintenance usage migration retains job usage and rejects inconsistent identities', () => {
+  const migrations = new URL('../migrations/', import.meta.url);
+  const journal = JSON.parse(
+    readFileSync(new URL('meta/_journal.json', migrations), 'utf8'),
+  ) as {
+    entries: { idx: number; tag: string }[];
+  };
+  journal.entries = journal.entries.filter(({ idx }) => idx < 15);
+  mkdirSync(join(dir, 'meta'));
+  writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify(journal));
+  for (const { tag } of journal.entries)
+    copyFileSync(new URL(tag + '.sql', migrations), join(dir, tag + '.sql'));
+  db.migrate(dir);
+  db.transaction(({ db: tx }) =>
+    tx.run(sql`INSERT INTO ai_usage
+    (id, job_id, attempt_id, task, profile_revision_id, endpoint_id, started_at_ms, finished_at_ms,
+     outcome, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_kind, amount_millionths, currency)
+     VALUES ('prior', 5, 'attempt', 'grouping-judge', 'fast:1', 'anthropic-default', 5, 7,
+       'success', 11, 12, 13, 14, 'reported', 15, 'USD')`),
+  );
+  const sortedUsage = () =>
+    db.readCommitted((r) =>
+      r.all(sql`SELECT * FROM ai_usage ORDER BY started_at_ms`),
+    );
+  const prior = sortedUsage()[0];
+  expect(() => db.assertCurrentSchema()).toThrow(
+    'Incompatible installation schema',
+  );
+  db.migrate();
+  expect(() => db.assertCurrentSchema()).not.toThrow();
+  expect(sortedUsage()).toEqual([
+    { ...(prior as object), attempt_kind: 'job' },
+  ]);
+  const insert = (jobId: number | null, kind: string) =>
+    db.transaction(({ db: tx }) =>
+      tx.run(sql`
+    INSERT INTO ai_usage (id, job_id, attempt_id, attempt_kind, task, profile_revision_id, started_at_ms, outcome, cost_kind)
+    VALUES ('maintenance', ${jobId}, 'opaque', ${kind}, 'grouping-judge', 'fast:1', 14, 'started', 'unknown')`),
+    );
+  expect(() => insert(null, 'job')).toThrow();
+  expect(() => insert(5, 'maintenance')).toThrow();
+  expect(() => insert(null, 'maintenance')).not.toThrow();
+  expect(sortedUsage()).toHaveLength(2);
 });

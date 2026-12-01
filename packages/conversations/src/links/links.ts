@@ -63,19 +63,13 @@ function readable(
     )
   );
 }
-function citation(
-  db: ReadDatabase,
-  from: Anchor,
-  to: Anchor,
-): string | undefined {
+export function slackTarget(db: ReadDatabase, to: Anchor): string | undefined {
   const source = readSlackSource(db);
-  if (!source || source.id !== to.sourceId || from.sourceId !== to.sourceId)
-    return;
+  if (!source || source.id !== to.sourceId) return;
   const domain = source.identity.workspaceDomain
     .toLowerCase()
     .replace(/\.slack\.com$/, '');
-  const identity = `${domain}.slack.com/${to.placeId}/${to.timestamp}`;
-  return cites(db, from.id, identity) ? identity : undefined;
+  return `${domain}.slack.com/${to.placeId}/${to.timestamp}`;
 }
 function cites(db: ReadDatabase, id: string, citation: string): boolean {
   return !!db
@@ -90,12 +84,24 @@ function cites(db: ReadDatabase, id: string, citation: string): boolean {
     )
     .get();
 }
-function putProof(tx: DatabaseTransaction, id: string, proof: Proof): void {
+function putProof(
+  tx: DatabaseTransaction,
+  id: string,
+  proof: Proof,
+  offset = 0,
+  exact = false,
+): void {
   for (const [bundle, items] of proof.entries())
     for (const evidence of items)
       tx.db
         .insert(conversationLinkEvidence)
-        .values({ linkId: id, bundle, ref: evidence.materialRef, evidence })
+        .values({
+          linkId: id,
+          bundle: offset + bundle,
+          ref: evidence.materialRef,
+          evidence,
+          exact,
+        })
         .run();
 }
 
@@ -105,6 +111,7 @@ export function createLink(
   input: LinkInput,
   viewer: string,
   now: number,
+  owned?: { judgment?: string; disclose: readonly string[] },
 ): string {
   const { kind } = input;
   if (kind !== 'related' && kind !== 'mentioned_in')
@@ -118,10 +125,20 @@ export function createLink(
   const b = stored(tx.db, to);
   if (!readable(tx.db, a, viewer) || !readable(tx.db, b, viewer))
     throw new InvalidConversationOperation();
-  const claim = kind === 'mentioned_in' ? citation(tx.db, a, b) : undefined;
+  const target =
+    kind === 'mentioned_in' && a.sourceId === b.sourceId
+      ? slackTarget(tx.db, b)
+      : undefined;
+  const claim = target && cites(tx.db, from, target) ? target : undefined;
   if (kind === 'mentioned_in' && !claim)
     throw new InvalidConversationOperation();
-  const proof = admitProof(tx, properties, viewer, input.bundles);
+  const proof = admitProof(
+    tx,
+    properties,
+    viewer,
+    input.bundles,
+    owned?.disclose,
+  );
   if (claim)
     for (const items of proof)
       if (!items.some((ref) => ref.materialRef === messageRef(from)))
@@ -137,7 +154,7 @@ export function createLink(
       ),
     )
     .get();
-  if (prior && prior.closed === null) return prior.id;
+  if (prior && prior.closed === null && !owned) return prior.id;
   const id = prior?.id ?? randomUUID();
   const op = recordOperation(
     tx,
@@ -147,7 +164,13 @@ export function createLink(
     [id],
     {},
     proof.flat(),
+    owned?.judgment,
   );
+  if (prior?.closed === null) {
+    const offset = nextBundle(tx.db, id);
+    putProof(tx, id, proof, offset, true);
+    return JSON.stringify([id, offset]);
+  }
   if (prior)
     tx.db
       .update(conversationLinks)
@@ -166,8 +189,8 @@ export function createLink(
         citation: claim ?? null,
       })
       .run();
-  putProof(tx, id, proof);
-  return id;
+  putProof(tx, id, proof, 0, !!owned);
+  return owned ? JSON.stringify([id, 0]) : id;
 }
 
 function getProof(db: ReadDatabase, id: string) {
@@ -208,82 +231,121 @@ export function maintainLinks(
     )
     .all();
   for (const link of candidates) {
-    let proof = getProof(db, link.id);
-    const prior = proof;
-    const unavailable = message.sourceVersion.kind === 'inferred-deleted';
-    if (unavailable) continue; // An access gap is not evidence that a citation was removed.
-    if (
-      (message.deleted &&
-        (link.from === message.id || link.to === message.id)) ||
-      (link.citation &&
-        link.from === message.id &&
-        !cites(db, link.from, link.citation))
-    )
-      proof = [];
-    else if (message.deleted)
-      proof = proof.filter((bundle) =>
-        bundle.every((item) => item.materialRef !== ref),
-      );
-    else
-      proof = proof.map((bundle) =>
-        bundle.map((item) =>
-          item.materialRef === ref
-            ? {
-                materialRef: item.materialRef,
-                observedVersion: message.materialVersion,
-                accessEpoch: item.accessEpoch,
-              }
-            : item,
+    if (message.sourceVersion.kind === 'inferred-deleted') continue;
+    const entries = tx.db
+      .select()
+      .from(conversationLinkEvidence)
+      .where(
+        and(
+          eq(conversationLinkEvidence.linkId, link.id),
+          eq(conversationLinkEvidence.exact, false),
         ),
-      );
-    if (JSON.stringify(prior) === JSON.stringify(proof)) continue;
-    replaceProof(tx, link.id, proof, now);
+      )
+      .all();
+    for (const bundle of new Set(entries.map((row) => row.bundle))) {
+      const items = entries.filter((row) => row.bundle === bundle);
+      if (
+        (message.deleted &&
+          (link.from === message.id ||
+            link.to === message.id ||
+            items.some((item) => item.ref === ref))) ||
+        (link.citation &&
+          link.from === message.id &&
+          !cites(db, link.from, link.citation))
+      ) {
+        retireBundle(tx, link.id, bundle, now);
+      } else
+        for (const item of items)
+          if (
+            item.ref === ref &&
+            item.evidence.observedVersion !== message.materialVersion
+          )
+            db.update(conversationLinkEvidence)
+              .set({
+                evidence: {
+                  ...item.evidence,
+                  observedVersion: message.materialVersion,
+                },
+              })
+              .where(
+                and(
+                  eq(conversationLinkEvidence.linkId, link.id),
+                  eq(conversationLinkEvidence.bundle, bundle),
+                  eq(conversationLinkEvidence.ref, ref),
+                ),
+              )
+              .run();
+    }
   }
 }
 
-function replaceProof(
+function nextBundle(db: ReadDatabase, id: string) {
+  const rows = db
+    .select({ bundle: conversationLinkEvidence.bundle })
+    .from(conversationLinkEvidence)
+    .where(eq(conversationLinkEvidence.linkId, id))
+    .all();
+  return rows.reduce((max, r) => Math.max(max, r.bundle + 1), 0);
+}
+function retireBundle(
   tx: DatabaseTransaction,
   id: string,
-  proof: Proof,
+  bundle: number,
   now: number,
-): void {
-  const db = tx.db;
+) {
+  const removed = tx.db
+    .delete(conversationLinkEvidence)
+    .where(
+      and(
+        eq(conversationLinkEvidence.linkId, id),
+        eq(conversationLinkEvidence.bundle, bundle),
+      ),
+    )
+    .run();
+  if (!removed.changes) return;
+  const left = getProof(tx.db, id);
   const op = recordOperation(
     tx,
     'link',
-    proof.length ? 'proof-revised' : 'last-support-removed',
+    left.length ? 'proof-revised' : 'last-support-removed',
     now,
     [id],
     {},
-    proof.flat(),
   );
-  db.delete(conversationLinkEvidence)
-    .where(eq(conversationLinkEvidence.linkId, id))
-    .run();
-  if (proof.length) putProof(tx, id, proof);
-  else
-    db.update(conversationLinks)
+  if (!left.length)
+    tx.db
+      .update(conversationLinks)
       .set({ closed: op.sequence })
       .where(eq(conversationLinks.id, id))
       .run();
 }
-
+export function retireOwnedLink(
+  tx: DatabaseTransaction,
+  owned: string,
+  now: number,
+) {
+  const [id, bundle] = JSON.parse(owned) as [string, number];
+  retireBundle(tx, id, bundle, now);
+}
 export function retireLinkProof(
   tx: DatabaseTransaction,
   ref: string,
   now: number,
-): void {
-  const ids = tx.db
-    .selectDistinct({ id: conversationLinkEvidence.linkId })
+) {
+  const rows = tx.db
+    .selectDistinct({
+      id: conversationLinkEvidence.linkId,
+      bundle: conversationLinkEvidence.bundle,
+    })
     .from(conversationLinkEvidence)
-    .where(eq(conversationLinkEvidence.ref, ref))
+    .where(
+      and(
+        eq(conversationLinkEvidence.ref, ref),
+        eq(conversationLinkEvidence.exact, false),
+      ),
+    )
     .all();
-  for (const { id } of ids) {
-    const proof = getProof(tx.db, id).filter((bundle) =>
-      bundle.every((item) => item.materialRef !== ref),
-    );
-    replaceProof(tx, id, proof, now);
-  }
+  for (const { id, bundle } of rows) retireBundle(tx, id, bundle, now);
 }
 
 export function visibleLinks(
@@ -333,12 +395,16 @@ export function visibleLinks(
     const support = new Map<string, MaterialEvidence>();
     for (const bundle of getProof(db, link.id)) {
       const admitted: MaterialEvidence[] = [];
+      let complete = true;
       for (const item of bundle) {
         const proof = captureProof(tx, properties, viewer, item);
-        if (!proof) break;
-        admitted.push(proof);
+        if (!proof) {
+          complete = false;
+          break;
+        }
+        if (item.disclose !== false) admitted.push(proof);
       }
-      if (admitted.length === bundle.length)
+      if (complete)
         for (const item of admitted) support.set(item.materialRef, item);
     }
     if (support.size)

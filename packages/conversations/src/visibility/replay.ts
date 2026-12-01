@@ -11,6 +11,11 @@ import {
   continueIdentities,
   type Identity,
 } from '../identity/components.js';
+import { connectEdge } from '../identity/grouping.js';
+import {
+  readMaterialEvidence,
+  PropertyAccessError,
+} from '@accomplice/properties';
 import { messageIdOf, messageRef } from '../identity/proof.js';
 import type { Operation } from '../identity/storage.js';
 import {
@@ -28,13 +33,14 @@ import {
   placeKey,
   type Neighborhood,
 } from '../units/partition.js';
-import { structuralParts } from '../units/boundaries.js';
+import { structuralParts, retainCuts } from '../units/boundaries.js';
 import type {
   Delta,
   Edge,
   Gate,
   GateReading,
   MessageFact,
+  ModelCut,
   ReplayBasis,
   SupportFact,
   VisibleFact,
@@ -46,6 +52,7 @@ interface Facts {
   byPlace: Map<string, Set<string>>;
   neighborhoods: Map<string, Neighborhood>;
   edges: Map<string, Edge>;
+  cuts: Map<string, ModelCut>;
   proofRefs: Set<string>;
   access: Map<string, boolean>;
   gates: Map<string, Gate>;
@@ -59,6 +66,7 @@ const empty = (): Facts => ({
   proofs: new Map(),
   neighborhoods: new Map(),
   edges: new Map(),
+  cuts: new Map(),
   proofRefs: new Set(),
   access: new Map(),
   gates: new Map(),
@@ -80,6 +88,12 @@ function apply(state: Facts, delta: Delta, viewer: string): void {
     for (const bundle of edge.proof)
       for (const ref of bundle) state.proofRefs.add(ref.materialRef);
   }
+  for (const cut of delta.modelCuts ?? []) {
+    state.cuts.set(cut.id, cut);
+    for (const bundle of cut.proof)
+      for (const ref of bundle) state.proofRefs.add(ref.materialRef);
+  }
+  for (const id of delta.withdrawnCuts ?? []) state.cuts.delete(id);
   for (const edge of delta.closed ?? []) state.edges.delete(edge);
   for (const access of delta.access ?? [])
     if (access.viewer === viewer) state.access.set(access.key, access.visible);
@@ -96,6 +110,7 @@ function restore(basis: ReplayBasis | null | undefined): Facts {
       proofs: basis.proofs,
       gates: basis.gates,
       opened: basis.edges,
+      ...(basis.modelCuts && { modelCuts: basis.modelCuts }),
     },
     '',
   );
@@ -115,6 +130,7 @@ function storeBasis(
     proofs: [...state.proofs.values()],
     neighborhoods: [...state.neighborhoods],
     edges: [...state.edges.values()],
+    modelCuts: [...state.cuts.values()],
     proofRefs: [...state.proofRefs],
     access: [...state.access],
     gates: [...state.gates.values()],
@@ -125,6 +141,13 @@ function storeBasis(
 
 function changesPastEligibility(state: Facts, delta: Delta): boolean {
   return (
+    !!delta.withdrawnCuts?.length ||
+    delta.modelCuts?.some((cut) => state.cuts.has(cut.id)) === true ||
+    delta.proofs?.some(
+      (fact) =>
+        state.proofRefs.has(fact.ref) &&
+        state.proofs.get(fact.ref)?.version !== fact.version,
+    ) === true ||
     delta.removedProofs?.some((ref) => state.proofRefs.has(ref)) === true ||
     delta.facts?.some((fact) => {
       const old = state.messages.get(fact.id);
@@ -159,19 +182,8 @@ function nextRows(
       }),
   );
   const graph = new Components();
-  for (const [key, rows] of grouped(visible.values(), placeKey)) {
-    const tuning = state.neighborhoods.get(key);
-    if (!tuning) continue;
-    for (const unit of partition(rows, tuning))
-      for (const part of structuralParts(unit, (m) => m.part))
-        graph.connect(part.map((m) => m.id));
-  }
-  const applied: { anchor: string; proof: Edge['proof'] }[] = [];
-  for (const edge of state.edges.values()) {
-    const left = edge.left.find((id) => visible.has(id));
-    const right = edge.right.find((id) => visible.has(id));
-    if (!left || !right) continue;
-    const proof = edge.proof.filter((bundle) =>
+  const admit = (proof: Edge['proof']) =>
+    proof.filter((bundle) =>
       bundle.every(({ materialRef, observedVersion }) => {
         const id = messageIdOf(materialRef);
         const fact = id
@@ -186,9 +198,31 @@ function nextRows(
         );
       }),
     );
+  const admittedCuts = new Set(
+    [...state.cuts.keys()].filter((id) => {
+      const active = authority.cuts.get(id);
+      return !!active && admit(active.proof).length > 0;
+    }),
+  );
+  const part = (id: string) =>
+    retainCuts(visible.get(id)!.part, (key) => {
+      const i = key.lastIndexOf(':');
+      return i < 0 || admittedCuts.has(key.slice(0, i));
+    });
+  for (const [key, rows] of grouped(visible.values(), placeKey)) {
+    const tuning = state.neighborhoods.get(key);
+    if (!tuning) continue;
+    for (const unit of partition(rows, tuning))
+      for (const members of structuralParts(unit, (m) => part(m.id)))
+        graph.connect(members.map((m) => m.id));
+  }
+  const applied: { anchor: string; proof: Edge['proof'] }[] = [];
+  const idsInSlice = [...visible.keys()];
+  for (const edge of state.edges.values()) {
+    const proof = admit(edge.proof);
     if (!proof.length) continue;
-    graph.join(left, right);
-    applied.push({ anchor: left, proof });
+    const anchor = connectEdge(graph, edge, idsInSlice, part);
+    if (anchor) applied.push({ anchor, proof });
   }
   const before = new Map(
     previous.flatMap((row) => row.members.map((id) => [id, row] as const)),
@@ -244,6 +278,16 @@ function readAt(
 function affectedPlaces(state: Facts, delta: Delta) {
   const places = new Set((delta.facts ?? []).map(placeKey));
   if (delta.tuning) places.add(delta.tuning.key);
+  for (const cut of delta.modelCuts ?? [])
+    for (const id of cut.cohort) {
+      const m = state.messages.get(id);
+      if (m) places.add(placeKey(m));
+    }
+  for (const cut of delta.withdrawnCuts ?? [])
+    for (const id of state.cuts.get(cut)?.cohort ?? []) {
+      const m = state.messages.get(id);
+      if (m) places.add(placeKey(m));
+    }
   const changed = new Set([
     ...(delta.opened ?? []).map((edge) => edge.id),
     ...(delta.closed ?? []),
@@ -342,6 +386,8 @@ function replay(
       !op.delta.facts &&
       !op.delta.tuning &&
       !op.delta.opened &&
+      !op.delta.modelCuts &&
+      !op.delta.withdrawnCuts &&
       !op.delta.closed
     )
       continue;
@@ -481,6 +527,16 @@ function cacheProjection(
       set: generation,
     })
     .run();
+}
+
+function currentSupport(db: ReadDatabase, fact: SupportFact) {
+  if (fact.ref.startsWith('source-evidence:') && !fact.metadata) return true;
+  try {
+    return readMaterialEvidence(db, fact.ref).observedVersion === fact.version;
+  } catch (error) {
+    if (!(error instanceof PropertyAccessError)) throw error;
+    return false;
+  }
 }
 
 export function project(tx: DatabaseTransaction, viewer: string): Row[] {
@@ -672,7 +728,9 @@ export function project(tx: DatabaseTransaction, viewer: string): Row[] {
   // Current access is read independently of the historical replay. In
   // particular an expired source gate is not itself a registry transition.
   const readable = (fact: VisibleFact) =>
+    (!('ref' in fact) || !fact.ref.startsWith('source-message:')) &&
     connected &&
+    (!('ref' in fact) || currentSupport(db, fact)) &&
     fact.sourceId === source.id &&
     fact.deletion !== 'inferred' &&
     (fact.placeId === null ||

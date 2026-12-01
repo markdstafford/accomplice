@@ -9,7 +9,12 @@ import {
   unique,
 } from 'drizzle-orm/sqlite-core';
 import type { Neighborhood, UnitKind } from '../units/partition.js';
-import type { Delta, ReplayBasis } from '../visibility/facts.js';
+import type {
+  Delta,
+  Proof,
+  ProofMaterial,
+  ReplayBasis,
+} from '../visibility/facts.js';
 
 export const conversationHistory = sqliteTable('conversation_history', {
   sequence: integer().primaryKey({ autoIncrement: true }),
@@ -53,6 +58,8 @@ export const conversationUnits = sqliteTable(
   },
   (t) => [
     unique().on(t.sourceId, t.placeId, t.kind, t.key),
+    index('conversation_units_source_page').on(t.sourceId, t.id),
+    index('conversation_units_place_page').on(t.sourceId, t.placeId, t.id),
     index('conversation_units_place_start').on(
       t.sourceId,
       t.placeId,
@@ -149,7 +156,7 @@ export const conversationMergeEdgeSupport = sqliteTable(
       .references(() => conversationMergeEdges.id),
     bundle: integer().notNull(),
     ref: text().notNull(),
-    evidence: text({ mode: 'json' }).$type<MaterialEvidence>().notNull(),
+    evidence: text({ mode: 'json' }).$type<ProofMaterial>().notNull(),
   },
   (t) => [
     primaryKey({ columns: [t.edgeId, t.bundle, t.ref] }),
@@ -189,7 +196,8 @@ export const conversationLinkEvidence = sqliteTable(
       .references(() => conversationLinks.id),
     bundle: integer().notNull(),
     ref: text().notNull(),
-    evidence: text({ mode: 'json' }).$type<MaterialEvidence>().notNull(),
+    exact: integer({ mode: 'boolean' }).notNull().default(false),
+    evidence: text({ mode: 'json' }).$type<ProofMaterial>().notNull(),
   },
   (t) => [
     primaryKey({ columns: [t.linkId, t.bundle, t.ref] }),
@@ -294,9 +302,7 @@ export const conversationProjectedRows = sqliteTable(
     viewer: text().notNull(),
     address: text().notNull(),
     born: integer().notNull(),
-    explanations: text({ mode: 'json' })
-      .$type<MaterialEvidence[][]>()
-      .notNull(),
+    explanations: text({ mode: 'json' }).$type<Proof>().notNull(),
   },
   (t) => [primaryKey({ columns: [t.viewer, t.address] })],
 );

@@ -5,19 +5,26 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { QueryClient } from '@tanstack/react-query';
 import { slackCreateAppUrl, type Source } from '@accomplice/contract';
 import { App } from './app.js';
+import { ScratchList } from './live/scratch-list.js';
+import type { ViewPresentation } from './live/use-live-view.js';
 import {
   caught,
+  changedSecret,
+  origin,
   deferred,
   failure,
   Fixture,
   health,
   json,
+  motionRecord,
+  motionValue,
   ref,
   row,
   snapshot,
 } from './app.test-support.js';
 import { createClientCache } from './live/cache.js';
 import { attemptMs } from './connection/controller.js';
+import { sourceWarning } from './shell/source-health.js';
 import type { ConnectionInfo } from './connection/native.js';
 import type { ViewState } from './live/reducer.js';
 
@@ -34,15 +41,18 @@ const count = () => document.querySelector('[aria-label="Item count"]');
 const list = () => document.querySelector<HTMLElement>('[role="listbox"]')!;
 const selection = () =>
   document.querySelector('[aria-selected="true"]')?.textContent;
+const motionLabels: Record<string, string> = {
+  slide: 'Slide',
+  lift: 'Lift',
+  crossfade: 'Crossfade in place',
+  calm: 'Calm',
+};
 const radio = (choice: string) =>
-  document.querySelector<HTMLInputElement>(`[type=radio][value="${choice}"]`)!;
-const record = (value: string) => ({
-  namespace: 'ui',
-  key: 'motion',
-  value,
-  revision: 1,
-  updatedAtMs: 0,
-});
+  [
+    ...document.querySelectorAll<HTMLButtonElement>('button[role="radio"]'),
+  ].find((item) => item.textContent === motionLabels[choice])!;
+const checked = (choice: string) =>
+  radio(choice).getAttribute('aria-checked') === 'true';
 const button = (name: string) =>
   [...document.querySelectorAll('button')].find(
     (button) => button.textContent === name,
@@ -57,6 +67,7 @@ const press = (key: string, target: HTMLElement = list()) =>
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('innerWidth', 1280);
   media = Object.assign(new EventTarget(), { matches: false });
   vi.stubGlobal('matchMedia', () => media);
   animate = vi.fn(() => ({ cancel: vi.fn(), finished: new Promise(() => {}) }));
@@ -114,7 +125,8 @@ test('renders the committed TanStack Query entry while sharing that client with 
   expect(options()).toHaveLength(0);
   expect(count()).toBeNull();
   expect(cache.getQueryData(motionKey)).toEqual({
-    choice: 'slide',
+    value: motionValue('slide'),
+    format: 'absent',
     revision: 0,
   });
 
@@ -150,7 +162,7 @@ test('renders the committed TanStack Query entry while sharing that client with 
   expect(options().map((node) => node.textContent)).toEqual([
     'From QueryClient',
   ]);
-  expect(count()?.textContent).toBe('1');
+  expect(count()?.textContent).toBe('1 total');
 
   await act(async () => {
     service.menu?.();
@@ -158,15 +170,16 @@ test('renders the committed TanStack Query entry while sharing that client with 
   await act(async () => {
     button('Appearance').click();
   });
-  service.saveMotion = () => json(record('spring'));
+  service.saveMotion = () => json(motionRecord(motionValue('lift')));
   await act(async () => {
-    radio('spring').click();
+    radio('lift').click();
   });
   expect(cache.getQueryData(motionKey)).toEqual({
-    choice: 'spring',
+    value: motionValue('lift'),
+    format: 'object',
     revision: 1,
   });
-  expect(radio('spring').checked).toBe(true);
+  expect(checked('lift')).toBe(true);
   await act(async () => {
     root?.unmount();
   });
@@ -245,7 +258,7 @@ test('holds back markup and effects on initial load, sleep and resume, using the
   expect(options()).toHaveLength(0);
   expect(count()).toBeNull();
   await send(service, caught(1));
-  expect(count()?.textContent).toBe('3');
+  expect(count()?.textContent).toBe('3 total');
   expect(animate).not.toHaveBeenCalled();
   act(() => list().focus());
   await press('ArrowDown');
@@ -257,7 +270,7 @@ test('holds back markup and effects on initial load, sleep and resume, using the
   expect(service.streams[0]?.signal.aborted).toBe(true);
   expect(host.textContent).not.toContain('First');
   expect(count()).toBeNull();
-  expect(document.querySelector('.row-effects')).toBeNull();
+  expect(document.querySelector('.ac-ui-row-effects')).toBeNull();
   await act(async () => {
     service.power?.('did-wake');
   });
@@ -286,7 +299,7 @@ test('holds back markup and effects on initial load, sleep and resume, using the
   ]);
   expect(selection()).toBe('Second');
   expect(document.activeElement).toBe(list());
-  expect(count()?.textContent).toBe('2');
+  expect(count()?.textContent).toBe('2 total');
   expect(host.textContent).not.toContain('First');
   expect(animate).not.toHaveBeenCalled();
 });
@@ -358,7 +371,8 @@ test('arrows retain item identity on move, stop at list bounds, then choose next
     caught(3),
   );
   expect(selection()).toBe('First');
-  const outline = document.querySelector('.row-effect');
+  const outline = document.querySelector('.ac-ui-row-silhouette');
+  animate.mockClear();
   expect(outline?.textContent).toBe('');
   expect(outline?.closest('[aria-hidden="true"]')).not.toBeNull();
   await send(service, {
@@ -368,6 +382,7 @@ test('arrows retain item identity on move, stop at list bounds, then choose next
     early: false,
   });
   expect(outline?.isConnected).toBe(false);
+  expect(animate).not.toHaveBeenCalled();
   await press('ArrowDown');
   expect(selection()).toBe('Third');
   await send(service, {
@@ -388,7 +403,10 @@ test('arrows retain item identity on move, stop at list bounds, then choose next
   );
   expect(selection()).toBeUndefined();
   expect(host.textContent).toContain('No items yet');
-  expect(count()?.textContent).toBe('0');
+  expect(count()?.textContent).toBe('0 total');
+  expect(list()).toBeNull();
+  expect(preview()).toBeNull();
+  expect(document.activeElement).toBe(heading());
 });
 
 test('fixture-off has neither item count nor a scratch heading and no stream', async () => {
@@ -412,7 +430,7 @@ test('native Appearance event supports optimistic save, rollback, Retry identity
           finish = resolve;
         }),
     )
-    .mockImplementation(() => json(record('spring')));
+    .mockImplementation(() => json(motionRecord(motionValue('lift'))));
   await mount(service);
   await send(service, caught(1));
   act(() => list().focus());
@@ -422,19 +440,19 @@ test('native Appearance event supports optimistic save, rollback, Retry identity
   await act(async () => {
     button('Appearance').click();
   });
-  expect(radio('slide').checked).toBe(true);
+  expect(checked('slide')).toBe(true);
   await press('ArrowDown', radio('slide'));
   expect(selection()).toBeUndefined();
   await act(async () => {
-    radio('spring').click();
+    radio('lift').click();
   });
-  expect(radio('spring').checked).toBe(true);
-  expect(radio('spring').matches(':disabled')).toBe(true);
+  expect(checked('lift')).toBe(true);
+  expect(radio('lift').matches(':disabled')).toBe(true);
   expect(document.body.textContent).toContain('Saving motion setting');
   await act(async () => {
     finish(failure(400, 'invalid_config'));
   });
-  expect(radio('slide').checked).toBe(true);
+  expect(checked('slide')).toBe(true);
   expect(document.body.textContent).toContain('Could not save');
   await act(async () => {
     button('Retry save').click();
@@ -446,7 +464,7 @@ test('native Appearance event supports optimistic save, rollback, Retry identity
   expect(new Headers(writes[0]?.init.headers).get('idempotency-key')).toBe(
     new Headers(writes[1]?.init.headers).get('idempotency-key'),
   );
-  expect(radio('spring').checked).toBe(true);
+  expect(checked('lift')).toBe(true);
   await act(async () => {
     button('Done').click();
   });
@@ -469,9 +487,9 @@ test.each(['close and reopen', 'reselect the saved choice'])(
       button('Appearance').click();
     });
     await act(async () => {
-      radio('spring').click();
+      radio('lift').click();
     });
-    expect(radio('slide').checked).toBe(true);
+    expect(checked('slide')).toBe(true);
     expect(document.body.textContent).toContain('Could not save');
     expect(button('Retry save')).toBeDefined();
 
@@ -491,7 +509,7 @@ test.each(['close and reopen', 'reselect the saved choice'])(
         radio('slide').click();
       });
     }
-    expect(radio('slide').checked).toBe(true);
+    expect(checked('slide')).toBe(true);
     expect(document.body.textContent).not.toContain('Could not save');
     expect(button('Retry save')).toBeUndefined();
     expect(
@@ -503,7 +521,10 @@ test.each(['close and reopen', 'reselect the saved choice'])(
 test('Reduce Motion cancels active translation and does not overwrite a service-backed choice', async () => {
   const service = new Fixture();
   service.readMotion = () =>
-    json({ namespace: 'ui', records: [record('spring')] });
+    json({
+      namespace: 'ui',
+      records: [motionRecord(motionValue('lift', { lift: 'brisk' }))],
+    });
   await mount(service);
   await send(service, caught(1));
   await send(
@@ -518,7 +539,12 @@ test('Reduce Motion cancels active translation and does not overwrite a service-
     },
     caught(2),
   );
-  expect(animate.mock.calls.length).toBeGreaterThan(0);
+  expect(animate).toHaveBeenCalledTimes(2);
+  const lifted = animate.mock.calls.filter(([frames]) =>
+    (frames as Keyframe[]).some(({ boxShadow }) => boxShadow),
+  );
+  expect(lifted).toHaveLength(1);
+  expect(lifted[0]?.[1]).toMatchObject({ duration: 750 });
   const animation = animate.mock.results[0]!.value as { cancel: () => void };
   await act(async () => {
     media.matches = true;
@@ -538,6 +564,8 @@ test('Reduce Motion cancels active translation and does not overwrite a service-
     },
     caught(3),
   );
+  expect(animate).toHaveBeenCalledTimes(1);
+  expect(animate.mock.calls[0]?.[1]).toMatchObject({ duration: 1800 });
   expect(
     animate.mock.calls
       .flatMap(([frames]) => frames as Keyframe[])
@@ -552,10 +580,296 @@ test('Reduce Motion cancels active translation and does not overwrite a service-
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
     'Accomplice uses Calm',
   );
-  expect(radio('spring').checked).toBe(true);
+  expect(checked('lift')).toBe(true);
+  expect(
+    document.querySelector('[role="combobox"][aria-label="Speed"]')
+      ?.textContent,
+  ).toContain('Brisk');
+  const tint = document.querySelector('.ac-ui-row-tint');
+  animate.mockClear();
+  await act(async () => {
+    media.matches = false;
+    media.dispatchEvent(new Event('change'));
+  });
+  expect(tint?.isConnected).toBe(false);
+  expect(animate).not.toHaveBeenCalled();
+  await send(
+    service,
+    {
+      type: 'moved',
+      viewId: 'scratch',
+      itemRef: ref('a'),
+      index: 0,
+      fields: { rank: -2 },
+      position: 4,
+    },
+    caught(4),
+  );
+  expect(animate.mock.calls[0]?.[1]).toMatchObject({ duration: 750 });
   expect(
     service.calls.filter(({ init }) => init.method === 'PUT'),
   ).toHaveLength(0);
+});
+
+test('explicitly reselecting legacy Slide saves the object; Calm hides Speed', async () => {
+  const service = new Fixture();
+  let record = motionRecord('spring');
+  service.readMotion = () => json({ namespace: 'ui', records: [record] });
+  service.saveMotion = ({ body }) => {
+    record = motionRecord(
+      (JSON.parse(String(body)) as { value: unknown }).value,
+    );
+    return json(record);
+  };
+  const writes = () =>
+    service.calls.filter(({ init }) => init.method === 'PUT');
+  await mount(service);
+  await act(async () => service.menu?.());
+  await act(async () => button('Appearance').click());
+  expect(checked('slide')).toBe(true);
+  const speed = () =>
+    document.querySelector('[role="combobox"][aria-label="Speed"]');
+  expect(speed()?.textContent).toContain('Normal');
+  expect(writes()).toHaveLength(0);
+  await act(async () => radio('slide').click());
+  expect(record.value).toEqual(motionValue('slide'));
+  expect(writes()).toHaveLength(1);
+  await act(async () => radio('slide').click());
+  expect(writes()).toHaveLength(1);
+  await act(async () => radio('calm').click());
+  expect(checked('calm')).toBe(true);
+  expect(speed()).toBeNull();
+  expect(record.value).toEqual(motionValue('calm'));
+});
+
+test('Appearance saves a Speed picked by keyboard', async () => {
+  const service = new Fixture();
+  const value = motionValue('slide', { slide: 'brisk' });
+  service.saveMotion = () => json(motionRecord(value));
+  await mount(service);
+  await act(async () => service.menu?.());
+  await act(async () => button('Appearance').click());
+
+  // JSDOM does not implement scrolling; Radix scrolls the focused option into view.
+  Object.defineProperty(Element.prototype, 'scrollIntoView', {
+    configurable: true,
+    value: vi.fn(),
+  });
+  try {
+    const speed = document.querySelector<HTMLElement>(
+      '[role="combobox"][aria-label="Speed"]',
+    )!;
+    act(() => speed.focus());
+    await press('Enter', speed);
+    await tick(16);
+    const focused = () => document.activeElement as HTMLElement;
+    expect(focused().textContent).toBe('Normal');
+    await press('ArrowDown', focused());
+    await tick(1);
+    expect(focused().textContent).toBe('Brisk');
+    await press('Enter', focused());
+    await tick();
+    const write = service.calls.find(({ init }) => init.method === 'PUT');
+    expect(JSON.parse(String(write?.init.body))).toEqual({ value });
+    expect(speed.textContent).toBe('Brisk');
+  } finally {
+    Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+  }
+});
+
+test.each([
+  ['slide', 280],
+  ['lift', 1000],
+  ['crossfade', 360],
+  ['calm', 1800],
+] as const)(
+  '%s renders first arrival and last ordinary exit without waiting on motion',
+  async (style, duration) => {
+    const service = new Fixture();
+    service.readView = () => json(snapshot([]));
+    service.readMotion = () =>
+      json({ namespace: 'ui', records: [motionRecord(motionValue(style))] });
+    await mount(service);
+    await send(service, caught(1));
+    expect(animate).not.toHaveBeenCalled();
+    expect(list()).toBeNull();
+    expect(host.textContent).toContain('No items yet');
+    await send(
+      service,
+      {
+        type: 'entered',
+        viewId: 'scratch',
+        itemRef: ref('new'),
+        index: 0,
+        row: row('new', 10, 'Invented arrival'),
+        position: 2,
+      },
+      { type: 'count', viewId: 'scratch', count: 1, position: 2 },
+      caught(2),
+    );
+    expect(animate).toHaveBeenCalledTimes(1);
+    expect(animate.mock.calls[0]?.[1]).toMatchObject({ duration });
+    expect(options()[0]?.textContent).toBe('Invented arrival');
+    expect(count()?.textContent).toBe('1 total');
+    const arrival = animate.mock.results[0]?.value as { cancel: () => void };
+    animate.mockClear();
+    act(() => list().focus());
+    await send(
+      service,
+      {
+        type: 'left',
+        viewId: 'scratch',
+        itemRef: ref('new'),
+        position: 3,
+      },
+      { type: 'count', viewId: 'scratch', count: 0, position: 3 },
+      caught(3),
+    );
+    expect(arrival.cancel).toHaveBeenCalledOnce();
+    expect(list()).toBeNull();
+    expect(preview()).toBeNull();
+    expect(document.activeElement).toBe(heading());
+    expect(host.textContent).toContain('No items yet');
+    expect(host.textContent).not.toContain('Invented arrival');
+    expect(count()?.textContent).toBe('0 total');
+    if (style === 'calm') {
+      expect(animate).not.toHaveBeenCalled();
+    } else {
+      expect(animate).toHaveBeenCalledTimes(1);
+      expect(animate.mock.calls[0]?.[1]).toMatchObject({
+        duration,
+      });
+      const silhouette = host.querySelector('.ac-ui-row-silhouette');
+      expect(silhouette?.textContent).toBe('');
+      expect(silhouette?.getAttribute('aria-hidden')).toBe('true');
+    }
+  },
+);
+
+test('rapid rank moves fence old cleanup; layout and holdback cancel tracks', async () => {
+  const finished: ReturnType<typeof deferred<void>>[] = [];
+  animate.mockImplementation(() => {
+    const completion = deferred<void>();
+    finished.push(completion);
+    return { cancel: vi.fn(), finished: completion.promise };
+  });
+  const service = new Fixture();
+  service.readMotion = () =>
+    json({ namespace: 'ui', records: [motionRecord(motionValue('lift'))] });
+  await mount(service);
+  await send(service, caught(1));
+  act(() => list().focus());
+  await press('ArrowUp');
+  const move = async (rank: number, position: number) =>
+    send(
+      service,
+      {
+        type: 'moved',
+        viewId: 'scratch',
+        itemRef: ref('c'),
+        index: rank === 0 ? 0 : 2,
+        fields: { rank },
+        position,
+      },
+      caught(position),
+    );
+  await move(0, 2);
+  expect(options().map((node) => node.textContent)).toEqual([
+    'Third',
+    'First',
+    'Second',
+  ]);
+  expect(selection()).toBe('Third');
+  expect(preview()?.textContent).toBe('Third');
+  expect(count()?.textContent).toBe('3 total');
+  expect(animate).toHaveBeenCalledTimes(3);
+  const third = options()[0] as HTMLElement;
+  expect(third.dataset.rowMotion).toBe('foreground');
+  const old = finished.slice();
+  await move(3, 3);
+  expect(animate).toHaveBeenCalledTimes(6);
+  await act(async () => {
+    for (const completion of old) completion.resolve();
+  });
+  expect(options()[2]).toBe(third);
+  expect(third.dataset.rowMotion).toBe('foreground');
+  expect(third.style.zIndex).not.toBe('');
+
+  animate.mockClear();
+  act(() => {
+    vi.stubGlobal('innerWidth', 650);
+    window.dispatchEvent(new Event('resize'));
+  });
+  expect(third.dataset.rowMotion).toBeUndefined();
+  expect(third.style.zIndex).toBe('');
+  expect(animate).not.toHaveBeenCalled();
+
+  await move(0, 4);
+  expect(third.dataset.rowMotion).toBe('foreground');
+  const active = animate.mock.results.map(
+    ({ value }) => value as { cancel: () => void },
+  );
+  await act(async () => service.power?.('will-sleep'));
+  expect(list()).toBeNull();
+  expect(third.dataset.rowMotion).toBeUndefined();
+  expect(active).toHaveLength(3);
+  for (const animation of active)
+    expect(animation.cancel).toHaveBeenCalledOnce();
+});
+
+test('a different view at the same generation resets measurements without replay', async () => {
+  const listRef = { current: null as HTMLDivElement | null };
+  const render = async (view: ViewPresentation) => {
+    await act(async () =>
+      root?.render(
+        <ScratchList
+          view={view}
+          list={listRef}
+          motion={{ style: 'lift', speed: 'normal' }}
+          motionLayout="same layout"
+          motionPreferenceKey="same preference"
+          onEmptyFocus={() => {}}
+          renderPanes={(content) => content}
+        />,
+      ),
+    );
+  };
+  root = createRoot(host);
+  const live = {
+    status: 'live',
+    generation: 1,
+    viewId: 'scratch',
+    withdrawnAt: new Map<string, number>(),
+    update: true,
+    projection: {
+      items: [row('a', 1, 'First'), row('b', 2, 'Second')],
+      count: 2,
+    },
+  } as const;
+  const moved = {
+    ...live,
+    projection: {
+      items: [row('b', 0, 'Second'), row('a', 1, 'First')],
+      count: 2,
+    },
+  };
+  await render(live);
+  await render(moved);
+  expect(animate).toHaveBeenCalledTimes(2);
+  const animations = animate.mock.results.map(
+    ({ value }) => value as { cancel: () => void },
+  );
+  animate.mockClear();
+  await render({ ...live, viewId: 'other' });
+  expect(animate).not.toHaveBeenCalled();
+  for (const animation of animations)
+    expect(animation.cancel).toHaveBeenCalledOnce();
+  expect(options().map((node) => node.textContent)).toEqual([
+    'First',
+    'Second',
+  ]);
+  await render({ ...moved, viewId: 'other' });
+  expect(animate).toHaveBeenCalledTimes(2);
 });
 
 test('focus moved elsewhere during holdback is not stolen on wake', async () => {
@@ -979,6 +1293,42 @@ async function showSources(service: Fixture) {
   await click('Sources');
 }
 
+test('a Scratch catch-up does not cancel an in-flight Sources action or leave it pending', async () => {
+  const service = new Fixture();
+  const submitted = deferred<Response>();
+  const source = slackSource();
+  let connected = false;
+  service.sources = (url) => {
+    if (url.pathname.endsWith('/setup')) return json(slackGuide);
+    if (url.pathname.endsWith('/tokens')) return submitted.promise;
+    return json({ sources: connected ? [source] : [] });
+  };
+
+  await mount(service);
+  expect(list()).toBeNull();
+  await showSources(service);
+  await click('Slack');
+  copyPair();
+  await click('Check and save');
+  const dialog = document.querySelector('[role="dialog"]')!;
+  const submission = service.calls.find(({ url }) =>
+    url.pathname.endsWith('/tokens'),
+  )!;
+  expect(button('Check and save').matches(':disabled')).toBe(true);
+  expect(dialog.textContent).toContain('Checking Slack access');
+
+  await send(service, caught(1));
+  expect(list()).not.toBeNull();
+  expect(submission.init.signal?.aborted).toBe(false);
+  connected = true;
+  await act(async () =>
+    submitted.resolve(json({ outcome: 'connected', source })),
+  );
+  expect(dialog.textContent).toContain('Slack access verified.');
+  expect(dialog.textContent).not.toContain('Checking Slack access');
+  expect(button('Disconnect').matches(':disabled')).toBe(false);
+});
+
 test('Slack setup gives three steps, explains permissions, clears the form and shows committed not-started rows', async () => {
   const service = new Fixture();
   const cache = createClientCache();
@@ -1326,4 +1676,641 @@ test('Sources separates a new Slack place check, the global hold, and settled li
   expect(dialog.textContent).not.toContain(
     'Slack results are temporarily hidden',
   );
+});
+
+const toolbarButton = (name: string) =>
+  host.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)!;
+const column = () => host.querySelector<HTMLElement>('[data-mode]');
+const preview = () => host.querySelector<HTMLElement>('[aria-label="Preview"]');
+const heading = () => host.querySelector('h1')!;
+const splitter = (name: string) =>
+  host.querySelector<HTMLElement>(
+    `[role="separator"][aria-label="Resize ${name}"]`,
+  )!;
+const resize = (width: number) =>
+  act(() => {
+    window.innerWidth = width;
+    window.dispatchEvent(new Event('resize'));
+  });
+const sourceReads = (service: Fixture) =>
+  service.calls.filter(({ url }) => url.pathname === '/v1/sources');
+
+test('separates the saved in-place choice from overlays at 901/900 and 681/680', async () => {
+  const service = new Fixture();
+  resize(901);
+  await mount(service);
+  await send(service, caught(1));
+  const originalList = list();
+  const views = toolbarButton('Views');
+  const nav = () => button('Browse all conversations');
+  expect(column()?.dataset.mode).toBe('in-place');
+  expect(views.getAttribute('aria-pressed')).toBe('true');
+
+  act(() => nav().focus());
+  resize(900);
+  expect(column()).toBeNull();
+  expect(document.activeElement).toBe(views);
+
+  await press('[', views);
+  expect(column()?.dataset.mode).toBe('overlay');
+  expect(document.activeElement).toBe(nav());
+  resize(681);
+  expect(splitter('preview')).not.toBeNull();
+  resize(680);
+  expect(column()?.dataset.mode).toBe('overlay');
+  expect(document.activeElement).toBe(nav());
+  expect(count()).toBeNull();
+  expect(host.querySelector('[data-glyph="K"]')).toBeNull();
+  expect(splitter('preview')).toBeNull();
+  expect(preview()?.textContent).toBe('Select an item to preview');
+  await press('Escape', nav());
+  expect(column()).toBeNull();
+  expect(document.activeElement).toBe(views);
+
+  act(() => views.click());
+  expect(document.activeElement).toBe(nav());
+  await click('Browse all conversations');
+  expect(column()).toBeNull();
+  expect(document.activeElement).toBe(originalList);
+  resize(901);
+  expect(column()?.dataset.mode).toBe('in-place');
+  await press('[', originalList);
+  expect(column()).toBeNull();
+  resize(900);
+  act(() => views.click());
+  expect(column()?.dataset.mode).toBe('overlay');
+  resize(901);
+  expect(column()).toBeNull();
+  expect(document.activeElement).toBe(views);
+  expect(list()).toBe(originalList);
+  expect(animate).not.toHaveBeenCalled();
+  expect(service.streams).toHaveLength(1);
+});
+
+test('nonmodal overlay yields its focus to Tab or a clicked control, and handles a blank outside press', async () => {
+  const service = new Fixture();
+  resize(900);
+  await mount(service);
+  const views = toolbarButton('Views');
+  const chat = toolbarButton('Chat');
+  const appSettings = toolbarButton('App settings');
+  act(() => views.click());
+  act(() => chat.focus());
+  expect(column()).toBeNull();
+  expect(document.activeElement).toBe(chat);
+
+  act(() => views.click());
+  act(() =>
+    host
+      .querySelector('main')!
+      .dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })),
+  );
+  await tick();
+  expect(column()).toBeNull();
+  expect(document.activeElement).toBe(views);
+
+  act(() => views.click());
+  const browse = button('Browse all conversations');
+  expect(document.activeElement).toBe(browse);
+  act(() => views.click());
+  expect(column()).toBeNull();
+  expect(document.activeElement).toBe(views);
+
+  act(() => views.click());
+  await act(async () => {
+    appSettings.dispatchEvent(
+      new PointerEvent('pointerdown', { bubbles: true }),
+    );
+    appSettings.focus();
+    appSettings.click();
+  });
+  expect(document.querySelector('[aria-modal="true"]')?.textContent).toContain(
+    'Settings',
+  );
+  expect(column()).toBeNull();
+  expect(toolbarButton('App settings')).toBeNull();
+  await click('Done');
+  await tick(1);
+  expect(document.activeElement).toBe(toolbarButton('App settings'));
+
+  await press('[', toolbarButton('App settings'));
+  await click('Browse all conversations');
+  expect(document.activeElement).toBe(heading());
+  expect(column()).toBeNull();
+});
+
+test('peek holds over the panel and handle, does not press Views, and opens explicitly from peek', async () => {
+  const service = new Fixture();
+  resize(900);
+  await mount(service);
+  const views = toolbarButton('Views');
+  const edge = () => host.querySelector('.ac-ui-shell-edge')!;
+  const pointer = (
+    target: Element,
+    type: 'pointerover' | 'pointerout',
+    relatedTarget?: Element,
+  ) =>
+    act(() =>
+      target.dispatchEvent(
+        new PointerEvent(type, {
+          pointerType: 'mouse',
+          bubbles: true,
+          relatedTarget: relatedTarget ?? null,
+        }),
+      ),
+    );
+  act(() => heading().focus());
+  pointer(edge(), 'pointerover');
+  expect(column()?.dataset.mode).toBe('peek');
+  expect(views.getAttribute('aria-pressed')).toBe('false');
+  expect(document.activeElement).toBe(heading());
+  pointer(edge(), 'pointerout', splitter('views'));
+  expect(column()?.dataset.mode).toBe('peek');
+
+  act(() => splitter('views').focus());
+  pointer(splitter('views'), 'pointerout', host.querySelector('main')!);
+  expect(column()?.dataset.mode).toBe('peek');
+  act(() => heading().focus());
+  expect(column()).toBeNull();
+
+  pointer(edge(), 'pointerover');
+  await press('[', heading());
+  expect(column()?.dataset.mode).toBe('overlay');
+  expect(document.activeElement).toBe(button('Browse all conversations'));
+  pointer(column()!, 'pointerout', host.querySelector('main')!);
+  expect(column()?.dataset.mode).toBe('overlay');
+  await press('Escape', button('Browse all conversations'));
+  expect(document.activeElement).toBe(views);
+  expect(column()).toBeNull();
+});
+
+test('splitter ranges, arrows, and reset preserve the view-keyed share through stack, holdback, and Settings', async () => {
+  const service = new Fixture();
+  await mount(service);
+  await send(service, caught(1));
+  const read = (element: HTMLElement) =>
+    Number(element.getAttribute('aria-valuenow'));
+  const nav = () => splitter('views');
+  const handle = () => splitter('preview');
+  expect(read(nav())).toBe(244);
+  await press('Home', nav());
+  expect(read(nav())).toBe(200);
+  await press('ArrowRight', nav());
+  expect(read(nav())).toBe(208);
+  await press('End', nav());
+  expect(read(nav())).toBe(420);
+  await press('Enter', nav());
+  expect(read(nav())).toBe(244);
+
+  expect(read(handle())).toBe(Math.round((1280 - 244 - 16) * 0.44));
+  await press('Home', handle());
+  expect(read(handle())).toBe(200);
+  await press('ArrowLeft', handle());
+  expect(read(handle())).toBe(208);
+  await press('End', handle());
+  expect(read(handle())).toBe(820);
+  act(() => handle().focus());
+  const original = list();
+  resize(680);
+  expect(handle()).toBeNull();
+  expect(document.activeElement).toBe(original);
+  expect(preview()).not.toBeNull();
+  resize(1280);
+  expect(read(handle())).toBe(820);
+
+  await act(async () => service.power?.('will-sleep'));
+  expect(handle()).toBeNull();
+  await act(async () => service.power?.('did-wake'));
+  await tick();
+  await send(service, caught(2));
+  expect(read(handle())).toBe(820);
+
+  act(() => toolbarButton('App settings').click());
+  await click('Done');
+  await tick(1);
+  expect(read(handle())).toBe(820);
+  await press('Enter', handle());
+  expect(read(handle())).toBe(Math.round((1280 - 244 - 16) * 0.44));
+  expect(animate).not.toHaveBeenCalled();
+});
+
+test('pointer selection and preview derive atomically from the same commit and withdrawal', async () => {
+  const service = new Fixture();
+  await mount(service);
+  await send(service, caught(1));
+  expect(list().getAttribute('aria-activedescendant')).toBeNull();
+  expect(preview()?.textContent).toBe('Select an item to preview');
+
+  act(() => (options()[1] as HTMLElement).click());
+  expect(selection()).toBe('Second');
+  expect(document.activeElement).toBe(list());
+  expect(
+    document.getElementById(list().getAttribute('aria-activedescendant')!)
+      ?.textContent,
+  ).toBe('Second');
+  expect(preview()?.textContent).toBe('Second');
+
+  await send(service, {
+    type: 'property',
+    position: 2,
+    itemRef: ref('b'),
+    fields: { title: 'Edited sample' },
+  });
+  expect(preview()?.textContent).toBe('Second');
+  await send(service, caught(2));
+  expect(selection()).toBe('Edited sample');
+  expect(preview()?.textContent).toBe('Edited sample');
+  act(() => preview()!.focus());
+  await send(service, {
+    type: 'withdrawn',
+    position: 3,
+    early: true,
+    itemRefs: [ref('b')],
+  });
+  expect(count()).toBeNull();
+  expect(preview()?.textContent).toBe('Third');
+  expect(host.textContent).not.toContain('Edited sample');
+  expect(document.activeElement).toBe(preview());
+});
+
+test('withdrawing every row leaves focus on an unrelated control', async () => {
+  const service = new Fixture();
+  await mount(service);
+  await send(service, caught(1));
+  const settings = toolbarButton('App settings');
+  act(() => settings.focus());
+  await send(service, {
+    type: 'withdrawn',
+    position: 2,
+    itemRefs: [ref('a'), ref('b'), ref('c')],
+    early: true,
+  });
+  expect(host.textContent).toContain('No items yet');
+  expect(list()).toBeNull();
+  expect(document.activeElement).toBe(settings);
+});
+
+test('announces loading immediately, gates decorative skeletons at 200ms, and cancels a fast interval', async () => {
+  const service = new Fixture();
+  const skeletons = () => host.querySelectorAll('.ac-ui-skeleton');
+  await mount(service);
+  const originalHeading = heading();
+  expect(host.querySelector('[role="status"]')?.textContent).toBe(
+    'Reconnecting…',
+  );
+  await tick(199);
+  expect(skeletons()).toHaveLength(0);
+  expect(button('Retry')).toBeUndefined();
+  expect(count()).toBeNull();
+  await send(service, caught(1));
+  await tick(100);
+  expect(skeletons()).toHaveLength(0);
+  expect(heading()).toBe(originalHeading);
+
+  await act(async () => service.power?.('will-sleep'));
+  expect(host.querySelector('[role="status"]')?.textContent).toBe(
+    'Reconnecting…',
+  );
+  await tick(199);
+  expect(skeletons()).toHaveLength(0);
+  await tick(1);
+  expect(skeletons()).toHaveLength(6);
+  expect(
+    [...skeletons()].every(
+      (node) => node.getAttribute('aria-hidden') === 'true',
+    ),
+  ).toBe(true);
+  expect(host.querySelectorAll('[role="status"]')).toHaveLength(1);
+  expect(options()).toHaveLength(0);
+  expect(heading().textContent).toBe('Accomplice');
+});
+
+test('keeps skeletons mounted when Keychain approval creates the session during one loading interval', async () => {
+  const service = new Fixture();
+  const access = deferred<ConnectionInfo>();
+  service.info.mockReturnValueOnce(access.promise);
+  await mount(service);
+  await tick(250);
+
+  const skeletons = () => [...host.querySelectorAll('.ac-ui-skeleton')];
+  const before = skeletons();
+  expect(before).toHaveLength(6);
+  expect(host.querySelector('[role="status"]')?.textContent).toBe(
+    'Waiting for Keychain access…',
+  );
+
+  await act(async () =>
+    access.resolve({ baseUrl: origin, secret: changedSecret }),
+  );
+  expect(service.streams).toHaveLength(1);
+  expect(host.querySelector('[role="status"]')?.textContent).toBe(
+    'Reconnecting…',
+  );
+  expect(skeletons()).toHaveLength(6);
+  expect(skeletons().every((node, index) => node === before[index])).toBe(true);
+  await send(service, caught(1));
+  expect(skeletons()).toHaveLength(0);
+});
+
+test('Retry from a terminal view error focuses the persistent heading only once', async () => {
+  const service = new Fixture();
+  service.readView = () => failure(403, 'forbidden');
+  await mount(service);
+  const h1 = heading();
+  expect(host.textContent).toContain('Couldn’t load this view');
+  expect(host.textContent).not.toContain('Synthetic error');
+  expect(host.querySelector('[aria-label="Service down"]')).toBeNull();
+  expect(preview()).toBeNull();
+
+  const pending = deferred<Response>();
+  service.readView = () => pending.promise;
+  act(() => button('Retry').focus());
+  await click('Retry');
+  expect(document.activeElement).toBe(h1);
+  expect(button('Retry')).toBeUndefined();
+  const views = toolbarButton('Views');
+  act(() => views.focus());
+  await act(async () => pending.resolve(failure(403, 'forbidden')));
+  expect(button('Retry')).toBeDefined();
+  expect(document.activeElement).toBe(views);
+
+  service.readView = () => json(snapshot([row('new', 1, 'Invented example')]));
+  act(() => button('Retry').focus());
+  await click('Retry');
+  expect(document.activeElement).toBe(h1);
+  act(() => views.focus());
+  await send(service, caught(1));
+  expect(heading()).toBe(h1);
+  expect(h1.textContent).toBe('Scratch view');
+  expect(document.activeElement).toBe(views);
+});
+
+test.each([true, false])(
+  'Sources handoff preserves modal focus and restores from the latest report (degraded: %s)',
+  async (keepWarning) => {
+    const service = new Fixture();
+    const source = slackSource();
+    source.health.live = {
+      status: 'behind',
+      reason: 'Not safe copy for the shell',
+    };
+    service.sources = () => json({ sources: [source] });
+    await mount(service);
+    expect(sourceReads(service)).toHaveLength(0);
+    await send(service, caught(1));
+    expect(sourceReads(service)).toHaveLength(1);
+    expect(count()?.textContent).toBe('3 total');
+    act(() => toolbarButton('Source warning').click());
+    expect(host.textContent).toContain('Slack updates are behind');
+    expect(host.textContent).not.toContain('Not safe copy for the shell');
+    await tick(1);
+    await press('Escape', button('Open Sources'));
+    await tick(1);
+    expect(document.activeElement).toBe(toolbarButton('Source warning'));
+
+    act(() => toolbarButton('Source warning').click());
+    await click('Open Sources');
+    await tick(1);
+    const title = document.activeElement!;
+    expect(title.textContent).toBe('Sources');
+    expect(title.closest('[aria-modal="true"]')).not.toBeNull();
+    expect(toolbarButton('Source warning')).toBeNull();
+    expect(toolbarButton('App settings')).toBeNull();
+    expect(button('Open Sources')).toBeUndefined();
+    if (!keepWarning) source.health.live = { status: 'current', since: 1 };
+    const before = sourceReads(service).length;
+    await tick(30_000);
+    expect(sourceReads(service)).toHaveLength(before + 6);
+    expect(document.activeElement).toBe(title);
+    await click('Done');
+    await tick(1);
+    expect(sourceReads(service)).toHaveLength(before + 7);
+    expect(document.activeElement).toBe(
+      toolbarButton(keepWarning ? 'Source warning' : 'App settings'),
+    );
+  },
+);
+
+test('source read timeout, visibility, and an old credential response cannot drive Retry or restore an obsolete warning', async () => {
+  const service = new Fixture();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  try {
+    const late = deferred<Response>();
+    const slow = deferred<Response>();
+    const source = slackSource();
+    source.status = 'disconnected';
+    service.sources = vi
+      .fn()
+      .mockReturnValueOnce(late.promise)
+      .mockImplementationOnce(() => json({ sources: [source] }))
+      .mockReturnValueOnce(slow.promise)
+      .mockImplementation(() => json({ sources: [] }));
+    await mount(service);
+    await send(service, caught(1));
+    expect(sourceReads(service)).toHaveLength(0);
+    hidden.mockReturnValue(false);
+    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    expect(sourceReads(service)).toHaveLength(1);
+    const first = sourceReads(service)[0]!;
+
+    await act(async () => {
+      service.power?.('will-sleep');
+      service.info.mockResolvedValue({
+        baseUrl: origin,
+        secret: changedSecret,
+      });
+      service.power?.('did-wake');
+    });
+    await tick();
+    expect(first.init.signal?.aborted).toBe(true);
+    await send(service, caught(2));
+    expect(toolbarButton('Source warning')).not.toBeNull();
+
+    act(() => toolbarButton('Source warning').focus());
+    await tick(30_000);
+    expect(sourceReads(service)).toHaveLength(3);
+    await tick(5_000);
+    expect(sourceReads(service)[2]?.init.signal?.aborted).toBe(true);
+    expect(toolbarButton('Source warning')).toBeNull();
+    expect(document.activeElement).toBe(toolbarButton('App settings'));
+    await act(async () => {
+      late.resolve(json({ sources: [source] }));
+      slow.resolve(json({ sources: [source] }));
+    });
+    expect(toolbarButton('Source warning')).toBeNull();
+    expect(button('Retry')).toBeUndefined();
+    expect(count()?.textContent).toBe('3 total');
+    expect(
+      service.calls.filter(({ url }) => url.pathname === '/health'),
+    ).toHaveLength(2);
+  } finally {
+    hidden.mockRestore();
+  }
+});
+
+test('service down supersedes warning and never carries rows, preview or count', async () => {
+  const service = new Fixture();
+  const source = slackSource();
+  source.health.accessCheckPending = true;
+  service.sources = () => json({ sources: [source] });
+  await mount(service);
+  await send(service, caught(1));
+  act(() => toolbarButton('Source warning').click());
+  await tick(1);
+  expect(document.activeElement).toBe(button('Open Sources'));
+  service.readHealth = () => failure(403, 'forbidden');
+  await act(async () => service.streams[0]!.end());
+  await tick(100);
+  expect(host.querySelector('[aria-label="Service down"]')).not.toBeNull();
+  expect(button('Retry')).toBeDefined();
+  expect(button('Open Sources')).toBeUndefined();
+  expect(toolbarButton('Source warning')).toBeNull();
+  expect(preview()).toBeNull();
+  expect(count()).toBeNull();
+  expect(options()).toHaveLength(0);
+  expect(document.activeElement).toBe(toolbarButton('App settings'));
+});
+
+test('classifies only current source trouble and prioritizes access over recoverable delays', () => {
+  const source = slackSource();
+  expect(sourceWarning(undefined, 0)).toBeUndefined();
+  source.health.history = {
+    status: 'loading',
+    completed: 2,
+    unit: 'pages',
+    oldestCoveredAt: null,
+  };
+  source.health.conversationCheckPending = true;
+  source.health.coverageLimits = [
+    {
+      kind: 'gap-edits-deletions',
+      period: { from: 0, to: 1 },
+      description: 'Older example edits',
+    },
+  ];
+  expect(sourceWarning(source, 0)).toBeUndefined();
+  source.health.history = {
+    status: 'limited',
+    limits: [{ changeKind: 'edits', description: 'Earlier edits' }],
+  };
+  expect(sourceWarning(source, 0)).toBeUndefined();
+  source.health.rateLimitDelay = {
+    retryAt: 50,
+    reason: 'Do not show raw explanation',
+  };
+  expect(sourceWarning(source, 50)).toBeUndefined();
+  expect(sourceWarning(source, 49)).toMatchObject({ until: 50 });
+  source.health.live = {
+    status: 'needs-attention',
+    reason: 'raw reason',
+    action: 'raw action',
+  };
+  expect(sourceWarning(source, 49)?.detail).toContain('updates need attention');
+  source.health.validationNotice = { code: 'slack-unreachable' };
+  expect(sourceWarning(source, 49)?.detail).toContain(
+    'couldn’t check Slack access',
+  );
+  source.health.accessCheckPending = true;
+  expect(sourceWarning(source, 49)?.detail).toContain(
+    'checking whether it still has access',
+  );
+  source.health.accessIssue = { code: 'token-revoked' };
+  expect(sourceWarning(source, 49)?.detail).toContain(
+    'no longer has the Slack access',
+  );
+  source.status = 'disconnected';
+  expect(sourceWarning(source, 49)?.detail).toContain('Slack is disconnected');
+});
+
+test('a rate-only warning expires without another poll or moving unrelated focus', async () => {
+  const service = new Fixture();
+  const source = slackSource();
+  source.health.rateLimitDelay = { retryAt: Date.now() + 4500, reason: 'Wait' };
+  service.sources = () => json({ sources: [source] });
+  await mount(service);
+  await send(service, caught(1));
+  expect(toolbarButton('Source warning')).not.toBeNull();
+  act(() => list().focus());
+  await tick(4500);
+  expect(toolbarButton('Source warning')).toBeNull();
+  expect(sourceReads(service)).toHaveLength(1);
+  expect(document.activeElement).toBe(list());
+});
+
+test('stacking after a deliberate blur does not focus the list; the menu restores a remounted Settings invoker', async () => {
+  const service = new Fixture();
+  await mount(service);
+  await send(service, caught(1));
+  act(() => {
+    const handle = splitter('preview');
+    handle.focus();
+    handle.blur();
+  });
+  resize(680);
+  expect(document.activeElement).toBe(document.body);
+
+  const settings = toolbarButton('App settings');
+  act(() => settings.focus());
+  await act(async () => service.menu?.());
+  expect(settings.isConnected).toBe(false);
+  await click('Done');
+  await tick(1);
+  expect(document.activeElement).toBe(toolbarButton('App settings'));
+});
+
+test('the Views shortcut ignores editable targets and Escape closes only the active modal over an overlay', async () => {
+  const service = new Fixture();
+  resize(900);
+  await mount(service);
+  const editor = document.createElement('div');
+  editor.contentEditable = 'true';
+  editor.setAttribute('contenteditable', 'true');
+  host.append(editor);
+  await press('[', editor);
+  expect(column()).toBeNull();
+  editor.remove();
+
+  await press('[', toolbarButton('Views'));
+  const browse = button('Browse all conversations');
+  await act(async () => service.menu?.());
+  const done = button('Done');
+  await press('Escape', done);
+  await tick(1);
+  expect(document.querySelector('[aria-modal="true"]')).toBeNull();
+  expect(column()?.dataset.mode).toBe('overlay');
+  expect(document.activeElement).toBe(browse);
+  await press('Escape', browse);
+  expect(column()).toBeNull();
+  expect(document.activeElement).toBe(toolbarButton('Views'));
+});
+
+test('Escape dismisses the source popover before the peek under it', async () => {
+  const service = new Fixture();
+  const source = slackSource();
+  source.status = 'disconnected';
+  service.sources = () => json({ sources: [source] });
+  resize(900);
+  await mount(service);
+  await send(service, caught(1));
+  const warning = toolbarButton('Source warning');
+  act(() => warning.click());
+  await tick(1);
+  act(() =>
+    host.querySelector('.ac-ui-shell-edge')!.dispatchEvent(
+      new PointerEvent('pointerover', {
+        pointerType: 'mouse',
+        bubbles: true,
+      }),
+    ),
+  );
+  expect(column()?.dataset.mode).toBe('peek');
+  await press('Escape', button('Open Sources'));
+  await tick(1);
+  expect(button('Open Sources')).toBeUndefined();
+  expect(document.activeElement).toBe(warning);
+  expect(column()?.dataset.mode).toBe('peek');
+  // The focus tooltip is only a hint; it does not block dismissing the peek.
+  await press('Escape', warning);
+  expect(column()).toBeNull();
+  expect(document.activeElement).toBe(warning);
 });

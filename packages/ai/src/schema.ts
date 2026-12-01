@@ -243,7 +243,10 @@ export const aiUsage = sqliteTable(
   'ai_usage',
   {
     id: id(),
-    jobId: integer('job_id').notNull(),
+    jobId: integer('job_id'),
+    attemptKind: text('attempt_kind', { enum: ['job', 'maintenance'] })
+      .notNull()
+      .default('job'),
     attemptId: text('attempt_id').notNull(),
     task: text('task', { enum: tasks }).notNull(),
     revisionId: text('profile_revision_id')
@@ -264,6 +267,10 @@ export const aiUsage = sqliteTable(
     currency: text('currency'),
   },
   (t) => [
+    check(
+      'ai_usage_attempt',
+      sql`(${t.attemptKind} = 'job' AND ${t.jobId} IS NOT NULL) OR (${t.attemptKind} = 'maintenance' AND ${t.jobId} IS NULL)`,
+    ),
     check('ai_usage_task', enumCheck(t.task, tasks)),
     check('ai_usage_outcome', enumCheck(t.outcome, outcomes)),
     check('ai_usage_cost', enumCheck(t.costKind, costKinds)),

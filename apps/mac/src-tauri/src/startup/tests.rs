@@ -202,3 +202,14 @@ fn registration_failure_exits_with_one_line_before_window_creation() {
         );
     }
 }
+
+#[test]
+fn main_window_uses_native_controls_with_an_overlay_and_a_fixed_system_title() {
+    let app = app();
+    let window = &app.config().app.windows[0];
+    assert_eq!(window.title, "Accomplice");
+    assert!(window.hidden_title);
+    assert!(window.decorations && window.resizable);
+    assert_eq!(window.title_bar_style, tauri::TitleBarStyle::Overlay);
+    assert_eq!(window.traffic_light_position.as_ref().unwrap().x, 16.0);
+}

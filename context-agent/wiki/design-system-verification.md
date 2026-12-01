@@ -1,5 +1,95 @@
 # Design system build verification
 
+## Row motion (#50, 2026-12-01)
+
+### Automated checks
+
+- The contract, service, Mac web, and UI builds, lint, and type checks passed. So did
+  132 Mac tests, 80 non-browser UI tests, 6 contract tests, 39 boundary tests, and
+  51 service unit tests. The emitted-writer motion case passed in both compositions,
+  including rejection without revision changes and replay of the original receipt.
+- The full service integration run passed 61 tests. The 15 emitted HTTP cases (including
+  the motion round trip) stopped at loopback bind with `EPERM`; the optional GUI test was
+  skipped. Rerun the normal integration target on a runner that permits loopback.
+- After building the contract, `node packages/contract/scripts/openapi.mjs --check` passed
+  both with the checked-in baseline and with the baseline extracted using the normal CI
+  comparison from merge base `4942cd0`. The baseline was not changed. On 2026-12-01 the owner
+  approved the in-place break from a string to `{ style, speeds: { slide, lift, crossfade } }`
+  at `ui.motion`; there are no users or deployed clients. Config remains generic JSON in
+  OpenAPI, so the key-specific service tests are needed to verify the break.
+- The lab's Chromium/axe suite stopped at loopback bind with `EPERM`. A standalone Chromium
+  probe also stopped at macOS Mach-port registration, before loading a page. The new browser
+  cases for motion, keyboard selection, and overlap still need a normal browser run.
+
+### Review follow-up
+
+The Motion section now records the approved curves. Focused tests cover Speed keyboard
+selection in Appearance, easing and phase offsets, one Crossfade silhouette per changed move
+or departure, and in-flight retargeting. The lab keyboard test now waits for Radix to focus
+the requested option before pressing Enter. The browser rerun still stopped at loopback bind;
+it must confirm the landmark and edge fixes and measure Normal Lift at 40% of its duration.
+
+### Manual evidence still needed
+
+No native WebView walkthrough was performed. In the browser lab and on a desktop Mac, use
+invented rows to compare Arrive, Move, and Leave for all four styles at both densities in light
+and dark. Check selection and preview, foreground opacity and overlap, keyboard-only style and
+speed selection, and switching Reduce Motion during movement. Use synthetic stream frames for
+ordinary departures in the Mac; scratch hide is a withdrawal. Keep these observations separate
+from automated results in the eventual PR.
+
+## Mac scratch shell (#49)
+
+### Automated checks
+
+- The Mac suite passed 106 tests, including loading across session creation, the lifetime of
+  an in-flight Sources submission across catch-up, and focus when the last row is withdrawn.
+  The 51 non-browser UI tests and 39 boundary tests passed.
+  Mac, UI, and boundary lint and type checks passed.
+- The normal lab browser target cannot bind loopback in this sandbox (`EPERM`). The browser checks
+  passed all 20 cases in Chromium against built lab assets routed without a listener (one retry
+  allowed after an intermittent tooltip timing failure). This covers the lab's axe matrix,
+  shell specimen inventory, and keyboard-driven selection and separators. The follow-up ran
+  six focused browser cases against routed assets: both overlay modes are opaque in both themes,
+  the full-size compact reference matches the pane offsets below, and the four theme/density
+  axe checks still pass.
+- The unsigned Mac bundle built. `rust-check` passed formatting, Clippy, all 11 app tests,
+  and 14 vendored transport tests. Two existing transport tests require a loopback listener
+  and failed at bind with `EPERM`. The app tests verify the native window configuration,
+  not the button's actual screen position.
+
+### Browser measurements
+
+These measurements use the Mac app with invented scratch rows and typed synthetic service
+responses in Chromium. Light and dark, compact and regular, passed keyboard flow and axe.
+The first toolbar heading and preview text start 16 CSS px from their own pane edges. The
+first nav icon starts at 16px; nav and row fills start at 8px; the row title begins at 30px.
+At a 1280×800 WebView, the first nav item, first row, and preview all start at y=48px in
+compact (52px in regular). The search field's center differs from the content center by
+less than 0.02px. The lab's 1280×800 reference additionally asserts the 16px Pinned label
+inset, the 8px right margin of the preview, and the centered 13px/600 toolbar heading.
+
+| WebView width | Views | List / preview |
+| --- | --- | --- |
+| 901px | 244px in place | 358.97px / 282.03px wide |
+| 900px | Hidden, then opened and dragged from 244px to 314px | 495.05px / 388.95px wide both before and after |
+| 681px | Hidden | 372.41px / 292.59px wide before dragging the preview |
+| 680px | Overlay available | Selected preview below the list; compact pane heights 298.39px / 441.59px |
+
+The 40px preview drag survived stacking and returning to 681px. Toolbar controls remained
+clickable without horizontal overflow down to 360px. Reduced motion removed the peek slide
+and skeleton pulse. Edge peek remained open over the panel and dismissed after leaving it.
+The warning popover returned focus on Escape and handed focus to the Sources heading.
+
+### Native evidence still needed
+
+The bundled binary could not open a native window in this sandbox (launch aborted; System
+Events could not attach). Do not treat the configured x=16 or the browser measurements as
+a native measurement. On a desktop Mac, record the close button inset in **logical points**
+from the window frame (expected 16), actual native dragging/title/menu/resizing, and the
+synthetic service run through stop/recovery and sleep/wake. Follow [scratch shell smoke
+checks](commands.md#scratch-shell-smoke-checks) and include the results in PR evidence.
+
 ## Shared component baseline (#48)
 
 ### Build and host evidence

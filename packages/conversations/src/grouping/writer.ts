@@ -1,0 +1,2397 @@
+import { randomUUID } from 'node:crypto';
+import { and, asc, desc, eq, gt, inArray, lte, sql } from 'drizzle-orm';
+import {
+  continueWith,
+  type DomainGuards,
+  type JobContext,
+  type Jobs,
+} from '@accomplice/jobs';
+import type { MaterialEvidence, Properties } from '@accomplice/properties';
+import {
+  canReadPlace,
+  readSlackSource,
+  recordReferenceInput,
+  sourceAccounts,
+  sourceEvidence,
+  sourceMessages,
+  sourcePlaces,
+  type RecordIdentity,
+} from '@accomplice/sources';
+import type {
+  ApplicationDatabase,
+  ConfigurationStore,
+  DatabaseTransaction,
+  ReadDatabase,
+} from '@accomplice/store';
+import { z } from 'zod';
+import {
+  bucket,
+  candidateParts,
+  explicitObservations,
+  isHub,
+  resolveSlack,
+} from '../candidates/discovery.js';
+import {
+  activityGap,
+  observation,
+  pairOf,
+  qualifiesSimilarity,
+  referenceKey,
+  workKey,
+} from '../candidates/signals.js';
+import { admitSignals, guardCode, trigramCosine } from '../guards/guards.js';
+import {
+  applyModelCut,
+  canJoin,
+  componentOf,
+  reviseEdge,
+  withdrawModelCut,
+} from '../identity/grouping.js';
+import { messageIdOf, messageRef, metadataScope } from '../identity/proof.js';
+import { recordOperation, type StoredMessage } from '../identity/storage.js';
+import {
+  buildPairPrompt,
+  buildSplitPrompt,
+  pairDecision,
+  pairPromptVersion,
+  splitDecision,
+  splitPromptVersion,
+  validatePair,
+  validateSplit,
+} from '../judge/prompt.js';
+import { createLink, retireOwnedLink, slackTarget } from '../links/links.js';
+import {
+  conversationMaintenance,
+  conversationMembership,
+  conversationUnits,
+} from '../schema/conversations.js';
+import {
+  decision,
+  groupingAfterOutcome,
+  groupingCuts,
+  groupingDirtyUnits,
+  groupingEffects,
+  groupingJudgments,
+  groupingParts,
+  groupingReviewed,
+  groupingSupport,
+  groupingUnitVersions,
+  groupingWork,
+  inputManifest,
+  operands,
+  type GroupingOperands,
+} from '../schema/grouping.js';
+import { defaultGrouping, readGroupingTuning } from '../tuning.js';
+import type { GroupingTuning } from '../tuning.js';
+import { compareSource } from '../units/partition.js';
+import type { AuthorLookup } from '../visibility/properties.js';
+import {
+  capture,
+  fingerprint,
+  part,
+  partRef,
+  readable,
+  readSide,
+  references,
+  targetRef,
+  unitParts,
+  viewerOf,
+  type Side,
+} from './inputs.js';
+import type {
+  GroupingJudge,
+  GroupingProvenance,
+  GroupingVectors,
+} from './ports.js';
+import { splitWindow } from './split-scan.js';
+
+const seedJob = 'conversations.grouping.seed';
+const scopeJob = 'conversations.grouping.scope';
+const discoverJob = 'conversations.grouping.discover';
+const refreshJob = 'conversations.grouping.refresh';
+// Units refreshed in one writer transaction. Each costs a few milliseconds.
+const refreshPage = 16;
+// Intake keeps pushing the refresh back while it is busy; a sustained import
+// still gets one page per maximum wait.
+const refreshQuietMs = 250;
+const refreshMaxWaitMs = 10_000;
+const bucketJob = 'conversations.grouping.reference-removed';
+const judgeJob = 'conversations.grouping.judge';
+const target = recordReferenceInput.pick({ namespace: true, identifier: true });
+const bucketPayload = target.extend({
+  after: z
+    .strictObject({ id: z.string(), position: z.int().nonnegative() })
+    .optional(),
+});
+const pageSize = 32;
+// Window neighbors screened by stored score in one discovery page. Screening
+// is a pair of indexed reads; preparing a pair input is about 4 ms.
+const scanSize = 256;
+const scopePayload = z.strictObject({
+  source: z.string(),
+  author: z.string().optional(),
+  place: z.string().optional(),
+  dependency: z.string().optional(),
+  dirtyOnly: z.boolean().optional(),
+  after: z.string(),
+});
+type Scope = z.infer<typeof scopePayload>;
+const accessRef = (source: string, place?: string) =>
+  'grouping-access:' + fingerprint([source, place]);
+// A gap in the source gate fences an in-flight result, but doesn't by itself
+// change a previously judged prompt or an embedding recipe.
+const semanticEvidence = (items: Iterable<MaterialEvidence>) =>
+  Array.from(
+    items,
+    ({ materialRef, observedVersion, accessEpoch, visibilityEpoch }) => [
+      materialRef,
+      observedVersion,
+      accessEpoch,
+      visibilityEpoch,
+    ],
+  );
+const discoveryCursor = z.strictObject({
+  revision: z.string(),
+  after: z.string().nullable(),
+});
+const pairPolicy = (t: GroupingTuning) => [
+  t.referenceWindowMs,
+  t.referenceUnitLimit,
+  t.similarityWindowMs,
+  t.similarityCosine,
+  t.recurrenceCount,
+  t.recurrenceCosine,
+  t.hubTargetCount,
+  t.promptSideChars,
+];
+const idle: DomainGuards = {
+  accessIntact: () => true,
+  notSuperseded: () => true,
+  inputsUnchanged: () => true,
+};
+const run = {
+  priorityClass: 'normal',
+  retry: { kind: 'safe', maxAttempts: 4, baseDelayMs: 1000 },
+  onLeaseExpired: 'reclaim',
+  debounceMs: 0,
+  maxWaitMs: 0,
+} as const;
+type Work = typeof groupingWork.$inferSelect;
+const keyOf = (o: GroupingOperands) =>
+  o.kind === 'pair'
+    ? workKey('pair', ...o.parts)
+    : o.kind === 'split'
+      ? workKey('split', o.cut ?? o.conversation)
+      : workKey('similarity', o.part);
+const partIdForMember = (db: ReadDatabase, unit: string, id: string) =>
+  unitParts(db, unit).find((part) => part.members.some((m) => m.id === id))?.id;
+const recurrenceRef = (author: string) =>
+  'grouping-start-author:' + fingerprint(author);
+const distinctSupport = (items: MaterialEvidence[]) => {
+  const result = new Map<string, MaterialEvidence>();
+  for (const item of items)
+    if (!result.has(item.materialRef)) result.set(item.materialRef, item);
+  return [...result.values()];
+};
+
+export class OutcomeGrouping {
+  readonly #recurrence = new Map<
+    string,
+    Map<string, { recurring: boolean; proof: MaterialEvidence[] }>
+  >();
+  constructor(
+    private database: ApplicationDatabase,
+    private jobs: Jobs,
+    private properties: Properties,
+    private config: ConfigurationStore,
+    private authors: AuthorLookup,
+    private call: GroupingJudge,
+    private now: () => number,
+    private topologyChanged: (tx: DatabaseTransaction, ids: string[]) => void,
+    private vectors?: GroupingVectors,
+  ) {
+    jobs.defineJobType({
+      ...run,
+      type: seedJob,
+      priorityClass: 'background',
+      payload: z.strictObject({ after: z.string() }),
+      handler: (ctx, input) => {
+        ctx.commitIfCurrent(idle, (tx) => {
+          if (!tx.db.select().from(conversationMaintenance).get()?.seeded)
+            return;
+          const units = tx.db
+            .select({ id: conversationUnits.id })
+            .from(conversationUnits)
+            .where(gt(conversationUnits.id, input.after))
+            .orderBy(asc(conversationUnits.id))
+            .limit(pageSize)
+            .all();
+          this.unitsChanged(
+            tx,
+            units.map((u) => u.id),
+            false,
+            true,
+            true,
+          );
+          if (units.length === pageSize)
+            return continueWith({ after: units.at(-1)!.id });
+        });
+      },
+    });
+    jobs.defineJobType({
+      ...run,
+      type: scopeJob,
+      priorityClass: 'background',
+      payload: scopePayload,
+      handler: (ctx, input) => {
+        ctx.commitIfCurrent(idle, (tx) => this.#refreshScope(tx, input));
+      },
+    });
+    jobs.defineJobType({
+      ...run,
+      type: refreshJob,
+      priorityClass: 'background',
+      debounceMs: refreshQuietMs,
+      maxWaitMs: refreshMaxWaitMs,
+      payload: z.strictObject({}),
+      handler: (ctx) => {
+        ctx.commitIfCurrent(idle, (tx) => {
+          const page = tx.db
+            .select()
+            .from(groupingDirtyUnits)
+            .orderBy(asc(groupingDirtyUnits.unit))
+            .limit(refreshPage)
+            .all()
+            .map(({ unit }) => unit);
+          if (!page.length) return;
+          tx.db
+            .delete(groupingDirtyUnits)
+            .where(inArray(groupingDirtyUnits.unit, page))
+            .run();
+          // Not "live": the units may come from an import, and this job
+          // cannot tell. Base priority then matches other background work.
+          this.unitsChanged(tx, page, false);
+          if (page.length === refreshPage) return continueWith({});
+        });
+      },
+    });
+    jobs.defineJobType({
+      ...run,
+      type: discoverJob,
+      // Candidate search is catch-up work. After an import it runs for every
+      // unit, and in the normal class it held back other background jobs
+      // (the participant directory, embeddings) until it finished. A judgment
+      // it queues is still normal-class work.
+      priorityClass: 'background',
+      debounceMs: 100,
+      maxWaitMs: 500,
+      payload: z.strictObject({
+        id: z.string(),
+        after: z.string().optional(),
+      }),
+      handler: (ctx, input) => {
+        ctx.commitIfCurrent(idle, (tx) => this.#discover(tx, input.id));
+      },
+    });
+    jobs.defineJobType({
+      ...run,
+      type: bucketJob,
+      payload: bucketPayload,
+      handler: (ctx, input) => {
+        ctx.commitIfCurrent(idle, (tx) => {
+          let count = 0;
+          for (const row of bucket(
+            tx.db,
+            input.namespace,
+            input.identifier,
+            undefined,
+            undefined,
+            input.after,
+          )) {
+            const id = partIdForMember(tx.db, row.unit, row.message.id);
+            if (id)
+              this.#enqueue(tx, { kind: 'similarity', part: id }, true, true);
+            if (++count === pageSize)
+              return continueWith({
+                ...input,
+                after: { id: row.message.id, position: row.ref.position },
+              });
+          }
+        });
+      },
+    });
+    jobs.defineJobType({
+      ...run,
+      type: judgeJob,
+      payload: operands.refine((o) => o.kind !== 'similarity'),
+      keyFor: (o) => keyOf(o),
+      debounceMs: defaultGrouping.groupingQuietMs,
+      maxWaitMs: defaultGrouping.groupingMaxWaitMs,
+      timing: (db) => {
+        const t = readGroupingTuning(config, db);
+        return {
+          debounceMs: t.groupingQuietMs,
+          maxWaitMs: t.groupingMaxWaitMs,
+        };
+      },
+      handler: async (ctx, input) => {
+        if (input.kind === 'pair') return this.#pair(ctx, input);
+        if (input.kind === 'split')
+          return input.cut
+            ? this.#recheck(ctx, input, input.cut)
+            : this.#split(ctx, input);
+      },
+    });
+    jobs.registerRecovery((tx) => this.seed(tx));
+  }
+
+  seed(tx: DatabaseTransaction) {
+    this.jobs.enqueue(tx, {
+      type: seedJob,
+      key: seedJob + ':all',
+      payload: { after: '' },
+    });
+  }
+  #queueScope(tx: DatabaseTransaction, scope: Omit<Scope, 'after'>) {
+    this.jobs.enqueue(tx, {
+      type: scopeJob,
+      key: workKey(
+        'scope',
+        scope.source,
+        scope.author ?? '',
+        scope.place ?? '',
+        scope.dependency ?? '',
+      ),
+      payload: { ...scope, after: '' },
+    });
+  }
+  authorsChanged(tx: DatabaseTransaction, refs: readonly RecordIdentity[]) {
+    const viewer = viewerOf(tx.db);
+    for (const ref of refs) {
+      const author = viewer && this.authors(tx.db, ref, viewer);
+      if (author) this.#recurrence.delete(author.id);
+      this.#queueScope(tx, { source: ref.sourceId, author: ref.identifier });
+    }
+  }
+  #refreshScope(tx: DatabaseTransaction, scope: Scope) {
+    if (!viewerOf(tx.db)) return;
+    if (scope.dependency) {
+      const page = tx.db
+        .selectDistinct({ work: groupingWork })
+        .from(groupingSupport)
+        .innerJoin(groupingWork, eq(groupingWork.key, groupingSupport.key))
+        .where(
+          and(
+            eq(groupingSupport.ref, scope.dependency),
+            gt(groupingSupport.key, scope.after),
+            scope.dirtyOnly ? eq(groupingWork.state, 'dirty') : undefined,
+          ),
+        )
+        .orderBy(groupingSupport.key)
+        .limit(pageSize)
+        .all();
+      for (const { work } of page) {
+        if (
+          work.kind === 'pair' ||
+          (work.kind === 'split' && work.state === 'dirty')
+        )
+          this.#enqueue(tx, work.operands, false);
+      }
+      if (page.length === pageSize)
+        return continueWith({ ...scope, after: page.at(-1)!.work.key });
+      return;
+    }
+    const page =
+      scope.author === undefined
+        ? tx.db
+            .select({ id: conversationUnits.id })
+            .from(conversationUnits)
+            .where(
+              and(
+                eq(conversationUnits.sourceId, scope.source),
+                gt(conversationUnits.id, scope.after),
+                scope.place === undefined
+                  ? undefined
+                  : eq(conversationUnits.placeId, scope.place),
+              ),
+            )
+            .orderBy(conversationUnits.id)
+            .limit(pageSize)
+            .all()
+        : tx.db.all<{ id: string }>(sql`
+        SELECT DISTINCT m.unit_id AS id
+        FROM source_messages s INDEXED BY source_messages_author_time
+        JOIN conversation_membership m ON m.message_id = s.id
+        WHERE s.source_id = ${scope.source} AND json_extract(s.author,'$.identifier') = ${scope.author}
+          AND m.unit_id > ${scope.after}
+        ORDER BY m.unit_id LIMIT ${pageSize}`);
+    this.unitsChanged(
+      tx,
+      page.map(({ id }) => id),
+      false,
+      true,
+      true,
+    );
+    if (page.length === pageSize)
+      return continueWith({ ...scope, after: page.at(-1)!.id });
+  }
+  tuningChanged(tx: DatabaseTransaction, key: string) {
+    this.seed(tx);
+    if (key === 'promptSideChars') this.#wakeDirtyCuts(tx);
+  }
+
+  #wakeDirtyCuts(tx: DatabaseTransaction) {
+    const cuts = tx.db
+      .select()
+      .from(groupingWork)
+      .where(
+        and(eq(groupingWork.kind, 'split'), eq(groupingWork.state, 'dirty')),
+      )
+      .all();
+    for (const row of cuts)
+      if (row.operands.kind === 'split' && row.operands.cut)
+        this.#enqueue(tx, row.operands);
+  }
+
+  #work(db: ReadDatabase, key: string) {
+    return db
+      .select()
+      .from(groupingWork)
+      .where(eq(groupingWork.key, key))
+      .get();
+  }
+  #row(tx: DatabaseTransaction, o: GroupingOperands) {
+    const key = keyOf(o);
+    tx.db
+      .insert(groupingWork)
+      .values({
+        key,
+        kind: o.kind,
+        operands: operands.parse(o),
+        generation: 0,
+        state: 'dirty',
+        raw: [],
+        admitted: [],
+        guards: [],
+      })
+      .onConflictDoNothing()
+      .run();
+    return key;
+  }
+  #enqueue(
+    tx: DatabaseTransaction,
+    o: GroupingOperands,
+    live = true,
+    force = false,
+  ) {
+    const key = this.#row(tx, o);
+    const priority = live
+      ? this.jobs.tuning.maxBasePriority
+      : this.jobs.tuning.minBasePriority;
+    if (o.kind === 'similarity') {
+      if (force)
+        tx.db
+          .update(groupingWork)
+          .set({ state: 'dirty' })
+          .where(eq(groupingWork.key, key))
+          .run();
+      this.jobs.enqueue(tx, {
+        type: discoverJob,
+        key: discoverJob + ':' + o.part,
+        payload: { id: o.part },
+        priority,
+      });
+    } else {
+      if (o.kind === 'pair') {
+        // Keep a reverse route even if access is lost before the first capture.
+        for (const id of o.parts) {
+          const p = tx.db
+            .select()
+            .from(groupingParts)
+            .where(eq(groupingParts.id, id))
+            .get();
+          const unit =
+            p &&
+            tx.db
+              .select()
+              .from(conversationUnits)
+              .where(eq(conversationUnits.id, p.unit))
+              .get();
+          for (const ref of [
+            partRef(id),
+            ...(unit
+              ? [
+                  accessRef(unit.sourceId),
+                  accessRef(unit.sourceId, unit.placeId),
+                ]
+              : []),
+          ])
+            tx.db
+              .insert(groupingSupport)
+              .values({ key, ref, role: 'input' })
+              .onConflictDoNothing()
+              .run();
+        }
+      }
+      this.jobs.enqueue(tx, { type: judgeJob, key, payload: o, priority });
+    }
+  }
+
+  #depend(
+    tx: DatabaseTransaction,
+    key: string,
+    refs: string[],
+    proof: MaterialEvidence[] = [],
+    role: 'signal' | 'input' | 'proof' = 'input',
+  ) {
+    tx.db
+      .delete(groupingSupport)
+      .where(and(eq(groupingSupport.key, key), eq(groupingSupport.role, role)))
+      .run();
+    const materials = new Map(proof.map((item) => [item.materialRef, item]));
+    const accesses =
+      role !== 'signal'
+        ? [...materials.keys()].flatMap((ref) =>
+            this.#materialAccess(tx.db, ref),
+          )
+        : [];
+    for (const ref of new Set([...refs, ...materials.keys(), ...accesses])) {
+      const item = materials.get(ref);
+      tx.db
+        .insert(groupingSupport)
+        .values({
+          key,
+          ref,
+          role,
+          version: item?.observedVersion ?? null,
+          accessEpoch: item?.accessEpoch ?? null,
+        })
+        .run();
+    }
+  }
+
+  #materialAccess(db: ReadDatabase, ref: string) {
+    const id = messageIdOf(ref);
+    if (id) {
+      const row = db
+        .select({
+          source: sourceMessages.sourceId,
+          place: sourceMessages.placeId,
+        })
+        .from(sourceMessages)
+        .where(eq(sourceMessages.id, id))
+        .get();
+      return row
+        ? [accessRef(row.source), accessRef(row.source, row.place)]
+        : [];
+    }
+    if (ref.startsWith('source-place:')) {
+      const row = db
+        .select()
+        .from(sourcePlaces)
+        .where(eq(sourcePlaces.id, ref.slice(13)))
+        .get();
+      return row
+        ? [accessRef(row.sourceId), accessRef(row.sourceId, row.identifier)]
+        : [];
+    }
+    if (ref.startsWith('source-evidence:')) {
+      const row = db
+        .select()
+        .from(sourceEvidence)
+        .where(eq(sourceEvidence.id, ref.slice(16)))
+        .get();
+      return row
+        ? [
+            accessRef(row.sourceId),
+            ...(row.visibility.place
+              ? [
+                  accessRef(
+                    row.visibility.place.sourceId,
+                    row.visibility.place.identifier,
+                  ),
+                ]
+              : []),
+          ]
+        : [];
+    }
+    if (ref.startsWith('source-account:')) {
+      const row = db
+        .select()
+        .from(sourceAccounts)
+        .where(eq(sourceAccounts.id, ref.slice(15)))
+        .get();
+      return row ? [accessRef(row.sourceId)] : [];
+    }
+    return [];
+  }
+
+  hasDependencies(db: ReadDatabase, ref: string) {
+    return !!db
+      .select({ ref: groupingSupport.ref })
+      .from(groupingSupport)
+      .where(eq(groupingSupport.ref, ref))
+      .limit(1)
+      .get();
+  }
+
+  invalidate(
+    tx: DatabaseTransaction,
+    ref: string,
+    options: { denied?: boolean; withdrawText?: boolean } = {},
+  ) {
+    if (ref.startsWith('participant-view:'))
+      this.#recurrence.delete(ref.slice('participant-view:'.length));
+    const rows = tx.db
+      .selectDistinct({ work: groupingWork })
+      .from(groupingSupport)
+      .innerJoin(groupingWork, eq(groupingWork.key, groupingSupport.key))
+      .where(eq(groupingSupport.ref, ref))
+      .all();
+    if (options.withdrawText || options.denied) {
+      // Historical judgments keep only their identity and content-free manifest after withdrawal.
+      tx.db
+        .update(groupingJudgments)
+        .set({ decision: null })
+        .where(
+          sql`${groupingJudgments.decision} IS NOT NULL AND EXISTS (
+        SELECT 1 FROM json_each(${groupingJudgments.manifest})
+        WHERE json_extract(json_each.value, '$.materialRef') = ${ref}
+      )`,
+        )
+        .run();
+    }
+    for (const { work } of rows) {
+      if (work.kind === 'similarity') {
+        const operand = work.operands;
+        if (operand.kind !== 'similarity') continue;
+        const current = tx.db
+          .select()
+          .from(groupingParts)
+          .where(eq(groupingParts.id, operand.part))
+          .get();
+        if (current) this.unitsChanged(tx, [current.unit], true, false);
+      }
+      // Edits do not increment the watermark, but they can resolve an
+      // already pending boundary or invalidate an applied cut.
+      const reconsiderSplit =
+        work.operands.kind === 'split' &&
+        !options.denied &&
+        (work.operands.cut ||
+          (work.state === 'dirty' && work.revision !== null));
+      if (reconsiderSplit)
+        tx.db
+          .update(groupingWork)
+          .set({ state: 'dirty' })
+          .where(eq(groupingWork.key, work.key))
+          .run();
+      if (work.kind !== 'split' || reconsiderSplit)
+        this.#enqueue(tx, work.operands);
+    }
+  }
+
+  accessChanged(
+    tx: DatabaseTransaction,
+    place: { sourceId: string; identifier?: string },
+    visible: boolean,
+  ) {
+    this.#recurrence.clear();
+    if (!visible) {
+      // Manifest references without source text are retained for lineage; only derived text is scrubbed.
+      tx.db
+        .update(groupingJudgments)
+        .set({ decision: null })
+        .where(
+          sql`${groupingJudgments.decision} IS NOT NULL AND EXISTS (
+        SELECT 1 FROM json_each(${groupingJudgments.manifest})
+        JOIN ${sourceMessages} ON 'source-message:' || ${sourceMessages.id} = json_extract(json_each.value, '$.materialRef')
+        WHERE ${sourceMessages.sourceId} = ${place.sourceId}
+        ${place.identifier === undefined ? sql`` : sql`AND ${sourceMessages.placeId} = ${place.identifier}`}
+      )`,
+        )
+        .run();
+    }
+    const scope = {
+      source: place.sourceId,
+      ...(place.identifier !== undefined && { place: place.identifier }),
+    };
+    if (visible) this.#queueScope(tx, scope);
+    if (visible || viewerOf(tx.db)) {
+      this.#queueScope(tx, {
+        ...scope,
+        dependency: accessRef(place.sourceId, place.identifier),
+        dirtyOnly:
+          place.identifier === undefined &&
+          readSlackSource(tx.db)?.id === place.sourceId,
+      });
+    }
+  }
+
+  placementsChanged(tx: DatabaseTransaction, ids: string[]) {
+    const units = tx.db
+      .selectDistinct({ id: conversationMembership.unitId })
+      .from(conversationMembership)
+      .where(inArray(conversationMembership.messageId, ids))
+      .all();
+    this.unitsChanged(
+      tx,
+      units.map(({ id }) => id),
+    );
+  }
+
+  sourceMessageChanged(
+    tx: DatabaseTransaction,
+    id: string,
+    removed: readonly z.infer<typeof target>[] = [],
+    previousAuthor?: RecordIdentity,
+  ) {
+    const member = tx.db
+      .select()
+      .from(conversationMembership)
+      .where(eq(conversationMembership.messageId, id))
+      .get();
+    if (member)
+      this.#wakePart(tx, partIdForMember(tx.db, member.unitId, id) ?? '', true);
+    const row = tx.db
+      .select()
+      .from(sourceMessages)
+      .where(eq(sourceMessages.id, id))
+      .get();
+    this.invalidate(tx, messageRef(id), {
+      denied: row?.sourceVersion.kind === 'inferred-deleted',
+      withdrawText: row?.deleted === true,
+    });
+    const viewer = viewerOf(tx.db);
+    if (
+      viewer &&
+      tx.db
+        .select()
+        .from(groupingParts)
+        .where(eq(groupingParts.anchor, id))
+        .get()
+    ) {
+      const authors = new Set(
+        [row?.author, previousAuthor].flatMap((author) => {
+          const visible = author && this.authors(tx.db, author, viewer);
+          return visible ? [visible.id] : [];
+        }),
+      );
+      for (const author of authors) this.#wakeRecurrence(tx, author);
+    }
+    for (const ref of references(tx.db, [id]))
+      this.invalidate(tx, targetRef(referenceKey(ref)));
+    // A pair may never have been admitted when this bucket was over the cap.
+    // Reverse proof alone cannot find such pairs when a citation disappears.
+    for (const ref of removed) {
+      this.invalidate(tx, targetRef(referenceKey(ref)));
+      if (ref.namespace !== 'slack')
+        this.jobs.enqueue(tx, {
+          type: bucketJob,
+          key: workKey('reference-removed', referenceKey(ref)),
+          payload: ref,
+        });
+    }
+  }
+
+  /**
+   * Called from source transactions. Reading a unit to version its embedding
+   * input and find its candidates costs milliseconds on the single writer, so
+   * an import must not do it per message: record the unit and let the refresh
+   * job do the work when intake goes quiet.
+   */
+  unitsDirty(tx: DatabaseTransaction, ids: readonly string[]) {
+    if (!ids.length) return;
+    tx.db
+      .insert(groupingDirtyUnits)
+      .values([...new Set(ids)].map((unit) => ({ unit })))
+      .onConflictDoNothing()
+      .run();
+    this.jobs.enqueue(tx, {
+      type: refreshJob,
+      key: refreshJob + ':units',
+      payload: {},
+    });
+  }
+
+  unitsChanged(
+    tx: DatabaseTransaction,
+    ids: readonly string[],
+    live = true,
+    discover = true,
+    scoped = false,
+  ) {
+    const affectedStarts = new Set<string>();
+    const viewer = viewerOf(tx.db);
+    for (const id of new Set(ids)) {
+      const current = unitParts(tx.db, id);
+      const prior = tx.db
+        .select()
+        .from(groupingParts)
+        .where(eq(groupingParts.unit, id))
+        .all();
+      const kept = new Set(current.map((p) => p.id));
+      for (const existing of prior) {
+        if (kept.has(existing.id)) continue;
+        affectedStarts.add(existing.anchor);
+        tx.db
+          .delete(groupingParts)
+          .where(eq(groupingParts.id, existing.id))
+          .run();
+        this.#embeddingRevision(tx, existing.id, 'remove', '');
+        this.#enqueue(tx, { kind: 'similarity', part: existing.id }, live);
+        this.#wakePart(tx, existing.id, live);
+      }
+      const conversations = new Set<string>();
+      for (const { members, ...entry } of current) {
+        if (!prior.some((p) => p.id === entry.id))
+          affectedStarts.add(entry.anchor);
+        tx.db
+          .insert(groupingParts)
+          .values(entry)
+          .onConflictDoUpdate({ target: groupingParts.id, set: entry })
+          .run();
+        const side = viewer && readSide(tx.db, members, viewer, this.authors);
+        if (side)
+          this.#embeddingRevision(
+            tx,
+            entry.id,
+            'upsert',
+            fingerprint([
+              side.prompt,
+              semanticEvidence(side.evidence.values()),
+            ]),
+          );
+        if (discover) {
+          this.#enqueue(tx, { kind: 'similarity', part: entry.id }, live);
+          if (!scoped) this.#wakePart(tx, entry.id, live);
+        }
+        const conversation = componentOf(tx.db, entry.anchor);
+        if (conversation) conversations.add(conversation);
+      }
+      for (const conversation of conversations)
+        if (discover) this.#considerSplit(tx, conversation, live);
+    }
+    if (viewer)
+      for (const anchor of affectedStarts) {
+        const m = tx.db
+          .select()
+          .from(sourceMessages)
+          .where(eq(sourceMessages.id, anchor))
+          .get();
+        const author = m?.author && this.authors(tx.db, m.author, viewer);
+        if (author) this.#wakeRecurrence(tx, author.id);
+      }
+  }
+
+  #wakeRecurrence(tx: DatabaseTransaction, author: string) {
+    this.#recurrence.delete(author);
+    this.invalidate(tx, recurrenceRef(author));
+  }
+
+  #wakePart(tx: DatabaseTransaction, id: string, live: boolean) {
+    const rows = tx.db
+      .selectDistinct({ work: groupingWork })
+      .from(groupingSupport)
+      .innerJoin(groupingWork, eq(groupingWork.key, groupingSupport.key))
+      .where(eq(groupingSupport.ref, partRef(id)))
+      .all();
+    for (const { work } of rows)
+      if (work.kind === 'pair') this.#enqueue(tx, work.operands, live);
+  }
+
+  vectorChanged(tx: DatabaseTransaction, id: string) {
+    this.#enqueue(tx, { kind: 'similarity', part: id });
+    this.#wakePart(tx, id, true);
+  }
+
+  #embeddingRevision(
+    tx: DatabaseTransaction,
+    id: string,
+    action: 'upsert' | 'remove',
+    revision: string,
+  ) {
+    if (!this.vectors) return;
+    const previous = this.#embeddingVersion(tx.db, id, Number.MAX_SAFE_INTEGER);
+    if (
+      previous?.revision === revision &&
+      previous.removed === (action === 'remove')
+    )
+      return;
+    const position = this.vectors.changed(tx, id, action);
+    tx.db
+      .insert(groupingUnitVersions)
+      .values({ id, position, removed: action === 'remove', revision })
+      .run();
+  }
+  #embeddingVersion(db: ReadDatabase, id: string, position: number) {
+    return db
+      .select()
+      .from(groupingUnitVersions)
+      .where(
+        and(
+          eq(groupingUnitVersions.id, id),
+          lte(groupingUnitVersions.position, position),
+        ),
+      )
+      .orderBy(desc(groupingUnitVersions.position))
+      .limit(1)
+      .get();
+  }
+  embeddingVersionAt(db: ReadDatabase, id: string, position: number) {
+    const version = this.#embeddingVersion(db, id, position);
+    return version && !version.removed ? version.position : null;
+  }
+  embeddingPage(
+    db: ReadDatabase,
+    position: number,
+    cursor: string | null,
+    limit: number,
+  ) {
+    const page = db.all<{ id: string; version: number }>(sql`
+      SELECT v.id, v.position AS version FROM conversation_grouping_unit_versions v
+      WHERE v.id > ${cursor ?? ''} AND v.position <= ${position} AND NOT v.removed
+        AND NOT EXISTS (SELECT 1 FROM conversation_grouping_unit_versions n
+          WHERE n.id = v.id AND n.position > v.position AND n.position <= ${position})
+      ORDER BY v.id LIMIT ${limit + 1}
+    `);
+    const inputs = page.slice(0, limit);
+    return { inputs, next: page.length > limit ? inputs.at(-1)!.id : null };
+  }
+  embeddingInput(db: ReadDatabase, id: string) {
+    const p = part(db, id);
+    if (!p) return { status: 'removed' as const };
+    const version = this.embeddingVersionAt(db, id, Number.MAX_SAFE_INTEGER);
+    const viewer = viewerOf(db);
+    const input = viewer && readSide(db, p.members, viewer, this.authors);
+    if (
+      !input ||
+      version === null ||
+      fingerprint([input.prompt, semanticEvidence(input.evidence.values())]) !==
+        this.#embeddingVersion(db, id, version)?.revision
+    )
+      return { status: 'denied' as const };
+    return {
+      status: 'permitted' as const,
+      version,
+      side: input.prompt,
+      support: [...input.evidence.values()],
+    };
+  }
+
+  #discover(tx: DatabaseTransaction, id: string) {
+    const o = { kind: 'similarity', part: id } as const;
+    const key = this.#row(tx, o);
+    const viewer = viewerOf(tx.db);
+    if (!viewer) return;
+    const p = part(tx.db, id);
+    const side = p && readSide(tx.db, p.members, viewer, this.authors);
+    if (!side) {
+      if (!p) {
+        this.#retire(tx, key, viewer);
+        tx.db
+          .update(groupingWork)
+          .set({ state: 'none', revision: null, cursor: null })
+          .where(eq(groupingWork.key, key))
+          .run();
+      }
+      return;
+    }
+    const tuning = readGroupingTuning(this.config, tx.db);
+    const refs = side.references.map((r) => targetRef(referenceKey(r)));
+    const vector = this.vectors?.compare(tx.db, id, id);
+    const targets = side.references
+      .filter((r) => r.namespace === 'slack')
+      .flatMap((citation) => {
+        const target = resolveSlack(tx.db, citation.identifier);
+        const version = target && capture(tx.db, messageRef(target.id));
+        return target && version && readable(tx.db, target, viewer)
+          ? [[citation, target, version] as const]
+          : [];
+      });
+    const revision = fingerprint([
+      side.prompt,
+      semanticEvidence(side.evidence.values()),
+      tuning.hubTargetCount,
+      targets.map(([citation, target, version]) => [
+        citation.messageId,
+        target.id,
+        semanticEvidence([version]),
+      ]),
+    ]);
+    const work = this.#work(tx.db, key);
+    const force = work?.state === 'dirty';
+    const state = vector?.status === 'pending' ? 'pending_vectors' : 'none';
+    if (work?.revision !== revision) {
+      if (this.#hidden(tx.db, key, viewer)) return;
+      this.#retire(tx, key, viewer, 'link');
+      if (isHub(side, tuning)) {
+        const qualifying = [
+          ...new Map(side.references.map((r) => [referenceKey(r), r])).values(),
+        ]
+          .slice(0, tuning.hubTargetCount)
+          .map((r) => side.evidence.get(messageRef(r.messageId))!);
+        const seen = new Set<string>();
+        const retained: MaterialEvidence[] = [];
+        for (const [citation, target, cited] of targets) {
+          if (p.members.some((m) => m.id === target.id)) continue;
+          const pair = JSON.stringify([citation.messageId, target.id]);
+          if (seen.has(pair)) continue;
+          seen.add(pair);
+          const support = distinctSupport([
+            ...qualifying,
+            side.evidence.get(messageRef(citation.messageId))!,
+            cited,
+          ]);
+          this.#effect(
+            tx,
+            key,
+            'link',
+            createLink(
+              tx,
+              this.properties,
+              {
+                kind: 'mentioned_in',
+                from: citation.messageId,
+                to: target.id,
+                bundles: [support],
+              },
+              viewer,
+              this.now(),
+              { disclose: [citation.messageId, target.id] },
+            ),
+          );
+          retained.push(...support);
+          refs.push(messageRef(target.id));
+        }
+        this.#depend(tx, key, [], distinctSupport(retained), 'proof');
+      } else {
+        this.#depend(tx, key, [], [], 'proof');
+      }
+      this.#depend(tx, key, refs, [...side.evidence.values()]);
+    }
+    // Changes on the other side (including newly inserted neighbors) schedule
+    // themselves. Only bucket reconsideration can reveal new pairs without a
+    // revision change on either operand.
+    const scanRevision = fingerprint([revision, pairPolicy(tuning), vector]);
+    const cursor = discoveryCursor.safeParse(
+      work?.cursor ? JSON.parse(work.cursor) : null,
+    );
+    if (
+      !force &&
+      cursor.success &&
+      cursor.data.revision === scanRevision &&
+      cursor.data.after === null
+    )
+      return;
+    const after =
+      !force && cursor.success && cursor.data.revision === scanRevision
+        ? (cursor.data.after ?? '')
+        : '';
+    if (
+      work?.revision !== revision ||
+      (cursor.success && cursor.data.revision !== scanRevision)
+    )
+      this.#wakePart(tx, id, false);
+    const similarity = vector?.status === 'ready';
+    const page = candidateParts(
+      tx.db,
+      side,
+      tuning,
+      viewer,
+      id,
+      after,
+      scanSize + 1,
+      similarity,
+    );
+    const slice = page.ids.slice(0, scanSize);
+    const near = similarity
+      ? this.vectors?.near?.(
+          tx.db,
+          id,
+          slice.filter((other) => !page.explicit.has(other)),
+          tuning.similarityCosine,
+        )
+      : undefined;
+    let prepared = 0;
+    let last: string | null = null;
+    let cut = false;
+    for (const other of slice) {
+      const pair = { kind: 'pair' as const, parts: pairOf(id, other) };
+      const exists = this.#work(tx.db, keyOf(pair));
+      // A window neighbor below the threshold, with no work yet, has no
+      // signal to admit.
+      if (!exists && near && !page.explicit.has(other) && !near.has(other)) {
+        last = other;
+        continue;
+      }
+      if (prepared === pageSize) {
+        cut = true;
+        break;
+      }
+      prepared++;
+      last = other;
+      const input = this.#pairInput(tx.db, pair.parts);
+      if (!input || input.kind !== 'prepared') continue;
+      if (
+        (exists && exists.revision !== input.revision) ||
+        (!exists && input.explicit.raw.length)
+      )
+        this.#enqueue(tx, pair);
+    }
+    const next = cut || page.ids.length > scanSize ? last : null;
+    tx.db
+      .update(groupingWork)
+      .set({
+        revision,
+        state,
+        cursor: JSON.stringify({ revision: scanRevision, after: next }),
+      })
+      .where(eq(groupingWork.key, key))
+      .run();
+    if (next) return continueWith({ id });
+  }
+
+  #recurs(
+    db: ReadDatabase,
+    side: Side,
+    viewer: string,
+    tuning: GroupingTuning,
+  ) {
+    const m = side.rows[0]!;
+    const start = side.perMessage.get(m.id);
+    const proof: MaterialEvidence[] = [];
+    if (!start) return { recurring: false, proof };
+
+    // The authorized participant view supplies its native accounts. Drive the
+    // SQL from those accounts' indexed starts, not from every unit's anchor.
+    const refs = start.material.flatMap((ref) =>
+      ref.startsWith('source-account:') ? [ref.slice(15)] : [],
+    );
+    const accounts = refs.length
+      ? db
+          .select({
+            sourceId: sourceAccounts.sourceId,
+            identifier: sourceAccounts.identifier,
+          })
+          .from(sourceAccounts)
+          .where(inArray(sourceAccounts.id, refs))
+          .all()
+      : m.author
+        ? [m.author]
+        : [];
+    const key = fingerprint([
+      viewer,
+      m.id,
+      m.materialVersion,
+      start.material,
+      tuning.recurrenceCount,
+      tuning.recurrenceCosine,
+    ]);
+    const actorMemo = this.#recurrence.get(start.id) ?? new Map();
+    const cached = actorMemo.get(key);
+    if (cached) return cached;
+
+    const matched = new Set<string>();
+    const include = (candidate: Pick<StoredMessage, 'id' | 'text'>) => {
+      if (
+        matched.has(candidate.id) ||
+        trigramCosine(m.text ?? '', candidate.text ?? '') <
+          tuning.recurrenceCosine
+      )
+        return;
+      const item = capture(db, messageRef(candidate.id));
+      if (!item) return;
+      matched.add(candidate.id);
+      proof.push(item);
+    };
+    include(m);
+    for (const account of accounts) {
+      let after: { time: number; id: string } = { time: -1, id: '' };
+      while (matched.size < tuning.recurrenceCount) {
+        const rows = db.all<{
+          time: number;
+          id: string;
+          text: string | null;
+          sourceId: string;
+          placeId: string;
+        }>(sql`
+          SELECT s.id, s.text, s.source_time_ms AS time, s.source_id AS sourceId, s.place_id AS placeId
+          FROM source_messages s INDEXED BY source_messages_author_time
+          WHERE s.source_id = ${account.sourceId} AND json_extract(s.author,'$.identifier') = ${account.identifier}
+            AND (s.source_time_ms, s.id) > (${after.time}, ${after.id}) AND NOT s.deleted
+            AND EXISTS (SELECT 1 FROM conversation_grouping_parts p WHERE p.anchor_id = s.id)
+          ORDER BY s.source_time_ms, s.id LIMIT ${pageSize}`);
+        for (const candidate of rows) {
+          if (
+            !canReadPlace(
+              db,
+              { sourceId: candidate.sourceId, identifier: candidate.placeId },
+              viewer,
+            )
+          )
+            continue;
+          include(candidate);
+          if (matched.size >= tuning.recurrenceCount) break;
+        }
+        if (rows.length < pageSize) break;
+        after = rows.at(-1)!;
+      }
+      if (matched.size >= tuning.recurrenceCount) break;
+    }
+    // The author's identity and kind evidence are already in this side's read
+    // set. The cache stores only the additional matching messages.
+    const result = { recurring: matched.size >= tuning.recurrenceCount, proof };
+    if (actorMemo.size >= pageSize)
+      actorMemo.delete(actorMemo.keys().next().value!);
+    actorMemo.set(key, result);
+    if (!this.#recurrence.has(start.id) && this.#recurrence.size >= 128)
+      this.#recurrence.delete(this.#recurrence.keys().next().value!);
+    this.#recurrence.set(start.id, actorMemo);
+    return result;
+  }
+
+  #pairInput(db: ReadDatabase, ids: [string, string]) {
+    const viewer = viewerOf(db);
+    const tuning = readGroupingTuning(this.config, db);
+    if (!viewer) return;
+    const a = part(db, ids[0]),
+      b = part(db, ids[1]);
+    const l = a && readSide(db, a.members, viewer, this.authors);
+    const r = b && readSide(db, b.members, viewer, this.authors);
+    if (!a || !b || !l || !r)
+      return {
+        kind: 'unavailable',
+        viewer,
+        inaccessible:
+          (!!a &&
+            !l &&
+            a.members.some(
+              (m) => !m.deleted || m.sourceVersion.kind === 'inferred-deleted',
+            )) ||
+          (!!b &&
+            !r &&
+            b.members.some(
+              (m) => !m.deleted || m.sourceVersion.kind === 'inferred-deleted',
+            )),
+        vanished: !l || !r,
+      } as const;
+    const explicit = explicitObservations(db, l, r, tuning, viewer);
+    const gap = activityGap(l.prompt, r.prompt);
+    const shared = [...l.people].some(
+      ([id, kind]) => kind === 'person' && r.people.get(id) === 'person',
+    );
+    let vector =
+      shared && gap <= tuning.similarityWindowMs
+        ? this.vectors?.compare(db, a.id, b.id)
+        : undefined;
+    const vectorSupport =
+      vector?.status === 'ready'
+        ? vector.support.map((item) => {
+            const current = capture(db, item.materialRef);
+            return current &&
+              current.observedVersion === item.observedVersion &&
+              current.accessEpoch === item.accessEpoch
+              ? current
+              : undefined;
+          })
+        : [];
+    if (vectorSupport.some((item) => item === undefined))
+      vector = { status: 'pending' };
+    if (
+      vector?.status === 'ready' &&
+      qualifiesSimilarity(vector.score, gap, shared, tuning)
+    )
+      explicit.raw.push({
+        code: 'similarity',
+        left: l.rows[0]!.id,
+        right: r.rows[0]!.id,
+        score: vector.score,
+        space: vector.space,
+        versions: vector.versions,
+      });
+    const similarityOnly =
+      explicit.raw.some((s) => s.code === 'similarity') &&
+      !admitSignals(
+        explicit.raw.filter((s) => s.code !== 'similarity'),
+        {},
+        {},
+      ).admitted.length;
+    const start = (side: Side) => {
+      const kind = side.perMessage.get(side.rows[0]!.id)?.kind;
+      return {
+        ...(kind && { kind }),
+        ...(similarityOnly
+          ? this.#recurs(db, side, viewer, tuning)
+          : { proof: [] }),
+      };
+    };
+    const leftStart = start(l),
+      rightStart = start(r);
+    const { admitted, codes } = admitSignals(
+      explicit.raw,
+      leftStart,
+      rightStart,
+    );
+    const recurrence = similarityOnly
+      ? [l, r].flatMap((side) => {
+          const author = side.perMessage.get(side.rows[0]!.id);
+          return author ? [recurrenceRef(author.id)] : [];
+        })
+      : [];
+    const left = l.rows.map((m) => m.id),
+      right = r.rows.map((m) => m.id);
+    const fence = !canJoin(db, left, right);
+    if (fence) codes.push('cut');
+    const prompt =
+      admitted.length && !fence
+        ? buildPairPrompt(l.prompt, r.prompt, admitted, tuning.promptSideChars)
+        : undefined;
+    if (admitted.length && !fence && !prompt) codes.push('witness_budget');
+    const materials = distinctSupport([
+      ...l.evidence.values(),
+      ...r.evidence.values(),
+      ...[...explicit.witnesses].flatMap(
+        (id) => capture(db, messageRef(id)) ?? [],
+      ),
+      ...(leftStart.proof ?? []),
+      ...(rightStart.proof ?? []),
+      ...(vector?.status === 'ready' &&
+      admitted.some((s) => s.code === 'similarity')
+        ? vectorSupport.flatMap((item) => item ?? [])
+        : []),
+    ]);
+    const metadata = new Map([...l.metadata, ...r.metadata]);
+    const revision = fingerprint([
+      viewer,
+      a.members.map((m) => m.id),
+      b.members.map((m) => m.id),
+      semanticEvidence(materials),
+      pairPolicy(tuning),
+      explicit.raw,
+      admitted,
+      codes,
+      vector,
+      pairPromptVersion,
+    ]);
+    return {
+      kind: 'prepared' as const,
+      viewer,
+      left,
+      right,
+      explicit,
+      admitted,
+      codes,
+      prompt,
+      materials,
+      metadata,
+      revision,
+      recurrence,
+      pending: vector?.status === 'pending',
+    };
+  }
+
+  async #pair(ctx: JobContext, o: Extract<GroupingOperands, { kind: 'pair' }>) {
+    const key = keyOf(o);
+    const prepared = ctx.read((db) => ({
+      snapshot: this.#pairInput(db, o.parts),
+      work: this.#work(db, key),
+    }));
+    const { snapshot, work } = prepared;
+    if (!snapshot || !work) {
+      ctx.commitIfCurrent(idle, () => {});
+      return;
+    }
+    const hasHidden = (db: ReadDatabase) =>
+      this.#hidden(db, key, snapshot.viewer);
+    if (ctx.read(hasHidden)) {
+      ctx.commitIfCurrent(idle, () => {});
+      return;
+    }
+    if (snapshot.kind !== 'prepared') {
+      ctx.commitIfCurrent(idle, (tx) => {
+        if (snapshot.vanished && !snapshot.inaccessible && !hasHidden(tx.db)) {
+          this.#retire(tx, key, snapshot.viewer);
+          tx.db
+            .update(groupingWork)
+            .set({ state: 'none', revision: null })
+            .where(eq(groupingWork.key, key))
+            .run();
+        }
+      });
+      return;
+    }
+    if (snapshot.revision === work.revision && work.state !== 'dirty') {
+      ctx.commitIfCurrent(idle, () => {});
+      return;
+    }
+    const guards = this.#guards(
+      snapshot.viewer,
+      snapshot.materials,
+      (db) => this.#pairInput(db, o.parts)?.revision === snapshot.revision,
+      (db) => this.#work(db, key)?.generation === work.generation,
+    );
+    const status =
+      snapshot.codes.length && !snapshot.prompt && !snapshot.pending
+        ? 'guarded'
+        : snapshot.pending &&
+            !snapshot.prompt &&
+            !snapshot.codes.includes('witness_budget') &&
+            !snapshot.codes.includes('cut')
+          ? 'pending_vectors'
+          : !snapshot.prompt && snapshot.codes.length
+            ? 'guarded'
+            : 'none';
+    const refs = [
+      ...o.parts.map(partRef),
+      ...snapshot.recurrence,
+      ...[...snapshot.explicit.markers].map(targetRef),
+    ];
+    const ground = new Set(
+      [
+        ...snapshot.explicit.witnesses,
+        ...snapshot.explicit.raw.flatMap(({ left, right }) => [left, right]),
+      ].map(messageRef),
+    );
+    const recordDependencies = (tx: DatabaseTransaction) => {
+      this.#depend(tx, key, refs, snapshot.materials);
+      this.#depend(
+        tx,
+        key,
+        [],
+        snapshot.materials.filter(({ materialRef }) => ground.has(materialRef)),
+        'signal',
+      );
+    };
+    const persist = (
+      tx: DatabaseTransaction,
+      state: Work['state'],
+      judgment?: string,
+    ) => {
+      recordDependencies(tx);
+      tx.db
+        .update(groupingWork)
+        .set({
+          generation: work.generation + 1,
+          state,
+          revision: snapshot.revision,
+          raw: z.array(observation).parse(snapshot.explicit.raw),
+          admitted: z.array(observation).parse(snapshot.admitted),
+          guards: z.array(guardCode).parse(snapshot.codes),
+          ...(judgment && { judgment }),
+        })
+        .where(eq(groupingWork.key, key))
+        .run();
+    };
+    if (!snapshot.prompt) {
+      ctx.commitIfCurrent(guards, (tx, { stale }) => {
+        if (stale) return;
+        if (
+          (status === 'none' ||
+            (status === 'guarded' &&
+              !snapshot.codes.some(
+                (c) => c === 'cut' || c === 'witness_budget',
+              ))) &&
+          !hasHidden(tx.db)
+        )
+          this.#retire(tx, key, snapshot.viewer);
+        persist(tx, status);
+      });
+      return;
+    }
+    const prompt = snapshot.prompt;
+    // Keep observations and the reverse index while route setup is pending too.
+    this.database.transaction((tx) => {
+      if (
+        !this.jobs.ownsAttempt(tx, ctx.job) ||
+        !this.database.read(
+          (db) =>
+            guards.accessIntact(db) &&
+            guards.notSuperseded(db) &&
+            guards.inputsUnchanged(db),
+        )
+      )
+        return;
+      recordDependencies(tx);
+      tx.db
+        .update(groupingWork)
+        .set({
+          state: 'dirty',
+          revision: snapshot.revision,
+          raw: z.array(observation).parse(snapshot.explicit.raw),
+          admitted: z.array(observation).parse(snapshot.admitted),
+          guards: z.array(guardCode).parse(snapshot.codes),
+        })
+        .where(eq(groupingWork.key, key))
+        .run();
+    });
+    const judged = await this.call(
+      ctx,
+      prompt.input,
+      pairDecision,
+      guards,
+      o,
+      (value) => validatePair(value, prompt.left, prompt.right),
+    );
+    if (judged.kind !== 'result')
+      return judged.kind === 'finished' ? undefined : judged;
+    if (!validatePair(judged.value, prompt.left, prompt.right))
+      throw new Error('Invalid grouping decision');
+    ctx.commitIfCurrent(guards, (tx, { stale }) => {
+      if (stale) return;
+      const { value, provenance } = judged;
+      const judgment = this.#judgment(
+        tx,
+        work,
+        provenance,
+        pairPromptVersion,
+        value,
+        snapshot.materials,
+        [...prompt.left, ...prompt.right],
+      );
+      this.#publishMetadata(
+        tx,
+        snapshot.viewer,
+        snapshot.metadata,
+        snapshot.materials,
+      );
+      const same = value.relation === 'same' && value.confidence === 'high';
+      const effects = this.#owned(tx.db, key);
+      const previousEdges = effects
+        .filter((effect) => effect.kind === 'edge')
+        .map((effect) => effect.id);
+      const proof = snapshot.materials;
+      const edge = reviseEdge(
+        tx,
+        this.properties,
+        snapshot.viewer,
+        this.now(),
+        previousEdges,
+        same
+          ? {
+              left: snapshot.left,
+              right: snapshot.right,
+              proof,
+              disclose: value.supportingMessageIds,
+            }
+          : undefined,
+        judgment,
+      );
+      for (const effect of effects)
+        if (effect.kind === 'link') retireOwnedLink(tx, effect.id, this.now());
+      tx.db.delete(groupingEffects).where(eq(groupingEffects.key, key)).run();
+      if (edge) this.#effect(tx, key, 'edge', edge);
+      if (!same && value.relation !== 'neither') {
+        this.#effect(
+          tx,
+          key,
+          'link',
+          createLink(
+            tx,
+            this.properties,
+            {
+              kind: 'related',
+              from: snapshot.left[0]!,
+              to: snapshot.right[0]!,
+              bundles: [proof],
+            },
+            snapshot.viewer,
+            this.now(),
+            { judgment, disclose: value.supportingMessageIds },
+          ),
+        );
+      }
+      this.#depend(tx, key, [], proof, 'proof');
+      persist(tx, 'judged', judgment);
+      this.topologyChanged(tx, [...snapshot.left, ...snapshot.right]);
+      for (const id of new Set([
+        componentOf(tx.db, snapshot.left[0]!),
+        componentOf(tx.db, snapshot.right[0]!),
+      ]))
+        if (id) this.#considerSplit(tx, id, true);
+    });
+  }
+
+  #guards(
+    viewer: string,
+    support: MaterialEvidence[],
+    current: (db: ReadDatabase) => boolean,
+    notSuperseded: DomainGuards['notSuperseded'] = () => true,
+  ): DomainGuards {
+    return {
+      accessIntact: (db) =>
+        viewerOf(db) === viewer &&
+        support.every((s) => {
+          const now = capture(db, s.materialRef);
+          if (!now) {
+            const id = messageIdOf(s.materialRef);
+            const row =
+              id &&
+              db
+                .select()
+                .from(sourceMessages)
+                .where(eq(sourceMessages.id, id))
+                .get();
+            // An authoritative deletion is changed input, not a permission loss.
+            return (
+              !!row &&
+              row.deleted &&
+              row.sourceVersion.kind !== 'inferred-deleted' &&
+              canReadPlace(
+                db,
+                { sourceId: row.sourceId, identifier: row.placeId },
+                viewer,
+              )
+            );
+          }
+          return (
+            (!!messageIdOf(s.materialRef) ||
+              !!metadataScope(db, s.materialRef, viewer)) &&
+            now.accessEpoch === s.accessEpoch &&
+            now.visibilityEpoch === s.visibilityEpoch &&
+            now.sourceGateGeneration === s.sourceGateGeneration
+          );
+        }),
+      notSuperseded,
+      inputsUnchanged: current,
+    };
+  }
+
+  #hidden(db: ReadDatabase, key: string, viewer: string) {
+    return db
+      .select()
+      .from(groupingSupport)
+      .where(
+        and(eq(groupingSupport.key, key), eq(groupingSupport.role, 'proof')),
+      )
+      .all()
+      .some(({ ref }) => {
+        const id = messageIdOf(ref);
+        if (!id) {
+          if (ref.startsWith('grouping-access:')) return false;
+          if (ref.startsWith('source-evidence:')) {
+            // A retired assertion is invalid evidence, not lost access.
+            const fact = db
+              .select()
+              .from(sourceEvidence)
+              .where(eq(sourceEvidence.id, ref.slice(16)))
+              .get();
+            return (
+              !!fact?.current &&
+              (!metadataScope(db, ref, viewer) || !capture(db, ref))
+            );
+          }
+          return (
+            !ref.startsWith('participant-view:') &&
+            (!metadataScope(db, ref, viewer) || !capture(db, ref))
+          );
+        }
+        const m = db
+          .select()
+          .from(sourceMessages)
+          .where(eq(sourceMessages.id, id))
+          .get();
+        return (
+          !!m &&
+          (m.sourceVersion.kind === 'inferred-deleted' ||
+            !canReadPlace(
+              db,
+              { sourceId: m.sourceId, identifier: m.placeId },
+              viewer,
+            ))
+        );
+      });
+  }
+
+  #owned(db: ReadDatabase, key: string) {
+    return db
+      .select()
+      .from(groupingEffects)
+      .where(eq(groupingEffects.key, key))
+      .all();
+  }
+  #effect(
+    tx: DatabaseTransaction,
+    key: string,
+    kind: 'edge' | 'link' | 'cut',
+    id: string,
+  ) {
+    tx.db.insert(groupingEffects).values({ key, kind, id }).run();
+  }
+  #retire(tx: DatabaseTransaction, key: string, viewer: string, only?: 'link') {
+    const effects = this.#owned(tx.db, key).filter((effect) =>
+      only ? effect.kind === only : effect.kind !== 'cut',
+    );
+    const edges = effects.filter((e) => e.kind === 'edge').map((e) => e.id);
+    if (edges.length)
+      reviseEdge(tx, this.properties, viewer, this.now(), edges);
+    for (const { kind, id } of effects) {
+      if (kind === 'link') retireOwnedLink(tx, id, this.now());
+      tx.db
+        .delete(groupingEffects)
+        .where(
+          and(
+            eq(groupingEffects.key, key),
+            eq(groupingEffects.kind, kind),
+            eq(groupingEffects.id, id),
+          ),
+        )
+        .run();
+    }
+    if (edges.length) this.topologyChanged(tx, []);
+  }
+  #judgment(
+    tx: DatabaseTransaction,
+    work: Work,
+    p: GroupingProvenance,
+    version: string,
+    value: z.infer<typeof decision>,
+    manifest: MaterialEvidence[],
+    promptIds: readonly string[],
+  ) {
+    const id = randomUUID();
+    const ordinal = new Map(
+      promptIds.map((messageId, index) => [messageRef(messageId), index]),
+    );
+    tx.db
+      .insert(groupingJudgments)
+      .values({
+        id,
+        key: work.key,
+        generation: work.generation + 1,
+        completed: this.now(),
+        task: p.task,
+        provider: p.provider,
+        model: p.model,
+        revision: p.revisionId,
+        prompt: version,
+        kind: work.kind === 'split' ? 'split' : 'pair',
+        decision: decision.parse(value),
+        manifest: inputManifest.parse(
+          manifest.map((entry) => ({
+            ...entry,
+            promptOrdinal: ordinal.get(entry.materialRef),
+          })),
+        ),
+      })
+      .run();
+    return id;
+  }
+  #publishMetadata(
+    tx: DatabaseTransaction,
+    viewer: string,
+    metadata: Side['metadata'],
+    materials: MaterialEvidence[],
+  ) {
+    const proofs = materials.flatMap((m) => {
+      const fact = metadata.get(m.materialRef);
+      return fact
+        ? [
+            {
+              ...fact,
+              metadata: true as const,
+              ref: m.materialRef,
+              viewer,
+              version: m.observedVersion,
+              deletion: 'none' as const,
+            },
+          ]
+        : [];
+    });
+    if (proofs.length)
+      recordOperation(tx, 'visibility', 'grouping-metadata', this.now(), [], {
+        proofs,
+      });
+  }
+
+  #splitEligible(db: ReadDatabase, id: string, threshold: number) {
+    const forced = db
+      .select({ id: groupingAfterOutcome.message })
+      .from(groupingAfterOutcome)
+      .innerJoin(
+        conversationMembership,
+        eq(conversationMembership.messageId, groupingAfterOutcome.message),
+      )
+      .innerJoin(
+        sourceMessages,
+        eq(sourceMessages.id, groupingAfterOutcome.message),
+      )
+      .where(
+        and(
+          eq(conversationMembership.conversationId, id),
+          eq(groupingAfterOutcome.checked, false),
+          eq(sourceMessages.deleted, false),
+        ),
+      )
+      .get();
+    if (forced) return true;
+    return !!db.get(sql`SELECT 1 FROM ${conversationMembership}
+      JOIN ${sourceMessages} ON ${sourceMessages.id} = ${conversationMembership.messageId}
+      LEFT JOIN ${groupingReviewed} USING(message_id)
+      WHERE ${conversationMembership.conversationId} = ${id}
+        AND ${groupingReviewed.message} IS NULL AND NOT ${sourceMessages.deleted}
+      LIMIT 1 OFFSET ${threshold - 1}`);
+  }
+
+  // Progress follows membership. A continuation can drain fewer than five
+  // remaining messages, but a new scan still needs the threshold or event.
+  #considerSplit(tx: DatabaseTransaction, id: string, live: boolean) {
+    const o = { kind: 'split', conversation: id } as const;
+    if (
+      this.#work(tx.db, keyOf(o))?.cursor ||
+      this.#splitEligible(
+        tx.db,
+        id,
+        readGroupingTuning(this.config, tx.db).splitMessageCount,
+      )
+    )
+      this.#enqueue(tx, o, live);
+  }
+  reconsiderAfterOutcome(
+    tx: DatabaseTransaction,
+    conversation: string,
+    ids: readonly string[],
+  ) {
+    for (const message of new Set(ids)) {
+      if (componentOf(tx.db, message) !== conversation) continue;
+      tx.db
+        .insert(groupingAfterOutcome)
+        .values({ message })
+        .onConflictDoNothing()
+        .run();
+    }
+    this.#considerSplit(tx, conversation, true);
+  }
+
+  async #split(
+    ctx: JobContext,
+    o: Extract<GroupingOperands, { kind: 'split' }>,
+  ) {
+    const key = keyOf(o);
+    const prepared = ctx.read((db) => {
+      const viewer = viewerOf(db);
+      const work = this.#work(db, key);
+      if (!viewer || !work) return;
+      const { promptSideChars, splitMessageCount } = readGroupingTuning(
+        this.config,
+        db,
+      );
+      if (
+        !work.cursor &&
+        !this.#splitEligible(db, o.conversation, splitMessageCount)
+      )
+        return;
+      const input = splitWindow(
+        db,
+        o.conversation,
+        viewer,
+        promptSideChars * 2,
+        work.cursor !== null && work.state !== 'dirty',
+      );
+      return { viewer, work, input, promptSideChars };
+    });
+    if (!prepared?.input) {
+      // If all remaining candidates vanished, close that pass. If an authorized
+      // window cannot yet be built, no progress is consumed.
+      ctx.commitIfCurrent(idle, (tx) => {
+        if (
+          prepared?.work.cursor &&
+          !this.#splitEligible(tx.db, o.conversation, 1)
+        )
+          tx.db
+            .update(groupingWork)
+            .set({ cursor: null })
+            .where(eq(groupingWork.key, key))
+            .run();
+      });
+      return;
+    }
+    const { viewer, work, input, promptSideChars } = prepared;
+    const { reviewed, context, manifest } = input;
+    const ids = reviewed.map((m) => m.id);
+    const revision = fingerprint([
+      viewer,
+      o.conversation,
+      ids,
+      manifest,
+      promptSideChars,
+      splitPromptVersion,
+      input.full,
+    ]);
+    // A rejected partial partition stays unchecked. Wait for a material
+    // change rather than repeatedly dispatching the identical window.
+    if (work.state === 'dirty' && work.revision === revision) {
+      ctx.commitIfCurrent(idle, () => {});
+      return;
+    }
+    const guards = this.#guards(
+      viewer,
+      manifest,
+      (db) =>
+        readGroupingTuning(this.config, db).promptSideChars ===
+          promptSideChars &&
+        manifest.every(
+          ({ materialRef, observedVersion }) =>
+            componentOf(db, messageIdOf(materialRef)!) === o.conversation &&
+            capture(db, materialRef)?.observedVersion === observedVersion,
+        ),
+      (db) => this.#work(db, key)?.generation === work.generation,
+    );
+    const result = await this.call(
+      ctx,
+      input.prompt,
+      splitDecision,
+      guards,
+      o,
+      (value) => validateSplit(value, ids),
+    );
+    if (result.kind !== 'result')
+      return result.kind === 'finished' ? undefined : result;
+    if (!validateSplit(result.value, ids))
+      throw new Error('Invalid split decision');
+    ctx.commitIfCurrent(guards, (tx, { stale }) => {
+      if (stale) return;
+      const judgment = this.#judgment(
+        tx,
+        work,
+        result.provenance,
+        splitPromptVersion,
+        result.value,
+        manifest,
+        [...context.map((message) => message.id), ...ids],
+      );
+      const placement = this.#applySplitWindow(
+        tx,
+        o.conversation,
+        viewer,
+        input,
+        judgment,
+        result.value,
+      );
+      const accepted = placement !== false;
+      if (accepted) {
+        // Only fresh messages in an accepted window consume progress. Both
+        // previously reviewed context and in-flight appends are unaffected.
+        tx.db
+          .insert(groupingReviewed)
+          .values(input.fresh.map((message) => ({ message })))
+          .onConflictDoNothing()
+          .run();
+        tx.db
+          .update(groupingAfterOutcome)
+          .set({ checked: true })
+          .where(inArray(groupingAfterOutcome.message, input.fresh))
+          .run();
+      }
+      if (typeof placement === 'object') {
+        this.unitsChanged(tx, placement.units);
+        this.topologyChanged(tx, placement.messages);
+      }
+      this.#depend(tx, key, [], manifest);
+      tx.db
+        .update(groupingWork)
+        .set({
+          generation: work.generation + 1,
+          state: accepted ? 'judged' : 'dirty',
+          judgment,
+          revision,
+          cursor: accepted
+            ? input.complete
+              ? null
+              : input.fresh.at(-1)!
+            : work.cursor,
+          watermark: accepted && input.complete ? input.fresh : work.watermark,
+        })
+        .where(eq(groupingWork.key, key))
+        .run();
+      if (accepted && !input.complete) return continueWith(o);
+    });
+  }
+
+  #applySplitWindow(
+    tx: DatabaseTransaction,
+    conversation: string,
+    viewer: string,
+    input: NonNullable<ReturnType<typeof splitWindow>>,
+    judgment: string,
+    value: z.infer<typeof splitDecision>,
+  ) {
+    const [root, ...later] = value.segments;
+    // Overlap anchors the original outcome; it is never a movable message.
+    if (!later.length) return true;
+    if (input.overlap && !root!.messageIds.includes(input.overlap))
+      return false;
+    const current = tx.db
+      .select({ row: sourceMessages, unit: conversationMembership.unitId })
+      .from(conversationMembership)
+      .innerJoin(
+        sourceMessages,
+        eq(sourceMessages.id, conversationMembership.messageId),
+      )
+      .where(eq(conversationMembership.conversationId, conversation))
+      .all()
+      .sort((a, b) => compareSource(a.row, b.row));
+    if (
+      current.some(
+        ({ row }) =>
+          row.sourceVersion.kind === 'inferred-deleted' ||
+          (!row.deleted && !readable(tx.db, row, viewer)),
+      )
+    )
+      return false;
+    const ids = input.reviewed.map((m) => m.id);
+    const side = { rows: input.rows, references: references(tx.db, ids) };
+    if (
+      !input.full &&
+      !later.every(
+        (segment) =>
+          'supportingMessageIds' in segment &&
+          this.#splitLink(
+            tx.db,
+            side,
+            root!.messageIds,
+            segment.messageIds,
+            segment.supportingMessageIds,
+          ),
+      )
+    )
+      return false;
+    const move = new Set(later.flatMap((s) => s.messageIds));
+    const rootIds = current
+      .filter(({ row }) => !move.has(row.id))
+      .map(({ row }) => row.id);
+    if (rootIds[0] !== current[0]?.row.id) return false;
+    const segments = [rootIds, ...later.map((s) => s.messageIds)];
+    const cut = applyModelCut(
+      tx,
+      this.properties,
+      viewer,
+      conversation,
+      segments,
+      input.manifest,
+      this.now(),
+      judgment,
+      ids,
+    );
+    const owner = this.#row(tx, { kind: 'split', conversation, cut });
+    tx.db
+      .update(groupingWork)
+      .set({ state: 'judged' })
+      .where(eq(groupingWork.key, owner))
+      .run();
+    tx.db
+      .insert(groupingCuts)
+      .values({ id: cut, reviewed: ids, segments })
+      .run();
+    this.#effect(tx, owner, 'cut', cut);
+    this.#depend(tx, owner, [], input.manifest, 'proof');
+    this.#publishSplitLinks(
+      tx,
+      owner,
+      viewer,
+      side,
+      value,
+      input.manifest,
+      judgment,
+    );
+    return {
+      units: current.map(({ unit }) => unit),
+      messages: current.map(({ row }) => row.id),
+    };
+  }
+  #publishSplitLinks(
+    tx: DatabaseTransaction,
+    owner: string,
+    viewer: string,
+    side: Pick<Side, 'rows' | 'references'>,
+    value: z.infer<typeof splitDecision>,
+    proof: MaterialEvidence[],
+    judgment: string,
+  ) {
+    const [root, ...later] = value.segments;
+    for (const segment of later) {
+      if (
+        !('relation' in segment) ||
+        segment.relation !== 'related' ||
+        !this.#splitLink(
+          tx.db,
+          side,
+          root!.messageIds,
+          segment.messageIds,
+          segment.supportingMessageIds,
+        )
+      )
+        continue;
+      const id = createLink(
+        tx,
+        this.properties,
+        {
+          kind: 'related',
+          from: root!.messageIds[0]!,
+          to: segment.messageIds[0]!,
+          bundles: [proof],
+        },
+        viewer,
+        this.now(),
+        { judgment, disclose: segment.supportingMessageIds },
+      );
+      this.#effect(tx, owner, 'link', id);
+    }
+  }
+
+  #cutInput(db: ReadDatabase, id: string) {
+    const cut = db
+      .select()
+      .from(groupingCuts)
+      .where(eq(groupingCuts.id, id))
+      .get();
+    const viewer = viewerOf(db);
+    if (!cut || !viewer) return;
+    const rows = db
+      .select()
+      .from(sourceMessages)
+      .where(inArray(sourceMessages.id, cut.reviewed))
+      .all()
+      .sort(compareSource);
+    if (
+      rows.some(
+        (m) =>
+          m.sourceVersion.kind === 'inferred-deleted' ||
+          !canReadPlace(
+            db,
+            { sourceId: m.sourceId, identifier: m.placeId },
+            viewer,
+          ),
+      )
+    )
+      return;
+    const side = readSide(db, rows, viewer, this.authors);
+    const manifest =
+      side?.rows.map((m) => side.evidence.get(messageRef(m.id))!) ?? [];
+    const tuning = readGroupingTuning(this.config, db);
+    const revision = fingerprint([
+      viewer,
+      rows.map((m) => [m.id, m.materialVersion, m.deleted]),
+      manifest,
+      tuning.promptSideChars,
+      splitPromptVersion,
+    ]);
+    const prompt =
+      side &&
+      buildSplitPrompt(
+        side.prompt.messages.map((m) => ({
+          ...m,
+          text: m.text.slice(0, 1800),
+        })),
+        [],
+        tuning.promptSideChars * 2,
+      );
+    return { cut, viewer, side, manifest, revision, prompt };
+  }
+
+  async #recheck(
+    ctx: JobContext,
+    o: Extract<GroupingOperands, { kind: 'split' }>,
+    cutId: string,
+  ) {
+    const key = keyOf(o);
+    const { input, work } = ctx.read((db) => ({
+      input: this.#cutInput(db, cutId),
+      work: this.#work(db, key),
+    }));
+    if (!input || !work || work.state !== 'dirty') {
+      ctx.commitIfCurrent(idle, () => {});
+      return;
+    }
+    const { cut, manifest, viewer, prompt, side, revision } = input;
+    const guards = this.#guards(
+      viewer,
+      manifest,
+      (db) => this.#cutInput(db, cutId)?.revision === revision,
+    );
+    const withdraw = (tx: DatabaseTransaction, judgment?: string) => {
+      this.#retire(tx, key, viewer, 'link');
+      const ids = withdrawModelCut(tx, cut.id, this.now(), judgment);
+      tx.db.delete(groupingCuts).where(eq(groupingCuts.id, cut.id)).run();
+      tx.db.delete(groupingEffects).where(eq(groupingEffects.key, key)).run();
+      tx.db
+        .update(groupingWork)
+        .set({
+          state: 'none',
+          revision,
+          ...(judgment && { judgment, generation: work.generation + 1 }),
+        })
+        .where(eq(groupingWork.key, key))
+        .run();
+      this.#depend(tx, key, [], [], 'proof');
+      this.placementsChanged(tx, ids);
+      this.topologyChanged(tx, ids);
+      return ids;
+    };
+    if (!side || side.rows.length < 2) {
+      ctx.commitIfCurrent(guards, (tx, { stale }) => {
+        if (!stale) withdraw(tx);
+      });
+      return;
+    }
+    if (!prompt) {
+      ctx.commitIfCurrent(idle, () => {});
+      return;
+    }
+    const reviewed = side.rows.map((m) => m.id);
+    const exact = (value: z.infer<typeof splitDecision>) =>
+      validateSplit(value, reviewed);
+    const result = await this.call(
+      ctx,
+      prompt,
+      splitDecision,
+      guards,
+      o,
+      exact,
+    );
+    if (result.kind !== 'result')
+      return result.kind === 'finished' ? undefined : result;
+    if (!exact(result.value)) throw new Error('Invalid cut recheck');
+    ctx.commitIfCurrent(guards, (tx, { stale }) => {
+      if (stale) return;
+      const judgment = this.#judgment(
+        tx,
+        work,
+        result.provenance,
+        splitPromptVersion,
+        result.value,
+        manifest,
+        reviewed,
+      );
+      const segments = result.value.segments.map(
+        (segment) => segment.messageIds,
+      );
+      if (segments.length === 1) {
+        withdraw(tx, judgment);
+        return;
+      }
+      const prior = cut.segments
+        .map((ids) => ids.filter((id) => reviewed.includes(id)))
+        .filter((ids) => ids.length);
+      const same = JSON.stringify(prior) === JSON.stringify(segments);
+      if (same) {
+        this.#retire(tx, key, viewer, 'link');
+        recordOperation(
+          tx,
+          'visibility',
+          'grouping-cut-proof-revised',
+          this.now(),
+          [],
+          {
+            cutVersion: 1,
+            modelCuts: [{ id: cut.id, cohort: reviewed, proof: [manifest] }],
+          },
+          manifest,
+          judgment,
+        );
+        this.#depend(tx, key, [], manifest, 'proof');
+        this.#publishSplitLinks(
+          tx,
+          key,
+          viewer,
+          side,
+          result.value,
+          manifest,
+          judgment,
+        );
+        tx.db
+          .update(groupingWork)
+          .set({
+            state: 'judged',
+            revision,
+            generation: work.generation + 1,
+            judgment,
+          })
+          .where(eq(groupingWork.key, key))
+          .run();
+        this.topologyChanged(tx, reviewed);
+      } else {
+        const members = withdraw(tx, judgment);
+        // A replacement partitions only a still-contiguous cohort. Previously
+        // separated components need new pair evidence rather than an implicit join.
+        const component = componentOf(tx.db, reviewed[0]!);
+        if (
+          !component ||
+          !reviewed.every((id) => componentOf(tx.db, id) === component)
+        )
+          return;
+        const move = new Set(segments.slice(1).flat());
+        const kept = members.filter(
+          (id) => !move.has(id) && componentOf(tx.db, id) === component,
+        );
+        const nextSegments = [kept, ...segments.slice(1)];
+        const id = applyModelCut(
+          tx,
+          this.properties,
+          viewer,
+          component,
+          nextSegments,
+          manifest,
+          this.now(),
+          judgment,
+          reviewed,
+        );
+        const owner = this.#row(tx, {
+          kind: 'split',
+          conversation: component,
+          cut: id,
+        });
+        tx.db
+          .update(groupingWork)
+          .set({ state: 'judged' })
+          .where(eq(groupingWork.key, owner))
+          .run();
+        tx.db
+          .insert(groupingCuts)
+          .values({ id, reviewed, segments: nextSegments })
+          .run();
+        this.#effect(tx, owner, 'cut', id);
+        this.#depend(tx, owner, [], manifest, 'proof');
+        this.#publishSplitLinks(
+          tx,
+          owner,
+          viewer,
+          side,
+          result.value,
+          manifest,
+          judgment,
+        );
+        this.placementsChanged(tx, members);
+      }
+    });
+  }
+
+  #splitLink(
+    db: ReadDatabase,
+    side: Pick<Side, 'rows' | 'references'>,
+    root: string[],
+    later: string[],
+    support: string[],
+  ) {
+    if (
+      support.some((id) => root.includes(id)) &&
+      support.some((id) => later.includes(id))
+    )
+      return true;
+    if (support.length !== 1 || !later.includes(support[0]!)) return false;
+    const m = side.rows.find((row) => row.id === support[0]);
+    if (!m) return false;
+    return side.rows.some(
+      (other) =>
+        root.includes(other.id) &&
+        ((other.sourceId === m.sourceId &&
+          other.placeId === m.placeId &&
+          other.identifier === m.parentId) ||
+          side.references.some(
+            (ref) =>
+              ref.messageId === m.id &&
+              ref.namespace === 'slack' &&
+              ref.identifier === slackTarget(db, other),
+          )),
+    );
+  }
+}

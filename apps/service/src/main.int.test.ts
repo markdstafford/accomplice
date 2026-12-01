@@ -9,7 +9,11 @@ import type {
   ViewMarker,
   ViewSnapshot,
 } from '@accomplice/contract';
-import { defaultMotionStyle, motionStyle } from '@accomplice/contract';
+import { defaultMotionPreference } from '@accomplice/contract';
+import {
+  invalidMotionValues,
+  motionValues,
+} from './motion-config.test-support.js';
 import {
   ReleasedContract,
   mediaType,
@@ -289,17 +293,18 @@ test('ui.motion persists across compositions and retry does not write a second r
   const initial = await standard.request(namespace);
   expect(initial.status).toBe(200);
   expect(initial.json()).toEqual({ namespace: 'ui', records: [] });
-  expect(defaultMotionStyle).toBe('slide');
+  expect(defaultMotionPreference.style).toBe('slide');
 
-  const unauthorized = await requester(port)(path, 'PUT', { value: 'spring' });
+  const unauthorized = await requester(port)(path, 'PUT', {
+    value: motionValues[0],
+  });
   expect([unauthorized.status, unauthorized.json().error.code]).toEqual([
     401,
     'unauthorized',
   ]);
   for (const [key, value] of [
-    ['other', 'slide'],
-    ['motion', 'Slide'],
-    ['motion', { mode: 'spring' }],
+    ['other', motionValues[0]],
+    ...invalidMotionValues.map((value) => ['motion', value] as const),
   ] as const) {
     const invalid = await standard.request(`${namespace}/${key}`, 'PUT', {
       value,
@@ -318,7 +323,7 @@ test('ui.motion persists across compositions and retry does not write a second r
   ]);
 
   let committed: unknown;
-  for (const [index, value] of motionStyle.options.entries()) {
+  for (const [index, value] of motionValues.entries()) {
     const identity = randomUUID();
     const saved = await standard.request(path, 'PUT', { value }, identity);
     expect(saved.status).toBe(200);
@@ -341,6 +346,12 @@ test('ui.motion persists across compositions and retry does not write a second r
   const after = await development.request(namespace);
   expect(after.status).toBe(200);
   expect(after.json()).toEqual({ namespace: 'ui', records: [committed] });
+  const invalid = await development.request(path, 'PUT', { value: 'calm' });
+  expect([invalid.status, invalid.json().error.code]).toEqual([
+    400,
+    'invalid_config',
+  ]);
+  expect((await development.request(namespace)).json()).toEqual(after.json());
   development.child.kill('SIGTERM');
   await development.verifyExit(0);
 }, 30_000);
@@ -535,7 +546,12 @@ function followScratch(client: Client, initial: ViewSnapshot) {
   };
 }
 
-async function scratchAt40(client: Client): Promise<ViewSnapshot> {
+// Seeds 40 scratch positions. Startup may already have written log entries of
+// its own, so positions are relative to `base`, the head before seeding.
+async function scratchAt40(
+  client: Client,
+): Promise<{ initial: ViewSnapshot; base: number }> {
+  const base = decodeMarker((await scratchSnapshot(client)).marker)!.position;
   for (const id of ['one', 'two'])
     await client.createScratchItem({ body: { id, title: id, rank: 1 } });
   for (let i = 0; i < 36; i++)
@@ -544,8 +560,8 @@ async function scratchAt40(client: Client): Promise<ViewSnapshot> {
       body: { title: 'seed' + i },
     });
   const initial = await scratchSnapshot(client);
-  expect(decodeMarker(initial.marker)?.position).toBe(40);
-  return initial;
+  expect(decodeMarker(initial.marker)?.position).toBe(base + 40);
+  return { initial, base };
 }
 
 test('every released route on the emitted service satisfies the committed baseline with scratch disabled', async () => {
@@ -888,7 +904,7 @@ test.each([false, true])(
     });
     await waitForHealth(service.request, 'ready');
     const client = service.client;
-    const initial = await scratchAt40(client);
+    const { initial, base } = await scratchAt40(client);
     const privateTitle = 'private edit not to publish';
     await client.setScratchTitle({
       params: { id: 'two' },
@@ -915,20 +931,24 @@ test.each([false, true])(
       expect(events.slice(0, 2)).toMatchObject([
         {
           type: 'withdrawn',
-          position: 43,
+          position: base + 43,
           early: true,
           itemRefs: [{ id: 'two' }],
         },
-        { type: 'property', position: 42, fields: { title: 'permitted' } },
+        {
+          type: 'property',
+          position: base + 42,
+          fields: { title: 'permitted' },
+        },
       ]);
-      expect(events.some(({ position }) => position === 41)).toBe(false);
+      expect(events.some(({ position }) => position === base + 41)).toBe(false);
       expect(JSON.stringify(events)).not.toContain(privateTitle);
       const entries = events.filter(({ type }) => type === 'entered');
       expect(entries).toMatchObject(
         restore
           ? [
               {
-                position: 47,
+                position: base + 47,
                 itemRef: { id: 'two' },
                 row: {
                   fields: { title: 'current after restoration', rank: 0 },
@@ -1117,7 +1137,10 @@ test('all emitted replay rejections require an acknowledged SDK replacement', as
   for (const [after, reason] of [
     [encodeMarker('foreign-database', 0), 'unknown-database'],
     [encodeMarker(databaseId, 0), 'too-old'],
-    [encodeMarker(databaseId, 12), 'ahead-of-head'],
+    [
+      encodeMarker(databaseId, decodeMarker(expected.marker)!.position + 1),
+      'ahead-of-head',
+    ],
     [encodeMarker(databaseId, 1), 'not-replayable'],
     [encodeMarker(databaseId, 7), 'gap-too-large'],
   ] as const) {

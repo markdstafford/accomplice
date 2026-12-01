@@ -27,10 +27,15 @@
   Mark the slots with `secretRef` and persist only `{ secretRef: "<name>" }`,
   without resolving references or requiring the named secret to exist.
   Only development composition registers `dev.test`.
-- Both compositions register `ui`. The writer accepts only `ui.motion`, with the strict
-  motion enum from the contract. No migration or seed record is needed: an empty
-  namespace list uses the contract default `slide`. The existing action receipt covers
-  the record and revision. The same identity does not bump the revision twice.
+- Both compositions register the single `ui.motion` record. The writer validates the strict
+  `{ style, speeds: { slide, lift, crossfade } }` contract; it rejects strings and extra fields,
+  including a Calm speed. There is no schema migration or seed record. The Mac resolves a missing
+  record to Slide with Normal speeds. It reads legacy `slide`, `crossfade`, and `calm` as stored,
+  and `spring` and `highlight-then-move` as Slide, all with Normal speeds. This fallback never
+  writes until an explicit choice. Other malformed values make the setting unavailable.
+  The existing action receipt covers the value and revision. Retrying the same identity does
+  not bump the revision. This key-specific break is owner-approved on 2026-12-01; the config
+  OpenAPI projection still describes generic JSON.
 - A new config `PUT` identity bumps the revision even for identical values. The service supplies
   the timestamp from its injected clock. Invalid writes leave the record
   unchanged. `GET /v1/config/:namespace` sorts by key.

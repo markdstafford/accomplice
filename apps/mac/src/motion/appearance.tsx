@@ -1,15 +1,9 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { motionStyle, type MotionStyle } from '@accomplice/contract';
-import { useSyncExternalStore, type ReactNode } from 'react';
+import { MotionControls, OverlayScope } from '@accomplice/ui';
+import { useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { MotionPreference } from './preference.js';
 
-const labels: Record<MotionStyle, string> = {
-  slide: 'Slide',
-  spring: 'Spring',
-  crossfade: 'Crossfade in place',
-  'highlight-then-move': 'Highlight then move',
-  calm: 'Calm',
-};
+import { effectiveMotion } from './reduced-motion.js';
 
 export function Appearance({
   open,
@@ -30,6 +24,7 @@ export function Appearance({
   chooseSection: (section: 'appearance' | 'ai') => void;
   ai: ReactNode;
 }) {
+  const [portal, setPortal] = useState<HTMLDivElement | null>(null);
   const state = useSyncExternalStore(
     preference.state.subscribe,
     preference.state.get,
@@ -57,82 +52,82 @@ export function Appearance({
       }}
     >
       <Dialog.Portal>
-        <Dialog.Overlay className="appearance-overlay" />
+        <Dialog.Overlay
+          className={section === 'ai' ? 'appearance-overlay' : 'ac-ui-scrim'}
+        />
         <Dialog.Content
-          className={section === 'ai' ? 'appearance ai-settings' : 'appearance'}
+          ref={setPortal}
+          aria-modal="true"
+          className={
+            section === 'ai'
+              ? 'appearance ai-settings'
+              : 'ac-ui-overlay ac-ui-dialog'
+          }
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             restoreFocus();
           }}
         >
-          <Dialog.Title>
-            {section === 'appearance' ? 'Appearance' : 'Settings › AI'}
-          </Dialog.Title>
-          <Dialog.Description>
-            {section === 'appearance'
-              ? 'Choose how rows move in Accomplice.'
-              : 'Manage providers, task routes, and usage.'}
-          </Dialog.Description>
-          <nav aria-label="Settings sections">
-            <button
-              type="button"
-              aria-current={section === 'appearance' ? 'page' : undefined}
-              onClick={() => chooseSection('appearance')}
-            >
-              Appearance
-            </button>
-            <button
-              type="button"
-              aria-current={section === 'ai' ? 'page' : undefined}
-              onClick={() => chooseSection('ai')}
-            >
-              AI
-            </button>
-          </nav>
-          {section === 'ai' ? (
-            ai
-          ) : (
-            <>
-              {reduced && (
-                <p>
-                  macOS Reduce Motion is on. Accomplice uses Calm without
-                  changing your choice.
-                </p>
-              )}
-              <fieldset disabled={state.status !== 'ready'}>
-                <legend>Row motion</legend>
-                {motionStyle.options.map((choice) => (
-                  <label key={choice}>
-                    <input
-                      type="radio"
-                      name="motion"
-                      value={choice}
-                      checked={state.choice === choice}
-                      onChange={() => preference.choose(choice)}
-                      onClick={() => {
-                        // A checked radio can be activated without a change event.
-                        if (
-                          state.choice === choice &&
-                          state.issue === 'save-failed'
-                        )
-                          preference.choose(choice);
-                      }}
-                    />
-                    {labels[choice]}
-                  </label>
-                ))}
-              </fieldset>
-              <p role="status">{message}</p>
-              {state.issue && state.status === 'ready' && (
-                <button type="button" onClick={preference.retry}>
-                  Retry save
-                </button>
-              )}
-            </>
-          )}
-          <Dialog.Close asChild>
-            <button type="button">Done</button>
-          </Dialog.Close>
+          {/* Keep nested Select portals in the dialog, but outside its scroller. */}
+          <div
+            className={
+              section === 'appearance' ? 'ac-ui-dialog-body' : undefined
+            }
+          >
+            <Dialog.Title>
+              {section === 'appearance' ? 'Appearance' : 'Settings › AI'}
+            </Dialog.Title>
+            <Dialog.Description>
+              {section === 'appearance'
+                ? 'Choose how rows move in Accomplice.'
+                : 'Manage providers, task routes, and usage.'}
+            </Dialog.Description>
+            <nav aria-label="Settings sections">
+              <button
+                type="button"
+                aria-current={section === 'appearance' ? 'page' : undefined}
+                onClick={() => chooseSection('appearance')}
+              >
+                Appearance
+              </button>
+              <button
+                type="button"
+                aria-current={section === 'ai' ? 'page' : undefined}
+                onClick={() => chooseSection('ai')}
+              >
+                AI
+              </button>
+            </nav>
+            {section === 'ai' ? (
+              ai
+            ) : (
+              <>
+                {reduced && (
+                  <p>
+                    macOS Reduce Motion is on. Accomplice uses Calm without
+                    changing your choice.
+                  </p>
+                )}
+                <OverlayScope target={portal}>
+                  <MotionControls
+                    choice={effectiveMotion(state.value, false)}
+                    choose={preference.choose}
+                    chooseSpeed={preference.chooseSpeed}
+                    disabled={state.status !== 'ready'}
+                  />
+                </OverlayScope>
+                <p role="status">{message}</p>
+                {state.issue && state.status === 'ready' && (
+                  <button type="button" onClick={preference.retry}>
+                    Retry save
+                  </button>
+                )}
+              </>
+            )}
+            <Dialog.Close asChild>
+              <button type="button">Done</button>
+            </Dialog.Close>
+          </div>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

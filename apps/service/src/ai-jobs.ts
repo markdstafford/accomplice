@@ -167,7 +167,8 @@ export class AiDispatchWriter {
           (db) =>
             guards.accessIntact(db) &&
             guards.notSuperseded(db) &&
-            (!request.spaceId || guards.inputsUnchanged(db)),
+            (!(request.spaceId || request.task === 'grouping-judge') ||
+              guards.inputsUnchanged(db)),
         )
       )
         return { status: 'restricted' };
@@ -233,6 +234,7 @@ export class AiJobs {
     schema: z.ZodType<T>,
     guards: AiGuards,
     payload: unknown,
+    validate: (value: T) => boolean = () => true,
     outputLimit?: number,
   ) {
     const jsonSchema = z.toJSONSchema(schema, { target: 'draft-7' });
@@ -250,7 +252,8 @@ export class AiJobs {
         if (typeof body !== 'string') return;
         try {
           const result = schema.safeParse(JSON.parse(body));
-          if (result.success) return { value: result.data };
+          if (result.success && validate(result.data))
+            return { value: result.data };
         } catch {
           /* Invalid JSON never leaves this boundary. */
         }

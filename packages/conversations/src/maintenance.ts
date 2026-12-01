@@ -46,7 +46,8 @@ export class Maintenance {
       topology: boolean,
       imported?: boolean,
     ) => void,
-    private seedReady: (tx: DatabaseTransaction) => void,
+    private unitsChanged?: (tx: DatabaseTransaction, ids: string[]) => void,
+    private seedComplete?: (tx: DatabaseTransaction) => void,
   ) {
     jobs.defineJobType({
       type: task,
@@ -187,6 +188,7 @@ export class Maintenance {
         this.invalidate,
         undefined,
         changed,
+        this.unitsChanged,
       );
     }
     const result = place(
@@ -199,6 +201,7 @@ export class Maintenance {
       this.invalidate,
       changed,
       undefined,
+      this.unitsChanged,
       imported,
     );
     if (result) this.dirty(tx, result.topology, imported);
@@ -252,8 +255,9 @@ export class Maintenance {
         .run();
       if (!current.seeded) {
         this.dirty(tx, false);
-        this.seedReady(tx);
+        this.seedComplete?.(tx);
       } else this.dirty(tx, true);
+      if (current.seeded) this.seedComplete?.(tx);
     }
   }
 }

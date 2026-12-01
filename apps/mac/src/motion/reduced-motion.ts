@@ -1,4 +1,5 @@
-import type { MotionStyle } from '@accomplice/contract';
+import type { MotionPreferenceValue } from '@accomplice/contract';
+import type { RowMotionPlayback } from '@accomplice/ui';
 import { useSyncExternalStore } from 'react';
 
 const query = '(prefers-reduced-motion: reduce)';
@@ -17,8 +18,10 @@ export function useReducedMotion() {
   );
 }
 export function effectiveMotion(
-  choice: MotionStyle,
+  { style, speeds }: MotionPreferenceValue,
   reduced: boolean,
-): MotionStyle {
-  return reduced ? 'calm' : choice;
+): RowMotionPlayback {
+  return reduced || style === 'calm'
+    ? { style: 'calm' }
+    : { style, speed: speeds[style] };
 }

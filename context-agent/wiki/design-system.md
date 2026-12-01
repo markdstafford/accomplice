@@ -6,7 +6,7 @@
 
 **Status:** The tokens, shared component baseline, and two-theme gallery are in `packages/ui`.
 The Mac app uses the shared base styles and opens the lab with ⌘⇧D in its development server.
-The existing Mac screens do not adopt the new components.
+The Mac scratch shell uses the shared shell and feedback components. Existing Settings screens still use compatibility styles.
 
 ## Hard rules
 
@@ -94,7 +94,7 @@ Produced from the palette by the derivation function.
 | Radius | 4 (controls, tags, key caps), 6 (rows, cards), 8 (panels, overlays), full (pills, dots). |
 | Sizes, compact | Control 28, row 32, toolbar 40, left column 244 (chat: 320). |
 | Sizes, regular | Control 32, row 40, toolbar 44, base text 14. |
-| Motion | Fast 120ms, base 180ms, ease-out `cubic-bezier(.2, .8, .2, 1)`. |
+| Motion | Fast 120ms, base 180ms, edge peek 220ms, ease-out `cubic-bezier(.2, .8, .2, 1)`. |
 
 Density is one global user setting with two steps (ADR-013). It is a block of token overrides.
 
@@ -136,9 +136,44 @@ Density is one global user setting with two steps (ADR-013). It is a block of to
 - **Full-screen modes.** Settings, full chat, and triage. In each, the app settings button is removed
   from the toolbar.
 
+### Mac scratch shell
+
+The native Mac title bar is an overlay with the system title **Accomplice** and the AppKit
+traffic lights. Only the empty WebView drag layer opts into Tauri dragging. The design above
+also shows future features: the scratch shell omits triage, view chips, chat mode, and view
+settings. Chat, View settings, and Search or ask are unavailable; the search key cap is
+decorative. The toolbar title and count come from the committed view, not the list length
+or the native window title. Settings remains a dialog in this increment.
+
+- `ShellFrame`, `ShellToolbar`, `ViewsRegion`/`ViewsColumn`, and `ShellContent` provide the
+  sunken toolbar, content grid, and overlay slots. The Mac passes in-place, overlay, and
+  peek modes; CSS does not select a second set of breakpoints. The two overlay modes paint the
+  opaque `--color-overlay-bg` surface in both themes. `ShellCount` takes a known
+  total and optional known unread count.
+- `PaneFrame` keeps both pane slots mounted while changing their layout. `PreviewPane`
+  scrolls independently. `Splitter` takes controlled CSS-pixel bounds and a sizing edge.
+  It captures a pointer until release, cancellation, or a mode change. The two panes
+  leave an 8px divider and an 8px right gutter. Stacking uses two and three shares of
+  the remaining height, with no divider control. Numeric widths enter CSS only through
+  the library's two grid custom properties.
+- `RowList` and `ListOption` share the `Row` presentation without changing the caller's
+  listbox semantics. The unread gutter stays reserved even if the dot is absent.
+  Unsupported state, properties, and time slots are omitted. A selected option retains
+  its 1.5px inset ring when the list loses focus; the focused active option adds the
+  separate 2px outboard outline. A focused list without an active descendant gets
+  its own outline.
+- `ShellStatus` announces a wait separately from any skeletons. `Skeleton decorative`
+  contributes no live region or controls. `CenterPane` centers the shared empty and
+  error states; the red service indicator and the amber source-warning popover share
+  the toolbar message slot. The popover mounts outside the list and preview scrollers.
+
 ### Alignment reference
 
-Measured in the prototype at 1280×800, compact:
+The design lab's **Full-size shell (1280 × 800)** disclosure shows the reference at compact density
+independently of the comparison setting. The browser test measures the shared layout there.
+The comparison's narrower specimens exercise state changes and clipping, not reference geometry.
+
+At 1280×800, compact:
 
 - Left column: section labels, nav icons, and the window buttons start at 16px; nav fills start at 8px.
 - Main: title text, chip text, unread dots, and state text start at 16px; chip and row fills start at 8px.
@@ -155,7 +190,8 @@ Measured in the prototype at 1280×800, compact:
 | 680 and below | Same | Below the list (list keeps about 40% of the height). Never removed. |
 
 At 680 and below the toolbar drops the counts and the search key hint. Opening the left column over the content
-must not change the list's or the preview's width.
+must not change the list's or the preview's width. See [verification](design-system-verification.md)
+for measured scratch-shell offsets and the separate native measurement procedure.
 
 ## Rows and selection
 
@@ -351,14 +387,34 @@ Four row-motion styles (the `ui.motion` setting) and a speed per style.
 | --- | --- | --- | --- | --- |
 | slide | Glide to the new place | Slide in from the left with a fade | Slide out to the right with a fade | 280ms |
 | lift | The changed row grows 2% and gains a shadow, travels over the others, lands; displaced rows slide underneath | Lands from slightly enlarged | Lifts and fades | 1000ms |
-| crossfade | Fade out at the old place while fading in at the new | Fade in | Fade out | 360ms |
+| crossfade | Fade out at the changed row’s old place while fading in at the new; displaced rows only fade in | Fade in | Fade out | 360ms |
 | calm | None; the changed row carries a strong tint that fades | Same marker | Removed at once | 1800ms marker |
 
 - Speed steps multiply the base: slow 2, relaxed 1.5, normal 1, brisk 0.75, fast 0.5. Calm has no speed.
   Appearance shows one speed control beside the style picker, acting on the selected style.
-- The row that caused the change travels above the others on an opaque background.
-- Reduced motion: play calm; do not change the saved choice.
-- A view switch is not a live change: show the new list with no motion.
+- Slide moves and arrivals use the design-system `--ease-ui-out` curve; exits ease in.
+- Lift moves ease in and out within each phase: lift off at 0–22%, travel at 22–78%, and
+  land at 78–100%. Displaced rows hold until 22%, glide underneath from 22–78%, then rest.
+  The planner eases the keyframe intervals so those percentages are elapsed time. Lift arrivals
+  and departures ease in and out over the same speed-scaled duration as moves.
+- Crossfade eases in on the new row and eases out on the old silhouette. Only a rank-changing move
+  or ordinary departure creates a silhouette. Calm holds the strong tint at full opacity for the
+  first 30% of 1800ms, then fades linearly.
+- The row that caused the reorder travels on an opaque page surface (selected rows keep the
+  opaque selection fill and ring). In Lift it grows to 102% and uses the shared elevation shadow
+  token. Slide arrives from the left and leaves to the right by one 12px spacing step.
+- Travelling foreground rows stack by final index, later on top. Exits stack by previous index,
+  above displaced rows and below the foreground. Animated exits and old crossfade slots use
+  content-free silhouettes; the Calm tint sits behind current row text. Temporary layers are
+  not interactive or accessible. If another move interrupts ongoing travel, it starts from the
+  row’s in-flight position instead of snapping to its last layout slot.
+- Reduce Motion plays Calm without changing the setting. A preference change, view switch,
+  holdback, or layout reset cancels obsolete tracks without replaying the last update.
+  Withdrawal removes a row and its effect immediately, with no departure or withdrawal-only
+  reflow.
+- `MotionControls` uses the shared segmented control and Select; the selected segment can be
+  deliberately activated again to upgrade a legacy setting. Calm has no Speed control. Keep a
+  Select portal in the active dialog and outside its scrolling body.
 
 ## The design lab
 
@@ -375,8 +431,10 @@ the listener, lab code, and lab assets.
 - Both preview columns show the required contrast pairings with measured ratios, targets and a
   written result. Type, spacing, radius, and size specimens show the computed token values;
   accent fills keep the geometry legible in both themes. The toolbar and first preview share
-  the 16px text edge, with the preview fill starting at 8px. Decorative overlays and a small
-  motion specimen are included. OS reduced motion cannot be overridden.
+  the 16px text edge, with the preview fill starting at 8px. Both themes render the same
+  synthetic list with production row effects. Arrive, Move, Leave, and Reset drive both lists.
+  Reset restores the fixture without playing motion or changing the local style or speeds.
+  Lab-local Reduce Motion requests Calm and cannot override macOS Reduce Motion.
 - Mac compatibility styles are isolated in `@accomplice/ui/mac-compat.css`; never add new code
   there or depend on its one-offs elsewhere.
 - Only invented data is used. Common checks run axe for both surrounding appearances and both

@@ -141,8 +141,7 @@ export function rowMotionTracks(
     {
       target,
       frames,
-      duration:
-        style === 'lift' && change === 'enter' ? duration * 0.6 : duration,
+      duration,
       easing:
         style === 'slide'
           ? change === 'leave'

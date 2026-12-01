@@ -395,8 +395,8 @@ Four row-motion styles (the `ui.motion` setting) and a speed per style.
 - Slide moves and arrivals use the design-system `--ease-ui-out` curve; exits ease in.
 - Lift moves ease in and out within each phase: lift off at 0–22%, travel at 22–78%, and
   land at 78–100%. Displaced rows hold until 22%, glide underneath from 22–78%, then rest.
-  The planner eases the keyframe intervals so those percentages are elapsed time. Arrivals ease
-  in and out over 60% of the selected Lift duration; departures ease in and out over the full duration.
+  The planner eases the keyframe intervals so those percentages are elapsed time. Lift arrivals
+  and departures ease in and out over the same speed-scaled duration as moves.
 - Crossfade eases in on the new row and eases out on the old silhouette. Only a rank-changing move
   or ordinary departure creates a silhouette. Calm holds the strong tint at full opacity for the
   first 30% of 1800ms, then fades linearly.

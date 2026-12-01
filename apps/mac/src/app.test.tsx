@@ -678,13 +678,13 @@ test('Appearance saves a Speed picked by keyboard', async () => {
 });
 
 test.each([
-  ['slide', 280, 280],
-  ['lift', 600, 1000],
-  ['crossfade', 360, 360],
-  ['calm', 1800, null],
+  ['slide', 280],
+  ['lift', 1000],
+  ['crossfade', 360],
+  ['calm', 1800],
 ] as const)(
   '%s renders first arrival and last ordinary exit without waiting on motion',
-  async (style, arriveDuration, leaveDuration) => {
+  async (style, duration) => {
     const service = new Fixture();
     service.readView = () => json(snapshot([]));
     service.readMotion = () =>
@@ -708,9 +708,7 @@ test.each([
       caught(2),
     );
     expect(animate).toHaveBeenCalledTimes(1);
-    expect(animate.mock.calls[0]?.[1]).toMatchObject({
-      duration: arriveDuration,
-    });
+    expect(animate.mock.calls[0]?.[1]).toMatchObject({ duration });
     expect(options()[0]?.textContent).toBe('Invented arrival');
     expect(count()?.textContent).toBe('1 total');
     const arrival = animate.mock.results[0]?.value as { cancel: () => void };
@@ -739,7 +737,7 @@ test.each([
     } else {
       expect(animate).toHaveBeenCalledTimes(1);
       expect(animate.mock.calls[0]?.[1]).toMatchObject({
-        duration: leaveDuration,
+        duration,
       });
       const silhouette = host.querySelector('.ac-ui-row-silhouette');
       expect(silhouette?.textContent).toBe('');

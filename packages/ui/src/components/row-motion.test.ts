@@ -26,11 +26,7 @@ test.each(
       const result = rowMotionTracks({ style, speed }, change, true);
       expect(result.length).toBeGreaterThan(0);
       for (const track of result)
-        expect(track.duration).toBe(
-          base *
-            multiplier *
-            (style === 'lift' && change === 'enter' ? 0.6 : 1),
-        );
+        expect(track.duration).toBe(base * multiplier);
     }
   },
 );

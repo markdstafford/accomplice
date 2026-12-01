@@ -419,7 +419,7 @@ test('the lab plays arrivals, rank moves and departures for every style, includi
           {
             target: label === 'Calm' ? 'tint' : 'foreground',
             content: label === 'Calm' ? '' : 'Share notes',
-            duration: label === 'Lift' ? duration * 0.6 : duration,
+            duration,
             properties: arriveProps,
           },
         ]);

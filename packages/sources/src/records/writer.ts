@@ -579,7 +579,7 @@ export class CommonRecords {
         if (
           authoritative &&
           !prior!.deleted &&
-          canReadPlace(tx.db, msg.place, viewer)
+          getPlaceAccess(tx.db, msg.place, viewer)?.visible === true
         )
           this.#provenance(
             tx,
@@ -712,7 +712,7 @@ export class CommonRecords {
           deleted ? 'deleted' : prior ? 'edited' : 'new',
           now,
           msg.place,
-          canReadPlace(tx.db, msg.place, viewer),
+          getPlaceAccess(tx.db, msg.place, viewer)?.visible === true,
           inferred,
         );
       }
@@ -720,7 +720,7 @@ export class CommonRecords {
         same &&
         !deleted &&
         authoritative &&
-        canReadPlace(tx.db, msg.place, viewer)
+        getPlaceAccess(tx.db, msg.place, viewer)?.visible === true
       )
         this.#provenance(tx, 'message', row, row.text, now, msg.place, true);
       return decodeMessage(row)!;
@@ -816,7 +816,7 @@ export class CommonRecords {
       'edited',
       now,
       place,
-      canReadPlace(tx.db, place, viewer),
+      getPlaceAccess(tx.db, place, viewer)?.visible === true,
     );
     return decodeMessage(row)!;
   }
@@ -937,7 +937,7 @@ export class CommonRecords {
       'edited',
       now,
       place,
-      canReadPlace(tx.db, place, viewer),
+      getPlaceAccess(tx.db, place, viewer)?.visible === true,
     );
     return decodeMessage(row)!;
   }

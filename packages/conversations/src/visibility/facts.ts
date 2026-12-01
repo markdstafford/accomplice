@@ -22,16 +22,6 @@ export interface SupportFact {
   deletion: 'none';
 }
 export type VisibleFact = MessageFact | SupportFact;
-export interface Gate {
-  sourceId: string;
-  held: boolean;
-  validFrom: number | null;
-  validUntil: number | null;
-}
-export interface GateReading extends Gate {
-  open: boolean;
-}
-
 /** Historical replay basis at a committed position, never a read permission grant. */
 export interface ReplayBasis {
   messages: MessageFact[];
@@ -40,9 +30,6 @@ export interface ReplayBasis {
   edges: Edge[];
   proofRefs: string[];
   access: [string, boolean][];
-  gates: Gate[];
-  priorTime: number;
-  unreadSinceLastTransition: boolean;
 }
 export interface Access {
   key: string;
@@ -56,7 +43,5 @@ export interface Delta {
   tuning?: { key: string; value: Neighborhood };
   opened?: Edge[];
   closed?: string[];
-  gates?: Gate[];
-  gateReadings?: GateReading[];
   access?: Access[];
 }

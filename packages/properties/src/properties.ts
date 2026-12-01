@@ -117,6 +117,7 @@ export class Properties {
   readonly #now: () => number;
   readonly #handlers = new Map<string, ValueChangedHandler[]>();
   readonly #batchMembers = new Set<string>();
+  readonly #lastKnownKinds = new Set<string>();
   readonly #computerMembers = new Set<string>();
   #reacting = false;
 
@@ -160,9 +161,11 @@ export class Properties {
   registerItemKind(
     kind: string,
     visibilityRef: (item: ItemRef) => string,
+    options: { readLastKnown?: boolean } = {},
   ): void {
     assertSynchronousCallback(visibilityRef);
     this.#definitions.registerItemKind(kind, visibilityRef);
+    if (options.readLastKnown) this.#lastKnownKinds.add(kind);
   }
   defineProperty(definition: PropertyDefinitionInput) {
     return this.#definitions.define(definition);
@@ -181,6 +184,7 @@ export class Properties {
       (allowCorrection && definition.scope !== 'personal')
     )
       throw new TypeError('Expected an owner-projected rule');
+    const lastKnown = this.#lastKnownKinds.has(itemKind);
     return (
       tx: DatabaseTransaction,
       item: Omit<ItemRef, 'itemKind'>,
@@ -211,11 +215,14 @@ export class Properties {
         const inputs = new ReadSet();
         for (const captured of sourceEvidenceSchema.parse(evidence)) {
           const edge = direct(captured);
-          if (!isAccessible(db, edge) || !versionMatches(db, edge))
+          if (
+            !isAccessible(db, edge, true, lastKnown) ||
+            !versionMatches(db, edge)
+          )
             throw new PropertyAccessError();
           inputs.add(edge);
         }
-        this.#requireValueInputs(db, addr, value, inputs);
+        this.#requireValueInputs(db, addr, value, inputs, lastKnown);
         return inputs.snapshot();
       };
       if (change.pending) updated.base = pending('withdrawn');
@@ -259,6 +266,7 @@ export class Properties {
   registerModelBatch(itemKind: string, names: readonly string[]) {
     this.#definitions.assertOpen();
     const required = new Set(names);
+    const lastKnown = this.#lastKnownKinds.has(itemKind);
     if (!required.size || required.size !== names.length)
       throw new TypeError('Invalid model batch');
     for (const name of required) {
@@ -294,7 +302,10 @@ export class Properties {
         const inputs = new ReadSet();
         for (const captured of sourceEvidenceSchema.parse(evidence)) {
           const edge = direct(captured);
-          if (!isAccessible(db, edge) || (!stale && !versionMatches(db, edge)))
+          if (
+            !isAccessible(db, edge, true, lastKnown) ||
+            (!stale && !versionMatches(db, edge))
+          )
             throw new PropertyAccessError();
           inputs.add(edge);
         }
@@ -343,8 +354,11 @@ export class Properties {
   materialSnapshotAccessible(
     db: ReadDatabase,
     entries: readonly MaterialEvidence[],
+    options: { lastKnown?: boolean } = {},
   ) {
-    return entries.every((entry) => isAccessible(db, entry));
+    return entries.every((entry) =>
+      isAccessible(db, entry, true, options.lastKnown),
+    );
   }
 
   materialSnapshotCurrent(
@@ -451,6 +465,19 @@ export class Properties {
       this.database.requireTransaction(tx),
       materialRef,
       trustedWrite,
+    );
+  }
+
+  /** Capture stored permissions without requiring an active source connection. */
+  captureLastKnownMaterial(
+    tx: DatabaseTransaction,
+    materialRef: string,
+  ): MaterialEvidence {
+    return captureExternal(
+      this.database.requireTransaction(tx),
+      materialRef,
+      false,
+      true,
     );
   }
 
@@ -815,13 +842,15 @@ export class Properties {
     baseOnly: boolean,
     internalProjection = false,
   ): PropertyValue {
+    const ignoreSourceGate =
+      internalProjection || this.#lastKnownKinds.has(addr.item.itemKind);
     try {
-      captureExternal(db, this.#visibility(addr.item), internalProjection);
+      captureExternal(db, this.#visibility(addr.item), ignoreSourceGate);
     } catch (error) {
       if (error instanceof PropertyAccessError) return withdrawn();
       throw error;
     }
-    const name = canReadSlotMaterial(db, addr, baseOnly, internalProjection);
+    const name = canReadSlotMaterial(db, addr, baseOnly, ignoreSourceGate);
     if (!name) return withdrawn();
     const snapshot = load(db, addr, name);
     const slot = snapshot[name]!;
@@ -829,7 +858,7 @@ export class Properties {
       return { ...slot.state, stale: false, provenance: null };
     if (
       propertyClock(db, addr.key).currentVersion !== snapshot.version ||
-      !this.#slotAccessible(db, addr, slot, name, false, internalProjection)
+      !this.#slotAccessible(db, addr, slot, name, false, ignoreSourceGate)
     )
       return withdrawn();
     return {

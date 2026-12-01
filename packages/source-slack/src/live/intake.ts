@@ -197,6 +197,8 @@ export class SlackIntake {
     this.#time = this.#clockTrusted ? wall : Math.max(wall, this.#time);
     return { now: this.#time, suspect };
   }
+  onPermissionLost?: (tx: DatabaseTransaction, sourceId: string) => void;
+
   credentialIssue(
     tx: DatabaseTransaction,
     record: SourceRecord,
@@ -213,13 +215,15 @@ export class SlackIntake {
         undefined,
         issue,
       );
-    else
+    else {
       writeSourceHealth(
         tx,
         record.id,
         { ...record.health, accessIssue: issue },
         this.session.now(),
       );
+      this.onPermissionLost?.(tx, record.id);
+    }
   }
   boot(tx: DatabaseTransaction) {
     const record = readSlackSource(tx.db);
@@ -334,6 +338,7 @@ export class SlackIntake {
       now,
       { resnapshot },
     );
+    if (issue) this.onPermissionLost?.(tx, state.sourceId);
   }
   #resetScan(tx: DatabaseTransaction, sourceId: string) {
     tx.db
@@ -473,14 +478,8 @@ export class SlackIntake {
         getLive(tx.db, record.id) ?? this.#create(tx, record.id, cmd.binding);
       if (state.stopped || state.binding !== cmd.binding)
         return { kind: 'obsolete' };
-      if (
-        state.opening !== null &&
-        (suspect || this.#clockGap || !this.#fresh(state))
-      ) {
-        this.#clockGap = false;
-        this.#gap(tx, record, state, 'Mac woke', now);
-        return { kind: 'gap' };
-      }
+      // A validated credential failure is authoritative even if the
+      // heartbeat has already expired. Do not downgrade it to a gap.
       if (cmd.kind === 'credential') {
         this.#gap(
           tx,
@@ -492,6 +491,14 @@ export class SlackIntake {
           cmd.issue,
         );
         return { kind: 'revoked' };
+      }
+      if (
+        state.opening !== null &&
+        (suspect || this.#clockGap || !this.#fresh(state))
+      ) {
+        this.#clockGap = false;
+        this.#gap(tx, record, state, 'Mac woke', now);
+        return { kind: 'gap' };
       }
       if (cmd.kind === 'open') {
         this.#clockGap = false;

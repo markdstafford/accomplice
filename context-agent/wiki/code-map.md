@@ -292,7 +292,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `conversation.membership.changed`, `conversation.merged`, `conversation.split`,
   `conversation.link.changed`, and `conversation.visibility.changed`.
   Durable `conversations.reflow` and `conversations.refresh` jobs use identifier-only work.
-  Slack confirmation renewals update the freshness clock without emitting a conversation event.
+  Slack liveness updates health without writing conversation history. The source issue hook
+  in `live/intake.ts` reports real permission loss separately.
 - `apps/service/src/conversation-http.ts` admits the writer result under the publication
   permit. `packages/contract/src/conversations.ts` owns the wire variants. See
   [formation storage and API](conversations.md) and the
@@ -412,10 +413,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   registration in `packages/properties/src/properties.ts` uses the standard slot,
   support, withdrawal and `search.ts` FTS mechanisms.
 - `apps/service/src/database-worker.ts` connects both jobs to `AiJobs.generateStructured`;
-  the broker still performs final admission and records provider usage. The
+  the broker rechecks Slack liveness before dispatch and records provider usage. The
   `conversation-http.ts` permit, contract, and SDK select strict decoders for
-  legacy and opt-in readers. `conversation-clock.ts` is an emitted-worker synthetic
-  work clock; it never advances wall or monotonic Slack authorization.
+  legacy and opt-in readers; both keep last-known permitted content during a hold.
+  `conversation-clock.ts` advances emitted-worker job timing, not Slack liveness.
 - `packages/conversations/src/generated/recipe.test.ts` tests wire bounds and
   validation. `conversations.test.ts` covers fake-clock coalescing, staleness, access
   and search. `apps/service/src/sources/sources.int.test.ts` checks the emitted

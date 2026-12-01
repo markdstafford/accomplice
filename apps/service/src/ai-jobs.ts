@@ -25,10 +25,13 @@ import {
   type JobContext,
   type Jobs,
 } from '@accomplice/jobs';
-import type { ApplicationDatabase } from '@accomplice/store';
+import type { ApplicationDatabase, ReadDatabase } from '@accomplice/store';
 import { z } from 'zod';
 
 type Job = JobContext['job'];
+type AiGuards = DomainGuards & {
+  dispatchBlock?(db: ReadDatabase): string | undefined;
+};
 type Inference =
   | {
       kind: 'language';
@@ -62,6 +65,7 @@ type Unusable =
   | { status: 'withdrawn'; missing?: Missing }
   | { status: 'recheck' }
   | { status: 'restricted' }
+  | { status: 'blocked'; reason: string }
   | { status: 'stopped' };
 export type CallObservation =
   | Unusable
@@ -111,7 +115,7 @@ function currentTarget(
 }
 
 export class AiDispatchWriter {
-  readonly #guards = new Map<string, DomainGuards>();
+  readonly #guards = new Map<string, AiGuards>();
   constructor(
     private readonly database: ApplicationDatabase,
     private readonly jobs: Jobs,
@@ -119,7 +123,7 @@ export class AiDispatchWriter {
   async dispatch(
     request: CallRequest,
     signal: AbortSignal,
-    guards: DomainGuards,
+    guards: AiGuards,
     call: CallPort,
   ) {
     this.#guards.set(request.id, guards);
@@ -167,6 +171,11 @@ export class AiDispatchWriter {
         )
       )
         return { status: 'restricted' };
+
+      const blockedReason = this.database.read((db) =>
+        guards.dispatchBlock?.(db),
+      );
+      if (blockedReason) return { status: 'blocked', reason: blockedReason };
 
       const current = currentTarget(tx.db, request);
       if (!current) return { status: 'recheck' };
@@ -222,7 +231,7 @@ export class AiJobs {
     task: Exclude<Task, 'embedding'>,
     input: string,
     schema: z.ZodType<T>,
-    guards: DomainGuards,
+    guards: AiGuards,
     payload: unknown,
     outputLimit?: number,
   ) {
@@ -254,7 +263,7 @@ export class AiJobs {
   embed(
     ctx: JobContext,
     inputs: string[],
-    guards: DomainGuards,
+    guards: AiGuards,
     payload: unknown,
     target?: { spaceId: string; revisionId: string },
   ) {
@@ -274,7 +283,7 @@ export class AiJobs {
     task: Task,
     inference: Inference,
     parse: (body: string | number[][] | null) => { value: T } | undefined,
-    guards: DomainGuards,
+    guards: AiGuards,
     payload: unknown,
     repairs: number,
     embeddingTarget?: { spaceId: string; revisionId: string },
@@ -284,15 +293,19 @@ export class AiJobs {
     let invalid = 0;
     // Bounded rechecks cover edits while queued for admission or reading Keychain.
     for (let rechecks = 0; rechecks < 8;) {
-      const permitted = ctx.read(
-        (db) => guards.accessIntact(db) && guards.notSuperseded(db),
-      );
-      if (!permitted) {
+      const admission = ctx.read((db) => {
+        if (!guards.accessIntact(db) || !guards.notSuperseded(db))
+          return { restricted: true } as const;
+        return { reason: guards.dispatchBlock?.(db) };
+      });
+      if (admission.restricted) {
         if (this.#finishRestricted(ctx, guards))
           return { kind: 'finished' } as const;
         rechecks++;
         continue;
       }
+      if (admission.reason)
+        return { kind: 'blocked', reason: admission.reason } as const;
       const resolved = ctx.read((db) =>
         selectRevision(db, ctx.job, task, spaceId),
       );
@@ -381,6 +394,8 @@ export class AiJobs {
         rechecks++;
         continue;
       }
+      if (response.status === 'blocked')
+        return { kind: 'blocked', reason: response.reason } as const;
       if (response.status === 'stopped') throw new Error('AI claim stopped');
       if (response.status === 'restricted') {
         if (this.#finishRestricted(ctx, guards))

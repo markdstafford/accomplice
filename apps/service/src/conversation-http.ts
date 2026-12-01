@@ -6,7 +6,7 @@ import {
   validateReply,
 } from '@accomplice/contract';
 import { readLogHead, type CommittedReader } from '@accomplice/store';
-import { readSlackSource, slackAccessOpen } from '@accomplice/sources';
+import { readSlackSource } from '@accomplice/sources';
 import type { ConversationRead } from './database-protocol.js';
 import { StorageUnavailable } from './database-client.js';
 import type { PublicationPermit } from './live/permit.js';
@@ -50,8 +50,7 @@ export class ConversationHttp {
           return (
             source?.id === result.sourceId &&
             source.status === 'connected' &&
-            !source.health.accessIssue &&
-            slackAccessOpen(db, source.id)
+            !source.health.accessIssue
           );
         });
         if (!current) return false;

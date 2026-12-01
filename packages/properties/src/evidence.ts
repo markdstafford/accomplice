@@ -141,22 +141,26 @@ export function captureExternal(
   db: ReadDatabase,
   ref: string,
   trustedWrite = false,
+  lastKnown = false,
 ): MaterialEvidence {
   const row = getMaterial(db, externalRef(ref));
   if (!row?.accessible || row.deleted || row.currentVersion === null)
     throw new PropertyAccessError();
-  const gate = materialGate(db, row.sourceId);
+  const gate =
+    trustedWrite || lastKnown ? undefined : materialGate(db, row.sourceId);
   const parent = visibility(db, row);
   if (
     (row.visibilityRef && (!parent?.accessible || parent.deleted)) ||
-    (!trustedWrite && !gateOpen(gate))
+    (!trustedWrite && !lastKnown && !gateOpen(gate))
   )
     throw new PropertyAccessError();
   return Object.freeze({
     materialRef: ref,
     observedVersion: row.currentVersion,
     accessEpoch: row.accessEpoch,
-    ...(!trustedWrite && gate ? { sourceGateGeneration: gate.generation } : {}),
+    ...(!trustedWrite && !lastKnown && gate
+      ? { sourceGateGeneration: gate.generation }
+      : {}),
     ...(!trustedWrite && parent ? { visibilityEpoch: parent.accessEpoch } : {}),
   });
 }

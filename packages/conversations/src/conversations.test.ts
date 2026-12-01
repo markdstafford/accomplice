@@ -950,8 +950,8 @@ test('continuous Slack gate renewals do not grow history, jobs, or the change lo
       f.db.read((db) => db.get(sql`SELECT job_trigger_seq FROM meta`)),
     ).toEqual(before.jobs);
 
-    // Historical catch-up must use the fresh confirmation on these writes,
-    // not the long-expired deadline of the original opening operation.
+    // The address cohort tracks permission and structure, not the
+    // deadline of the original opening operation.
     const b2 = f.write(message('B', '3.000000'));
     f.conversations.merge(
       [ai, bi],
@@ -966,10 +966,10 @@ test('continuous Slack gate renewals do not grow history, jobs, or the change lo
 
     const beforeTimeout = f.count();
     advance(20_001);
-    expect(f.read(saved)).toEqual({ kind: 'not_found' });
-    expect(f.count()).toBe(beforeTimeout); // Freshness alone doesn't write history.
+    expect(f.read(saved)).toEqual(choices);
+    expect(f.count()).toBe(beforeTimeout);
     confirm();
-    expect(f.count()).toBe(beforeTimeout + 1); // Reopening after an actual lapse does.
+    expect(f.count()).toBe(beforeTimeout);
     expect(f.read(saved)).toEqual(choices);
   } finally {
     monotonic.mockRestore();
@@ -1223,6 +1223,8 @@ test('access loss clears all consumed results and search and fences an in-flight
         holdNext = false;
         await held;
       }
+      if (task === summaryTask && prompt.includes('unrelated marker'))
+        return { summary: 'Independent synopsis' };
       if (task === summaryTask)
         return {
           summary: privateInput ? 'Classified synopsis' : 'Public synopsis',
@@ -1237,6 +1239,14 @@ test('access loss clears all consumed results and search and fences an in-flight
   try {
     f.channel('PUBLIC');
     f.channel('PRIVATE', 'private-channel');
+    f.channel('OTHER');
+    const other = message('OTHER', '3.000001');
+    const unrelatedAddress = f.address(
+      f.write({
+        ...other,
+        markup: { ...other.markup!, text: 'unrelated marker' },
+      }),
+    );
     const visible = { ...message('PUBLIC', '1.000001') };
     const secret = message('PRIVATE', '2.000001');
     const a = f.write(visible);
@@ -1260,6 +1270,7 @@ test('access loss clears all consumed results and search and fences an in-flight
         f.properties.searchText(db, word, { itemKind: 'conversation' }),
       );
     expect(search('Classified')).toHaveLength(1);
+    const unrelated = generatedSlots(f, unrelatedAddress);
 
     holdNext = true;
     const revise = (version: string, text: string) =>
@@ -1286,6 +1297,10 @@ test('access loss clears all consumed results and search and fences an in-flight
       stale: false,
     });
     expect(search('Classified')).toEqual([]);
+    expect(generatedSlots(f, unrelatedAddress)).toEqual(unrelated);
+    expect(search('Independent')).toEqual([
+      { itemKind: 'conversation', itemId: 'r-' + unrelatedAddress },
+    ]);
     const log = () =>
       f.db.read((db) =>
         db.all<{ data: string; withdrawal: number }>(sql`
@@ -1493,76 +1508,131 @@ test('an edit outside coverage marks the old summary stale but leaves its exact 
   }
 });
 
-test('a missed Slack gate renewal denies search immediately and cannot resurrect a result on confirmation', async () => {
-  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-  vi.setSystemTime(10_000);
-  const f = fixture(
-    ':memory:',
-    true,
-    true,
-    Date.now,
-    model((task) =>
+test.each(['hold', 'expiry'] as const)(
+  'a Slack %s keeps every saved slot and only wakes work that already exists',
+  async (offline) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(10_000);
+    const calls = vi.fn((task: string) =>
       task === summaryTask ? { summary: 'Gate synopsis' } : shortOutput,
-    ),
-  );
-  f.jobs.start();
-  try {
-    f.channel('C1');
-    const address = f.address(f.write(message('C1', '1.000001')));
-    await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
-    const read = () =>
-      f.db.transaction((tx) =>
-        f.conversations.readInstallation(tx, address, true),
-      );
-    const search = () =>
-      f.db.read((db) =>
-        f.properties.searchText(db, 'Gate', { itemKind: 'conversation' }),
-      );
-    const confirm = () =>
-      f.db.transaction((tx) => {
-        const sourceId = identity('C1').sourceId;
-        const wall = Date.now();
-        const mono = Number(process.hrtime.bigint() / 1_000_000n);
-        const gate = {
-          held: false,
-          opening: wall,
-          confirmed: wall,
-          confirmedMono: mono,
-        };
-        tx.db
-          .insert(slackLiveState)
-          .values({
+    );
+    const f = fixture(':memory:', true, true, Date.now, model(calls));
+    f.jobs.start();
+    try {
+      f.channel('C1');
+      const first = message('C1', '1.000001');
+      const address = f.address(f.write(first));
+      await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+      const read = () =>
+        f.db.transaction((tx) =>
+          f.conversations.readInstallation(tx, address, true),
+        );
+      const search = () =>
+        f.db.read((db) =>
+          f.properties.searchText(db, 'Gate', { itemKind: 'conversation' }),
+        );
+      const jobs = () =>
+        f.db.read((db) =>
+          db.all<{ id: number; state: string; blocked_reason: string }>(sql`
+        SELECT id, state, blocked_reason FROM jobs WHERE type IN
+        ('conversations.conversation-properties', 'conversations.conversation-summary') ORDER BY id`),
+        );
+      const gate = (held = false) =>
+        f.db.transaction((tx) => {
+          const sourceId = identity('C1').sourceId;
+          const wall = Date.now();
+          const mono = Number(process.hrtime.bigint() / 1_000_000n);
+          const patch = {
+            held,
+            opening: held ? null : wall,
+            confirmed: held ? null : wall,
+            confirmedMono: held ? null : mono,
+          };
+          tx.db
+            .insert(slackLiveState)
+            .values({
+              sourceId,
+              binding: 'synthetic-binding',
+              connectionGeneration: 1,
+              accessGeneration: 0,
+              membershipFence: 0,
+              stopped: false,
+              ...patch,
+            })
+            .onConflictDoUpdate({ target: slackLiveState.sourceId, set: patch })
+            .run();
+          f.records.setSourceGate(
+            tx,
             sourceId,
-            binding: 'synthetic-binding',
-            connectionGeneration: 1,
-            accessGeneration: 0,
-            membershipFence: 0,
-            stopped: false,
-            ...gate,
-          })
-          .onConflictDoUpdate({ target: slackLiveState.sourceId, set: gate })
-          .run();
-        f.records.setSourceGate(tx, sourceId, false, wall, mono);
+            held,
+            patch.confirmed,
+            patch.confirmedMono,
+          );
+        });
+      gate();
+      const saved = read();
+      const originalJobs = jobs();
+      const originalLog = f.db.changeLog.head();
+      expect(saved).toMatchObject({
+        row: {
+          messages: [{ text: 'synthetic' }],
+          properties: { summary: { state: 'set', stale: false } },
+        },
       });
-    confirm();
-    expect(search()).toHaveLength(1);
-    expect(read()).toMatchObject({
-      row: { properties: { summary: { state: 'set', stale: false } } },
-    });
-    // No recorded hold: the deadline itself must fence all reads.
-    await vi.advanceTimersByTimeAsync(20_001);
-    expect(read()).toEqual({ kind: 'not_found' });
-    expect(search()).toEqual([]);
-    confirm();
-    expect(generatedSlots(f, address).summary).toEqual({
-      state: 'pending',
-      stale: false,
-    });
-    expect(search()).toEqual([]);
-  } finally {
-    const stopped = f.jobs.stop();
-    await vi.advanceTimersByTimeAsync(1);
-    await stopped;
-    vi.useRealTimers();
-  }
-});
+      const goOffline = async () => {
+        if (offline === 'hold') gate(true);
+        else await vi.advanceTimersByTimeAsync(20_001);
+      };
+      await goOffline();
+      await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+      expect(read()).toEqual(saved);
+      expect(search()).toHaveLength(1);
+      gate();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(read()).toEqual(saved);
+      expect(jobs()).toEqual(originalJobs);
+      expect(f.db.changeLog.head()).toBe(originalLog);
+      expect(calls).toHaveBeenCalledTimes(2);
+
+      await goOffline();
+      f.write({
+        ...first,
+        sourceVersion: { kind: 'edited', edited: '2.000001' },
+        markup: { ...first.markup!, text: 'edited while held' },
+      });
+      expect(read()).toMatchObject({
+        row: {
+          messages: [{ text: 'edited while held' }],
+          properties: { summary: { state: 'set', stale: true } },
+        },
+      });
+      await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+      const parked = jobs().slice(-2);
+      expect(parked).toHaveLength(2);
+      expect(
+        parked.every(
+          ({ state, blocked_reason }) =>
+            state === 'blocked' &&
+            blocked_reason === 'conversation-source-held:test-source',
+        ),
+      ).toBe(true);
+      expect(calls).toHaveBeenCalledTimes(2);
+      gate();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(
+        jobs()
+          .slice(-2)
+          .map(({ id, state }) => ({ id, state })),
+      ).toEqual(parked.map(({ id }) => ({ id, state: 'done' })));
+      expect(calls).toHaveBeenCalledTimes(4);
+      expect(read()).toMatchObject({
+        row: { properties: { summary: { state: 'set', stale: false } } },
+      });
+    } finally {
+      const stopped = f.jobs.stop();
+      await vi.advanceTimersByTimeAsync(1);
+      await stopped;
+      vi.useRealTimers();
+    }
+  },
+);

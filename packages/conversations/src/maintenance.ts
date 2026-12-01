@@ -10,7 +10,6 @@ import {
   sourceMessages,
   sourceEvidence,
   sourcePlaceAccess,
-  slackLiveState,
 } from '@accomplice/sources';
 import { z } from 'zod';
 import { groupingFact } from './identity/proof.js';
@@ -77,19 +76,6 @@ export class Maintenance {
     this.db.transaction((tx) => {
       if (this.state(tx.db)) return;
       this.#reset(tx, 0);
-      const gates = tx.db
-        .select()
-        .from(slackLiveState)
-        .all()
-        .map((row) => ({
-          sourceId: row.sourceId,
-          held: row.held,
-          validFrom: row.opening === null ? null : row.confirmed,
-          validUntil:
-            row.opening === null || row.confirmed === null
-              ? null
-              : row.confirmed + 20_000,
-        }));
       const access = tx.db
         .select()
         .from(sourcePlaceAccess)
@@ -105,10 +91,9 @@ export class Maintenance {
         .where(eq(sourceEvidence.current, true))
         .all()
         .flatMap((record) => groupingFact(record) ?? []);
-      if (access.length || gates.length || proofs.length)
+      if (access.length || proofs.length)
         recordOperation(tx, 'visibility', 'seed-baseline', this.now(), [], {
           access,
-          gates,
           proofs,
         });
       if (

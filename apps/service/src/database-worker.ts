@@ -252,6 +252,8 @@ function start({
         slackLive.overlap,
       );
     if (intake && history) {
+      intake.onPermissionLost = (tx, sourceId) =>
+        conversations.bindingChanged(tx, sourceId);
       history.session.onCredentialIssue = (tx, record, issue) =>
         intake.credentialIssue(tx, record, issue);
       history.initialDiscovery = (tx, record) =>

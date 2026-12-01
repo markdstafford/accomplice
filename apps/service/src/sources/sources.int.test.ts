@@ -4700,6 +4700,52 @@ test.each([false, true])(
     ).toContain(
       'Return only a complete JSON value matching the requested schema.',
     );
+
+    const beforeHold = await get();
+    const beforeHoldJobs = windows();
+    newSocket.terminate();
+    await until(
+      'the Slack liveness hold',
+      () =>
+        query<{ held: number }>(
+          f.filename,
+          'SELECT held FROM slack_live_state',
+        )[0]?.held === 1,
+    );
+    expect((await resumed.list())[0]?.health).toMatchObject({
+      live: { status: 'behind' },
+      accessCheckPending: true,
+    });
+    expect(await get()).toEqual(beforeHold);
+    expect(windows()).toEqual(beforeHoldJobs);
+    expect([shortCalls, summaryCalls]).toEqual([3, 2]);
+
+    // Validation can find a real source-wide loss while already held.
+    const { binding } = query<{ binding: string }>(
+      f.filename,
+      'SELECT binding FROM slack_live_state',
+    )[0]!;
+    expect(
+      await resumed.database.slackLive({
+        kind: 'credential',
+        sourceId: installed.id,
+        binding,
+        issue: { code: 'token-revoked', credentialRole: 'user' },
+      }),
+    ).toEqual({ kind: 'revoked' });
+    expect(await get()).toEqual({ kind: 'not_found' });
+    expect(
+      query(
+        f.filename,
+        "SELECT property_ref FROM property_provenance WHERE origin='model' AND details IS NOT NULL AND property_ref LIKE 'property:conversation:%'",
+      ),
+    ).toEqual([]);
+    expect(
+      query(
+        f.filename,
+        "SELECT property_ref FROM property_text_fts WHERE property_ref LIKE 'property:conversation:%' AND text LIKE '%Monitoring%'",
+      ),
+    ).toEqual([]);
   },
   45_000,
 );

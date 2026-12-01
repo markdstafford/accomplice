@@ -29,13 +29,11 @@ commits the new basis and retirement cohorts together. A cache reset or a change
 that can invalidate earlier permissions or proof may require replay from birth.
 A pre-0014 checkpoint hydrates its basis once, without repeating retirements.
 
-Slack confirms an open connection periodically. Continuous confirmations update
-the live freshness clocks but do not append conversation history, events, or
-jobs. Actual access transitions still enter history. Grouping and access
-operations sample the effective gate for historical replay, so the last
-recorded transition's original deadline cannot hide later authorized writes.
-Current projection and HTTP admission still check present freshness, including
-on cache hits.
+Slack confirms an open connection periodically. Holds, timeouts, and confirmations
+change source health, not conversation membership or retirement history. Only
+stored permissions and visible structural evidence govern the current projection.
+The first replay of an older checkpoint rebuilds the cohort without its old gate
+samples; it does not erase saved addresses.
 
 To reset a current projection, clear `conversation_projection_generation`,
 `conversation_projected_rows`, and `conversation_projected_members` together.
@@ -50,7 +48,7 @@ it is not a redirect and never expands with future grants.
 takes no viewer parameter. It returns a current row, at least two current
 visible choices, or the same not-found body for a missing or inaccessible
 address. The HTTP thread validates the result and rechecks the committed head
-and current source gate under the writer publication permit before sending
+and current source permissions under the writer publication permit before sending
 bytes. All responses are `no-store`. Source gates, proof paths, shared redirects,
 and retirement inputs are never sent as separate records.
 
@@ -92,10 +90,13 @@ preserves existing pending and blocked jobs and never evaluates saved redirects.
 `conversation-row:` binds generated results to a continuing viewer identity and
 advances freshness for changes even to omitted messages. Source-wide
 `conversation-source-access:`, place visibility, and actual recipe evidence fence
-access separately. A missed gate deadline suppresses reads and dispatch immediately;
-the writer clears prior source-wide support before reopening. Membership moves with
-unchanged access leave continuing results stale; source deletion and access loss
-withdraw dependent slots and FTS rows instead.
+access separately. A Slack hold or missed heartbeat leaves the last permitted raw
+messages and generated slots visible. Only AI admission checks the live gate and
+parks existing work; reopening unblocks it without creating work for idle rows.
+Real place loss, retirement, disconnect, or source access issues withdraw affected
+slots and FTS rows in the writer transaction. A revocation while offline applies
+when Slack first validates it on reconnect. Membership moves with unchanged access
+leave continuing results stale.
 
 Only actual prompt excerpts appear in ordered `messagesRead`; other support may
 include an authorized place, participant projection, or grouping proof. Prompts and

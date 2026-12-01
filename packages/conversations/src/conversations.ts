@@ -1,7 +1,8 @@
 import { eq, gt, inArray, sql } from 'drizzle-orm';
 import {
   readSlackSource,
-  canReadPlace,
+  placeAccessEvidence,
+  slackAccessOpen,
   evidenceMaterial,
   sourceEvidence,
   sourceMessages,
@@ -92,7 +93,7 @@ export class Conversations {
       messages: Set<string>;
       authors: Map<string, RecordIdentity>;
       places: Map<string, RecordIdentity>;
-      gates: Set<string>;
+      permissions: Set<string>;
     }
   >();
   readonly #dirty = new WeakSet<DatabaseTransaction>();
@@ -157,9 +158,9 @@ export class Conversations {
     this.#maintenance.reflow(tx);
   }
 
-  /** Binding changes outside live intake (disconnect or failed credential checks). */
+  /** Stored source permission changed, independently of connector liveness. */
   bindingChanged(tx: DatabaseTransaction, sourceId: string): void {
-    this.#collect(tx)?.gates.add(sourceId);
+    this.#collect(tx)?.permissions.add(sourceId);
     this.#projection.invalidate(tx, [sourceId]);
     this.#schedule(tx);
   }
@@ -184,10 +185,10 @@ export class Conversations {
       messages: new Set(),
       authors: new Map(),
       places: new Map(),
-      gates: new Set(),
+      permissions: new Set(),
     };
     this.#generation.set(tx, changes);
-    const { messages, authors, places, gates } = changes;
+    const { messages, authors, places, permissions } = changes;
     const state = changes;
     this.db.beforeCommit(tx, () => {
       this.#generation.delete(tx);
@@ -214,7 +215,7 @@ export class Conversations {
             if (
               message &&
               !message.deleted &&
-              canReadPlace(tx.db, message, viewer)
+              placeAccessEvidence(tx.db, message, viewer)?.visible === true
             ) {
               topology = true;
               break;
@@ -234,7 +235,7 @@ export class Conversations {
           for (const id of generated.forPlace(tx.db, viewer, ref))
             changed.add(id);
       }
-      generated.reconcile(tx, changed, retired, gates);
+      generated.reconcile(tx, changed, retired, permissions);
     });
     return changes;
   }
@@ -324,22 +325,12 @@ export class Conversations {
         this.#schedule(tx);
         break;
       }
-      case 'source-gate': {
-        const { sourceId, held, validatedAt } = input;
-        const gate = {
-          sourceId,
-          held,
-          validFrom: validatedAt,
-          validUntil: validatedAt === null ? null : validatedAt + 20_000,
-        };
-        recordOperation(tx, 'visibility', 'source-gate', this.now(), [], {
-          gates: [gate],
-        });
-        this.#collect(tx)?.gates.add(sourceId);
-        this.#projection.invalidate(tx, [sourceId]);
-        this.#schedule(tx);
+      case 'source-gate':
+        // A gate transition is a connector health event, not a row mutation.
+        // Wake only work already parked for this source.
+        if (!input.held && slackAccessOpen(tx.db, input.sourceId))
+          this.#generated?.wakeSource(tx, input.sourceId);
         break;
-      }
     }
   }
 
@@ -500,7 +491,7 @@ export class Conversations {
     const links = visibleLinks(tx, row, rows, viewer, this.properties);
     const mergeExplanations = row.explanations.map((bundle) => ({
       support: bundle.map((input) => {
-        const captured = captureProof(tx, this.properties, viewer, input);
+        const captured = captureProof(tx, this.properties, viewer, input, true);
         if (!captured) throw new PropertyAccessError();
         return captured;
       }),

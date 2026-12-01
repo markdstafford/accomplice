@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
   canReadPlace,
+  placeAccessEvidence,
   compareTime,
   readSlackSource,
   sourceAccountAccess,
@@ -74,7 +75,12 @@ export function canReadAccount(
     ? override?.visible !== false && bindingAllowed(db, binding)
     : override?.visible === true;
 }
-export function canReadFact(db: ReadDatabase, fact: Fact, binding: Binding) {
+export function canReadFact(
+  db: ReadDatabase,
+  fact: Fact,
+  binding: Binding,
+  lastKnown = false,
+) {
   if (
     fact.visibility.viewer !== localViewer &&
     fact.visibility.viewer !== binding?.identity.slackUserId
@@ -82,9 +88,12 @@ export function canReadFact(db: ReadDatabase, fact: Fact, binding: Binding) {
     return false;
   if (fact.sourceId === binding?.id && !bindingAllowed(db, binding))
     return false;
+  const { place, viewer } = fact.visibility;
   return (
-    !fact.visibility.place ||
-    canReadPlace(db, fact.visibility.place, fact.visibility.viewer)
+    !place ||
+    (lastKnown
+      ? placeAccessEvidence(db, place, viewer)?.visible === true
+      : canReadPlace(db, place, viewer))
   );
 }
 
@@ -809,6 +818,7 @@ export function viewGraph(
   accounts: Account[],
   binding: Binding,
   trust: Trust,
+  lastKnown = false,
 ) {
   const support = db
     .select({ id: participantViewProofs.evidenceId })
@@ -829,7 +839,7 @@ export function viewGraph(
           ),
         )
         .all()
-        .filter((fact) => canReadFact(db, fact, binding))
+        .filter((fact) => canReadFact(db, fact, binding, lastKnown))
     : [];
   return { ...graph(accounts, facts, trust), facts };
 }

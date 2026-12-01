@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 import {
   canReadPlace,
+  placeAccessEvidence,
   readSlackSource,
   sourceMessages,
   sourceReferences,
@@ -52,16 +53,13 @@ function readable(
   db: ReadDatabase,
   row: Anchor | undefined,
   viewer: string,
+  lastKnown = false,
 ): row is Anchor {
-  return (
-    !!row &&
-    !row.deleted &&
-    canReadPlace(
-      db,
-      { sourceId: row.sourceId, identifier: row.placeId },
-      viewer,
-    )
-  );
+  if (!row || row.deleted) return false;
+  const place = { sourceId: row.sourceId, identifier: row.placeId };
+  return lastKnown
+    ? placeAccessEvidence(db, place, viewer)?.visible === true
+    : canReadPlace(db, place, viewer);
 }
 function citation(
   db: ReadDatabase,
@@ -326,15 +324,15 @@ export function visibleLinks(
       continue;
     const address = from === row.id ? to : from;
     if (
-      !readable(db, stored(db, link.from), viewer) ||
-      !readable(db, stored(db, link.to), viewer)
+      !readable(db, stored(db, link.from), viewer, true) ||
+      !readable(db, stored(db, link.to), viewer, true)
     )
       continue;
     const support = new Map<string, MaterialEvidence>();
     for (const bundle of getProof(db, link.id)) {
       const admitted: MaterialEvidence[] = [];
       for (const item of bundle) {
-        const proof = captureProof(tx, properties, viewer, item);
+        const proof = captureProof(tx, properties, viewer, item, true);
         if (!proof) break;
         admitted.push(proof);
       }

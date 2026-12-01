@@ -115,7 +115,9 @@ export class ConversationProperties {
     private properties: Properties,
     private author: AuthorLookup,
   ) {
-    properties.registerItemKind(kind, ({ itemId }) => rowMaterial(itemId));
+    properties.registerItemKind(kind, ({ itemId }) => rowMaterial(itemId), {
+      readLastKnown: true,
+    });
     const base = { itemKind: kind, scope: 'shared', origin: 'rule' } as const;
     properties.defineProperty({
       ...base,
@@ -196,7 +198,7 @@ export class ConversationProperties {
     this.properties.materialChanged(tx, rowMaterial(itemId), 1);
     const target = { itemKind: kind, itemId };
     const dependencies = new Set(lineage);
-    const common = new Set<string>();
+    const common = new Set([rowMaterial(itemId)]);
     const places = new Map<string, ReturnType<typeof ref>>();
     const placeSupport = new Set<string>();
     const authors = new Map<string, ReturnType<typeof ref>>();
@@ -232,7 +234,7 @@ export class ConversationProperties {
         .get();
       if (location) {
         try {
-          const evidence = this.properties.captureMaterial(
+          const evidence = this.properties.captureLastKnownMaterial(
             tx,
             `source-place:${location.id}`,
           );
@@ -250,7 +252,7 @@ export class ConversationProperties {
       if (!author) continue;
       try {
         for (const input of author.material)
-          this.properties.captureMaterial(tx, input);
+          this.properties.captureLastKnownMaterial(tx, input);
       } catch (error) {
         if (!(error instanceof PropertyAccessError)) throw error;
         continue;
@@ -313,7 +315,7 @@ export class ConversationProperties {
     ) => {
       const support: MaterialEvidence[] = [
         ...new Set([common, ...extra].flatMap((inputs) => [...inputs])),
-      ].map((r) => this.properties.captureMaterial(tx, r));
+      ].map((r) => this.properties.captureLastKnownMaterial(tx, r));
       const previous = this.properties.readValue(tx, target, name);
       const versions = (items: readonly MaterialEvidence[]) =>
         items

@@ -1,6 +1,7 @@
 import { and, eq, gt, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
+  blocked,
   continueWith,
   type Disposition,
   type DomainGuards,
@@ -63,13 +64,20 @@ const guards: DomainGuards = {
   inputsUnchanged: () => true,
 };
 
+type DispatchGuards = DomainGuards & {
+  dispatchBlock(db: ReadDatabase): string | undefined;
+};
+const heldReason = (sourceId: string) => 'conversation-source-held:' + sourceId;
+const dispatchBlock = (db: ReadDatabase, sourceId: string) =>
+  slackAccessOpen(db, sourceId) ? undefined : heldReason(sourceId);
+
 export interface GeneratedOptions {
   generate<T>(
     job: JobContext,
     task: GeneratedTask,
     prompt: string,
     schema: z.ZodType<T>,
-    guards: DomainGuards,
+    guards: DispatchGuards,
     payload: { address: string },
   ): Promise<
     | Disposition
@@ -86,9 +94,7 @@ export interface GeneratedOptions {
 
 function installation(db: ReadDatabase) {
   const source = readSlackSource(db);
-  return source?.status === 'connected' &&
-    !source.health.accessIssue &&
-    slackAccessOpen(db, source.id)
+  return source?.status === 'connected' && !source.health.accessIssue
     ? { sourceId: source.id, viewer: source.identity.slackUserId }
     : undefined;
 }
@@ -193,6 +199,10 @@ export class GeneratedJobs {
       });
   }
 
+  wakeSource(tx: DatabaseTransaction, sourceId: string) {
+    this.jobs.unblock(tx, heldReason(sourceId));
+  }
+
   #enqueue(tx: DatabaseTransaction, task: GeneratedTask, address: string) {
     this.jobs.enqueue(tx, {
       type: type(task),
@@ -248,9 +258,9 @@ export class GeneratedJobs {
     tx: DatabaseTransaction,
     changed: ReadonlySet<string>,
     retired: ReadonlySet<string>,
-    gateTransition: ReadonlySet<string>,
+    permissionChanges: ReadonlySet<string>,
   ) {
-    for (const sourceId of gateTransition)
+    for (const sourceId of permissionChanges)
       this.properties.materialAccessLost(tx, [sourceMaterial(sourceId)]);
     for (const id of retired) {
       this.properties.materialAccessLost(tx, [rowMaterial(rowItemId(id))]);
@@ -262,7 +272,7 @@ export class GeneratedJobs {
     const { sourceId, viewer } = binding;
     this.#source(tx, sourceId);
     const touched = new Set(changed);
-    if (gateTransition.has(sourceId))
+    if (permissionChanges.has(sourceId))
       for (const { id } of tx.db
         .select({ id: rows.address })
         .from(rows)
@@ -272,13 +282,7 @@ export class GeneratedJobs {
     for (const id of touched) {
       this.#row(tx, id, sourceId, true);
       for (const task of generatedTasks) {
-        const key = keys(task, id);
-        // Reopening the source can follow startup. Keep an existing window or
-        // setup block unless topology/content changed. A running claim needs a
-        // successor because its captured access epoch is no longer valid.
-        if (!changed.has(id) && this.jobs.hasObligation(tx, key, false))
-          continue;
-        this.jobs.retireUnclaimed(tx, key, true);
+        this.jobs.retireUnclaimed(tx, keys(task, id), true);
         this.#enqueue(tx, task, id);
       }
     }
@@ -350,6 +354,8 @@ export class GeneratedJobs {
         const { sourceId, viewer } = binding;
         const row = current(tx.db, address, viewer);
         if (!row) throw new PropertyAccessError();
+        const reason = dispatchBlock(tx.db, sourceId);
+        if (reason) return { kind: 'held', reason } as const;
         const recipe = captureRecipe(
           tx,
           this.properties,
@@ -359,10 +365,17 @@ export class GeneratedJobs {
           sourceId,
           viewer,
         );
-        if (recipe) return { binding, recipe };
+        if (recipe) return { kind: 'captured', binding, recipe } as const;
       });
     } catch (error) {
       if (!(error instanceof PropertyAccessError)) throw error;
+      // The heartbeat can expire during recipe capture. Keep the original
+      // obligation parked rather than treating that as a permission loss.
+      const reason = job.read((db) => {
+        const live = installation(db);
+        return live && dispatchBlock(db, live.sourceId);
+      });
+      if (reason) return blocked(reason);
       job.commitIfCurrent({ ...guards, accessIntact: () => false }, () => {});
       return;
     }
@@ -370,16 +383,20 @@ export class GeneratedJobs {
       job.commitIfCurrent(guards, () => {});
       return;
     }
+    if (capture.kind === 'held') return blocked(capture.reason);
     const { binding, recipe } = capture;
     const seq = job.job.lastTriggerSeq;
-    const fence: DomainGuards = {
+    const fence: DispatchGuards = {
+      dispatchBlock: (db) => dispatchBlock(db, binding.sourceId),
       accessIntact: (db) => {
         const live = installation(db);
         return (
           live?.viewer === binding.viewer &&
           live.sourceId === binding.sourceId &&
           !!current(db, address, binding.viewer) &&
-          this.properties.materialSnapshotAccessible(db, recipe.support)
+          this.properties.materialSnapshotAccessible(db, recipe.support, {
+            lastKnown: true,
+          })
         );
       },
       notSuperseded: (db) => writer.notSuperseded(db, itemId, seq),

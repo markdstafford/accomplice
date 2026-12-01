@@ -19,3 +19,4 @@ superseded_by: null
 **Rejected:**
 - One `pending_vectors` pair row per neighbor — units squared rows and jobs during a history import with no model (PR 59 CI: 632 pair jobs for 49 units).
 - Moving grouping to the `background` class — hides the cost without removing it, and delays real explicit-signal judgments.
+- Doing unit refresh and discovery in the source transaction, or in a job that runs beside import — about 8 ms of writer time per imported message, 2.5 times main's import. It waits for quiet intake in `conversations.grouping.refresh` instead.

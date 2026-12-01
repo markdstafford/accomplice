@@ -125,6 +125,18 @@ still confirms every hit. Measured on 150 same-author units becoming ready:
 scan is still linear in the window, just cheap; `near` is optional so tests
 without it prepare everything.
 
+Placement changes from a source transaction go through `unitsDirty`: one row
+in `conversation_grouping_dirty_units` (migration 0018) and the single
+`conversations.grouping.refresh` job. That job is debounced 250 ms with a
+10-second maximum wait, so busy intake keeps pushing it back and an import
+gets one page of 16 units per maximum wait. It calls `unitsChanged`, which
+syncs parts, versions the embedding input, queues discovery and counts split
+progress. Until it runs, a changed unit's embedding input reads as denied and
+its similarity stays pending. Invalidation of existing work
+(`sourceMessageChanged`) stays in the source transaction. A job class cannot
+do this: slots are rarely contended, the writer thread is. Inline, this work
+made import 2.5 times slower than main; deferred, about 1.2 times.
+
 Discovery and judge jobs keep the top base priority in `normal`, above
 `slack.history-page`. Aging keeps import moving, and import-triggered work
 cannot be told from live work at enqueue.

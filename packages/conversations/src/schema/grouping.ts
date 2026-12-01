@@ -167,6 +167,13 @@ export const groupingParts = sqliteTable(
   ],
 );
 
+// Units whose placement changed in a source transaction. The refresh job
+// drains them once intake is quiet, so an import only pays for this insert.
+export const groupingDirtyUnits = sqliteTable(
+  'conversation_grouping_dirty_units',
+  { unit: text('unit_id').primaryKey().notNull() },
+);
+
 export const groupingCuts = sqliteTable('conversation_grouping_cuts', {
   id: text().primaryKey().notNull(),
   reviewed: text({ mode: 'json' }).$type<string[]>().notNull(),

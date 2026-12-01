@@ -119,7 +119,7 @@ export class Conversations {
       now,
       (tx, dependencies) => this.#projection.invalidate(tx, dependencies),
       (tx) => this.#schedule(tx),
-      (tx, ids) => this.grouping?.unitsChanged(tx, ids),
+      (tx, ids) => this.grouping?.unitsDirty(tx, ids),
       (tx) => this.grouping?.seed(tx),
     );
     jobs.defineJobType({

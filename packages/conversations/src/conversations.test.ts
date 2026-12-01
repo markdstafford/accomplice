@@ -1547,6 +1547,44 @@ test('vector publication resumes the 72-hour, 0.65 similarity obligation without
   }
 });
 
+test('a source transaction only marks its unit; the refresh job does the grouping work', async () => {
+  const f = groupingFixture(scripted((_prompt, ids) => same(ids)));
+  f.channel('A');
+  f.channel('B');
+  f.write(message('A', '1.000000'));
+  f.write(message('A', '2.000000'));
+  f.write(message('B', '3.000000'));
+  const count = (table: string) =>
+    f.db.read(
+      (db) =>
+        db.get<{ n: number }>(sql.raw(`SELECT count(*) AS n FROM ${table}`))!.n,
+    );
+  const groupingJobs = () =>
+    f.db.read((db) =>
+      db
+        .all<{
+          type: string;
+        }>(
+          sql`SELECT type FROM jobs WHERE type LIKE 'conversations.grouping.%' AND state = 'pending'`,
+        )
+        .map(({ type }) => type),
+    );
+  // Nothing was read or discovered inside the intake transactions.
+  expect(count('conversation_grouping_dirty_units')).toBeGreaterThan(0);
+  expect(count('conversation_grouping_parts')).toBe(0);
+  expect(groupingJobs()).toContain('conversations.grouping.refresh');
+  expect(groupingJobs()).not.toContain('conversations.grouping.discover');
+  expect(groupingJobs()).not.toContain('conversations.grouping.judge');
+  f.jobs.start();
+  try {
+    await groupingIdle(f);
+    expect(count('conversation_grouping_dirty_units')).toBe(0);
+    expect(count('conversation_grouping_parts')).toBeGreaterThan(0);
+  } finally {
+    await f.jobs.stop();
+  }
+});
+
 test('units waiting for vectors neither walk their 72-hour neighborhood nor queue a job per pair', async () => {
   let ready = false,
     position = 0,

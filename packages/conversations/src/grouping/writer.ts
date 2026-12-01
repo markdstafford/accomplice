@@ -69,6 +69,7 @@ import {
   decision,
   groupingAfterOutcome,
   groupingCuts,
+  groupingDirtyUnits,
   groupingEffects,
   groupingJudgments,
   groupingParts,
@@ -107,6 +108,13 @@ import { splitWindow } from './split-scan.js';
 const seedJob = 'conversations.grouping.seed';
 const scopeJob = 'conversations.grouping.scope';
 const discoverJob = 'conversations.grouping.discover';
+const refreshJob = 'conversations.grouping.refresh';
+// Units refreshed in one writer transaction. Each costs a few milliseconds.
+const refreshPage = 16;
+// Intake keeps pushing the refresh back while it is busy; a sustained import
+// still gets one page per maximum wait.
+const refreshQuietMs = 250;
+const refreshMaxWaitMs = 10_000;
 const bucketJob = 'conversations.grouping.reference-removed';
 const judgeJob = 'conversations.grouping.judge';
 const target = recordReferenceInput.pick({ namespace: true, identifier: true });
@@ -237,6 +245,32 @@ export class OutcomeGrouping {
       payload: scopePayload,
       handler: (ctx, input) => {
         ctx.commitIfCurrent(idle, (tx) => this.#refreshScope(tx, input));
+      },
+    });
+    jobs.defineJobType({
+      ...run,
+      type: refreshJob,
+      priorityClass: 'background',
+      debounceMs: refreshQuietMs,
+      maxWaitMs: refreshMaxWaitMs,
+      payload: z.strictObject({}),
+      handler: (ctx) => {
+        ctx.commitIfCurrent(idle, (tx) => {
+          const page = tx.db
+            .select()
+            .from(groupingDirtyUnits)
+            .orderBy(asc(groupingDirtyUnits.unit))
+            .limit(refreshPage)
+            .all()
+            .map(({ unit }) => unit);
+          if (!page.length) return;
+          tx.db
+            .delete(groupingDirtyUnits)
+            .where(inArray(groupingDirtyUnits.unit, page))
+            .run();
+          this.unitsChanged(tx, page);
+          if (page.length === refreshPage) return continueWith({});
+        });
       },
     });
     jobs.defineJobType({
@@ -750,6 +784,26 @@ export class OutcomeGrouping {
           payload: ref,
         });
     }
+  }
+
+  /**
+   * Called from source transactions. Reading a unit to version its embedding
+   * input and find its candidates costs milliseconds on the single writer, so
+   * an import must not do it per message: record the unit and let the refresh
+   * job do the work when intake goes quiet.
+   */
+  unitsDirty(tx: DatabaseTransaction, ids: readonly string[]) {
+    if (!ids.length) return;
+    tx.db
+      .insert(groupingDirtyUnits)
+      .values([...new Set(ids)].map((unit) => ({ unit })))
+      .onConflictDoNothing()
+      .run();
+    this.jobs.enqueue(tx, {
+      type: refreshJob,
+      key: refreshJob + ':units',
+      payload: {},
+    });
   }
 
   unitsChanged(

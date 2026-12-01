@@ -387,7 +387,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   from the catalog. Credential writes do not automatically retry a lost
   response; replay requires the original action key and re-entered key.
 - `apps/mac/src/ai/` owns the Settings task profile selectors, editors, usage
-  and scoped embedding confirmation dialog. Routing and Usage reuse the shared data table and field
+  and scoped embedding confirmation dialog. Profiles and Endpoints use the shared
+  `DetailList` / `DetailListItem` in `packages/ui/src/components/display.tsx` for markerless semantic
+  lists with aligned name buttons and details. Routing and Usage reuse the shared data table and field
   layout. Queries share the app TanStack cache; password fields never feed React state or mutation
   cache. The Mac imports only SDK/contract surfaces.
 - See [AI integration notes](ai.md) and [rate basis](../decisions/ai-rates.md).

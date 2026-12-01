@@ -44,6 +44,8 @@ export {
   Banner,
   Card,
   Chip,
+  DetailList,
+  DetailListItem,
   ListOption,
   NavItem,
   Panel,

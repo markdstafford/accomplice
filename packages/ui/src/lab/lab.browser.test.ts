@@ -2094,6 +2094,18 @@ test('Settings specimen reserves field edges through save feedback and opens a s
         await specimen.getByText(label, { exact: true }).waitFor();
         expect(await edges()).toEqual(original);
       }
+      await specimen.getByRole('button', { name: 'AI', exact: true }).click();
+      const profile = specimen
+        .getByRole('list', { name: 'Example profiles' })
+        .getByRole('listitem');
+      await profile
+        .getByRole('button', { name: 'Fast example' })
+        .press('Enter');
+      expect(
+        await specimen
+          .getByRole('textbox', { name: 'Example name' })
+          .evaluate((node) => node === document.activeElement),
+      ).toBe(true);
       await specimen
         .getByRole('button', { name: 'Sources', exact: true })
         .click();

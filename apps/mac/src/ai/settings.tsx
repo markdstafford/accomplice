@@ -3,6 +3,8 @@ import {
   Button,
   Confirmation,
   DataTable,
+  DetailList,
+  DetailListItem,
   Select,
   SettingsControl,
   type FieldFeedback,
@@ -388,19 +390,18 @@ export function AiSettings({
           )}
           {section === 'Profiles' && (
             <>
-              <ul>
+              <DetailList label="Profiles">
                 {data.profiles.map((profile) => (
-                  <li key={profile.id}>
-                    <Button
-                      type="button"
-                      onClick={() => setEditor({ section, id: profile.id })}
-                    >
-                      {profile.current.name}
-                    </Button>
-                    {' — '}
-                    {labelModel(profile.current.model)} · Revision{' '}
-                    {profile.current.revisionNumber} ·{' '}
-                    {stateLabels[profile.check.status]}
+                  <DetailListItem
+                    key={profile.id}
+                    name={profile.current.name}
+                    onActivate={() => setEditor({ section, id: profile.id })}
+                  >
+                    <div>
+                      {labelModel(profile.current.model)} · Revision{' '}
+                      {profile.current.revisionNumber} ·{' '}
+                      {stateLabels[profile.check.status]}
+                    </div>
                     <div>
                       Target:{' '}
                       {profile.current.target.kind === 'local'
@@ -413,9 +414,9 @@ export function AiSettings({
                                 : ''),
                           )?.name}
                     </div>
-                  </li>
+                  </DetailListItem>
                 ))}
-              </ul>
+              </DetailList>
               <Button
                 type="button"
                 onClick={() => setEditor({ section, id: 'new' })}
@@ -438,22 +439,20 @@ export function AiSettings({
           )}
           {section === 'Endpoints and credentials' && (
             <>
-              <ul>
+              <DetailList label="Endpoints">
                 {data.endpoints.map((endpoint) => (
-                  <li key={endpoint.id}>
-                    <Button
-                      type="button"
-                      onClick={() => setEditor({ section, id: endpoint.id })}
-                    >
-                      {endpoint.name}
-                    </Button>
+                  <DetailListItem
+                    key={endpoint.id}
+                    name={endpoint.name}
+                    onActivate={() => setEditor({ section, id: endpoint.id })}
+                  >
                     <div>
                       {endpoint.protocol} · {endpoint.baseAddress} ·{' '}
                       {data.credentials.find(
                         (c) => c.id === endpoint.credentialId,
                       )?.name ?? 'No credential'}
                     </div>
-                    <p>
+                    <div>
                       Connection: {endpoint.check.status}
                       {endpoint.check.reason
                         ? ' — ' + reasonLabels[endpoint.check.reason]
@@ -465,10 +464,10 @@ export function AiSettings({
                           {new Date(endpoint.check.checkedAt).toLocaleString()}
                         </>
                       )}
-                    </p>
-                  </li>
+                    </div>
+                  </DetailListItem>
                 ))}
-              </ul>
+              </DetailList>
               <Button
                 type="button"
                 onClick={() => setEditor({ section, id: 'new' })}

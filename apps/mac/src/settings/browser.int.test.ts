@@ -174,6 +174,45 @@ function measurements(page: Page) {
   };
 }
 
+async function checkDetailList(page: Page, label: string, expected: string[]) {
+  const items = await page
+    .getByRole('list', { name: label, exact: true })
+    .getByRole('listitem')
+    .evaluateAll((rows) =>
+      rows.map((row) => {
+        const column = row
+          .closest('.ac-ui-settings-content')!
+          .getBoundingClientRect();
+        return {
+          name: row.querySelector('button')?.textContent,
+          marker: getComputedStyle(row).listStyleType,
+          // Measure the first text, not the button's padded hover fill.
+          offsets: [...row.children].map((child) => {
+            const text = document.createTreeWalker(child, NodeFilter.SHOW_TEXT);
+            for (let node = text.nextNode(); node; node = text.nextNode()) {
+              const start = node.textContent!.search(/\S/);
+              if (start < 0) continue;
+              const range = document.createRange();
+              range.setStart(node, start);
+              range.setEnd(node, start + 1);
+              return range.getBoundingClientRect().left - column.left;
+            }
+            return null;
+          }),
+        };
+      }),
+    );
+  expect(items.map(({ name }) => name)).toEqual(expected);
+  for (const { name, marker, offsets } of items) {
+    expect(marker, name).toBe('none');
+    expect(offsets, name).toHaveLength(3);
+    for (const offset of offsets) {
+      expect(offset, name).not.toBeNull();
+      expect(Math.abs(offset!), name).toBeLessThanOrEqual(1);
+    }
+  }
+}
+
 async function toolbarTitleOffset(title: Locator) {
   return title.evaluate((node) => {
     const heading = node.getBoundingClientRect();
@@ -287,6 +326,10 @@ test.each(
       expect(
         await page.getByRole('listbox', { name: 'Scratch items' }).count(),
       ).toBe(0);
+      await page
+        .getByRole('region', { name: 'Sources' })
+        .getByText('No sources connected yet.', { exact: true })
+        .waitFor();
       await button(page, 'Slack').click();
       await button(page, 'Mark app creation done').click();
       await button(page, 'Mark installation done').click();
@@ -322,6 +365,12 @@ test.each(
       await measure('AI', ['Embedding profile']);
 
       await tab(page, 'Profiles').click();
+      await checkDetailList(page, 'Profiles', [
+        'Fast',
+        'Local',
+        'Alternate',
+        'Remote',
+      ]);
       await button(page, 'Add profile').click();
       await measure('AI', [
         'Name',
@@ -355,6 +404,7 @@ test.each(
         'Topic recipe',
       ]);
       await tab(page, 'Endpoints and credentials').click();
+      await checkDetailList(page, 'Endpoints', ['Anthropic', 'Local gateway']);
       await button(page, 'Add endpoint').click();
       await measure('AI', [
         'Name',

@@ -234,6 +234,7 @@ lab in every state listed.
 | Settings page | Shell toolbar, section navigation, and a single scrollable column. Uses shared field edges for text, secrets, selects, checkboxes, and grouped choices. |
 | Field note | Fixed inline slot for pending, confirmed, and failed saves; optional Retry. The Saved note fades with the base motion token and does not animate under Reduce Motion. |
 | Checklist step | Open or collapsed, locally done, current sunken panel, or muted future step. Status text stays visible when collapsed. |
+| Detail list | A semantic list with no bullets or inset. The name is a ghost button with its fill 8px before the text edge; the name and detail lines share the text edge. |
 | Data table | Real headers and subtle row dividers; read-only tables scroll in their own region. Field tables share the surrounding form edges. |
 | Section label | 11px, 600, uppercase, 0.06em tracking, muted. |
 | Card, panel | Sunken, 6 or 8px radius, no border. |
@@ -307,9 +308,12 @@ is held back (service down), the centered error state takes the banner's place.
   "Could not save" and Retry in the same place.
 - Anything that leaves the machine or cannot be quietly undone keeps an explicit button; destructive
   actions confirm in a dialog.
-- Sources: connected sources, then a checklist for the one being added. Finished steps collapse to a
+- Sources: connected sources (or one line when the loaded list is empty), then a checklist for the
+  one being added. Finished steps collapse to a
   line with a green mark; the current step is open on a sunken panel; later steps are muted. Progress
   persists, which means the service has to remember a half-finished setup. The kind picker shows sources that are not available yet as "Coming later".
+- AI profiles and endpoints use detail lists. The name opens the editor; the lines below it are
+  read-only and align with the name.
 - Routing and usage are true data tables and keep a quiet row divider. Routing's editable field
   column aligns with fields in the AI editors and Usage filters; stack filters above the Usage table.
 - All controls in a section share the same outer edges at a given size and density, including the secret

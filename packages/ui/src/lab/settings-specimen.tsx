@@ -8,6 +8,8 @@ import {
   ChecklistStep,
   Confirmation,
   DataTable,
+  DetailList,
+  DetailListItem,
   MotionControls,
   SecretField,
   SettingsControl,
@@ -39,6 +41,7 @@ export function SettingsSpecimen({
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState(1);
   const [checked, setChecked] = useState(false);
+  const exampleName = useRef<HTMLInputElement>(null);
   const confirm = useRef<HTMLButtonElement>(null);
   const details = useRef<HTMLDetailsElement>(null);
   return (
@@ -137,7 +140,17 @@ export function SettingsSpecimen({
           )}
           {section === 'AI' && (
             <>
+              <DetailList label="Example profiles">
+                <DetailListItem
+                  name="Fast example"
+                  onActivate={() => exampleName.current?.focus()}
+                >
+                  <div>Example model · Revision 1</div>
+                  <div>Target: Example provider</div>
+                </DetailListItem>
+              </DetailList>
               <TextField
+                ref={exampleName}
                 label="Example name"
                 defaultValue="Fast example"
                 help="Local draft"

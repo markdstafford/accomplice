@@ -500,12 +500,15 @@ export function Sources({
               ))}
           </>
         ) : (
-          screen.kind !== 'form' && (
-            <fieldset disabled={pending}>
-              <legend>Add source</legend>
-              <Button onClick={() => start()}>Slack</Button>
-            </fieldset>
-          )
+          <>
+            <p>No sources connected yet.</p>
+            {screen.kind !== 'form' && (
+              <fieldset disabled={pending}>
+                <legend>Add source</legend>
+                <Button onClick={() => start()}>Slack</Button>
+              </fieldset>
+            )}
+          </>
         ))}
       {screen.kind === 'form' && (
         <>

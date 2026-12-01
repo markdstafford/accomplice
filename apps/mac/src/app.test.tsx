@@ -1355,6 +1355,9 @@ test('Slack setup gives three steps, explains permissions, clears the form and s
   try {
     await mount(service, true, cache);
     await showSources(service);
+    expect(
+      settingsPage().querySelector('h2')?.nextElementSibling?.textContent,
+    ).toBe('No sources connected yet.');
     expect(document.body.textContent).toContain('Add source');
     await click('Slack');
     const dialog = settingsPage();
@@ -1398,6 +1401,7 @@ test('Slack setup gives three steps, explains permissions, clears the form and s
     copyPair();
     await click('Check and save');
     expect(dialog.textContent).toContain('Connected as Priya in Acme');
+    expect(dialog.textContent).not.toContain('No sources connected yet.');
     expect(
       [...dialog.querySelectorAll('dd')].map((el) => el.textContent),
     ).toEqual(['Not started', 'Not started']);

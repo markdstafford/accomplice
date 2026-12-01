@@ -200,8 +200,8 @@ export class Jobs {
   ): Promise<T> {
     return this.#destinations.call(name, signal, fn);
   }
-  unblock(tx: DatabaseTransaction, reason: string): void {
-    this.#queue.unblock(tx, reason);
+  unblock(tx: DatabaseTransaction, reason: string, delayMs = 0): void {
+    this.#queue.unblock(tx, reason, delayMs);
   }
   /** @internal Service-owned retention is the only absolute recurrence in this slice. */
   scheduleRetention(tx: DatabaseTransaction, at: number, seed = false): void {

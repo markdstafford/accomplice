@@ -37,6 +37,8 @@ export interface Access {
   visible: boolean;
 }
 export interface Delta {
+  /** Initial Slack history pages defer generated refresh; raw placement is already committed. */
+  imported?: true;
   facts?: MessageFact[];
   proofs?: SupportFact[];
   removedProofs?: string[];

@@ -140,6 +140,7 @@ export class GeneratedJobs {
       tx: DatabaseTransaction,
       viewer: string,
     ) => boolean,
+    private importHold: (db: ReadDatabase) => string | undefined,
     private options: GeneratedOptions,
   ) {
     assertSynchronousCallback(options.priority);
@@ -168,6 +169,8 @@ export class GeneratedJobs {
       retry: { kind: 'safe', maxAttempts: 3, baseDelayMs: 1000 },
       onLeaseExpired: 'reclaim',
       handler: (job, { after }) => {
+        const reason = job.read(this.importHold);
+        if (reason) return blocked(reason);
         job.commitIfCurrent(guards, (tx) => {
           const binding = installation(tx.db);
           if (!binding) return;
@@ -289,13 +292,22 @@ export class GeneratedJobs {
   }
 
   forMessages(db: ReadDatabase, viewer: string, ids: readonly string[]) {
-    return db
-      .select({ id: members.address })
-      .from(members)
-      .where(and(eq(members.viewer, viewer), inArray(members.messageId, ids)))
-      .groupBy(members.address)
-      .all()
-      .map(({ id }) => id);
+    const addresses = new Set<string>();
+    const unique = [...new Set(ids)];
+    for (let offset = 0; offset < unique.length; offset += 500)
+      for (const { id } of db
+        .select({ id: members.address })
+        .from(members)
+        .where(
+          and(
+            eq(members.viewer, viewer),
+            inArray(members.messageId, unique.slice(offset, offset + 500)),
+          ),
+        )
+        .groupBy(members.address)
+        .all())
+        addresses.add(id);
+    return [...addresses];
   }
 
   forPlace(db: ReadDatabase, viewer: string, ref: RecordIdentity) {

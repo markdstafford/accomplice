@@ -7,6 +7,7 @@ import {
   sourceEvidence,
   sourceMessages,
   sourcePlaces,
+  slackHistoryRuns,
   type CommonRecords,
   type RecordIdentity,
   type RecordProjectionChange,
@@ -17,7 +18,7 @@ import {
   type Properties,
 } from '@accomplice/properties';
 import { z } from 'zod';
-import type { Jobs } from '@accomplice/jobs';
+import { blocked, type Jobs } from '@accomplice/jobs';
 import type {
   ApplicationDatabase,
   ConfigurationStore,
@@ -76,6 +77,20 @@ export class ConversationUnavailable extends Error {
 }
 
 const refresh = 'conversations.refresh';
+const refreshKey = refresh + ':installation';
+const importInProgress = 'conversations-history-import';
+// Let the import's final receipts and immediate Originals requests settle.
+const importQuietMs = 2_000;
+function importing(db: ReadDatabase): boolean {
+  const source = readSlackSource(db);
+  if (source?.status !== 'connected') return false;
+  const phase = db
+    .select({ phase: slackHistoryRuns.phase })
+    .from(slackHistoryRuns)
+    .where(eq(slackHistoryRuns.sourceId, source.id))
+    .get()?.phase;
+  return phase !== undefined && phase !== 'done';
+}
 const guards = {
   accessIntact: () => true,
   inputsUnchanged: () => true,
@@ -100,7 +115,7 @@ export class Conversations {
   constructor(
     private db: ApplicationDatabase,
     private jobs: Jobs,
-    records: CommonRecords,
+    private records: CommonRecords,
     private properties: Properties,
     config: ConfigurationStore,
     authors: AuthorLookup,
@@ -115,7 +130,7 @@ export class Conversations {
       jobs,
       now,
       (tx, dependencies) => this.#projection.invalidate(tx, dependencies),
-      (tx, topology) => this.#schedule(tx, topology),
+      (tx, topology, imported) => this.#schedule(tx, topology, imported),
       (tx) => this.#generated?.seed(tx),
     );
     jobs.defineJobType({
@@ -125,12 +140,16 @@ export class Conversations {
       retry: { kind: 'safe', maxAttempts: 5, baseDelayMs: 1000 },
       onLeaseExpired: 'reclaim',
       debounceMs: 250,
-      maxWaitMs: 2000,
+      maxWaitMs: 2_000,
       handler: (ctx) => {
+        // A quiet gap between history pages is not enough: row/task fan-out
+        // would make the job pump scan all pending model work on every page.
+        if (this.#generated && ctx.read(importing))
+          return blocked(importInProgress);
         ctx.commitIfCurrent(guards, (tx) => {
           if (!this.#maintenance.state(tx.db)?.seeded) return;
           const source = readSlackSource(tx.db);
-          if (source) project(tx, source.identity.slackUserId);
+          if (source) this.#project(tx, source.identity.slackUserId);
         });
       },
     });
@@ -142,9 +161,10 @@ export class Conversations {
         authors,
         (tx, viewer) => {
           if (!this.#maintenance.state(tx.db)?.seeded) return false;
-          project(tx, viewer);
+          this.#project(tx, viewer);
           return true;
         },
+        (db) => (importing(db) ? importInProgress : undefined),
         generated,
       );
     records.onProjectionChange((tx, change) => this.#change(tx, change));
@@ -222,9 +242,11 @@ export class Conversations {
             }
           }
         if (topology)
-          project(tx, viewer, (after, removed) => {
+          project(tx, viewer, (after, removed, imported) => {
             for (const row of after) changed.add(row.id);
             for (const row of removed) retired.add(row.id);
+            for (const id of generated.forMessages(tx.db, viewer, imported))
+              changed.add(id);
           });
         for (const id of generated.forMessages(tx.db, viewer, [...messages]))
           changed.add(id);
@@ -240,14 +262,15 @@ export class Conversations {
     return changes;
   }
 
-  #schedule(tx: DatabaseTransaction, topology = true): void {
-    const changes = this.#collect(tx);
+  #schedule(tx: DatabaseTransaction, topology = true, imported = false): void {
+    const changes = imported ? undefined : this.#collect(tx);
     if (changes && topology) changes.topology = true;
     if (this.#dirty.has(tx)) return;
     this.#dirty.add(tx);
+    if (imported && this.jobs.hasObligation(tx, refreshKey)) return;
     this.jobs.enqueue(tx, {
       type: refresh,
-      key: refresh + ':installation',
+      key: refreshKey,
       payload: {},
     });
   }
@@ -260,15 +283,17 @@ export class Conversations {
           .from(sourceMessages)
           .where(eq(sourceMessages.id, input.id))
           .get()!;
+        const imported = this.records.isHistoryPage(tx);
         this.#maintenance.place(
           tx,
           message.sourceId,
           message.placeId,
           message.id,
+          imported,
         );
         maintainLinks(tx, message, this.now());
         this.#projection.invalidate(tx, [messageRef(message.id)]);
-        this.#collect(tx)?.messages.add(message.id);
+        if (!imported) this.#collect(tx)?.messages.add(message.id);
         break;
       }
       case 'place': {
@@ -325,6 +350,10 @@ export class Conversations {
         this.#schedule(tx);
         break;
       }
+      case 'history-finished':
+        if (this.#generated)
+          this.jobs.unblock(tx, importInProgress, importQuietMs);
+        break;
       case 'source-gate':
         // A gate transition is a connector health event, not a row mutation.
         // Wake only work already parked for this source.
@@ -402,10 +431,26 @@ export class Conversations {
       .map(({ id }) => id);
   }
 
+  #project(tx: DatabaseTransaction, viewer: string): Row[] {
+    const generated = this.#generated;
+    if (!generated) return project(tx, viewer);
+    return project(tx, viewer, (changed, retired, imported) => {
+      generated.reconcile(
+        tx,
+        new Set([
+          ...changed.map(({ id }) => id),
+          ...generated.forMessages(tx.db, viewer, imported),
+        ]),
+        new Set(retired.map(({ id }) => id)),
+        new Set(),
+      );
+    });
+  }
+
   #current(tx: DatabaseTransaction, viewer: string): Row[] {
     if (!this.#maintenance.state(tx.db)?.seeded)
       throw new ConversationUnavailable();
-    return project(tx, viewer);
+    return this.#project(tx, viewer);
   }
 
   #messages(tx: DatabaseTransaction, row: Row): StoredMessage[] {

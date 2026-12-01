@@ -8,6 +8,7 @@ import {
   writeSourceHealth,
   sourceMessages,
   slackLiveState,
+  slackHistoryRuns,
   sourceEvidence,
   evidenceMaterial,
   type messageInput,
@@ -1636,3 +1637,121 @@ test.each(['hold', 'expiry'] as const)(
     }
   },
 );
+
+test('history pages defer generated topology and scheduling to the quiet refresh', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(10_000);
+  const calls = vi.fn((task: string) =>
+    task === summaryTask ? { summary: 'Imported synopsis' } : shortOutput,
+  );
+  const f = fixture(':memory:', true, true, Date.now, model(calls));
+  f.jobs.start();
+  try {
+    await vi.advanceTimersByTimeAsync(1);
+    f.channel('HISTORY');
+    await vi.advanceTimersByTimeAsync(251);
+    const first = message('HISTORY', '1.000001');
+    f.db.transaction((tx) =>
+      tx.db
+        .insert(slackHistoryRuns)
+        .values({
+          id: 'synthetic-history',
+          sourceId: first.sourceId,
+          from: 0,
+          to: 10,
+          depth: 30,
+          phase: 'history',
+          window: 0,
+          windowTo: 10,
+          discoveryComplete: true,
+        })
+        .run(),
+    );
+    const readJobs = () =>
+      f.db.read(
+        (db) =>
+          db.all<{ n: number }>(
+            sql`SELECT count(*) AS n FROM jobs WHERE type IN ('conversations.conversation-properties','conversations.conversation-summary')`,
+          )[0]!.n,
+      );
+    const projectedRows = () =>
+      f.db.read((db) => db.select().from(conversationProjectedRows).all());
+    const id = f.db.transaction((tx) => {
+      f.records.markHistoryPage(tx);
+      const { id } = f.records.message(tx, first, Date.now(), viewer);
+      for (let i = 2; i <= 10; i++)
+        f.records.message(
+          tx,
+          message('HISTORY', i + '.000001', '1.000001'),
+          Date.now(),
+          viewer,
+        );
+      return id;
+    });
+    expect(readJobs()).toBe(0);
+    expect(projectedRows()).toHaveLength(0);
+    await vi.advanceTimersByTimeAsync(251);
+    f.db.transaction((tx) => {
+      f.records.markHistoryPage(tx);
+      f.records.message(
+        tx,
+        message('HISTORY', '11.000001', '1.000001'),
+        Date.now(),
+        viewer,
+      );
+    });
+    await vi.advanceTimersByTimeAsync(251);
+    expect(projectedRows()).toHaveLength(0);
+    expect(readJobs()).toBe(0);
+    expect(
+      f.db.read((db) =>
+        db.all<{ state: string }>(
+          sql`SELECT state FROM jobs WHERE type = 'conversations.refresh' AND state IN ('pending','running','blocked')`,
+        ),
+      ),
+    ).toEqual([{ state: 'blocked' }]);
+    f.db.transaction((tx) => {
+      tx.db.update(slackHistoryRuns).set({ phase: 'done' }).run();
+      f.records.historyFinished(tx);
+    });
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(readJobs()).toBe(0);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(projectedRows()).toHaveLength(1);
+    expect(readJobs()).toBe(2);
+    await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+    expect(calls).toHaveBeenCalledTimes(2);
+
+    f.db.transaction((tx) => {
+      f.records.markHistoryPage(tx);
+      f.records.message(
+        tx,
+        {
+          ...first,
+          sourceVersion: { kind: 'edited', edited: '11.000001' },
+          markup: { ...first.markup!, text: 'Edited historical input' },
+        },
+        Date.now(),
+        viewer,
+      );
+    });
+    expect(readJobs()).toBe(2);
+    await vi.advanceTimersByTimeAsync(251);
+    expect(readJobs()).toBe(4);
+    await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+    expect(calls).toHaveBeenCalledTimes(4);
+    const address = f.address(id);
+    expect(generatedSlots(f, address).summary).toMatchObject({
+      state: 'set',
+      stale: false,
+      provenance: {
+        messagesRead: expect.arrayContaining([{ id, version: 2 }]),
+      },
+    });
+  } finally {
+    const stopped = f.jobs.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    await stopped;
+    vi.useRealTimers();
+  }
+});

@@ -315,6 +315,7 @@ export function readWorkItemWithEvidence(
 }
 
 export type RecordProjectionChange =
+  | { kind: 'history-finished' }
   | { kind: Kind; id: string; change: Change }
   | { kind: 'reply-collection'; place: RecordIdentity }
   | {
@@ -338,6 +339,18 @@ export type RecordProjectionChange =
       fact: z.output<typeof evidenceInput>;
     };
 export class CommonRecords {
+  readonly #historyPages = new WeakSet<DatabaseTransaction>();
+  /** Heavy projections may batch historical messages behind a durable quiet trigger. */
+  markHistoryPage(tx: DatabaseTransaction): void {
+    this.#historyPages.add(tx);
+  }
+  isHistoryPage(tx: DatabaseTransaction): boolean {
+    return this.#historyPages.has(tx);
+  }
+
+  historyFinished(tx: DatabaseTransaction): void {
+    this.#project(tx, { kind: 'history-finished' });
+  }
   readonly #projections: ((
     tx: DatabaseTransaction,
     change: RecordProjectionChange,

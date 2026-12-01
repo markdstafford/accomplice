@@ -433,3 +433,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   validation. `conversations.test.ts` covers fake-clock coalescing, staleness, access
   and search. `apps/service/src/sources/sources.int.test.ts` checks the emitted
   Slack-to-broker-to-API path. See the [operating notes](conversations.md#generated-properties).
+
+Initial Slack message pages mark their transaction in `CommonRecords`. Placement
+records the marker in its history delta; the debounced `conversations.refresh`
+job and foreground replay reconcile generated work from that suffix. The importer
+does not replay viewer rows or fan out model work.

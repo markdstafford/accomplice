@@ -385,6 +385,7 @@ function projectionCache(db: ReadDatabase, viewer: string): Row[] {
 export type ProjectionChanges = (
   changed: readonly Row[],
   retired: readonly Row[],
+  imported: readonly string[],
 ) => void;
 
 function cacheProjection(
@@ -394,6 +395,7 @@ function cacheProjection(
   permission: string,
   rows: Row[],
   onChange?: ProjectionChanges,
+  imported: readonly string[] = [],
 ): void {
   const db = tx.db;
   // Keep independent lineages in place, even when another lineage is dirty.
@@ -448,6 +450,7 @@ function cacheProjection(
   onChange?.(
     changed,
     [...existing.values()].filter((row) => !active.has(row.id)),
+    imported,
   );
   const generation = { viewer, position, permission };
   db.insert(conversationProjectionGeneration)
@@ -627,7 +630,21 @@ export function project(
         )
       : undefined) ??
     replay(through(suffix.length), state, viewer, readable).all();
-  cacheProjection(tx, viewer, head, permission, rows, onChange);
+  cacheProjection(
+    tx,
+    viewer,
+    head,
+    permission,
+    rows,
+    onChange,
+    onChange
+      ? suffix.flatMap(({ kind, delta }) =>
+          kind !== 'placement' && delta.imported
+            ? (delta.facts ?? []).map(({ id }) => id)
+            : [],
+        )
+      : [],
+  );
   return rows;
 }
 

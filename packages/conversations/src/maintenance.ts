@@ -41,7 +41,11 @@ export class Maintenance {
       tx: DatabaseTransaction,
       dependencies: string[],
     ) => void,
-    private dirty: (tx: DatabaseTransaction, topology: boolean) => void,
+    private dirty: (
+      tx: DatabaseTransaction,
+      topology: boolean,
+      imported?: boolean,
+    ) => void,
     private seedReady: (tx: DatabaseTransaction) => void,
   ) {
     jobs.defineJobType({
@@ -152,6 +156,7 @@ export class Maintenance {
     source: string,
     neighborhood: string,
     changed?: string,
+    imported = false,
   ): void {
     const state = this.state(tx.db);
     const revision = state?.revision ?? 0;
@@ -193,8 +198,10 @@ export class Maintenance {
       this.now(),
       this.invalidate,
       changed,
+      undefined,
+      imported,
     );
-    if (result) this.dirty(tx, result.topology);
+    if (result) this.dirty(tx, result.topology, imported);
   }
 
   #step(tx: DatabaseTransaction, revision: number): void {

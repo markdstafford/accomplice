@@ -108,3 +108,14 @@ The emitted fixture proves routing, request shape, validation, and persistence,
 not model quality. On a configured service, review synthetic decision,
 unresolved, and link-only exchanges separately: check the summary for missing
 asks/open points and invented decisions or claims about external work.
+
+Initial history pages commit structural placement and direct support invalidation
+without replaying viewer rows or creating row/task jobs. Their history deltas carry
+an import marker. One debounced `conversations.refresh` obligation drains the
+committed suffix, including imported edits that did not change membership. It
+parks until the durable initial-history run finishes, then waits two seconds to
+let final receipts and Originals reads settle. Generation startup seeding parks
+for the same reason. A foreground read that catches up first applies the same
+reconciliation, so it cannot consume a pending refresh without recording
+generation work. Explicit permission loss still withdraws reverse-supported
+results in the source transaction.

@@ -449,10 +449,17 @@ export class Queue {
       .get()?.state;
   }
 
-  unblock(tx: DatabaseTransaction, reason: string): void {
+  unblock(tx: DatabaseTransaction, reason: string, delayMs = 0): void {
     this.database.requireTransaction(tx);
     if (!opaque.test(reason)) throw new TypeError('Invalid block reason');
     const now = this.now();
+    const readyAt = now + delayMs;
+    if (
+      !Number.isSafeInteger(readyAt) ||
+      !Number.isSafeInteger(delayMs) ||
+      delayMs < 0
+    )
+      throw new TypeError('Invalid unblock delay');
     const previous = this.#unblockSequence(tx);
     if (!Number.isSafeInteger(previous + 1))
       throw new RangeError('Unblock sequence overflow');
@@ -468,7 +475,15 @@ export class Queue {
       .orderBy(jobRows.id)
       .all();
     for (const row of rows)
-      this.#requeue(tx, row, now, now, 0, row.attempts, row.lastError);
+      this.#requeue(
+        tx,
+        row,
+        now,
+        readyAt,
+        delayMs ? readyAt : 0,
+        row.attempts,
+        row.lastError,
+      );
     this.database.afterCommit(tx, this.wake);
   }
 

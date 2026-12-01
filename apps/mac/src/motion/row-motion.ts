@@ -1,3 +1,4 @@
+import { positionRowEffect } from '@accomplice/ui';
 import { useLayoutEffect, useRef, type RefObject } from 'react';
 import type { MotionStyle } from '@accomplice/contract';
 import type { ViewPresentation } from '../live/use-live-view.js';
@@ -238,12 +239,7 @@ export function useRowMotion(
         if (!node?.animate) continue;
         if (placeholder && rect) {
           placeholder.className = 'row-effect';
-          Object.assign(placeholder.style, {
-            left: rect.x + 'px',
-            top: rect.y + 'px',
-            width: rect.width + 'px',
-            height: rect.height + 'px',
-          });
+          positionRowEffect(placeholder, rect);
           layer.append(placeholder);
         }
         const animation = node.animate(track.frames, {

@@ -1,0 +1,369 @@
+import * as Dialog from '@radix-ui/react-dialog';
+import {
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import type { CSSProperties } from 'react';
+import { ratio } from '../tokens/contrast.ts';
+import { pairings } from '../tokens/pairings.ts';
+import type { Foreground } from '../tokens/pairings.ts';
+import { accentNames, schemes, shippedTheme } from '../tokens/shipped.ts';
+import type { Accent, Scheme } from '../tokens/shipped.ts';
+import { themeVariables } from '../tokens/variables.ts';
+import './lab.css';
+
+const motionQuery = '(prefers-reduced-motion: reduce)';
+const readMotion = () => window.matchMedia(motionQuery).matches;
+function subscribeMotion(update: () => void) {
+  const query = window.matchMedia(motionQuery);
+  query.addEventListener('change', update);
+  return () => query.removeEventListener('change', update);
+}
+
+const controlRoles = new Set<Foreground>(['accent', 'border-control', 'ring']);
+const typeTokens = [
+  'caption',
+  'small',
+  'compact',
+  'regular',
+  'heading',
+  'title',
+  'base',
+] as const;
+const radiusTokens = ['control', 'row', 'panel', 'full'] as const;
+const sizeTokens = [
+  'control',
+  'row',
+  'toolbar',
+  'column',
+  'chat-column',
+] as const;
+const spaceTokens = [1, 2, 3, 4, 5, 6] as const;
+const typeVariable = (token: string) =>
+  token === 'base' ? '--ui-base-size' : `--text-ui-${token}`;
+const spaceVariable = (token: number) => `--spacing-ui-${token}`;
+const radiusVariable = (token: string) => `--radius-ui-${token}`;
+const sizeVariable = (token: string) => `--ui-${token}-size`;
+const specimenVariables = [
+  ...typeTokens.map(typeVariable),
+  ...spaceTokens.map(spaceVariable),
+  ...radiusTokens.map(radiusVariable),
+  ...sizeTokens.map(sizeVariable),
+];
+type Density = 'compact' | 'regular';
+const displayRatio = (value: number) =>
+  (Math.floor(value * 100) / 100).toFixed(2);
+
+function AccentPicker({
+  accent,
+  choose,
+}: {
+  accent: Accent;
+  choose: (value: Accent) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const group = useId();
+  const selected = useRef<HTMLInputElement>(null);
+  return (
+    <div className="ui-lab-picker">
+      <Dialog.Root open={open} onOpenChange={setOpen} modal={false}>
+        <Dialog.Trigger className="ui-lab-button">
+          Accent: <span className="ui-lab-hue">{accent}</span>
+        </Dialog.Trigger>
+        <Dialog.Content
+          className="ui-lab-picker-content"
+          onOpenAutoFocus={(event) => {
+            event.preventDefault();
+            selected.current?.focus();
+          }}
+        >
+          <Dialog.Title>Preview accent</Dialog.Title>
+          <Dialog.Description>
+            Choose a hue for both previews.
+          </Dialog.Description>
+          <div className="ui-lab-hues">
+            {accentNames.map((hue) => (
+              <label key={hue} className="ui-lab-hue">
+                <input
+                  type="radio"
+                  name={group}
+                  value={hue}
+                  checked={hue === accent}
+                  ref={hue === accent ? selected : undefined}
+                  onChange={() => choose(hue)}
+                />
+                {hue}
+              </label>
+            ))}
+          </div>
+          <Dialog.Close className="ui-lab-button">Done</Dialog.Close>
+        </Dialog.Content>
+      </Dialog.Root>
+    </div>
+  );
+}
+
+function Preview({
+  scheme,
+  accent,
+  density,
+}: {
+  scheme: Scheme;
+  accent: Accent;
+  density: Density;
+}) {
+  const heading = useId();
+  const scope = useRef<HTMLElement>(null);
+  const theme = useMemo(() => shippedTheme(scheme, accent), [scheme, accent]);
+  const [specimens, setSpecimens] = useState<Record<string, string>>({});
+  useLayoutEffect(() => {
+    if (!scope.current) return;
+    const style = getComputedStyle(scope.current);
+    setSpecimens(
+      Object.fromEntries(
+        specimenVariables.map((variable) => [
+          variable,
+          style.getPropertyValue(variable).trim(),
+        ]),
+      ),
+    );
+  }, [density]);
+  const value = (variable: string) =>
+    specimens[variable] ? ` · ${specimens[variable]}` : '';
+
+  return (
+    <section
+      ref={scope}
+      className="ui-lab-preview"
+      data-ui-theme={scheme}
+      data-preview={scheme}
+      style={themeVariables(theme) as CSSProperties}
+      aria-labelledby={heading}
+    >
+      <h2 id={heading}>
+        {scheme === 'light' ? 'Light · Latte' : 'Dark · Macchiato'}
+      </h2>
+      <h3>Color roles and ratios</h3>
+      <table className="ui-lab-pairs" aria-label="Contrast pairings">
+        <thead>
+          <tr>
+            <th scope="col">Pairing</th>
+            <th scope="col">Ratio</th>
+            <th scope="col">Target</th>
+            <th scope="col">Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          {pairings.map(({ foreground, background, minimum }) => {
+            const measured = ratio(
+              theme.colors[foreground],
+              theme.colors[background],
+            );
+            return (
+              <tr key={`${foreground}/${background}`}>
+                <td>
+                  <span
+                    className="ui-lab-swatch"
+                    style={
+                      {
+                        '--swatch-bg': `var(--color-${background})`,
+                        '--swatch-fg': `var(--color-${foreground})`,
+                      } as CSSProperties
+                    }
+                    aria-hidden="true"
+                  >
+                    {controlRoles.has(foreground) ? (
+                      <span
+                        className={`ui-lab-mark ui-lab-mark-${foreground}`}
+                      />
+                    ) : (
+                      'Aa'
+                    )}
+                  </span>
+                  <span>
+                    {foreground} on {background}
+                  </span>
+                </td>
+                <td>{displayRatio(measured)}:1</td>
+                <td>{minimum}:1</td>
+                <td>{measured >= minimum ? 'Pass' : 'Fail'}</td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+      <h3>Decorative roles</h3>
+      <p className="ui-lab-muted">No standalone contrast targets.</p>
+      <div className="ui-lab-decorations">
+        <div className="ui-lab-overlay-sample">
+          Overlay:{' '}
+          {theme.overlay === 'edge'
+            ? 'decorative edge and light shadow'
+            : 'lighter surface and soft shadow'}
+        </div>
+        <p className="ui-lab-divider-sample">Table divider</p>
+        <p className="ui-lab-scrim-sample">
+          <span>Scrim</span>
+        </p>
+      </div>
+      <h3>Type scale</h3>
+      <ul className="ui-lab-specimens">
+        {typeTokens.map((token) => (
+          <li key={token} style={{ fontSize: `var(${typeVariable(token)})` }}>
+            {token}
+            {value(typeVariable(token))} · Item 123
+          </li>
+        ))}
+        <li className="ui-lab-muted">Muted · Item 123</li>
+        <li>
+          <code>Code · const item = 123;</code>
+        </li>
+      </ul>
+      <h3>Spacing, radius, and sizes</h3>
+      <ul className="ui-lab-specimens">
+        {spaceTokens.map((token) => (
+          <li key={token}>
+            <span
+              aria-hidden="true"
+              className="ui-lab-space"
+              style={{ width: `var(${spaceVariable(token)})` }}
+            />{' '}
+            Space {token}
+            {value(spaceVariable(token))}
+          </li>
+        ))}
+        {radiusTokens.map((token) => (
+          <li key={token}>
+            <span
+              aria-hidden="true"
+              className="ui-lab-radius"
+              style={{ borderRadius: `var(${radiusVariable(token)})` }}
+            />{' '}
+            Radius: {token}
+            {value(radiusVariable(token))}
+          </li>
+        ))}
+        {sizeTokens.map((token) => (
+          <li key={token}>
+            <span
+              aria-hidden="true"
+              className={
+                token.endsWith('column')
+                  ? 'ui-lab-size ui-lab-size-column'
+                  : 'ui-lab-size'
+              }
+              style={
+                {
+                  '--specimen-size': `var(${sizeVariable(token)})`,
+                } as CSSProperties
+              }
+            />{' '}
+            Size: {token.replace('-', ' ')}
+            {value(sizeVariable(token))}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+export function DesignLab({
+  close,
+  headingRef,
+}: {
+  close?: () => void;
+  headingRef?: React.Ref<HTMLHeadingElement>;
+}) {
+  const [accent, setAccent] = useState<Accent>('mauve');
+  const [density, setDensity] = useState<Density>('compact');
+  const [reduce, setReduce] = useState(false);
+  const [moved, move] = useState(false);
+  const systemReduced = useSyncExternalStore(
+    subscribeMotion,
+    readMotion,
+    () => false,
+  );
+  return (
+    <main
+      className="ui-lab"
+      data-ui-theme="system"
+      data-ui-density={density}
+      data-reduced-motion={systemReduced || reduce}
+    >
+      <header>
+        <div className="ui-lab-toolbar">
+          <h1 tabIndex={-1} ref={headingRef}>
+            Design lab
+          </h1>
+          {close && (
+            <button type="button" className="ui-lab-button" onClick={close}>
+              Close lab
+            </button>
+          )}
+        </div>
+        <div className="ui-lab-controls">
+          <label>
+            Density{' '}
+            <select
+              className="ui-lab-button"
+              value={density}
+              onChange={(event) =>
+                setDensity(
+                  event.currentTarget.value === 'regular'
+                    ? 'regular'
+                    : 'compact',
+                )
+              }
+            >
+              <option value="compact">Compact</option>
+              <option value="regular">Regular</option>
+            </select>
+          </label>
+          <AccentPicker accent={accent} choose={setAccent} />
+          <label className="ui-lab-motion-toggle">
+            <input
+              type="checkbox"
+              checked={systemReduced || reduce}
+              disabled={systemReduced}
+              onChange={(event) => setReduce(event.currentTarget.checked)}
+            />
+            Reduced motion{systemReduced && ' · enforced by system'}
+          </label>
+        </div>
+      </header>
+      <div className="ui-lab-motion-demo">
+        <button
+          type="button"
+          className="ui-lab-button"
+          onClick={() => move(!moved)}
+        >
+          Play motion specimen
+        </button>
+        <span className="ui-lab-motion-track" aria-hidden="true">
+          <span data-moved={moved} />
+        </span>
+      </div>
+      <div
+        className="ui-lab-scroll"
+        role="region"
+        aria-label="Light and dark comparison"
+        tabIndex={0}
+      >
+        <div className="ui-lab-columns">
+          {schemes.map((scheme) => (
+            <Preview
+              key={scheme}
+              scheme={scheme}
+              accent={accent}
+              density={density}
+            />
+          ))}
+        </div>
+      </div>
+    </main>
+  );
+}

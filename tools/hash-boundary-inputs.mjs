@@ -30,7 +30,7 @@ function addSources(dir) {
   for (const entry of entries(dir)) {
     const path = `${dir}/${entry.name}`;
     if (entry.isDirectory()) addSources(path);
-    else if (entry.isFile() && /\.(ts|tsx|ts\.fixture)$/.test(entry.name))
+    else if (entry.isFile() && /\.(ts|tsx|ts\.fixture|css)$/.test(entry.name))
       add(path);
   }
 }
@@ -47,6 +47,12 @@ for (const folder of ['apps', 'packages', 'tools']) {
     } else if (folder !== 'tools') {
       addSources(`${project}/src`);
     }
+  }
+}
+
+if (mode === 'metadata') {
+  for (const entry of entries('tools/style-policy')) {
+    if (entry.isFile()) add(`tools/style-policy/${entry.name}`);
   }
 }
 

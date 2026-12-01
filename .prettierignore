@@ -11,7 +11,7 @@ apps/mac/src-tauri/vendor/
 # Generated, locked, or sensitive local data.
 .nx/
 data/
-lab/
+/lab/
 .venv-embed/
 **/dist/
 **/coverage/
@@ -20,3 +20,4 @@ lab/
 pnpm-lock.yaml
 packages/store/migrations/
 packages/contract/openapi/
+packages/ui/styles/theme.generated.css

@@ -9,8 +9,8 @@
       "{workspaceRoot}/packages/*/src/__boundary_fixtures__/*.ts.fixture"
     ],
     "graphSources": [
-      "{workspaceRoot}/apps/*/src/**/*.{ts,tsx}",
-      "{workspaceRoot}/packages/*/src/**/*.{ts,tsx}",
+      "{workspaceRoot}/apps/*/src/**/*.{ts,tsx,css}",
+      "{workspaceRoot}/packages/*/src/**/*.{ts,tsx,css}",
       { "runtime": "node tools/hash-boundary-inputs.mjs sources" }
     ]
   },
@@ -18,7 +18,7 @@
     "build": {},
     "lint": {
       "options": {
-        "command": "eslint \"src/**/*.ts\" --ignore-pattern \"src/**/__boundary_fixtures__/**\""
+        "command": "eslint \"src/**/*.ts\" --ignore-pattern \"src/**/__boundary_fixtures__/**\" && node ../style-policy/check-stylesheets.mjs"
       }
     },
     "typecheck": {},

@@ -1,0 +1,32 @@
+{
+  "name": "@accomplice/ui",
+  "projectType": "library",
+  "sourceRoot": "packages/ui/src",
+  "tags": ["type:lib", "scope:client", "purpose:ui"],
+  "targets": {
+    "build": {
+      "options": {
+        "command": "node scripts/generate-theme.ts --check && vite build"
+      }
+    },
+    "generate-theme": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "node scripts/generate-theme.ts --write",
+        "cwd": "packages/ui"
+      }
+    },
+    "serve": {
+      "executor": "nx:run-commands",
+      "options": { "command": "vite", "cwd": "packages/ui" },
+      "cache": false
+    },
+    "lint": {
+      "options": {
+        "command": "eslint \"src/**/*.{ts,tsx}\" --ignore-pattern \"src/**/__boundary_fixtures__/**\" scripts vite.config.ts"
+      }
+    },
+    "typecheck": {},
+    "test": {}
+  }
+}

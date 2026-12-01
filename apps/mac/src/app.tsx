@@ -155,7 +155,7 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
           <ScratchList
             key={state.session?.id}
             view={rendered}
-            style={effectiveMotion(choice, reduced)}
+            motionStyle={effectiveMotion(choice, reduced)}
           />
         </main>
         <Dialog.Root open={settings} onOpenChange={setSettings}>

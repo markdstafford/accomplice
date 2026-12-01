@@ -1,6 +1,11 @@
 import nx from '@nx/eslint-plugin';
 import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
+import noOneOffStyles from './tools/style-policy/no-one-off-styles.mjs';
+import {
+  clientAppGlobs,
+  clientAppTags,
+} from './tools/style-policy/project-tags.mjs';
 
 const upstream = ['layer:platform', 'scope:contract'];
 const properties = [...upstream, 'concept:properties'];
@@ -15,7 +20,7 @@ const attention = [
 ];
 
 const allowedTags = {
-  'scope:client': ['scope:contract'],
+  'scope:client': ['scope:contract', 'purpose:ui'],
   'scope:contract': ['scope:contract'],
   'scope:service': ['scope:service', 'scope:contract'],
   'layer:platform': ['layer:platform'],
@@ -39,12 +44,66 @@ export default tseslint.config(
       '@nx/enforce-module-boundaries': [
         'error',
         {
-          depConstraints: Object.entries(allowedTags).map(
-            ([sourceTag, onlyDependOnLibsWithTags]) => ({
-              sourceTag,
-              onlyDependOnLibsWithTags,
-            }),
-          ),
+          depConstraints: [
+            {
+              allSourceTags: clientAppTags,
+              onlyDependOnLibsWithTags: ['scope:contract', 'purpose:ui'],
+            },
+            {
+              allSourceTags: ['scope:client', 'type:lib'],
+              onlyDependOnLibsWithTags: ['scope:contract'],
+            },
+            { sourceTag: 'purpose:ui', onlyDependOnLibsWithTags: [] },
+            ...Object.entries(allowedTags).map(
+              ([sourceTag, onlyDependOnLibsWithTags]) => ({
+                sourceTag,
+                onlyDependOnLibsWithTags,
+              }),
+            ),
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['apps/mac/src/**/*.{ts,tsx}'],
+    plugins: {
+      'accomplice-style': { rules: { 'no-one-off': noOneOffStyles } },
+    },
+    rules: { 'accomplice-style/no-one-off': 'error' },
+  },
+  {
+    files: [
+      'apps/**/*.{ts,tsx}',
+      'packages/**/*.{ts,tsx}',
+      'tools/**/*.{ts,tsx}',
+    ],
+    ignores: [...clientAppGlobs(), 'packages/ui/**'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            'ImportExpression[source.value=/^@accomplice\\/ui(?:\\/|$)/]',
+          message: 'Only client applications may import @accomplice/ui.',
+        },
+        {
+          selector:
+            ':matches(ImportDeclaration, ExportNamedDeclaration, ExportAllDeclaration)[source.value=/^@accomplice\\/ui(?:\\/|$)/]',
+          message: 'Only client applications may import @accomplice/ui.',
+        },
+      ],
+    },
+  },
+  {
+    files: ['packages/ui/**/*.{ts,tsx}'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            ':matches(ImportDeclaration, ExportNamedDeclaration, ExportAllDeclaration, ImportExpression)[source.value=/^@accomplice\\//]',
+          message: '@accomplice/ui may not import another workspace project.',
         },
       ],
     },

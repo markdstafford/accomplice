@@ -31,6 +31,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @accomplice/ui exec playwright-core install --with-deps --only-shell chromium
       - run: pnpm format:check
       - run: node tools/generate-local-service-settings.mjs --check
       - name: Verify workspace migration baseline

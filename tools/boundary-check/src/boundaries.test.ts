@@ -53,16 +53,20 @@ test.each(boundaryCases)(
     expect(nx.graph.nodes[owner]?.data.root).toBe(source);
     expect(nx.fileDependencies(owner, fixturePath)).toEqual([]);
 
+    const [pkg, subpath] = target.split('/');
     const resolved = nx.resolve(specifier, path);
     expect(
       resolved?.data.root,
       `Nx must resolve ${specifier} from ${path}`,
-    ).toBe(`packages/${target}`);
+    ).toBe(`packages/${pkg}`);
     const metadata = resolved?.data.metadata?.js;
     expect(metadata?.isInPackageManagerWorkspaces).toBe(true);
-    expect(metadata?.packageName).toBe(specifier);
+    expect(metadata?.packageName).toBe(`@accomplice/${pkg}`);
     const exports = metadata?.packageExports;
-    expect(typeof exports === 'object' && exports?.['.'] != null).toBe(true);
+    expect(
+      typeof exports === 'object' &&
+        exports?.[subpath ? `./${subpath}` : '.'] != null,
+    ).toBe(true);
 
     const filePath = join(root, path);
     expect(await eslint.isPathIgnored(filePath)).toBe(false);
@@ -101,4 +105,6 @@ test('the real SDK edge points to the contract; the contract has no workspace de
       .map(({ target }) => target);
   expect(internalTargets('@accomplice/sdk')).toContain('@accomplice/contract');
   expect(internalTargets('@accomplice/contract')).toEqual([]);
+  expect(internalTargets('@accomplice/ui')).toEqual([]);
+  expect(internalTargets('@accomplice/mac')).toContain('@accomplice/ui');
 });

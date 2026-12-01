@@ -23,6 +23,7 @@
     ],
     "lintPolicy": [
       "{workspaceRoot}/eslint.config.mjs",
+      "{workspaceRoot}/tools/style-policy/**/*",
       "{workspaceRoot}/apps/*/project.json",
       "{workspaceRoot}/apps/*/package.json",
       "{workspaceRoot}/packages/*/project.json",

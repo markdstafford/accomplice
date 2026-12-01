@@ -1,0 +1,17 @@
+@layer theme, utilities;
+@import 'tailwindcss/theme.css' layer(theme);
+@import 'firacode/distr/fira_code.css';
+@import './fixed.css';
+@import './theme.generated.css';
+@import 'tailwindcss/utilities.css' layer(utilities);
+
+body {
+  margin: 0;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--ui-typeface);
+  font-size: var(--ui-base-size);
+  font-weight: var(--font-weight-ui-normal);
+  line-height: var(--leading-ui-body);
+  font-variant-numeric: tabular-nums;
+}

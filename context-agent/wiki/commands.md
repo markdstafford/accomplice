@@ -8,6 +8,7 @@ are needed. On macOS the service build uses the Xcode Command Line Tools. From t
 
 ```sh
 pnpm install --frozen-lockfile
+pnpm --filter @accomplice/ui exec playwright-core install --only-shell chromium
 pnpm nx run-many -t build lint typecheck test
 pnpm format:check
 ```
@@ -171,6 +172,40 @@ failure. Don't call drizzle-kit directly in a check.
 pnpm nx run @accomplice/store:generate-migrations
 test -z "$(git status --porcelain --untracked-files=all -- packages/store/migrations)"
 ```
+
+## Design system and token lab
+
+With dependencies installed and the service stopped:
+
+```sh
+pnpm nx run @accomplice/ui:serve
+# Open http://127.0.0.1:4179/ in a browser.
+pnpm nx run @accomplice/ui:test
+pnpm nx run boundary-check:test
+pnpm nx run @accomplice/mac:lint
+```
+
+The UI suite starts its own loopback Vite server on an available port and launches the Chromium
+revision pinned by `playwright-core`. Install it with the command in Common above; on Linux CI use
+`--with-deps --only-shell chromium`. A runner that denies IPv4 loopback cannot run the browser
+suite. To check only derivation and CSS parity on that runner:
+
+```sh
+pnpm nx run @accomplice/ui:test --skip-nx-cache -- src/tokens/derive.test.ts
+```
+
+After changing shipped palettes or variable generation, run
+`pnpm nx run @accomplice/ui:generate-theme` and keep the generated stylesheet in the change.
+The UI build checks the generated stylesheet for drift. Prettier skips that file so the generator
+owns its formatting.
+
+The Mac Vite gate is set by `mac:dev` and remains false on every build and by default under Vitest.
+With the service stopped, run `pnpm nx run mac:dev` and press ⌘⇧D. Verify heading focus, picker Escape,
+lab Escape and Close lab, and prior focus and selection under system theme changes. Then build a
+native release and verify ⌘⇧D does nothing. `@accomplice/mac:test` checks the shortcut and emitted
+web assets in both build modes; this does not replace the native smoke checks. Test the real font
+files in the WebView.
+
 
 ## Native (macOS only)
 

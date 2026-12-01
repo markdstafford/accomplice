@@ -4,10 +4,9 @@
 > behavior behind these rules is in `context-human/concepts/ux.md`; the decisions that shaped them are
 > ADR-012 to ADR-015. Keep this file current in the same change as any design-system change.
 
-**Status (2026-11-30):** decided in a prototyping session, not yet built. Values here are the ones the
-prototype used. When a value is settled differently during the build, change it here in that change.
-The prototype lives in the gitignored `/lab/` of the owner's checkout and is not in the repository; this
-file is the reference.
+**Status:** The token library and standalone token lab are in `packages/ui`. The Mac app uses the
+shared base styles and opens the lab with ⌘⇧D in its development server. Shell and component designs
+below remain the design baseline, not a claim that the current app implements them.
 
 ## Hard rules
 
@@ -59,19 +58,28 @@ Produced from the palette by the derivation function.
 
 ### Derivation rules
 
-- Text roles target 4.5:1 against every background they can sit on, including tints. Control edges and
-  the focus ring target 3:1.
-- To reach a target, change lightness and keep hue. A color that already passes is used unchanged.
-- In Latte the stock values fail for accent, status, muted text, and control borders, so the derived
-  values are darker. Measured in the prototype against Latte: sapphire 2.8:1, teal 3.3:1, green 3.0:1,
-  yellow 2.3:1, subtext0 4.4:1, surface2 1.9:1. Macchiato passes unchanged.
-- Muted text is the lightest text tone that passes on both the page and sunken backgrounds (Latte:
-  subtext1; Macchiato: subtext0).
-- Overlays: if the palette has a tone lighter than the page (dark themes), overlays use it with a soft
-  shadow and no edge. If not (light themes), overlays keep the page color and take a one-pixel
-  `color-border-strong` edge with a lighter shadow.
-- The function runs at build time for shipped palettes and in the client for a user's accent or an
-  imported palette. It never prompts.
+- `packages/ui/src/tokens/pairings.ts` is the usage inventory. Body and muted text (including
+  placeholders) are checked on all four structural surfaces and all five tints. Accent text is checked
+  on the page and both accent tints; status text on the page and its matching tint. On-accent text
+  is checked on its final fill. These text pairings target 4.5:1.
+- Accent fills used as meaningful marks, control borders, and focus rings target 3:1 on all listed
+  structural surfaces and tints. A focus ring is measured against the outer surface. Add a pairing
+  before relying on a new token combination. Tints alone are not meaningful selection indicators.
+- Keep passing source swatches, including Latte subtext1 and Macchiato subtext0. Otherwise correct
+  lightness in OKLCH, reducing chroma only as needed for gamut. Check unrounded ratios on quantized
+  bytes. If needed, weaken the tints, then normalize structural surfaces and tints into a shared
+  dark or light luminance band while retaining their tone order.
+- The nearest lighter palette tone gives an elevated overlay with a soft shadow and no edge.
+  Without such a tone, use the page color, a decorative one-pixel `color-border-strong` edge,
+  and a lighter shadow. The shared key-cap edge, dividers, scrims, and shadows have no standalone
+  ratio target. Overlay text and indicators still pass against `overlay-bg`.
+- Derivation runs at build time for shipped palettes and in the client for a user's accent or
+  an imported palette. It adjusts colors silently and never prompts the user.
+- The same code generates shipped CSS and runtime preview overrides. Consumers can use
+  semantic CSS variables (for example, `--color-bg`) or Tailwind utilities such as `bg-ui-bg`.
+  Scope explicit colors with `data-ui-theme="light|dark|system"`, and density with
+  `data-ui-density="compact|regular"`. Use `data-ui-font="system"` to override Inter
+  without changing the Fira Code role. No settings UI or palette import is shipped here.
 
 ### Fixed tokens
 
@@ -303,6 +311,8 @@ this first design as close enough to build from; expect refinement.
 - **Defaults.** J/K or arrows move; E done; M mute; V open in source; S reserved for snooze; A ask about
   this; T triage; `.` view settings; `[` and `]` show or hide the left column and the preview; ⌘J chat;
   ⌘K search or ask; ⌘Z undo; ⌘, Settings; `?` shortcuts.
+- **Development only.** ⌘⇧D opens the design lab in `mac:dev`. It is not a production binding and
+  cannot be rebound.
 
 ## Motion
 
@@ -323,14 +333,34 @@ Four row-motion styles (the `ui.motion` setting) and a speed per style.
 
 ## The design lab
 
-A screen in development builds of the Mac app, opened by a keyboard shortcut and absent from release
-builds. It also runs in a plain browser with no service.
+### Built so far
 
-- Shows every component in every state in the Components table, including error states.
-- Side by side in light and dark, with switches for density, accent, and reduced motion.
-- Shows the four motion styles on a synthetic list with rows arriving, moving, and leaving.
-- Uses invented data only.
-- The accessibility check in ADR-014 runs over this screen.
+The shared token lab opens in a browser at [127.0.0.1:4179](http://127.0.0.1:4179/)
+with no service. In the Mac app, ⌘⇧D opens it only on the Vite development-server path used by
+`mac:dev`, even with the service stopped. Packaged builds, including debug packages, exclude
+the listener, lab code, and lab assets.
+
+- The surrounding controls follow the system color scheme and keep the shipped mauve theme.
+  Previews stay explicitly Latte and Macchiato. The accent choice affects only the previews;
+  density applies throughout the lab. Choices are local.
+- Both preview columns show the required contrast pairings with measured ratios, targets and a
+  written result. Type, spacing, radius, and size specimens show the computed token values;
+  accent fills keep the geometry legible in both themes. The toolbar and first preview share
+  the 16px text edge, with the preview fill starting at 8px. Decorative overlays and a small
+  motion specimen are included. OS reduced motion cannot be overridden.
+- Mac compatibility styles are isolated in `@accomplice/ui/mac-compat.css`; never add new code
+  there or depend on its one-offs elsewhere.
+- Only invented data is used. Common checks run axe for both surrounding appearances and both
+  densities with the two previews fixed, including the accent picker.
+
+### Target
+
+- Show every component in every state in the [Components table](#components), including error
+  states.
+- Keep the light and dark specimens side by side, with controls for density, accent, and reduced
+  motion.
+- Show the four motion styles in a synthetic list with rows arriving, moving, and leaving.
+- Use invented data only, and run the ADR-014 accessibility check over this screen.
 
 ## Undecided
 
@@ -339,4 +369,3 @@ Do not guess these; ask the owner.
 - The end of a triage queue, and which view it recommends.
 - How the triage rail shows that more items lie above and below.
 - Whether each kind of item gets its own entry in the left column.
-- The shortcut that opens the design lab.

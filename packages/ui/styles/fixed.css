@@ -1,0 +1,75 @@
+@font-face {
+  font-family: Inter;
+  src: url('./fonts/InterVariable.woff2') format('woff2');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@theme static {
+  --text-ui-caption: 11px;
+  --text-ui-small: 12px;
+  --text-ui-compact: 13px;
+  --text-ui-regular: 14px;
+  --text-ui-heading: 16px;
+  --text-ui-title: 20px;
+  --leading-ui-tight: 16px;
+  --leading-ui-body: 20px;
+  --font-weight-ui-normal: 400;
+  --font-weight-ui-medium: 500;
+  --font-weight-ui-semibold: 600;
+  --spacing-ui-1: 4px;
+  --spacing-ui-2: 8px;
+  --spacing-ui-3: 12px;
+  --spacing-ui-4: 16px;
+  --spacing-ui-5: 20px;
+  --spacing-ui-6: 24px;
+  --radius-ui-control: 4px;
+  --radius-ui-row: 6px;
+  --radius-ui-panel: 8px;
+  --radius-ui-full: 999px;
+  --ease-ui-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@theme inline {
+  --font-ui: var(--ui-typeface);
+  --font-ui-code: var(--ui-code-typeface);
+  --text-ui-base: var(--ui-base-size);
+  --spacing-ui-control: var(--ui-control-size);
+  --spacing-ui-row: var(--ui-row-size);
+  --spacing-ui-toolbar: var(--ui-toolbar-size);
+  --spacing-ui-column: var(--ui-column-size);
+  --spacing-ui-chat-column: var(--ui-chat-column-size);
+}
+
+:root {
+  --ui-code-typeface: 'Fira Code VF', 'Fira Code', ui-monospace, monospace;
+  --ui-system-typeface: system-ui, sans-serif;
+  --ui-typeface: Inter, var(--ui-system-typeface);
+  --ui-column-size: 244px;
+  --ui-chat-column-size: 320px;
+  --ui-motion-fast: 120ms;
+  --ui-motion-base: 180ms;
+  --shadow-overlay-light: 0 4px 12px rgb(0 0 0 / 8%);
+  --shadow-overlay-soft:
+    0 2px 6px rgb(0 0 0 / 25%), 0 12px 28px rgb(0 0 0 / 35%);
+}
+
+[data-ui-font='system'] {
+  --ui-typeface: var(--ui-system-typeface);
+}
+
+:root,
+[data-ui-density='compact'] {
+  --ui-base-size: var(--text-ui-compact);
+  --ui-control-size: 28px;
+  --ui-row-size: 32px;
+  --ui-toolbar-size: 40px;
+}
+
+[data-ui-density='regular'] {
+  --ui-base-size: var(--text-ui-regular);
+  --ui-control-size: 32px;
+  --ui-row-size: 40px;
+  --ui-toolbar-size: 44px;
+}

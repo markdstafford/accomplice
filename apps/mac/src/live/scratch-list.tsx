@@ -23,10 +23,10 @@ export function resolveSelection(
 
 export function ScratchList({
   view,
-  style,
+  motionStyle,
 }: {
   view: ViewPresentation;
-  style: MotionStyle;
+  motionStyle: MotionStyle;
 }) {
   const [selected, setSelected] = useState<string>();
   const previous = useRef<readonly string[]>([]);
@@ -64,7 +64,7 @@ export function ScratchList({
       if (document.activeElement === document.body) list.current.focus();
     }
   });
-  useRowMotion(live, style, list, layer);
+  useRowMotion(live, motionStyle, list, layer);
 
   if (view.status === 'absent') return <p role="status">No views available</p>;
   if (!live || !keys) return null;

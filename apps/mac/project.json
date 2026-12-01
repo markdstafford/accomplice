@@ -2,7 +2,7 @@
   "name": "@accomplice/mac",
   "projectType": "application",
   "sourceRoot": "apps/mac/src",
-  "tags": ["type:app", "scope:client"],
+  "tags": ["type:app", "scope:client", "purpose:client-app"],
   "targets": {
     "build": {
       "options": {
@@ -11,7 +11,7 @@
     },
     "lint": {
       "options": {
-        "command": "eslint \"src/**/*.{ts,tsx}\" --ignore-pattern \"src/**/__boundary_fixtures__/**\" vite.config.ts"
+        "command": "eslint \"src/**/*.{ts,tsx}\" --ignore-pattern \"src/**/__boundary_fixtures__/**\" vite.config.ts && node ../../tools/style-policy/check-stylesheets.mjs apps/mac"
       }
     },
     "typecheck": {},
@@ -22,6 +22,7 @@
       "executor": "nx:run-commands",
       "options": {
         "command": "cargo tauri dev -- --locked",
+        "env": { "ACCOMPLICE_MAC_DEV": "1" },
         "cwd": "apps/mac"
       },
       "cache": false

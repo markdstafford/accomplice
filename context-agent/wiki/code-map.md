@@ -8,7 +8,8 @@
 | Path | Name | Declared tags | Purpose |
 | --- | --- | --- | --- |
 | `apps/service` | `@accomplice/service` | `type:app`, `scope:service` | Service entry point and composition root. |
-| `apps/mac` | `@accomplice/mac` | `type:app`, `scope:client` | React web shell and native Tauri window. |
+| `apps/mac` | `@accomplice/mac` | `type:app`, `scope:client`, `purpose:client-app` | React web shell and native Tauri window. |
+| `packages/ui` | `@accomplice/ui` | `type:lib`, `scope:client`, `purpose:ui` | Shared presentation, contrast-safe tokens, and standalone token lab. |
 | `packages/contract` | `@accomplice/contract` | `scope:contract` | Shared API schemas and types. |
 | `packages/sdk` | `@accomplice/sdk` | `scope:contract` | Client access through the contract. |
 | `packages/store` | `@accomplice/store` | `scope:service`, `layer:platform` | Persistence. |
@@ -367,12 +368,30 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   operation; `apps/mac/src/ai/embedding-status.tsx` renders it below the Routing
   selector with session-scoped polling. See [operating notes](embeddings.md).
 
-## Design system (decided, not yet built)
+## Design system
 
 - [The design system](design-system.md) holds the rules for how client screens are drawn, and
   [the UI standard](../standards/ui.md) holds the rules for interface code. ADR-012 to ADR-015 record
   the decisions.
-- The planned home is `packages/ui` (`@accomplice/ui`, client scope): tokens, the derivation function,
-  shared components on Radix primitives, and the design lab. Add it to the Nx table and the boundary
-  rules in `eslint.config.mjs` when it is created.
-- Until then the client's styles are `apps/mac/src/styles.css` and inline markup in the feature files.
+- `packages/ui/src/tokens/` owns private shipped palettes, perceptual color correction and WCAG
+  measurement, the required pairing inventory, and the CSS variable mapping. `scripts/generate-theme.ts`
+  emits or checks `styles/theme.generated.css`; both hosts use it. Prettier skips that generated CSS.
+  `styles/base.css` imports fixed
+  tokens, bundled fonts and Tailwind; `public/licenses/` is copied into both web bundles.
+- `packages/ui/src/index.ts` exposes palette derivation, a validated scope updater and the narrow
+  Mac row-effect geometry helper. It does not import the lab. `@accomplice/ui/lab` exports
+  `src/lab/design-lab.tsx`; `index.html`, `src/lab/main.tsx` and the UI Vite config form the
+  standalone host. The lab reads computed specimen values in each preview after density changes.
+  `src/lab/lab.browser.test.ts` drives both theme columns under four surrounding
+  appearance/density cases with Playwright and axe. `src/lab/font-bundle.test.ts` inspects built
+  WOFF2 assets and the CSS that refers to them without starting a browser or listener.
+- `apps/mac/src/styles.css` imports UI base plus `mac-compat.css` (old component rules only).
+  `apps/mac/src/main.tsx` registers ⌘⇧D only under the `mac:dev` Vite gate and lazy-loads
+  `src/dev/lab-host.tsx`. The host mounts a full-window Radix modal without unmounting the app.
+  Release guard tests inspect production and development-mode web assets for local WOFF2 files
+  and the absence of lab code, assets, and shortcut registration.
+- `eslint.config.mjs` gates the UI library by client-app and UI-purpose tags.
+  `tools/style-policy/` owns the Mac one-off style ESLint rule and CSS import boundary; the
+  Mac lint target checks its own stylesheets, and `boundary-check` checks repository-wide CSS
+  and exercises the same policies on fixtures. `tools/hash-boundary-inputs.mjs` includes the
+  policy scripts so policy-only changes cannot reuse cached lint results.

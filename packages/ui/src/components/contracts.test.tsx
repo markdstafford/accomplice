@@ -1,0 +1,244 @@
+// @vitest-environment jsdom
+import { Eye, Pin } from 'lucide-react';
+import { act, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import {
+  Button,
+  IconButton,
+  OverlayScope,
+  SecretField,
+  SegmentedControl,
+} from '../index.ts';
+
+let app: HTMLDivElement;
+let target: HTMLDivElement;
+let root: ReturnType<typeof createRoot>;
+beforeEach(() => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  app = document.createElement('div');
+  target = document.createElement('div');
+  document.body.append(app, target);
+  root = createRoot(app);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  app.remove();
+  target.remove();
+  vi.unstubAllGlobals();
+});
+
+test('blocked buttons do not submit or run their action; busy does not displace focus', async () => {
+  const action = vi.fn();
+  const submit = vi.fn((event: React.FormEvent) => event.preventDefault());
+  async function render(busy: boolean) {
+    await act(async () =>
+      root.render(
+        <OverlayScope target={target}>
+          <form onSubmit={submit}>
+            <Button type="submit" busy={busy} onClick={action}>
+              Save
+            </Button>
+            <Button disabled type="submit" onClick={action}>
+              Disabled
+            </Button>
+            <IconButton disabled icon={Eye} label="Preview" onClick={action} />
+          </form>
+        </OverlayScope>,
+      ),
+    );
+  }
+  await render(false);
+  const [save, disabled, icon] = app.querySelectorAll('button');
+  if (!save || !disabled || !icon) throw new Error('Missing controls');
+  await act(async () => save.click());
+  expect(action).toHaveBeenCalledTimes(1);
+  expect(submit).toHaveBeenCalledTimes(1);
+  await act(async () => save.focus());
+  await render(true);
+  expect(document.activeElement).toBe(save);
+  expect(save.getAttribute('aria-busy')).toBe('true');
+  await act(async () => {
+    save.click();
+    disabled.click();
+    icon.click();
+  });
+  expect(action).toHaveBeenCalledTimes(1);
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(icon.disabled).toBe(false);
+  expect(icon.getAttribute('aria-disabled')).toBe('true');
+  await act(async () => icon.focus());
+  expect(document.activeElement).toBe(icon);
+  expect(target.querySelector('[role="tooltip"]')?.textContent).toBe('Preview');
+});
+
+test('the icon hint is not a binding; shortcut metadata is explicit', async () => {
+  const onPressedChange = vi.fn();
+  const hint = { kind: 'key', keys: ['E'] } as const;
+  await act(async () =>
+    root.render(
+      <OverlayScope target={target}>
+        <IconButton
+          icon={Pin}
+          label="Pin sample"
+          pressed={false}
+          onPressedChange={onPressedChange}
+          hint={hint}
+        />
+        <IconButton icon={Pin} label="Another action" shortcut="Meta+K" />
+      </OverlayScope>,
+    ),
+  );
+  const [pin, other] = app.querySelectorAll('button');
+  expect(pin?.getAttribute('aria-keyshortcuts')).toBeNull();
+  expect(other?.getAttribute('aria-keyshortcuts')).toBe('Meta+K');
+  await act(async () => pin?.click());
+  expect(onPressedChange).toHaveBeenCalledWith(true);
+});
+
+test.each(['disabled', 'busy'] as const)(
+  'a %s icon toggle stays focusable and does not change its pressed state',
+  async (unavailable) => {
+    const change = vi.fn();
+    const submit = vi.fn((event: React.FormEvent) => event.preventDefault());
+    await act(async () =>
+      root.render(
+        <OverlayScope target={target}>
+          <form onSubmit={submit}>
+            <IconButton
+              {...{ [unavailable]: true }}
+              icon={Pin}
+              label="Pin sample"
+              pressed
+              onPressedChange={change}
+            />
+          </form>
+        </OverlayScope>,
+      ),
+    );
+    const button = app.querySelector('button')!;
+    await act(async () => button.focus());
+    expect(document.activeElement).toBe(button);
+    expect(target.querySelector('[role="tooltip"]')?.textContent).toBe(
+      'Pin sample',
+    );
+    expect(button.getAttribute('aria-disabled')).toBe('true');
+    expect(button.getAttribute('aria-busy')).toBe(
+      unavailable === 'busy' ? 'true' : null,
+    );
+    await act(async () => button.click());
+    expect(button.getAttribute('aria-pressed')).toBe('true');
+    expect(change).not.toHaveBeenCalled();
+    expect(submit).not.toHaveBeenCalled();
+  },
+);
+
+test('changing a segment keeps exactly one enabled choice selected', async () => {
+  const options = [
+    { value: 'birch', label: 'Birch' },
+    { value: 'cedar', label: 'Cedar' },
+    { value: 'juniper', label: 'Juniper', disabled: true },
+  ];
+  const change = vi.fn();
+  function Example() {
+    const [value, setValue] = useState('birch');
+    return (
+      <SegmentedControl
+        label="Tree"
+        options={options}
+        value={value}
+        onValueChange={(next) => {
+          change(next);
+          setValue(next);
+        }}
+      />
+    );
+  }
+  await act(async () => root.render(<Example />));
+  const group = app.querySelector('[role="radiogroup"][aria-label="Tree"]')!;
+  const [birch, cedar, juniper] =
+    group.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+  const chosen = () =>
+    Array.from(group.querySelectorAll('[aria-checked="true"]'));
+  expect(chosen()).toEqual([birch]);
+  await act(async () => juniper?.click());
+  expect(chosen()).toEqual([birch]);
+  await act(async () => cedar?.click());
+  expect(chosen()).toEqual([cedar]);
+  expect(cedar?.getAttribute('data-state')).toBe('on');
+  expect(birch?.getAttribute('data-state')).toBe('off');
+  await act(async () => cedar?.click());
+  expect(chosen()).toEqual([cedar]);
+  expect(change.mock.calls).toEqual([['cedar']]);
+});
+
+test('revealing a secret preserves the uncontrolled node and never copies its value into feedback', async () => {
+  const sentinel = 'synthetic-secret-for-test';
+  await act(async () =>
+    root.render(
+      <OverlayScope target={target}>
+        <SecretField
+          label="Access phrase"
+          help="Use an example"
+          error="Try again"
+        />
+      </OverlayScope>,
+    ),
+  );
+  const input = app.querySelector('input')!;
+  const button = app.querySelector('button')!;
+  expect(input.type).toBe('password');
+  expect(input.getAttribute('aria-invalid')).toBe('true');
+  const describedBy = input.getAttribute('aria-describedby')?.split(' ');
+  expect(
+    describedBy?.map((id) => document.getElementById(id)?.textContent),
+  ).toEqual(['Use an example', 'Try again']);
+  input.value = sentinel;
+  await act(async () => {
+    button.focus();
+    button.click();
+  });
+  expect(app.querySelector('input') === input).toBe(true);
+  expect(input.type).toBe('text');
+  expect(input.value === sentinel).toBe(true);
+  expect(document.activeElement === button).toBe(true);
+  expect(button.getAttribute('aria-label')).toBe('Hide secret');
+  expect((app.textContent + target.textContent).includes(sentinel)).toBe(false);
+  await act(async () => button.click());
+  expect(input.type).toBe('password');
+  expect(input.value === sentinel).toBe(true);
+});
+
+test('disabling a revealed secret clears reveal without replacing its input', async () => {
+  const sentinel = 'synthetic-secret-for-test';
+  const render = (disabled: boolean) =>
+    act(async () =>
+      root.render(
+        <OverlayScope target={target}>
+          <SecretField
+            label="Access phrase"
+            disabled={disabled}
+            autoComplete="current-password"
+          />
+        </OverlayScope>,
+      ),
+    );
+  await render(false);
+  const input = app.querySelector('input')!;
+  const reveal = app.querySelector('button')!;
+  input.value = sentinel;
+  expect(input.getAttribute('autocomplete')).toBe('off');
+  expect(input.getAttribute('spellcheck')).toBe('false');
+  await act(async () => reveal.click());
+  expect(input.type).toBe('text');
+  await render(true);
+  expect(input.type).toBe('password');
+  await act(async () => reveal.click());
+  await render(false);
+  expect(app.querySelector('input') === input).toBe(true);
+  expect(input.type).toBe('password');
+  expect(input.value === sentinel).toBe(true);
+  expect(input.getAttribute('value')).toBeNull();
+  await act(async () => reveal.click());
+  expect(input.type).toBe('text');
+});

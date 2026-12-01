@@ -11,7 +11,13 @@ const rawName =
 export default {
   meta: {
     type: 'problem',
-    schema: [],
+    schema: [
+      {
+        type: 'object',
+        properties: { semanticOnly: { type: 'boolean' } },
+        additionalProperties: false,
+      },
+    ],
     messages: {
       inline: 'Inline styling belongs in @accomplice/ui.',
       color: 'Use a semantic design-system color, not a raw color.',
@@ -20,6 +26,17 @@ export default {
     },
   },
   create(context) {
+    const semanticOnly = context.options[0]?.semanticOnly;
+    const paletteRead =
+      /--(?:palette-|catppuccin-|color-(?!(?:bg(?:-sunken|-deep)?|overlay-bg|text(?:-muted)?|accent(?:-text|-hover|-tint(?:-strong)?)?|on-accent|(?:ok|warn|danger)-(?:text|tint)|danger-hover|border(?:-strong|-control)?|ring|scrim)(?:[^\w-]|$)))/i;
+    function checkComponentValue(node, value) {
+      if (
+        semanticOnly &&
+        typeof value === 'string' &&
+        (rawColor.test(value) || paletteRead.test(value))
+      )
+        context.report({ node, messageId: 'color' });
+    }
     const unwrap = (node) =>
       [
         'TSAsExpression',
@@ -207,6 +224,12 @@ export default {
       }
     }
     return {
+      Literal(node) {
+        checkComponentValue(node, node.value);
+      },
+      TemplateElement(node) {
+        checkComponentValue(node, node.value.raw);
+      },
       JSXAttribute(node) {
         attribute(node.name.name, node.value, node);
       },

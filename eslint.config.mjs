@@ -66,11 +66,32 @@ export default tseslint.config(
     },
   },
   {
-    files: ['apps/mac/src/**/*.{ts,tsx}'],
+    files: [
+      'apps/mac/src/**/*.{ts,tsx}',
+      'packages/ui/src/components/**/*.{ts,tsx}',
+    ],
     plugins: {
       'accomplice-style': { rules: { 'no-one-off': noOneOffStyles } },
     },
     rules: { 'accomplice-style/no-one-off': 'error' },
+  },
+  {
+    files: ['packages/ui/src/components/**/*.{ts,tsx}'],
+    rules: {
+      'accomplice-style/no-one-off': ['error', { semanticOnly: true }],
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/tokens/**', '**/lab/**'],
+              message:
+                'Components consume semantic roles, not token inputs or the lab.',
+            },
+          ],
+        },
+      ],
+    },
   },
   {
     files: [

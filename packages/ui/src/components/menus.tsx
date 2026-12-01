@@ -1,0 +1,237 @@
+import * as Context from '@radix-ui/react-context-menu';
+import * as Dropdown from '@radix-ui/react-dropdown-menu';
+import * as SelectPrimitive from '@radix-ui/react-select';
+import { Check, ChevronDown } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
+import { useId, useRef, useState } from 'react';
+import type { KeyboardEvent, ReactElement } from 'react';
+import { Icon, Keys } from './keys.tsx';
+import type { KeyHint } from './keys.tsx';
+import type { ChoiceOption } from './choices.tsx';
+import { useOverlayTarget } from './overlays.tsx';
+
+export type MenuOption = ChoiceOption & { hint?: KeyHint };
+type ChoiceMenu = {
+  label: string;
+  options: readonly MenuOption[];
+  value: string;
+  onValueChange: (value: string) => void;
+};
+
+export function Select({
+  label,
+  options,
+  value: selection,
+  onValueChange,
+  disabled,
+}: ChoiceMenu & { disabled?: boolean }) {
+  const target = useOverlayTarget();
+  const hints = useId();
+  return (
+    <SelectPrimitive.Root
+      value={selection}
+      onValueChange={onValueChange}
+      disabled={disabled}
+    >
+      <SelectPrimitive.Trigger
+        aria-label={label}
+        className="ac-ui-button"
+        data-variant="secondary"
+      >
+        <SelectPrimitive.Value />
+        <SelectPrimitive.Icon asChild>
+          <span>
+            <Icon icon={ChevronDown} />
+          </span>
+        </SelectPrimitive.Icon>
+      </SelectPrimitive.Trigger>
+      {target && (
+        <SelectPrimitive.Portal container={target}>
+          <SelectPrimitive.Content
+            aria-label={label}
+            className="ac-ui-overlay ac-ui-select"
+            position="popper"
+            sideOffset={8}
+            collisionPadding={8}
+          >
+            <SelectPrimitive.Viewport>
+              {options.map(({ value, label, disabled, hint }, index) => (
+                <SelectPrimitive.Item
+                  key={value}
+                  value={value}
+                  disabled={disabled}
+                  textValue={label}
+                  aria-selected={value === selection}
+                  aria-describedby={hint ? `${hints}-${index}` : undefined}
+                  className="ac-ui-option"
+                >
+                  <span className="ac-ui-option-mark">
+                    <SelectPrimitive.ItemIndicator>
+                      <Icon icon={Check} />
+                    </SelectPrimitive.ItemIndicator>
+                  </span>
+                  <SelectPrimitive.ItemText>{label}</SelectPrimitive.ItemText>
+                  {hint && <Keys hint={hint} id={`${hints}-${index}`} />}
+                </SelectPrimitive.Item>
+              ))}
+            </SelectPrimitive.Viewport>
+          </SelectPrimitive.Content>
+        </SelectPrimitive.Portal>
+      )}
+    </SelectPrimitive.Root>
+  );
+}
+
+export type MenuItem =
+  | { kind: 'separator'; id: string }
+  | {
+      kind: 'action';
+      id: string;
+      label: string;
+      onSelect: (event: Event) => void;
+      icon?: LucideIcon;
+      hint?: KeyHint;
+      disabled?: boolean;
+    };
+
+type MenuContentsProps =
+  | {
+      items: readonly MenuItem[];
+      options?: never;
+      value?: never;
+      onValueChange?: never;
+    }
+  | (Omit<ChoiceMenu, 'label'> & { items?: readonly MenuItem[] });
+
+type MenuProps = MenuContentsProps & { label: string; trigger: ReactElement };
+
+function MenuContents({
+  primitive: Primitive,
+  items,
+  options,
+  value,
+  onValueChange,
+}: MenuContentsProps & { primitive: typeof Dropdown | typeof Context }) {
+  return (
+    <>
+      {items?.map((item) =>
+        item.kind === 'separator' ? (
+          <Primitive.Separator key={item.id} className="ac-ui-menu-separator" />
+        ) : (
+          <Primitive.Item
+            key={item.id}
+            textValue={item.label}
+            disabled={item.disabled}
+            onSelect={item.onSelect}
+            className="ac-ui-option"
+          >
+            {item.icon && <Icon icon={item.icon} />}
+            <span>{item.label}</span>
+            {item.hint && <Keys hint={item.hint} />}
+          </Primitive.Item>
+        ),
+      )}
+      {options && (
+        <Primitive.RadioGroup value={value} onValueChange={onValueChange}>
+          {options.map(({ value, label, hint, disabled }) => (
+            <Primitive.RadioItem
+              key={value}
+              value={value}
+              textValue={label}
+              disabled={disabled}
+              className="ac-ui-option"
+            >
+              <span className="ac-ui-option-mark">
+                <Primitive.ItemIndicator>
+                  <Icon icon={Check} />
+                </Primitive.ItemIndicator>
+              </span>
+              <span>{label}</span>
+              {hint && <Keys hint={hint} />}
+            </Primitive.RadioItem>
+          ))}
+        </Primitive.RadioGroup>
+      )}
+    </>
+  );
+}
+
+export function Menu({ trigger, label, ...contents }: MenuProps) {
+  const target = useOverlayTarget();
+  return (
+    <Dropdown.Root>
+      <Dropdown.Trigger asChild>{trigger}</Dropdown.Trigger>
+      {target && (
+        <Dropdown.Portal container={target}>
+          <Dropdown.Content
+            aria-labelledby={undefined}
+            aria-label={label}
+            className="ac-ui-overlay ac-ui-dropdown"
+            sideOffset={8}
+            collisionPadding={8}
+          >
+            <MenuContents primitive={Dropdown} {...contents} />
+          </Dropdown.Content>
+        </Dropdown.Portal>
+      )}
+    </Dropdown.Root>
+  );
+}
+
+export function ContextMenu({ label, trigger, ...contents }: MenuProps) {
+  const target = useOverlayTarget();
+  const origin = useRef<HTMLElement>(null);
+  const [open, setOpen] = useState(false);
+
+  function openFromKeyboard(event: KeyboardEvent<HTMLElement>) {
+    if (
+      event.defaultPrevented ||
+      !(event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey))
+    )
+      return;
+    event.preventDefault();
+    const bounds = event.currentTarget.getBoundingClientRect();
+    event.currentTarget.dispatchEvent(
+      new MouseEvent('contextmenu', {
+        bubbles: true,
+        cancelable: true,
+        button: 2,
+        clientX: bounds.left,
+        clientY: bounds.bottom,
+      }),
+    );
+  }
+
+  return (
+    <Context.Root onOpenChange={setOpen}>
+      <Context.Trigger
+        asChild
+        aria-haspopup="menu"
+        aria-expanded={open}
+        ref={(element) => {
+          origin.current = element;
+        }}
+        onKeyDown={openFromKeyboard}
+      >
+        {trigger}
+      </Context.Trigger>
+      {target && (
+        <Context.Portal container={target}>
+          <Context.Content
+            aria-label={label}
+            className="ac-ui-overlay ac-ui-context"
+            collisionPadding={8}
+            onCloseAutoFocus={(event) => {
+              if (origin.current?.isConnected) {
+                event.preventDefault();
+                origin.current.focus({ preventScroll: true });
+              }
+            }}
+          >
+            <MenuContents primitive={Context} {...contents} />
+          </Context.Content>
+        </Context.Portal>
+      )}
+    </Context.Root>
+  );
+}

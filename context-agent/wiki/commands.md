@@ -173,7 +173,7 @@ pnpm nx run @accomplice/store:generate-migrations
 test -z "$(git status --porcelain --untracked-files=all -- packages/store/migrations)"
 ```
 
-## Design system and token lab
+## Design system and component lab
 
 With dependencies installed and the service stopped:
 
@@ -181,6 +181,7 @@ With dependencies installed and the service stopped:
 pnpm nx run @accomplice/ui:serve
 # Open http://127.0.0.1:4179/ in a browser.
 pnpm nx run @accomplice/ui:test
+pnpm nx run @accomplice/ui:lint
 pnpm nx run boundary-check:test
 pnpm nx run @accomplice/mac:lint
 ```
@@ -188,10 +189,11 @@ pnpm nx run @accomplice/mac:lint
 The UI suite starts its own loopback Vite server on an available port and launches the Chromium
 revision pinned by `playwright-core`. Install it with the command in Common above; on Linux CI use
 `--with-deps --only-shell chromium`. A runner that denies IPv4 loopback cannot run the browser
-suite. To check only derivation and CSS parity on that runner:
+suite. Common checks uses the same target on main and when UI is affected. To run the focused
+component, derivation, and CSS parity tests without a browser:
 
 ```sh
-pnpm nx run @accomplice/ui:test --skip-nx-cache -- src/tokens/derive.test.ts
+pnpm nx run @accomplice/ui:test --skip-nx-cache -- src/components/contracts.test.tsx src/tokens/derive.test.ts
 ```
 
 After changing shipped palettes or variable generation, run
@@ -201,7 +203,8 @@ owns its formatting.
 
 The Mac Vite gate is set by `mac:dev` and remains false on every build and by default under Vitest.
 With the service stopped, run `pnpm nx run mac:dev` and press ⌘⇧D. Verify heading focus, picker Escape,
-lab Escape and Close lab, and prior focus and selection under system theme changes. Then build a
+then open a gallery dialog and its nested popover. Three Escapes should close the popover, dialog,
+and lab in that order, then restore app focus. Check Close lab and repeat at both densities. Then build a
 native release and verify ⌘⇧D does nothing. `@accomplice/mac:test` checks the shortcut and emitted
 web assets in both build modes; this does not replace the native smoke checks. Test the real font
 files in the WebView.

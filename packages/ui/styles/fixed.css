@@ -73,3 +73,18 @@
   --ui-row-size: 40px;
   --ui-toolbar-size: 44px;
 }
+
+/* Shared component measures; do not alter the existing Mac compatibility rules. */
+:root {
+  --ui-glyph-size: 14px;
+  --ui-selection-width: 1.5px;
+  --ui-focus-width: 2px;
+  --ui-focus-offset: 2px;
+  --ui-press-travel: 1px;
+  --ui-form-label-size: 100px;
+  --ui-save-size: 44px;
+  --ui-dialog-size: 360px;
+  --ui-section-tracking: 0.06em;
+  --ui-loading-cycle: 900ms;
+  --ui-overlay-layer: 2;
+}

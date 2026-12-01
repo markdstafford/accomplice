@@ -274,3 +274,40 @@
     inline-size: auto;
   }
 }
+
+.ac-ui-shortcut-group {
+  display: grid;
+  gap: var(--spacing-ui-1);
+  margin-block: var(--spacing-ui-3);
+}
+.ac-ui-shortcut-group > h2 {
+  margin: 0;
+  font-size: var(--text-ui-heading);
+  font-weight: var(--font-weight-ui-semibold);
+}
+.ac-ui-shortcut-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  margin-inline: calc(-1 * var(--spacing-ui-2));
+  padding: var(--spacing-ui-1) var(--spacing-ui-2);
+  gap: var(--spacing-ui-2);
+  border-radius: var(--radius-ui-panel);
+}
+.ac-ui-shortcut-row[data-changed='true'] {
+  background: var(--color-accent-tint);
+}
+.ac-ui-shortcut-detail {
+  color: var(--color-text-muted);
+}
+.ac-ui-shortcut-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-ui-2);
+}
+
+.ac-ui-shortcut-controls > .ac-ui-field-note:not([data-feedback]) {
+  position: absolute;
+}

@@ -47,6 +47,7 @@ export function ShellSpecimen({
   const [open, setOpen] = useState(
     mode === 'in-place' || mode === 'overlay' || mode === 'peek',
   );
+  const [previewShown, setPreviewShown] = useState(true);
   const [selection, select] = useState(mode === 'in-place' ? 0 : -1);
   const [columnWidth, setColumnWidth] = useState<number>(initialColumn);
   const layout = mode === 'in-place' || mode === 'peek' ? mode : 'overlay';
@@ -91,6 +92,16 @@ export function ShellSpecimen({
                 onPressedChange={() => setOpen(!open)}
               />
               <IconButton
+                label="Sample preview"
+                icon={shellIcons.preview}
+                variant="ghost"
+                pressed={previewShown}
+                aria-controls={
+                  previewShown && (live || loading) ? previewId : undefined
+                }
+                onPressedChange={setPreviewShown}
+              />
+              <IconButton
                 label="Sample chat"
                 icon={shellIcons.chat}
                 variant="ghost"
@@ -104,7 +115,13 @@ export function ShellSpecimen({
               {live && !stacked && <ShellCount total={titles.length} />}
             </>
           }
-          search={<SearchPlaceholder showHint={!stacked} />}
+          search={
+            <SearchPlaceholder
+              {...(!stacked && {
+                hint: { kind: 'combination', keys: ['⌘', 'K'] },
+              })}
+            />
+          }
           actions={
             <>
               {mode === 'error' ? (
@@ -187,6 +204,7 @@ export function ShellSpecimen({
           {live || loading ? (
             <PaneFrame
               stacked={stacked}
+              previewHidden={!previewShown}
               previewWidth={effectivePreview}
               handle={
                 live && !stacked ? (

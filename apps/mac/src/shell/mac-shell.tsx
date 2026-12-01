@@ -30,6 +30,9 @@ import {
 import type { ConnectionState } from '../connection/controller.js';
 import { ScratchList } from '../live/scratch-list.js';
 import type { ViewPresentation } from '../live/use-live-view.js';
+import { shortcutAction, type ShortcutOverrides } from '@accomplice/contract';
+import type { Commands } from '../keyboard/dispatch.js';
+import { controlHint } from '../keyboard/hints.js';
 import { shellActions } from './actions.js';
 import { activeModal, focusAvailable, useRemovalFocus } from './focus.js';
 import { ContentFallback, contentState } from './content-state.js';
@@ -54,6 +57,8 @@ export function MacShell({
   openSettings,
   openSources,
   retry,
+  shortcuts,
+  commands,
 }: {
   connection: ConnectionState;
   view: ViewPresentation;
@@ -71,6 +76,8 @@ export function MacShell({
   openSettings: () => void;
   openSources: () => void;
   retry: () => void;
+  shortcuts: ShortcutOverrides;
+  commands: RefObject<Commands>;
 }) {
   const width = useShellWidth();
   const stacked = width <= geometry.stackAt;
@@ -78,9 +85,13 @@ export function MacShell({
   const serviceDown = state.kind === 'error' && state.serviceDown;
   const showWarning = !settingsActive && !serviceDown && !!warning;
   const [warningOpen, setWarningOpen] = useState(false);
+  const shellAvailable = !settingsActive && !(showWarning && warningOpen);
   const [portal, setPortal] = useState<HTMLDivElement | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const previewId = useId();
+  const [previewShown, setPreviewShown] = useState(true);
+  const preview = useRef<HTMLElement>(null);
+  const movement = useRef<((delta: 1 | -1) => void) | null>(null);
   const warningHadFocus = useRef(false);
   const previewHandleHadFocus = useRef(false);
   const attachWarning = useRemovalFocus(warningHadFocus, warningButton);
@@ -107,7 +118,38 @@ export function MacShell({
     geometry.paneMin,
     previewMax,
   );
-  const showHandle = !stacked && state.kind === 'live';
+  const showHandle = previewShown && !stacked && state.kind === 'live';
+
+  function togglePreview() {
+    if (settingsActive || activeModal()) return;
+    if (previewShown && preview.current?.contains(document.activeElement))
+      focusContent();
+    setPreviewShown(!previewShown);
+  }
+
+  useLayoutEffect(() => {
+    const listAvailable = () =>
+      shellAvailable &&
+      movement.current !== null &&
+      list.current === document.activeElement;
+    commands.current = {
+      nextItem: {
+        available: listAvailable,
+        run: () => movement.current?.(1),
+        repeats: true,
+      },
+      previousItem: {
+        available: listAvailable,
+        run: () => movement.current?.(-1),
+        repeats: true,
+      },
+      toggleViews: { available: () => shellAvailable, run: views.toggle },
+      togglePreview: { available: () => shellAvailable, run: togglePreview },
+    };
+    return () => {
+      commands.current = {};
+    };
+  });
 
   useLayoutEffect(() => {
     const returnFocus = warningHadFocus.current;
@@ -165,13 +207,23 @@ export function MacShell({
               <IconButton
                 label={shellActions.views.label}
                 icon={shellActions.views.icon}
-                shortcut={shellActions.views.shortcut}
-                hint={shellActions.views.hint}
+                {...(shellAvailable && controlHint(shortcuts, 'toggleViews'))}
                 ref={views.button}
                 variant="ghost"
                 aria-controls={views.mode ? views.id : undefined}
                 pressed={views.explicit}
                 onPressedChange={views.toggle}
+              />
+              <IconButton
+                label={shortcutAction('togglePreview').label}
+                icon={shellIcons.preview}
+                {...(shellAvailable && controlHint(shortcuts, 'togglePreview'))}
+                variant="ghost"
+                pressed={previewShown}
+                aria-controls={
+                  previewShown && state.kind === 'live' ? previewId : undefined
+                }
+                onPressedChange={togglePreview}
               />
               <IconButton
                 label="Chat"
@@ -193,7 +245,7 @@ export function MacShell({
                 )}
             </>
           }
-          search={<SearchPlaceholder showHint={!stacked} />}
+          search={<SearchPlaceholder />}
           actions={
             <>
               {serviceDown && (
@@ -236,6 +288,7 @@ export function MacShell({
               {!settingsActive && (
                 <IconButton
                   {...shellActions.appSettings}
+                  {...(shellAvailable && controlHint(shortcuts, 'settings'))}
                   ref={settingsButton}
                   variant="ghost"
                   onClick={openSettings}
@@ -254,6 +307,7 @@ export function MacShell({
               state={state}
               stacked={stacked}
               previewWidth={previewWidth}
+              previewHidden={!previewShown}
               retry={(event) => {
                 if (document.activeElement === event.currentTarget)
                   focusedRetry.current = event.currentTarget;
@@ -265,10 +319,12 @@ export function MacShell({
             key={connection.session?.id}
             view={view}
             list={list}
+            movement={movement}
+            shortcuts={shortcuts}
             suspended={settingsActive}
             motion={motion}
             motionPreferenceKey={motionPreferenceKey}
-            motionLayout={`${contentWidth}:${stacked ? 'stacked' : previewWidth}`}
+            motionLayout={`${contentWidth}:${!previewShown ? 'list-only' : stacked ? 'stacked' : previewWidth}`}
             onEmptyFocus={() => {
               if (!settingsActive && !activeModal())
                 focusAvailable(heading.current);
@@ -277,6 +333,7 @@ export function MacShell({
               <PaneFrame
                 stacked={stacked}
                 previewWidth={previewWidth}
+                previewHidden={!previewShown}
                 list={listbox}
                 empty={
                   state.kind === 'empty' ? (
@@ -284,6 +341,7 @@ export function MacShell({
                       state={state}
                       stacked={stacked}
                       previewWidth={previewWidth}
+                      previewHidden={!previewShown}
                       retry={retry}
                     />
                   ) : undefined
@@ -292,6 +350,7 @@ export function MacShell({
                   state.kind === 'empty' ? null : (
                     <PreviewPane
                       id={previewId}
+                      ref={preview}
                       tabIndex={0}
                       aria-label="Preview"
                     >

@@ -144,15 +144,16 @@ interface Input {
   signal?: AbortSignal;
 }
 
-// Settings reconciles these four keys before offering an exact replay. Other
-// config keys keep the existing receipt-backed automatic retries.
-function isAppearanceWrite(id: string, params: unknown) {
+// Settings reconciles appearance and shortcut edits before offering exact replay.
+// Other config keys keep the existing receipt-backed automatic retries.
+function isReconciledUiWrite(id: string, params: unknown) {
   if (id !== 'putConfig') return false;
   const parsed = configKeyParams.safeParse(params);
   return (
     parsed.success &&
     parsed.data.namespace === 'ui' &&
-    appearanceKeys.some((key) => key === parsed.data.key)
+    (parsed.data.key === 'shortcuts' ||
+      appearanceKeys.some((key) => key === parsed.data.key))
   );
 }
 
@@ -284,7 +285,7 @@ export function createTransport(options: ClientOptions) {
                 id === 'createAiCredential' ||
                 id === 'updateAiCredential' ||
                 id === 'submitSlackTokens' ||
-                isAppearanceWrite(id, input.params) ||
+                isReconciledUiWrite(id, input.params) ||
                 attempt >= 3 ||
                 !isTemporary(error)
               )

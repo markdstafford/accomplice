@@ -6,6 +6,9 @@ import {
 import {
   appearanceKeys,
   defaultMotionPreference,
+  configRecordResponse,
+  configListResponse,
+  type ShortcutOverrides,
   routes,
 } from '@accomplice/contract';
 import { actionIdentity, type MutationRequest } from './actions.js';
@@ -500,6 +503,122 @@ test('appearance writes and receipts survive a restart of the emitted writer', a
         expect(await put(app, i)).toEqual(committed[i]);
       expect((await app.inject({ url: path, headers })).json()).toEqual(
         stored.json(),
+      );
+    });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 15_000);
+
+test('the shortcuts map commits atomically, replays once, and survives a writer restart', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'accomplice-shortcuts-'));
+  const filename = join(root, 'data.sqlite');
+  const accessSecret = randomBytes(32);
+  const headers = {
+    host: 'localhost:43127',
+    authorization: 'Bearer ' + accessSecret.toString('base64url'),
+  };
+  const path = '/v1/config/ui';
+  const identity = randomUUID();
+  const value: ShortcutOverrides = {
+    nextItem: [],
+    done: [[{ key: 'j', modifiers: [] }]],
+    undo: [
+      [{ key: 'z', modifiers: ['Meta'] }],
+      [{ key: 'u', modifiers: ['Meta'] }],
+    ],
+  };
+  async function useWriter(
+    composition: 'standard' | 'development',
+    check: (app: ReturnType<typeof buildApp>) => Promise<void>,
+  ) {
+    const worker = new DatabaseWorker({ filename, composition }, () => {});
+    try {
+      await worker.ready;
+      const app = buildApp({
+        settings: readSettings({}),
+        accessSecret,
+        database: worker,
+        lifecycle: { status: 'ready' },
+        now: () => 10,
+        version: 'test',
+      });
+      try {
+        await check(app);
+      } finally {
+        await app.close();
+      }
+    } finally {
+      await worker.close();
+    }
+  }
+  const write = (
+    app: ReturnType<typeof buildApp>,
+    key: string,
+    value: unknown,
+    id = randomUUID(),
+  ) =>
+    app.inject({
+      url: path + '/' + key,
+      method: 'PUT',
+      headers: { ...headers, 'idempotency-key': id },
+      payload: { value },
+    });
+  async function list(app: ReturnType<typeof buildApp>) {
+    const response = await app.inject({ url: path, headers });
+    expect(response.statusCode).toBe(200);
+    return configListResponse.parse(response.json()).records;
+  }
+
+  try {
+    await useWriter('standard', async (app) => {
+      expect((await write(app, 'density', 'regular')).statusCode).toBe(200);
+      const response = await write(app, 'shortcuts', value, identity);
+      expect(response.statusCode).toBe(200);
+      const saved = configRecordResponse.parse(response.json());
+      expect(saved).toMatchObject({
+        key: 'shortcuts',
+        namespace: 'ui',
+        revision: 1,
+        value,
+      });
+      for (const invalid of [
+        { done: [[{ key: 'z', modifiers: ['Meta'] }]], undo: [] },
+        { nextItem: [[{ key: 'j', modifiers: ['Alt'] }]] },
+        { done: [[{ key: 'j', modifiers: [] }]] },
+      ]) {
+        const rejected = await write(app, 'shortcuts', invalid);
+        expect(rejected.statusCode).toBe(400);
+        expect(rejected.json()).toMatchObject({
+          error: { code: 'invalid_config' },
+        });
+      }
+      expect((await write(app, 'shortcuts', value, identity)).json()).toEqual(
+        saved,
+      );
+      expect(
+        (await list(app)).find((record) => record.key === 'shortcuts'),
+      ).toEqual(saved);
+    });
+    await useWriter('development', async (app) => {
+      expect(
+        (await list(app)).find((record) => record.key === 'shortcuts'),
+      ).toMatchObject({ value, revision: 1 });
+      const response = await write(app, 'shortcuts', {});
+      expect(response.statusCode).toBe(200);
+      expect(configRecordResponse.parse(response.json())).toMatchObject({
+        value: {},
+        revision: 2,
+      });
+      expect(await list(app)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            key: 'density',
+            value: 'regular',
+            revision: 1,
+          }),
+          expect.objectContaining({ key: 'shortcuts', value: {}, revision: 2 }),
+        ]),
       );
     });
   } finally {

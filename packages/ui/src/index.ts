@@ -58,7 +58,7 @@ export {
 } from './components/display.tsx';
 export type { Tone } from './components/display.tsx';
 export { FormRow, SecretField, TextField } from './components/fields.tsx';
-export { Icon, KeyCap, Keys } from './components/keys.tsx';
+export { Icon, KeyCap, Keys, spokenKeys } from './components/keys.tsx';
 export type { KeyHint } from './components/keys.tsx';
 export { ContextMenu, Menu, Select } from './components/menus.tsx';
 export type { MenuItem, MenuOption } from './components/menus.tsx';
@@ -108,3 +108,9 @@ export {
 export type { FieldFeedback } from './components/settings.tsx';
 export { ThemeScope, accentNames } from './tokens/theme-scope.tsx';
 export { Confirmation } from './components/overlays.tsx';
+
+export {
+  ShortcutGroup,
+  ShortcutRow,
+  ShortcutControls,
+} from './components/shortcuts.tsx';

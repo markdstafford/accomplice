@@ -498,3 +498,161 @@ test.each(
     }
   },
 );
+
+test('discovers shortcuts from the list, edits without an optimistic change, and manages conflicts and reset', async () => {
+  const page = await browser.newPage({
+    viewport: { width: 660, height: 850 },
+    reducedMotion: 'reduce',
+  });
+  const reads = () =>
+    page.evaluate(() =>
+      (
+        window as unknown as {
+          fixtureReads(): { config: number; sources: number };
+        }
+      ).fixtureReads(),
+    );
+  const saved = async () => {
+    await page.waitForFunction(
+      () =>
+        typeof (window as unknown as { finishSave?: unknown }).finishSave ===
+        'function',
+    );
+    await page.evaluate(() =>
+      (window as unknown as { finishSave(success: boolean): void }).finishSave(
+        true,
+      ),
+    );
+    await page.getByText('Saved', { exact: true }).waitFor();
+  };
+  const focused = async (locator: Locator) =>
+    expect(await locator.evaluate((el) => document.activeElement === el)).toBe(
+      true,
+    );
+  const list = page.getByRole('listbox', { name: 'Scratch items' });
+  const sheet = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  const search = sheet.getByRole('textbox', { name: 'Search shortcuts' });
+  const next = button(page, 'Edit Next item');
+  try {
+    await open(page, 'dark', 'regular', 'system');
+    await page.addScriptTag({ path: axe });
+    await list.focus();
+    await page.keyboard.press('Alt+j');
+    expect(await list.getAttribute('aria-activedescendant')).toBeNull();
+    await page.keyboard.press('j');
+    const selection = await list.getAttribute('aria-activedescendant');
+    expect(selection).not.toBeNull();
+    const preview = page.getByRole('region', { name: 'Preview' });
+    await preview.focus();
+    await page.keyboard.press(']');
+    await preview.waitFor({ state: 'hidden' });
+    await focused(list);
+    await button(page, 'Toggle preview').click();
+    await preview.waitFor();
+    expect(await list.getAttribute('aria-activedescendant')).toBe(selection);
+    await list.focus();
+    await page.keyboard.press('Shift+/');
+    await sheet.waitFor();
+    await focused(search);
+    await search.fill('down arrow');
+    expect(await sheet.getByText('Next item', { exact: true }).count()).toBe(1);
+    await search.fill('⌘');
+    expect(await sheet.getByText('Undo', { exact: true }).count()).toBe(1);
+    await search.fill('not in this list');
+    await sheet.getByText('No matching shortcuts').waitFor();
+    await page.keyboard.press('Escape');
+    await sheet.waitFor({ state: 'hidden' });
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute('role') === 'listbox',
+    );
+    const before = await reads();
+    await page.keyboard.press('Shift+/');
+    await sheet.getByRole('button', { name: 'Keyboard settings' }).click();
+    await next.waitFor();
+    await focused(page.getByRole('heading', { name: 'Settings › Keyboard' }));
+    expect(await reads()).toEqual(before);
+    await audit(page);
+    await next.focus();
+    await page.keyboard.press('Enter');
+    const recorder = page.getByRole('dialog', { name: 'Edit Next item' });
+    const first = recorder.getByRole('button', {
+      name: /Record step 1 of alternative 1/,
+    });
+    await first.focus();
+    await page.keyboard.press('Alt+j');
+    await recorder.getByText('Option combinations aren’t supported').waitFor();
+    expect(await first.getAttribute('aria-label')).toContain(': J');
+    await recorder.getByRole('button', { name: 'Add alternative' }).click();
+    const second = recorder.getByRole('button', {
+      name: /Record step 1 of alternative 2/,
+    });
+    await second.focus();
+    await page.keyboard.press('g');
+    await recorder
+      .getByRole('button', { name: 'Add second step' })
+      .last()
+      .click();
+    await recorder
+      .getByRole('button', { name: /Record step 2 of alternative 2/ })
+      .focus();
+    await page.keyboard.press('j');
+    await recorder.getByRole('button', { name: 'Save', exact: true }).click();
+    await next.getByText('J or Down arrow').waitFor();
+    await saved();
+    await next.getByText('J or G then J or Down arrow').waitFor();
+
+    await next.click();
+    await recorder
+      .getByRole('button', { name: 'Remove alternative 2: G then J' })
+      .click();
+    await focused(
+      recorder.getByRole('button', { name: 'Remove alternative 1: J' }),
+    );
+    await recorder.getByRole('button', { name: 'Save', exact: true }).click();
+    await saved();
+    await next.getByText('J or Down arrow').waitFor();
+
+    await next.click();
+    await first.focus();
+    await page.keyboard.press('e'); // Done uses E.
+    await recorder.getByRole('button', { name: 'Save', exact: true }).click();
+    await recorder.getByText('Done:', { exact: false }).waitFor();
+    await recorder.getByRole('button', { name: 'Cancel', exact: true }).click();
+    expect(await first.getAttribute('aria-label')).toContain(': E');
+    expect(
+      await page.evaluate(
+        () => (window as unknown as { finishSave?: unknown }).finishSave,
+      ),
+    ).toBeUndefined();
+    await recorder.getByRole('button', { name: 'Save', exact: true }).click();
+    await recorder.getByRole('button', { name: 'Use here' }).click();
+    await saved();
+    expect(await button(page, 'Edit Done').textContent()).toBe('Not assigned');
+    await next.getByText('E or Down arrow').waitFor();
+
+    await button(page, 'Reset all').click();
+    await page
+      .getByRole('dialog', { name: 'Reset all shortcuts?' })
+      .getByRole('button', { name: 'Reset all' })
+      .click();
+    await saved();
+    await next.getByText('J or Down arrow').waitFor();
+    await page.evaluate(() =>
+      (
+        window as unknown as { openNativeShortcuts(): void }
+      ).openNativeShortcuts(),
+    );
+    await sheet.waitFor();
+    await audit(page, sheet);
+    await page.keyboard.press('Escape');
+    await sheet.waitFor({ state: 'hidden' });
+    expect(
+      await page.getByRole('heading', { name: 'Settings › Keyboard' }).count(),
+    ).toBe(1);
+    await button(page, 'Back to app').click();
+    await focused(list);
+    expect(await list.getAttribute('aria-activedescendant')).toBe(selection);
+  } finally {
+    await page.close();
+  }
+}, 45_000);

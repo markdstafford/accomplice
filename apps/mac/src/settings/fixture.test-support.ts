@@ -50,7 +50,9 @@ export function createSettingsFixture(
     status: 'ready',
     reason: null,
   }));
-  let menu: (() => void) | undefined;
+  const menus = new Map<string, () => void>();
+  let configReads = 0;
+  let sourceReads = 0;
   const native: NativeClient = {
     connectionInfo: async () => ({
       baseUrl: 'http://127.0.0.1:43127',
@@ -59,10 +61,10 @@ export function createSettingsFixture(
     startService: async () => {},
     openSlackSetup: async () => {},
     listen: async (name, callback) => {
-      if (name === 'open-settings')
-        menu = () => (callback as (data: null) => void)(null);
+      if (name !== 'service-power')
+        menus.set(name, () => (callback as (data: null) => void)(null));
       return () => {
-        menu = undefined;
+        menus.delete(name);
       };
     },
   };
@@ -101,15 +103,20 @@ export function createSettingsFixture(
         }),
         { headers: { 'content-type': 'text/event-stream' } },
       );
-    if (path === '/v1/config/ui')
+    if (path === '/v1/config/ui') {
+      configReads++;
       return json({ namespace: 'ui', records: [...config.values()] });
+    }
     if (path.startsWith('/v1/config/ui/')) {
       const key = path.split('/').at(-1)!;
       return (await waitForSave(key))
         ? json(set(key, JSON.parse(String(init?.body)).value))
         : failure('invalid_config', 400);
     }
-    if (path === '/v1/sources') return json({ sources: [] });
+    if (path === '/v1/sources') {
+      sourceReads++;
+      return json({ sources: [] });
+    }
     if (path === '/v1/sources/slack/setup')
       return json({
         createAppUrl: slackCreateAppUrl,
@@ -201,5 +208,11 @@ export function createSettingsFixture(
     return failure('not_found', 404);
   };
 
-  return { native, fetch: fetchFixture, openNativeSettings: () => menu?.() };
+  return {
+    native,
+    fetch: fetchFixture,
+    openNativeSettings: () => menus.get('open-settings')?.(),
+    openNativeShortcuts: () => menus.get('open-shortcuts')?.(),
+    fixtureReads: () => ({ config: configReads, sources: sourceReads }),
+  };
 }

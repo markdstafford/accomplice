@@ -20,6 +20,8 @@ import {
   Row,
   SectionLabel,
   SecretField,
+  ShortcutGroup,
+  ShortcutRow,
   SegmentedControl,
   Select,
   SelectValue,
@@ -66,6 +68,10 @@ const sequence = { kind: 'sequence', keys: ['G', 'J'] } satisfies KeyHint;
 const alternatives = {
   kind: 'alternatives',
   keys: ['J', '↓'],
+} satisfies KeyHint;
+const mixed = {
+  kind: 'binding',
+  branches: [[['⌘', 'G'], ['J']], [['↓']]],
 } satisfies KeyHint;
 const choices = [
   { label: 'Birch', value: 'birch', hint: key },
@@ -649,12 +655,40 @@ export function ComponentGallery({
       <Feedback showToast={showToast} />
       <SectionLabel>Key hints</SectionLabel>
       <div className="ui-lab-action-grid">
-        {([key, combination, sequence, alternatives] as const).map((hint) => (
-          <Specimen key={hint.kind} id={`keys-${hint.kind}`} label={hint.kind}>
-            <Keys hint={hint} />
-          </Specimen>
-        ))}
+        {([key, combination, sequence, alternatives, mixed] as const).map(
+          (hint) => (
+            <Specimen
+              key={hint.kind}
+              id={`keys-${hint.kind}`}
+              label={hint.kind}
+            >
+              <Keys hint={hint} />
+            </Specimen>
+          ),
+        )}
       </div>
+      <Specimen id="shortcut-rows" label="Shortcut states">
+        <ShortcutGroup title="Sample navigation">
+          <ShortcutRow
+            label="Next sample"
+            changed
+            detail="Changed · Fixed: Down arrow"
+          >
+            <Button variant="secondary" aria-label="Edit next sample">
+              <Keys hint={mixed} />
+            </Button>
+            <Button variant="ghost">Reset</Button>
+          </ShortcutRow>
+          <ShortcutRow label="Sample settings" detail="Coming later">
+            <Button variant="secondary" disabled>
+              Not assigned
+            </Button>
+          </ShortcutRow>
+          <ShortcutRow label="Pause samples" detail="Reserved">
+            <Keys hint={{ kind: 'key', keys: ['S'] }} />
+          </ShortcutRow>
+        </ShortcutGroup>
+      </Specimen>
       <SectionLabel>Window shell</SectionLabel>
       {(
         [

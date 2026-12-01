@@ -45,7 +45,23 @@ export class AppearancePreference {
   #latest: { serial: number; promise: Promise<ConfigListResponse> } | undefined;
   #after: Partial<Record<AppearanceKey, number>> = {};
 
-  constructor(private readonly identity = () => crypto.randomUUID()) {}
+  constructor(
+    private readonly identity = () => crypto.randomUUID(),
+    private readonly acceptShortcuts?: (
+      serial: number,
+      response?: ConfigListResponse,
+    ) => void,
+  ) {}
+
+  get readOrder() {
+    return this.#serial;
+  }
+  get acceptedRead() {
+    return this.#accepted;
+  }
+  get latestRead() {
+    return this.#latest;
+  }
 
   connect(session: Session | undefined, healthy: boolean) {
     if (session !== this.#session) {
@@ -114,6 +130,7 @@ export class AppearancePreference {
 
   #accept(serial: number, response?: ConfigListResponse) {
     this.#accepted = serial;
+    this.acceptShortcuts?.(serial, response);
     const fields = { ...this.state.get() };
     for (const key of appearanceKeys) {
       const field = fields[key];

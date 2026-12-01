@@ -1,5 +1,23 @@
 # Design system build verification
 
+## Keyboard shortcuts (#52, 2026-12-01)
+
+- Catalog, SDK, Mac unit and component checks ran with synthetic bindings and service responses.
+  The Mac fixtures cover focus return, list selection and preview toggling, Option rejection,
+  conflict cancellation, a held save, logical punctuation, and native menu event/label projections.
+  The emitted SQLite writer test covered rejected values, replay, an atomic transfer, restart,
+  and restoring defaults without touching Appearance.
+- Built the unsigned Mac bundle; the Rust app tests also passed, including the bounded hint
+  sanitizer. Two unchanged vendored native transport tests could not bind loopback in the
+  sandbox. The Mac browser fixture could not launch Chromium (Mach port registration denied);
+  the design lab browser suite could not bind its loopback server. Browser accessibility,
+  both themes and densities, and visual layout checks still need a browser run.
+- Not verified in a logged-in packaged window: actual delivery of default `⌘,` to the WebView;
+  one invocation after rebinding; native menu label changes and clicks with no binding; physical
+  Option+J and Option+E rejection; Shift+1, Shift+/, native text undo with app Undo disabled,
+  and the dev lab key doing nothing in the production bundle. Fixture-dispatched events do not
+  establish any of these AppKit and keyboard-layout behaviors.
+
 ## Row motion (#50, 2026-12-01)
 
 ### Automated checks

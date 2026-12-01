@@ -1,7 +1,7 @@
 .ac-ui-shell {
   --ac-shell-column: 0px;
   --ac-toolbar-start: calc(
-    80px + 2 * var(--ui-control-size) + 3 * var(--spacing-ui-1)
+    80px + 3 * var(--ui-control-size) + 4 * var(--spacing-ui-1)
   );
   position: relative;
   isolation: isolate;
@@ -68,6 +68,16 @@
       min(23%, 300px)
     )
     minmax(max-content, 1fr);
+}
+@media (max-width: 440px) {
+  .ac-ui-shell {
+    --ac-toolbar-start: calc(
+      80px + 2 * var(--ui-control-size) + 3 * var(--spacing-ui-1)
+    );
+  }
+  .ac-ui-shell-controls > button[aria-disabled='true'] {
+    display: none;
+  }
 }
 .ac-ui-shell-title {
   display: flex;
@@ -223,6 +233,10 @@
 .ac-ui-panes[data-stacked='true'] {
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: minmax(0, 2fr) var(--spacing-ui-2) minmax(0, 3fr);
+}
+.ac-ui-panes[data-preview-hidden='true'] {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
 }
 .ac-ui-preview-pane {
   overflow: auto;

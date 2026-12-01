@@ -8,11 +8,22 @@
     "./base.css": "./styles/base.css",
     "./theme.css": "./styles/theme.generated.css",
     "./mac-compat.css": "./styles/mac-compat.css",
-    "./lab": "./src/lab/design-lab.tsx"
+    "./lab": "./src/lab/design-lab.tsx",
+    "./components.css": "./styles/components.css"
   },
   "dependencies": {
+    "@radix-ui/react-checkbox": "1.4.1",
+    "@radix-ui/react-context-menu": "2.4.1",
     "@radix-ui/react-dialog": "1.3.1",
+    "@radix-ui/react-dropdown-menu": "2.2.1",
+    "@radix-ui/react-popover": "1.3.1",
+    "@radix-ui/react-radio-group": "1.5.1",
+    "@radix-ui/react-select": "2.4.1",
+    "@radix-ui/react-switch": "1.4.1",
+    "@radix-ui/react-toast": "1.3.1",
+    "@radix-ui/react-tooltip": "1.4.1",
     "firacode": "6.2.0",
+    "lucide-react": "1.73.0",
     "react": "19.3.1",
     "react-dom": "19.3.1"
   },

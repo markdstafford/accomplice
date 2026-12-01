@@ -111,9 +111,6 @@ export function SegmentedControl({
           disabled={disabled}
           className="ac-ui-choice ac-ui-segment"
         >
-          <span className="ac-ui-segment-mark" aria-hidden="true">
-            {value === optionValue && <Icon icon={Check} />}
-          </span>
           {label}
         </ToggleGroupPrimitive.Item>
       ))}

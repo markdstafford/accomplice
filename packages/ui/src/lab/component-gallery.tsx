@@ -1,4 +1,4 @@
-import { Pin, Plus } from 'lucide-react';
+import { Ellipsis, Pin, Plus } from 'lucide-react';
 import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
@@ -160,6 +160,7 @@ function Actions() {
         <IconToggle state="off" />
         <IconToggle state="pressed" />
         <IconToggle state="pressed-focus" />
+        <IconToggle state="disabled-pressed" />
       </div>
       <Specimen
         id="button-become-busy"
@@ -177,7 +178,11 @@ function Actions() {
   );
 }
 
-function IconToggle({ state }: { state: 'off' | 'pressed' | 'pressed-focus' }) {
+function IconToggle({
+  state,
+}: {
+  state: 'off' | 'pressed' | 'pressed-focus' | 'disabled-pressed';
+}) {
   const [pressed, setPressed] = useState(state !== 'off');
   return (
     <Specimen
@@ -188,10 +193,15 @@ function IconToggle({ state }: { state: 'off' | 'pressed' | 'pressed-focus' }) {
         icon={Pin}
         label={`Pin sample, ${state}`}
         pressed={pressed}
+        disabled={state === 'disabled-pressed'}
         onPressedChange={setPressed}
       />
     </Specimen>
   );
+}
+
+function seedDemoSecret(input: HTMLInputElement | null) {
+  if (input) input.value = 'demo-sentinel';
 }
 
 function Fields() {
@@ -210,11 +220,14 @@ function Fields() {
               <Field
                 label={kind === 'text' ? 'Project name' : 'Access phrase'}
                 defaultValue={
-                  state === 'filled'
-                    ? kind === 'text'
-                      ? 'Night garden'
-                      : 'demo-sentinel'
+                  state === 'filled' && kind === 'text'
+                    ? 'Night garden'
                     : undefined
+                }
+                ref={
+                  state === 'filled' && kind === 'secret'
+                    ? seedDemoSecret
+                    : null
                 }
                 disabled={state === 'disabled'}
                 placeholder={
@@ -269,7 +282,8 @@ function ChoiceDemo({
   kind: string;
   state: (typeof choiceStates)[number];
 }) {
-  const selected = state === 'on' || state === 'selected-focus';
+  const selected =
+    state === 'on' || state === 'selected-focus' || state === 'disabled';
   const [checked, setChecked] = useState(selected);
   const [value, setValue] = useState(selected ? 'cedar' : 'birch');
   const disabled = state === 'disabled';
@@ -319,6 +333,8 @@ function OverlayDemos() {
   const [select, setSelect] = useState('birch');
   const [menu, setMenu] = useState('birch');
   const [context, setContext] = useState('birch');
+  const [rowSelected, setRowSelected] = useState(false);
+  const [pinned, setPinned] = useState(false);
   return (
     <>
       <SectionLabel>Overlays</SectionLabel>
@@ -343,13 +359,53 @@ function OverlayDemos() {
         />
         <p className="ui-lab-muted">Current: {menu}</p>
       </Specimen>
+      <Specimen id="icon-menu" label="Actions from an icon button">
+        <Menu
+          label="Sample actions"
+          trigger={
+            <IconButton
+              label="More sample actions"
+              variant="ghost"
+              icon={Ellipsis}
+            />
+          }
+          items={[
+            {
+              kind: 'action',
+              id: 'pin',
+              label: 'Pin sample',
+              icon: Pin,
+              hint: key,
+              onSelect: () => setPinned(true),
+            },
+            { kind: 'separator', id: 'separator' },
+            {
+              kind: 'action',
+              id: 'archive',
+              label: 'Archive sample',
+              disabled: true,
+              onSelect: () => setPinned(false),
+            },
+          ]}
+        />
+        <div role="status">{pinned && 'Sample pinned.'}</div>
+      </Specimen>
       <Specimen
         id="context-menu"
         label="Context menu · right-click or press Shift+F10"
+        fill
       >
         <ContextMenu
           label="Tree context menu"
-          triggerLabel="Example context target"
+          trigger={
+            <Row
+              title="Example context target"
+              state="Fictional tree order"
+              time="10:04"
+              selected={rowSelected}
+              onSelect={() => setRowSelected((selected) => !selected)}
+            />
+          }
           options={choices}
           value={context}
           onValueChange={setContext}
@@ -368,6 +424,7 @@ function OverlayDemos() {
           >
             <Button>Inspect nested sample</Button>
           </Popover>
+          <TextField label="Project name" error="Enter a project name." />
         </Dialog>
       </Specimen>
       <Specimen id="popover" label="Popover · open without a focus trap">
@@ -411,17 +468,22 @@ function Displays() {
       </Specimen>
       <div className="ui-lab-action-grid">
         {tones.flatMap((tone) =>
-          [false, true].map((dot) => (
-            <Specimen
-              key={`${tone}-${dot}`}
-              id={`badge-${tone}-${dot ? 'dot' : 'plain'}`}
-              label={`${tone} badge${dot ? ' with dot' : ''}`}
-            >
+          [false, true].map((dot) => {
+            const badge = (
               <Badge tone={tone} dot={dot}>
                 {badgeLabel[tone]}
               </Badge>
-            </Specimen>
-          )),
+            );
+            return (
+              <Specimen
+                key={`${tone}-${dot}`}
+                id={`badge-${tone}-${dot ? 'dot' : 'plain'}`}
+                label={`${tone} badge${dot ? ' with dot' : ''}`}
+              >
+                {tone === 'plain' ? <Card>{badge}</Card> : badge}
+              </Specimen>
+            );
+          }),
         )}
       </div>
       <Specimen id="tag" label="Tag">
@@ -515,13 +577,15 @@ function Feedback({ showToast }: { showToast: () => void }) {
   return (
     <>
       <SectionLabel>Rows, states and feedback</SectionLabel>
-      {(['read', 'unread', 'selected', 'focus', 'selected-focus'] as const).map(
-        (state) => (
+      <div className="ui-lab-list">
+        {(
+          ['read', 'unread', 'selected', 'focus', 'selected-focus'] as const
+        ).map((state) => (
           <SampleRow key={state} state={state} />
-        ),
-      )}
-      <Specimen id="nav-current" label="Current nav item">
-        <NavItem current={nav} onActivate={() => setNav(!nav)}>
+        ))}
+      </div>
+      <Specimen id="nav-current" label="Current nav item" fill>
+        <NavItem current={nav} count={3} onActivate={() => setNav(!nav)}>
           Garden views
         </NavItem>
       </Specimen>

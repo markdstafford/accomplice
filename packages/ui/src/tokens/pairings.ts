@@ -9,7 +9,7 @@ const surfaces = [
   'warn-tint',
   'danger-tint',
 ] as const;
-export type Surface = (typeof surfaces)[number];
+export type Surface = (typeof surfaces)[number] | 'danger-hover';
 export type DerivedForeground =
   | 'text'
   | 'text-muted'
@@ -21,10 +21,10 @@ export type DerivedForeground =
   | 'accent'
   | 'border-control'
   | 'ring';
-export type Foreground = DerivedForeground | 'bg';
+export type Foreground = DerivedForeground | 'accent-hover' | 'bg';
 export type Pairing = Readonly<{
   foreground: Foreground;
-  background: Surface | 'accent' | 'text';
+  background: Surface | 'accent' | 'accent-hover' | 'text';
   minimum: 4.5 | 3;
 }>;
 export type ColorRole = Surface | Foreground | 'border' | 'border-strong';
@@ -44,14 +44,41 @@ export const pairings: readonly Pairing[] = [
     'bg',
     'bg-sunken',
     'bg-deep',
+    'overlay-bg',
     'accent-tint',
     'accent-tint-strong',
   ]),
-  ...against('ok-text', 4.5, ['bg', 'bg-sunken', 'bg-deep', 'ok-tint']),
-  ...against('warn-text', 4.5, ['bg', 'bg-sunken', 'bg-deep', 'warn-tint']),
-  ...against('danger-text', 4.5, ['bg', 'bg-sunken', 'bg-deep', 'danger-tint']),
-  ...against('on-accent', 4.5, ['accent']),
+  ...against('ok-text', 4.5, [
+    'bg',
+    'bg-sunken',
+    'bg-deep',
+    'overlay-bg',
+    'ok-tint',
+  ]),
+  ...against('warn-text', 4.5, [
+    'bg',
+    'bg-sunken',
+    'bg-deep',
+    'overlay-bg',
+    'warn-tint',
+  ]),
+  ...against('danger-text', 4.5, [
+    'bg',
+    'bg-sunken',
+    'bg-deep',
+    'overlay-bg',
+    'danger-tint',
+    'danger-hover',
+  ]),
+  // Tone dots and state marks use the same roles as text; an invalid field
+  // edge also has to read against the input fill and the outside surface.
+  ...against('accent-text', 3, ['overlay-bg']),
+  ...against('ok-text', 3, ['overlay-bg']),
+  ...against('warn-text', 3, ['overlay-bg']),
+  ...against('danger-text', 3, ['bg', 'bg-sunken', 'bg-deep', 'overlay-bg']),
+  ...against('on-accent', 4.5, ['accent', 'accent-hover']),
   ...against('accent', 3, surfaces),
+  ...against('accent-hover', 3, surfaces),
   ...against('border-control', 3, surfaces),
   ...against('ring', 3, surfaces),
 ];

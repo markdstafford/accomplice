@@ -28,7 +28,7 @@ export default {
   create(context) {
     const semanticOnly = context.options[0]?.semanticOnly;
     const paletteRead =
-      /--(?:palette-|catppuccin-|color-(?!(?:bg(?:-sunken|-deep)?|overlay-bg|text(?:-muted)?|accent(?:-text|-tint(?:-strong)?)?|on-accent|(?:ok|warn|danger)-(?:text|tint)|border(?:-strong|-control)?|ring|scrim)(?:[^\w-]|$)))/i;
+      /--(?:palette-|catppuccin-|color-(?!(?:bg(?:-sunken|-deep)?|overlay-bg|text(?:-muted)?|accent(?:-text|-hover|-tint(?:-strong)?)?|on-accent|(?:ok|warn|danger)-(?:text|tint)|danger-hover|border(?:-strong|-control)?|ring|scrim)(?:[^\w-]|$)))/i;
     function checkComponentValue(node, value) {
       if (
         semanticOnly &&

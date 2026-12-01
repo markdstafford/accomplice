@@ -11,7 +11,6 @@ import {
 import type { CSSProperties, FocusEvent, RefObject } from 'react';
 import { ratio } from '../tokens/contrast.ts';
 import { pairings } from '../tokens/pairings.ts';
-import type { Foreground } from '../tokens/pairings.ts';
 import { accentNames, schemes, shippedTheme } from '../tokens/shipped.ts';
 import type { Accent, Scheme } from '../tokens/shipped.ts';
 import { themeVariables } from '../tokens/variables.ts';
@@ -29,7 +28,6 @@ function subscribeMotion(update: () => void) {
   return () => query.removeEventListener('change', update);
 }
 
-const controlRoles = new Set<Foreground>(['accent', 'border-control', 'ring']);
 const typeTokens = [
   'caption',
   'small',
@@ -193,7 +191,7 @@ function Preview({
                 theme.colors[background],
               );
               return (
-                <tr key={`${foreground}/${background}`}>
+                <tr key={`${foreground}/${background}/${minimum}`}>
                   <td>
                     <span
                       className="ui-lab-swatch"
@@ -205,7 +203,7 @@ function Preview({
                       }
                       aria-hidden="true"
                     >
-                      {controlRoles.has(foreground) ? (
+                      {minimum === 3 ? (
                         <span
                           className={`ui-lab-mark ui-lab-mark-${foreground}`}
                         />

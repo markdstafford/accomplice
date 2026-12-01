@@ -106,6 +106,7 @@ export function SecretField({
 }: FieldProps) {
   const a11y = useFieldDescription(id, help, error);
   const [revealed, setRevealed] = useState(false);
+  if (disabled && revealed) setRevealed(false);
   const showing = revealed && !disabled;
   return (
     <FormRow
@@ -121,6 +122,8 @@ export function SecretField({
           {...a11y}
           className="ac-ui-input ac-ui-secret-input"
           type={showing ? 'text' : 'password'}
+          autoComplete="off"
+          spellCheck={false}
           disabled={disabled}
         />
         <IconButton

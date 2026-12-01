@@ -1,5 +1,5 @@
-import { CircleAlert, CircleCheck, Check } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { CircleAlert, CircleCheck } from 'lucide-react';
+import type { ComponentPropsWithRef, ReactNode } from 'react';
 import { Button } from './buttons.tsx';
 import { Icon } from './keys.tsx';
 
@@ -86,7 +86,11 @@ export function Row({
   unread = false,
   selected = false,
   onSelect,
-}: {
+  ...triggerProps
+}: Omit<
+  ComponentPropsWithRef<'button'>,
+  'children' | 'title' | 'onSelect' | 'onClick' | 'className' | 'style' | 'type'
+> & {
   title: string;
   state: string;
   time: string;
@@ -97,6 +101,7 @@ export function Row({
 }) {
   return (
     <button
+      {...triggerProps}
       className="ac-ui-row"
       type="button"
       aria-pressed={selected}
@@ -124,10 +129,12 @@ export function Row({
 export function NavItem({
   current = false,
   children,
+  count,
   onActivate,
 }: {
   current?: boolean;
   children: ReactNode;
+  count?: number;
   onActivate: () => void;
 }) {
   return (
@@ -138,8 +145,8 @@ export function NavItem({
       aria-current={current ? 'page' : undefined}
       onClick={onActivate}
     >
-      {current && <Icon icon={Check} />}
-      {children}
+      <span>{children}</span>
+      {count !== undefined && <span className="ac-ui-nav-count">{count}</span>}
     </button>
   );
 }
@@ -161,7 +168,6 @@ export function Chip({
       aria-pressed={active}
       onClick={onActivate}
     >
-      {active && <Icon icon={Check} />}
       {children}
     </button>
   );

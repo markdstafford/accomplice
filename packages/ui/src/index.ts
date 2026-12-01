@@ -59,7 +59,7 @@ export { FormRow, SecretField, TextField } from './components/fields.tsx';
 export { Icon, KeyCap, Keys } from './components/keys.tsx';
 export type { KeyHint } from './components/keys.tsx';
 export { ContextMenu, Menu, Select } from './components/menus.tsx';
-export type { MenuOption } from './components/menus.tsx';
+export type { MenuItem, MenuOption } from './components/menus.tsx';
 export {
   Dialog,
   OverlayScope,

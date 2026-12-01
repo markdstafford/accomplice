@@ -19,9 +19,9 @@ The existing Mac screens do not adopt the new components.
    graphics. The derivation function guarantees it; do not hand-pick a color to "fix" contrast.
 4. Alignment is a first-order requirement. Each pane has one text edge at 16px and one fill edge at 8px.
    Bars in neighboring panes share a center line. Measure before calling a screen done.
-5. Regions and rows are separated by space and tone, not lines. Lines appear in two places only: the row
-   divider inside a true data table, and the one-pixel edge of an overlay in themes where overlays cannot
-   be lighter than the page.
+5. Regions and rows are separated by space and tone, not lines. Use outlines for control edges;
+   decorative lines are limited to table dividers, joined controls, menu separators, key caps,
+   and the one-pixel overlay edge in themes where overlays cannot be lighter than the page.
 6. Motion is for changes that happen to the user. Navigation the user chose (switching views, entering a
    mode) does not animate list rows.
 7. US English in all UI copy.
@@ -47,10 +47,11 @@ Produced from the palette by the derivation function.
 | `color-bg-deep` | Hover on sunken surfaces, neutral tags, avatars. |
 | `color-text`, `color-text-muted` | Body text; secondary text and placeholders. |
 | `color-accent`, `color-on-accent` | Accent as a fill (primary button, unread dot) and the text on it. |
+| `color-accent-hover`, `color-danger-hover` | Contrasting tone steps for primary and danger hover. |
 | `color-accent-text` | Accent as text on the page or on a tint. |
 | `color-accent-tint`, `color-accent-tint-strong` | Selected and current fills; the changed-row marker. |
 | `color-ok-*`, `color-warn-*`, `color-danger-*` | Each as `-text` and `-tint`. |
-| `color-border`, `color-border-strong` | Decorative dividers (tables only) and key caps. |
+| `color-border`, `color-border-strong` | Decorative dividers (tables, joined controls, menu separators) and key caps. |
 | `color-border-control` | The edge of inputs, selects, and unchecked controls. Must reach 3:1. |
 | `color-ring` | Focus ring. |
 | `overlay-bg`, `overlay-border`, `overlay-shadow` | The overlay treatment for the theme. |
@@ -60,11 +61,13 @@ Produced from the palette by the derivation function.
 
 - `packages/ui/src/tokens/pairings.ts` is the usage inventory. Body and muted text (including
   placeholders) are checked on all four structural surfaces and all five tints. Accent text is checked
-  on the page, the neutral tag surface and both accent tints; status text on the page, the neutral
-  tag surface and its matching tint. On-accent text is checked on its final fill. These text
-  pairings target 4.5:1. The inverted tooltip checks the reversed `bg` on `text` pair.
+  on the page, overlay, neutral tag surface and both accent tints; status text on the page,
+  overlay, neutral tag surface and its matching tint. On-accent text is checked on the resting
+  and hovered fill. Danger text also passes on the danger hover tint. These text pairings target
+  4.5:1. The inverted tooltip checks the reversed `bg` on `text` pair.
 - Accent fills used as meaningful marks, control borders, and focus rings target 3:1 on all listed
-  structural surfaces and tints. A focus ring is measured against the outer surface. Add a pairing
+  structural surfaces and tints. Tone marks and the invalid edge have explicit 3:1 overlay
+  pairings. A focus ring is measured against the outer surface. Add a pairing
   before relying on a new token combination. Tints alone are not meaningful selection indicators.
 - Keep passing source swatches, including Latte subtext1 and Macchiato subtext0. Otherwise correct
   lightness in OKLCH, reducing chroma only as needed for gamut. Check unrounded ratios on quantized
@@ -157,10 +160,12 @@ must not change the list's or the preview's width.
 ## Rows and selection
 
 - A row: unread dot, title (600 weight when unread), state line (muted, takes the remaining width and
-  truncates), property chips right-aligned, time.
+  truncates), property chips right-aligned, time. It rests clear on the list's page tone and takes
+  the sunken fill on hover.
 - **Selected row:** `color-accent-tint` fill, an inset 1.5px `color-accent` ring, 6px radius. Row content
   keeps its own colors.
-- **Current nav item and active chip:** the tint only, no ring.
+- **Current nav item and active chip:** tint and 600-weight text, no ring or check mark. A nav item
+  fills its row at the 8px fill edge, starts text at 16px, and may show a right-aligned count.
 - **Keyboard focus:** a 2px `color-ring` outline, offset 2px outside the row. Never the same as selected.
 - **Tags** (multi-select values such as topics): squared, neutral fill, muted text. **Single-select
   values** with a meaning: a tag with a colored dot; the label stays neutral. **Attention** is a property
@@ -182,20 +187,20 @@ lab in every state listed.
 
 | Component | States and notes |
 | --- | --- |
-| Button | Primary, secondary, ghost, danger; default, hover, focus, pressed, disabled, busy. |
+| Button | Primary, secondary, ghost, danger; default, hover, focus, pressed, disabled, busy. Labels use weight 500. Hover changes the fill tone; press moves 1px. A ghost stays borderless, and busy keeps the resting box. |
 | Icon button | As button, plus a persistent Radix Toggle state. Always has a tooltip and an accessible name. |
 | Text field | Default, focus, filled, placeholder, disabled, invalid with error text, with help text. |
-| Secret field | As text field, monospace, masked, with a show button. Never echoes into state. |
-| Select, menu, context menu | Open, highlighted item, current item, disabled item, with key caps. |
-| Switch, checkbox, radio | Off, on, focus, disabled. |
-| Segmented control | Single-selection Radix Toggle Group exposes radio semantics. Arrows move focus; Space or Enter commits. Activating the current segment keeps it selected. Selection shows a tint and check mark; focus adds a separate outline. |
+| Secret field | As text field, monospace, masked, with a show button. Disabling remasks it. No autocomplete, spellcheck, or echo into state. |
+| Select, menu, context menu | Open, highlighted item, current item, disabled item, with key caps. Menus can also show actions and separators. Context menu gestures do not replace the trigger’s primary action. |
+| Switch, checkbox, radio | Plain label with a bordered track or mark, no outer button box. Off, on, focus, disabled. A radio uses an accent dot when selected. |
+| Segmented control | One joined control with a 4px outer radius and thin dividers. Single-selection Radix Toggle Group exposes radio semantics. Arrows move focus; Space or Enter commits. Activating the current segment keeps it selected. Selection uses the tint, body text, and weight 500; focus adds a separate outline. |
 | Form row | Label in a fixed left column, control, help or error text under the control. A "Saved" note sits in the margin beside the field so every field keeps the same edges. |
 | Section label | 11px, 600, uppercase, 0.06em tracking, muted. |
 | Card, panel | Sunken, 6 or 8px radius, no border. |
 | Dialog, popover | The overlay treatment for the theme; 8px radius. Dialogs have a scrim. |
 | Tooltip | One inverted surface in both themes: `color-text` fills to the edge; `color-bg` colors text and key glyphs. Use the standard overlay edge and shadow, but no `overlay-bg` frame or separate inner surface. Opens on hover and keyboard focus, dismisses with Escape, and contains no interactive controls. |
 | Toast | Overlay treatment; bottom center of the content area; one at a time. |
-| Badge (pill) | ok, warn, danger, accent, plain; with or without a dot. |
+| Badge (pill) | ok, warn, danger, accent, plain; with or without a dot. Plain uses a control outline and muted text without a fill. |
 | Tag, select value | See Rows. |
 | Banner | Warn and danger tints. |
 | Key cap | See Keyboard. |
@@ -210,6 +215,7 @@ lab in every state listed.
   `@accomplice/ui/lab` entry. The component styles use semantic roles only.
 - Buttons and choice controls take caller-owned handlers and values. `IconButton` requires a
   nonblank `label`, uses it for its name and tooltip, and stays focusable when unavailable.
+  `Menu` and `ContextMenu` accept caller-owned triggers, action/separator items, and a radio group.
   `Keys` takes display grammar, not a key binding; set `shortcut` only for a real binding.
   `TextField` and `SecretField` link help and errors through stable IDs. A secret stays in the DOM
   input, and caller-owned save state is announced by the form row.

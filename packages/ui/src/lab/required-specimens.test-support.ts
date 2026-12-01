@@ -28,10 +28,16 @@ export const choiceStates = [
   'disabled',
 ] as const;
 export const badgeTones = ['ok', 'warn', 'danger', 'accent', 'plain'] as const;
-export const iconToggles = ['off', 'pressed', 'pressed-focus'] as const;
+export const iconToggles = [
+  'off',
+  'pressed',
+  'pressed-focus',
+  'disabled-pressed',
+] as const;
 export const overlays = {
   select: ['combobox', 'Tree type', 'listbox', 'Tree type'],
   menu: ['button', 'Open example menu', 'menu', 'Tree menu'],
+  'icon-menu': ['button', 'More sample actions', 'menu', 'Sample actions'],
   'context-menu': [
     'button',
     'Example context target',

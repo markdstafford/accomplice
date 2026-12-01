@@ -56,7 +56,7 @@ export function checkStylesheet(source, file) {
     /^components(?:[/.]|$)/.test(relative(resolve(ui, 'styles'), path))
   ) {
     const roles =
-      /^(?:bg(?:-sunken|-deep)?|overlay-bg|text(?:-muted)?|accent(?:-text|-tint(?:-strong)?)?|on-accent|(?:ok|warn|danger)-(?:text|tint)|border(?:-strong|-control)?|ring|scrim)$/;
+      /^(?:bg(?:-sunken|-deep)?|overlay-bg|text(?:-muted)?|accent(?:-text|-hover|-tint(?:-strong)?)?|on-accent|(?:ok|warn|danger)-(?:text|tint)|danger-hover|border(?:-strong|-control)?|ring|scrim)$/;
     tree.walkDecls((node) => {
       const functions =
         /#[\da-f]{3,8}\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color(?:-mix)?|light-dark)\s*\(/i;

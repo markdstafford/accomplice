@@ -169,7 +169,7 @@
   border-radius: var(--radius-ui-control);
 }
 
-.ui-lab-mark-accent {
+.ui-lab-mark:not(.ui-lab-mark-border-control, .ui-lab-mark-ring) {
   background: currentColor;
 }
 
@@ -357,6 +357,12 @@
   display: grid;
   gap: var(--spacing-ui-3);
   padding-block: var(--spacing-ui-3);
+}
+
+.ui-lab-list {
+  display: grid;
+  gap: var(--spacing-ui-3);
+  background: var(--color-bg);
 }
 
 .ui-lab-gallery > .ac-ui-section-label:not(:first-child) {

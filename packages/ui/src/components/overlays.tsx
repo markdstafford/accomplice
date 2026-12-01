@@ -1,12 +1,13 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import * as PopoverPrimitive from '@radix-ui/react-popover';
 import * as TooltipPrimitive from '@radix-ui/react-tooltip';
-import { createContext, useContext, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement, ReactNode } from 'react';
 import { Keys } from './keys.tsx';
 import type { KeyHint } from './keys.tsx';
 
 const PortalTarget = createContext<HTMLElement | null | undefined>(undefined);
+const activeTooltip = new WeakMap<Document, (open: boolean) => void>();
 
 /** The target owns this scope's tokens and must be inside any enclosing modal. */
 export function OverlayScope({
@@ -186,16 +187,41 @@ export function Tooltip({
   hint?: KeyHint | undefined;
 }) {
   const target = useOverlayTarget();
+  const document = target?.ownerDocument;
   const [open, setOpen] = useState(false);
+  useEffect(
+    () => () => {
+      if (document && activeTooltip.get(document) === setOpen)
+        activeTooltip.delete(document);
+    },
+    [document],
+  );
+
+  function changeOpen(next: boolean) {
+    if (document) {
+      const previous = activeTooltip.get(document);
+      if (next && previous !== setOpen) {
+        previous?.(false);
+        activeTooltip.set(document, setOpen);
+      } else if (!next && previous === setOpen) {
+        activeTooltip.delete(document);
+      }
+    }
+    setOpen(next);
+  }
+
   return (
-    <TooltipPrimitive.Provider>
-      <TooltipPrimitive.Root open={open} onOpenChange={setOpen}>
+    <TooltipPrimitive.Provider delayDuration={0}>
+      <TooltipPrimitive.Root open={open} onOpenChange={changeOpen}>
         <TooltipPrimitive.Trigger
           asChild
+          // Pointer entry owns hover; don't also queue Radix's pointer-move
+          // open timer, which could reopen a tooltip after an Escape.
+          onPointerMove={(event) => event.preventDefault()}
           onPointerEnter={(event) => {
-            // A fresh pointer entry must open even after a keyboard action changed
-            // the trigger label while it was focused.
-            if (event.pointerType !== 'touch') setOpen(true);
+            // Re-entering the trigger after a keyboard-driven label change
+            // must still open. Keep this path in the same tooltip coordination.
+            if (event.pointerType !== 'touch') changeOpen(true);
           }}
         >
           {trigger}

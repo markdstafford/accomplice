@@ -15,6 +15,9 @@ target for its descendants with its own content element.
   scrolls an inner body, leaving the nested portal target outside that scroller.
 - Toast placement measures the invoking preview, not the portal. Dismissals carry the toast ID
   so a stale observer or timer cannot clear its replacement.
+- Tooltips coordinate by the portal's document: a new hover or focus closes the previous tooltip,
+  including when re-entering a trigger after a keyboard-driven label change. Radix still handles
+  placement, accessible descriptions, and dismissal.
 
 **Constraints:** The Mac host remains the outer modal. The portal and announcer must stay inside it.
 

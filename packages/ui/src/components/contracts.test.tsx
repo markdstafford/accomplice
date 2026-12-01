@@ -208,3 +208,37 @@ test('revealing a secret preserves the uncontrolled node and never copies its va
   expect(input.type).toBe('password');
   expect(input.value === sentinel).toBe(true);
 });
+
+test('disabling a revealed secret clears reveal without replacing its input', async () => {
+  const sentinel = 'synthetic-secret-for-test';
+  const render = (disabled: boolean) =>
+    act(async () =>
+      root.render(
+        <OverlayScope target={target}>
+          <SecretField
+            label="Access phrase"
+            disabled={disabled}
+            autoComplete="current-password"
+          />
+        </OverlayScope>,
+      ),
+    );
+  await render(false);
+  const input = app.querySelector('input')!;
+  const reveal = app.querySelector('button')!;
+  input.value = sentinel;
+  expect(input.getAttribute('autocomplete')).toBe('off');
+  expect(input.getAttribute('spellcheck')).toBe('false');
+  await act(async () => reveal.click());
+  expect(input.type).toBe('text');
+  await render(true);
+  expect(input.type).toBe('password');
+  await act(async () => reveal.click());
+  await render(false);
+  expect(app.querySelector('input') === input).toBe(true);
+  expect(input.type).toBe('password');
+  expect(input.value === sentinel).toBe(true);
+  expect(input.getAttribute('value')).toBeNull();
+  await act(async () => reveal.click());
+  expect(input.type).toBe('text');
+});

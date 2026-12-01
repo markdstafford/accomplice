@@ -7,10 +7,16 @@
 - **Pass (orchestrator):** a fresh clone at `f9d8ff6` passed
   `pnpm install --frozen-lockfile --offline` on Node 26.13.1. That commit installed both Radix
   toggle primitives and regenerated the lockfile with pnpm; no local reinstall was needed.
-- **Pass (local):** UI build, lint, typecheck, and all 49 focused non-browser tests passed with
-  the new wrappers. A targeted Chromium check against the built assets confirmed segment
-  navigation and activation, and icon-toggle press, tooltip, and focus in both themes and
-  densities. It did not use the loopback host or run axe.
+- **Pass (local):** UI, Mac web, and policy build/lint/typecheck passed. So did 50 focused
+  non-browser UI tests, three Mac-host DOM tests, and 39 policy tests. The UI tests include the
+  new hover and overlay contrast pairings, regenerated CSS parity, and the secret remask after
+  disable and re-enable.
+- **Pass (routed-build diagnostic):** 19 browser cases passed across the control, overlay,
+  accessibility, and layout checks. They measured button fills and busy geometry, mark-only
+  choices, joined segments, nav and list alignment, and plain badges against the built styles. The
+  diagnostics also exercised the row's primary/context actions, the icon-triggered action
+  menu, and the invalid field inside the dialog. Common checks still owns the standard
+  loopback run.
 - **Earlier local evidence:** build, lint, and typecheck passed for the UI, Mac, and policy targets.
   Mac web release guards excluded the lab and shortcut from production and debug-mode assets.
   The Mac-host DOM test exercised three Escapes and focus return. Before the toggle wrappers

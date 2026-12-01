@@ -1,5 +1,10 @@
 import * as TogglePrimitive from '@radix-ui/react-toggle';
-import type { ButtonHTMLAttributes, MouseEvent, ReactNode, Ref } from 'react';
+import type {
+  ButtonHTMLAttributes,
+  ReactNode,
+  Ref,
+  SyntheticEvent,
+} from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { Icon, Keys } from './keys.tsx';
 import type { KeyHint } from './keys.tsx';
@@ -26,8 +31,11 @@ type ButtonProps = ActionProps &
     ref?: Ref<HTMLButtonElement>;
   };
 
-function guard(blocked: boolean, handler?: ButtonProps['onClick']) {
-  return (event: MouseEvent<HTMLButtonElement>) => {
+function guard<Event extends SyntheticEvent>(
+  blocked: boolean,
+  handler?: (event: Event) => void,
+) {
+  return (event: Event) => {
     if (blocked) {
       event.preventDefault();
       event.stopPropagation();
@@ -56,19 +64,36 @@ export function Button({
       onClick={guard(busy || disabled, onClick)}
     >
       {busy && <span className="ac-ui-busy" aria-hidden="true" />}
-      {children}
+      <span className="ac-ui-button-label">{children}</span>
     </button>
   );
 }
 
-type IconButtonProps = ActionProps & {
-  label: string;
-  icon: LucideIcon;
-  hint?: KeyHint;
-  /** Supply only if the caller really binds this shortcut. */
-  shortcut?: string;
-  ref?: Ref<HTMLButtonElement>;
-} & (
+type IconTriggerProps = Omit<
+  ButtonHTMLAttributes<HTMLButtonElement>,
+  | 'type'
+  | 'children'
+  | 'title'
+  | 'style'
+  | 'className'
+  | 'disabled'
+  | 'onClick'
+  | 'aria-disabled'
+  | 'aria-busy'
+  | 'aria-label'
+  | 'aria-pressed'
+  | 'aria-keyshortcuts'
+>;
+
+type IconButtonProps = IconTriggerProps &
+  ActionProps & {
+    label: string;
+    icon: LucideIcon;
+    hint?: KeyHint;
+    /** Supply only if the caller really binds this shortcut. */
+    shortcut?: string;
+    ref?: Ref<HTMLButtonElement>;
+  } & (
     | {
         onClick?: ButtonProps['onClick'];
         pressed?: never;
@@ -93,6 +118,11 @@ export function IconButton({
   busy = false,
   disabled = false,
   ref,
+  onPointerDown,
+  onPointerUp,
+  onKeyDown,
+  onContextMenu,
+  ...triggerProps
 }: IconButtonProps) {
   if (!label.trim())
     throw new TypeError('IconButton requires a nonblank label');
@@ -107,6 +137,7 @@ export function IconButton({
     </>
   );
   const props = {
+    ...triggerProps,
     ref,
     className: 'ac-ui-button ac-ui-icon-button',
     'data-variant': variant,
@@ -114,7 +145,15 @@ export function IconButton({
     'aria-disabled': blocked || undefined,
     'aria-busy': busy || undefined,
     'aria-keyshortcuts': shortcut,
+    'data-action-disabled': disabled || undefined,
     type: 'button' as const,
+    onPointerDown: guard(blocked, onPointerDown),
+    onPointerUp: guard(blocked, onPointerUp),
+    onContextMenu: guard(blocked, onContextMenu),
+    onKeyDown: ((event) => {
+      const { key } = event;
+      guard(blocked && key !== 'Tab' && key !== 'Escape', onKeyDown)(event);
+    }) satisfies IconTriggerProps['onKeyDown'],
   };
   return (
     <Tooltip
@@ -132,7 +171,7 @@ export function IconButton({
             {...props}
             pressed={pressed}
             onPressedChange={onPressedChange}
-            onClick={guard(blocked)}
+            onClick={guard(blocked, onClick)}
           >
             {content}
           </TogglePrimitive.Root>

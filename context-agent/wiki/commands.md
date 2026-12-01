@@ -36,6 +36,11 @@ Mac project. `.github/workflows/ci.yml` is an Nx shared input, so a workflow edi
 every project and runs every check. The initial push with no previous main
 commit runs Rust checks directly.
 
+CI passes `--parallel=1` to every unit test command. Hosted Linux runners have two cores and
+each Vitest run already uses two workers, so Nx's default of three concurrent test tasks only
+time-slices them. That inflated every test's wall-clock time about 14 times on PR 55 and pushed
+a 0.6-second synchronous test past the 5-second unit limit. Local commands keep Nx's default.
+
 ### CI-like tests
 
 Run both phases, uncached, in the order CI uses. Nx runs one integration target at a time,

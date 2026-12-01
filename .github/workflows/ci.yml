@@ -117,7 +117,7 @@ jobs:
         shell: bash
         run: |
           pnpm nx affected -t build lint typecheck
-          pnpm nx affected -t test -c unit
+          pnpm nx affected -t test -c unit --parallel=1
           projects=$(pnpm nx show projects --affected --json)
           boundary_selected=$(node tools/project-selected.mjs boundary-check <<< "$projects")
           if [[ "$boundary_selected" != true ]]; then
@@ -128,7 +128,7 @@ jobs:
         if: github.event_name == 'push'
         run: |
           pnpm nx run-many -t build lint typecheck
-          pnpm nx run-many -t test -c unit
+          pnpm nx run-many -t test -c unit --parallel=1
 
       - name: Integration tests on pull requests
         if: github.event_name == 'pull_request'
@@ -191,7 +191,7 @@ jobs:
 
       - name: Check native SQLite and launch plist
         if: steps.select.outputs.service == 'true'
-        run: pnpm nx run-many -t test -c unit -p @accomplice/store @accomplice/service
+        run: pnpm nx run-many -t test -c unit -p @accomplice/store @accomplice/service --parallel=1
       - name: Check service integration on macOS
         if: steps.select.outputs.service == 'true'
         run: pnpm nx run @accomplice/service:test:integration --parallel=1 --skip-nx-cache

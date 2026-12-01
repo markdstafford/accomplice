@@ -14,6 +14,9 @@
 - Don't add sleeps or inflate timeouts to hide slow work. Reduce polling or fixture cost and
   use barriers for transient states. Drive deadline logic with a controlled clock; leave
   actual contention limits in the tests that measure them.
+- When a unit test times out only in CI, time it locally before touching its timeout. If
+  every test and the import time in the file slowed by the same factor, the runner was
+  starved; fix the scheduling in `.github/workflows/ci.yml`, not the test.
 - Once an emitted service or writer is ready, it owns the only live SQLite writer. Seed or
   edit the database directly only before launch or after stop.
 - A process fixture must say why it failed. Tag IPC requests and replies with an id, report

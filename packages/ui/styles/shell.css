@@ -154,7 +154,7 @@
   background: var(--color-bg-sunken);
 }
 .ac-ui-shell-views:is([data-mode='overlay'], [data-mode='peek']) {
-  background: var(--overlay-bg);
+  background: var(--color-overlay-bg);
   box-shadow: var(--overlay-shadow);
   /* Unlike a real border, this does not alter the splitter's 8px track. */
   outline: var(--overlay-border);

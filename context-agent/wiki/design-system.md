@@ -147,7 +147,8 @@ or the native window title. Settings remains a dialog in this increment.
 
 - `ShellFrame`, `ShellToolbar`, `ViewsRegion`/`ViewsColumn`, and `ShellContent` provide the
   sunken toolbar, content grid, and overlay slots. The Mac passes in-place, overlay, and
-  peek modes; CSS does not select a second set of breakpoints. `ShellCount` takes a known
+  peek modes; CSS does not select a second set of breakpoints. The two overlay modes paint the
+  opaque `--color-overlay-bg` surface in both themes. `ShellCount` takes a known
   total and optional known unread count.
 - `PaneFrame` keeps both pane slots mounted while changing their layout. `PreviewPane`
   scrolls independently. `Splitter` takes controlled CSS-pixel bounds and a sizing edge.
@@ -168,7 +169,11 @@ or the native window title. Settings remains a dialog in this increment.
 
 ### Alignment reference
 
-Measured in the prototype at 1280×800, compact:
+The design lab's **Full-size shell (1280 × 800)** disclosure shows the reference at compact density
+independently of the comparison setting. The browser test measures the shared layout there.
+The comparison's narrower specimens exercise state changes and clipping, not reference geometry.
+
+At 1280×800, compact:
 
 - Left column: section labels, nav icons, and the window buttons start at 16px; nav fills start at 8px.
 - Main: title text, chip text, unread dots, and state text start at 16px; chip and row fills start at 8px.

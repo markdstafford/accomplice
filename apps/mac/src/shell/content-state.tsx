@@ -71,7 +71,8 @@ export function ContentFallback({
   previewWidth: number;
   retry: MouseEventHandler<HTMLButtonElement>;
 }) {
-  // Only loading mounts this timer; status text changes don't restart it.
+  // This fallback stays outside the session-keyed list. Only ending the
+  // loading interval unmounts the timer.
   if (state.kind === 'loading')
     return <LoadingPanes stacked={stacked} previewWidth={previewWidth} />;
   if (state.kind === 'live') return null;

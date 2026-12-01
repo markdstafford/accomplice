@@ -145,17 +145,25 @@ export function Sources({
   const heading = headingRef ?? localHeading;
   const user = useRef<HTMLInputElement>(null);
   const app = useRef<HTMLInputElement>(null);
+  const healthObserver = useRef(onSourceHealth);
+
+  // Shell epochs can change without replacing the Sources client or its
+  // in-flight actions. Only forward reads that still belong to that epoch.
+  useLayoutEffect(() => {
+    healthObserver.current = onSourceHealth;
+  }, [onSourceHealth]);
 
   const refresh = useCallback(
     async (life: AbortSignal) => {
       const ticket = ++read.current;
+      const observe = healthObserver.current;
       try {
         const result = await client.listSources({
           signal: AbortSignal.any([life, AbortSignal.timeout(5000)]),
         });
         if (life.aborted || ticket !== read.current) return;
         setRows(result.sources);
-        onSourceHealth?.(result.sources[0]);
+        if (observe === healthObserver.current) observe?.(result.sources[0]);
         setUnavailable(false);
         setNow(Date.now());
         return result.sources;
@@ -164,11 +172,11 @@ export function Sources({
           if (user.current) user.current.value = '';
           if (app.current) app.current.value = '';
           setUnavailable(true);
-          onSourceHealth?.(undefined);
+          if (observe === healthObserver.current) observe?.(undefined);
         }
       }
     },
-    [client, onSourceHealth],
+    [client],
   );
 
   // Release the screen's request before the shell resumes its source read.

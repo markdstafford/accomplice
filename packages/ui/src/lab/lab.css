@@ -10,27 +10,27 @@
   font-variant-numeric: tabular-nums;
 }
 
-.ui-lab :is(h1, h2, h3, p) {
+.ui-lab :is(h1, h2, h3, p):not(:where(.ac-ui-shell *)) {
   margin: 0;
 }
 
-.ui-lab h1 {
+.ui-lab h1:not(:where(.ac-ui-shell *)) {
   font-size: var(--text-ui-title);
 }
 
-.ui-lab :is(h2, h3:not(.ac-ui-section-label)) {
+.ui-lab :is(h2, h3:not(.ac-ui-section-label)):not(:where(.ac-ui-shell *)) {
   font-size: var(--text-ui-heading);
 }
 
-.ui-lab :is(h1, h2, h3, th) {
+.ui-lab :is(h1, h2, h3, th):not(:where(.ac-ui-shell *)) {
   font-weight: var(--font-weight-ui-semibold);
 }
 
-.ui-lab :is(h2, h3:not(.ac-ui-section-label)) {
+.ui-lab :is(h2, h3:not(.ac-ui-section-label)):not(:where(.ac-ui-shell *)) {
   margin-block-end: var(--spacing-ui-2);
 }
 
-.ui-lab h3:not(.ac-ui-section-label) {
+.ui-lab h3:not(.ac-ui-section-label):not(:where(.ac-ui-shell *)) {
   margin-block-start: var(--spacing-ui-6);
 }
 
@@ -408,4 +408,18 @@
 .ui-lab-shell-specimen {
   --ac-shell-height: 220px;
   min-inline-size: 360px;
+}
+
+.ui-lab-shell-reference {
+  margin-block-start: var(--spacing-ui-4);
+}
+.ui-lab-shell-reference-scroll {
+  overflow: auto;
+}
+.ui-lab-shell-specimen[data-specimen='shell-reference'] {
+  --ac-shell-height: 800px;
+  inline-size: 1280px;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-size: var(--ui-base-size);
 }

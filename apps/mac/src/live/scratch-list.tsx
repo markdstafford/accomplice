@@ -35,14 +35,14 @@ export function ScratchList({
   motionStyle,
   motionLayout,
   list,
-  fallback,
+  onEmptyFocus,
   renderPanes,
 }: {
   view: ViewPresentation;
   motionStyle: MotionStyle;
   motionLayout: string;
   list: RefObject<HTMLDivElement | null>;
-  fallback: ReactNode;
+  onEmptyFocus: () => void;
   renderPanes: (list: ReactNode, title: string | undefined) => ReactNode;
 }) {
   const [selected, setSelected] = useState<string>();
@@ -82,9 +82,12 @@ export function ScratchList({
     if (!keys) return;
     previous.current = keys;
     if (selected !== active) setSelected(active);
-    if (list.current && restoreFocus.current) {
+    if (restoreFocus.current) {
       restoreFocus.current = false;
-      if (document.activeElement === document.body) list.current.focus();
+      if (document.activeElement === document.body) {
+        if (!keys.length) onEmptyFocus();
+        else list.current?.focus();
+      }
     }
   });
   useRowMotion(live, motionStyle, list, layer, motionLayout);
@@ -95,7 +98,7 @@ export function ScratchList({
         ?.scrollIntoView?.({ block: 'nearest' });
   }, [active, live, list, optionId]);
 
-  if (!live || !keys?.length) return fallback;
+  if (!live || !keys?.length) return null;
   const index = active === undefined ? -1 : keys.indexOf(active);
   const title = (value: unknown) => (typeof value === 'string' ? value : '');
   return renderPanes(

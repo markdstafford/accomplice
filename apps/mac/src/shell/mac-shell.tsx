@@ -247,24 +247,26 @@ export function MacShell({
           <ShellStatus loading={state.kind === 'loading'}>
             {'message' in state ? state.message : state.title}
           </ShellStatus>
+          <ContentFallback
+            state={state}
+            stacked={stacked}
+            previewWidth={previewWidth}
+            retry={(event) => {
+              if (document.activeElement === event.currentTarget)
+                focusedRetry.current = event.currentTarget;
+              retry();
+            }}
+          />
           <ScratchList
             key={connection.session?.id}
             view={view}
             list={list}
             motionStyle={motion}
             motionLayout={`${contentWidth}:${stacked ? 'stacked' : previewWidth}`}
-            fallback={
-              <ContentFallback
-                state={state}
-                stacked={stacked}
-                previewWidth={previewWidth}
-                retry={(event) => {
-                  if (document.activeElement === event.currentTarget)
-                    focusedRetry.current = event.currentTarget;
-                  retry();
-                }}
-              />
-            }
+            onEmptyFocus={() => {
+              if (!settingsActive && !activeModal())
+                focusAvailable(heading.current);
+            }}
             renderPanes={(listbox, title) => (
               <PaneFrame
                 stacked={stacked}

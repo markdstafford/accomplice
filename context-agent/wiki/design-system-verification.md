@@ -4,14 +4,17 @@
 
 ### Automated checks
 
-- The Mac suite passed 103 tests, including gated rows and counts, layout-only motion rebasing,
-  focus across holdback and breakpoint changes, view failure versus service failure, and the
-  warning-to-Sources handoff. The 51 non-browser UI tests and 39 boundary tests passed.
+- The Mac suite passed 106 tests, including loading across session creation, the lifetime of
+  an in-flight Sources submission across catch-up, and focus when the last row is withdrawn.
+  The 51 non-browser UI tests and 39 boundary tests passed.
   Mac, UI, and boundary lint and type checks passed.
 - The normal lab browser target cannot bind loopback in this sandbox (`EPERM`). The browser checks
   passed all 20 cases in Chromium against built lab assets routed without a listener (one retry
   allowed after an intermittent tooltip timing failure). This covers the lab's axe matrix,
-  shell specimen inventory, and keyboard-driven selection and separators.
+  shell specimen inventory, and keyboard-driven selection and separators. The follow-up ran
+  six focused browser cases against routed assets: both overlay modes are opaque in both themes,
+  the full-size compact reference matches the pane offsets below, and the four theme/density
+  axe checks still pass.
 - The unsigned Mac bundle built. `rust-check` passed formatting, Clippy, all 11 app tests,
   and 14 vendored transport tests. Two existing transport tests require a loopback listener
   and failed at bind with `EPERM`. The app tests verify the native window configuration,
@@ -25,7 +28,8 @@ The first toolbar heading and preview text start 16 CSS px from their own pane e
 first nav icon starts at 16px; nav and row fills start at 8px; the row title begins at 30px.
 At a 1280×800 WebView, the first nav item, first row, and preview all start at y=48px in
 compact (52px in regular). The search field's center differs from the content center by
-less than 0.02px.
+less than 0.02px. The lab's 1280×800 reference additionally asserts the 16px Pinned label
+inset, the 8px right margin of the preview, and the centered 13px/600 toolbar heading.
 
 | WebView width | Views | List / preview |
 | --- | --- | --- |

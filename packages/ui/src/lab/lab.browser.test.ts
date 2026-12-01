@@ -1558,7 +1558,17 @@ test('shell specimens exercise listbox focus, both separators, stacked panes and
   });
   try {
     await page.goto(url);
-    for (const preview of await page.locator('[data-preview]').all()) {
+    for (const scheme of ['light', 'dark'] as const) {
+      const preview = page.locator(`[data-preview="${scheme}"]`);
+      for (const mode of ['overlay', 'peek']) {
+        const column = preview.locator(
+          `[data-specimen="shell-${mode}"] nav[data-mode="${mode}"]`,
+        );
+        expect(
+          await column.evaluate((nav) => getComputedStyle(nav).backgroundColor),
+          `${scheme} ${mode}`,
+        ).toBe(schemeColor(shippedTheme(scheme).colors['overlay-bg']));
+      }
       const beside = preview.locator('[data-specimen="shell-in-place"]');
       const current = beside.getByRole('option', { selected: true });
       expect(
@@ -1622,6 +1632,84 @@ test('shell specimens exercise listbox focus, both separators, stacked panes and
         await loading.locator('[data-kind][aria-hidden="true"]').count(),
       ).toBe(3);
     }
+  } finally {
+    await page.close();
+  }
+});
+
+test('the full-size compact shell matches the pane-relative alignment reference', async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 800 },
+  });
+  try {
+    await page.goto(url);
+    // The reference stays compact independently of the comparison's density.
+    await page.getByLabel('Density').selectOption('regular');
+    await page
+      .locator('summary')
+      .filter({ hasText: 'Full-size shell (1280 × 800)' })
+      .click();
+    const specimen = page.locator('[data-specimen="shell-reference"]');
+    const selected = specimen.getByRole('option', { selected: true });
+    expect(await selected.textContent()).toBe('Night garden');
+    const actual = await specimen.evaluate((root) => {
+      const rect = (selector: string) =>
+        root.querySelector(selector)!.getBoundingClientRect();
+      const centerX = ({ left, width }: DOMRect) => left + width / 2;
+      const centerY = ({ top, height }: DOMRect) => top + height / 2;
+      const shell = rect('.ac-ui-shell');
+      const content = rect('.ac-ui-shell-content');
+      const nav = rect('nav');
+      const firstNav = rect('nav button');
+      const firstRow = rect('[role="option"]');
+      const preview = rect('.ac-ui-preview-pane');
+      const heading = root.querySelector<HTMLElement>('header h3')!;
+      const title = heading.getBoundingClientRect();
+      const style = getComputedStyle(heading);
+      return {
+        size: [shell.width, shell.height],
+        titleInset: title.left - content.left,
+        navIconInset: rect('nav button svg').left - nav.left,
+        sectionLabelInset: rect('nav h3').left - nav.left,
+        previewTitleInset: rect('.ac-ui-preview-pane h4').left - preview.left,
+        navFillInset: firstNav.left - nav.left,
+        rowFillInset: firstRow.left - content.left,
+        rowTitleInset: rect('[role="option"] strong').left - content.left,
+        paneTops: [firstNav.top, firstRow.top, preview.top].map(
+          (top) => top - shell.top,
+        ),
+        previewRightMargin: content.right - preview.right,
+        searchCenterDelta:
+          centerX(rect('[role="searchbox"]')) - centerX(content),
+        titleCenterDelta: centerY(title) - centerY(rect('header button')),
+        titleStyle: [
+          style.fontSize,
+          style.fontWeight,
+          style.marginBlockStart,
+          style.marginBlockEnd,
+        ],
+        titleTruncated: heading.scrollWidth > heading.clientWidth,
+      };
+    });
+    const { searchCenterDelta, titleCenterDelta, ...boxes } = actual;
+    expect(boxes).toEqual({
+      size: [1280, 800],
+      titleInset: 16,
+      navIconInset: 16,
+      sectionLabelInset: 16,
+      previewTitleInset: 16,
+      navFillInset: 8,
+      rowFillInset: 8,
+      rowTitleInset: 30,
+      paneTops: [48, 48, 48],
+      previewRightMargin: 8,
+      titleStyle: ['13px', '600', '0px', '0px'],
+      titleTruncated: false,
+    });
+    // Grid tracks are rounded to subpixels by the browser.
+    expect(Math.abs(searchCenterDelta)).toBeLessThan(0.02);
+    // The title and the smaller count share a baseline.
+    expect(Math.abs(titleCenterDelta)).toBeLessThanOrEqual(1);
   } finally {
     await page.close();
   }

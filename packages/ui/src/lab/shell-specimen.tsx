@@ -19,6 +19,7 @@ import {
   ShellIndicator,
   ShellStatus,
   ShellToolbar,
+  shellGeometry,
   shellIcons,
   Skeleton,
   Splitter,
@@ -34,23 +35,38 @@ type Mode =
 export function ShellSpecimen({
   mode,
   scheme,
+  reference = false,
 }: {
   mode: Mode;
   scheme: 'light' | 'dark';
+  reference?: boolean;
 }) {
-  const label = (name: string) => `${name}, ${scheme} ${mode}`;
+  const label = (name: string) =>
+    `${name}, ${scheme} ${reference ? 'reference' : mode}`;
+  const initialColumn = reference ? shellGeometry.column.initial : 210;
   const [open, setOpen] = useState(
     mode === 'in-place' || mode === 'overlay' || mode === 'peek',
   );
   const [selection, select] = useState(mode === 'in-place' ? 0 : -1);
-  const [columnWidth, setColumnWidth] = useState(210);
-  const [previewWidth, setPreviewWidth] = useState(138);
+  const [columnWidth, setColumnWidth] = useState<number>(initialColumn);
+  const layout = mode === 'in-place' || mode === 'peek' ? mode : 'overlay';
+  const inPlace = open && layout === 'in-place';
+  const previewUsable =
+    1280 -
+    (inPlace ? columnWidth : 0) -
+    shellGeometry.paneGap -
+    shellGeometry.previewMargin;
+  const defaultPreview = reference
+    ? previewUsable * shellGeometry.previewShare
+    : 138;
+  const [previewWidth, setPreviewWidth] = useState<number>();
+  const previewMin = reference ? shellGeometry.paneMin : 96;
+  const previewMax = reference ? previewUsable - previewMin : 164;
+  const effectivePreview = Math.min(previewWidth ?? defaultPreview, previewMax);
   const [attempts, setAttempts] = useState(0);
   const list = useRef<HTMLDivElement>(null);
   const navId = useId();
   const previewId = useId();
-  const layout = mode === 'in-place' || mode === 'peek' ? mode : 'overlay';
-  const inPlace = open && layout === 'in-place';
   const stacked = mode === 'stacked';
   const live = mode !== 'empty' && mode !== 'error' && mode !== 'loading';
   const loading = mode === 'loading';
@@ -59,7 +75,10 @@ export function ShellSpecimen({
     if (!inPlace) setOpen(false);
   }
   return (
-    <div className="ui-lab-shell-specimen">
+    <div
+      className="ui-lab-shell-specimen"
+      data-specimen={reference ? 'shell-reference' : undefined}
+    >
       <ShellFrame columnWidth={columnWidth} inPlace={inPlace}>
         <ShellToolbar
           controls={
@@ -87,34 +106,43 @@ export function ShellSpecimen({
           }
           search={<SearchPlaceholder showHint={!stacked} />}
           actions={
-            mode === 'error' ? (
-              <ShellIndicator tone="danger" label="Sample service down">
-                <Icon icon={shellIcons.serviceDown} />
-              </ShellIndicator>
-            ) : mode === 'overlay' ? (
-              <ShellIndicator tone="warn">
-                <Popover
-                  title="Demo source warning"
-                  description="Sample updates are behind."
-                  trigger={
-                    <IconButton
-                      label="Sample source warning"
-                      icon={shellIcons.sourceWarning}
-                      variant="ghost"
-                    />
-                  }
-                >
-                  <Button onClick={() => setOpen(false)}>Review sample</Button>
-                </Popover>
-              </ShellIndicator>
-            ) : (
+            <>
+              {mode === 'error' ? (
+                <ShellIndicator tone="danger" label="Sample service down">
+                  <Icon icon={shellIcons.serviceDown} />
+                </ShellIndicator>
+              ) : mode === 'overlay' ? (
+                <ShellIndicator tone="warn">
+                  <Popover
+                    title="Demo source warning"
+                    description="Sample updates are behind."
+                    trigger={
+                      <IconButton
+                        label="Sample source warning"
+                        icon={shellIcons.sourceWarning}
+                        variant="ghost"
+                      />
+                    }
+                  >
+                    <Button onClick={() => setOpen(false)}>
+                      Review sample
+                    </Button>
+                  </Popover>
+                </ShellIndicator>
+              ) : null}
+              <IconButton
+                label="Sample view settings"
+                icon={shellIcons.viewSettings}
+                variant="ghost"
+                disabled
+              />
               <IconButton
                 label="Sample app settings"
                 icon={shellIcons.appSettings}
                 variant="ghost"
                 disabled
               />
-            )
+            </>
           }
         />
         <ViewsRegion
@@ -134,10 +162,10 @@ export function ShellSpecimen({
                   controls={navId}
                   mode={layout}
                   min={200}
-                  max={260}
+                  max={reference ? shellGeometry.column.max : 260}
                   value={columnWidth}
                   onResize={setColumnWidth}
-                  onReset={() => setColumnWidth(210)}
+                  onReset={() => setColumnWidth(initialColumn)}
                 />
               }
             >
@@ -159,18 +187,18 @@ export function ShellSpecimen({
           {live || loading ? (
             <PaneFrame
               stacked={stacked}
-              previewWidth={previewWidth}
+              previewWidth={effectivePreview}
               handle={
                 live && !stacked ? (
                   <Splitter
                     label="Resize sample preview"
                     controls={previewId}
                     mode={mode}
-                    min={96}
-                    max={164}
-                    value={previewWidth}
+                    min={previewMin}
+                    max={previewMax}
+                    value={effectivePreview}
                     onResize={setPreviewWidth}
-                    onReset={() => setPreviewWidth(138)}
+                    onReset={() => setPreviewWidth(undefined)}
                     edge="start"
                   />
                 ) : undefined

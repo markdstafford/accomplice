@@ -393,6 +393,9 @@ test('arrows retain item identity on move, stop at list bounds, then choose next
   expect(selection()).toBeUndefined();
   expect(host.textContent).toContain('No items yet');
   expect(count()?.textContent).toBe('0 total');
+  expect(list()).toBeNull();
+  expect(preview()).toBeNull();
+  expect(document.activeElement).toBe(heading());
 });
 
 test('fixture-off has neither item count nor a scratch heading and no stream', async () => {
@@ -982,6 +985,42 @@ async function showSources(service: Fixture) {
   });
   await click('Sources');
 }
+
+test('a Scratch catch-up does not cancel an in-flight Sources action or leave it pending', async () => {
+  const service = new Fixture();
+  const submitted = deferred<Response>();
+  const source = slackSource();
+  let connected = false;
+  service.sources = (url) => {
+    if (url.pathname.endsWith('/setup')) return json(slackGuide);
+    if (url.pathname.endsWith('/tokens')) return submitted.promise;
+    return json({ sources: connected ? [source] : [] });
+  };
+
+  await mount(service);
+  expect(list()).toBeNull();
+  await showSources(service);
+  await click('Slack');
+  copyPair();
+  await click('Check and save');
+  const dialog = document.querySelector('[role="dialog"]')!;
+  const submission = service.calls.find(({ url }) =>
+    url.pathname.endsWith('/tokens'),
+  )!;
+  expect(button('Check and save').matches(':disabled')).toBe(true);
+  expect(dialog.textContent).toContain('Checking Slack access');
+
+  await send(service, caught(1));
+  expect(list()).not.toBeNull();
+  expect(submission.init.signal?.aborted).toBe(false);
+  connected = true;
+  await act(async () =>
+    submitted.resolve(json({ outcome: 'connected', source })),
+  );
+  expect(dialog.textContent).toContain('Slack access verified.');
+  expect(dialog.textContent).not.toContain('Checking Slack access');
+  expect(button('Disconnect').matches(':disabled')).toBe(false);
+});
 
 test('Slack setup gives three steps, explains permissions, clears the form and shows committed not-started rows', async () => {
   const service = new Fixture();
@@ -1587,6 +1626,23 @@ test('pointer selection and preview derive atomically from the same commit and w
   expect(document.activeElement).toBe(preview());
 });
 
+test('withdrawing every row leaves focus on an unrelated control', async () => {
+  const service = new Fixture();
+  await mount(service);
+  await send(service, caught(1));
+  const settings = toolbarButton('App settings');
+  act(() => settings.focus());
+  await send(service, {
+    type: 'withdrawn',
+    position: 2,
+    itemRefs: [ref('a'), ref('b'), ref('c')],
+    early: true,
+  });
+  expect(host.textContent).toContain('No items yet');
+  expect(list()).toBeNull();
+  expect(document.activeElement).toBe(settings);
+});
+
 test('announces loading immediately, gates decorative skeletons at 200ms, and cancels a fast interval', async () => {
   const service = new Fixture();
   const skeletons = () => host.querySelectorAll('.ac-ui-skeleton');
@@ -1620,6 +1676,33 @@ test('announces loading immediately, gates decorative skeletons at 200ms, and ca
   expect(host.querySelectorAll('[role="status"]')).toHaveLength(1);
   expect(options()).toHaveLength(0);
   expect(heading().textContent).toBe('Accomplice');
+});
+
+test('keeps skeletons mounted when Keychain approval creates the session during one loading interval', async () => {
+  const service = new Fixture();
+  const access = deferred<ConnectionInfo>();
+  service.info.mockReturnValueOnce(access.promise);
+  await mount(service);
+  await tick(250);
+
+  const skeletons = () => [...host.querySelectorAll('.ac-ui-skeleton')];
+  const before = skeletons();
+  expect(before).toHaveLength(6);
+  expect(host.querySelector('[role="status"]')?.textContent).toBe(
+    'Waiting for Keychain access…',
+  );
+
+  await act(async () =>
+    access.resolve({ baseUrl: origin, secret: changedSecret }),
+  );
+  expect(service.streams).toHaveLength(1);
+  expect(host.querySelector('[role="status"]')?.textContent).toBe(
+    'Reconnecting…',
+  );
+  expect(skeletons()).toHaveLength(6);
+  expect(skeletons().every((node, index) => node === before[index])).toBe(true);
+  await send(service, caught(1));
+  expect(skeletons()).toHaveLength(0);
 });
 
 test('Retry from a terminal view error focuses the persistent heading only once', async () => {

@@ -17,6 +17,7 @@ import { themeVariables } from '../tokens/variables.ts';
 import { OverlayScope } from '../index.ts';
 import { ComponentGallery } from './component-gallery.tsx';
 import { PreviewToast } from './preview-toast.tsx';
+import { ShellSpecimen } from './shell-specimen.tsx';
 import '../../styles/components.css';
 import './lab.css';
 
@@ -324,6 +325,29 @@ function revealKeyboardFocus({
     scroller.scrollLeft += control.right + margin - right;
 }
 
+function ShellReference() {
+  const [target, setTarget] = useState<HTMLDivElement | null>(null);
+  return (
+    <details className="ui-lab-shell-reference">
+      <summary>Full-size shell (1280 × 800)</summary>
+      <div data-ui-theme="light" data-ui-density="compact">
+        <div
+          className="ui-lab-shell-reference-scroll"
+          role="region"
+          aria-label="Full-size compact shell"
+          tabIndex={0}
+          onFocus={revealKeyboardFocus}
+        >
+          <OverlayScope target={target}>
+            <ShellSpecimen mode="in-place" scheme="light" reference />
+          </OverlayScope>
+        </div>
+        <div ref={setTarget} />
+      </div>
+    </details>
+  );
+}
+
 export function DesignLab({
   close,
   headingRef,
@@ -442,6 +466,7 @@ export function DesignLab({
           ))}
         </div>
       </div>
+      <ShellReference />
       {schemes.map((scheme, index) => (
         <div
           key={scheme}

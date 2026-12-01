@@ -9,7 +9,7 @@ import {
 } from './contrast.ts';
 import type { Color } from './contrast.ts';
 import { pairings } from './pairings.ts';
-import type { ColorRole, Foreground, Surface } from './pairings.ts';
+import type { ColorRole, DerivedForeground, Surface } from './pairings.ts';
 
 const sourceRoles = [
   'page',
@@ -73,6 +73,7 @@ export function deriveTheme(input: Palette): Theme {
     'ok-tint': blend(p.page, p.ok, 0.08 * tintStrength),
     'warn-tint': blend(p.page, p.warn, 0.08 * tintStrength),
     'danger-tint': blend(p.page, p.danger, 0.08 * tintStrength),
+    'danger-hover': blend(p.page, p.danger, 0.22 * tintStrength),
   });
 
   function resolve(surfaces: Record<Surface, Color>) {
@@ -81,27 +82,28 @@ export function deriveTheme(input: Palette): Theme {
       border: p.border,
       'border-strong': p.borderStrong,
     };
-    const sources: Record<Foreground, Color> = {
+    type ImmediateRole = Exclude<DerivedForeground, 'on-accent'>;
+    const sources: Record<ImmediateRole, Color> = {
       text: p.text,
       'text-muted': p.muted,
       accent: p.accent,
       'accent-text': p.accent,
-      'on-accent': p.page,
       'ok-text': p.ok,
       'warn-text': p.warn,
       'danger-text': p.danger,
       'border-control': p.borderStrong,
       ring: p.accent,
     };
-    // Accent fill resolves before on-accent text. Decorative borders are not checked.
-    for (const foreground of Object.keys(sources) as Foreground[]) {
-      const rows = pairings.filter(
-        (pairing) => pairing.foreground === foreground,
-      );
-      const passes = matcher(
-        rows.map(({ background }) => colors[background]!),
-        rows[0]!.minimum,
-      );
+    // Accent fill resolves before on-accent text. The inverted tooltip uses
+    // the already enforced text-on-bg constraint in reverse.
+    for (const foreground of Object.keys(sources) as ImmediateRole[]) {
+      const constraints = pairings
+        .filter((pairing) => pairing.foreground === foreground)
+        .map(({ background, minimum }) =>
+          matcher([colors[background]!], minimum),
+        );
+      const passes = (color: Color) =>
+        constraints.every((matches) => matches(color));
       const chosen =
         (foreground === 'text-muted'
           ? [...p.mutedTones, p.muted].find(passes)
@@ -109,7 +111,36 @@ export function deriveTheme(input: Palette): Theme {
       if (!chosen) return undefined;
       colors[foreground] = chosen;
     }
-    return colors as Theme['colors'];
+
+    // Step away from the page tone first. Resolve one label for both states:
+    // a label solved for the resting fill alone may leave no hover headroom.
+    const accent = colors.accent!;
+    const ends: readonly Color[] =
+      luminance(accent) < luminance(surfaces.bg)
+        ? ['#000000', '#ffffff']
+        : ['#ffffff', '#000000'];
+    const hoverConstraints = pairings.filter(
+      ({ foreground }) => foreground === 'accent-hover',
+    );
+    const hoverCandidates = [0.24, 0.16, 0.08]
+      .flatMap((step) => ends.map((end) => blend(accent, end, step)))
+      .filter(
+        (color) =>
+          ratio(color, accent) >= 1.12 &&
+          hoverConstraints.every(
+            ({ background, minimum }) =>
+              ratio(color, colors[background]!) >= minimum,
+          ),
+      );
+    for (const hover of [...hoverCandidates, accent]) {
+      const onAccent = nearestPassing(p.page, matcher([accent, hover], 4.5));
+      if (onAccent) {
+        colors['on-accent'] = onAccent;
+        colors['accent-hover'] = hover;
+        return colors as Theme['colors'];
+      }
+    }
+    return undefined;
   }
 
   const colors =

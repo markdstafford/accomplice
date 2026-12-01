@@ -37,13 +37,29 @@ const backgrounds = [
 ] as const;
 const required = {
   text: backgrounds,
+  bg: ['text'],
   'text-muted': backgrounds,
-  'accent-text': ['bg', 'accent-tint', 'accent-tint-strong'],
-  'ok-text': ['bg', 'ok-tint'],
-  'warn-text': ['bg', 'warn-tint'],
-  'danger-text': ['bg', 'danger-tint'],
-  'on-accent': ['accent'],
+  'accent-text': [
+    'bg',
+    'bg-sunken',
+    'bg-deep',
+    'overlay-bg',
+    'accent-tint',
+    'accent-tint-strong',
+  ],
+  'ok-text': ['bg', 'bg-sunken', 'bg-deep', 'overlay-bg', 'ok-tint'],
+  'warn-text': ['bg', 'bg-sunken', 'bg-deep', 'overlay-bg', 'warn-tint'],
+  'danger-text': [
+    'bg',
+    'bg-sunken',
+    'bg-deep',
+    'overlay-bg',
+    'danger-tint',
+    'danger-hover',
+  ],
+  'on-accent': ['accent', 'accent-hover'],
   accent: backgrounds,
+  'accent-hover': backgrounds,
   'border-control': backgrounds,
   ring: backgrounds,
 } as const;
@@ -53,11 +69,26 @@ const expectedPairs = Object.entries(required).flatMap(
     surfaces.map((background) => ({
       foreground: foreground as keyof typeof required,
       background,
-      minimum: ['accent', 'ring', 'border-control'].includes(foreground)
+      minimum: ['accent', 'accent-hover', 'ring', 'border-control'].includes(
+        foreground,
+      )
         ? 3
         : 4.5,
     })),
 );
+
+for (const foreground of [
+  'accent-text',
+  'ok-text',
+  'warn-text',
+  'danger-text',
+] as const) {
+  for (const background of foreground === 'danger-text'
+    ? (['bg', 'bg-sunken', 'bg-deep', 'overlay-bg'] as const)
+    : (['overlay-bg'] as const)) {
+    expectedPairs.push({ foreground, background, minimum: 3 });
+  }
+}
 
 test('the lab inventory covers each required usage and excludes decorative edges', () => {
   expect(pairings).toHaveLength(expectedPairs.length);
@@ -78,12 +109,16 @@ test.each(
   schemes.flatMap((scheme) =>
     accentNames.map((accent) => [scheme, accent] as const),
   ),
-)('%s / %s meets all emitted contrast targets', (scheme, accent) =>
-  check(
-    `${scheme === 'light' ? 'Latte' : 'Macchiato'} / ${accent}`,
-    shippedTheme(scheme, accent),
-  ),
-);
+)('%s / %s meets all emitted contrast targets', (scheme, accent) => {
+  const theme = shippedTheme(scheme, accent);
+  check(`${scheme === 'light' ? 'Latte' : 'Macchiato'} / ${accent}`, theme);
+  expect(
+    contrast(theme.colors.accent, theme.colors['accent-hover']),
+  ).toBeGreaterThanOrEqual(1.12);
+  expect(
+    contrast(theme.colors['danger-tint'], theme.colors['danger-hover']),
+  ).toBeGreaterThanOrEqual(1.12);
+});
 
 const light: Palette = {
   page: '#ffffff',

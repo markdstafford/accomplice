@@ -1,5 +1,80 @@
 # Design system build verification
 
+## Shared component baseline (#48)
+
+### Build and host evidence
+
+- **Pass (orchestrator):** a fresh clone at `f9d8ff6` passed
+  `pnpm install --frozen-lockfile --offline` on Node 26.13.1. That commit installed both Radix
+  toggle primitives and regenerated the lockfile with pnpm; no local reinstall was needed.
+- **Pass (local):** UI, Mac web, and policy build/lint/typecheck passed. So did 50 focused
+  non-browser UI tests, three Mac-host DOM tests, and 39 policy tests. The UI tests include the
+  new hover and overlay contrast pairings, regenerated CSS parity, and the secret remask after
+  disable and re-enable.
+- **Pass (routed-build diagnostic):** 19 browser cases passed across the control, overlay,
+  accessibility, and layout checks. They measured button fills and busy geometry, mark-only
+  choices, joined segments, nav and list alignment, and plain badges against the built styles. The
+  diagnostics also exercised the row's primary/context actions, the icon-triggered action
+  menu, and the invalid field inside the dialog. Common checks still owns the standard
+  loopback run.
+- **Earlier local evidence:** build, lint, and typecheck passed for the UI, Mac, and policy targets.
+  Mac web release guards excluded the lab and shortcut from production and debug-mode assets.
+  The Mac-host DOM test exercised three Escapes and focus return. Before the toggle wrappers
+  changed, the 17 routed-build Chromium tests passed, including the resting and open-overlay axe
+  audits. These were diagnostics, not the CI or native-host checks.
+- **Pending — verified in CI or on a native host by the orchestrator or owner.** The orchestrator
+  checks Common checks (including the standard loopback Playwright/axe suite) and macOS native
+  checks (including Rust) on the PR before merging. The owner's design reviewer checks the
+  standalone URL, `mac:dev` with the service stopped, nested Escape and focus return,
+  and the packaged-build shortcut. These checks have not been rerun in this sandbox.
+
+### Standalone layout evidence
+
+Rounded CSS pixel measurements; offsets are relative to each preview's outer edge.
+
+| Viewport | Density | Light heading / form label / row / card | Dark heading / form label / row / card | Routed-build walkthrough (both previews) |
+| --- | --- | --- | --- | --- |
+| 1280×800 | compact, regular | 16 / 16 / 8 / 8 | 16 / 16 / 8 / 8 | Pass: text aligns, Tab focus is distinct from selection, and menus and toasts are within the viewport. |
+| 900×800 | compact, regular | 16 / 16 / 8 / 8 | 16 / 16 / 8 / 8 | Pass: state text truncates without covering chips or time; Tab order and overlay placement hold. |
+| 680×800 | compact, regular | 16 / 16 / 8 / 8 | 16 / 16 / 8 / 8 | Pass: both previews are reachable without page-wide overflow; controls and their rings come into view, and the menu and toast remain readable with the comparison offset. |
+
+Measurements and screenshots came from the standalone build in Chromium. The first preview
+heading aligns with the toolbar at 16px. The round-2 walkthrough used Tab then Shift+Tab through
+all 219 page stops (107 per preview plus five surrounding stops) at each width and density.
+It found vertically clipped outlines and partly clipped controls in the dark preview at 680px.
+After the fix, the stops reversed in the same order and every specimen's full ring fit. Observed
+primary-button hover and 1px press travel, the selected row's two rings, and readable sample
+menus and toasts in both previews and densities. The real standalone listener, an unaided
+desktop walkthrough of every overlay, and the native checks are **pending CI or owner
+verification**, as described above.
+
+### Component dependency pins
+
+The pins from `c97a2eb` used the 2026-11-17 05:42 UTC cutoff, two weeks before selection.
+Lucide 1.74.0 was published at 06:12 UTC that day, after the cutoff; 1.82.0 was also too recent.
+The two pins added in `f9d8ff6` used the November 17 UTC cutoff and were the newest eligible
+stable releases.
+
+| Direct dependency | Exact pin | Release date (UTC) |
+| --- | --- | --- |
+| `@radix-ui/react-checkbox` | 1.4.1 | 2026-10-12 |
+| `@radix-ui/react-context-menu` | 2.4.1 | 2026-10-12 |
+| `@radix-ui/react-dropdown-menu` | 2.2.1 | 2026-10-12 |
+| `@radix-ui/react-popover` | 1.3.1 | 2026-10-12 |
+| `@radix-ui/react-radio-group` | 1.5.1 | 2026-10-12 |
+| `@radix-ui/react-select` | 2.4.1 | 2026-10-12 |
+| `@radix-ui/react-switch` | 1.4.1 | 2026-10-12 |
+| `@radix-ui/react-toast` | 1.3.1 | 2026-10-12 |
+| `@radix-ui/react-toggle` | 1.2.1 | 2026-10-12 |
+| `@radix-ui/react-toggle-group` | 1.2.1 | 2026-10-12 |
+| `@radix-ui/react-tooltip` | 1.4.1 | 2026-10-12 |
+| `lucide-react` | 1.73.0 | 2026-11-14 |
+
+Dialog 1.3.1 (2026-10-12) reuses the existing workspace pin. Each of these was the newest
+eligible stable version in the cached registry metadata.
+
+## Token library baseline (#47)
+
 ## Local evidence
 
 - The orchestrator verified a fresh clone with `pnpm install --frozen-lockfile --offline` at

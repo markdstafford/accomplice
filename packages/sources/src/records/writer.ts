@@ -13,6 +13,7 @@ import {
   accountInput,
   accountRecord,
   activityInput,
+  type recordVisibility,
   compareTime,
   messageInput,
   messageRecord,
@@ -155,12 +156,14 @@ export function readMessageById(
       .get(),
   );
 }
+const storedMessageRecord = messageRecord.strip();
+
 export function decodeMessage(
   row: typeof sourceMessages.$inferSelect | undefined,
 ) {
   if (!row) return undefined;
   const { placeId, parentId, ...rest } = row;
-  return messageRecord.parse({
+  return storedMessageRecord.parse({
     ...rest,
     place: { sourceId: row.sourceId, identifier: placeId },
     parent:
@@ -307,8 +310,15 @@ export function readWorkItemWithEvidence(
     .where(find(sourceWorkItems, item))
     .get();
   return (
-    row && {
-      record: workItemRecord.parse(row),
+    row &&
+    (!row.visibility ||
+      (row.visibility.viewer === viewer &&
+        (!row.visibility.place ||
+          canReadPlace(db, row.visibility.place, viewer)))) && {
+      record: workItemRecord.parse({
+        ...row,
+        visibility: row.visibility ?? undefined,
+      }),
       evidence: readCurrentEvidence(db, 'work-item', item, viewer),
     }
   );
@@ -321,6 +331,8 @@ type ReferenceTarget = Pick<
 type MessageGroupingChange = {
   removedReferences?: readonly ReferenceTarget[];
   previousAuthor?: RecordIdentity;
+  previousVisibility?: z.infer<typeof recordVisibility> | undefined;
+  previousWorkItem?: RecordIdentity | undefined;
 };
 
 export type RecordProjectionChange =
@@ -348,6 +360,13 @@ export type RecordProjectionChange =
       fact: z.output<typeof evidenceInput>;
     };
 export class CommonRecords {
+  readonly #originalsFetches = new WeakSet<DatabaseTransaction>();
+  markOriginalsFetch(tx: DatabaseTransaction): void {
+    this.#originalsFetches.add(tx);
+  }
+  isOriginalsFetch(tx: DatabaseTransaction): boolean {
+    return this.#originalsFetches.has(tx);
+  }
   readonly #historyPages = new WeakSet<DatabaseTransaction>();
   /** Heavy projections may batch historical messages behind a durable quiet trigger. */
   markHistoryPage(tx: DatabaseTransaction): void {
@@ -673,10 +692,23 @@ export class CommonRecords {
         link: deleted ? null : (msg.link ?? prior?.link ?? null),
         author: deleted ? null : provided(msg.author, prior?.author, null),
         deleted,
+        originalMissing: deleted
+          ? false
+          : (msg.originalMissing ??
+            (authoritative &&
+            (msg.markup !== undefined || msg.attachmentNames !== undefined)
+              ? false
+              : (prior?.originalMissing ?? false))),
         edited:
           msg.sourceVersion.kind === 'edited'
             ? msg.sourceVersion.edited
             : (prior?.edited ?? null),
+        qualifyingPost:
+          (prior?.qualifyingPost ?? false) || !this.isOriginalsFetch(tx),
+        qualifyingEdit:
+          msg.sourceVersion.kind === 'edited' && !this.isOriginalsFetch(tx)
+            ? msg.sourceVersion.edited
+            : (prior?.qualifyingEdit ?? null),
         observation: observation(msg.sourceVersion),
         text: deleted ? null : provided(msg.markup?.text, prior?.text, null),
         mentions: deleted
@@ -836,7 +868,6 @@ export class CommonRecords {
     now: number,
     viewer: string,
   ) {
-    if (equal(prior.reactions, reactions)) return decodeMessage(prior)!;
     const row = {
       ...prior,
       reactions,
@@ -1282,7 +1313,30 @@ export class CommonRecords {
         .where(find(sourcePlaces, place))
         .get();
       if (visible) {
-        this.properties.materialAccessGained(tx, [ref, ...materials]);
+        const matching = (
+          visibility:
+            | typeof sourceActivities.visibility
+            | typeof sourceWorkItems.visibility,
+        ) => sql`
+          json_extract(${visibility}, '$.place.sourceId') = ${place.sourceId} AND
+          json_extract(${visibility}, '$.place.identifier') = ${place.identifier} AND
+          json_extract(${visibility}, '$.viewer') = ${viewer}`;
+        const scopedItems = tx.db
+          .select({ id: sourceWorkItems.id })
+          .from(sourceWorkItems)
+          .where(matching(sourceWorkItems.visibility))
+          .all();
+        const scopedEvents = tx.db
+          .select({ id: sourceActivities.id })
+          .from(sourceActivities)
+          .where(matching(sourceActivities.visibility))
+          .all();
+        this.properties.materialAccessGained(tx, [
+          ref,
+          ...materials,
+          ...scopedItems.map(({ id }) => material('work-item', id)),
+          ...scopedEvents.map(({ id }) => material('activity', id)),
+        ]);
         for (const evidence of materials)
           this.properties.materialChanged(tx, evidence, 1);
         // The permission epoch, not content snapshots, orders loss and regain.
@@ -1331,6 +1385,7 @@ export class CommonRecords {
         return;
       const row = {
         ...next,
+        visibility: next.visibility ?? before?.visibility ?? null,
         affectedSourceId: affected.sourceId,
         affectedIdentifier: affected.identifier,
         id: before?.id ?? randomUUID(),
@@ -1344,7 +1399,14 @@ export class CommonRecords {
         .values(row)
         .onConflictDoUpdate({ target: sourceActivities.id, set: row })
         .run();
-      const place = next.affectedKind === 'place' ? affected : undefined;
+      const place =
+        next.affectedKind === 'place' ? affected : row.visibility?.place;
+      if (
+        changed &&
+        before?.visibility &&
+        !equal(row.visibility, before.visibility)
+      )
+        this.properties.materialAccessLost(tx, [material('activity', row.id)]);
       if (changed)
         this.#publish(
           tx,
@@ -1354,7 +1416,19 @@ export class CommonRecords {
           before ? 'edited' : 'new',
           now,
           place,
-          !place || canReadPlace(tx.db, place, viewer),
+          (!row.visibility || row.visibility.viewer === viewer) &&
+            (!place || canReadPlace(tx.db, place, viewer)),
+          false,
+          {
+            previousVisibility: before?.visibility ?? undefined,
+            previousWorkItem:
+              before?.affectedKind === 'work-item'
+                ? {
+                    sourceId: before.affectedSourceId,
+                    identifier: before.affectedIdentifier,
+                  }
+                : undefined,
+          },
         );
     });
   }
@@ -1378,6 +1452,7 @@ export class CommonRecords {
         return;
       const row = {
         ...next,
+        visibility: next.visibility ?? before?.visibility ?? null,
         id: before?.id ?? randomUUID(),
         materialVersion: before?.materialVersion ?? 0,
       };
@@ -1389,6 +1464,12 @@ export class CommonRecords {
         .values(row)
         .onConflictDoUpdate({ target: sourceWorkItems.id, set: row })
         .run();
+      if (
+        changed &&
+        before?.visibility &&
+        !equal(row.visibility, before.visibility)
+      )
+        this.properties.materialAccessLost(tx, [material('work-item', row.id)]);
       if (changed)
         this.#publish(
           tx,
@@ -1397,6 +1478,11 @@ export class CommonRecords {
           row.title,
           before ? 'edited' : 'new',
           now,
+          row.visibility?.place,
+          !row.visibility?.place ||
+            canReadPlace(tx.db, row.visibility.place, row.visibility.viewer),
+          false,
+          { previousVisibility: before?.visibility ?? undefined },
         );
     });
   }
@@ -1464,6 +1550,16 @@ export class CommonRecords {
         })
         .run();
       if (next.assertion.state === 'asserted') {
+        if (
+          next.assertion.value.kind === 'conversation-about-work-item' ||
+          next.assertion.value.kind === 'expected-original'
+        )
+          this.properties.bindSourceMaterial(
+            tx,
+            evidenceMaterial(id),
+            next.sourceId,
+            next.visibility.place ? placeMaterial(next.visibility.place) : null,
+          );
         this.properties.materialChanged(tx, evidenceMaterial(id), 1);
         if (
           !next.visibility.place ||

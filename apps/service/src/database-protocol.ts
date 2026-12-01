@@ -1,3 +1,4 @@
+import type { ConversationSelector } from '@accomplice/contract';
 import type {
   LiveCommand,
   LiveResult,
@@ -7,6 +8,9 @@ import type { ParticipantAction } from './participant-http.js';
 import type { MessagePort } from 'node:worker_threads';
 import type {
   accountInput,
+  activityInput,
+  workItemInput,
+  evidenceInput,
   messageInput,
   OriginalsRequest,
   OriginalsResult,
@@ -120,6 +124,17 @@ export type ConversationFixture =
       access?: z.input<typeof placeAccessInput>[];
       places?: z.input<typeof placeInput>[];
       messages?: z.input<typeof messageInput>[];
+      workItems?: z.input<typeof workItemInput>[];
+      activities?: z.input<typeof activityInput>[];
+      evidence?: z.input<typeof evidenceInput>[];
+      reactions?: {
+        message: { sourceId: string; identifier: string };
+        name: string;
+        user: string;
+        revision: string;
+        sequence: number;
+        present: boolean;
+      }[];
     }
   | { kind: 'after-outcome'; conversationId: string; messages: string[] }
   | { kind: 'merge'; left: string; right: string; proof: string }
@@ -136,7 +151,11 @@ export type Operation =
   | { op: 'slack_live'; command: LiveCommand }
   | { op: 'slack_test_fault'; fault: SlackTestFault; enabled: boolean }
   | { op: 'conversation_clock'; ms: number }
-  | { op: 'conversation_read'; address: string; generated: boolean }
+  | {
+      op: 'conversation_read';
+      address: string;
+      selector?: ConversationSelector;
+    }
   | { op: 'conversation_fixture'; command: ConversationFixture }
   | { op: 'participant_list'; after: string; limit: number }
   | { op: 'participant_detail'; id: string }

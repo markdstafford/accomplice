@@ -1,9 +1,12 @@
+import { and, eq } from 'drizzle-orm';
 import {
   canReadPlace,
   compareTime,
   originalsRequest,
   projectHealth,
   readMessageById,
+  sourceMessages,
+  type ExactOriginals,
   placeAccessEvidence,
   readMessagePlace,
   readSlackSource,
@@ -74,6 +77,117 @@ export class SlackConnector implements SourceConnector {
         : null;
     });
   }
+  fetchExactOriginal: ExactOriginals = async (
+    { place, nativeId },
+    stillNeeded,
+    work,
+  ) => {
+    const database = this.scan.session.database;
+    const prefix = place.identifier + '/';
+    const timestamp = nativeId.slice(prefix.length);
+    const result = (
+      status: 'deleted' | 'not_visible' | 'unavailable',
+    ): OriginalsResult => ({
+      status: 'partial',
+      originals: [{ status, id: nativeId }],
+      limits: [],
+    });
+    if (
+      !nativeId.startsWith(prefix) ||
+      !slackId.safeParse(place.identifier).success ||
+      !/^(?:0|[1-9]\d{0,12})\.\d{1,12}$/.test(timestamp)
+    )
+      return result('unavailable');
+    const prepared = database.readCommitted((db) => {
+      const active = this.scan.session.binding(db);
+      if (!active || active.record.id !== place.sourceId || !stillNeeded(db))
+        return;
+      const access = placeAccessEvidence(
+        db,
+        place,
+        active.record.identity.slackUserId,
+      );
+      if (!access?.visible) return { denied: true } as const;
+      if (!slackAccessOpen(db, place.sourceId, this.scan.session.now())) return;
+      const stored = db
+        .select()
+        .from(sourceMessages)
+        .where(
+          and(
+            eq(sourceMessages.sourceId, place.sourceId),
+            eq(sourceMessages.identifier, nativeId),
+          ),
+        )
+        .get();
+      return {
+        binding: {
+          ...active,
+          placeEpochs: new Map([[place.identifier, access.epoch]]),
+        },
+        stored,
+      };
+    });
+    if (!prepared) return result('unavailable');
+    if ('denied' in prepared) return result('not_visible');
+    if (prepared.stored?.sourceVersion.kind === 'deleted')
+      return result('deleted');
+    const { binding } = prepared;
+    let id: string | undefined;
+    const parent = prepared.stored?.parentId?.slice(prefix.length);
+    const fetched = await this.#traverse(
+      binding,
+      place,
+      parent
+        ? {
+            method: 'conversations.replies',
+            channel: place.identifier,
+            ts: parent,
+            at: timestamp,
+            cursor: '',
+          }
+        : {
+            method: 'conversations.history',
+            channel: place.identifier,
+            oldest: timestamp,
+            latest: timestamp,
+            cursor: '',
+          },
+      (page, sequence) => {
+        for (const key of this.#write(
+          binding,
+          place,
+          page,
+          sequence,
+          (value) => value === timestamp,
+          undefined,
+          stillNeeded,
+        ).keys())
+          id = key;
+      },
+      stillNeeded,
+      work,
+    );
+    if (fetched.kind === 'retryable') return retryable(fetched);
+    return database.readCommitted((db): OriginalsResult => {
+      if (
+        placeAccessEvidence(db, place, binding.record.identity.slackUserId)
+          ?.visible === false
+      )
+        return result('not_visible');
+      if (!this.#access(db, binding, place)) return result('unavailable');
+      const message = id && readMessageById(db, place.sourceId, id);
+      if (!message) return result('unavailable');
+      if (message.sourceVersion.kind === 'deleted') return result('deleted');
+      return message.deleted
+        ? result('unavailable')
+        : {
+            status: 'complete',
+            originals: [{ status: 'recovered', message }],
+            limits: [],
+          };
+    });
+  };
+
   async fetchOriginals(input: OriginalsRequest): Promise<OriginalsResult> {
     const request = originalsRequest.parse(input);
     const db = this.scan.session.database;
@@ -308,6 +422,7 @@ export class SlackConnector implements SourceConnector {
     sequence: number,
     filter: (ts: string) => boolean = () => true,
     onThread?: (root: string) => void,
+    stillNeeded?: (db: ReadDatabase) => boolean,
   ) {
     const ctx = {
       sourceId: place.sourceId,
@@ -317,7 +432,12 @@ export class SlackConnector implements SourceConnector {
     return this.scan.session.database.transaction((tx) => {
       const ids = new Map<string, string>();
       const bots = new Set<string>();
-      if (!this.#access(tx.db, binding, place)) return ids;
+      if (
+        !this.#access(tx.db, binding, place) ||
+        (stillNeeded && !stillNeeded(tx.db))
+      )
+        return ids;
+      this.scan.records.markOriginalsFetch(tx);
       for (const raw of page.rows) {
         const mapped = mapMessage(ctx, place.identifier, raw);
         if (!filter(mapped.timestamp)) continue;
@@ -352,21 +472,29 @@ export class SlackConnector implements SourceConnector {
       { method: 'conversations.history' | 'conversations.replies' }
     >,
     observe: Observe,
+    stillNeeded?: (db: ReadDatabase) => boolean,
+    work?: Parameters<ExactOriginals>[2],
   ): Promise<Traverse> {
     let limited = false;
     let reset = false;
     const seen = new Set<string>();
     const deadline = AbortSignal.timeout(5 * 60_000);
-    const stop = this.shutdown
-      ? AbortSignal.any([deadline, this.shutdown])
-      : deadline;
+    const stop = AbortSignal.any([
+      deadline,
+      ...(this.shutdown ? [this.shutdown] : []),
+      ...(work ? [work.signal] : []),
+    ]);
     try {
       for (;;) {
         const result = await this.scan.session.read(
-          (key, fn) => this.scan.jobs.callDestination(key, stop, fn),
+          (key, fn) =>
+            work
+              ? work.call(key, (signal) => fn(AbortSignal.any([signal, stop])))
+              : this.scan.jobs.callDestination(key, stop, fn),
           binding,
           request,
-          (db) => this.#access(db, binding, place),
+          (db) =>
+            this.#access(db, binding, place) && (stillNeeded?.(db) ?? true),
         );
         if (result.kind === 'blocked') return { kind: 'restricted' };
         if (result.kind === 'wait')

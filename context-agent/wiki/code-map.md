@@ -500,3 +500,23 @@ Initial Slack message pages mark their transaction in `CommonRecords`. Placement
 records the marker in its history delta; the debounced `conversations.refresh`
 job and foreground replay reconcile generated work from that suffix. The separate
 `conversations.grouping.refresh` job handles grouping unit discovery and vectors.
+
+## Conversation lifecycle
+
+- `packages/lifecycle/src/lifecycle.ts` owns writer reconciliation and the evidence, inactivity,
+  and bounded seed jobs. `source-changes.ts` identifies rows touched by CommonRecords changes.
+  `inputs.ts` admits current support; `outcome-job.ts` captures and publishes fenced model work
+  using the bounded `recipe.ts` prompt. `projection.ts` maps readable Properties slots to detail. `status.ts`, `state.ts`, and
+  `eligibility.ts` are pure rules; eligibility is not called by production.
+- Conversations `visibility/replay.ts` reports visible cohort moves separately from ordinary
+  membership changes. `conversations.ts` delivers resulting row keys, not saved aliases. Service
+  composition feeds admitted terminal-status messages into grouping and runs inference through
+  the AI broker's existing `outcome-evidence` route.
+- Properties owns the structured evidence slot, its accepted sequence, and exact rule dependencies.
+  The structured kind has no search or view operations. Lifecycle's migration 0019 adds topology
+  and event-delivery bookkeeping, the missing-original ledger, scoped work-item support, and
+  CommonRecords edit timing. `fidelity/` joins the ledger to current row-local evidence. The Slack
+  connector owns exact-identity lookup and accepted source-version precedence.
+- The detail selector in `packages/contract/src/conversations.ts` drives the SDK and
+  `apps/service/src/conversation-http.ts`; ordinary and generated reads keep their strict shapes.
+  See [lifecycle operations and tests](lifecycle.md).

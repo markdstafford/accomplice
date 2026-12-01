@@ -3,6 +3,7 @@ export {
   Conversations,
   ConversationUnavailable,
   type ConversationScope,
+  type ConversationProjectionObserver,
 } from './conversations.js';
 export { registerConversationTuning, defaultGaps } from './tuning.js';
 export { InvalidConversationOperation } from './identity/proof.js';
@@ -25,3 +26,17 @@ export {
 } from './grouping/evaluation.js';
 export type { GeneratedOptions } from './generated/jobs.js';
 export { conversationOutputBudget } from './generated/recipe.js';
+
+export {
+  rowItemId,
+  rowMaterial,
+  type AuthorLookup,
+} from './visibility/properties.js';
+export {
+  conversationProjectedRows,
+  conversationProjectedMembers,
+  conversationMembership,
+} from './schema/conversations.js';
+
+export { captureProof } from './identity/proof.js';
+export { componentOf } from './identity/grouping.js';

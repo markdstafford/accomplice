@@ -31,7 +31,7 @@ export function conversationFixtureClock() {
   return {
     clock,
     advance(ms: number) {
-      if (!Number.isSafeInteger(ms) || ms < 0 || ms > 600_000)
+      if (!Number.isSafeInteger(ms) || ms < 0 || ms > 31 * 86_400_000)
         throw new TypeError('Invalid fixture clock advance');
       offset += ms;
       for (const arm of active) arm();

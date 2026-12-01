@@ -7,7 +7,9 @@ const text = z.string().min(1);
 const sourceTime = z.string().regex(/^(?:0|[1-9]\d{0,12})\.\d{1,12}$/);
 export const conversationParams = z.strictObject({ address });
 export const conversationQuery = z.strictObject({
-  properties: z.literal('generated').optional(),
+  properties: z
+    .enum(['generated', 'lifecycle', 'generated,lifecycle'])
+    .optional(),
 });
 
 const evidence = z.strictObject({
@@ -137,6 +139,67 @@ const generatedProperties = ruleProperties.extend({
   ]),
 });
 
+export type ConversationSelector = z.infer<
+  typeof conversationQuery
+>['properties'];
+const lifecycleProvenance = z.strictObject({
+  origin: z.literal('rule'),
+  ruleId: text,
+  ruleVersion: time,
+  computedAt: time,
+  valueVersion: time,
+});
+const lifecycleFreshness = {
+  provenance: lifecycleProvenance,
+  stale: z.boolean(),
+};
+const lifecycleSet = <T extends z.ZodType>(value: T) =>
+  z.strictObject({ state: z.literal('set'), value, ...lifecycleFreshness });
+const lifecycleProperties = {
+  outcomeStatus: z.discriminatedUnion('state', [
+    pending,
+    lifecycleSet(z.enum(['unachieved', 'achieved', 'abandoned'])).extend({
+      explanation: z.strictObject({
+        evidenceVersion: time,
+        reason: text.max(500),
+        witnesses: z
+          .array(
+            z.strictObject({
+              kind: z.enum(['message', 'activity']),
+              id: messageId,
+            }),
+          )
+          .max(8),
+      }),
+    }),
+  ]),
+  lifecycleState: z.discriminatedUnion('state', [
+    pending,
+    lifecycleSet(z.enum(['active', 'inactive', 'complete'])),
+  ]),
+  lastQualifyingActivityAt: z.discriminatedUnion('state', [
+    pending,
+    lifecycleSet(time),
+    z.strictObject({ state: z.literal('empty'), ...lifecycleFreshness }),
+  ]),
+  fidelity: z
+    .union([
+      pending,
+      lifecycleSet(z.enum(['full', 'summarized'])),
+      lifecycleSet(z.literal('partial')).extend({
+        missingOriginals: z
+          .array(
+            z.strictObject({
+              id: text,
+              reason: z.enum(['deleted', 'not_visible', 'unknown']),
+            }),
+          )
+          .min(1),
+      }),
+    ])
+    .optional(),
+};
+
 const row = z
   .strictObject({
     address,
@@ -178,9 +241,44 @@ export const conversationGeneratedResponse = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('row'), row: generatedRow }),
   choices,
 ]);
-/** Either row is possible in the catalog; the request selects the strict decoder. */
+const lifecycleRow = row.safeExtend({
+  properties: ruleProperties.extend(lifecycleProperties),
+});
+const combinedRow = row.safeExtend({
+  properties: generatedProperties.extend(lifecycleProperties),
+});
+export const conversationLifecycleResponse = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('row'), row: lifecycleRow }),
+  choices,
+]);
+export const conversationCombinedResponse = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('row'), row: combinedRow }),
+  choices,
+]);
+export function conversationResponseFor(selector: ConversationSelector) {
+  switch (selector) {
+    case 'generated':
+      return conversationGeneratedResponse;
+    case 'lifecycle':
+      return conversationLifecycleResponse;
+    case 'generated,lifecycle':
+      return conversationCombinedResponse;
+    default:
+      return conversationResponse;
+  }
+}
+export type ConversationLifecycleResponse = z.infer<
+  typeof conversationLifecycleResponse
+>;
+export type ConversationCombinedResponse = z.infer<
+  typeof conversationCombinedResponse
+>;
+/** The request selects one strict decoder from this OpenAPI catalog. */
 export const conversationCatalogResponse = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('row'), row: z.union([row, generatedRow]) }),
+  z.strictObject({
+    kind: z.literal('row'),
+    row: z.union([row, generatedRow, lifecycleRow, combinedRow]),
+  }),
   choices,
 ]);
 export const conversationNotFound = z.strictObject({

@@ -58,9 +58,14 @@ export type ModelTurn =
   | { kind: 'pair'; left: ShownMessage[]; right: ShownMessage[] }
   | { kind: 'split'; messages: ShownMessage[] };
 
+export type OutcomeTurn = {
+  entries: (ShownMessage & { kind: 'message' | 'activity'; at: number })[];
+};
+
 export function groupingTransport(
   decide: (turn: ModelTurn) => unknown | Promise<unknown>,
   vector?: (text: string) => number[],
+  outcome?: (turn: OutcomeTurn) => unknown | Promise<unknown>,
 ): AiFetch {
   return async (request, init) => {
     const url = new URL(
@@ -83,6 +88,34 @@ export function groupingTransport(
     if (!url.pathname.endsWith('/chat/completions'))
       throw new Error('Unexpected grouping fixture endpoint');
     const prompt = body.messages.find(({ role }) => role === 'user')!.content;
+    const reply = (content: unknown) =>
+      Response.json({
+        choices: [
+          {
+            finish_reason: 'stop',
+            message: { content: JSON.stringify(content) },
+          },
+        ],
+        usage: { prompt_tokens: 12, completion_tokens: 4 },
+      });
+    if (prompt.startsWith('Evaluate the latest evidence'))
+      return reply(
+        outcome
+          ? await outcome(JSON.parse(prompt.split('\n').at(-1)!))
+          : {
+              verdict: 'unsettled',
+              witnesses: [],
+              reason: 'No confirmation',
+            },
+      );
+    if (prompt.startsWith('Conversation task conversation-properties'))
+      return reply({
+        title: 'Fixture',
+        state: 'Open',
+        outcome: null,
+        mover: [],
+        progress: null,
+      });
     let turn: ModelTurn;
     if (prompt.startsWith('grouping-pair:v1')) {
       const messages = (lines: string) =>
@@ -100,15 +133,7 @@ export function groupingTransport(
         ) as ShownMessage[],
       };
     } else throw new Error('Unexpected grouping fixture prompt');
-    return Response.json({
-      choices: [
-        {
-          finish_reason: 'stop',
-          message: { content: JSON.stringify(await decide(turn)) },
-        },
-      ],
-      usage: { prompt_tokens: 12, completion_tokens: 4 },
-    });
+    return reply(await decide(turn));
   };
 }
 

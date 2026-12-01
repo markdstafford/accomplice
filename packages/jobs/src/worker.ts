@@ -125,7 +125,10 @@ export class Jobs {
     this.#destinations.ensure(name, limits);
   }
   ownsAttempt(tx: DatabaseTransaction, identity: JobContext['job']): boolean {
-    const row = this.#queue.get(tx, identity.id);
+    return this.isCurrentAttempt(tx.db, identity);
+  }
+  isCurrentAttempt(db: ReadDatabase, identity: JobContext['job']): boolean {
+    const row = this.#queue.readJob(db, identity.id);
     return (
       row?.state === 'running' &&
       row.key === identity.key &&
@@ -192,6 +195,12 @@ export class Jobs {
       this.#clock.now(),
       Math.min(at, pending?.runAfter ?? at),
     );
+  }
+  /** Move an unclaimed deadline in either direction. Running work rereads its basis. */
+  replaceDeadline(tx: DatabaseTransaction, input: Enqueue, at: number): number {
+    if (!Number.isSafeInteger(at) || at < 0)
+      throw new TypeError('Invalid schedule time');
+    return this.#queue.enqueue(tx, input, this.#clock.now(), at);
   }
   callDestination<T>(
     name: string,

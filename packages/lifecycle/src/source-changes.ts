@@ -25,6 +25,7 @@ export function sourceChanged(
     seed(tx: DatabaseTransaction): void;
     refresh(tx: DatabaseTransaction, live: Binding, address: string): void;
     fidelity(tx: DatabaseTransaction, live: Binding, address: string): void;
+    activity(tx: DatabaseTransaction, live: Binding, address: string): void;
   },
 ) {
   if (change.kind === 'history-finished') {
@@ -45,6 +46,16 @@ export function sourceChanged(
         else actions.fidelity(tx, live, address);
     });
   };
+  if (change.kind === 'reaction-clock') {
+    database.beforeCommit(tx, () => {
+      const current = binding(db);
+      if (current?.sourceId !== live.sourceId || current.viewer !== live.viewer)
+        return;
+      for (const address of anchorRows(db, live.viewer, [change.message]))
+        actions.activity(tx, live, address);
+    });
+    return;
+  }
   if (change.kind === 'message') {
     const message = db
       .select()

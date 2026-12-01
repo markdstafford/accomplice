@@ -14,6 +14,9 @@ and authorization fences; use the missing-original ledger only for fetch disposi
 - An expected original can be known through a readable reference without permission to read
   the target. Keeping fetch dispositions separate makes access withdrawal independent of recovery.
 - Event-deduplication markers are not a second read path for lifecycle properties.
+- Live and seed evidence refreshes share a background key per row. One key preserves the debounce
+  window and publication sequence without putting post-import evidence ahead of other background
+  work (directory and embeddings).
 
 **Constraints:** Apply changes in the writer transaction; fence asynchronous model and recovery
 results at publication as well as admission. Use Jobs' replaceable deadlines for inactivity and

@@ -239,6 +239,9 @@ export class Lifecycle implements ConversationProjectionObserver {
         seed: (tx) => this.seed(tx),
         refresh: (tx, live, address) => this.#refresh(tx, live, address, true),
         fidelity: (tx, live, address) => this.#fidelity(tx, live, address),
+        activity: (tx, live, address) => {
+          if (this.#activity(tx, live, address)) this.#evaluate(tx, address);
+        },
       }),
     );
   }
@@ -375,10 +378,18 @@ export class Lifecycle implements ConversationProjectionObserver {
       refs[1]!,
       changed ? version + 1 : Math.max(1, version),
     );
+    if (!this.#activity(tx, live, address)) return;
+    this.#fidelity(tx, live, address);
+    this.#evaluate(tx, address);
+    if (changed) this.#enqueue(tx, address);
+  }
+
+  #activity(tx: DatabaseTransaction, live: Binding, address: string) {
+    const itemRef = item(address);
     const basis = permitted(
       tx,
       this.properties,
-      refs[0]!,
+      rowMaterial(itemRef.itemId),
       sourceRef(live.sourceId),
     );
     if (!basis) return;
@@ -399,9 +410,7 @@ export class Lifecycle implements ConversationProjectionObserver {
         support: unique([...basis, ...activitySupport]),
       },
     });
-    this.#fidelity(tx, live, address);
-    this.#evaluate(tx, address);
-    if (changed) this.#enqueue(tx, address);
+    return true;
   }
 
   #fidelity(tx: DatabaseTransaction, live: Binding, address: string) {

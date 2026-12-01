@@ -80,7 +80,9 @@ export function registerOutcomeJob(
     type: refresh,
     payload,
     keyFor: ({ address }) => work(refresh, address).key,
-    priorityClass: 'normal',
+    // Seed and live triggers share one key and one debounce window. Bulk
+    // catch-up must not drain all of its calls before other background work.
+    priorityClass: 'background',
     debounceMs: lifecycleDefaults.pauseMs,
     maxWaitMs: lifecycleDefaults.maxWaitMs,
     timing: (db) => evidenceTiming(config, db),

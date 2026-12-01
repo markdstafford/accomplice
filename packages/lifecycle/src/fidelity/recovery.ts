@@ -8,6 +8,7 @@ import {
   slackAccessOpen,
   sourceMessages,
   type ExactOriginals,
+  type ExactOriginalResult,
   type OriginalsResult,
 } from '@accomplice/sources';
 import type {
@@ -20,7 +21,11 @@ import {
   recordOf,
   type OriginalTarget,
 } from './inventory.js';
-import { recoveryDisposition, type MissingReason } from './disposition.js';
+import {
+  initialRetryMs,
+  recoveryDisposition,
+  type MissingReason,
+} from './disposition.js';
 import { missingOriginals as ledger } from '../schema/lifecycle.js';
 import {
   anchorRows,
@@ -127,7 +132,7 @@ export class Recovery {
             return;
           const place = { sourceId: row.sourceId, identifier: row.placeId };
           const access = placeAccessEvidence(db, place, row.viewer);
-          if (!access?.visible) return;
+          if (access?.visible === false) return;
           const needs = originalOwners(db, binding.viewer, row).flatMap(
             (address) => {
               const entry = this.inventory(tx, binding, address).find(
@@ -141,7 +146,7 @@ export class Recovery {
           return {
             row,
             place,
-            epoch: access.epoch,
+            epoch: access?.epoch ?? null,
             version: record?.materialVersion,
             needs,
           };
@@ -165,8 +170,9 @@ export class Recovery {
           return (
             current?.sourceId === row.sourceId &&
             current.viewer === row.viewer &&
-            access?.visible === true &&
-            access.epoch === epoch &&
+            (epoch === null
+              ? !access
+              : access?.visible === true && access.epoch === epoch) &&
             live?.reason === 'unknown' &&
             live.attempts === row.attempts &&
             needs.some(
@@ -185,57 +191,74 @@ export class Recovery {
           recordOf(db, row)?.materialVersion === version;
         if (!job.read((db) => slackAccessOpen(db, row.sourceId)))
           return blocked(sourceHold(row.sourceId));
+        const guards = {
+          accessIntact,
+          notSuperseded: () => true,
+          inputsUnchanged: () => true,
+        };
+        if (epoch === null) {
+          // Recheck an unresolved ACL, but never ask the connector for content
+          // or spend its fetch-attempt budget without a current grant.
+          job.commitIfCurrent(guards, (tx) => {
+            const retryAt = now() + initialRetryMs;
+            tx.db
+              .update(ledger)
+              .set({ retryAt })
+              .where(eq(ledger.key, key))
+              .run();
+            jobs.replaceDeadline(tx, input(key), retryAt);
+          });
+          return;
+        }
         const started = now();
-        let result: OriginalsResult;
+        let result: ExactOriginalResult;
         try {
-          result = exactResult(
-            await fetch({ place, nativeId: row.nativeId }, stillNeeded, job),
-            row,
+          result = await fetch(
+            { place, nativeId: row.nativeId },
+            stillNeeded,
+            job,
           );
         } catch {
           result = { status: 'retryable' } as const;
         }
-        const publication = job.commitIfCurrent(
-          {
-            accessIntact,
-            notSuperseded: () => true,
-            inputsUnchanged: () => true,
-          },
-          (tx) => {
-            const record = recordOf(tx.db, row);
-            const disposition =
-              record?.sourceVersion.kind === 'deleted'
-                ? ({ reason: 'deleted', retryAt: null } as const)
-                : recoveryDisposition(result, row.attempts, now());
-            if (report) {
-              const elapsed = Math.max(0, now() - started);
-              database.afterCommit(tx, () =>
-                report(disposition.reason, elapsed),
-              );
-            }
-            if (
-              disposition.reason === 'recovered' ||
-              (record &&
-                !record.deleted &&
-                !record.originalMissing &&
-                disposition.reason !== 'deleted')
-            ) {
-              tx.db.delete(ledger).where(eq(ledger.key, key)).run();
-            } else {
-              tx.db
-                .update(ledger)
-                .set({ ...disposition, attempts: row.attempts + 1 })
-                .where(eq(ledger.key, key))
-                .run();
-              if (disposition.retryAt !== null)
-                jobs.replaceDeadline(tx, input(key), disposition.retryAt);
-            }
-            const live = this.binding(tx.db);
-            if (live)
-              for (const address of originalOwners(tx.db, live.viewer, row))
-                refresh(tx, address);
-          },
-        );
+        if (
+          result.status === 'held' ||
+          !job.read((db) => slackAccessOpen(db, row.sourceId))
+        )
+          return blocked(sourceHold(row.sourceId));
+        const observed = exactResult(result, row);
+        const publication = job.commitIfCurrent(guards, (tx) => {
+          const record = recordOf(tx.db, row);
+          const disposition =
+            record?.sourceVersion.kind === 'deleted'
+              ? ({ reason: 'deleted', retryAt: null } as const)
+              : recoveryDisposition(observed, row.attempts, now());
+          if (report) {
+            const elapsed = Math.max(0, now() - started);
+            database.afterCommit(tx, () => report(disposition.reason, elapsed));
+          }
+          if (
+            disposition.reason === 'recovered' ||
+            (record &&
+              !record.deleted &&
+              !record.originalMissing &&
+              disposition.reason !== 'deleted')
+          ) {
+            tx.db.delete(ledger).where(eq(ledger.key, key)).run();
+          } else {
+            tx.db
+              .update(ledger)
+              .set({ ...disposition, attempts: row.attempts + 1 })
+              .where(eq(ledger.key, key))
+              .run();
+            if (disposition.retryAt !== null)
+              jobs.replaceDeadline(tx, input(key), disposition.retryAt);
+          }
+          const live = this.binding(tx.db);
+          if (live)
+            for (const address of originalOwners(tx.db, live.viewer, row))
+              refresh(tx, address);
+        });
         if (publication === 'rejected-access')
           database.transaction((tx) => {
             // An address or permission basis can change while the old attempt runs.
@@ -264,7 +287,11 @@ export class Recovery {
     for (const entry of inventory) {
       const { target, key, reason, ledger: prior, epoch } = entry;
       const retryAt =
-        reason === 'unknown' ? (prior?.retryAt ?? this.now()) : null;
+        reason === 'unknown'
+          ? prior?.epoch === epoch
+            ? (prior.retryAt ?? this.now())
+            : this.now()
+          : null;
       const row = {
         ...target,
         viewer: binding.viewer,
@@ -282,8 +309,7 @@ export class Recovery {
           set: { reason, retryAt, epoch },
         })
         .run();
-      if (reason !== 'unknown' || !entry.allowed)
-        this.jobs.retireUnclaimed(tx, input(key).key);
+      if (reason !== 'unknown') this.jobs.retireUnclaimed(tx, input(key).key);
       else if (
         retryAt !== null &&
         (!this.jobs.hasObligation(tx, input(key).key) || prior?.epoch !== epoch)

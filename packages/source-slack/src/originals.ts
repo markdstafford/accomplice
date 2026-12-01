@@ -7,6 +7,7 @@ import {
   readMessageById,
   sourceMessages,
   type ExactOriginals,
+  type ExactOriginalResult,
   placeAccessEvidence,
   readMessagePlace,
   readSlackSource,
@@ -107,8 +108,10 @@ export class SlackConnector implements SourceConnector {
         place,
         active.record.identity.slackUserId,
       );
-      if (!access?.visible) return { denied: true } as const;
-      if (!slackAccessOpen(db, place.sourceId, this.scan.session.now())) return;
+      if (access?.visible === false) return { denied: true } as const;
+      if (!slackAccessOpen(db, place.sourceId, this.scan.session.now()))
+        return { held: true } as const;
+      if (!access) return;
       const stored = db
         .select()
         .from(sourceMessages)
@@ -129,6 +132,7 @@ export class SlackConnector implements SourceConnector {
     });
     if (!prepared) return result('unavailable');
     if ('denied' in prepared) return result('not_visible');
+    if ('held' in prepared) return { status: 'held' };
     if (prepared.stored?.sourceVersion.kind === 'deleted')
       return result('deleted');
     const { binding } = prepared;
@@ -167,14 +171,24 @@ export class SlackConnector implements SourceConnector {
       stillNeeded,
       work,
     );
-    if (fetched.kind === 'retryable') return retryable(fetched);
-    return database.readCommitted((db): OriginalsResult => {
+    return database.readCommitted((db): ExactOriginalResult => {
       if (
         placeAccessEvidence(db, place, binding.record.identity.slackUserId)
           ?.visible === false
       )
         return result('not_visible');
+      const current = this.scan.session.binding(db);
+      if (
+        current?.record.id === place.sourceId &&
+        current.slot === binding.slot &&
+        current.record.identity.slackUserId ===
+          binding.record.identity.slackUserId &&
+        (!slackAccessOpen(db, place.sourceId, this.scan.session.now()) ||
+          current.accessGeneration !== binding.accessGeneration)
+      )
+        return { status: 'held' };
       if (!this.#access(db, binding, place)) return result('unavailable');
+      if (fetched.kind === 'retryable') return retryable(fetched);
       const message = id && readMessageById(db, place.sourceId, id);
       if (!message) return result('unavailable');
       if (message.sourceVersion.kind === 'deleted') return result('deleted');

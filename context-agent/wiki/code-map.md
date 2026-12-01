@@ -505,7 +505,7 @@ job and foreground replay reconcile generated work from that suffix. The separat
 
 - `packages/lifecycle/src/lifecycle.ts` owns writer reconciliation and the evidence, inactivity,
   and bounded seed jobs. `source-changes.ts` identifies rows touched by CommonRecords changes.
-  `inputs.ts` admits current support; `outcome-job.ts` captures and publishes fenced model work
+  `inputs.ts` admits current support; `outcome-job.ts` publishes fenced background model work
   using the bounded `recipe.ts` prompt. `projection.ts` maps readable Properties slots to detail. `status.ts`, `state.ts`, and
   `eligibility.ts` are pure rules; eligibility is not called by production.
 - Conversations `visibility/replay.ts` reports visible cohort moves separately from ordinary

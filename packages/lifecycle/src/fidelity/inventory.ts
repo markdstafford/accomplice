@@ -166,11 +166,11 @@ export function missingInventory(
     const reason: MissingReason | undefined =
       record?.sourceVersion.kind === 'deleted' || ledger?.reason === 'deleted'
         ? 'deleted'
-        : !allowed
+        : access?.visible === false
           ? 'not_visible'
           : readable
             ? undefined
-            : ledger?.epoch === epoch
+            : allowed && ledger?.epoch === epoch
               ? ledger.reason
               : 'unknown';
     return reason === undefined
@@ -182,7 +182,6 @@ export function missingInventory(
             basis,
             reason,
             ledger,
-            allowed,
             epoch,
             // The hash represents only the identity that this row admits. Never use it to fetch.
             id: key,

@@ -50,8 +50,10 @@ export interface SourceConnector {
 
 /** Internal, source-owned lookup for a verified original identity (not a range). */
 export type ExactOriginal = { place: RecordIdentity; nativeId: string };
+/** A source hold stops an exact lookup without making a fetch disposition. */
+export type ExactOriginalResult = OriginalsResult | { status: 'held' };
 export type ExactOriginals = (
   target: ExactOriginal,
   stillNeeded: (db: import('@accomplice/store').ReadDatabase) => boolean,
   work?: Pick<JobContext, 'signal' | 'call'>,
-) => Promise<OriginalsResult>;
+) => Promise<ExactOriginalResult>;

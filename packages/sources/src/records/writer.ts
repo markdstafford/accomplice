@@ -339,6 +339,7 @@ export type RecordProjectionChange =
   | { kind: 'history-finished' }
   | ({ kind: Kind; id: string; change: Change } & MessageGroupingChange)
   | { kind: 'reply-collection'; place: RecordIdentity }
+  | { kind: 'reaction-clock'; message: RecordIdentity }
   | {
       kind: 'source-gate';
       sourceId: string;
@@ -868,6 +869,7 @@ export class CommonRecords {
     now: number,
     viewer: string,
   ) {
+    if (equal(prior.reactions, reactions)) return decodeMessage(prior)!;
     const row = {
       ...prior,
       reactions,
@@ -933,14 +935,19 @@ export class CommonRecords {
           set: row,
         })
         .run();
-      if (message)
-        this.#writeReactions(
+      if (message) {
+        const current = this.#writeReactions(
           tx,
           message,
           this.#reactions(tx, key, message.reactions, sequence, false),
           now,
           viewer,
         );
+        // A snapshot may already contain the aggregate effect of this event.
+        // The new event time qualifies, without invalidating content models.
+        if (order > 0 && current.materialVersion === message.materialVersion)
+          this.#project(tx, { kind: 'reaction-clock', message: key });
+      }
     });
   }
 

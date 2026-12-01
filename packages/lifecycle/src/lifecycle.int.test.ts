@@ -10,6 +10,8 @@ import { Properties } from '@accomplice/properties';
 import {
   CommonRecords,
   initialHealth,
+  slackLiveState,
+  sourceMessages,
   registerSourceChanges,
   writeSlackConnection,
   writeSourceHealth,
@@ -103,6 +105,9 @@ function fixture(
   registerConversationTuning(registry);
   registerLifecycleTuning(registry);
   const config = new ConfigurationStore(db, registry);
+  const generated = vi.fn(
+    async () => ({ kind: 'blocked', reason: 'fixture-unconfigured' }) as const,
+  );
   const formation = new Conversations(
     db,
     jobs,
@@ -114,10 +119,7 @@ function fixture(
     undefined,
     {
       priority: () => 0,
-      generate: async () => ({
-        kind: 'blocked',
-        reason: 'fixture-unconfigured',
-      }),
+      generate: generated,
     },
   );
   const model = vi.fn(options.script ?? scenario);
@@ -197,6 +199,30 @@ function fixture(
         Date.now(),
       ),
     );
+  const gate = (held: boolean) =>
+    db.transaction((tx) => {
+      tx.db
+        .insert(slackLiveState)
+        .values({
+          sourceId,
+          binding: 'fixture-binding',
+          held,
+          accessGeneration: Number(held),
+        })
+        .onConflictDoUpdate({
+          target: slackLiveState.sourceId,
+          set: {
+            held,
+            ...(held
+              ? {
+                  accessGeneration: sql`${slackLiveState.accessGeneration} + 1`,
+                }
+              : {}),
+          },
+        })
+        .run();
+      records.setSourceGate(tx, sourceId, held, null, null);
+    });
   const place = (id: string, visible = true) => {
     access(id, visible, 1);
     db.transaction((tx) =>
@@ -284,6 +310,8 @@ function fixture(
     properties,
     who,
     model,
+    generated,
+    gate,
     reconsider,
     fetch,
     place,
@@ -921,4 +949,253 @@ test('recovery can refresh the evidence for a structural member without creating
     outcomeStatus: set('achieved'),
     lastQualifyingActivityAt: set(epoch),
   });
+});
+
+test('identical reaction aggregates preserve material versions, model jobs and dispatch counts', async () => {
+  workClock();
+  const f = fixture();
+  f.place('C1');
+  const key = identity('C1/' + stamp(epoch));
+  const observe = (sequence: number) =>
+    f.db.transaction((tx) =>
+      f.records.message(
+        tx,
+        {
+          ...key,
+          place: identity('C1'),
+          link: null,
+          timestamp: stamp(epoch),
+          sourceTime: epoch,
+          sourceVersion: { kind: 'original', observation: sequence },
+          markup: { text: 'live', mentions: [], links: [], references: [] },
+          reactions: [{ name: 'ack', count: 1, users: ['U5'] }],
+        },
+        Date.now(),
+        f.who,
+      ),
+    );
+  const accepted = observe(1);
+  const address = f.address(accepted.id);
+  await vi.advanceTimersByTimeAsync(60_100);
+  expect(f.model).toHaveBeenCalledTimes(1);
+  expect(f.generated).toHaveBeenCalledTimes(2);
+  const modelJobs = () =>
+    f.db.read((db) =>
+      db.all(sql`
+    SELECT * FROM jobs WHERE type='lifecycle.evidence' OR
+      type IN ('conversations.conversation-properties','conversations.conversation-summary') ORDER BY id
+  `),
+    );
+  const savedJobs = modelJobs();
+  const eventAt = Date.now();
+  const reaction = (sequence: number) =>
+    f.db.transaction((tx) =>
+      f.records.reaction(
+        tx,
+        key,
+        'ack',
+        'U5',
+        stamp(eventAt),
+        sequence,
+        true,
+        Date.now(),
+        f.who,
+      ),
+    );
+  // The live event is newer information about when this existing aggregate occurred.
+  reaction(2);
+  expect(f.read(address)).toMatchObject({
+    outcomeStatus: set('achieved'),
+    lastQualifyingActivityAt: set(eventAt),
+  });
+  observe(3);
+  reaction(4);
+  await vi.advanceTimersByTimeAsync(60_100);
+  expect(modelJobs()).toEqual(savedJobs);
+  expect(f.model).toHaveBeenCalledTimes(1);
+  expect(f.generated).toHaveBeenCalledTimes(2);
+  expect(
+    f.db.read(
+      (db) =>
+        db
+          .select()
+          .from(sourceMessages)
+          .where(eq(sourceMessages.id, accepted.id))
+          .get()?.materialVersion,
+    ),
+  ).toBe(accepted.materialVersion);
+  expect(f.read(address)).toMatchObject({
+    lastQualifyingActivityAt: set(eventAt),
+  });
+});
+
+test('reopening a quiet gate keeps all permitted lifecycle slots and dispatches nothing', async () => {
+  workClock();
+  const f = fixture();
+  f.place('C1');
+  const id = f.db.transaction((tx) => {
+    f.records.markHistoryPage(tx);
+    const original = f.records.message(
+      tx,
+      {
+        ...identity('C1/' + stamp(epoch)),
+        place: identity('C1'),
+        timestamp: stamp(epoch),
+        sourceTime: epoch,
+        sourceVersion: { kind: 'original', observation: 1 },
+        link: null,
+        markup: { text: 'live', mentions: [], links: [], references: [] },
+      },
+      Date.now(),
+      f.who,
+    );
+    f.records.historyFinished(tx);
+    return original.id;
+  });
+  const address = f.address(id);
+  await vi.advanceTimersByTimeAsync(60_100);
+  const saved = f.read(address);
+  expect(saved).toMatchObject({
+    outcomeStatus: set('achieved'),
+    lifecycleState: set('complete'),
+    fidelity: set('full'),
+  });
+  const evidence = () =>
+    f.db.read((db) =>
+      f.properties.readValue(
+        db,
+        {
+          itemKind: 'conversation',
+          itemId: rowItemId(address),
+        },
+        'outcomeEvidence',
+      ),
+    );
+  const originalEvidence = evidence();
+  expect(originalEvidence).toMatchObject({ state: 'set', stale: false });
+  const jobs = () =>
+    f.db.read((db) =>
+      db.all(sql`
+    SELECT * FROM jobs WHERE type LIKE 'lifecycle.%' OR type LIKE 'conversations.conversation-%' ORDER BY id
+  `),
+    );
+  expect(jobs()).toContainEqual(
+    expect.objectContaining({
+      type: 'lifecycle.evidence',
+      priority_class: 'background',
+    }),
+  );
+  const originalJobs = jobs();
+  const originalHead = f.db.changeLog.head();
+  f.gate(true);
+  await f.settle();
+  expect(f.read(address)).toEqual(saved);
+  expect(evidence()).toEqual(originalEvidence);
+  f.gate(false);
+  await f.settle();
+  expect(f.read(address)).toEqual(saved);
+  expect(evidence()).toEqual(originalEvidence);
+  expect(jobs()).toEqual(originalJobs);
+  expect(f.db.changeLog.head()).toBe(originalHead);
+  expect(f.model).toHaveBeenCalledTimes(1);
+  expect(f.generated).toHaveBeenCalledTimes(2);
+  expect(f.fetch).not.toHaveBeenCalled();
+});
+
+test('recovery interrupted by a gate hold parks without changing its ledger and retries on reopen', async () => {
+  workClock();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const f = fixture();
+  f.fetch.mockImplementationOnce(async () => {
+    await gate;
+    return { status: 'held' };
+  });
+  try {
+    f.place('C1');
+    const id = f.post('C1', epoch, 'Reply', epoch - 1000);
+    const address = f.address(id);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+    const ledger = () =>
+      f.db.read((db) => db.select().from(missingOriginals).get());
+    const before = ledger();
+    expect(before).toMatchObject({ reason: 'unknown', attempts: 0 });
+    f.gate(true);
+    release();
+    await vi.advanceTimersByTimeAsync(1);
+    const recoveryJob = () =>
+      f.db.read((db) =>
+        db.get(sql`
+      SELECT state, attempts, blocked_reason FROM jobs WHERE type='lifecycle.original' ORDER BY id DESC
+    `),
+      );
+    expect(recoveryJob()).toEqual({
+      state: 'blocked',
+      attempts: 0,
+      blocked_reason: 'lifecycle-source-held:' + sourceId,
+    });
+    expect(ledger()).toEqual(before);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(f.fetch).toHaveBeenCalledTimes(1);
+    f.gate(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.fetch).toHaveBeenCalledTimes(2);
+    expect(ledger()).toMatchObject({ reason: 'unknown', attempts: 1 });
+    expect(f.read(address)).toMatchObject({
+      fidelity: { value: 'partial', missingOriginals: [{ reason: 'unknown' }] },
+    });
+  } finally {
+    release();
+  }
+});
+
+test('absent target ACL is unknown and rechecked without requesting an unauthorized original', async () => {
+  workClock();
+  const f = fixture();
+  f.place('PUBLIC');
+  const message = identity('PUBLIC/' + stamp(epoch));
+  const id = f.post('PUBLIC', epoch, 'Explicitly identifies another original');
+  const address = f.address(id);
+  const place = identity('UNCHECKED');
+  const nativeId = 'UNCHECKED/' + stamp(epoch - 1000);
+  f.db.transaction((tx) =>
+    f.records.evidence(tx, {
+      sourceId,
+      subject: identity(nativeId),
+      subjectKind: 'message',
+      factKey: 'expected-unchecked',
+      sourceVersion: snapshot(1),
+      visibility: { viewer, place: identity('PUBLIC') },
+      assertion: {
+        state: 'asserted',
+        value: { kind: 'expected-original', message, place, nativeId },
+      },
+    }),
+  );
+  expect(f.read(address)).toMatchObject({
+    fidelity: { value: 'partial', missingOriginals: [{ reason: 'unknown' }] },
+  });
+  await vi.advanceTimersByTimeAsync(1);
+  const ledger = () =>
+    f.db.read((db) => db.select().from(missingOriginals).get());
+  expect(ledger()).toMatchObject({
+    reason: 'unknown',
+    attempts: 0,
+    retryAt: epoch + 30_000,
+    epoch: null,
+  });
+  expect(f.fetch).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(ledger()).toMatchObject({
+    reason: 'unknown',
+    attempts: 0,
+    retryAt: epoch + 60_000,
+  });
+  expect(f.fetch).not.toHaveBeenCalled();
+  f.access('UNCHECKED', true, 1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.fetch).toHaveBeenCalledTimes(1);
 });

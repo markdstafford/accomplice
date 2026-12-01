@@ -11,12 +11,17 @@
   resnapshot even when the conversation survives.
 - Job keys are `lifecycle.evidence:<row>` (debounced), `lifecycle.inactivity:<row>`
   (replaceable deadline), `lifecycle.seed:installation` (bounded cursor), and
-  `lifecycle.original:<opaque original key>` (retry schedule). Jobs' timestamps and AI usage
+  `lifecycle.original:<opaque original key>` (retry schedule). Both seed and live evidence
+  refreshes share one background job key per row, so imports cannot jump the directory or
+  embeddings queue, and live changes still coalesce with seed work. Jobs' timestamps and AI usage
   distinguish late wakes, stale/superseded publication, and rejected output; Originals emits
   closed disposition codes and durations without identities or content.
 - Clock time for inactivity comes from the Jobs clock. The time displayed comes from CommonRecords:
   message occurrence, qualifying edits, accepted reaction-order revisions (indexed by original
   identity), and permitted work-item activities. A connector snapshot has no synthetic reaction time.
+  If a newly accepted event changes only ordering, CommonRecords sends `reaction-clock` to update
+  activity and its deadline without publishing a message version or refreshing content models.
+  Duplicate events and identical aggregate snapshots do not schedule work.
   Successful Originals reads use the CommonRecords Originals marker: recovered edits do not advance
   qualifying edit time. New records first observed by recovery supply content, but not an activity
   event or a terminal-outcome reconsideration signal.
@@ -26,8 +31,11 @@
 - The recovery ledger is not a read ACL. An admitted member missing its body, a readable reply's exact
   Slack parent, or a readable `expected-original` structural assertion can admit one missing identity.
   A connector can request it only under the target place's current ACL and the admitting evidence's
-  captured epochs. Unknown attempts back off; only a relevant ACL change wakes a denied original;
-  tombstones are terminal. Successful recovery uses normal CommonRecords precedence.
+  captured epochs. Absent ACL evidence is unknown: rechecks are durable, but they do not request
+  content or spend the fetch attempt count. A known denial waits for relevant access to change.
+  The exact connector reports transient holds separately, including a gate generation change
+  during dispatch. Lifecycle parks that job without modifying the ledger; reopening wakes only
+  parked jobs. Tombstones are terminal, and successful recovery uses CommonRecords precedence.
 - Run `pnpm nx run @accomplice/lifecycle:test` and
   `pnpm nx run @accomplice/lifecycle:test:integration`. The emitted writer + HTTP permit walkthrough is
   the `emitted detail uses broker evidence` and `emitted detail selector withdraws` cases in

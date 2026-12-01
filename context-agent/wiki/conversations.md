@@ -127,7 +127,13 @@ maintenance attempt ID and no job ID. Interrupted reservations become
 
 `conversations.test.ts`, `candidates/signals.test.ts`, and `judge/prompt.test.ts`
 cover writer behavior and rules. `sources/sources.int.test.ts` exercises the
-emitted writer, scripted route and authorized detail read. `evaluation.test.ts`
+emitted writer, scripted route and authorized detail read. The outcome
+walkthroughs use the development-only `conversation_fixture` port to feed
+synthetic CommonRecords and simulate a finished-outcome notification. The
+emitted worker still owns all writes and the walkthroughs assert topology
+through the normal detail route. `grouping.test-support.ts` scripts both
+language results and vectors over the existing broker transport; there are
+no real provider calls. `evaluation.test.ts`
 uses synthetic fixtures and skips the real archive in CI or when absent.
 `grouping-maintenance.test.ts` injects a transport and checks locks and usage.
 Neither test path needs a live provider; keep private archives and reports out of Git.

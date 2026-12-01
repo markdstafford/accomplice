@@ -425,6 +425,32 @@ function start({
                     source.identity.slackUserId,
                   ) ?? null)
                 : null;
+            } else if (command.kind === 'grouping-inputs') {
+              value = db.transaction((tx) => {
+                const source = readSlackSource(tx.db);
+                if (!source)
+                  throw new Error('Grouping fixture needs a bound source');
+                const viewer = source.identity.slackUserId;
+                const now = Date.now();
+                for (const account of command.accounts ?? [])
+                  records.account(tx, account, now);
+                for (const access of command.access ?? [])
+                  records.access(tx, access, now);
+                for (const place of command.places ?? [])
+                  records.place(tx, place, now, viewer);
+                return (command.messages ?? []).map(
+                  (row) => records.message(tx, row, now, viewer).id,
+                );
+              });
+            } else if (command.kind === 'after-outcome') {
+              db.transaction((tx) =>
+                formation.reconsiderAfterOutcome(
+                  tx,
+                  command.conversationId,
+                  command.messages,
+                ),
+              );
+              value = null;
             } else {
               const proof = db.transaction((tx) => [
                 [

@@ -21,6 +21,33 @@ test('labels override earlier model agreement; gray and skipped cases have indep
   });
   const report = evaluateGrouping(cases);
   expect(report.ownerLabels).toBe(1);
+  expect(report.matrixOrder).toEqual(['same', 'related', 'unrelated']);
+  expect(
+    report.rows.filter((row) => row.approach === 'candidates only'),
+  ).toEqual([
+    expect.objectContaining({
+      cohort: 'owner',
+      band: 'gray',
+      stats: expect.objectContaining({
+        matrix: [
+          [0, 0, 0],
+          [1, 0, 0],
+          [0, 0, 0],
+        ],
+      }),
+    }),
+    expect.objectContaining({
+      cohort: 'earlier model agreement (not ground truth)',
+      band: 'labeled',
+      stats: expect.objectContaining({
+        matrix: [
+          [0, 0, 1],
+          [0, 0, 0],
+          [0, 0, 0],
+        ],
+      }),
+    }),
+  ]);
   expect(report.skipped.incompleteGuardInputs).toBe(1);
   expect(
     report.rows.find(

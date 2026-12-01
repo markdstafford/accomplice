@@ -314,6 +314,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `packages/conversations/scripts/eval-grouping.ts` and `grouping/evaluation.ts` normalize
   and score the archive. `apps/service/src/grouping-maintenance.ts` handles the locked
   provider path. See [grouping operation and tests](conversations.md#grouping-by-outcome).
+- `apps/service/src/sources/sources.int.test.ts` drives the formation walkthroughs over
+  the emitted detail route. The development-only writer fixture supplies CommonRecords
+  and finished-outcome inputs; `grouping.test-support.ts` scripts language and vector responses.
 
 ## Local, gitignored working areas
 

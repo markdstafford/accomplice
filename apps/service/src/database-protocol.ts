@@ -5,7 +5,15 @@ import type {
 } from '@accomplice/source-slack';
 import type { ParticipantAction } from './participant-http.js';
 import type { MessagePort } from 'node:worker_threads';
-import type { OriginalsRequest, OriginalsResult } from '@accomplice/sources';
+import type {
+  accountInput,
+  messageInput,
+  OriginalsRequest,
+  OriginalsResult,
+  placeAccessInput,
+  placeInput,
+} from '@accomplice/sources';
+import type { z } from 'zod';
 import type {
   BeginCall,
   CallRequest,
@@ -105,6 +113,14 @@ export interface DatabaseStartup {
 
 export type ConversationFixture =
   | { kind: 'address'; messageId: string }
+  | {
+      kind: 'grouping-inputs';
+      accounts?: z.input<typeof accountInput>[];
+      access?: z.input<typeof placeAccessInput>[];
+      places?: z.input<typeof placeInput>[];
+      messages?: z.input<typeof messageInput>[];
+    }
+  | { kind: 'after-outcome'; conversationId: string; messages: string[] }
   | { kind: 'merge'; left: string; right: string; proof: string }
   | {
       kind: 'split';

@@ -1308,7 +1308,13 @@ test('finished-outcome reconsideration partitions interleaved replies and fences
       expect(f.read(f.address(root))).toMatchObject({
         row: {
           visibleMessageIds: [root, confirm],
-          links: [{ kind: 'related', address: f.address(bug) }],
+          links: [
+            {
+              kind: 'related',
+              address: f.address(bug),
+              support: [{ materialRef: 'source-message:' + bug }],
+            },
+          ],
         },
       }),
     );
@@ -1584,10 +1590,15 @@ test('a result racing access loss cannot publish, and restoration allows a fresh
 
 test('the fifth distinct arrival schedules an active check without another unit', async () => {
   let calls = 0;
+  let finishRetry!: () => void;
+  const retryBarrier = new Promise<void>((resolve) => {
+    finishRetry = resolve;
+  });
   const f = groupingFixture(
-    scripted((prompt, ids) => {
+    scripted(async (prompt, ids) => {
       expect(prompt).toMatch(/^grouping-split:v1/u);
-      calls++;
+      if (++calls === 1) throw new Error('Synthetic failed split attempt');
+      await retryBarrier;
       return { segments: [{ messageIds: ids, outcome: 'one outcome' }] };
     }),
   );
@@ -1610,15 +1621,460 @@ test('the fifth distinct arrival schedules an active check without another unit'
   ids.push(f.write(drafts[4]!));
   f.jobs.start();
   try {
+    await vi.waitFor(() => expect(calls).toBe(2), { timeout: 3500 });
+    expect(work()).toMatchObject([
+      { state: 'dirty', generation: 0, watermark: null },
+    ]);
+    expect(
+      f.db.read((db) =>
+        db.all(sql`SELECT message_id FROM conversation_grouping_reviewed`),
+      ),
+    ).toEqual([]);
+    finishRetry();
     await vi.waitFor(() =>
       expect(work()).toMatchObject([{ state: 'judged', watermark: ids }]),
     );
     f.write(drafts[4]!);
-    expect(calls).toBe(1);
+    expect(calls).toBe(2);
     expect(f.read(f.address(ids[0]!))).toMatchObject({
       row: { visibleMessageIds: ids },
     });
   } finally {
+    finishRetry();
     await f.jobs.stop();
   }
 });
+
+test.each([false, true])(
+  'splits three outcomes without a later-to-later link (first two related: %s)',
+  async (connectFirst) => {
+    let pairCalls = 0;
+    const f = groupingFixture(
+      scripted((prompt, ids) => {
+        if (prompt.startsWith('grouping-pair')) {
+          pairCalls++;
+          return same(ids);
+        }
+        return {
+          segments: [
+            { messageIds: [ids[0]], outcome: 'Rollout plan' },
+            {
+              messageIds: [ids[1]],
+              outcome: 'Review applicant',
+              relation: connectFirst ? 'related' : 'unrelated',
+              supportingMessageIds: connectFirst ? [ids[0], ids[1]] : [],
+            },
+            {
+              messageIds: [ids[2]],
+              outcome: 'Schedule applicant',
+              relation: 'related',
+              supportingMessageIds: [ids[2]],
+            },
+          ],
+        };
+      }),
+    );
+    f.channel('A');
+    const a = f.write(message('A', '1.000000'));
+    const b = f.write(message('A', '2.000000'));
+    // A citation to segment 2 does not back a segment-3 link to segment 1.
+    const c = f.write(citing('A', '3.000000', 'A/2.000000'));
+    const shared = f.conversation(a);
+    f.db.transaction((tx) =>
+      f.conversations.reconsiderAfterOutcome(tx, shared, [b, c]),
+    );
+    f.jobs.start();
+    try {
+      await vi.waitFor(() => {
+        expect(
+          [a, b, c].map(f.conversation).filter((id) => id === shared),
+        ).toHaveLength(1);
+        expect(f.read(f.address(a))).toMatchObject({
+          row: {
+            visibleMessageIds: [a],
+            links: connectFirst
+              ? [
+                  {
+                    kind: 'related',
+                    address: f.address(b),
+                    support: expect.arrayContaining([
+                      expect.objectContaining({
+                        materialRef: 'source-message:' + a,
+                      }),
+                      expect.objectContaining({
+                        materialRef: 'source-message:' + b,
+                      }),
+                    ]),
+                  },
+                ]
+              : [],
+          },
+        });
+      });
+      expect(f.conversation(a)).toBe(shared);
+      expect(f.read(f.address(b))).toMatchObject({
+        row: {
+          visibleMessageIds: [b],
+          links: connectFirst
+            ? [{ kind: 'related', address: f.address(a) }]
+            : [],
+        },
+      });
+      expect(f.read(f.address(c))).toMatchObject({
+        row: { visibleMessageIds: [c], links: [] },
+      });
+      await vi.waitFor(() =>
+        expect(pairWorks(f)).toMatchObject([{ guards: ['cut'] }]),
+      );
+      expect(pairCalls).toBe(0);
+    } finally {
+      await f.jobs.stop();
+    }
+  },
+);
+
+test('retiring a redundant bridge records no separation; retiring the last bridge records one', async () => {
+  const f = groupingFixture(scripted((_prompt, ids) => same(ids)));
+  for (const channel of ['A', 'B', 'C']) f.channel(channel);
+  const a = f.write(message('A', '1.000000'));
+  const b = f.write(citing('B', '2.000000', 'A/1.000000'));
+  const toB = citing('C', '3.000000', 'B/2.000000');
+  const toA = citing('C', '3.000000', 'A/1.000000');
+  const c = f.write({
+    ...toB,
+    markup: {
+      ...toB.markup,
+      references: [
+        toB.markup.references[0]!,
+        { ...toA.markup.references[0]!, position: 1 },
+      ],
+    },
+  });
+  const saved = f.address(c);
+  const liveEdges = () =>
+    f.db.read((db) =>
+      db.all(sql`SELECT id FROM conversation_merge_edges WHERE closed IS NULL`),
+    ).length;
+  const splits = () =>
+    f.db.read((db) =>
+      db
+        .select()
+        .from(conversationHistory)
+        .where(eq(conversationHistory.kind, 'split'))
+        .all(),
+    ).length;
+  f.jobs.start();
+  try {
+    await vi.waitFor(() => expect(liveEdges()).toBe(3), { timeout: 3500 });
+    const shared = f.conversation(a);
+    f.write(edits(toB, 'Removed the redundant bridge'));
+    await vi.waitFor(
+      () => {
+        expect(liveEdges()).toBe(2);
+        expect(f.read(saved)).toMatchObject({
+          row: { visibleMessageIds: [a, b, c] },
+        });
+      },
+      { timeout: 3500 },
+    );
+    expect(f.conversation(c)).toBe(shared);
+    expect(splits()).toBe(0);
+    f.write(
+      edits(message('C', '3.000000'), 'Removed the last bridge', '121.000000'),
+    );
+    await vi.waitFor(() => expect(liveEdges()).toBe(1), { timeout: 3500 });
+    expect(splits()).toBe(1);
+    expect(f.conversation(b)).toBe(shared);
+    expect(f.conversation(c)).not.toBe(shared);
+    expect(f.read(saved)).toMatchObject({ row: { visibleMessageIds: [c] } });
+  } finally {
+    await f.jobs.stop();
+  }
+});
+
+test.each(['related', 'neither'] as const)(
+  'a current %s judgment replaces an earlier merge',
+  async (relation) => {
+    let calls = 0;
+    const f = groupingFixture(
+      scripted((_prompt, ids) =>
+        ++calls === 1
+          ? same(ids)
+          : {
+              ...same(ids),
+              relation,
+              supportingMessageIds: relation === 'neither' ? [] : ids,
+            },
+      ),
+    );
+    f.channel('A');
+    f.channel('B');
+    const a = f.write(message('A', '1.000000'));
+    const draft = citing('B', '2.000000', 'A/1.000000');
+    const b = f.write(draft);
+    const ba = f.address(b);
+    const aa = f.address(a);
+    f.jobs.start();
+    try {
+      await vi.waitFor(() =>
+        expect(f.read(ba)).toMatchObject({
+          row: { visibleMessageIds: [a, b] },
+        }),
+      );
+      f.write(edits(draft, 'Still cites A, but reconsider the outcome'));
+      await vi.waitFor(
+        () =>
+          expect(pairWorks(f)).toMatchObject([
+            { state: 'judged', generation: 2 },
+          ]),
+        { timeout: 3500 },
+      );
+      expect(f.conversation(a)).not.toBe(f.conversation(b));
+      expect(f.read(ba)).toMatchObject({
+        row: {
+          visibleMessageIds: [b],
+          links:
+            relation === 'related' ? [{ kind: 'related', address: aa }] : [],
+        },
+      });
+      expect(f.read(aa)).toMatchObject({
+        row: {
+          visibleMessageIds: [a],
+          links:
+            relation === 'related' ? [{ kind: 'related', address: ba }] : [],
+        },
+      });
+      expect(calls).toBe(2);
+    } finally {
+      await f.jobs.stop();
+    }
+  },
+);
+
+test('a cut fences a dispatched result, a vector publication, and a third-unit bridge without splitting again', async () => {
+  let releasePrior!: () => void, releaseFresh!: () => void;
+  const prior = new Promise<void>((resolve) => {
+    releasePrior = resolve;
+  });
+  const fresh = new Promise<void>((resolve) => {
+    releaseFresh = resolve;
+  });
+  let proposals = 0,
+    ready = false,
+    position = 0,
+    splitCalls = 0;
+  const pairReads: string[][] = [];
+  const f = groupingFixture(
+    scripted(async (prompt, ids) => {
+      if (prompt.startsWith('grouping-pair')) {
+        pairReads.push(ids);
+        if (ids.includes(held)) await (++proposals === 1 ? prior : fresh);
+        return same(ids);
+      }
+      splitCalls++;
+      return {
+        segments: ids.includes(bug)
+          ? [
+              {
+                messageIds: ids.filter((id) => id !== bug),
+                outcome: 'Rollout',
+              },
+              {
+                messageIds: [bug],
+                outcome: 'Bug',
+                relation: 'unrelated',
+                supportingMessageIds: [],
+              },
+            ]
+          : [{ messageIds: ids, outcome: 'Still the rollout' }],
+      };
+    }),
+    {
+      changed: () => ++position,
+      compare: (db, left, right) => {
+        if (!ready) return { status: 'pending' };
+        const support = [...new Set([left, right])].map((id) => {
+          const anchor = db
+            .select()
+            .from(groupingParts)
+            .where(eq(groupingParts.id, id))
+            .get()!.anchor;
+          return readMaterialEvidence(db, 'source-message:' + anchor);
+        });
+        return {
+          status: 'ready',
+          score: 1,
+          space: 'test-serving',
+          versions: [position, position],
+          support,
+        };
+      },
+    },
+    (db, ref) => {
+      const account = db
+        .select()
+        .from(sourceAccounts)
+        .where(eq(sourceAccounts.identifier, ref.identifier))
+        .get();
+      return (
+        account && {
+          id: account.id,
+          kind: 'person',
+          material: ['source-account:' + account.id],
+        }
+      );
+    },
+  );
+  const author = identity('person');
+  f.db.transaction((tx) =>
+    f.records.account(
+      tx,
+      { ...author, link: null, sourceVersion: version(1) },
+      Date.now(),
+    ),
+  );
+  for (const name of ['A', 'Held', 'Bridge']) f.channel(name);
+  const root = f.write({ ...message('A', '1.000000'), author });
+  const bug = f.write({ ...message('A', '2.000000', '1.000000'), author });
+  const confirm = f.write({ ...message('A', '3.000000', '1.000000'), author });
+  const shared = f.conversation(root);
+  const early = f.address(root);
+  const heldDraft = citing('Held', '4.000000', 'A/2.000000');
+  const held = f.write(heldDraft);
+  const attempts = () =>
+    f.db.read((db) =>
+      db.all<{ attempt: string }>(sql`
+    SELECT current_attempt_id AS attempt FROM jobs WHERE type = 'conversations.grouping.judge'
+      AND state = 'running'`),
+    );
+  const cuts = () =>
+    f.db.read((db) => db.all(sql`SELECT id FROM conversation_grouping_cuts`));
+  const pairJudgments = () =>
+    f.db.read((db) =>
+      db
+        .select()
+        .from(groupingJudgments)
+        .where(eq(groupingJudgments.kind, 'pair'))
+        .all(),
+    );
+  const wait = (check: () => void) => vi.waitFor(check, { timeout: 3500 });
+  f.jobs.start();
+  try {
+    await wait(() => expect(proposals).toBe(1));
+    const firstAttempt = attempts()[0]!.attempt;
+    expect(pairReads[0]).toEqual(
+      expect.arrayContaining([root, bug, confirm, held]),
+    );
+    f.db.transaction((tx) =>
+      f.conversations.reconsiderAfterOutcome(tx, shared, [bug]),
+    );
+    await wait(() => expect(cuts()).toHaveLength(1));
+    const bugAddress = f.address(bug);
+    const bugComponent = f.conversation(bug);
+    releasePrior();
+    await wait(() =>
+      expect(attempts().map(({ attempt }) => attempt)).not.toContain(
+        firstAttempt,
+      ),
+    );
+    expect(pairJudgments()).toEqual([]);
+    expect(f.conversation(held)).not.toBe(shared);
+    f.write(edits(message('Held', '4.000000'), 'Proposal withdrawn'));
+    releaseFresh();
+
+    ready = true;
+    f.db.transaction((tx) => {
+      for (const anchor of [root, bug]) {
+        const part = tx.db
+          .select()
+          .from(groupingParts)
+          .where(eq(groupingParts.anchor, anchor))
+          .get()!;
+        f.conversations.grouping!.vectorChanged(tx, part.id);
+      }
+    });
+    await wait(() =>
+      expect(pairWorks(f)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            state: 'guarded',
+            guards: ['cut'],
+            raw: [expect.objectContaining({ code: 'similarity' })],
+          }),
+        ]),
+      ),
+    );
+    expect(
+      pairReads.some(
+        (ids) => ids.includes(bug) && ids.includes(root) && !ids.includes(held),
+      ),
+    ).toBe(false);
+
+    const draft = citing('Bridge', '5.000000', 'A/1.000000');
+    const bridge = f.write(draft);
+    await wait(() => expect(f.conversation(bridge)).toBe(shared));
+    const extra = citing('Bridge', '5.000000', 'A/2.000000').markup
+      .references[0]!;
+    f.write(
+      edits(
+        {
+          ...draft,
+          markup: {
+            ...draft.markup,
+            references: [...draft.markup.references, { ...extra, position: 1 }],
+          },
+        },
+        'A would-be bridge',
+      ),
+    );
+    await wait(() =>
+      expect(pairWorks(f)).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            state: 'guarded',
+            guards: ['cut'],
+            raw: [expect.objectContaining({ code: 'slack_link' })],
+          }),
+        ]),
+      ),
+    );
+    expect(
+      pairReads.some((ids) => ids.includes(bridge) && ids.includes(bug)),
+    ).toBe(false);
+
+    const confirmations = Array.from({ length: 5 }, (_, i) =>
+      f.write({
+        ...message('A', `${6 + i}.000000`, '1.000000'),
+        author,
+      }),
+    );
+    await wait(() =>
+      expect(
+        f.db.read((db) =>
+          db
+            .select()
+            .from(groupingWork)
+            .where(eq(groupingWork.kind, 'split'))
+            .all()
+            .some((work) => work.watermark?.includes(confirmations.at(-1)!)),
+        ),
+      ).toBe(true),
+    );
+    await wait(() =>
+      expect(f.read(early)).toMatchObject({
+        row: { visibleMessageIds: [root, confirm, bridge, ...confirmations] },
+      }),
+    );
+    expect(cuts()).toHaveLength(1);
+    expect(splitCalls).toBe(2);
+    expect(f.conversation(root)).toBe(shared);
+    expect(f.conversation(bug)).toBe(bugComponent);
+    expect(f.read(bugAddress)).toMatchObject({
+      row: { visibleMessageIds: [bug], links: [] },
+    });
+  } finally {
+    releasePrior();
+    releaseFresh();
+    await f.jobs.stop();
+  }
+}, 12_000);

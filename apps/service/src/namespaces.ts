@@ -1,3 +1,4 @@
+import { registerLifecycleTuning } from '@accomplice/lifecycle';
 import { registerConversationTuning } from '@accomplice/conversations';
 import { backfillDays } from '@accomplice/source-slack';
 import {
@@ -32,6 +33,7 @@ export function composeNamespaces(
   registry.register('slack', backfillDays, 'backfillDays');
   registry.registerKey('slack', 'managerFieldLabel', managerFieldLabel);
   registerConversationTuning(registry);
+  registerLifecycleTuning(registry);
   if (composition === 'development') registerDevelopment(registry);
   for (const register of registrations) register(registry);
   return registry;

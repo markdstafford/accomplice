@@ -40,6 +40,7 @@ export const slackReadRequest = z
       method: z.literal('conversations.replies'),
       channel: slackId,
       ts: exactTime,
+      at: exactTime.optional(),
       ...withCursor,
     }),
   ])
@@ -505,6 +506,9 @@ function formFor(r: SlackReadRequest): URLSearchParams {
       return new URLSearchParams({
         channel: r.channel,
         ts: r.ts,
+        ...(r.at === undefined
+          ? {}
+          : { oldest: r.at, latest: r.at, inclusive: 'true' }),
         include_all_metadata: 'true',
         limit: '100',
         cursor: r.cursor,

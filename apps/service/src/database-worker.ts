@@ -1,4 +1,10 @@
 import {
+  Lifecycle,
+  outcomeEvidenceTask,
+  lifecycleDefaults,
+} from '@accomplice/lifecycle';
+import { componentOf } from '@accomplice/conversations';
+import {
   Conversations,
   ConversationUnavailable,
   conversationOutputBudget,
@@ -233,6 +239,61 @@ function start({
         },
       },
     ));
+    const lifecycle = new Lifecycle(db, properties, jobs, config, records, {
+      now: fixtureClock?.clock.now ?? Date.now,
+      priority: () => jobs.tuning.minBasePriority,
+      author: (snapshot, author, viewer) =>
+        participants.visibleAuthor(snapshot, author, viewer),
+      generatedOutcome: true,
+      prepareProjection: (tx, viewer) =>
+        formation.prepareProjection(tx, viewer),
+      reconsider: (tx, messageId) => {
+        const component = componentOf(tx.db, messageId);
+        if (component)
+          formation.reconsiderAfterOutcome(tx, component, [messageId]);
+      },
+      onRecovery: (outcome, durationMs) =>
+        send({
+          type: 'job_event',
+          event: {
+            event: 'worker',
+            type: 'lifecycle.original',
+            outcome,
+            durationMs,
+          },
+        }),
+      fetchOriginal: (target, stillNeeded, work) =>
+        connector
+          ? connector.fetchExactOriginal(target, stillNeeded, work)
+          : Promise.resolve({ status: 'retryable' }),
+      async generate(job, prompt, schema, guards, payload, validate) {
+        const result = await calls.generateStructured(
+          job,
+          outcomeEvidenceTask,
+          prompt,
+          schema,
+          guards,
+          payload,
+          validate,
+          lifecycleDefaults.outputTokens,
+        );
+        if (result.kind !== 'result') return result;
+        const route = result.provenance;
+        if (!('protocol' in route) || !route.protocol)
+          throw new Error('Outcome evidence requires a remote provider');
+        return {
+          ...result,
+          provenance: {
+            task: outcomeEvidenceTask,
+            provider: route.protocol,
+            model: route.model,
+            profileId: route.profileId,
+            profileRevision: route.revisionNumber,
+          },
+        };
+      },
+    });
+    formation.observeProjection(lifecycle);
     const grouping = formation.grouping!;
     embeddings.inputs.register({
       kind: 'unit',
@@ -356,7 +417,9 @@ function start({
         intake.recovery.initial(tx, record);
       db.transaction((tx) => intake.boot(tx));
     }
-    const connector = history && new SlackConnector(history, shutdown.signal);
+    const connector = history
+      ? new SlackConnector(history, shutdown.signal)
+      : undefined;
     const sources = new SourceWriter(
       db,
       metadata,
@@ -486,9 +549,28 @@ function start({
                   records.access(tx, access, now);
                 for (const place of command.places ?? [])
                   records.place(tx, place, now, viewer);
-                return (command.messages ?? []).map(
+                const ids = (command.messages ?? []).map(
                   (row) => records.message(tx, row, now, viewer).id,
                 );
+                for (const item of command.workItems ?? [])
+                  records.workItem(tx, item, now);
+                for (const activity of command.activities ?? [])
+                  records.activity(tx, activity, now, viewer);
+                for (const fact of command.evidence ?? [])
+                  records.evidence(tx, fact);
+                for (const reaction of command.reactions ?? [])
+                  records.reaction(
+                    tx,
+                    reaction.message,
+                    reaction.name,
+                    reaction.user,
+                    reaction.revision,
+                    reaction.sequence,
+                    reaction.present,
+                    now,
+                    viewer,
+                  );
+                return ids;
               });
             } else if (command.kind === 'after-outcome') {
               db.transaction((tx) =>
@@ -545,7 +627,10 @@ function start({
               const body = formation.readInstallation(
                 tx,
                 operation.address,
-                operation.generated,
+                operation.selector === 'generated' ||
+                  operation.selector === 'generated,lifecycle',
+                operation.selector === 'lifecycle' ||
+                  operation.selector === 'generated,lifecycle',
               );
               return {
                 reply: { status: body.kind === 'not_found' ? 404 : 200, body },
@@ -649,6 +734,8 @@ function start({
               (tx, namespace, key) => {
                 if (namespace === 'slack' && key === 'managerFieldLabel')
                   directory?.configure(tx);
+                if (namespace === 'lifecycle' && key === 'inactivityMs')
+                  lifecycle.retune(tx);
                 if (namespace === 'conversations')
                   formation.tuningChanged(tx, key);
               },

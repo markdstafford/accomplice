@@ -432,6 +432,7 @@ export type ProjectionChanges = (
   changed: readonly Row[],
   retired: readonly Row[],
   imported: readonly string[],
+  reshaped: ReadonlySet<string>,
 ) => void;
 
 function cacheProjection(
@@ -493,10 +494,25 @@ function cacheProjection(
         .run();
   }
   const active = new Set(changed.map((row) => row.id));
+  // A visible move between projected cohorts is a topology change, not
+  // an append or a permission-only removal. Include any surviving row.
+  const oldOwner = new Map<string, string>();
+  for (const row of existing.values())
+    for (const id of row.members) oldOwner.set(id, row.id);
+  const reshaped = new Set<string>();
+  for (const row of changed)
+    for (const id of row.members) {
+      const old = oldOwner.get(id);
+      if (old !== undefined && old !== row.id) {
+        reshaped.add(row.id);
+        if (active.has(old)) reshaped.add(old);
+      }
+    }
   onChange?.(
     changed,
     [...existing.values()].filter((row) => !active.has(row.id)),
     imported,
+    reshaped,
   );
   const generation = { viewer, position, permission };
   db.insert(conversationProjectionGeneration)

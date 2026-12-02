@@ -1,3 +1,4 @@
+import type { ConversationSelector } from '@accomplice/contract';
 import type {
   ConversationFixture,
   ConversationRead,
@@ -312,12 +313,12 @@ export class DatabaseWorker
 
   async conversation(
     address: string,
-    generated = false,
+    selector?: ConversationSelector | boolean,
   ): Promise<ConversationRead> {
     return (await this.#call({
       op: 'conversation_read',
       address,
-      generated,
+      selector: selector === true ? 'generated' : selector || undefined,
     })) as ConversationRead;
   }
 

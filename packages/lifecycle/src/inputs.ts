@@ -1,0 +1,317 @@
+import { and, eq, sql } from 'drizzle-orm';
+import {
+  conversationProjectedMembers as members,
+  type AuthorLookup,
+} from '@accomplice/conversations';
+import {
+  PropertyAccessError,
+  type MaterialEvidence,
+  type Properties,
+} from '@accomplice/properties';
+import {
+  evidenceMaterial,
+  placeAccessEvidence,
+  placeMaterial,
+  sourceActivities,
+  sourceEvidence,
+  sourceMessages,
+  sourcePlaces,
+  sourceReactionOrder,
+  sourceWorkItems,
+  type RecordIdentity,
+  type recordVisibility,
+} from '@accomplice/sources';
+import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
+import type { z } from 'zod';
+import type { Entry } from './recipe.js';
+
+export type Binding = { sourceId: string; viewer: string };
+export const timestampMs = (value: string) => {
+  const [seconds, micros = ''] = value.split('.');
+  return Number(seconds) * 1000 + Number(micros.padEnd(3, '0').slice(0, 3));
+};
+export function visibleMessages(
+  db: ReadDatabase,
+  binding: Binding,
+  address: string,
+) {
+  return db
+    .select({ message: sourceMessages })
+    .from(members)
+    .innerJoin(sourceMessages, eq(members.messageId, sourceMessages.id))
+    .where(
+      and(
+        eq(members.viewer, binding.viewer),
+        eq(members.address, address),
+        eq(sourceMessages.sourceId, binding.sourceId),
+      ),
+    )
+    .orderBy(members.ordinal)
+    .all()
+    .map(({ message }) => message)
+    .filter(
+      ({ sourceId, placeId }) =>
+        placeAccessEvidence(
+          db,
+          { sourceId, identifier: placeId },
+          binding.viewer,
+        )?.visible,
+    );
+}
+
+export function permitted(
+  tx: DatabaseTransaction,
+  properties: Properties,
+  ...refs: string[]
+): MaterialEvidence[] | undefined {
+  try {
+    return refs.map((ref) => properties.captureLastKnownMaterial(tx, ref));
+  } catch (error) {
+    if (!(error instanceof PropertyAccessError)) throw error;
+  }
+}
+
+export function placeSupport(
+  tx: DatabaseTransaction,
+  properties: Properties,
+  place: RecordIdentity,
+) {
+  const row = tx.db
+    .select({ id: sourcePlaces.id })
+    .from(sourcePlaces)
+    .where(
+      and(
+        eq(sourcePlaces.sourceId, place.sourceId),
+        eq(sourcePlaces.identifier, place.identifier),
+      ),
+    )
+    .get();
+  return row ? permitted(tx, properties, placeMaterial(place)) : undefined;
+}
+
+export function recordSupport(
+  tx: DatabaseTransaction,
+  properties: Properties,
+  binding: Binding,
+  ref: string,
+  visibility: z.infer<typeof recordVisibility> | null,
+) {
+  if (visibility?.viewer !== binding.viewer) return;
+  const place = visibility.place;
+  if (place && !placeAccessEvidence(tx.db, place, binding.viewer)?.visible)
+    return;
+  return permitted(
+    tx,
+    properties,
+    ref,
+    ...(place ? [placeMaterial(place)] : []),
+  );
+}
+
+export function associations(
+  db: ReadDatabase,
+  binding: Binding,
+  message?: RecordIdentity,
+  item?: RecordIdentity,
+) {
+  return db
+    .select()
+    .from(sourceEvidence)
+    .where(
+      and(
+        eq(sourceEvidence.current, true),
+        eq(sourceEvidence.subjectKind, 'work-item'),
+        sql`json_extract(${sourceEvidence.assertion}, '$.value.kind') = 'conversation-about-work-item'`,
+        sql`json_extract(${sourceEvidence.visibility}, '$.viewer') = ${binding.viewer}`,
+        message && messageFilter(message),
+        item && eq(sourceEvidence.subjectSourceId, item.sourceId),
+        item && eq(sourceEvidence.subjectIdentifier, item.identifier),
+      ),
+    )
+    .all();
+}
+
+const messageFilter = (message: RecordIdentity) =>
+  sql`json_extract(${sourceEvidence.assertion}, '$.value.message.sourceId') = ${message.sourceId} AND json_extract(${sourceEvidence.assertion}, '$.value.message.identifier') = ${message.identifier}`;
+
+export function expectedRelations(
+  db: ReadDatabase,
+  viewer: string,
+  anchor?: RecordIdentity,
+  target?: { sourceId: string; nativeId: string },
+) {
+  return db
+    .select()
+    .from(sourceEvidence)
+    .where(
+      and(
+        eq(sourceEvidence.current, true),
+        eq(sourceEvidence.subjectKind, 'message'),
+        sql`json_extract(${sourceEvidence.assertion}, '$.value.kind') = 'expected-original'`,
+        sql`json_extract(${sourceEvidence.visibility}, '$.viewer') = ${viewer}`,
+        anchor && messageFilter(anchor),
+        target &&
+          sql`json_extract(${sourceEvidence.assertion}, '$.value.place.sourceId') = ${target.sourceId} AND json_extract(${sourceEvidence.assertion}, '$.value.nativeId') = ${target.nativeId}`,
+      ),
+    )
+    .all();
+}
+
+export function anchorRows(
+  db: ReadDatabase,
+  viewer: string,
+  anchors: readonly RecordIdentity[],
+) {
+  const result = new Set<string>();
+  for (const ref of anchors)
+    for (const { address } of db
+      .select({ address: members.address })
+      .from(sourceMessages)
+      .innerJoin(members, eq(members.messageId, sourceMessages.id))
+      .where(
+        and(
+          eq(members.viewer, viewer),
+          eq(sourceMessages.sourceId, ref.sourceId),
+          eq(sourceMessages.identifier, ref.identifier),
+          eq(sourceMessages.deleted, false),
+        ),
+      )
+      .all())
+      result.add(address);
+  return [...result];
+}
+
+export function captureInputs(
+  tx: DatabaseTransaction,
+  properties: Properties,
+  binding: Binding,
+  address: string,
+  author?: AuthorLookup,
+) {
+  const entries: Entry[] = [];
+  const activitySupport: MaterialEvidence[] = [];
+  let activity: number | null = null;
+  const activityEntries = new Map<string, Entry>();
+  const actor = (identity: RecordIdentity | null) => {
+    const found = identity && author?.(tx.db, identity, binding.viewer);
+    if (!found) return;
+    const support = permitted(tx, properties, ...found.material);
+    if (support) return { name: found.id, support };
+  };
+  const messages = visibleMessages(tx.db, binding, address);
+  for (const message of messages) {
+    if (message.deleted) continue;
+    const support = permitted(
+      tx,
+      properties,
+      'source-message:' + message.id,
+      placeMaterial({
+        sourceId: message.sourceId,
+        identifier: message.placeId,
+      }),
+    );
+    if (!support) continue;
+    const who = actor(message.author);
+    const reactions = tx.db
+      .select({ revision: sourceReactionOrder.revision })
+      .from(sourceReactionOrder)
+      .where(
+        and(
+          eq(sourceReactionOrder.sourceId, message.sourceId),
+          eq(sourceReactionOrder.identifier, message.identifier),
+        ),
+      )
+      .all();
+    const changedAt = reactions.reduce<number | null>(
+      (latest, { revision }) => Math.max(latest ?? 0, timestampMs(revision)),
+      message.qualifyingEdit
+        ? Math.max(
+            message.qualifyingPost ? message.sourceTime : 0,
+            timestampMs(message.qualifyingEdit),
+          )
+        : message.qualifyingPost
+          ? message.sourceTime
+          : null,
+    );
+    if (changedAt !== null) activity = Math.max(activity ?? 0, changedAt);
+    if (!message.originalMissing)
+      entries.push({
+        kind: 'message',
+        id: message.id,
+        at: message.sourceTime,
+        changedAt: changedAt ?? message.sourceTime,
+        text: message.text ?? '',
+        edited: message.edited ?? undefined,
+        reactions: message.reactions,
+        actor: who?.name,
+        support: [...support, ...(who?.support ?? [])],
+      });
+    activitySupport.push(...support);
+    for (const relation of associations(tx.db, binding, message)) {
+      const item = tx.db
+        .select()
+        .from(sourceWorkItems)
+        .where(
+          and(
+            eq(sourceWorkItems.sourceId, relation.subjectSourceId),
+            eq(sourceWorkItems.identifier, relation.subjectIdentifier),
+          ),
+        )
+        .get();
+      if (!item) continue;
+      const about = recordSupport(
+        tx,
+        properties,
+        binding,
+        evidenceMaterial(relation.id),
+        relation.visibility,
+      );
+      const subject = recordSupport(
+        tx,
+        properties,
+        binding,
+        'source-work-item:' + item.id,
+        item.visibility,
+      );
+      if (!about || !subject) continue;
+      for (const event of tx.db
+        .select()
+        .from(sourceActivities)
+        .where(
+          and(
+            eq(sourceActivities.affectedKind, 'work-item'),
+            eq(sourceActivities.affectedSourceId, item.sourceId),
+            eq(sourceActivities.affectedIdentifier, item.identifier),
+          ),
+        )
+        .all()) {
+        const fact = recordSupport(
+          tx,
+          properties,
+          binding,
+          'source-activity:' + event.id,
+          event.visibility,
+        );
+        if (!fact) continue;
+        const who = actor(event.actor);
+        const basis = [...fact, ...about, ...subject, ...support];
+        if (!activityEntries.has(event.id)) {
+          activityEntries.set(event.id, {
+            kind: 'activity',
+            id: event.id,
+            at: event.sourceTime,
+            changedAt: event.sourceTime,
+            text: JSON.stringify(event.result),
+            actor: who?.name,
+            support: [...basis, ...(who?.support ?? [])],
+          });
+          activitySupport.push(...basis);
+        }
+      }
+    }
+  }
+  entries.push(...activityEntries.values());
+  for (const entry of activityEntries.values())
+    activity = Math.max(activity ?? 0, entry.changedAt);
+  return { messages, entries, activity, activitySupport };
+}

@@ -15,6 +15,7 @@ export const sourceDetails = z.strictObject({
 export const ruleDetails = z.strictObject({
   ruleId: id,
   ruleVersion: versionSchema,
+  basis: z.string().optional(),
 });
 const modelRoute = z.strictObject({
   task: id,
@@ -29,7 +30,29 @@ export const conversationModelDetails = modelRoute.extend({
     .array(z.strictObject({ id: z.uuid(), version: versionSchema }))
     .min(1),
 });
-export const modelDetails = z.union([modelRoute, conversationModelDetails]);
+export const outcomeModelDetails = modelRoute.extend({
+  task: z.literal('outcome-evidence'),
+  promptVersion: z.int().positive(),
+  inputsRead: z.array(
+    z.strictObject({
+      kind: z.enum(['message', 'activity']),
+      id: z.uuid(),
+      version: versionSchema,
+      excerptLength: versionSchema,
+      actor: z.boolean(),
+      edited: z.boolean(),
+      reactions: versionSchema.optional(),
+    }),
+  ),
+  outcomeVersion: versionSchema.optional(),
+  outcomeExcerptLength: versionSchema.optional(),
+});
+export const modelDetails = z.union([
+  modelRoute,
+  conversationModelDetails,
+  outcomeModelDetails,
+]);
+export type OutcomeModelDetails = z.infer<typeof outcomeModelDetails>;
 export type ConversationModelDetails = z.infer<typeof conversationModelDetails>;
 export const userDetails = z.strictObject({
   setAt: time,

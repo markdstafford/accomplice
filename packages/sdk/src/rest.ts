@@ -1,8 +1,10 @@
 import {
   appearanceKeys,
   configKeyParams,
-  conversationGeneratedResponse,
-  conversationResponse,
+  conversationResponseFor,
+  type ConversationSelector,
+  type ConversationLifecycleResponse,
+  type ConversationCombinedResponse,
   idempotencyKey,
   type ConversationGeneratedResponse,
   type ConversationNotFound,
@@ -103,6 +105,14 @@ type ReadWithoutInput = 'health' | 'listSources' | 'startSlackSetup';
 type ConversationRequest = Omit<RequestOptions<'getConversation'>, 'query'>;
 export type RestClient = {
   getConversation(
+    input: ConversationRequest & { query: { properties: 'lifecycle' } },
+  ): Promise<ConversationLifecycleResponse | ConversationNotFound>;
+  getConversation(
+    input: ConversationRequest & {
+      query: { properties: 'generated,lifecycle' };
+    },
+  ): Promise<ConversationCombinedResponse | ConversationNotFound>;
+  getConversation(
     input: ConversationRequest & {
       query: { properties: 'generated' };
     },
@@ -117,7 +127,11 @@ export type RestClient = {
       query?: RouteInput<'getConversation', 'query'>;
     },
   ): Promise<
-    ConversationGeneratedResponse | ConversationResponse | ConversationNotFound
+    | ConversationGeneratedResponse
+    | ConversationResponse
+    | ConversationLifecycleResponse
+    | ConversationCombinedResponse
+    | ConversationNotFound
   >;
   listParticipants(input?: {
     query?: RouteInput<'listParticipants', 'query'>;
@@ -272,9 +286,10 @@ export function createTransport(options: ClientOptions) {
               const body = await responseBody(response, input.signal);
               const schema =
                 id === 'getConversation' && response.status === 200
-                  ? prepared.url.searchParams.get('properties') === 'generated'
-                    ? conversationGeneratedResponse
-                    : conversationResponse
+                  ? conversationResponseFor(
+                      (prepared.url.searchParams.get('properties') ??
+                        undefined) as ConversationSelector,
+                    )
                   : definition.responses[response.status]?.schema;
               const validated = schema?.safeParse(body);
               if (validated?.success) return validated.data;

@@ -1,0 +1,32 @@
+# Model work
+
+Rules for anything that queues or dispatches a model call. The service runs on a laptop that
+sleeps often, and the owner pays for every call. A model call has to buy a changed answer.
+
+- Fingerprint what the recipe reads. Record a fingerprint of the exact inputs the recipe consumes
+  (IDs, text hashes, deleted flags, author ID and kind, profile, prior output) when you publish.
+  Implement the job's `inputsUnchanged` guard with it, and skip dispatch when the fingerprint
+  matches and the slot is not pending. Never hard-code the guard to `() => true`. (#18)
+- Queue work only for inputs the recipe reads. A change enqueues model work only for rows whose
+  recipe inputs it alters. Channel metadata, author records, work-item edits, and reaction-only
+  changes do not qualify unless the recipe reads them. An unchanged write must not bump a material
+  version: keep the equality guards in the records writer. (#16 reactions)
+- Find affected rows through indexes. Use reverse support, mapping, and reference indexes (prior
+  proofs plus old and new endpoints). Do not route ordinary record changes through a
+  permission or full-scan path. (#17)
+- Seeds, upgrades, `history-finished`, and reconnects only reach rows with no evaluation yet. A
+  backfill or upgrade replay must not report a row as changed when only new bookkeeping differs. (#18 merge origins)
+- The Slack source gate is liveness, not permission. A hold, reopen, or expired heartbeat only
+  parks dispatch: use `dispatchBlock`, park on the source-hold reason, and resume with `wakeSource`.
+  Never withdraw, mark stale, regenerate, re-enqueue, or count a failed attempt because of the
+  gate. Reads keep last-known permitted content during a hold. ([#61](https://github.com/markdstafford/accomplice/issues/61))
+- Withdraw only on real permission signals: place-access loss, a retired row, a source access issue
+  (revoked token or removed scope), or a disconnect or identity change. These withdraw immediately,
+  even during a hold.
+- Bulk work runs in the `background` priority class so an import never waits behind it. Live work
+  (a user's own reply) is never held behind an import. (#64, #18)
+- Retries are for transient failures. Do not re-enqueue a terminal failure on every seed pass while
+  its inputs are unchanged.
+- Test every model feature for zero calls: an unchanged input, an unrelated record edit, and a gate
+  hold then reopen each leave values, jobs, and the change-log head unchanged and make zero model
+  calls. Real access loss during a hold still withdraws.

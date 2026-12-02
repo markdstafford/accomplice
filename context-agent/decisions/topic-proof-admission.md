@@ -25,3 +25,23 @@ apply, including health reset markers for subscriptions that also request anothe
 
 **Rejected:** A single material dependency union for the topic reference — withdrawing one
 branch would suppress independent visible branches.
+
+## Reconsideration cost fence
+
+**Decision:** Match ordinary source records to affected rows, and gate discovery and dispatch
+on the same persisted evaluation identity.
+
+**Rationale:**
+- Follow historical proof support and both endpoints of typed source facts, not generic links.
+  Real authority loss still rechecks permissions before the writer commits.
+- Compare binding, row birth, topology, rendered coverage and semantic support, and the ordered
+  candidates and semantic roster. Matching hashes still require fresh, permitted model bases.
+  Store no prompt text in the ledger.
+- Defer imported work through a separate cursor that visits only unevaluated rows. It must not
+  overwrite the pending cursor for a topic-wide change.
+
+**Constraints:** Channel labels are mapping display metadata, not topic judge or vector inputs.
+They can refresh a mapping label without invalidating a judgment. Conversation observers receive
+place-only changes separately from actual row content or topology changes.
+
+**Rejected:** Rejudging every row after a source sync — unchanged questions are not new work.

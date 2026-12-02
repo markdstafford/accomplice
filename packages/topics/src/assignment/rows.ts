@@ -1,4 +1,4 @@
-import { and, eq, gt, isNotNull } from 'drizzle-orm';
+import { and, eq, gt, notExists } from 'drizzle-orm';
 import {
   captureLastKnownProof,
   conversationProjectedMembers as members,
@@ -7,13 +7,10 @@ import {
 } from '@accomplice/conversations';
 import { recipeText } from '@accomplice/embeddings';
 import type { MaterialEvidence, Properties } from '@accomplice/properties';
-import {
-  placeMaterial,
-  sourceMessages,
-  sourcePlaces,
-} from '@accomplice/sources';
+import { placeMaterial, sourceMessages } from '@accomplice/sources';
 import type { ReadDatabase } from '@accomplice/store';
 import type { PersonLookup } from '../catalog.js';
+import { personalTopicEvaluations as evaluations } from '../schema/topics.js';
 import {
   permit,
   placeOf,
@@ -27,11 +24,31 @@ export function rowPage(
   live: SourceBinding,
   after: string,
   limit: number,
+  unevaluatedFor?: string,
 ) {
   return db
     .select({ address: rows.address })
     .from(rows)
-    .where(and(eq(rows.viewer, live.viewer), gt(rows.address, after)))
+    .where(
+      and(
+        eq(rows.viewer, live.viewer),
+        gt(rows.address, after),
+        unevaluatedFor === undefined
+          ? undefined
+          : notExists(
+              db
+                .select({ born: evaluations.born })
+                .from(evaluations)
+                .where(
+                  and(
+                    eq(evaluations.viewer, unevaluatedFor),
+                    eq(evaluations.address, rows.address),
+                    eq(evaluations.born, rows.born),
+                  ),
+                ),
+            ),
+      ),
+    )
     .orderBy(rows.address)
     .limit(limit)
     .all();
@@ -104,7 +121,6 @@ export function captureConversation(
 ) {
   const refs = new Map(topology.map((ref) => [ref.materialRef, ref]));
   const rendered: { id: string; text: string; user?: string }[] = [];
-  const places = new Map<string, string>();
   const users = new Map<string, string>();
   const fields = {
     kind: 'unit' as const,
@@ -129,39 +145,19 @@ export function captureConversation(
       placeMaterial(place),
     ]);
     if (!base) continue;
-    const at = db
-      .select({ name: sourcePlaces.name, id: sourcePlaces.id })
-      .from(sourcePlaces)
-      .where(
-        and(
-          eq(sourcePlaces.sourceId, place.sourceId),
-          eq(sourcePlaces.identifier, place.identifier),
-          isNotNull(sourcePlaces.name),
-        ),
-      )
-      .get();
     const actor = message.author && author(db, message.author, live.viewer);
     const who = actor && person(db, actor.id);
     const nameSupport =
       who && permit(db, p, [...(actor ? actor.material : []), ...who.material]);
-    const placeNameSupport =
-      at?.name && permit(db, p, ['source-place:' + at.id]);
-    const placeName = placeNameSupport && at?.name ? at.name.slice(0, 128) : '';
-
     // Budget complete lines, not row membership. The shared recipe caps the
     // whole output at 6,000; reserve room so IDs never name omitted messages.
     if (
       rendered.reduce((n, m) => n + Math.min(600, m.text.length) + 180, 0) +
         Math.min(600, message.text.length) +
-        180 +
-        [...places.values(), placeName].join(', ').length >
+        180 >
       5_500
     )
       break;
-    if (placeName) {
-      places.set(place.identifier, placeName);
-      fields.names.channels.set(place.identifier, placeName);
-    }
     if (who && nameSupport && message.author)
       users.set(message.author.identifier, who.name.slice(0, 128));
     rendered.push({
@@ -169,14 +165,9 @@ export function captureConversation(
       text: message.text,
       ...(nameSupport && message.author && { user: message.author.identifier }),
     });
-    for (const edge of [
-      ...base,
-      ...(nameSupport || []),
-      ...(placeNameSupport || []),
-    ])
+    for (const edge of [...base, ...(nameSupport || [])])
       refs.set(edge.materialRef, edge);
   }
-  fields.places = [...places.values()];
   // Only authorized rendered lines can serve as citations.
   return {
     fields,

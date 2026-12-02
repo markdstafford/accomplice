@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { and, eq, isNull, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import type { TopicBasis } from '@accomplice/contract';
@@ -15,7 +15,11 @@ import {
   type JobContext,
   type Jobs,
 } from '@accomplice/jobs';
-import type { ModelDetails, Properties } from '@accomplice/properties';
+import type {
+  MaterialEvidence,
+  ModelDetails,
+  Properties,
+} from '@accomplice/properties';
 import {
   slackAccessOpen,
   type RecordProjectionChange,
@@ -48,6 +52,7 @@ import {
 } from './mappings.js';
 import { saveBasis } from './assignment/storage.js';
 import { Membership } from './assignment/projection.js';
+import { affectsTopicFacts, recordImpact } from './assignment/record-impact.js';
 import {
   captureConversation,
   rowAt,
@@ -85,10 +90,10 @@ const obligations = {
     key: assign + ':' + viewer + ':' + address,
     payload: { viewer, address },
   }),
-  scan: (viewer: string, after = '') => ({
+  scan: (viewer: string, after = '', unevaluated = false) => ({
     type: scan,
-    key: scan + ':' + viewer,
-    payload: { viewer, after },
+    key: scan + ':' + viewer + (unevaluated ? ':history' : ''),
+    payload: { viewer, after, unevaluated },
   }),
 };
 const held = (sourceId: string) => 'topics-source-held:' + sourceId;
@@ -100,7 +105,21 @@ const ready = {
 };
 const opaque = z.string().max(128);
 const rowJob = z.strictObject({ viewer: opaque, address: opaque });
-const scanJob = z.strictObject({ viewer: opaque, after: opaque });
+const scanJob = z.strictObject({
+  viewer: opaque,
+  after: opaque,
+  unevaluated: z.boolean().optional(),
+});
+type Evaluation = {
+  born: number;
+  fingerprint: string;
+  roster: string;
+  topology: string[];
+  candidates: string[];
+  coverage: string[];
+  support: MaterialEvidence[];
+  prompt: string | null;
+};
 
 type ScopeResult =
   | { kind: 'not_found' | 'ambiguous' }
@@ -135,6 +154,10 @@ export class Topics implements ConversationProjectionObserver {
   readonly viewer: string;
   readonly vectors?: TopicVectors;
   readonly #permissionWork = new WeakSet<DatabaseTransaction>();
+  readonly #recordWork = new WeakMap<
+    DatabaseTransaction,
+    RecordProjectionChange[]
+  >();
   readonly #materialWork = new WeakMap<DatabaseTransaction, Set<string>>();
   constructor(
     private database: ApplicationDatabase,
@@ -178,25 +201,37 @@ export class Topics implements ConversationProjectionObserver {
     jobs.defineJobType({
       type: scan,
       payload: scanJob,
-      keyFor: ({ viewer }) => obligations.scan(viewer).key,
+      keyFor: ({ viewer, unevaluated }) =>
+        obligations.scan(viewer, '', unevaluated).key,
       priorityClass: 'background',
       debounceMs: tuning.debounceMs,
       maxWaitMs: tuning.maxWaitMs,
       retry,
       onLeaseExpired: 'reclaim',
-      handler: (job, { viewer, after }) => {
+      handler: (job, { viewer, after, unevaluated = false }) => {
         job.commitIfCurrent(ready, (tx) => {
           if (viewer !== this.viewer || !this.#hasTopics(tx.db)) return;
           const live = binding(tx.db);
           if (!live || !this.options.prepare(tx, live.viewer)) return;
-          const page = rowPage(tx.db, live, after, tuning.pageSize);
+          const page = rowPage(
+            tx.db,
+            live,
+            after,
+            tuning.pageSize,
+            unevaluated ? viewer : undefined,
+          );
+          const roster = this.#candidates(tx.db, viewer);
           for (const { address } of page) {
             this.vectors?.rowChanged(tx, address, false, true);
             this.membership.publish(tx, viewer, address, live);
-            this.jobs.enqueue(tx, obligations.row(viewer, address));
+            this.#enqueueIfDue(tx, live, address, roster);
           }
           if (page.length === tuning.pageSize)
-            return continueWith({ viewer, after: page.at(-1)!.address });
+            return continueWith({
+              viewer,
+              after: page.at(-1)!.address,
+              unevaluated,
+            });
         });
       },
     });
@@ -219,9 +254,9 @@ export class Topics implements ConversationProjectionObserver {
       this.jobs.enqueue(tx, obligations.scan(this.viewer));
   }
 
-  #scan(tx: DatabaseTransaction) {
+  #scan(tx: DatabaseTransaction, unevaluated = false) {
     if (this.#hasTopics(tx.db))
-      this.jobs.enqueue(tx, obligations.scan(this.viewer));
+      this.jobs.enqueue(tx, obligations.scan(this.viewer, '', unevaluated));
   }
 
   vectorPublished(tx: DatabaseTransaction, ref?: InputRef) {
@@ -232,8 +267,10 @@ export class Topics implements ConversationProjectionObserver {
     }
     const affected = this.vectors?.reconsiderOnPublication(tx.db, ref);
     if (affected === 'scan') this.#scan(tx);
-    else if (affected)
-      this.jobs.enqueue(tx, obligations.row(this.viewer, affected));
+    else if (affected) {
+      const live = binding(tx.db);
+      if (live) this.#enqueueIfDue(tx, live, affected);
+    }
   }
 
   wakeSource(tx: DatabaseTransaction, sourceId: string) {
@@ -253,6 +290,7 @@ export class Topics implements ConversationProjectionObserver {
       retired,
       reshaped,
       permissions,
+      placeMetadataOnly,
       deferRefresh,
     }: Parameters<ConversationProjectionObserver['reconcile']>[1],
   ) {
@@ -263,6 +301,12 @@ export class Topics implements ConversationProjectionObserver {
     if (!this.#hasTopics(tx.db)) return;
     const live = binding(tx.db);
     for (const address of new Set([...changed, ...retired, ...reshaped])) {
+      if (
+        placeMetadataOnly?.has(address) &&
+        !retired.has(address) &&
+        !reshaped.has(address)
+      )
+        continue;
       if (retired.has(address))
         this.jobs.retireUnclaimed(
           tx,
@@ -289,37 +333,57 @@ export class Topics implements ConversationProjectionObserver {
       if (live && !retired.has(address) && !deferRefresh)
         this.jobs.enqueue(tx, obligations.row(this.viewer, address));
     }
-    if (deferRefresh && (changed.size || reshaped.size)) this.#scan(tx);
+    if (deferRefresh && (changed.size || reshaped.size)) this.#scan(tx, true);
   }
 
   recordsChanged(tx: DatabaseTransaction, change: RecordProjectionChange) {
     // Gate changes only wake work previously parked by the projection observer.
-    if (change.kind === 'source-gate' || !this.#hasTopics(tx.db)) return;
-    const relevant = (
-      fact:
-        | { state: 'withdrawn' }
-        | { state: 'asserted'; value: { kind: string } }
-        | undefined,
-    ) =>
-      fact?.state === 'asserted' &&
-      [
-        'topic-grouping',
-        'work-item-discussion',
-        'resolved-work-item-reference',
-        'work-item-topic-link',
-      ].includes(fact.value.kind);
+    if (change.kind === 'history-finished') {
+      this.#scan(tx, true);
+      return;
+    }
+    if (change.kind === 'place-access') {
+      if (binding(tx.db)?.viewer === change.viewer)
+        this.database.beforeCommit(tx, () => this.permissionChanged(tx));
+      return;
+    }
     if (
-      (change.kind === 'evidence' &&
-        (relevant(change.fact.assertion) ||
-          relevant(change.previousFact?.assertion))) ||
-      change.kind === 'work-item' ||
-      change.kind === 'place' ||
-      change.kind === 'place-access'
-    ) {
-      if (this.#permissionWork.has(tx)) return;
-      this.#permissionWork.add(tx);
-      this.database.beforeCommit(tx, () => this.permissionChanged(tx));
-    } else if (change.kind === 'history-finished') this.#scan(tx);
+      (change.kind !== 'place' || change.change === 'access-changed') &&
+      change.kind !== 'work-item' &&
+      (change.kind !== 'evidence' ||
+        !(
+          affectsTopicFacts(change.fact.assertion) ||
+          (change.previousFact &&
+            affectsTopicFacts(change.previousFact.assertion))
+        ))
+    )
+      return;
+    if (!this.#hasTopics(tx.db)) return;
+
+    const batch = this.#recordWork.get(tx);
+    if (batch) {
+      batch.push(change);
+      return;
+    }
+    const changes = [change];
+    this.#recordWork.set(tx, changes);
+    this.database.beforeCommit(tx, () => {
+      const live = binding(tx.db);
+      if (!live || this.#permissionWork.has(tx)) return;
+      const { addresses, invalidate } = recordImpact(
+        tx.db,
+        this.viewer,
+        live,
+        changes,
+      );
+      for (const address of addresses) {
+        // A support or label edit may refresh a mapping proof without
+        // changing which topics are eligible for the model.
+        if (this.membership.publish(tx, this.viewer, address, live, true))
+          this.#enqueueIfDue(tx, live, address);
+      }
+      if (invalidate) this.#accessChanged(tx);
+    });
   }
 
   materialChanged(tx: DatabaseTransaction, ref: string) {
@@ -354,7 +418,7 @@ export class Topics implements ConversationProjectionObserver {
         this.#pruneOrStale(tx, address, live, false);
         this.membership.publish(tx, this.viewer, address, live, true);
         this.vectors?.rowChanged(tx, address, !live);
-        if (live) this.jobs.enqueue(tx, obligations.row(this.viewer, address));
+        if (live) this.#enqueueIfDue(tx, live, address);
       }
       this.peopleChanged(tx);
     });
@@ -375,13 +439,19 @@ export class Topics implements ConversationProjectionObserver {
   }
 
   permissionChanged(tx: DatabaseTransaction) {
-    if (!this.#hasTopics(tx.db)) return;
+    if (this.#permissionWork.has(tx) || !this.#hasTopics(tx.db)) return;
+    this.#permissionWork.add(tx);
     this.peopleChanged(tx);
     const live = binding(tx.db);
     for (const { address } of this.membership.known(tx.db, this.viewer)) {
       this.#pruneOrStale(tx, address, live, false);
       this.membership.publish(tx, this.viewer, address, live, true);
     }
+    this.#accessChanged(tx);
+    this.#scan(tx);
+  }
+
+  #accessChanged(tx: DatabaseTransaction) {
     tx.recordChange({
       kind: 'topic.access.changed',
       subjectKind: 'topic',
@@ -389,7 +459,6 @@ export class Topics implements ConversationProjectionObserver {
       viewHints: ['personal-topics'],
       data: {},
     });
-    this.#scan(tx);
   }
 
   #pruneOrStale(
@@ -405,7 +474,11 @@ export class Topics implements ConversationProjectionObserver {
         ? rowMessages(tx.db, live, address).map(({ id }) => id)
         : [],
     );
-    for (const b of tx.db.select().from(bases).where(key).all()) {
+    for (const b of tx.db
+      .select()
+      .from(bases)
+      .where(and(key, eq(bases.originKey, 'model')))
+      .all()) {
       const proof = and(
         key,
         eq(bases.topicId, b.topicId),
@@ -614,18 +687,9 @@ export class Topics implements ConversationProjectionObserver {
     };
   }
 
-  #evaluated(
-    tx: DatabaseTransaction,
-    address: string,
-    born: number,
-    roster: readonly Topic[],
-  ) {
-    const row = {
-      viewer: this.viewer,
-      address,
-      born,
-      roster: topicRoster(roster),
-    };
+  #evaluated(tx: DatabaseTransaction, address: string, evaluated: Evaluation) {
+    const { born, roster, fingerprint } = evaluated;
+    const row = { viewer: this.viewer, address, born, roster, fingerprint };
     tx.db
       .insert(evaluations)
       .values(row)
@@ -645,6 +709,143 @@ export class Topics implements ConversationProjectionObserver {
       .all();
   }
 
+  #evaluation(
+    db: ReadDatabase,
+    live: SourceBinding,
+    address: string,
+    roster = this.#candidates(db, this.viewer),
+  ): Evaluation | undefined {
+    const input = rowProof(db, this.properties, live, address);
+    if (!input) return;
+    const fixed = new Set(
+      this.membership
+        .decisions(db, this.viewer, address, live)
+        .filter((d) => d.winningBasis?.kind !== 'model')
+        .map((d) => d.topicId),
+    );
+    const eligible = roster.filter((t) => !fixed.has(t.topicId));
+    const ranking = this.vectors?.rank(
+      db,
+      address,
+      eligible.map(({ topicId }) => topicId),
+    );
+    const selected = selectCandidates(eligible, ranking?.scores);
+    const captured = captureConversation(
+      db,
+      this.properties,
+      live,
+      input.topology,
+      input.messages,
+      this.options.author,
+      this.options.person,
+    );
+    const candidates = selected.map((topic) => ({
+      topic,
+      people: this.catalog.people(db, topic),
+    }));
+    const labels = candidates.map(({ topic, people }) => ({
+      topic,
+      names: people.map(({ name }) => name),
+    }));
+    const semanticSupport = permit(db, this.properties, [
+      ...captured.support.map((e) => e.materialRef),
+      ...candidates.flatMap(({ topic, people }) => [
+        semanticsMaterial(topic.topicId),
+        ...people.flatMap((person) => person.material),
+      ]),
+    ]);
+    if (!semanticSupport) return;
+    const support = permit(db, this.properties, [
+      ...semanticSupport.map((e) => e.materialRef),
+      ...(ranking?.support.map((e) => e.materialRef) ?? []),
+    ]);
+    if (!support) return;
+    const topology = input.messages.map(({ id }) => id);
+    const ids = selected.map(({ topicId }) => topicId);
+    // A ranking refresh with the same ordered candidates does not change the
+    // question. Keep the original result's full support checks independent.
+    // Topic names are display-only until an independent reconsideration.
+    const fingerprint = createHash('sha256')
+      .update(
+        JSON.stringify([
+          1, // Evaluation identity format.
+          live,
+          topology,
+          ids,
+          captured.coverage,
+          captured.text,
+          labels.map(({ names }) => names),
+          semanticSupport.sort((a, b) =>
+            a.materialRef.localeCompare(b.materialRef),
+          ),
+        ]),
+      )
+      .digest('hex');
+    return {
+      born: input.row.born,
+      fingerprint,
+      roster: topicRoster(roster),
+      topology,
+      candidates: ids,
+      coverage: captured.coverage,
+      support,
+      prompt:
+        ids.length && captured.text && captured.coverage.length
+          ? judgePrompt(labels, captured.text, captured.coverage)
+          : null,
+    };
+  }
+
+  #wasEvaluated(db: ReadDatabase, address: string, next: Evaluation): boolean {
+    const key = and(
+      eq(evaluations.viewer, this.viewer),
+      eq(evaluations.address, address),
+    );
+    const previous = db.select().from(evaluations).where(key).get();
+    if (
+      previous?.born !== next.born ||
+      previous.roster !== next.roster ||
+      previous.fingerprint !== next.fingerprint
+    )
+      return false;
+    if (!next.prompt) return true;
+    const proofs = db
+      .select()
+      .from(bases)
+      .where(
+        and(
+          eq(bases.viewer, this.viewer),
+          eq(bases.address, address),
+          eq(bases.originKey, 'model'),
+          inArray(bases.topicId, next.candidates),
+        ),
+      )
+      .all();
+    return (
+      proofs.length === next.candidates.length &&
+      proofs.every(
+        (b) =>
+          b.born === next.born &&
+          !b.basis.stale &&
+          this.properties.materialSnapshotAccessible(db, b.support, {
+            lastKnown: true,
+          }) &&
+          this.properties.materialSnapshotCurrent(db, b.support),
+      )
+    );
+  }
+
+  #enqueueIfDue(
+    tx: DatabaseTransaction,
+    live: SourceBinding,
+    address: string,
+    roster?: Topic[],
+  ) {
+    const next = this.#evaluation(tx.db, live, address, roster);
+    if (next && !this.#wasEvaluated(tx.db, address, next))
+      this.jobs.enqueue(tx, obligations.row(this.viewer, address));
+  }
+
   async #judge(job: JobContext, data: z.infer<typeof rowJob>) {
     if (data.viewer !== this.viewer) {
       job.commitIfCurrent(ready, () => {});
@@ -653,78 +854,14 @@ export class Topics implements ConversationProjectionObserver {
     const snapshot = this.database.transaction((tx) => {
       if (!this.jobs.ownsAttempt(tx, job.job)) return;
       const live = binding(tx.db);
-      const input =
-        live && rowProof(tx.db, this.properties, live, data.address);
-      if (!live || !input) return;
-      const decisions = this.membership.decisions(
-        tx.db,
-        this.viewer,
-        data.address,
-        live,
-      );
-      const fixed = new Set(
-        decisions
-          .filter((d) => d.winningBasis?.kind !== 'model')
-          .map((d) => d.topicId),
-      );
-      const current = this.#candidates(tx.db, this.viewer);
-      const eligible = current.filter((t) => !fixed.has(t.topicId));
-      const ranking = this.vectors?.rank(
-        tx.db,
-        data.address,
-        eligible.map(({ topicId }) => topicId),
-      );
-      const selected = selectCandidates(eligible, ranking?.scores);
-      if (!selected.length) {
-        this.#evaluated(tx, data.address, input.row.born, current);
+      const next = live && this.#evaluation(tx.db, live, data.address);
+      if (!live || !next || this.#wasEvaluated(tx.db, data.address, next))
+        return;
+      if (!next.prompt) {
+        this.#evaluated(tx, data.address, next);
         return;
       }
-      const captured = captureConversation(
-        tx.db,
-        this.properties,
-        live,
-        input.topology,
-        input.messages,
-        this.options.author,
-        this.options.person,
-      );
-      if (!captured.text || !captured.coverage.length) {
-        this.#evaluated(tx, data.address, input.row.born, current);
-        return;
-      }
-      const candidates = selected.map((topic) => ({
-        topic,
-        people: this.catalog.people(tx.db, topic),
-      }));
-      const support = permit(tx.db, this.properties, [
-        ...captured.support.map((e) => e.materialRef),
-        ...(ranking?.support.map((e) => e.materialRef) ?? []),
-        ...candidates.flatMap(({ topic, people }) => [
-          semanticsMaterial(topic.topicId),
-          ...people.flatMap((person) => person.material),
-        ]),
-      ]);
-      if (!support) return;
-      return {
-        live,
-        born: input.row.born,
-        coverage: captured.coverage,
-        support,
-        topology: input.messages.map(({ id }) => id),
-        candidates: selected.map(({ topicId }) => topicId),
-        roster: current.map(({ topicId, semanticsRevision }) => [
-          topicId,
-          semanticsRevision,
-        ]),
-        prompt: judgePrompt(
-          candidates.map(({ topic, people }) => ({
-            topic,
-            names: people.map(({ name }) => name),
-          })),
-          captured.text,
-          captured.coverage,
-        ),
-      };
+      return { ...next, live, prompt: next.prompt };
     });
     if (!snapshot) {
       job.commitIfCurrent(ready, () => {});
@@ -759,11 +896,7 @@ export class Topics implements ConversationProjectionObserver {
         );
         return (
           snapshot.topology.every((id) => now.includes(id)) &&
-          JSON.stringify(
-            this.#candidates(db, this.viewer).map(
-              ({ topicId, semanticsRevision }) => [topicId, semanticsRevision],
-            ),
-          ) === JSON.stringify(snapshot.roster)
+          topicRoster(this.#candidates(db, this.viewer)) === snapshot.roster
         );
       },
       inputsUnchanged: (db: ReadDatabase) =>
@@ -799,12 +932,7 @@ export class Topics implements ConversationProjectionObserver {
           .filter((d) => d.winningBasis?.kind !== 'model')
           .map((d) => d.topicId),
       );
-      this.#evaluated(
-        tx,
-        data.address,
-        snapshot.born,
-        this.#candidates(tx.db, this.viewer),
-      );
+      this.#evaluated(tx, data.address, snapshot);
       for (const item of value.judgments) {
         if (fixed.has(item.topicId)) continue;
         const model = result.provenance;

@@ -576,6 +576,11 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - `assignment/` owns permitted row inputs, strict structured judging, embedding replay,
   and a shared reducer for the REST decisions, Properties read projections, and `Topics.topicsFor`.
   `topics.ts` owns the `topics.assign` viewer-row job and resumable `topics.scan` job.
+  `assignment/record-impact.ts` resolves ordinary source changes through old proof support and
+  indexed typed fact endpoints; it does not replace the writer's real permission recheck.
+  Migration 0021 adds those endpoint indexes and a hash to the evaluation ledger. Discovery
+  and dispatch compare the same evaluation identity and validate each selected model basis;
+  deferred history discovery walks only rows without an evaluation.
   Conversations supports multiple projection observers; Lifecycle can still enrich detail while
   Topics uses its own read surface. Service composition registers Topics and its embedding
   inputs before job recovery and optional vector startup. `topics-row:` embedding IDs are

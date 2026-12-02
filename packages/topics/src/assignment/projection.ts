@@ -184,7 +184,7 @@ export class Membership {
     const prior = new Map(before.map((r) => [r.topicId, r]));
     const current = live && this.#current(tx.db, viewer, address, live);
     const next = current ? current.decisions : [];
-    this.#publishMappingProofs(
+    const mappingChanged = this.#publishMappingProofs(
       tx,
       viewer,
       address,
@@ -268,6 +268,7 @@ export class Membership {
         )
         .run();
     }
+    return mappingChanged;
   }
 
   #publishMappingProofs(
@@ -317,6 +318,12 @@ export class Membership {
           ),
         )
         .run();
+    const previousTopics = new Set(before.map(({ topicId }) => topicId));
+    const nextTopics = new Set(proofs.map(({ topicId }) => topicId));
+    return (
+      previousTopics.size !== nextTopics.size ||
+      [...previousTopics].some((id) => !nextTopics.has(id))
+    );
   }
 
   known(db: ReadDatabase, viewer: string, topic?: Topic) {

@@ -261,6 +261,7 @@ export const personalTopicEvaluations = sqliteTable(
     address: text().notNull(),
     born: integer().notNull(),
     roster: text().notNull(),
+    fingerprint: text(),
   },
   (t) => [primaryKey({ columns: [t.viewer, t.address] })],
 );

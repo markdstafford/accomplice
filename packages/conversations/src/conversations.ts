@@ -108,6 +108,8 @@ export interface ConversationProjectionObserver {
       retired: ReadonlySet<string>;
       reshaped: ReadonlySet<string>;
       permissions: ReadonlySet<string>;
+      /** Rows touched only because the source place record was edited. */
+      placeMetadataOnly?: ReadonlySet<string>;
       deferRefresh?: boolean;
     },
   ): void;
@@ -285,6 +287,7 @@ export class Conversations {
     this.db.beforeCommit(tx, () => {
       this.#generation.delete(tx);
       const changed = new Set<string>();
+      const placeMetadataOnly = new Set<string>();
       const retired = new Set<string>();
       const reshaped = new Set<string>();
       const source = readSlackSource(tx.db);
@@ -329,10 +332,11 @@ export class Conversations {
             changed.add(id);
         for (const ref of places.values())
           for (const id of generated.forPlace(tx.db, viewer, ref))
-            changed.add(id);
+            if (!changed.has(id)) placeMetadataOnly.add(id);
       }
       for (const observer of this.#observers)
         observer.admitNewMessages(tx, state.newMessages, reshaped);
+      for (const id of placeMetadataOnly) changed.add(id);
       generated.reconcile(tx, changed, retired, permissions);
       for (const observer of this.#observers)
         observer.reconcile(tx, {
@@ -340,6 +344,7 @@ export class Conversations {
           retired,
           reshaped,
           permissions,
+          placeMetadataOnly,
         });
     });
     return changes;

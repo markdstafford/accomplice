@@ -634,6 +634,21 @@ function start({
                   topics.topicsFor(tx, command.address, topics.viewer),
                 ),
               };
+            } else if (command.kind === 'topic-scan') {
+              db.transaction((tx) => {
+                if (command.history) records.historyFinished(tx);
+                else topics.seed(tx);
+              });
+              value = null;
+            } else if (command.kind === 'topic-retry') {
+              db.transaction((tx) =>
+                jobs.enqueue(tx, {
+                  type: 'topics.assign',
+                  key: 'topics.assign:' + topics.viewer + ':' + command.address,
+                  payload: { viewer: topics.viewer, address: command.address },
+                }),
+              );
+              value = null;
             } else if (command.kind === 'topic-gate') {
               db.transaction((tx) => {
                 const source = readSlackSource(tx.db);

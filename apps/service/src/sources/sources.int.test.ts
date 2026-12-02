@@ -4778,6 +4778,10 @@ async function outcomeWalkthrough(
     client: generatedFixtureSdk(client),
     holdTopics: (held: boolean) =>
       database.conversationFixture({ kind: 'topic-gate', held }),
+    scanTopics: (history: boolean) =>
+      database.conversationFixture({ kind: 'topic-scan', history }),
+    retryTopic: (address: string) =>
+      database.conversationFixture({ kind: 'topic-retry', address }),
     signals,
     checkpoint: () =>
       committed((db) => {
@@ -6959,6 +6963,11 @@ test('topic mappings require authoritative cross-source work-item and account ev
         },
       },
     });
+  await w.wait(
+    'initial cross-source evaluations settle',
+    () => topicStates(w).length === 0 || undefined,
+  );
+  const tail = w.rows<{ id: number }>('SELECT max(id) AS id FROM jobs')[0]!.id;
   const ids = async (address: string) =>
     ((await w.signals(address)) as { topicId: string }[]).map(
       ({ topicId }) => topicId,
@@ -6992,6 +7001,9 @@ test('topic mappings require authoritative cross-source work-item and account ev
   expect(await ids(addr)).toEqual([]);
   await w.send({ evidence: [link(ticket, oldAccount)] });
   expect(await ids(addr)).toEqual([first.id]);
+  expect(topicMemberChanges(w, first.id)).toMatchObject([
+    { kind: 'topic.membership.added', row: 'r-' + addr },
+  ]);
   expect(await ids(unresolved)).toEqual([]);
   await w.send({
     evidence: [
@@ -7000,6 +7012,13 @@ test('topic mappings require authoritative cross-source work-item and account ev
     ],
   });
   expect(await ids(addr)).toEqual([second.id]);
+  expect(topicMemberChanges(w, first.id)).toMatchObject([
+    { kind: 'topic.membership.added' },
+    { kind: 'topic.membership.removed', row: 'r-' + addr },
+  ]);
+  expect(topicMemberChanges(w, second.id)).toMatchObject([
+    { kind: 'topic.membership.added', row: 'r-' + addr },
+  ]);
   await w.send({
     evidence: [
       {
@@ -7047,6 +7066,14 @@ test('topic mappings require authoritative cross-source work-item and account ev
     neither.every((d) => !d.belongs && d.winningBasis?.kind === 'model'),
   ).toBe(true);
   expect(await ids(unresolved)).toEqual([]);
+  const followups = w.rows<{ type: string; address: string | null }>(
+    "SELECT type, json_extract(payload, '$.address') AS address FROM jobs WHERE id > ? AND type LIKE 'topics.%'",
+    tail,
+  );
+  expect(followups.length).toBeGreaterThan(0);
+  expect(followups).toEqual(
+    followups.map(() => ({ type: 'topics.assign', address: addr })),
+  );
 }, 30_000);
 
 const noAutomaticJoin = (turn: ModelTurn) =>
@@ -7089,6 +7116,141 @@ const topicStates = (w: Awaited<ReturnType<typeof topicWalkthrough>>) =>
   w.rows(
     "SELECT id FROM jobs WHERE type LIKE 'topics.%' AND state IN ('pending','running','blocked')",
   );
+
+test('ordinary source edits and unchanged topic scans do not enqueue row work or call the judge again', async () => {
+  const calls: TopicTurn[] = [];
+  const w = await topicWalkthrough((turn) => {
+    calls.push(turn);
+    return judgeTopics(turn, () => turn.conversation.includes('Rollout'));
+  });
+  const revision = (sequence: number) => ({
+    kind: 'snapshot' as const,
+    sequence,
+  });
+  const item = (identifier: string) => ({
+    ...w.identity(identifier),
+    title: identifier,
+    visibility: { viewer: groupingViewer },
+    sourceVersion: revision(1),
+    link: null,
+    state: 'open',
+    assignee: null,
+    requestedActors: [],
+  });
+  await w.places([
+    ['CROLLOUT', 'channel'],
+    ['CRANDOM', 'channel'],
+  ]);
+  const original = w.post('CROLLOUT', 0, 'Rollout options');
+  const unrelated = item('unmapped-work-item');
+  const [a, b] = await w.send({
+    messages: [original, w.post('CRANDOM', 1_000, 'Unrelated notes')],
+    workItems: [item('mapped-work-item'), unrelated],
+    evidence: [
+      {
+        sourceId: groupingSource,
+        subject: w.identity(unrelated.identifier),
+        subjectKind: 'work-item',
+        factKey: 'discussion',
+        visibility: { viewer: groupingViewer },
+        sourceVersion: revision(1),
+        assertion: {
+          state: 'asserted',
+          value: {
+            kind: 'work-item-discussion',
+            place: w.identity('CROLLOUT'),
+          },
+        },
+      },
+    ],
+  });
+  const address = await w.address(a!);
+  const other = await w.address(b!);
+  const topic = await w.client.createTopic({ body: { name: 'Launch' } });
+  const target = w.rows<{ id: string }>(
+    "SELECT id FROM source_work_items WHERE identifier = 'mapped-work-item'",
+  )[0]!;
+  await w.client.addTopicMapping({
+    params: { topicId: topic.id },
+    body: {
+      revision: topic.revision,
+      target: {
+        kind: 'work_item',
+        sourceId: groupingSource,
+        id: target.id,
+      },
+    },
+  });
+  const idle = (reason: string) =>
+    w.wait(reason, () => topicStates(w).length === 0 || undefined);
+  const jobs = (kind: string) =>
+    w
+      .rows<{ id: number }>(
+        'SELECT id FROM jobs WHERE type = ? ORDER BY id',
+        kind,
+      )
+      .map(({ id }) => id);
+  await idle('both initial topic evaluations settle');
+  expect(calls.map(({ messageIds }) => messageIds)).toEqual(
+    expect.arrayContaining([[a], [b]]),
+  );
+  expect(await w.signals(address)).toMatchObject([{ topicId: topic.id }]);
+  expect(await w.signals(other)).toEqual([]);
+  const assignmentJobs = jobs('topics.assign');
+  const scanJobs = jobs('topics.scan');
+  const called = calls.length;
+  const evidence = topicMemberChanges(w, topic.id);
+
+  await w.send({
+    workItems: [{ ...unrelated, state: 'closed', sourceVersion: revision(2) }],
+  });
+  await w.send({
+    places: [
+      {
+        ...w.identity('CROLLOUT'),
+        type: 'channel',
+        name: 'renamed rollout',
+        sourceVersion: revision(2),
+        link: null,
+      },
+    ],
+  });
+  await idle('ordinary source work settles');
+  expect(jobs('topics.scan')).toEqual(scanJobs);
+  expect(jobs('topics.assign')).toEqual(assignmentJobs);
+  expect(calls).toHaveLength(called);
+  expect(topicMemberChanges(w, topic.id)).toEqual(evidence);
+
+  for (const history of [false, true]) {
+    await w.scanTopics(history);
+    await idle(history ? 'history pass settles' : 'explicit scan settles');
+    expect(jobs('topics.assign')).toEqual(assignmentJobs);
+    expect(calls).toHaveLength(called);
+  }
+  expect(jobs('topics.scan')).toHaveLength(scanJobs.length + 2);
+  await w.retryTopic(address);
+  await idle('duplicate row obligation settles');
+  expect(jobs('topics.assign')).toHaveLength(assignmentJobs.length + 1);
+  expect(calls).toHaveLength(called);
+
+  await w.send({
+    messages: [
+      w.edit(original, {
+        ...original,
+        markup: { ...original.markup!, text: 'Rollout decision' },
+      }),
+    ],
+  });
+  await idle('a genuine message edit settles');
+  expect(calls.slice(called).map(({ messageIds }) => messageIds)).toEqual([
+    [a],
+  ]);
+  expect(await w.signals(address)).toMatchObject([{ topicId: topic.id }]);
+  expect(topicMemberChanges(w, topic.id).slice(evidence.length)).toMatchObject([
+    { kind: 'topic.membership.removed', row: 'r-' + address },
+    { kind: 'topic.membership.added', row: 'r-' + address },
+  ]);
+}, 30_000);
 
 test('Enzo archives Following-only Hiring and keeps its low-weight assignment', async () => {
   const w = await topicWalkthrough((turn) => judgeTopics(turn, () => true));

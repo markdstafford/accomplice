@@ -131,6 +131,21 @@ export const sourceEvidence = sqliteTable(
       sql`json_extract(assertion, '$.value.message.identifier')`,
       t.current,
     ),
+    index('source_evidence_topic_discussion').on(
+      sql`json_extract(assertion, '$.value.place.sourceId')`,
+      sql`json_extract(assertion, '$.value.place.identifier')`,
+      t.current,
+    ),
+    index('source_evidence_topic_target').on(
+      sql`json_extract(assertion, '$.value.target.sourceId')`,
+      sql`json_extract(assertion, '$.value.target.identifier')`,
+      t.current,
+    ),
+    index('source_evidence_topic_ticket').on(
+      sql`json_extract(assertion, '$.value.throughTicket.sourceId')`,
+      sql`json_extract(assertion, '$.value.throughTicket.identifier')`,
+      t.current,
+    ),
     index('source_evidence_expected_original').on(
       sql`json_extract(assertion, '$.value.place.sourceId')`,
       sql`json_extract(assertion, '$.value.nativeId')`,

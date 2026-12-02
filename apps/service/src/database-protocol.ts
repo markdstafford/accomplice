@@ -123,6 +123,8 @@ export type ConversationFixture =
   | { kind: 'topic-gate'; held: boolean }
   | { kind: 'topic-binding'; viewer: string }
   | { kind: 'topic-signals'; address: string }
+  | { kind: 'topic-scan'; history: boolean }
+  | { kind: 'topic-retry'; address: string }
   | {
       kind: 'grouping-inputs';
       accounts?: z.input<typeof accountInput>[];

@@ -40,6 +40,11 @@ export class Membership {
   constructor(
     private p: Properties,
     private catalog: TopicCatalog,
+    private onChanged?: (
+      tx: DatabaseTransaction,
+      row: string,
+      withdrawal: boolean,
+    ) => void,
   ) {}
 
   decisions(
@@ -190,7 +195,8 @@ export class Membership {
       address,
       current ? current.mappedBases : [],
     );
-    const event = (topicId: string, kind: string, withdrawal: boolean) =>
+    const event = (topicId: string, kind: string, withdrawal: boolean) => {
+      this.onChanged?.(tx, address, withdrawal);
       tx.recordChange({
         kind,
         subjectKind: 'topic',
@@ -199,6 +205,7 @@ export class Membership {
         data: { row: rowItemId(address) },
         withdrawal,
       });
+    };
     for (const decision of next) {
       const topic = this.catalog.find(tx.db, viewer, decision.topicId);
       if (!topic || topic.mergedInto) continue;

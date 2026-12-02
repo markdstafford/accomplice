@@ -192,6 +192,14 @@ export function captureInputs(
   const activitySupport: MaterialEvidence[] = [];
   let activity: number | null = null;
   const activityEntries = new Map<string, Entry>();
+  const actors = new Map<
+    string,
+    {
+      actor: RecordIdentity | null;
+      addedViewer: boolean;
+      support: MaterialEvidence[];
+    }
+  >();
   const actor = (identity: RecordIdentity | null) => {
     const found = identity && author?.(tx.db, identity, binding.viewer);
     if (!found) return;
@@ -306,12 +314,53 @@ export function captureInputs(
             support: [...basis, ...(who?.support ?? [])],
           });
           activitySupport.push(...basis);
+          actors.set(event.id, {
+            actor: event.actor,
+            addedViewer:
+              event.result.kind === 'membership' &&
+              event.result.joined &&
+              event.result.member?.identifier === binding.viewer &&
+              event.result.member.sourceId === binding.sourceId,
+            support: [...basis, ...(who?.support ?? [])],
+          });
         }
       }
+    }
+  }
+  for (const message of messages) {
+    if (message.deleted) continue;
+    for (const event of tx.db
+      .select()
+      .from(sourceActivities)
+      .where(
+        and(
+          eq(sourceActivities.affectedKind, 'message'),
+          eq(sourceActivities.affectedSourceId, message.sourceId),
+          eq(sourceActivities.affectedIdentifier, message.identifier),
+        ),
+      )
+      .all()) {
+      const support = recordSupport(
+        tx,
+        properties,
+        binding,
+        'source-activity:' + event.id,
+        event.visibility,
+      );
+      if (support)
+        actors.set(event.id, {
+          actor: event.actor,
+          addedViewer:
+            event.result.kind === 'membership' &&
+            event.result.joined &&
+            event.result.member?.identifier === binding.viewer &&
+            event.result.member.sourceId === binding.sourceId,
+          support,
+        });
     }
   }
   entries.push(...activityEntries.values());
   for (const entry of activityEntries.values())
     activity = Math.max(activity ?? 0, entry.changedAt);
-  return { messages, entries, activity, activitySupport };
+  return { messages, entries, activity, activitySupport, actors };
 }

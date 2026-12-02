@@ -4,6 +4,8 @@ import type { ConversationSelector } from '@accomplice/contract';
 import type {
   ConversationFixture,
   ConversationRead,
+  AttentionRead,
+  AttentionReadRequest,
 } from './database-protocol.js';
 import type { ParticipantDatabase } from './participant-http.js';
 import type {
@@ -322,6 +324,13 @@ export class DatabaseWorker
       address,
       selector: selector === true ? 'generated' : selector || undefined,
     })) as ConversationRead;
+  }
+
+  async attention(request: AttentionReadRequest): Promise<AttentionRead> {
+    return (await this.#call({
+      op: 'attention_read',
+      ...request,
+    })) as AttentionRead;
   }
 
   async topicRequest(request: TopicRequest, at: number) {

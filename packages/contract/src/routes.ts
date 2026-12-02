@@ -1,3 +1,4 @@
+import * as attention from './attention.js';
 import * as topics from './topics.js';
 import {
   conversationCatalogResponse,
@@ -459,6 +460,31 @@ export const routes = {
       404: json(conversationNotFound),
     },
     errors: ['not_found'],
+  }),
+  getItemAttention: endpoint({
+    operationId: 'getItemAttention',
+    method: 'GET',
+    path: '/v1/items/:id/attention',
+    params: attention.attentionParams,
+    query: attention.attentionQuery,
+    responses: { 200: json(attention.itemAttention) },
+    errors: ['not_found'],
+  }),
+  getAttentionPolicy: endpoint({
+    operationId: 'getAttentionPolicy',
+    method: 'GET',
+    path: '/v1/attention/policy',
+    query: attention.attentionQuery,
+    responses: { 200: json(attention.attentionPolicy) },
+    errors: [],
+  }),
+  getAttentionTodo: endpoint({
+    operationId: 'getAttentionTodo',
+    method: 'GET',
+    path: '/v1/attention/todo',
+    query: attention.attentionQuery,
+    responses: { 200: json(attention.attentionTodo) },
+    errors: [],
   }),
   listParticipants: endpoint({
     operationId: 'listParticipants',

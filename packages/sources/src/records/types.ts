@@ -146,7 +146,11 @@ export const activityInput = base
     sourceTime: z.int().nonnegative(),
     type: nativeId,
     result: z.discriminatedUnion('kind', [
-      z.strictObject({ kind: z.literal('membership'), joined: z.boolean() }),
+      z.strictObject({
+        kind: z.literal('membership'),
+        joined: z.boolean(),
+        member: identity.optional(),
+      }),
       z.strictObject({ kind: z.literal('rename'), name: label }),
       z.strictObject({ kind: z.literal('place-state'), archived: z.boolean() }),
       z.strictObject({ kind: z.literal('notice'), text: label }),

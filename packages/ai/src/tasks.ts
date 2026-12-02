@@ -19,3 +19,9 @@ export const asksRecipe = {
   routingKey: 'attention',
   promptVersion: { generate: 1, check: 2 },
 } as const;
+
+export const attentionRulesRecipe = {
+  task: 'attention-rules',
+  routingKey: 'attention',
+  promptVersion: 1,
+} as const;

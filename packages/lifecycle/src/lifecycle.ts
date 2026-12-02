@@ -59,6 +59,7 @@ export interface LifecycleOptions extends OutcomeGenerator {
   prepareProjection(tx: DatabaseTransaction, viewer: string): boolean;
   reconsider(tx: DatabaseTransaction, messageId: string): void;
   fetchOriginal: ExactOriginals;
+  onActivitiesChanged?(tx: DatabaseTransaction, address: string): void;
   onRecovery?(reason: MissingReason | 'recovered', durationMs: number): void;
 }
 
@@ -237,7 +238,12 @@ export class Lifecycle implements ConversationProjectionObserver {
     records.onProjectionChange((tx, change) =>
       sourceChanged(db, tx, change, {
         seed: (tx) => this.seed(tx),
-        refresh: (tx, live, address) => this.#refresh(tx, live, address, true),
+        refresh: (tx, live, address) => {
+          this.#refresh(tx, live, address, true);
+          this.options.onActivitiesChanged?.(tx, address);
+        },
+        signals: (tx, address) =>
+          this.options.onActivitiesChanged?.(tx, address),
         fidelity: (tx, live, address) => this.#fidelity(tx, live, address),
         activity: (tx, live, address) => {
           if (this.#activity(tx, live, address)) this.#evaluate(tx, address);
@@ -382,6 +388,10 @@ export class Lifecycle implements ConversationProjectionObserver {
     this.#fidelity(tx, live, address);
     this.#evaluate(tx, address);
     if (changed) this.#enqueue(tx, address);
+  }
+
+  visibleActivities(tx: DatabaseTransaction, live: Binding, address: string) {
+    return captureInputs(tx, this.properties, live, address).actors;
   }
 
   #activity(tx: DatabaseTransaction, live: Binding, address: string) {

@@ -5,11 +5,13 @@ import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { afterEach, expect, test, vi } from 'vitest';
-import { Attention } from '@accomplice/attention';
+import { Attention, AttentionJudgments } from '@accomplice/attention';
 import { conversationAsks } from '@accomplice/contract';
 import {
   Conversations,
   componentOf,
+  currentConversationBinding,
+  currentConversationPlace,
   registerConversationTuning,
   rowMaterial,
   rowItemId,
@@ -128,6 +130,7 @@ function fixture(
   filename = ':memory:',
   existingPeople?: Map<string, string>,
   trackModels = false,
+  withJudgments = false,
 ) {
   if (!vi.isFakeTimers()) {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -151,9 +154,12 @@ function fixture(
   let script: (input: AskTurn) => unknown | Promise<unknown> = judgment;
   let betweenCaptureAndDispatch: (() => void) | undefined;
   let needsSetup = false;
+  let judgments: AttentionJudgments | undefined;
   const properties = new Properties(db, jobs, {
-    onMaterialLost: (tx, refs, deletion) =>
-      attention.materialLost(tx, refs, deletion),
+    onMaterialLost: (tx, refs, deletion) => {
+      attention.materialLost(tx, refs, deletion);
+      judgments?.materialLost(tx, refs);
+    },
   });
   const records = new CommonRecords(db, properties, jobs);
   properties.registerItemKind('participant', ({ itemId }) => 'actor:' + itemId);
@@ -293,6 +299,27 @@ function fixture(
       attention.seed(tx);
     },
   });
+  if (withJudgments) {
+    judgments = new AttentionJudgments(db, properties, jobs, attention, {
+      now: Date.now,
+      prepare: (tx, who) => formation.prepareProjection(tx, who),
+      author,
+      profile: () => ({
+        accounts: [identity(viewer)],
+        self: people.get(viewer)!,
+        manager: people.get('UBOSS')!,
+        material: [...people.values()].map((id) => 'actor:' + id),
+      }),
+      activities: () => ({ values: [], support: [] }),
+      topics: () => ({ values: [], revision: 1, material: [] }),
+      placeRows: (db, binding, identifier) =>
+        formation.rowsForPlace(db, binding.viewer, identity(identifier)),
+      async generate() {
+        throw new Error('Model must stay blocked');
+      },
+    });
+    formation.observeProjection(judgments);
+  }
   if (!existingPeople)
     db.transaction((tx) => {
       writeSlackConnection(
@@ -357,14 +384,19 @@ function fixture(
         Date.now(),
       ),
     );
-  function place(id: string, privatePlace = false) {
+  function place(id: string, privatePlace: boolean | 'dm' = false) {
     access(id, true);
     db.transaction((tx) =>
       records.place(
         tx,
         {
           ...identity(id),
-          type: privatePlace ? 'private-channel' : 'channel',
+          type:
+            privatePlace === 'dm'
+              ? 'dm'
+              : privatePlace
+                ? 'private-channel'
+                : 'channel',
           link: null,
           name: id,
           sourceVersion: { kind: 'snapshot', sequence: 1 },
@@ -501,6 +533,22 @@ function fixture(
     split,
     head,
     askJobs,
+    detail: (address: string) =>
+      db.transaction((tx) => judgments?.read(tx, rowItemId(address))),
+    important: (identifier: string, enabled: boolean, rollback = false) =>
+      db.transaction((tx) => {
+        const binding = currentConversationBinding(tx.db)!;
+        const place = currentConversationPlace(tx.db, binding, identifier)!;
+        const result = judgments!.importantPlaceChanged(
+          tx,
+          binding,
+          place.id,
+          enabled,
+        );
+        if (rollback) throw new Error('fixture rollback');
+        return result;
+      }),
+    todo: () => db.transaction((tx) => judgments?.todo(tx)),
     inspect,
     rowEvidence: (address: string) =>
       db.transaction((tx) =>
@@ -1271,4 +1319,188 @@ test('merge and split transfer identities by introduction; first discovery after
   expect(JSON.stringify(w.calls.at(-1)?.messages)).not.toContain(
     'Pick the rollout size',
   );
+});
+
+test('formal manager DM leaves To do only after admitted clearance; no policy model is configured', async () => {
+  const w = fixture(':memory:', undefined, false, true);
+  w.place('DM', 'dm');
+  const root = w.post('DM', 1_000, 'Request: Pick the rollout size', 'UBOSS');
+  await timers();
+  const address = w.address(root);
+  const initial = w.detail(address);
+  expect(initial).toMatchObject({
+    state: 'set',
+    attention: 'input',
+    importance: 'high',
+    headline: 'Manager asks you',
+    checking: false,
+    why: {
+      model: expect.arrayContaining([
+        { ruleId: 'question-back', state: 'waiting for AI setup' },
+      ]),
+    },
+  });
+  expect(
+    initial &&
+      initial.state !== 'pending' &&
+      initial.why.matches.map(({ name }) => name),
+  ).toEqual([
+    'Manager asks you',
+    'Your manager is part of it',
+    'A message from a person',
+  ]);
+  expect(w.todo()?.items).toMatchObject([
+    {
+      itemId: rowItemId(address),
+      attention: 'input',
+      topAsk: { text: 'Pick the rollout size' },
+      oldestAskSince: epoch + 1_000,
+    },
+  ]);
+  w.post('DM', 1_500, 'Which launch date should I use?', viewer, 1_000);
+  expect(w.detail(address)).toMatchObject({
+    attention: 'input',
+    checking: true,
+  });
+  await timers(100);
+  expect(w.detail(address)).toMatchObject({
+    attention: 'input',
+    checking: false,
+  });
+  const checked = Promise.withResolvers<unknown>();
+  w.model((input) =>
+    input.triggeringReply
+      ? checked.promise.then(() => judgment(input))
+      : judgment(input),
+  );
+  w.post('DM', 2_000, 'Five customers', viewer, 1_000);
+  expect(w.detail(address)).toMatchObject({
+    attention: 'input',
+    importance: 'high',
+    checking: true,
+  });
+  expect(w.todo()?.items).toMatchObject([{ checking: true }]);
+  await timers(100);
+  checked.resolve(null);
+  await timers(100);
+  expect(w.detail(address)).toMatchObject({
+    state: 'set',
+    attention: 'watch',
+    importance: 'high',
+    checking: false,
+    topAsk: null,
+  });
+  expect(w.todo()).toEqual({ items: [] });
+  // Loss is observed before the scheduler has advanced.
+  w.access('DM', false, 2);
+  expect(w.todo()).toEqual({ items: [] });
+  expect(w.detail(address)).toBeUndefined();
+});
+
+test('important-channel edits and their formal jobs commit or roll back together', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'attention-policy-test-'));
+  const filename = join(folder, 'db.sqlite');
+  cleanup.push(async () => rmSync(folder, { recursive: true, force: true }));
+  const w = fixture(filename, undefined, false, true);
+  w.place('CIMPORTANT');
+  w.place('CUNRELATED');
+  w.place('DPRIVATE', 'dm');
+  const root = w.post('CIMPORTANT', 1_000, 'Routine status');
+  const other = w.post('CUNRELATED', 2_000, 'Other status');
+  await timers();
+  const address = w.address(root);
+  const unaffected = w.detail(w.address(other));
+  const initial = w.detail(address);
+  const obligations = () =>
+    w.db.read((db) =>
+      db.all(sql`SELECT id, state FROM jobs WHERE type='attention.judge'`),
+    );
+  const before = obligations();
+  expect(initial).toMatchObject({
+    state: 'set',
+    attention: 'none',
+    importance: 'low',
+  });
+  expect(w.important('DPRIVATE', true)).toBe(false);
+  expect(() => w.important('CIMPORTANT', true, true)).toThrow(
+    'fixture rollback',
+  );
+  expect(obligations()).toEqual(before);
+  expect(w.detail(address)).toEqual(initial);
+  expect(w.important('CIMPORTANT', true)).toBe(true);
+  expect(w.important('CIMPORTANT', true)).toBe(false);
+  expect(
+    obligations().some((job) => (job as { state: string }).state === 'pending'),
+  ).toBe(true);
+  await w.shutdown();
+
+  const recovered = fixture(filename, w.people, false, true);
+  await timers(100);
+  expect(recovered.detail(address)).toMatchObject({
+    importance: 'medium',
+    attention: 'none',
+    headline: 'Important place',
+  });
+  expect(recovered.detail(recovered.address(other))).toEqual(unaffected);
+  expect(recovered.important('CIMPORTANT', false)).toBe(true);
+  await timers(100);
+  expect(recovered.detail(address)).toMatchObject({
+    importance: 'low',
+    attention: 'none',
+  });
+});
+
+test('private evidence withdrawal beats the check hold and recomputes the surviving row', async () => {
+  const w = fixture(':memory:', undefined, false, true);
+  w.place('CPUBLIC');
+  w.place('CPRIVATE', true);
+  const publicId = w.post('CPUBLIC', 1_000, 'General status');
+  const privateId = w.post(
+    'CPRIVATE',
+    1_100,
+    'Request: Decide the private rollout',
+    'UBOSS',
+  );
+  await timers();
+  w.merge(publicId, privateId);
+  await timers();
+  const merged = w.address(publicId);
+  expect(w.detail(merged)).toMatchObject({
+    attention: 'input',
+    importance: 'high',
+    headline: 'Manager asks you',
+  });
+
+  w.gate(true);
+  w.post('CPUBLIC', 2_000, 'Five customers', viewer, 1_000);
+  await timers(1);
+  expect(w.detail(merged)).toMatchObject({
+    attention: 'input',
+    checking: true,
+  });
+  w.access('CPRIVATE', false, 2);
+  const surviving = w.address(publicId);
+  expect(w.detail(surviving)).toMatchObject({
+    state: 'pending',
+    checking: false,
+  });
+  expect(w.todo()).toEqual({ items: [] });
+  expect(
+    w.db.read((db) =>
+      db.all(sql`SELECT 1 FROM attention_judgments
+    WHERE why IS NOT NULL AND instr(why, ${privateId}) > 0`),
+    ),
+  ).toEqual([]);
+
+  w.gate(false);
+  await timers();
+  const refreshed = w.detail(surviving);
+  expect(refreshed).toMatchObject({
+    state: 'set',
+    attention: 'watch',
+    importance: 'medium',
+    topAsk: null,
+  });
+  expect(JSON.stringify(refreshed)).not.toContain(privateId);
+  expect(JSON.stringify(refreshed)).not.toContain('manager-asks');
 });

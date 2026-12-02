@@ -23,7 +23,7 @@
 | `packages/conversations` | `@accomplice/conversations` | `scope:service`, `layer:concept`, `concept:conversations` | Conversation formation and membership. |
 | `packages/lifecycle` | `@accomplice/lifecycle` | `scope:service`, `layer:concept`, `concept:lifecycle` | Conversation outcome, state, and fidelity. |
 | `packages/topics` | `@accomplice/topics` | `scope:service`, `layer:concept`, `concept:topics` | Topic ownership and assignment. |
-| `packages/attention` | `@accomplice/attention` | `scope:service`, `layer:concept`, `concept:attention` | Personal conversation asks; attention and importance policy are separate. |
+| `packages/attention` | `@accomplice/attention` | `scope:service`, `layer:concept`, `concept:attention` | Personal conversation asks, attention and importance policy, why, and To do. |
 | `packages/views` | `@accomplice/views` | `scope:service`, `layer:concept`, `concept:views` | View definitions and results. |
 | `tools/boundary-check` | `boundary-check` | `type:tool` | Non-shipping lint policy conformance tests. |
 | `tools/service` | `service` | `type:tool` | Forwards the development launch-agent Nx targets. |
@@ -627,3 +627,24 @@ job and foreground replay reconcile generated work from that suffix. The separat
   `sources/sources.int.test.ts`. The walkthroughs distinguish a liveness-only replay from an
   authoritative source change and use provider barriers for late delete and split results.
   Run each with its project's normal Nx test target.
+
+## Attention judgments and To do
+
+- `packages/attention/src/policy/` owns the versioned default rule table, pure formal predicates,
+  scoped combination and canonical why, and the validated matrix recipe on AI's `attention` route.
+  `signals/assemble.ts` joins the authorized message/placement read port, #18 admitted asks, Topics
+  membership and Lifecycle activity; `profile/places.ts` owns viewer-local important channels.
+  Participants resolves effective manager, team and VIP labels.
+- `judgments.ts` owns the writer observer, `attention.judge`, the background sweep, and
+  `attention.unstructured`. Migration 0023 holds viewer policy assignments, judgments, model
+  results, their reverse support, and a durable route/version sweep cursor. The judgment row backs
+  rule-origin personal Properties reads. `effective.ts` is the future correction/suppression seam;
+  `todo.ts` selects effective input and uses the admitted ask rank/oldest date.
+- The service worker supplies the upstream ports and broker. `attention-http.ts` checks the
+  writer's log head and source under the publication permit. `attention-live.ts` projects
+  identifier-only detail invalidations, with no additional subscribed view. Contract and SDK own
+  the three read routes; there is no policy/profile write endpoint.
+- `evaluation.ts` normalizes labels and summarizes disagreement; `evaluation-model.ts` validates
+  and caches local recipe decisions by semantic input and route version. The local script and
+  service's read-only evaluation transport are not part of service startup. See
+  [attention policy decisions](../decisions/attention-judgment-policy.md).

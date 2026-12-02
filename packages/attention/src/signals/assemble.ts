@@ -61,6 +61,24 @@ export function contributorKind(value: string | null): ContributorKind | null {
     : null;
 }
 
+export function directlyMentionsViewer(
+  mentions: NonNullable<
+    ReturnType<typeof currentConversationMessage>
+  >['mentions'],
+  accounts: Relationships['accounts'],
+  sourceId: string,
+) {
+  return mentions.some(
+    (mention) =>
+      mention.kind === 'user' &&
+      accounts.some(
+        (account) =>
+          account.sourceId === sourceId &&
+          account.identifier === mention.identifier,
+      ),
+  );
+}
+
 export const witnessSensitivity = ['author', 'mentions', 'content'] as const;
 export type WitnessSensitivity = (typeof witnessSensitivity)[number];
 export function messageWitness(
@@ -162,14 +180,10 @@ export function assemble(
             own: m.input.own,
           }
         : null,
-      mentionedViewer: m.mentions.some(
-        (mention) =>
-          mention.kind === 'user' &&
-          profile.accounts.some(
-            (account) =>
-              account.sourceId === binding.sourceId &&
-              account.identifier === mention.identifier,
-          ),
+      mentionedViewer: directlyMentionsViewer(
+        m.mentions,
+        profile.accounts,
+        binding.sourceId,
       ),
     })),
     activities: activity.values,

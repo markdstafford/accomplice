@@ -634,7 +634,14 @@ job and foreground replay reconcile generated work from that suffix. The separat
   scoped combination and canonical why, and the validated matrix recipe on AI's `attention` route.
   `signals/assemble.ts` joins the authorized message/placement read port, #18 admitted asks, Topics
   membership and Lifecycle activity; `profile/places.ts` owns viewer-local important channels.
-  Participants resolves effective manager, team and VIP labels.
+  Participants resolves effective manager, team and VIP labels. The pure mention filter in
+  `signals/assemble.ts` takes only user mentions of accounts on the current source.
+- `policy/policy.test.ts` pins the 14 shipped policy rows and the recorded walkthroughs;
+  `policy/formal/index.test.ts` checks exact predicate evidence, including activity-only
+  introductions and bot notices in placements with passive humans. The roster in
+  `test/fixtures/walkthroughs.ts` is fixture metadata, not an item actor signal.
+  `policy/combine.test.ts` permutes generated rules, signals, and evidence while keeping the
+  canonical policy order fixed for headline and why comparisons.
 - `judgments.ts` owns the writer observer, `attention.judge`, the background sweep, and
   `attention.unstructured`. Migration 0023 holds viewer policy assignments, judgments, model
   results, their reverse support, and a durable route/version sweep cursor. The judgment row backs

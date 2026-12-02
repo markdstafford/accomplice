@@ -69,6 +69,25 @@ export const match = (
   askId,
   evidence: [],
 });
+
+// Keep the roster on the fixture placement, not in item activities: neither
+// Priya nor the other human member authored or acted in this channel item.
+const onboardingChannel = { ...channel, members: [self, peer, bot] };
+const onboardingDm = { ...dm, members: [self, bot] };
+export const botOnboardingCases = [onboardingChannel, onboardingDm].map(
+  (placement) => ({
+    title: 'bot onboarding ' + placement.kind,
+    input: signals({
+      places: [placement],
+      messages: [msg(bot, placement, true, 'onboarding')],
+    }),
+    passiveMembers: placement.members.filter(({ id }) => id !== bot.id),
+    model: [],
+    expected: ['none', 'low', 'Automated notification'],
+    names: ['You were tagged', 'Automated notification'],
+  }),
+);
+
 export const cases = [
   {
     title: 'manager DM',
@@ -108,12 +127,7 @@ export const cases = [
       'Someone else has it',
     ],
   },
-  ...[channel, dm].map((place) => ({
-    title: 'bot onboarding ' + place.kind,
-    input: signals({ messages: [msg(bot, place, true)] }),
-    model: [],
-    expected: ['none', 'low', 'Automated notification'],
-  })),
+  ...botOnboardingCases,
   {
     title: 'review request activity',
     input: signals({

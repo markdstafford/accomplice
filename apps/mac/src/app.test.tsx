@@ -2798,6 +2798,24 @@ test('held startup links to the exact offline copyable start command', async () 
   expect(service.calls).toHaveLength(0);
 });
 
+test('approval keeps the Login Items action ahead of the offline Settings action', async () => {
+  const service = new Fixture();
+  service.native.backgroundStatus = async () => 'approval-required';
+  const open = vi.fn(async () => {});
+  service.native.openLoginItems = open;
+  await mount(service);
+  const approval = button('Open Login Items');
+  const settings = button('Open Background Service Settings');
+  expect(
+    approval.compareDocumentPosition(settings) &
+      Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  await act(async () => approval.click());
+  expect(open).toHaveBeenCalledOnce();
+  await act(async () => settings.click());
+  expect(settingsPage().textContent).toContain('Settings › Background Service');
+});
+
 test('Cancel is the safe initial removal choice and successful removal requires explicit setup', async () => {
   const service = new Fixture();
   let removed = false;

@@ -12,6 +12,7 @@ import {
   SecretField,
   SegmentedControl,
   Splitter,
+  StatePane,
 } from '../index.ts';
 
 let app: HTMLDivElement;
@@ -29,6 +30,32 @@ afterEach(async () => {
   app.remove();
   target.remove();
   vi.unstubAllGlobals();
+});
+
+test('state pane keeps the primary action first and dispatches each action separately', async () => {
+  const retry = vi.fn();
+  const options = vi.fn();
+  await act(async () =>
+    root.render(
+      <StatePane
+        kind="error"
+        title="Service down"
+        detail="Your data is safe."
+        action={{ label: 'Retry', onClick: retry }}
+        secondaryAction={{ label: 'Options', onClick: options }}
+      />,
+    ),
+  );
+  const buttons = [...app.querySelectorAll('button')];
+  expect(buttons.map((button) => button.textContent)).toEqual([
+    'Retry',
+    'Options',
+  ]);
+  await act(async () => buttons[0]!.click());
+  expect(retry).toHaveBeenCalledOnce();
+  expect(options).not.toHaveBeenCalled();
+  await act(async () => buttons[1]!.click());
+  expect(options).toHaveBeenCalledOnce();
 });
 
 test('blocked buttons do not submit or run their action; busy does not displace focus', async () => {

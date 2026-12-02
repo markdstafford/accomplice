@@ -25,13 +25,13 @@ const appName = 'Accomplice.app';
 export const nodeInApp = 'Contents/Resources/service/bin/node';
 const bundleId = 'com.accomplice.mac';
 
-export function signingIdentity() {
-  const configured = process.env.ACCOMPLICE_SIGN_IDENTITY;
-  const keychain = process.env.ACCOMPLICE_SIGN_KEYCHAIN;
+export function signingIdentity(env = process.env, find = capture) {
+  const configured = env.ACCOMPLICE_SIGN_IDENTITY;
+  const keychain = env.ACCOMPLICE_SIGN_KEYCHAIN;
   if (configured === undefined) return { name: '-', keychain };
   if (configured.trim() === '' || configured === '-')
     throw new Error('Invalid configured signing identity');
-  const identities = capture('/usr/bin/security', [
+  const identities = find('/usr/bin/security', [
     'find-identity',
     '-p',
     'codesigning',
@@ -52,8 +52,16 @@ export function signingIdentity() {
   return { name: matches[0][1], keychain };
 }
 
+export function imageFilename(signing) {
+  return signing.name === '-'
+    ? 'Accomplice-unsigned-for-distribution.dmg'
+    : 'Accomplice.dmg';
+}
+
 export function mountedImage(image, use) {
-  const mount = mkdtempSync(join(tmpdir(), 'accomplice-image-'));
+  const temporary =
+    process.env.ACCOMPLICE_IMAGE_TEMP ?? process.env.RUNNER_TEMP ?? tmpdir();
+  const mount = mkdtempSync(join(temporary, 'accomplice-image-'));
   let attached = false;
   try {
     run(
@@ -130,12 +138,7 @@ function packageMac() {
   mkdirSync(output, { recursive: true });
   const temp = realpathSync(mkdtempSync(join(tmpdir(), 'accomplice-package-')));
   const app = join(temp, appName);
-  const image = join(
-    output,
-    signing.name === '-'
-      ? 'Accomplice-unsigned-for-distribution.dmg'
-      : 'Accomplice.dmg',
-  );
+  const image = join(output, imageFilename(signing));
   try {
     run(process.execPath, ['../../tools/build-mac-bundle.mjs', '--installed'], {
       cwd: mac,

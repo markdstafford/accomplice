@@ -65,12 +65,14 @@ by private workspace manifests. This is inferred package metadata, not a configu
   feature for `mac:package` and verifies the finished DMG. CI runs
   `tools/mac/ci-package.sh` and `smoke-service.mjs` against the relocated app. See
   [installed Mac](installed-mac.md) for the explicit native minimum gate and owner checks.
+- `tools/mac/package-selected.mjs` scopes the packaged smoke to packaging inputs on PRs.
+  CI always selects it on main and uses a temporary Keychain and job-owned mount directory.
 - `apps/mac/src-tauri/LaunchAgents/com.accomplice.service.installed.plist` starts
   `Contents/Resources/service/bin/node` and the fixed `app/dist/installed.js` entry.
   `connection/installed.rs` owns SMAppService registration, removal, setup and
   maintenance CLI; `connection/intent.rs` owns the account control lock and v1 record.
-  `apps/service/src/background-intent.ts` checks the same record before service
-  work. `apps/mac/src/connection/controller.ts` handles the native lifecycle
+  `apps/service/src/background-intent.ts` checks the same record at installed boot only;
+  development ignores the intent but shares the account lock. `apps/mac/src/connection/controller.ts` handles the native lifecycle
   before HTTP, and `settings/background-service.tsx` provides the offline controls.
 - `apps/service/src/launch-agent/` renders and registers the development job. The separate GUI
   test runs only when enabled in a disposable login account.

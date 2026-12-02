@@ -15,6 +15,7 @@ import {
   InvalidBackgroundIntent,
 } from './background-intent.js';
 import { boot } from './boot.js';
+import { acquireLocks } from './lock.js';
 import { canonicalDirectory } from './settings.js';
 
 test('only a missing or enabled v1 record permits work; invalid bytes remain untouched', async () => {
@@ -40,6 +41,7 @@ test('only a missing or enabled v1 record permits work; invalid bytes remain unt
     expect(
       await boot('standard', {
         accountHome,
+        installed: true,
         secrets: {
           get: async () => {
             throw new Error('Boot touched Keychain while removed');
@@ -77,6 +79,28 @@ test('only a missing or enabled v1 record permits work; invalid bytes remain unt
     });
     symlinkSync(external, path);
     expect(() => backgroundWorkAllowed(dir)).toThrow(InvalidBackgroundIntent);
+  } finally {
+    rmSync(accountHome, { recursive: true, force: true });
+  }
+});
+
+test('the development agent ignores installed removal intent but still takes the account lock', async () => {
+  const accountHome = mkdtempSync(join(tmpdir(), 'accomplice-dev-intent-'));
+  const dir = canonicalDirectory(accountHome);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(
+      join(dir, 'background-service.json'),
+      JSON.stringify({ version: 1, intent: 'removed' }),
+      { mode: 0o600 },
+    );
+    const release = acquireLocks(dir, dir);
+    try {
+      // Lock contention proves development boot continued, without binding a port.
+      expect(await boot('development', { accountHome })).toBe(2);
+    } finally {
+      release();
+    }
   } finally {
     rmSync(accountHome, { recursive: true, force: true });
   }

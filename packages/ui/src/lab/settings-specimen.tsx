@@ -22,7 +22,14 @@ import {
 } from '../index.ts';
 import type { Accent, Scheme } from '../tokens/shipped.ts';
 
-const sections = ['Sources', 'AI', 'Appearance', 'Keyboard', 'Topics'];
+const sections = [
+  'Sources',
+  'AI',
+  'Appearance',
+  'Keyboard',
+  'Topics',
+  'Background Service',
+];
 const options = [
   { value: 'system', label: 'System' },
   { value: 'light', label: 'Light' },
@@ -43,6 +50,7 @@ export function SettingsSpecimen({
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState(1);
   const [checked, setChecked] = useState(false);
+  const [commandCopied, setCommandCopied] = useState(false);
   const exampleName = useRef<HTMLInputElement>(null);
   const confirm = useRef<HTMLButtonElement>(null);
   const details = useRef<HTMLDetailsElement>(null);
@@ -132,6 +140,28 @@ export function SettingsSpecimen({
               >
                 Failed example
               </Button>
+            </>
+          )}
+          {section === 'Background Service' && (
+            <>
+              <SettingsField label="Status">
+                Background service paused for app replacement
+              </SettingsField>
+              <SettingsField label="Start command">
+                <p>
+                  Finish replacing the example app, then run this in Terminal.
+                </p>
+                <CodeExcerpt>
+                  /Applications/Example.app/Contents/MacOS/example
+                  background-service start-after-replacement
+                </CodeExcerpt>
+                <Button onClick={() => setCommandCopied(true)}>
+                  Copy example command
+                </Button>
+                <p role="status">
+                  {commandCopied && 'Example command copied.'}
+                </p>
+              </SettingsField>
             </>
           )}
           {section === 'Sources' && (

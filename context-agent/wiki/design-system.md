@@ -164,7 +164,9 @@ or the native window title. Settings reuses the toolbar with just its section ti
   its own outline.
 - `ShellStatus` announces a wait separately from any skeletons. `Skeleton decorative`
   contributes no live region or controls. `CenterPane` centers the shared empty and
-  error states; the red service indicator and the amber source-warning popover share
+  error states. `StatePane` lays out the primary action and optional ghost secondary
+  action, in that keyboard order, using the same spacing as its title and detail.
+  The red service indicator and the amber source-warning popover share
   the toolbar message slot. The popover mounts outside the list and preview scrollers.
 
 ### Alignment reference
@@ -302,8 +304,9 @@ is held back (service down), the centered error state takes the banner's place.
 
 ## Settings pages
 
-- Page mode: the left column lists Sources, AI, Appearance, Keyboard, and Topics, with "Back to app" first. The
-  toolbar title reads "Settings › Section" on the normal toolbar's vertical centerline. All six
+- Page mode: the left column lists Sources, AI, Appearance, Keyboard, Topics, and Background Service
+  (installed app only), with "Back to app" first. The
+  toolbar title reads "Settings › Section" on the normal toolbar's vertical centerline. All
   left-column labels use the same row inset. Content is one column, at most 680px wide, on the 16px edge.
 - Save as you go. Text fields save on blur. Show "Saved" beside the field, then fade it. On failure show
   "Could not save" and Retry in the same place.
@@ -327,6 +330,9 @@ is held back (service down), the centered error state takes the banner's place.
   `SettingsField` for labeled groups, read-only values, and grouped choices. Both reserve the
   shared note slot when `feedback` is null. The Settings lab's Topics specimen exercises the
   same text and choice start edges and saved, pending, and failed states in each theme.
+- Background Service uses `SettingsField` for offline status, instructions and actions.
+  A paused service shows the copyable Terminal command in `CodeExcerpt`. Confirmation
+  returns focus to the action or to the Settings heading when that action is gone.
 - Focus the Settings heading on entry and section changes. Back to app and unhandled Escape reveal
   the live view without replaying row motion. A Select or confirmation handles Escape before the page.
   Restore the invoker, or App settings and then the app heading when a source warning has cleared.

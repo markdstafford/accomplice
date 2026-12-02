@@ -3,6 +3,11 @@ import { execFileSync, spawnSync } from 'node:child_process';
 const installedBuild = process.argv[2] === '--installed';
 const tauriCli = '2.13.0';
 
+if (process.argv[2] === '--cli-version') {
+  console.log(tauriCli);
+  process.exit(0);
+}
+
 if (process.platform !== 'darwin') {
   throw new Error('The Accomplice bundle can only be built on macOS.');
 }

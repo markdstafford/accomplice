@@ -265,19 +265,23 @@ export function Chip({
   );
 }
 
+type StatePaneAction = {
+  label: string;
+  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
+};
+
 export function StatePane({
   kind,
   title,
   detail,
   action,
+  secondaryAction,
 }: {
   kind: 'empty' | 'error';
   title: string;
   detail: string;
-  action?: {
-    label: string;
-    onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
-  };
+  action?: StatePaneAction;
+  secondaryAction?: StatePaneAction;
 }) {
   return (
     <div className="ac-ui-state" data-tone={kind === 'empty' ? 'ok' : 'danger'}>
@@ -285,6 +289,11 @@ export function StatePane({
       <strong>{title}</strong>
       <p>{detail}</p>
       {action && <Button onClick={action.onClick}>{action.label}</Button>}
+      {secondaryAction && (
+        <Button variant="ghost" onClick={secondaryAction.onClick}>
+          {secondaryAction.label}
+        </Button>
+      )}
     </div>
   );
 }

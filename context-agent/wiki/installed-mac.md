@@ -47,16 +47,16 @@ inside out, and verifies the mounted image. Signing and the disk image are never
   initialized the Metal backend without weights or runtime compilation. The sqlite-vec
   adapter requires a sibling platform package. The llama loader needs its release JSON
   even when source, build tooling, and downloads are excluded.
-- The package target built the installed app and its staged ad hoc signature passed
-  individual verification on all 16 Mach-O files and `codesign --verify --deep --strict`.
-  This sandbox could not create a disk image, even from a small synthetic directory
-  (`Device not configured`), or bind IPv4 loopback (`EPERM`). This is not a mounted-image
-  or authenticated-service smoke result.
+- This sandbox cannot produce disk images (`Device not configured` even with a
+  synthetic input) or bind IPv4 loopback (`EPERM`). Do not retry packaging here
+  or use checks on the staged app as evidence of a mounted signed image.
 - Run `bash tools/mac/ci-package.sh` on the native arm64 macOS 14+ runner with working
-  Metal, disk-image mounts and IPv4 loopback. The workflow uses `macos-latest` unless
-  `MACOS_RUNNER` overrides it. The disposable signed-image smoke and installed checks on
-  the oldest supported OS still need a run; a pass on newer macOS does not establish
-  Sonoma runtime support.
+  Metal, disk-image mounts and IPv4 loopback. The workflow pins `macos-15` unless
+  `MACOS_RUNNER` overrides it. For the implementation PR, the selected
+  **macOS native checks** job must pass before merge; its disposable signing,
+  mounted-image signature verification, and authenticated service smoke are the
+  packaging evidence. No successful CI smoke has been recorded here. A pass on 15
+  does not establish runtime support on Sonoma; check the oldest supported OS separately.
 
 ## Owner signing and installation
 
@@ -78,6 +78,7 @@ A configured invalid or ambiguous identity fails the build. With no identity, th
 `tools/mac/dist/package/Accomplice-unsigned-for-distribution.dmg`, ad hoc only.
 The owner-signed image is `tools/mac/dist/package/Accomplice.dmg`.
 `bash tools/mac/ci-package.sh` uses a one-run identity in a disposable Keychain instead.
+It restores the user keychain search list and detaches job-owned mounts on exit.
 The image smoke uses only the app's Node, relocates the app, and uses synthetic account paths
 and credentials. It checks the loader without model weights and never installs an agent.
 

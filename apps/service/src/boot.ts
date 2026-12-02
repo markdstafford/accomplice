@@ -141,7 +141,7 @@ export async function boot(
     const home = injected.accountHome ?? userInfo().homedir;
     const canonical = canonicalDirectory(home);
     stage = 'background-intent';
-    if (!backgroundWorkAllowed(canonical)) {
+    if (injected.installed && !backgroundWorkAllowed(canonical)) {
       log('info', stage, 'background work disabled');
       return 0;
     }
@@ -162,7 +162,7 @@ export async function boot(
     releaseLocks = acquireLocks(accountDirectory, settings.dataDirectory);
 
     stage = 'background-intent';
-    if (!backgroundWorkAllowed(accountDirectory)) {
+    if (injected.installed && !backgroundWorkAllowed(accountDirectory)) {
       log('info', stage, 'background work disabled');
       return 0;
     }

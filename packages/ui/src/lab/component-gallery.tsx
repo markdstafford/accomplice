@@ -629,6 +629,24 @@ function Feedback({ showToast }: { showToast: () => void }) {
         />
         <p role="status">{attempts > 0 && `Demo retries: ${attempts}`}</p>
       </Specimen>
+      <Specimen
+        id="state-error-two-actions"
+        label="Error state with two actions"
+      >
+        <StatePane
+          kind="error"
+          title="Example service disconnected"
+          detail="Your samples are safe."
+          action={{
+            label: 'Retry connection',
+            onClick: () => setAttempts(attempts + 1),
+          }}
+          secondaryAction={{
+            label: 'Show options',
+            onClick: () => showToast(),
+          }}
+        />
+      </Specimen>
       <Specimen id="skeleton-row" label="Row skeleton">
         <Skeleton kind="row" label="Loading row" />
       </Specimen>

@@ -428,6 +428,7 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
                 state={state}
                 native={native}
                 recheck={connection.focus}
+                heading={settingsHeading}
               />
             )}
             {section === 'AI' && (

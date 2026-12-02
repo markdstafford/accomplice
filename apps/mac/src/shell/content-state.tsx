@@ -1,6 +1,5 @@
 import { useLayoutEffect, useState, type MouseEventHandler } from 'react';
 import {
-  Button,
   CenterPane,
   PaneFrame,
   PreviewPane,
@@ -120,38 +119,32 @@ export function ContentFallback({
       />
     );
   if (state.kind === 'live') return null;
+  const backgroundAction = openBackground && {
+    label: 'Open Background Service Settings',
+    onClick: openBackground,
+  };
+  const action =
+    state.kind === 'error'
+      ? { label: shellActions.retry.label, onClick: retry }
+      : state.kind === 'notice' && state.action === 'approval' && openLoginItems
+        ? { label: 'Open Login Items', onClick: openLoginItems }
+        : state.kind === 'notice'
+          ? backgroundAction
+          : undefined;
+  const secondaryAction =
+    (state.kind === 'error' && state.serviceDown) ||
+    (state.kind === 'notice' && state.action === 'approval' && openLoginItems)
+      ? backgroundAction
+      : undefined;
   return (
     <CenterPane>
-      <div className="grid gap-2 justify-items-center">
-        <StatePane
-          kind={state.kind === 'notice' ? 'empty' : state.kind}
-          title={state.title}
-          detail={state.detail}
-          {...(state.kind === 'error'
-            ? { action: { label: shellActions.retry.label, onClick: retry } }
-            : state.kind === 'notice'
-              ? {
-                  action:
-                    state.action === 'approval'
-                      ? {
-                          label: 'Open Login Items',
-                          onClick: () => openLoginItems?.(),
-                        }
-                      : {
-                          label: 'Open Background Service Settings',
-                          onClick: () => openBackground?.(),
-                        },
-                }
-              : {})}
-        />
-        {((state.kind === 'error' && state.serviceDown) ||
-          (state.kind === 'notice' && state.action === 'approval')) &&
-          openBackground && (
-            <Button onClick={openBackground}>
-              Open Background Service Settings
-            </Button>
-          )}
-      </div>
+      <StatePane
+        kind={state.kind === 'notice' ? 'empty' : state.kind}
+        title={state.title}
+        detail={state.detail}
+        {...(action && { action })}
+        {...(secondaryAction && { secondaryAction })}
+      />
     </CenterPane>
   );
 }

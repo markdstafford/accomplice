@@ -33,6 +33,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @accomplice/ui exec playwright-core install --with-deps --only-shell chromium
       - run: pnpm format:check
+      - name: Check packaging selection and signing policy
+        run: node --test tools/mac/*.test.mjs
       - run: node tools/generate-local-service-settings.mjs --check
       - name: Verify workspace migration baseline
         shell: bash
@@ -146,7 +148,7 @@ jobs:
     name: macOS native checks
     # Set the repository variable MACOS_RUNNER to "self-hosted" to use a
     # registered Mac; delete it to return to GitHub's runners.
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-latest' }}
+    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
     needs: common
     env:
       NX_BASE: ${{ needs.common.outputs.base }}
@@ -168,6 +170,8 @@ jobs:
       - name: Select native checks
         id: select
         shell: bash
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           test "$(git rev-parse HEAD)" = "$(git rev-parse --verify "$NX_HEAD^{commit}")"
           case "$NX_COMPARISON_MODE" in
@@ -191,9 +195,17 @@ jobs:
               ;;
             *) echo 'Missing native comparison mode.' >&2; exit 1 ;;
           esac
+          package=true
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # A workflow retry can use an older Nx last-successful base. Scope
+            # packaging to this PR's changed files instead.
+            package_base=$(git merge-base "$PR_BASE" "$NX_HEAD")
+            package=$(node tools/mac/package-selected.mjs "$package_base" "$NX_HEAD")
+          fi
+          echo "Packaged smoke: $package."
           echo "service=$service" >> "$GITHUB_OUTPUT"
           echo "run=$selected" >> "$GITHUB_OUTPUT"
-          echo "package=$([[ "$selected" == true || "$service" == true ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "package=$package" >> "$GITHUB_OUTPUT"
 
       - name: Check native SQLite and launch plist
         if: steps.select.outputs.service == 'true'
@@ -203,7 +215,7 @@ jobs:
         run: pnpm nx run @accomplice/service:test:integration --parallel=1 --skip-nx-cache
 
       - name: Install the pinned Rust toolchain
-        if: steps.select.outputs.package == 'true'
+        if: steps.select.outputs.run == 'true' || steps.select.outputs.package == 'true'
         working-directory: apps/mac/src-tauri
         shell: bash
         run: |
@@ -214,10 +226,20 @@ jobs:
 
       - uses: actions/cache@v4
         # Same for the owner's cargo registry on a self-hosted Mac.
-        if: steps.select.outputs.run == 'true' && runner.environment == 'github-hosted'
+        if: (steps.select.outputs.run == 'true' || steps.select.outputs.package == 'true') && runner.environment == 'github-hosted'
         with:
           path: ~/.cargo/registry
           key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/mac/src-tauri/Cargo.lock') }}
+
+      - name: Cache Cargo target
+        uses: actions/cache@v4
+        if: (steps.select.outputs.run == 'true' || steps.select.outputs.package == 'true') && runner.environment == 'github-hosted'
+        env:
+          TARGET_KEY: cargo-target-macos15-${{ runner.arch }}-${{ hashFiles('apps/mac/src-tauri/Cargo.lock', 'apps/mac/src-tauri/rust-toolchain.toml', 'apps/mac/src-tauri/tauri.installed.conf.json') }}
+        with:
+          path: apps/mac/src-tauri/target
+          key: ${{ env.TARGET_KEY }}-${{ github.sha }}
+          restore-keys: ${{ env.TARGET_KEY }}-
 
       - name: Build web assets and run selected Rust checks
         if: steps.select.outputs.run == 'true'
@@ -233,12 +255,39 @@ jobs:
         if: steps.select.outputs.package == 'true'
         run: pnpm nx run service:bundle
 
-      - name: Install pinned Tauri packaging CLI
+      - name: Read the packaging CLI version
+        id: tauri
         if: steps.select.outputs.package == 'true'
+        shell: bash
+        run: echo "version=$(node tools/build-mac-bundle.mjs --cli-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the Tauri packaging CLI binary
+        uses: actions/cache@v4
+        if: steps.select.outputs.package == 'true' && runner.environment == 'github-hosted'
+        with:
+          path: ${{ runner.temp }}/accomplice-tauri-cli/bin/cargo-tauri
+          key: cargo-tauri-macos15-${{ runner.arch }}-${{ steps.tauri.outputs.version }}
+
+      - name: Use the pinned Tauri packaging CLI
+        if: steps.select.outputs.package == 'true'
+        env:
+          TAURI_CLI_VERSION: ${{ steps.tauri.outputs.version }}
         working-directory: apps/mac/src-tauri
-        run: cargo install tauri-cli --locked --version 2.13.0
+        shell: bash
+        run: |
+          cli="$RUNNER_TEMP/accomplice-tauri-cli"
+          expected="tauri-cli $TAURI_CLI_VERSION"
+          if [[ $(cargo tauri --version 2>/dev/null) == "$expected" ]]; then
+            exit 0
+          fi
+          if [[ ! -x "$cli/bin/cargo-tauri" || $("$cli/bin/cargo-tauri" --version) != "$expected" ]]; then
+            cargo install tauri-cli --locked --version "$TAURI_CLI_VERSION" --root "$cli" --force
+          fi
+          test "$("$cli/bin/cargo-tauri" --version)" = "$expected"
+          echo "$cli/bin" >> "$GITHUB_PATH"
 
       - name: Check packaged arm64 app and service with disposable signing
         if: steps.select.outputs.package == 'true'
+        timeout-minutes: 10
         shell: bash
         run: bash tools/mac/ci-package.sh

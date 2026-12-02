@@ -32,12 +32,21 @@ runs boundary checks even if Nx did not select the tool. Main CI runs the full c
 set. Common CI runs migration generation before affected selection, even for higher-layer
 schema changes. The macOS job shares the comparison. On pull requests it runs the store and
 service backend tests (including `plutil -lint` and service integration) only when Nx selects
-`@accomplice/service`; on main it always runs them. It skips Rust setup unless Nx selects the
-Mac project. `.github/workflows/ci.yml` is an Nx shared input, so a workflow edit selects
-every project and runs every check. The initial push with no previous main
-commit runs Rust checks directly.
+`@accomplice/service`; on main it always runs them. Rust setup runs when Nx selects native
+Mac checks or the packaged smoke is selected. A workflow edit is an Nx shared input and
+selects every project. The initial push with no previous main commit runs Rust checks directly.
 
-The macOS job runs on `vars.MACOS_RUNNER`, or `macos-latest` when that repository
+Packaging is always selected on main. On PRs its own changed-file filter
+(`tools/mac/package-selected.mjs`) selects packaging tools, the native Mac project,
+native sources and dependency manifests, raw migrations, the toolchain and lockfiles,
+or the workflow itself; ordinary product-only changes skip it. Hosted Rust checks
+and packaging share Cargo registry and target caches. The package lane also caches
+the Cargo Tauri CLI binary by pinned version and architecture. Budget roughly 2–4
+added minutes for a warm packaging run and 5–10 more on a cold Tauri CLI cache
+miss; these are estimates pending a hosted run. Unrelated PRs pay only for the
+changed-file check, not the build or disk-image smoke.
+
+The macOS job runs on `vars.MACOS_RUNNER`, or `macos-15` (arm64) when that repository
 variable is unset. GitHub's macOS arm64 runners were short on 2026-12-01: three jobs were
 cancelled unassigned after 15 minutes and others ran 2.3 times slower. To use a registered
 Mac, start its runner (`~/actions-runner/run.sh`) and run

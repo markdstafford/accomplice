@@ -5,12 +5,20 @@ export interface ConnectionInfo {
 
 export type PowerEvent = 'will-sleep' | 'did-wake';
 type Stop = () => void;
-type Events = { 'service-power': PowerEvent; 'open-settings': null };
+type Events = {
+  'service-power': PowerEvent;
+  'open-settings': null;
+  'open-shortcuts': null;
+};
 
 export interface NativeClient {
   connectionInfo(): Promise<ConnectionInfo>;
   startService(): Promise<void>;
   openSlackSetup?(): Promise<void>;
+  updateShortcutHints?(hints: {
+    settings: string;
+    shortcuts: string;
+  }): Promise<void>;
   listen<K extends keyof Events>(
     name: K,
     receive: (event: Events[K]) => void,
@@ -20,7 +28,9 @@ export interface NativeClient {
 // The Tauri 2.13 shell injects these APIs. This grants no IPC permissions:
 // the native capability still permits only the fixed commands and event listeners.
 interface Tauri {
-  core: { invoke<T>(command: string): Promise<T> };
+  core: {
+    invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
+  };
   event: {
     listen<T>(
       name: string,
@@ -35,6 +45,8 @@ function tauri(): Tauri {
   return bridge;
 }
 
+let hintQueue = Promise.resolve();
+
 export const nativeClient: NativeClient = {
   async connectionInfo() {
     return tauri().core.invoke('connection_info');
@@ -44,6 +56,12 @@ export const nativeClient: NativeClient = {
   },
   async openSlackSetup() {
     return tauri().core.invoke('open_slack_setup');
+  },
+  updateShortcutHints(hints) {
+    hintQueue = hintQueue
+      .then(() => tauri().core.invoke<void>('update_shortcut_hints', hints))
+      .catch(() => {});
+    return hintQueue;
   },
   async listen(name, receive) {
     return tauri().event.listen<Parameters<typeof receive>[0]>(

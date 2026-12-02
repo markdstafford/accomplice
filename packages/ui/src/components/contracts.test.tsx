@@ -6,6 +6,8 @@ import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import {
   Button,
   IconButton,
+  Keys,
+  spokenKeys,
   OverlayScope,
   SecretField,
   SegmentedControl,
@@ -311,4 +313,21 @@ test('splitter bounds a captured drag and releases capture on cancellation and m
     divider.dispatchEvent(new MouseEvent('dblclick', { bubbles: true })),
   );
   expect(reset).toHaveBeenCalledTimes(1);
+});
+
+test('mixed bindings expose held keys, steps and alternatives in order', async () => {
+  const hint = {
+    kind: 'binding',
+    branches: [[['⌃', '⇧', 'G'], ['J']], [['↓']]],
+  } as const;
+  await act(async () => root.render(<Keys hint={hint} />));
+  expect(spokenKeys(hint)).toBe(
+    'Control plus Shift plus G then J or Down arrow',
+  );
+  expect(app.textContent).toBe(spokenKeys(hint));
+  expect(
+    Array.from(app.querySelectorAll('[data-glyph]'), (node) =>
+      node.getAttribute('data-glyph'),
+    ),
+  ).toEqual(['⌃', '⇧', 'G', 'then', 'J', 'or', '↓']);
 });

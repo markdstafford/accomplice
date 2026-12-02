@@ -395,6 +395,31 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   cache. The Mac imports only SDK/contract surfaces.
 - See [AI integration notes](ai.md) and [rate basis](../decisions/ai-rates.md).
 
+## Keyboard shortcuts
+
+- `packages/contract/src/shortcuts.ts` owns action IDs, labels, defaults, eligibility,
+  normalization, reservations, and effective-map validation. `apps/service/src/namespaces.ts`
+  registers the schema in both writer compositions.
+- `apps/mac/src/keyboard/preference.ts` owns the confirmed override map for a service session,
+  one write intent, and recovery. It observes accepted reads from `settings/preference.ts`;
+  Motion still schedules the usual config reads. `proposal.ts` computes canonical conflict
+  transfers and resets without mutation. The SDK excludes this key from transport-level replay.
+- `apps/mac/src/keyboard/dispatch.ts` owns configurable key handling and the 750 ms prefix.
+  `app.tsx` registers app commands; `shell/mac-shell.tsx` registers shell and list commands.
+  `live/scratch-list.tsx` shares movement with the fixed arrow path. Preview hiding is a layout
+  change, not a new list subscription or a row-motion commit.
+- `keyboard/hints.ts` projects hints, `shortcut-list.tsx` renders searchable groups, and
+  `settings.tsx` holds local drafts and confirmation dialogs. The app sheet's overlay target is
+  outside both shell modes; the recorder uses the existing Settings scope.
+- `connection/native.ts` queues hint projections; `src-tauri/src/main.rs` owns two mutable menu
+  titles with no native accelerators, and emits their clicks to `main` only.
+- `packages/ui/src/components/keys.tsx` renders mixed branches. `components/shortcuts.tsx` owns
+  the grouped rows, binding edge, and reserved editor slots for Reset and feedback. The sheet uses
+  stacked `TextField` and full-width read-only rows. The gallery's `keys-binding` and
+  `shortcut-rows` specimens are listed in the independent browser inventory. The two side-by-side
+  lab previews share the specimen titles, so `ShortcutGroup` labels a group instead of creating
+  duplicate landmarks; give nested specimens a level-3 heading.
+
 ## Local embeddings
 
 - `packages/ai/src/default-embedding-model.ts` owns the immutable Qwen F16 pin.

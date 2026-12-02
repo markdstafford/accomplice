@@ -1,4 +1,11 @@
-import { SettingsPage, ThemeScope, shellGeometry } from '@accomplice/ui';
+import {
+  Button,
+  Dialog,
+  OverlayScope,
+  SettingsPage,
+  ThemeScope,
+  shellGeometry,
+} from '@accomplice/ui';
 import {
   useCallback,
   useEffect,
@@ -22,6 +29,15 @@ import { effectiveMotion, useReducedMotion } from './motion/reduced-motion.js';
 import { Sources } from './sources/sources.js';
 import { MacShell } from './shell/mac-shell.js';
 import { activeModal, focusAvailable } from './shell/focus.js';
+import {
+  ShortcutDispatch,
+  interactiveOverlay,
+  type Commands,
+} from './keyboard/dispatch.js';
+import { hintFor, hintText } from './keyboard/hints.js';
+import { ShortcutPreference } from './keyboard/preference.js';
+import { KeyboardSettings } from './keyboard/settings.js';
+import { ShortcutList } from './keyboard/shortcut-list.js';
 import { useSourceHealth } from './shell/source-health.js';
 
 interface AppOptions {
@@ -40,22 +56,41 @@ type SettingsInvoker = HTMLElement | 'warning' | 'settings' | null;
 
 export function App({ fetch, native = nativeClient, cache }: AppOptions) {
   const [queries] = useState(() => cache ?? createClientCache());
-  const { view, connection, preference, appearance } = useMemo(() => {
-    const view = new LiveView('scratch', queries);
-    const appearance = new AppearancePreference();
-    return {
-      view,
-      connection: new ConnectionController(native, view, fetch),
-      appearance,
-      preference: new MotionPreference(queries, undefined, appearance.read),
-    };
-  }, [queries, native, fetch]);
+  const { view, connection, preference, appearance, shortcuts } =
+    useMemo(() => {
+      const view = new LiveView('scratch', queries);
+      const appearance = new AppearancePreference(
+        undefined,
+        (serial, response) => shortcuts.accept(serial, response),
+      );
+      const shortcuts = new ShortcutPreference(appearance);
+      return {
+        view,
+        connection: new ConnectionController(native, view, fetch),
+        appearance,
+        shortcuts,
+        preference: new MotionPreference(queries, undefined, appearance.read),
+      };
+    }, [queries, native, fetch]);
   const state = useSyncExternalStore(
     connection.state.subscribe,
     connection.state.get,
   );
   const rendered = useLiveView(view, state.phase === 'ready' && state.healthy);
   const [section, setSection] = useState<Section>();
+  const [portal, setPortal] = useState<HTMLDivElement | null>(null);
+  const [sheet, setSheet] = useState(false);
+  const sheetOpen = useRef(false);
+  const sheetInvoker = useRef<HTMLElement | null>(null);
+  const sheetToKeyboard = useRef(false);
+  const search = useRef<HTMLInputElement>(null);
+  const shellCommands = useRef<Commands>({});
+  const appCommands = useRef<Commands>({});
+  const [dispatcher] = useState(() => new ShortcutDispatch());
+  const { snapshot } = useSyncExternalStore(
+    shortcuts.state.subscribe,
+    shortcuts.state.get,
+  );
   const heading = useRef<HTMLHeadingElement>(null);
   const settingsHeading = useRef<HTMLHeadingElement>(null);
   const settingsButton = useRef<HTMLButtonElement>(null);
@@ -65,12 +100,20 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
   const settingsActive = section !== undefined;
   const active = useRef(settingsActive);
   active.current = settingsActive;
-  const openSettings = useCallback((invoker: SettingsInvoker) => {
-    if (active.current || activeModal()) return;
-    active.current = true;
-    restore.current = invoker;
-    setSection('Sources');
-  }, []);
+  const openSettings = useCallback(
+    (invoker: SettingsInvoker, fromWarning = false) => {
+      if (
+        active.current ||
+        sheetOpen.current ||
+        (fromWarning ? activeModal() : interactiveOverlay())
+      )
+        return;
+      active.current = true;
+      restore.current = invoker;
+      setSection('Sources');
+    },
+    [],
+  );
   const [previewShares, setPreviewShares] = useState<
     ReadonlyMap<string, number>
   >(() => new Map());
@@ -112,24 +155,19 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
     );
     remember(
       native.listen('open-settings', () => {
-        if (!listening) return;
-        const target = document.activeElement;
-        openSettings(
-          target === warningButton.current ||
-            (target && warningPanel.current?.contains(target))
-            ? 'warning'
-            : target === settingsButton.current
-              ? 'settings'
-              : target instanceof HTMLElement
-                ? target
-                : null,
-        );
+        if (listening) dispatcher.invoke(appCommands.current, 'settings');
+      }),
+    );
+    remember(
+      native.listen('open-shortcuts', () => {
+        if (listening) dispatcher.invoke(appCommands.current, 'shortcuts');
       }),
     );
     const close = () => {
       connection.close();
       preference.dispose();
       appearance.connect(undefined, false);
+      shortcuts.connect(undefined, false);
     };
     window.addEventListener('pagehide', close);
     connection.open();
@@ -139,11 +177,103 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
       for (const stop of stops) stop();
       close();
     };
-  }, [appearance, connection, native, openSettings, preference]);
+  }, [appearance, connection, dispatcher, native, preference, shortcuts]);
   useLayoutEffect(() => {
+    shortcuts.connect(state.session, state.healthy);
     appearance.connect(state.session, state.healthy);
     preference.connect(state.session, state.healthy);
-  }, [appearance, preference, state.session, state.healthy]);
+  }, [appearance, preference, shortcuts, state.session, state.healthy]);
+
+  function currentInvoker(): SettingsInvoker {
+    const target = document.activeElement;
+    if (
+      target === warningButton.current ||
+      (target && warningPanel.current?.contains(target))
+    )
+      return 'warning';
+    if (target === settingsButton.current) return 'settings';
+    return target instanceof HTMLElement ? target : null;
+  }
+
+  function closeSheet() {
+    sheetOpen.current = false;
+    setSheet(false);
+  }
+
+  function goToKeyboard() {
+    sheetToKeyboard.current = true;
+    if (!active.current) restore.current = sheetInvoker.current;
+    active.current = true;
+    setSection('Keyboard');
+    closeSheet();
+  }
+
+  useLayoutEffect(() => {
+    appCommands.current = {
+      settings: {
+        available: () => !active.current && !sheetOpen.current,
+        run: () => openSettings(currentInvoker()),
+      },
+      shortcuts: {
+        available: () => !sheetOpen.current && !!portal,
+        run: () => {
+          sheetInvoker.current =
+            document.activeElement instanceof HTMLElement
+              ? document.activeElement
+              : null;
+          sheetToKeyboard.current = false;
+          sheetOpen.current = true;
+          setSheet(true);
+        },
+      },
+    };
+  }, [openSettings, portal]);
+
+  useLayoutEffect(() => {
+    dispatcher.clear();
+  }, [dispatcher, section, sheet, snapshot, state.session]);
+
+  useEffect(() => {
+    function keydown(event: KeyboardEvent) {
+      dispatcher.keydown(event, shortcuts.state.get().snapshot.value, {
+        ...shellCommands.current,
+        ...appCommands.current,
+      });
+    }
+    const observer = new MutationObserver(() => {
+      if (dispatcher.pending && interactiveOverlay()) dispatcher.clear();
+    });
+    observer.observe(document.body, {
+      attributes: true,
+      attributeFilter: ['data-state'],
+      subtree: true,
+      childList: true,
+    });
+    window.addEventListener('keydown', keydown);
+    window.addEventListener('blur', dispatcher.clear);
+    document.addEventListener('focusin', dispatcher.clear);
+    document.addEventListener('focusout', dispatcher.clear);
+    document.addEventListener('compositionstart', dispatcher.clear);
+    document.addEventListener('visibilitychange', dispatcher.clear);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('keydown', keydown);
+      window.removeEventListener('blur', dispatcher.clear);
+      document.removeEventListener('focusin', dispatcher.clear);
+      document.removeEventListener('focusout', dispatcher.clear);
+      document.removeEventListener('compositionstart', dispatcher.clear);
+      document.removeEventListener('visibilitychange', dispatcher.clear);
+    };
+  }, [dispatcher, shortcuts]);
+
+  useEffect(() => {
+    void native
+      .updateShortcutHints?.({
+        settings: hintText(hintFor(snapshot.value, 'settings')),
+        shortcuts: hintText(hintFor(snapshot.value, 'shortcuts')),
+      })
+      .catch(() => {});
+  }, [native, snapshot.value]);
 
   const closeSettings = useCallback(() => {
     preference.discardFailedSave();
@@ -230,8 +360,10 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
             settingsButton={settingsButton}
             warningButton={warningButton}
             warningPanel={warningPanel}
+            shortcuts={snapshot.value}
+            commands={shellCommands}
             openSettings={() => openSettings('settings')}
-            openSources={() => openSettings('warning')}
+            openSources={() => openSettings('warning', true)}
             retry={connection.retry}
           />
         </div>
@@ -278,10 +410,44 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
               />
             )}
             {section === 'Keyboard' && (
-              <p>Keyboard shortcut settings are coming later.</p>
+              <KeyboardSettings
+                key={state.session?.id}
+                preference={shortcuts}
+                connected={state.healthy}
+                heading={settingsHeading}
+              />
             )}
           </SettingsPage>
         )}
+        <OverlayScope target={portal}>
+          <Dialog
+            open={sheet}
+            title="Keyboard shortcuts"
+            closeLabel="Close"
+            onOpenChange={(open) => {
+              if (!open) closeSheet();
+            }}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault();
+              focusAvailable(search.current);
+            }}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              if (
+                !sheetToKeyboard.current &&
+                focusAvailable(sheetInvoker.current)
+              )
+                return;
+              focusAvailable(
+                active.current ? settingsHeading.current : heading.current,
+              );
+            }}
+          >
+            <ShortcutList value={snapshot.value} search={search} />
+            <Button onClick={goToKeyboard}>Keyboard settings</Button>
+          </Dialog>
+          <div ref={setPortal} />
+        </OverlayScope>
       </ThemeScope>
     </QueryClientProvider>
   );

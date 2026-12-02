@@ -13,15 +13,17 @@ import {
   ListTodo,
   MessageCircle,
   PanelLeft,
+  PanelRight,
   Search,
   Settings,
   SlidersHorizontal,
   TriangleAlert,
 } from 'lucide-react';
-import { Icon, Keys } from './keys.tsx';
+import { Icon, Keys, type KeyHint } from './keys.tsx';
 
 export const shellIcons = {
   views: PanelLeft,
+  preview: PanelRight,
   chat: MessageCircle,
   viewSettings: SlidersHorizontal,
   appSettings: Settings,
@@ -124,7 +126,7 @@ export function ShellCount({
   );
 }
 
-export function SearchPlaceholder({ showHint }: { showHint: boolean }) {
+export function SearchPlaceholder({ hint }: { hint?: KeyHint }) {
   return (
     <div
       className="ac-ui-shell-search"
@@ -135,9 +137,9 @@ export function SearchPlaceholder({ showHint }: { showHint: boolean }) {
     >
       <Icon icon={Search} />
       <span>Search or ask</span>
-      {showHint && (
+      {hint && (
         <span aria-hidden="true">
-          <Keys hint={{ kind: 'combination', keys: ['⌘', 'K'] }} />
+          <Keys hint={hint} />
         </span>
       )}
     </div>
@@ -231,6 +233,7 @@ export function PaneFrame({
   empty,
   stacked,
   previewWidth,
+  previewHidden = false,
 }: {
   list: ReactNode;
   preview: ReactNode;
@@ -238,17 +241,19 @@ export function PaneFrame({
   empty?: ReactNode;
   stacked: boolean;
   previewWidth: number;
+  previewHidden?: boolean;
 }) {
   return (
     <div
       className="ac-ui-panes"
+      data-preview-hidden={previewHidden || undefined}
       data-stacked={stacked}
       // eslint-disable-next-line accomplice-style/no-one-off -- Measured splitter geometry feeds this library-owned grid custom property.
       style={{ '--ac-preview-width': `${previewWidth}px` } as CSSProperties}
     >
       <div className="ac-ui-list-pane">{list}</div>
-      <div className="ac-ui-pane-gap">{handle}</div>
-      {preview}
+      {!previewHidden && <div className="ac-ui-pane-gap">{handle}</div>}
+      {!previewHidden && preview}
       {empty && <div className="ac-ui-panes-empty">{empty}</div>}
     </div>
   );

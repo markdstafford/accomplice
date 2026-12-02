@@ -76,6 +76,16 @@
   removes a durable Keychain binding. A restored database without its slots
   needs credentials re-entered.
 
+## Shortcut preferences
+
+Both writer compositions register the same strict `ui.shortcuts` value. The existing config route
+writes one complete override map and receipt in the same transaction. There is no seed, new table,
+or migration. An absent key and `{}` both use the shipped map; `[]` under an editable action
+suppresses only that action's optional branches. A transfer writes both sides in one revision.
+Malformed values, overlaps, no-longer-assignable strokes, and noncanonical overrides fail validation;
+they do not replace the stored record. Replaying a successful identity returns its original
+receipt. Separate clients write whole maps without live merge.
+
 ## Secret verification
 
 Test pre-activation failure, lost responses after commit, exact `204` replay,

@@ -2278,6 +2278,7 @@ test('the Views shortcut ignores editable targets and Escape closes only the act
   expect(column()).toBeNull();
   editor.remove();
 
+  act(() => toolbarButton('Views').focus());
   await press('[', toolbarButton('Views'));
   const browse = button('Browse all conversations');
   await act(async () => service.menu?.());
@@ -2499,4 +2500,232 @@ test('the Settings browser fixture connects through the real client and loads ea
   await click('Retry save');
   expect(combo('Accent').textContent).toBe('Mauve');
   expect(checked('slide')).toBe(true);
+});
+
+test('the shortcuts sheet restores its invoker and opens Keyboard without a config or Sources visit', async () => {
+  const service = new Fixture();
+  await mount(service);
+  await send(service, caught(1));
+  act(() => list().focus());
+  await press('j');
+  expect(selection()).toBe('First');
+  await press('j');
+  expect(selection()).toBe('Second');
+  act(() => preview()?.focus());
+  await press(']', preview()!);
+  expect(preview()).toBeNull();
+  expect(document.activeElement).toBe(list());
+  act(() => toolbarButton('Toggle preview').click());
+  expect(preview()?.textContent).toBe('Second');
+  expect(animate).not.toHaveBeenCalled();
+
+  const sheet = () => host.querySelector('[role="dialog"]');
+  await press('?');
+  await tick();
+  expect(sheet()?.textContent).toContain('Keyboard shortcuts');
+  expect(document.activeElement?.tagName).toBe('INPUT');
+  await act(async () => service.menu?.()); // Native command does not bypass the sheet.
+  expect(settingsPage()).toBeNull();
+  await press('Escape', document.activeElement as HTMLElement);
+  await tick();
+  expect(sheet()).toBeNull();
+  expect(document.activeElement).toBe(list());
+  const before = service.calls.length;
+  await act(async () => service.shortcutMenu?.());
+  await click('Keyboard settings');
+  await tick();
+  expect(document.activeElement?.textContent).toBe('Settings › Keyboard');
+  expect(service.calls).toHaveLength(before);
+  await click('Back to app');
+  expect(document.activeElement).toBe(list());
+  expect(selection()).toBe('Second');
+});
+
+test('recording an alternative transfers only conflicts after confirmation and restores the fixed arrow', async () => {
+  const service = new Fixture();
+  const value = {
+    nextItem: [
+      [{ key: 'j', modifiers: [] }],
+      [
+        { key: 'g', modifiers: [] },
+        { key: 'j', modifiers: [] },
+      ],
+    ],
+  };
+  service.readMotion = () =>
+    json({
+      namespace: 'ui',
+      records: [
+        {
+          namespace: 'ui',
+          key: 'shortcuts',
+          value,
+          revision: 1,
+          updatedAtMs: 0,
+        },
+      ],
+    });
+  const response = deferred<Response>();
+  service.saveAppearance = () => response.promise;
+
+  await mount(service);
+  await act(async () => service.menu?.());
+  await click('Keyboard');
+  const label = (label: string, root: ParentNode = host) =>
+    root.querySelector<HTMLButtonElement>(
+      'button[aria-label="' + label + '"]',
+    )!;
+  const editNext = label('Edit Next item');
+  await act(async () => editNext.click());
+  await tick();
+  const recorder = () => host.querySelector('[role="dialog"]')!;
+  await act(async () =>
+    label('Remove alternative 2: G then J', recorder()).click(),
+  );
+  expect(document.activeElement).toBe(
+    label('Remove alternative 1: J', recorder()),
+  );
+  expect(
+    service.calls.filter((call) => call.url.pathname.endsWith('/shortcuts')),
+  ).toHaveLength(0);
+  let capture = label('Record step 1 of alternative 1: J', recorder());
+  capture.focus();
+  await press('e', capture);
+  await click('Save');
+  expect(recorder().textContent).toContain('Done:');
+  await click('Cancel');
+  capture = label('Record step 1 of alternative 1: E', recorder());
+  expect(capture).not.toBeNull();
+  await click('Save');
+  await click('Use here');
+  expect(editNext.textContent).toBe('J or G then J or Down arrow');
+  const write = service.calls.find((call) =>
+    call.url.pathname.endsWith('/shortcuts'),
+  )!;
+  const updated = { nextItem: [[{ key: 'e', modifiers: [] }]], done: [] };
+  expect(JSON.parse(String(write.init.body))).toEqual({ value: updated });
+  await act(async () =>
+    response.resolve(
+      json({
+        namespace: 'ui',
+        key: 'shortcuts',
+        value: updated,
+        revision: 2,
+        updatedAtMs: 0,
+      }),
+    ),
+  );
+  expect(editNext.textContent).toBe('E or Down arrow');
+  expect(label('Edit Done').textContent).toBe('Not assigned');
+  await click('Back to app');
+  await send(service, caught(2));
+  act(() => list().focus());
+  await press('j');
+  expect(selection()).toBeUndefined();
+  await press('e');
+  expect(selection()).toBe('First');
+  await press('ArrowDown');
+  expect(selection()).toBe('Second');
+});
+
+test('native commands stay clickable when unassigned and hints change only after a confirmed logical binding', async () => {
+  const service = new Fixture();
+  const updateHints = vi.fn(async () => {});
+  service.native.updateShortcutHints = updateHints;
+  const config = (value: object, revision = 1) => ({
+    namespace: 'ui',
+    key: 'shortcuts',
+    value,
+    revision,
+    updatedAtMs: 0,
+  });
+  service.readMotion = () =>
+    json({
+      namespace: 'ui',
+      records: [config({ settings: [], shortcuts: [] })],
+    });
+  const reply = deferred<Response>();
+  service.saveAppearance = () => reply.promise;
+  await mount(service);
+  await send(service, caught(1));
+  act(() => list().focus());
+  await press('?');
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  expect(updateHints).toHaveBeenLastCalledWith({ settings: '', shortcuts: '' });
+  await act(async () => service.shortcutMenu?.());
+  await tick();
+  expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+  await press('Escape', document.activeElement as HTMLElement);
+  await tick();
+  await act(async () => service.menu?.());
+  await click('Keyboard');
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>('button[aria-label="Edit Settings"]')!
+      .click(),
+  );
+  await click('Add alternative');
+  const capture = host.querySelector<HTMLButtonElement>(
+    'button[aria-label="Record step 1 of alternative 1"]',
+  )!;
+  act(() => {
+    capture.focus();
+    capture.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'Dead',
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(host.textContent).toContain('Option combinations aren’t supported');
+  act(() =>
+    capture.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: '!',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  expect(capture.getAttribute('aria-label')).toContain('Exclamation mark');
+  await click('Save');
+  expect(updateHints).toHaveBeenLastCalledWith({ settings: '', shortcuts: '' });
+  await act(async () =>
+    reply.resolve(
+      json(
+        config({ settings: [[{ key: '!', modifiers: [] }]], shortcuts: [] }, 2),
+      ),
+    ),
+  );
+  expect(updateHints).toHaveBeenLastCalledWith({
+    settings: '!',
+    shortcuts: '',
+  });
+  await click('Back to app');
+  act(() => {
+    list().focus();
+    list().dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: ',',
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  expect(settingsPage()).toBeNull();
+  act(() =>
+    list().dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: '!',
+        shiftKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  expect(document.activeElement?.textContent).toBe('Settings › Sources');
 });

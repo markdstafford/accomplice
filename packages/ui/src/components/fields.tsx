@@ -12,6 +12,7 @@ import { IconButton } from './buttons.tsx';
 type FormRowProps = {
   label: string;
   inputId: string;
+  layout?: 'stacked' | undefined;
   help?: string | undefined;
   error?: string | undefined;
   saved?: boolean | undefined;
@@ -21,13 +22,14 @@ type FormRowProps = {
 export function FormRow({
   label,
   inputId,
+  layout,
   help,
   error,
   saved,
   children,
 }: FormRowProps) {
   return (
-    <div className="ac-ui-form-row">
+    <div className="ac-ui-form-row" data-layout={layout}>
       <label htmlFor={inputId}>{label}</label>
       <div className="ac-ui-form-control">{children}</div>
       <div className="ac-ui-saved" role="status">
@@ -86,6 +88,7 @@ export function TextField({
   help,
   error,
   saved,
+  layout,
   id,
   type = 'text',
   ...input
@@ -101,6 +104,7 @@ export function TextField({
       help={help}
       error={error}
       saved={saved}
+      layout={layout}
     >
       <input {...input} {...a11y} className="ac-ui-input" type={type} />
     </FormRow>
@@ -112,6 +116,7 @@ export function SecretField({
   help,
   error,
   saved,
+  layout,
   id,
   disabled = false,
   ref,
@@ -136,6 +141,7 @@ export function SecretField({
       help={help}
       error={error}
       saved={saved}
+      layout={layout}
     >
       <div className="ac-ui-secret">
         <input

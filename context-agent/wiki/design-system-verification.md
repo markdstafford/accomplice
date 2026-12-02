@@ -1,5 +1,29 @@
 # Design system build verification
 
+## Keyboard shortcuts (#52, 2026-12-01)
+
+- Catalog, SDK, Mac unit and component checks ran with synthetic bindings and service responses.
+  The Mac fixtures cover focus return, list selection and preview toggling, Option rejection,
+  conflict cancellation, a held save, logical punctuation, and native menu event/label projections.
+  The emitted SQLite writer test covered rejected values, replay, an atomic transfer, restart,
+  and restoring defaults without touching Appearance.
+- Built the unsigned Mac bundle; the Rust app tests also passed, including the bounded hint
+  sanitizer. Two unchanged vendored native transport tests could not bind loopback in the
+  sandbox. The standard browser harnesses hit sandbox limits (Chromium Mach port registration
+  and the design lab's Vite loopback bind). The layout follow-up uses temporary single-process
+  Chromium for local verification and serves built lab assets through Playwright routes; the
+  checked-in harnesses still use their normal launch configuration. The temporary harnesses
+  passed all 28 lab browser cases and all 9 Mac Settings browser cases.
+- Use the logical `?` in Playwright: `Shift+/` sends a shifted slash in this fixture. The Mac browser
+  test checks the sheet cap and search edges, alignment before and after confirmed Settings
+  edits, and the Navigate heading's position when Reset all becomes enabled. The lab checks
+  both specimen IDs and the mixed hint's spoken text in both themes and densities.
+- Not verified in a logged-in packaged window: actual delivery of default `⌘,` to the WebView;
+  one invocation after rebinding; native menu label changes and clicks with no binding; physical
+  Option+J and Option+E rejection; Shift+1, Shift+/, native text undo with app Undo disabled,
+  and the dev lab key doing nothing in the production bundle. Fixture-dispatched events do not
+  establish any of these AppKit and keyboard-layout behaviors.
+
 ## Row motion (#50, 2026-12-01)
 
 ### Automated checks

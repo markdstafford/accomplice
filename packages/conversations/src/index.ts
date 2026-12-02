@@ -40,3 +40,15 @@ export {
 
 export { captureProof } from './identity/proof.js';
 export { componentOf } from './identity/grouping.js';
+
+export {
+  currentConversationBinding,
+  currentConversationRow,
+  currentConversationMessages,
+  currentConversationMessage,
+  currentConversationAddress,
+  currentConversationPage,
+  currentConversationHistoryImport,
+  captureConversationPermission,
+  type ConversationBinding,
+} from './visibility/read-port.js';

@@ -24,6 +24,8 @@ import {
   captureExternal,
   conversationModelDetails,
   outcomeModelDetails,
+  asksModelDetails,
+  type AsksModelDetails,
   type OutcomeModelDetails,
   captureGate,
   materialGate,
@@ -89,6 +91,11 @@ export type ValueChangedHandler = (
 interface Options {
   now?: () => number;
   tuning?: Partial<PropertyTuning>;
+  onMaterialLost?: (
+    tx: DatabaseTransaction,
+    refs: readonly string[],
+    deletion: boolean,
+  ) => void;
   onMaterialChanged?: (tx: DatabaseTransaction, materialRef: string) => void;
 }
 
@@ -305,6 +312,19 @@ export class Properties {
     names: readonly string[],
     provenanceKind: 'generated-text' | 'outcome-evidence' = 'generated-text',
   ) {
+    return this.#registerModelBatch(itemKind, names, provenanceKind);
+  }
+
+  /** Only the registered Attention owner can publish the personal asks model slot. */
+  registerAsksProjection() {
+    return this.#registerModelBatch('conversation', ['asks'], 'asks');
+  }
+
+  #registerModelBatch(
+    itemKind: string,
+    names: readonly string[],
+    provenanceKind: 'generated-text' | 'outcome-evidence' | 'asks',
+  ) {
     this.#definitions.assertOpen();
     const required = new Set(names);
     const lastKnown = this.#lastKnownKinds.has(itemKind);
@@ -314,12 +334,12 @@ export class Properties {
       const def = this.#definitions.get(itemKind, name);
       if (
         def.origin !== 'model' ||
-        def.scope !== 'shared' ||
+        def.scope !== (provenanceKind === 'asks' ? 'personal' : 'shared') ||
         def.correctable ||
-        (provenanceKind === 'outcome-evidence' &&
+        (provenanceKind !== 'generated-text' &&
           (def.kind !== 'structured' || names.length !== 1))
       )
-        throw new TypeError('Expected a shared model slot');
+        throw new TypeError('Expected a compatible model slot');
       const key = propertyJobType(itemKind, name);
       if (this.#batchMembers.has(key) || this.#computerMembers.has(key))
         throw new TypeError('Duplicate model slot owner');
@@ -354,7 +374,8 @@ export class Properties {
         tx: DatabaseTransaction,
         itemId: string,
         values: Readonly<Record<string, PublishedValue>>,
-        provenance: ConversationModelDetails | OutcomeModelDetails,
+        provenance:
+          ConversationModelDetails | OutcomeModelDetails | AsksModelDetails,
         evidence: readonly MaterialEvidence[],
         sequence: number,
         stale: boolean,
@@ -366,7 +387,9 @@ export class Properties {
         const details =
           provenanceKind === 'outcome-evidence'
             ? outcomeModelDetails.parse(provenance)
-            : conversationModelDetails.parse(provenance);
+            : provenanceKind === 'asks'
+              ? asksModelDetails.parse(provenance)
+              : conversationModelDetails.parse(provenance);
         const inputs = new ReadSet();
         for (const captured of sourceEvidenceSchema.parse(evidence)) {
           const edge = direct(captured);
@@ -403,8 +426,10 @@ export class Properties {
           new Set(read.map(({ kind, id }) => kind + ':' + id)).size !==
             read.length ||
           read.some(
-            ({ kind, id, version }) =>
-              covered.get('source-' + kind + ':' + id) !== version,
+            (input) =>
+              !('tombstone' in input && input.tombstone === true) &&
+              covered.get('source-' + input.kind + ':' + input.id) !==
+                input.version,
           )
         )
           throw new TypeError('Missing covered input version');
@@ -1212,6 +1237,7 @@ export class Properties {
       if (addr) this.#refreshProjection(tx, addr);
     }
     for (const addr of withdrawals) this.#notify(tx, addr, true);
+    this.options.onMaterialLost?.(tx, work, deletion);
     for (const ref of work) this.options.onMaterialChanged?.(tx, ref);
   }
 }

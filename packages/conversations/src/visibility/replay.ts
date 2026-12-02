@@ -50,7 +50,11 @@ interface Facts {
   proofRefs: Set<string>;
   access: Map<string, boolean>;
 }
-export type Row = Identity & { members: string[]; explanations: Edge['proof'] };
+export type Row = Identity & {
+  members: string[];
+  explanations: Edge['proof'];
+  mergeOrigins?: Record<string, string>;
+};
 
 // Replay inputs contain source IDs and versions, never source content.
 const empty = (): Facts => ({
@@ -217,15 +221,31 @@ function nextRows(
       .update(JSON.stringify([viewer, operation.id, anchor]))
       .digest('base64url'),
     born: operation.sequence,
-  })).map(({ id, born, members }) => ({
-    id,
-    born,
-    members,
-    explanations:
-      explanations
-        .get(graph.root(members[0]!))
-        ?.flatMap((item) => item.proof) ?? [],
-  }));
+  })).map(({ id, born, members }) => {
+    const merged =
+      operation.kind === 'merge' &&
+      new Set(members.flatMap((member) => before.get(member)?.id ?? [])).size >
+        1;
+    return {
+      id,
+      born,
+      members,
+      mergeOrigins: Object.fromEntries(
+        members.flatMap((message) => {
+          const old = before.get(message);
+          const origin =
+            merged && old && old.id !== id
+              ? operation.id
+              : old?.mergeOrigins?.[message];
+          return origin ? [[message, origin]] : [];
+        }),
+      ),
+      explanations:
+        explanations
+          .get(graph.root(members[0]!))
+          ?.flatMap((item) => item.proof) ?? [],
+    };
+  });
 }
 
 function readAt(state: Facts, fact: VisibleFact): boolean {
@@ -421,6 +441,13 @@ function projectionCache(db: ReadDatabase, viewer: string): Row[] {
     .where(eq(conversationProjectedRows.viewer, viewer))
     .all()
     .map(({ address: id, born, explanations }) => ({
+      mergeOrigins: Object.fromEntries(
+        members
+          .get(id)!
+          .flatMap((m) =>
+            m.mergeOrigin ? [[m.messageId, m.mergeOrigin]] : [],
+          ),
+      ),
       id,
       born,
       explanations,
@@ -428,11 +455,19 @@ function projectionCache(db: ReadDatabase, viewer: string): Row[] {
     }));
 }
 
+export interface VisibleRowTransfer {
+  messageId: string;
+  from: string;
+  to: string;
+  mergeOrigin?: string;
+}
+
 export type ProjectionChanges = (
   changed: readonly Row[],
   retired: readonly Row[],
   imported: readonly string[],
   reshaped: ReadonlySet<string>,
+  transfers: readonly VisibleRowTransfer[],
 ) => void;
 
 function cacheProjection(
@@ -454,8 +489,12 @@ function cacheProjection(
     if (!before) return true;
     if (
       before.born !== row.born ||
-      JSON.stringify([before.members, before.explanations]) !==
-        JSON.stringify([row.members, row.explanations])
+      JSON.stringify([
+        before.members,
+        before.explanations,
+        before.mergeOrigins ?? {},
+      ]) !==
+        JSON.stringify([row.members, row.explanations, row.mergeOrigins ?? {}])
     )
       return true;
     existing.delete(row.id);
@@ -490,7 +529,13 @@ function cacheProjection(
       .run();
     for (const [ordinal, messageId] of row.members.entries())
       db.insert(conversationProjectedMembers)
-        .values({ viewer, messageId, address: row.id, ordinal })
+        .values({
+          viewer,
+          messageId,
+          address: row.id,
+          ordinal,
+          mergeOrigin: row.mergeOrigins?.[messageId] ?? null,
+        })
         .run();
   }
   const active = new Set(changed.map((row) => row.id));
@@ -500,11 +545,20 @@ function cacheProjection(
   for (const row of existing.values())
     for (const id of row.members) oldOwner.set(id, row.id);
   const reshaped = new Set<string>();
+  const transfers: VisibleRowTransfer[] = [];
   for (const row of changed)
     for (const id of row.members) {
       const old = oldOwner.get(id);
       if (old !== undefined && old !== row.id) {
         reshaped.add(row.id);
+        const mergeOrigin = row.mergeOrigins?.[id];
+        const was = existing.get(old)?.mergeOrigins?.[id];
+        transfers.push({
+          messageId: id,
+          from: old,
+          to: row.id,
+          ...(mergeOrigin && mergeOrigin !== was ? { mergeOrigin } : {}),
+        });
         if (active.has(old)) reshaped.add(old);
       }
     }
@@ -513,6 +567,7 @@ function cacheProjection(
     [...existing.values()].filter((row) => !active.has(row.id)),
     imported,
     reshaped,
+    transfers,
   );
   const generation = { viewer, position, permission };
   db.insert(conversationProjectionGeneration)
@@ -576,7 +631,13 @@ export function project(
       : [],
   );
   const permission = createHash('sha256')
-    .update(JSON.stringify(['stored-permissions', connected, ...access]))
+    .update(
+      JSON.stringify([
+        'stored-permissions-merge-origins-v1',
+        connected,
+        ...access,
+      ]),
+    )
     .digest('hex');
   const generation = db
     .select()
@@ -606,6 +667,7 @@ export function project(
   // Older checkpoints could have retired rows during a temporary hold. The
   // permission cache key above changes with this replay policy.
   const legacyBasis = !!checkpoint?.basis && 'gates' in checkpoint.basis;
+  const legacyOrigins = !!checkpoint?.rows.some((row) => !row.mergeOrigins);
   let prefix: Operation[] | undefined;
   const readPrefix = () =>
     (prefix ??=
@@ -631,9 +693,10 @@ export function project(
   const admitted = (fact: VisibleFact) => readAt(state, fact);
   const projectedAtCheckpoint =
     checkpoint?.rows.map((row) => ({ ...row, explanations: [] })) ?? [];
-  let projected = legacyBasis
-    ? replay(readPrefix(), state, viewer, admitted)
-    : new RowIndex(projectedAtCheckpoint, state);
+  let projected =
+    legacyBasis || legacyOrigins
+      ? replay(readPrefix(), state, viewer, admitted)
+      : new RowIndex(projectedAtCheckpoint, state);
   const through = (count: number) => [
     ...readPrefix(),
     ...suffix.slice(0, count),
@@ -664,10 +727,13 @@ export function project(
     for (const row of transition.before)
       if (!active.has(row.id)) freeze(tx, viewer, operation.sequence, row);
   }
-  if (!checkpoint?.basis || legacyBasis || position !== head) {
-    const rows = projected
-      .all()
-      .map(({ id, born, members }) => ({ id, born, members }));
+  if (!checkpoint?.basis || legacyBasis || legacyOrigins || position !== head) {
+    const rows = projected.all().map(({ id, born, members, mergeOrigins }) => ({
+      id,
+      born,
+      members,
+      mergeOrigins: mergeOrigins ?? {},
+    }));
     const basis = storeBasis(state);
     const next = { viewer, position: head, rows, basis };
     db.insert(conversationReplay)

@@ -7,7 +7,6 @@ import {
   sourceEvidence,
   sourceMessages,
   sourcePlaces,
-  slackHistoryRuns,
   type CommonRecords,
   type RecordIdentity,
   type RecordProjectionChange,
@@ -63,9 +62,15 @@ import {
   summary,
   type AuthorLookup,
 } from './visibility/properties.js';
-import { destinations, project, type Row } from './visibility/replay.js';
+import {
+  destinations,
+  project,
+  type Row,
+  type VisibleRowTransfer,
+} from './visibility/replay.js';
 import { GeneratedJobs, type GeneratedOptions } from './generated/jobs.js';
 import { generatedProjection } from './generated/projection.js';
+import { currentConversationHistoryImport as importing } from './visibility/read-port.js';
 
 export interface ConversationScope {
   readonly address: string;
@@ -83,21 +88,18 @@ const refreshKey = refresh + ':installation';
 const importInProgress = 'conversations-history-import';
 // Let the import's final receipts and immediate Originals requests settle.
 const importQuietMs = 2_000;
-function importing(db: ReadDatabase): boolean {
-  const source = readSlackSource(db);
-  if (source?.status !== 'connected') return false;
-  const phase = db
-    .select({ phase: slackHistoryRuns.phase })
-    .from(slackHistoryRuns)
-    .where(eq(slackHistoryRuns.sourceId, source.id))
-    .get()?.phase;
-  return phase !== undefined && phase !== 'done';
-}
 const guards = {
   accessIntact: () => true,
   inputsUnchanged: () => true,
   notSuperseded: () => true,
 };
+
+export interface AcceptedConversationMessage {
+  id: string;
+  change: 'new' | 'edited' | 'deleted' | 'access-changed';
+  replyContentChanged: boolean;
+  live: boolean;
+}
 
 /** Service composition port. Consumers never receive a saved address redirect. */
 export interface ConversationProjectionObserver {
@@ -109,6 +111,8 @@ export interface ConversationProjectionObserver {
       reshaped: ReadonlySet<string>;
       permissions: ReadonlySet<string>;
       deferRefresh?: boolean;
+      transfers?: readonly VisibleRowTransfer[];
+      acceptedMessages?: readonly AcceptedConversationMessage[];
     },
   ): void;
   admitNewMessages(
@@ -117,6 +121,10 @@ export interface ConversationProjectionObserver {
     reshaped: ReadonlySet<string>,
   ): void;
   project(tx: DatabaseTransaction, address: string): Record<string, unknown>;
+  projectAsks?(
+    tx: DatabaseTransaction,
+    address: string,
+  ): Record<string, unknown>;
   wakeSource(tx: DatabaseTransaction, sourceId: string): void;
   seed(tx: DatabaseTransaction): void;
 }
@@ -147,6 +155,7 @@ export class Conversations {
       topology: boolean;
       messages: Set<string>;
       newMessages: Set<string>;
+      acceptedMessages: Map<string, AcceptedConversationMessage>;
       authors: Map<string, RecordIdentity>;
       places: Map<string, RecordIdentity>;
       permissions: Set<string>;
@@ -275,6 +284,7 @@ export class Conversations {
       topology: false,
       messages: new Set(),
       newMessages: new Set(),
+      acceptedMessages: new Map(),
       authors: new Map(),
       places: new Map(),
       permissions: new Set(),
@@ -287,6 +297,7 @@ export class Conversations {
       const changed = new Set<string>();
       const retired = new Set<string>();
       const reshaped = new Set<string>();
+      const transfers: VisibleRowTransfer[] = [];
       const source = readSlackSource(tx.db);
       if (source && this.#maintenance.state(tx.db)?.seeded) {
         const viewer = source.identity.slackUserId;
@@ -315,13 +326,18 @@ export class Conversations {
             }
           }
         if (topology)
-          project(tx, viewer, (after, removed, imported, moves) => {
-            for (const id of moves) reshaped.add(id);
-            for (const row of after) changed.add(row.id);
-            for (const row of removed) retired.add(row.id);
-            for (const id of generated.forMessages(tx.db, viewer, imported))
-              changed.add(id);
-          });
+          project(
+            tx,
+            viewer,
+            (after, removed, imported, moves, rowTransfers) => {
+              transfers.push(...rowTransfers);
+              for (const id of moves) reshaped.add(id);
+              for (const row of after) changed.add(row.id);
+              for (const row of removed) retired.add(row.id);
+              for (const id of generated.forMessages(tx.db, viewer, imported))
+                changed.add(id);
+            },
+          );
         for (const id of generated.forMessages(tx.db, viewer, [...messages]))
           changed.add(id);
         for (const ref of authors.values())
@@ -338,6 +354,8 @@ export class Conversations {
         retired,
         reshaped,
         permissions,
+        transfers,
+        acceptedMessages: [...state.acceptedMessages.values()],
       });
     });
     return changes;
@@ -382,9 +400,24 @@ export class Conversations {
         this.#projection.invalidate(tx, [messageRef(message.id)]);
         if (!imported) {
           const changes = this.#collect(tx);
-          changes?.messages.add(message.id);
-          if (input.change === 'new' && !this.records.isOriginalsFetch(tx))
-            changes?.newMessages.add(message.id);
+          if (changes) {
+            const live = !this.records.isOriginalsFetch(tx);
+            const previous = changes.acceptedMessages.get(message.id);
+            changes.messages.add(message.id);
+            // Coalesce metadata changes without losing a substantive live
+            // placement earlier in the transaction. Check the final version.
+            changes.acceptedMessages.delete(message.id);
+            changes.acceptedMessages.set(message.id, {
+              id: message.id,
+              change: input.change,
+              replyContentChanged:
+                (live && input.replyContentChanged === true) ||
+                previous?.replyContentChanged === true,
+              live: live || previous?.live === true,
+            });
+            if (input.change === 'new' && live)
+              changes.newMessages.add(message.id);
+          }
         }
         break;
       }
@@ -576,21 +609,26 @@ export class Conversations {
   #project(tx: DatabaseTransaction, viewer: string): Row[] {
     const generated = this.#generated;
     if (!generated) return project(tx, viewer);
-    return project(tx, viewer, (changed, retired, imported, reshaped) => {
-      const touched = new Set([
-        ...changed.map(({ id }) => id),
-        ...generated.forMessages(tx.db, viewer, imported),
-      ]);
-      const dropped = new Set(retired.map(({ id }) => id));
-      generated.reconcile(tx, touched, dropped, new Set());
-      this.#observer?.reconcile(tx, {
-        changed: touched,
-        retired: dropped,
-        reshaped,
-        permissions: new Set(),
-        deferRefresh: true,
-      });
-    });
+    return project(
+      tx,
+      viewer,
+      (changed, retired, imported, reshaped, transfers) => {
+        const touched = new Set([
+          ...changed.map(({ id }) => id),
+          ...generated.forMessages(tx.db, viewer, imported),
+        ]);
+        const dropped = new Set(retired.map(({ id }) => id));
+        generated.reconcile(tx, touched, dropped, new Set());
+        this.#observer?.reconcile(tx, {
+          changed: touched,
+          retired: dropped,
+          reshaped,
+          permissions: new Set(),
+          deferRefresh: true,
+          transfers,
+        });
+      },
+    );
   }
 
   #current(tx: DatabaseTransaction, viewer: string): Row[] {
@@ -617,6 +655,7 @@ export class Conversations {
     viewer: string,
     generated = false,
     lifecycle = false,
+    asks = false,
   ) {
     const rows = this.#current(tx, viewer);
     const found = destinations(tx.db, address, viewer, rows);
@@ -698,6 +737,7 @@ export class Conversations {
             ? generatedProjection(tx, this.properties, row.id)
             : {}),
           ...(lifecycle ? this.#observer?.project(tx, row.id) : {}),
+          ...(asks ? this.#observer?.projectAsks?.(tx, row.id) : {}),
         },
         visibleMessageIds: row.members,
         links,
@@ -763,6 +803,7 @@ export class Conversations {
     address: string,
     generated = false,
     lifecycle = false,
+    asks = false,
   ) {
     if (!this.#maintenance.state(tx.db)?.seeded)
       throw new ConversationUnavailable();
@@ -776,6 +817,7 @@ export class Conversations {
         source.identity.slackUserId,
         generated,
         lifecycle,
+        asks,
       );
     } catch (error) {
       if (error instanceof PropertyAccessError)

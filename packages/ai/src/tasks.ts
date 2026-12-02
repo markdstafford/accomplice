@@ -12,3 +12,10 @@ export type Task = (typeof tasks)[number];
 export type Kind = 'language' | 'embedding';
 export const taskKind = (task: Task): Kind =>
   task === 'embedding' ? 'embedding' : 'language';
+
+/** Internal structured recipes are not additional routing settings. */
+export const asksRecipe = {
+  task: 'asks',
+  routingKey: 'attention',
+  promptVersion: { generate: 1, check: 2 },
+} as const;

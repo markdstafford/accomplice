@@ -329,6 +329,7 @@ type ReferenceTarget = Pick<
   'namespace' | 'identifier'
 >;
 type MessageGroupingChange = {
+  replyContentChanged?: boolean;
   removedReferences?: readonly ReferenceTarget[];
   previousAuthor?: RecordIdentity;
   previousVisibility?: z.infer<typeof recordVisibility> | undefined;
@@ -772,6 +773,9 @@ export class CommonRecords {
           getPlaceAccess(tx.db, msg.place, viewer)?.visible === true,
           inferred,
           {
+            replyContentChanged:
+              !prior ||
+              (msg.sourceVersion.kind === 'edited' && prior.text !== row.text),
             removedReferences: priorRefs
               .filter(
                 (previous) =>

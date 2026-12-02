@@ -38,6 +38,7 @@ export type {
   ModelDetails,
   ConversationModelDetails,
   OutcomeModelDetails,
+  AsksModelDetails,
   UserDetails,
 } from './evidence.js';
 export type { ComputerRegistration, ComputeReadContext } from './computers.js';

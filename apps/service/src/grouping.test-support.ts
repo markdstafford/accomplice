@@ -62,10 +62,32 @@ export type OutcomeTurn = {
   entries: (ShownMessage & { kind: 'message' | 'activity'; at: number })[];
 };
 
+export type AskTurn = {
+  messages: (Omit<ShownMessage, 'text'> & {
+    text: string | null;
+    author: string | null;
+    own: boolean;
+    deleted: boolean;
+    version: number;
+  })[];
+  prior: {
+    id: string;
+    kind: string;
+    status: string;
+    introducingMessageId: string;
+    handlingNeedsReview: boolean;
+    text: string | null;
+  }[];
+  self: string | null;
+  manager: string | null;
+  triggeringReply: string | null;
+};
+
 export function groupingTransport(
   decide: (turn: ModelTurn) => unknown | Promise<unknown>,
   vector?: (text: string) => number[],
   outcome?: (turn: OutcomeTurn) => unknown | Promise<unknown>,
+  asks?: (turn: AskTurn) => unknown | Promise<unknown>,
 ): AiFetch {
   return async (request, init) => {
     const url = new URL(
@@ -98,6 +120,12 @@ export function groupingTransport(
         ],
         usage: { prompt_tokens: 12, completion_tokens: 4 },
       });
+    if (prompt.startsWith('Task asks /'))
+      return reply(
+        asks
+          ? await asks(JSON.parse(prompt.split('\n').at(-1)!))
+          : { outstanding: [], handled: [] },
+      );
     if (prompt.startsWith('Evaluate the latest evidence'))
       return reply(
         outcome

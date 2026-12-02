@@ -1,0 +1,188 @@
+import { and, eq, gt } from 'drizzle-orm';
+import {
+  placeMaterial,
+  readSlackSource,
+  slackAccessOpen,
+  slackHistoryRuns,
+  sourceMessages,
+  sourcePlaceAccess,
+} from '@accomplice/sources';
+import { PropertyAccessError, type Properties } from '@accomplice/properties';
+import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
+import { sourceMaterial } from '../generated/recipe.js';
+import { captureProof, messageRef } from '../identity/proof.js';
+import {
+  conversationProjectedMembers as members,
+  conversationProjectedRows as rows,
+} from '../schema/conversations.js';
+import { rowItemId, rowMaterial } from './properties.js';
+
+export interface ConversationBinding {
+  viewer: string;
+  sourceId: string;
+  dispatchAllowed(db: ReadDatabase): boolean;
+}
+
+export function currentConversationBinding(
+  db: ReadDatabase,
+): ConversationBinding | undefined {
+  const source = readSlackSource(db);
+  if (source?.status !== 'connected' || source.health.accessIssue) return;
+  const sourceId = source.id;
+  return {
+    viewer: source.identity.slackUserId,
+    sourceId,
+    dispatchAllowed: (db) => slackAccessOpen(db, sourceId),
+  };
+}
+export function currentConversationHistoryImport(db: ReadDatabase): boolean {
+  const source = readSlackSource(db);
+  if (source?.status !== 'connected') return false;
+  const phase = db
+    .select({ phase: slackHistoryRuns.phase })
+    .from(slackHistoryRuns)
+    .where(eq(slackHistoryRuns.sourceId, source.id))
+    .get()?.phase;
+  return phase !== undefined && phase !== 'done';
+}
+
+export function currentConversationRow(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  address: string,
+) {
+  return db
+    .select()
+    .from(rows)
+    .where(and(eq(rows.viewer, binding.viewer), eq(rows.address, address)))
+    .get();
+}
+
+export function currentConversationPage(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  after: string,
+  limit: number,
+) {
+  return db
+    .select({ address: rows.address })
+    .from(rows)
+    .where(and(eq(rows.viewer, binding.viewer), gt(rows.address, after)))
+    .orderBy(rows.address)
+    .limit(limit)
+    .all();
+}
+
+function readableMessages(db: ReadDatabase, binding: ConversationBinding) {
+  return db
+    .select({
+      address: members.address,
+      origin: members.mergeOrigin,
+      id: sourceMessages.id,
+      author: sourceMessages.author,
+      at: sourceMessages.sourceTime,
+      version: sourceMessages.materialVersion,
+      deleted: sourceMessages.deleted,
+      missing: sourceMessages.originalMissing,
+      text: sourceMessages.text,
+      placeId: sourceMessages.placeId,
+    })
+    .from(members)
+    .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
+    .innerJoin(
+      sourcePlaceAccess,
+      and(
+        eq(sourcePlaceAccess.sourceId, binding.sourceId),
+        eq(sourcePlaceAccess.place, sourceMessages.placeId),
+        eq(sourcePlaceAccess.viewer, binding.viewer),
+        eq(sourcePlaceAccess.visible, true),
+      ),
+    );
+}
+
+function describe<T extends { id: string; placeId: string; deleted: boolean }>(
+  binding: ConversationBinding,
+  message: T,
+) {
+  const placeRef = placeMaterial({
+    sourceId: binding.sourceId,
+    identifier: message.placeId,
+  });
+  return {
+    ...message,
+    materialRef: messageRef(message.id),
+    placeRef,
+    support: message.deleted ? [placeRef] : [messageRef(message.id), placeRef],
+  };
+}
+
+/** Keyed current placement lookup; never follows a saved address. */
+export function currentConversationAddress(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  id: string,
+) {
+  return db
+    .select({ address: members.address })
+    .from(members)
+    .where(and(eq(members.viewer, binding.viewer), eq(members.messageId, id)))
+    .get()?.address;
+}
+
+export function currentConversationMessage(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  id: string,
+) {
+  const message = readableMessages(db, binding)
+    .where(
+      and(
+        eq(members.viewer, binding.viewer),
+        eq(sourceMessages.sourceId, binding.sourceId),
+        eq(members.messageId, id),
+      ),
+    )
+    .get();
+  return message && describe(binding, message);
+}
+
+export function currentConversationMessages(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  address: string,
+) {
+  return readableMessages(db, binding)
+    .where(
+      and(
+        eq(members.viewer, binding.viewer),
+        eq(sourceMessages.sourceId, binding.sourceId),
+        eq(members.address, address),
+      ),
+    )
+    .orderBy(members.ordinal)
+    .all()
+    .map((message) => describe(binding, message));
+}
+
+/** Full row proof, including inherited place access, is not a prompt manifest. */
+export function captureConversationPermission(
+  tx: DatabaseTransaction,
+  properties: Properties,
+  binding: ConversationBinding,
+  row: NonNullable<ReturnType<typeof currentConversationRow>>,
+) {
+  const itemId = rowItemId(row.address);
+  const capture = (ref: string) => properties.captureLastKnownMaterial(tx, ref);
+  const edges = [
+    capture(rowMaterial(itemId)),
+    capture(sourceMaterial(binding.sourceId)),
+  ];
+  for (const input of row.explanations.flat()) {
+    const proof = captureProof(tx, properties, binding.viewer, input, true);
+    if (!proof) throw new PropertyAccessError();
+    edges.push(proof);
+    const parent = properties.materialVisibility(tx.db, proof.materialRef);
+    if (parent) edges.push(capture(parent));
+  }
+  return edges;
+}

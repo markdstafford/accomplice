@@ -40,6 +40,7 @@ const common = z.strictObject({
   scope: scopeSchema,
   correctable: z.boolean().default(false),
   staleUsableForViewOps: z.boolean().optional(),
+  viewOperations: z.literal(false).optional(),
 });
 const distinct = <T>(values: readonly T[]): boolean =>
   new Set(values).size === values.length;
@@ -207,7 +208,7 @@ const modes: Record<PropertyDefinition['kind'], Readonly<Operations>> = {
   }),
 };
 export function operationsFor(def: PropertyDefinition): Readonly<Operations> {
-  return modes[def.kind];
+  return modes[def.viewOperations === false ? 'structured' : def.kind];
 }
 export function usableFor(
   value: ValueState & { stale: boolean },
@@ -320,9 +321,7 @@ export class Definitions {
     if (
       this.#definitions.has(type) ||
       (def.kind === 'structured' &&
-        (def.origin !== 'model' ||
-          def.scope !== 'shared' ||
-          def.correctable)) ||
+        (def.origin !== 'model' || def.correctable)) ||
       (def.correctable &&
         (def.scope !== 'personal' || def.origin === 'user')) ||
       (def.kind === 'text' && def.staleUsableForViewOps === true)

@@ -76,3 +76,18 @@ The structured slot has no search or view operations and never appears in the
 detail payload. Activity is separate from the structural `lastActivityAt` and
 lifecycle state is separate from the generated descriptive `state`. A pending
 value carries no explanation or previous value. See [lifecycle](lifecycle.md).
+
+### Conversation asks
+
+Both slots are personal, non-correctable, and have no filter, sort, or search operations.
+Attention owns both slots on the current viewer-row item key.
+
+| Name | Kind | Origin | Value and support |
+| --- | --- | --- | --- |
+| `asks` | Structured | Model (`asks` recipe, `attention` route) | Set stores ordered ask `ids` and `headlineAskId`; empty stores an assessed empty result. Pending exposes neither. The accepted row revision also identifies the permitted handled IDs. |
+| `asksChecking` | Flag | Rule (`attention-asks-check`) | True only while the row has an applicable durable reply generation; supported by the current viewer row and projected only with an outstanding snapshot. |
+
+Ask provenance records route, provider, model, profile ID and revision, prompt version, computation
+time, and the captured message IDs and versions (including tombstone markers). Permission support
+also covers the row proof, profile, participants, and admitted prior evidence. Neither proof references
+nor the internal checking flag are exposed as standalone detail properties.

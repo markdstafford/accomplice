@@ -8,5 +8,15 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     }
+  },
+  "dependencies": {
+    "@accomplice/ai": "workspace:*",
+    "@accomplice/contract": "workspace:*",
+    "@accomplice/conversations": "workspace:*",
+    "@accomplice/jobs": "workspace:*",
+    "@accomplice/properties": "workspace:*",
+    "@accomplice/store": "workspace:*",
+    "drizzle-orm": "0.45.2",
+    "zod": "4.4.3"
   }
 }

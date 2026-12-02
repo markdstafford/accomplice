@@ -37,7 +37,11 @@ export function factRefs(fact: Fact) {
   ];
 }
 
-export function selfManager(db: ReadDatabase, binding: Binding) {
+export function selfManagerEvidence(
+  db: ReadDatabase,
+  binding: Binding,
+  lastKnown = false,
+) {
   if (!binding) return;
   const profile = db
     .select()
@@ -56,9 +60,16 @@ export function selfManager(db: ReadDatabase, binding: Binding) {
   return profile?.assertion.state === 'asserted' &&
     profile.assertion.value.kind === 'slack-manager' &&
     profile.visibility.viewer === binding.identity.slackUserId &&
-    canReadFact(db, profile, binding)
-    ? profile.assertion.value.manager
+    canReadFact(db, profile, binding, lastKnown)
+    ? {
+        identifier: profile.assertion.value.manager,
+        material: factRefs(profile),
+      }
     : undefined;
+}
+
+export function selfManager(db: ReadDatabase, binding: Binding) {
+  return selfManagerEvidence(db, binding)?.identifier;
 }
 
 export function directoryObservations(

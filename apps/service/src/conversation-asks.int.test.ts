@@ -1,0 +1,941 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { afterEach, expect, test, vi } from 'vitest';
+import { Attention } from '@accomplice/attention';
+import { conversationAsks } from '@accomplice/contract';
+import {
+  Conversations,
+  componentOf,
+  registerConversationTuning,
+  rowMaterial,
+  rowItemId,
+} from '@accomplice/conversations';
+import { blocked, Jobs } from '@accomplice/jobs';
+import { Properties } from '@accomplice/properties';
+import {
+  CommonRecords,
+  initialHealth,
+  monotonicMilliseconds,
+  registerSourceChanges,
+  slackAccessOpen,
+  slackLiveState,
+  writeSlackConnection,
+  writeSourceHealth,
+  type MessageVersion,
+} from '@accomplice/sources';
+import {
+  ApplicationDatabase,
+  ConfigurationStore,
+  NamespaceRegistry,
+} from '@accomplice/store';
+import type { AskTurn } from './grouping.test-support.js';
+
+const epoch = 1_800_000_000_000;
+const viewer = 'UPRIYA';
+const asker = 'UENGINEER';
+const sourceId = 'attention-test';
+const identity = (identifier: string) => ({ sourceId, identifier });
+const timestamp = (ms: number) => (ms / 1000).toFixed(6);
+const pending = { state: 'pending', stale: false, checking: false };
+const timers = (ms = 5_100) => vi.advanceTimersByTimeAsync(ms);
+const noGroups = async () => blocked('fixture-disabled');
+const cleanup: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  try {
+    for (const dispose of cleanup.splice(0).reverse()) await dispose();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+function judgment(turn: AskTurn) {
+  const outstanding = turn.prior.filter(
+    ({ status }) => status === 'outstanding',
+  );
+  const reply = turn.messages.find(({ id }) => id === turn.triggeringReply);
+  const handledDecision = (
+    askId: string,
+    reason: string,
+    ...witnessMessageIds: string[]
+  ) => ({
+    askId,
+    reason,
+    witnessMessageIds,
+  });
+  if (reply) {
+    return {
+      decisions: outstanding.map((ask) =>
+        reply.text === 'Five customers'
+          ? {
+              status: 'handled',
+              ...handledDecision(ask.id, 'answered-by-user', reply.id),
+            }
+          : { status: 'kept', askId: ask.id },
+      ),
+    };
+  }
+  const remaining = [];
+  const handled = [];
+  for (const intro of turn.messages) {
+    if (!intro.text?.startsWith('Request: ')) continue;
+    const labels = intro.text.slice(9).split('; ');
+    const existing = turn.prior.filter(
+      ({ introducingMessageId }) => introducingMessageId === intro.id,
+    );
+    for (const [index, label] of labels.entries()) {
+      const prior =
+        existing.find((ask) => ask.text === label) ?? existing[index];
+      const witnesses = turn.messages.filter(
+        ({ text }) => text === 'Handled: ' + label,
+      );
+      const reversal = turn.messages.find(
+        ({ text }) => text === 'Reopened: ' + label,
+      );
+      if (witnesses.length && !reversal && prior) {
+        handled.push(
+          handledDecision(
+            prior.id,
+            witnesses[0]!.own ? 'answered-by-user' : 'answered-by-other',
+            ...witnesses.map(({ id }) => id),
+          ),
+        );
+      } else if (
+        prior?.status !== 'handled' ||
+        prior.handlingNeedsReview ||
+        reversal
+      ) {
+        remaining.push({
+          kind: 'decision',
+          askerId: intro.author,
+          introducingMessageId: intro.id,
+          supportingMessageIds: [reversal?.id ?? intro.id],
+          text: label,
+          existingAskId: prior?.id ?? null,
+        });
+      }
+    }
+  }
+  return { outstanding: remaining, handled };
+}
+
+function fixture(filename = ':memory:', existingPeople?: Map<string, string>) {
+  if (!vi.isFakeTimers()) {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(epoch);
+  }
+  const db = new ApplicationDatabase(filename);
+  db.migrate();
+  registerSourceChanges(db);
+  const jobs = new Jobs(db, {
+    random: () => 0,
+    clock: {
+      now: Date.now,
+      timer(delay, run) {
+        const timer = setTimeout(run, delay);
+        return () => clearTimeout(timer);
+      },
+    },
+  });
+  const calls: AskTurn[] = [];
+  let script: (input: AskTurn) => unknown | Promise<unknown> = judgment;
+  let betweenCaptureAndDispatch: (() => void) | undefined;
+  let needsSetup = false;
+  const properties = new Properties(db, jobs, {
+    onMaterialLost: (tx, refs, deletion) =>
+      attention.materialLost(tx, refs, deletion),
+  });
+  const records = new CommonRecords(db, properties, jobs);
+  properties.registerItemKind('participant', ({ itemId }) => 'actor:' + itemId);
+  const people =
+    existingPeople ??
+    new Map(
+      [viewer, asker, 'UCOLLEAGUE', 'UBOSS'].map((account) => [
+        account,
+        randomUUID(),
+      ]),
+    );
+  const author = (_db: unknown, account: { identifier: string }) => {
+    const id = people.get(account.identifier);
+    return id
+      ? { id, kind: 'person' as const, material: ['actor:' + id] }
+      : undefined;
+  };
+  const registry = new NamespaceRegistry();
+  registerConversationTuning(registry);
+  const config = new ConfigurationStore(db, registry);
+  const formation = new Conversations(
+    db,
+    jobs,
+    records,
+    properties,
+    config,
+    author,
+    Date.now,
+    undefined,
+    {
+      generate: noGroups,
+      priority: () => 0,
+    },
+  );
+  const attention = new Attention(db, properties, jobs, {
+    prepareProjection: (tx, who) => formation.prepareProjection(tx, who),
+    author,
+    profile: () => ({
+      accounts: [identity(viewer)],
+      self: people.get(viewer)!,
+      manager: people.get('UBOSS')!,
+      material: [...people.values()].map((id) => 'actor:' + id),
+    }),
+    async generate(job, prompt, schema, guards, _payload, validate) {
+      betweenCaptureAndDispatch?.();
+      const held = job.read(guards.dispatchBlock);
+      if (held) return blocked(held);
+      if (needsSetup) return blocked('fixture-ai-needs-setup:attention');
+      const input = JSON.parse(prompt.split('\n').at(-1)!) as AskTurn;
+      calls.push(input);
+      const result = schema.parse(await script(input));
+      if (!validate(result)) throw new Error('Fixture supplied invalid asks');
+      return {
+        kind: 'result',
+        value: result,
+        provenance: {
+          provider: 'scripted',
+          task: 'asks',
+          model: 'fixture',
+          profileRevision: 1,
+          profileId: 'fast',
+        },
+      };
+    },
+  });
+  formation.observeProjection({
+    admitNewMessages() {},
+    reconcile: (tx, change) => attention.reconcile(tx, change),
+    project() {
+      return {};
+    },
+    projectAsks: (tx, address) => attention.project(tx, address),
+    wakeSource: (tx, sourceId) => attention.wakeSource(tx, sourceId),
+    seed: (tx) => attention.seed(tx),
+  });
+  if (!existingPeople)
+    db.transaction((tx) => {
+      writeSlackConnection(
+        tx,
+        sourceId,
+        {
+          workspaceId: 'T1',
+          workspaceName: 'Ask test',
+          workspaceDomain: 'test',
+          appId: 'A1',
+          slackUserId: viewer,
+          slackUserDisplayName: null,
+          grantedScopes: [],
+        },
+        epoch,
+        false,
+      );
+      writeSourceHealth(tx, sourceId, initialHealth(epoch), epoch);
+      for (const id of people.values()) {
+        properties.materialAccessGained(tx, ['actor:' + id]);
+        properties.materialChanged(tx, 'actor:' + id, 1);
+      }
+    });
+  let releaseShared = Promise.withResolvers<void>();
+  jobs.defineJobType({
+    type: 'fixture.shared',
+    payload: z.strictObject({}),
+    priorityClass: 'normal',
+    debounceMs: 0,
+    maxWaitMs: 0,
+    onLeaseExpired: 'dead',
+    retry: { kind: 'never' },
+    async handler() {
+      await releaseShared.promise;
+      return blocked('fixture-shared-ended');
+    },
+  });
+  formation.initialize();
+  properties.seal();
+  jobs.start();
+  let closing: Promise<void> | undefined;
+  const shutdown = () =>
+    (closing ??= (async () => {
+      releaseShared.resolve();
+      const stopped = jobs.stop();
+      await timers(10);
+      await stopped;
+      db.close();
+    })());
+  cleanup.push(shutdown);
+
+  const access = (place: string, visible: boolean, sequence = 1) =>
+    db.transaction((tx) =>
+      records.access(
+        tx,
+        {
+          place: identity(place),
+          viewer,
+          visible,
+          sourceVersion: { kind: 'snapshot', sequence },
+        },
+        Date.now(),
+      ),
+    );
+  function place(id: string, privatePlace = false) {
+    access(id, true);
+    db.transaction((tx) =>
+      records.place(
+        tx,
+        {
+          ...identity(id),
+          type: privatePlace ? 'private-channel' : 'channel',
+          link: null,
+          name: id,
+          sourceVersion: { kind: 'snapshot', sequence: 1 },
+        },
+        Date.now(),
+        viewer,
+      ),
+    );
+  }
+  function gate(held: boolean, heartbeat = false) {
+    db.transaction((tx) => {
+      const wall = heartbeat ? Date.now() : null;
+      const mono = heartbeat ? monotonicMilliseconds() : null;
+      tx.db
+        .insert(slackLiveState)
+        .values({
+          sourceId,
+          binding: 'test-binding',
+          accessGeneration: 0,
+          held,
+          opening: wall,
+          confirmed: wall,
+          confirmedMono: mono,
+        })
+        .onConflictDoUpdate({
+          target: slackLiveState.sourceId,
+          set: { held, opening: wall, confirmed: wall, confirmedMono: mono },
+        })
+        .run();
+      records.setSourceGate(tx, sourceId, held, wall, mono);
+    });
+  }
+  function post(
+    channel: string,
+    offset: number,
+    text: string,
+    account = asker,
+    parent?: number,
+    sourceVersion: MessageVersion = { kind: 'original' },
+    abort = false,
+  ) {
+    const at = epoch + offset;
+    return db.transaction((tx) => {
+      const saved = records.message(
+        tx,
+        {
+          ...identity(channel + '/' + timestamp(at)),
+          author: identity(account),
+          place: identity(channel),
+          sourceTime: at,
+          timestamp: timestamp(at),
+          link: null,
+          sourceVersion,
+          ...(parent === undefined
+            ? {}
+            : { parent: identity(channel + '/' + timestamp(epoch + parent)) }),
+          ...(sourceVersion.kind === 'deleted'
+            ? {}
+            : { markup: { text, mentions: [], links: [], references: [] } }),
+        },
+        Date.now(),
+        viewer,
+      );
+      if (abort)
+        db.beforeCommit(tx, () => {
+          throw new Error('fixture rollback');
+        });
+      return saved.id;
+    });
+  }
+  const address = (id: string) => formation.addressOf(id, viewer)!;
+  const read = (id: string) =>
+    db.transaction((tx) => {
+      const body = formation.readInstallation(tx, id, false, false, true);
+      if (body.kind !== 'row') throw new Error('Expected current row');
+      return conversationAsks.parse(
+        'asks' in body.row.properties ? body.row.properties.asks : undefined,
+      );
+    });
+  const merge = (left: string, right: string) => {
+    const a = db.read((read) => componentOf(read, left))!;
+    const b = db.read((read) => componentOf(read, right))!;
+    const proof = db.transaction((tx) =>
+      [left, right].map((id) =>
+        properties.captureMaterial(tx, 'source-message:' + id),
+      ),
+    );
+    return formation.merge([a, b], [{ left: a, right: b, bundles: [proof] }]);
+  };
+  const split = (from: string, move: string) => {
+    const component = db.read((read) => componentOf(read, from))!;
+    const proof = db.transaction((tx) => [
+      properties.captureMaterial(tx, 'source-message:' + move),
+    ]);
+    return formation.split(component, [move], [proof]);
+  };
+  const askJobs = () =>
+    db.read((db) =>
+      db.all<{
+        id: number;
+        type: string;
+        state: string;
+        attempts: number;
+        blocked_reason: string | null;
+      }>(
+        sql`SELECT id,type,state,attempts,blocked_reason FROM jobs WHERE type LIKE 'attention.asks.%' ORDER BY id`,
+      ),
+    );
+  const head = () =>
+    db.read(
+      (db) =>
+        db.get<{ n: number }>(sql`SELECT max(position) AS n FROM change_log`)!
+          .n,
+    );
+  const inspect = () =>
+    db.read((db) =>
+      db.all(sql`SELECT * FROM attention_ask_row_state ORDER BY row_item_id`),
+    );
+  return {
+    db,
+    calls,
+    place,
+    access,
+    gate,
+    gateOpen: () => db.read((db) => slackAccessOpen(db, sourceId)),
+    post,
+    address,
+    read,
+    merge,
+    split,
+    head,
+    askJobs,
+    inspect,
+    rowEvidence: (address: string) =>
+      db.transaction((tx) =>
+        properties.captureLastKnownMaterial(
+          tx,
+          rowMaterial(rowItemId(address)),
+        ),
+      ),
+    model: (fn: typeof script) => {
+      script = fn;
+    },
+    beforeDispatch: (fn: (() => void) | undefined) => {
+      betweenCaptureAndDispatch = fn;
+    },
+    setup: (required: boolean) => {
+      needsSetup = required;
+      if (!required)
+        db.transaction((tx) =>
+          jobs.unblock(tx, 'fixture-ai-needs-setup:attention'),
+        );
+    },
+    occupyShared: () =>
+      db.transaction((tx) => {
+        releaseShared = Promise.withResolvers<void>();
+        for (let i = 0; i < jobs.tuning.sharedAdmission; i++)
+          jobs.enqueue(tx, {
+            type: 'fixture.shared',
+            key: 'fixture.shared:' + i,
+            payload: {},
+          });
+      }),
+    freeShared: () => releaseShared.resolve(),
+    people,
+    shutdown,
+  };
+}
+
+async function seedRow(w: ReturnType<typeof fixture>) {
+  w.place('CASK');
+  const root = w.post('CASK', 1_000, 'Request: Pick the rollout size');
+  await timers();
+  const address = w.address(root);
+  const before = w.read(address);
+  if (before.state !== 'set') throw new Error('Expected a settled ask');
+  return { address, first: before.value[0]!, before };
+}
+
+test('idle hold, heartbeat expiry, and reopen change no ask state, jobs, epochs, or calls', async () => {
+  const w = fixture();
+  const { address, before } = await seedRow(w);
+  const jobs = w.askJobs();
+  const position = w.head();
+  const evidence = w.rowEvidence(address);
+  const calls = w.calls.length;
+  w.gate(true);
+  expect(w.read(address)).toEqual(before);
+  w.gate(false, true);
+  expect(w.gateOpen()).toBe(true);
+  await timers(21_000);
+  expect(w.gateOpen()).toBe(false);
+  expect(w.read(address)).toEqual(before);
+  w.gate(false);
+  await timers();
+  expect(w.read(address)).toEqual(before);
+  expect(w.rowEvidence(address)).toEqual(evidence);
+  expect(w.askJobs()).toEqual(jobs);
+  expect(w.head()).toBe(position);
+  expect(w.calls).toHaveLength(calls);
+});
+
+test('a check uses live capacity, parks at dispatch without spending an attempt, and keeps its generation', async () => {
+  const w = fixture();
+  const { address, before } = await seedRow(w);
+  w.occupyShared();
+  await timers(1);
+  expect(
+    w.db.read(
+      (db) =>
+        db.get<{ n: number }>(
+          sql`SELECT count(*) AS n FROM jobs WHERE type='fixture.shared' AND state='running'`,
+        )?.n,
+    ),
+  ).toBeGreaterThan(0);
+
+  expect(() =>
+    w.post(
+      'CASK',
+      2_000,
+      'Five customers',
+      viewer,
+      1_000,
+      { kind: 'original' },
+      true,
+    ),
+  ).toThrow('fixture rollback');
+  expect(w.read(address)).toEqual(before);
+  expect(
+    w.askJobs().filter(({ type }) => type === 'attention.asks.check'),
+  ).toEqual([]);
+  w.beforeDispatch(() => {
+    w.gate(true);
+    w.beforeDispatch(undefined);
+  });
+  const id = w.post('CASK', 2_000, 'Five customers', viewer, 1_000);
+  expect(w.read(address)).toMatchObject({
+    state: 'set',
+    checking: true,
+    value: before.value,
+  });
+  await timers(1);
+  const held = w.askJobs().find(({ type }) => type === 'attention.asks.check');
+  expect(held).toMatchObject({
+    state: 'blocked',
+    attempts: 0,
+    blocked_reason: 'attention-source-held:' + sourceId,
+  });
+  expect(w.inspect()).toMatchObject([
+    { pending_generation: 1, trigger_id: id },
+  ]);
+  expect(w.calls).toHaveLength(1);
+  w.post('CASK', 2_000, 'Five customers', viewer, 1_000);
+  expect(
+    w.askJobs().filter(({ type }) => type === 'attention.asks.check'),
+  ).toEqual([held]);
+  w.gate(false);
+  await timers(1);
+  expect(
+    w.calls.filter(({ triggeringReply }) => !!triggeringReply),
+  ).toHaveLength(1);
+  expect(w.read(address)).toMatchObject({
+    state: 'empty',
+    checking: false,
+    handled: [{ id: before.value[0]!.id }],
+  });
+  w.freeShared();
+});
+
+test('real private evidence loss during a parked check evicts the snapshot and never revives that check', async () => {
+  const w = fixture();
+  const { address } = await seedRow(w);
+  w.place('CPRIVATE', true);
+  const id = w.post('CPRIVATE', 1_100, 'Request: Choose the internal owner');
+  await timers();
+  const publicId = w.post('CASK', 1_000, 'Request: Pick the rollout size');
+  w.merge(publicId, id);
+  await timers();
+  const merged = w.address(publicId);
+  expect(w.read(merged)).toMatchObject({ state: 'set', value: [{}, {}] });
+  w.gate(true);
+  w.post('CASK', 2_000, 'Five customers', viewer, 1_000);
+  await timers(1);
+  expect(w.read(merged)).toMatchObject({ state: 'set', checking: true });
+  expect(
+    w.askJobs().find(({ type }) => type === 'attention.asks.check'),
+  ).toMatchObject({ state: 'blocked', attempts: 0 });
+  w.access('CPRIVATE', false, 2);
+  const surviving = w.address(publicId);
+  expect(w.read(surviving)).toEqual(pending);
+  expect(
+    w.askJobs().find(({ type }) => type === 'attention.asks.check'),
+  ).toMatchObject({ state: 'done' });
+  w.gate(false);
+  await timers();
+  expect(w.read(address)).toMatchObject({
+    state: 'set',
+    checking: false,
+    value: [{ text: 'Pick the rollout size' }],
+  });
+  expect(w.calls.filter(({ triggeringReply }) => !!triggeringReply)).toEqual(
+    [],
+  );
+  expect(JSON.stringify(w.calls.at(-1))).not.toContain('internal owner');
+});
+
+test('deleting a pending trigger fences an admitted model result and reassesses surviving messages', async () => {
+  const w = fixture();
+  const { address, first } = await seedRow(w);
+  const late = Promise.withResolvers<void>();
+  w.model(async (turn) => {
+    if (turn.triggeringReply) await late.promise;
+    return judgment(turn);
+  });
+  try {
+    w.post('CASK', 2_000, 'Five customers', viewer, 1_000);
+    await timers(1);
+    expect(w.read(address)).toMatchObject({ checking: true });
+    expect(w.calls.at(-1)?.triggeringReply).toBeTruthy();
+    w.post('CASK', 2_000, '', viewer, 1_000, { kind: 'deleted' });
+    expect(w.read(address)).toMatchObject({ checking: false, value: [first] });
+    late.resolve();
+    await timers();
+    expect(w.read(address)).toMatchObject({
+      state: 'set',
+      checking: false,
+      value: [first],
+    });
+    expect(
+      w.calls.at(-1)?.messages.find(({ deleted }) => deleted),
+    ).toMatchObject({ text: null });
+  } finally {
+    late.resolve();
+  }
+});
+
+test('a newer own reply supersedes a running check without clearing its marker', async () => {
+  const w = fixture();
+  const { address, first } = await seedRow(w);
+  const release = Promise.withResolvers<void>();
+  let oldReply: string;
+  w.model(async (turn) => {
+    if (turn.triggeringReply === oldReply) await release.promise;
+    return judgment(turn);
+  });
+  try {
+    oldReply = w.post('CASK', 2_000, 'Five customers', viewer, 1_000);
+    await timers(1);
+    expect(w.calls.at(-1)?.triggeringReply).toBe(oldReply);
+    const newer = w.post('CASK', 3_000, 'Which customer group?', viewer, 1_000);
+    expect(w.inspect()).toMatchObject([
+      { pending_generation: 2, trigger_id: newer },
+    ]);
+    expect(w.read(address)).toMatchObject({ checking: true, value: [first] });
+    release.resolve();
+    await timers(2);
+    expect(w.calls.at(-1)?.triggeringReply).toBe(newer);
+    expect(w.read(address)).toMatchObject({
+      state: 'set',
+      checking: false,
+      value: [first],
+      handled: [],
+    });
+  } finally {
+    release.resolve();
+  }
+});
+
+test('setup blocks pending results; a terminal check failure only clears its own marker', async () => {
+  const w = fixture();
+  w.setup(true);
+  w.place('CASK');
+  const id = w.post('CASK', 1_000, 'Request: Pick the rollout size');
+  await timers();
+  const address = w.address(id);
+  expect(w.read(address)).toEqual(pending);
+  expect(
+    w.askJobs().find(({ type }) => type === 'attention.asks.generate'),
+  ).toMatchObject({
+    state: 'blocked',
+    attempts: 0,
+    blocked_reason: 'fixture-ai-needs-setup:attention',
+  });
+  w.setup(false);
+  await timers(1);
+  const before = w.read(address);
+  expect(before.state).toBe('set');
+  w.model((turn) => {
+    if (turn.triggeringReply) throw new Error('fake provider unavailable');
+    return judgment(turn);
+  });
+  w.post('CASK', 2_000, 'On it', viewer, 1_000);
+  await timers(7_100);
+  expect(
+    w.askJobs().find(({ type }) => type === 'attention.asks.check'),
+  ).toMatchObject({ state: 'dead', attempts: 4 });
+  expect(w.read(address)).toEqual({ ...before, stale: true, checking: false });
+});
+
+test('separate asks remain stable through clarification, reminders, selective handling and restoration', async () => {
+  const w = fixture();
+  w.place('CTICKET');
+  const id = w.post(
+    'CTICKET',
+    1_000,
+    'Request: Explain the error; Choose when to update customers',
+    'UBOSS',
+  );
+  await timers();
+  const address = w.address(id);
+  const original = w.read(address);
+  if (original.state !== 'set') throw new Error('Expected two asks');
+  const [explain, timing] = original.value;
+  expect(explain?.id).not.toBe(timing?.id);
+  expect(explain?.asker).toEqual(timing?.asker);
+  expect(w.calls[0]?.manager).toBe(explain?.asker.itemId);
+  expect(original.headlineAskId).toBe(explain?.id);
+
+  w.post('CTICKET', 2_000, 'Which customer group?', viewer, 1_000);
+  expect(w.read(address)).toMatchObject({
+    checking: true,
+    value: [explain, timing],
+  });
+  await timers(1);
+  expect(w.read(address)).toMatchObject({
+    checking: false,
+    value: [explain, timing],
+  });
+  w.post('CTICKET', 3_000, 'I am looking into it', 'UCOLLEAGUE', 1_000);
+  w.post('CTICKET', 4_000, 'Any update?', 'UBOSS', 1_000);
+  await timers();
+  expect(w.read(address)).toEqual(original);
+  w.post('CTICKET', 5_000, 'Handled: Explain the error', 'UCOLLEAGUE', 1_000);
+  await timers();
+  expect(w.read(address)).toEqual({
+    ...original,
+    value: [timing],
+    headlineAskId: timing?.id,
+    handled: [
+      { ...explain, status: 'handled', handledReason: 'answered-by-other' },
+    ],
+  });
+  w.post('CTICKET', 6_000, 'Reopened: Explain the error', 'UBOSS', 1_000);
+  w.post('CTICKET', 7_000, 'Request: Send the link', 'UBOSS', 1_000);
+  await timers();
+  const restored = w.read(address);
+  expect(restored).toMatchObject({
+    state: 'set',
+    checking: false,
+    headlineAskId: explain?.id,
+    handled: [],
+    value: [
+      { ...explain, restored: true },
+      timing,
+      { text: 'Send the link', since: epoch + 7_000 },
+    ],
+  });
+});
+
+test('a revoked private cohort fences an already admitted check before public regeneration', async () => {
+  const w = fixture();
+  const { first } = await seedRow(w);
+  const root = w.post('CASK', 1_000, 'Request: Pick the rollout size');
+  w.place('CPRIVATE', true);
+  const privateRoot = w.post(
+    'CPRIVATE',
+    1_100,
+    'Request: Pick the private incident owner',
+  );
+  await timers();
+  w.merge(root, privateRoot);
+  await timers();
+
+  const check = Promise.withResolvers<void>();
+  const regenerate = Promise.withResolvers<void>();
+  w.model(async (turn) => {
+    await (turn.triggeringReply ? check.promise : regenerate.promise);
+    return judgment(turn);
+  });
+  try {
+    w.post('CASK', 2_000, 'Five customers', viewer, 1_000);
+    await timers(1);
+    expect(w.read(w.address(root))).toMatchObject({
+      checking: true,
+      value: [{}, {}],
+    });
+    expect(w.calls.at(-1)?.triggeringReply).toBeTruthy();
+    w.gate(true);
+    w.access('CPRIVATE', false, 2);
+    expect(w.read(w.address(root))).toEqual(pending);
+    w.gate(false);
+    await timers();
+    expect(JSON.stringify(w.calls.at(-1))).not.toContain(
+      'private incident owner',
+    );
+    expect(w.calls.at(-1)?.triggeringReply).toBeNull();
+
+    check.resolve();
+    await timers(1);
+    expect(w.read(w.address(root))).toEqual(pending);
+    expect(
+      w.askJobs().filter(({ type }) => type === 'attention.asks.check'),
+    ).toEqual([expect.objectContaining({ state: 'done' })]);
+    regenerate.resolve();
+    await timers(1);
+    expect(w.read(w.address(root))).toMatchObject({
+      state: 'set',
+      checking: false,
+      value: [first],
+    });
+    const changes = w.db.read((db) =>
+      db.all(
+        sql`SELECT data FROM change_log WHERE kind = 'attention.ask.changed'`,
+      ),
+    );
+    expect(JSON.stringify(changes)).not.toContain('private incident owner');
+  } finally {
+    check.resolve();
+    regenerate.resolve();
+  }
+});
+
+test('deleting one of two handling witnesses requires fresh evidence, not a restored status', async () => {
+  const w = fixture();
+  const { address, first } = await seedRow(w);
+  const text = 'Handled: Pick the rollout size';
+  const removed = w.post('CASK', 2_000, text, viewer, 1_000);
+  const remaining = w.post('CASK', 3_000, text, viewer, 1_000);
+  await timers();
+  expect(w.read(address)).toMatchObject({
+    state: 'empty',
+    handled: [
+      { ...first, status: 'handled', handledReason: 'answered-by-user' },
+    ],
+  });
+  w.post('CASK', 2_000, '', viewer, 1_000, { kind: 'deleted' });
+  expect(w.read(address)).toEqual(pending);
+  await timers();
+  expect(w.read(address)).toMatchObject({
+    state: 'empty',
+    handled: [
+      {
+        id: first.id,
+        since: first.since,
+        restored: false,
+        status: 'handled',
+        handledReason: 'answered-by-user',
+      },
+    ],
+  });
+  expect(
+    w.calls
+      .at(-1)
+      ?.messages.filter(({ text: body }) => body === text)
+      .map(({ id }) => id),
+  ).toEqual([remaining]);
+  expect(
+    w.calls.at(-1)?.messages.find(({ id }) => id === removed),
+  ).toMatchObject({ deleted: true, text: null });
+});
+
+test('a stream of accepted reminders coalesces but does not postpone normal work beyond 30 seconds', async () => {
+  const w = fixture();
+  const { address, first } = await seedRow(w);
+  for (let i = 0; i < 8; i++) {
+    w.post('CASK', 2_000 + i, 'Any update?', asker, 1_000);
+    if (i < 7) await timers(4_000);
+    expect(w.calls).toHaveLength(1);
+  }
+  expect(w.read(address)).toMatchObject({
+    state: 'set',
+    stale: true,
+    value: [first],
+  });
+  await timers(2_010);
+  expect(w.calls).toHaveLength(2);
+  expect(w.read(address)).toMatchObject({
+    state: 'set',
+    stale: false,
+    value: [first],
+  });
+});
+
+test('restart resumes an existing parked check and keeps its original generation', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'accomplice-asks-'));
+  cleanup.push(async () => rmSync(folder, { recursive: true, force: true }));
+  const filename = join(folder, 'personal.sqlite');
+  const before = fixture(filename);
+  const { address, first } = await seedRow(before);
+  before.gate(true);
+  before.post('CASK', 2_000, 'Five customers', viewer, 1_000);
+  await timers(1);
+  const parked = before
+    .askJobs()
+    .find(({ type }) => type === 'attention.asks.check');
+  expect(parked).toMatchObject({ state: 'blocked', attempts: 0 });
+  await before.shutdown();
+
+  const after = fixture(filename, before.people);
+  await timers(1);
+  expect(after.calls).toHaveLength(0);
+  expect(after.read(address)).toMatchObject({
+    state: 'set',
+    checking: true,
+    value: [first],
+  });
+  expect(after.inspect()).toMatchObject([
+    { pending_generation: 1, trigger_job_id: parked!.id },
+  ]);
+  after.gate(false);
+  await timers(1);
+  expect(after.calls).toHaveLength(1);
+  expect(after.read(address)).toMatchObject({
+    state: 'empty',
+    checking: false,
+    handled: [{ id: first.id, handledReason: 'answered-by-user' }],
+  });
+});
+
+test('merge and split transfer identities by introduction; first discovery after a merge is not a new arrival', async () => {
+  const w = fixture();
+  const { first } = await seedRow(w);
+  const root = w.post('CASK', 1_000, 'Request: Pick the rollout size');
+  w.place('COTHER');
+  const second = w.post('COTHER', 1_500, 'Request: Pick the release day');
+  // The second row has not run generation yet.
+  w.merge(root, second);
+  await timers();
+  const merged = w.read(w.address(root));
+  if (merged.state !== 'set') throw new Error('Expected a settled merge');
+  const release = merged.value.find(
+    ({ text }) => text === 'Pick the release day',
+  )!;
+  expect(merged.value).toContainEqual(first);
+  expect(release).toMatchObject({ since: epoch + 1_500, mergeOrigin: true });
+
+  w.split(root, second);
+  await timers();
+  expect(w.address(root)).not.toBe(w.address(second));
+  expect(w.read(w.address(root))).toMatchObject({ value: [first] });
+  expect(w.read(w.address(second))).toMatchObject({ value: [release] });
+  expect(JSON.stringify(w.calls.at(-1)?.messages)).not.toContain(
+    'Pick the rollout size',
+  );
+});

@@ -232,7 +232,14 @@ export const conversationReplay = sqliteTable('conversation_replay', {
   position: integer().notNull(),
   basis: text({ mode: 'json' }).$type<ReplayBasis>(),
   rows: text({ mode: 'json' })
-    .$type<{ id: string; born: number; members: string[] }[]>()
+    .$type<
+      {
+        id: string;
+        born: number;
+        members: string[];
+        mergeOrigins?: Record<string, string>;
+      }[]
+    >()
     .notNull(),
 });
 
@@ -314,6 +321,7 @@ export const conversationProjectedMembers = sqliteTable(
     messageId: text('message_id').notNull(),
     address: text().notNull(),
     ordinal: integer().notNull(),
+    mergeOrigin: text('merge_origin'),
   },
   (t) => [
     primaryKey({ columns: [t.viewer, t.messageId] }),

@@ -1,3 +1,5 @@
+import { Attention, asksTiming } from '@accomplice/attention';
+import { asksRecipe } from '@accomplice/ai';
 import {
   Lifecycle,
   outcomeEvidenceTask,
@@ -119,6 +121,7 @@ function start({
     const dispatch = new AiDispatchWriter(db, jobs);
     const calls = new AiJobs(db, jobs, aiPort.call, dispatch);
     let conversations: Conversations | undefined;
+    let attention: Attention | undefined;
     const vectorWork = composeEmbeddings(
       db,
       jobs,
@@ -138,6 +141,8 @@ function start({
     );
     const { embeddings } = vectorWork;
     const properties = new Properties(db, jobs, {
+      onMaterialLost: (tx, refs, deletion) =>
+        attention?.materialLost(tx, refs, deletion),
       onMaterialChanged: (tx, ref) => {
         if (ref.startsWith('participant-view:'))
           conversations?.groupingMaterialChanged(tx, ref);
@@ -293,7 +298,85 @@ function start({
         };
       },
     });
-    formation.observeProjection(lifecycle);
+    const asks = (attention = new Attention(db, properties, jobs, {
+      now: fixtureClock?.clock.now ?? Date.now,
+      prepareProjection: (tx, viewer) =>
+        formation.prepareProjection(tx, viewer),
+      author: (snapshot, account, viewer) =>
+        participants.visibleAuthor(snapshot, account, viewer),
+      profile: (snapshot, binding) =>
+        participants.askProfile(snapshot, binding.sourceId, binding.viewer),
+      onOutcome: (outcome, durationMs) =>
+        send({
+          type: 'job_event',
+          event: {
+            event: 'worker',
+            type: 'attention.asks',
+            outcome,
+            ...(durationMs === undefined ? {} : { durationMs }),
+          },
+        }),
+      async generate(job, prompt, schema, guards, payload, validate) {
+        const result = await calls.generateStructured(
+          job,
+          asksRecipe.routingKey,
+          prompt,
+          schema,
+          guards,
+          payload,
+          validate,
+          asksTiming.outputTokens,
+        );
+        if (result.kind !== 'result') return result;
+        const route = result.provenance;
+        if (!('protocol' in route) || !route.protocol)
+          throw new Error('Ask generation requires a remote provider');
+        return {
+          ...result,
+          provenance: {
+            task: asksRecipe.task,
+            provider: route.protocol,
+            model: route.model,
+            profileId: route.profileId,
+            profileRevision: route.revisionNumber,
+          },
+        };
+      },
+    }));
+    formation.observeProjection({
+      admitNewMessages: (tx, ids, reshaped) =>
+        lifecycle.admitNewMessages(tx, ids, reshaped),
+      reconcile(tx, changes) {
+        lifecycle.reconcile(tx, changes);
+        asks.reconcile(tx, changes);
+      },
+      project: (tx, address) => lifecycle.project(tx, address),
+      projectAsks: (tx, address) => asks.project(tx, address),
+      seed(tx) {
+        lifecycle.seed(tx);
+        asks.seed(tx);
+      },
+      wakeSource(tx, sourceId) {
+        lifecycle.wakeSource(tx, sourceId);
+        asks.wakeSource(tx, sourceId);
+      },
+    });
+    records.onProjectionChange((tx, change) => {
+      if (change.kind === 'history-finished') asks.historyFinished(tx);
+      if (
+        change.kind !== 'evidence' ||
+        (change.fact.factKey !== 'participant-manager' &&
+          change.fact.factKey !== 'participant-manager-field')
+      )
+        return;
+      const binding = readSlackSource(tx.db);
+      if (
+        binding?.status === 'connected' &&
+        change.fact.subject.sourceId === binding.id &&
+        change.fact.subject.identifier === binding.identity.slackUserId
+      )
+        asks.profileChanged(tx, binding.identity.slackUserId);
+    });
     const grouping = formation.grouping!;
     embeddings.inputs.register({
       kind: 'unit',
@@ -338,9 +421,21 @@ function start({
         };
       },
     });
-    participants.onVisibleAuthorsChanged((tx, refs) =>
-      formation.authorsChanged(tx, refs),
-    );
+    participants.onVisibleAuthorsChanged((tx, refs) => {
+      formation.authorsChanged(tx, refs);
+      const binding = readSlackSource(tx.db);
+      if (binding?.status !== 'connected') return;
+      const viewer = binding.identity.slackUserId;
+      const profile = participants.askProfile(tx.db, binding.id, viewer);
+      if (
+        refs.some(
+          ({ sourceId, identifier }) =>
+            sourceId === binding.id &&
+            (identifier === viewer || identifier === profile.managerAccount),
+        )
+      )
+        asks.profileChanged(tx, viewer);
+    });
     formation.initialize();
     const session =
       slackHistoryPort &&
@@ -624,13 +719,13 @@ function start({
                 tx.db,
                 source?.identity.slackUserId,
               );
+              const selectors = operation.selector?.split(',') ?? [];
               const body = formation.readInstallation(
                 tx,
                 operation.address,
-                operation.selector === 'generated' ||
-                  operation.selector === 'generated,lifecycle',
-                operation.selector === 'lifecycle' ||
-                  operation.selector === 'generated,lifecycle',
+                selectors.includes('generated'),
+                selectors.includes('lifecycle'),
+                selectors.includes('asks'),
               );
               return {
                 reply: { status: body.kind === 'not_found' ? 404 : 200, body },
@@ -639,6 +734,10 @@ function start({
                 timings: {
                   ...measurements,
                   projectionMs: performance.now() - started,
+                  checkingStoredAt:
+                    body.kind === 'row' && selectors.includes('asks')
+                      ? asks.checkingStoredAt(tx, body.row.address)
+                      : undefined,
                   sourceCommitAt:
                     body.kind === 'row'
                       ? formation.latestSourceCommit(

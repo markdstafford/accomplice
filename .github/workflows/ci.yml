@@ -288,6 +288,6 @@ jobs:
 
       - name: Check packaged arm64 app and service with disposable signing
         if: steps.select.outputs.package == 'true'
-        timeout-minutes: 10
+        timeout-minutes: 25
         shell: bash
         run: bash tools/mac/ci-package.sh

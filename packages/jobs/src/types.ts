@@ -123,6 +123,7 @@ export interface JobEvent {
   key?: string;
   attemptId?: string;
   outcome: string;
+  durationMs?: number;
 }
 export const systemClock: WorkerClock = {
   now: Date.now,

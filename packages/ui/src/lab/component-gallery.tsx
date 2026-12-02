@@ -10,6 +10,7 @@ import {
   Chip,
   ContextMenu,
   Dialog,
+  FieldNote,
   IconButton,
   Keys,
   Menu,
@@ -20,6 +21,8 @@ import {
   Row,
   SectionLabel,
   SecretField,
+  ShortcutGroup,
+  ShortcutRow,
   SegmentedControl,
   Select,
   SelectValue,
@@ -66,6 +69,10 @@ const sequence = { kind: 'sequence', keys: ['G', 'J'] } satisfies KeyHint;
 const alternatives = {
   kind: 'alternatives',
   keys: ['J', '↓'],
+} satisfies KeyHint;
+const mixed = {
+  kind: 'binding',
+  branches: [[['⌘', 'G'], ['J']], [['↓']]],
 } satisfies KeyHint;
 const choices = [
   { label: 'Birch', value: 'birch', hint: key },
@@ -649,12 +656,43 @@ export function ComponentGallery({
       <Feedback showToast={showToast} />
       <SectionLabel>Key hints</SectionLabel>
       <div className="ui-lab-action-grid">
-        {([key, combination, sequence, alternatives] as const).map((hint) => (
-          <Specimen key={hint.kind} id={`keys-${hint.kind}`} label={hint.kind}>
-            <Keys hint={hint} />
-          </Specimen>
-        ))}
+        {([key, combination, sequence, alternatives, mixed] as const).map(
+          (hint) => (
+            <Specimen
+              key={hint.kind}
+              id={`keys-${hint.kind}`}
+              label={hint.kind}
+            >
+              <Keys hint={hint} />
+            </Specimen>
+          ),
+        )}
       </div>
+      <Specimen id="shortcut-rows" label="Shortcut states">
+        <TextField layout="stacked" label="Search sample shortcuts" />
+        <ShortcutGroup title="Sample navigation" heading="h3">
+          <ShortcutRow
+            label="Next sample"
+            editor
+            changed
+            detail="Changed · Fixed: Down arrow"
+            reset={<Button variant="ghost">Reset</Button>}
+            feedback={<FieldNote feedback={{ kind: 'pending' }} />}
+          >
+            <Button variant="secondary" aria-label="Edit next sample">
+              <Keys hint={mixed} />
+            </Button>
+          </ShortcutRow>
+          <ShortcutRow editor label="Sample settings" detail="Coming later">
+            <Button variant="secondary" disabled>
+              Not assigned
+            </Button>
+          </ShortcutRow>
+          <ShortcutRow editor label="Pause samples" detail="Reserved">
+            <Keys hint={{ kind: 'key', keys: ['S'] }} />
+          </ShortcutRow>
+        </ShortcutGroup>
+      </Specimen>
       <SectionLabel>Window shell</SectionLabel>
       {(
         [

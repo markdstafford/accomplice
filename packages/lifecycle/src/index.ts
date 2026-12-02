@@ -1,1 +1,7 @@
 export const packageName = '@accomplice/lifecycle';
+
+export { Lifecycle, type LifecycleOptions } from './lifecycle.js';
+export { isEligibleForSummarizing } from './eligibility.js';
+export { lifecycleDefaults, registerLifecycleTuning } from './tuning.js';
+
+export { outcomeEvidenceTask } from './outcome-job.js';

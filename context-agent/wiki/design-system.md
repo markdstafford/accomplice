@@ -141,8 +141,8 @@ Density is one global user setting with two steps (ADR-013). It is a block of to
 The native Mac title bar is an overlay with the system title **Accomplice** and the AppKit
 traffic lights. Only the empty WebView drag layer opts into Tauri dragging. The design above
 also shows future features: the scratch shell omits triage, view chips, chat mode, and view
-settings. Chat, View settings, and Search or ask are unavailable; the search key cap is
-decorative. The toolbar title and count come from the committed view, not the list length
+settings. Chat, View settings, and Search or ask are unavailable and show no active hint.
+The toolbar title and count come from the committed view, not the list length
 or the native window title. Settings reuses the toolbar with just its section title.
 
 - `ShellFrame`, `ShellToolbar`, `ViewsRegion`/`ViewsColumn`, and `ShellContent` provide the
@@ -189,8 +189,9 @@ At 1280×800, compact:
 | 900 and below | Hidden by default; the views button opens it over the content | Beside the list |
 | 680 and below | Same | Below the list (list keeps about 40% of the height). Never removed. |
 
-At 680 and below the toolbar drops the counts and the search key hint. Opening the left column over the content
-must not change the list's or the preview's width. See [verification](design-system-verification.md)
+At 680 and below the toolbar drops the counts. At 440 and below the toolbar also hides
+the unavailable Chat button to preserve room for the title and active controls. Opening
+the left column over the content must not change the list's or the preview's width. See [verification](design-system-verification.md)
 for measured scratch-shell offsets and the separate native measurement procedure.
 
 ## Rows and selection
@@ -338,7 +339,8 @@ leaves the section and its requests alone. Scope limits versus the target above:
   their current triggers.
 - Slack checklist progress is local to the current Sources visit; leaving abandons it. Returning from
   Slack or copying the manifest does not complete or verify a step. Persistent progress is #23.
-- Keyboard is a static placeholder; the keyboard shortcuts work will add the actions and rebinding.
+- Keyboard (#52) shows the confirmed registry and saves only after explicit confirmation. The
+  shortcuts sheet can open Keyboard directly without starting a Sources visit.
 
 ## Chat
 
@@ -401,10 +403,26 @@ this first design as close enough to build from; expect refinement.
   menus, the shortcuts sheet, and Settings.
 - **Key cap.** 11px, 500, a 1px `color-border-strong` border with a 2px bottom edge, 4px radius.
 - **Sheet.** `?` opens a read-only dialog listing every shortcut in groups, searchable, with a button to
-  Settings.
+  Settings. Use a full-width stacked `TextField` and align the row labels and key caps to
+  its left and right edges.
 - **Rebinding.** Settings › Keyboard lists every action. Selecting a binding records a new one. A changed
   binding is tinted and has Reset, and the page has Reset all. A conflict names what already uses the key
   and changes nothing until the user chooses. Bindings are stored in the service (ADR-013).
+- **Shared components.** `Keys` accepts a `binding` hint (alternatives → steps → held caps);
+  `spokenKeys` uses the same traversal. Only representable active single strokes get ARIA shortcut
+  notation; keep sequence and punctuation descriptions as text. `ShortcutGroup`,
+  `ShortcutRow`, and `ShortcutControls` share spacing in the sheet and Settings. Changed rows
+  use `color-accent-tint` plus the text “Changed,” never color alone. The row text stays on the 16px
+  edge and the tint starts on the 8px edge. Settings rows leave separate space for Reset and
+  feedback so both editable and fixed caps stay aligned. At narrow widths feedback goes
+  below its row. Reset all is disabled when the map matches shipped bindings; its space
+  remains reserved.
+- **Recorder.** Focus a stroke control to record. Remove focuses the adjacent Remove control, or
+  Add alternative when that was the last one. Tab moves focus and Return activates buttons.
+  Option is unsupported; keep the draft unchanged on rejection.
+- **Preview toggle.** A pressed toolbar icon shows the preview. `PaneFrame.previewHidden` removes
+  both preview and divider without remounting the list or resetting its width. Width alone stacks
+  panes, never hides the preview.
 - **Rules.** Sequences for navigation only. Escape, Return, and the arrow keys are fixed.
 - **Defaults.** J/K or arrows move; E done; M mute; V open in source; S reserved for snooze; A ask about
   this; T triage; `.` view settings; `[` and `]` show or hide the left column and the preview; ⌘J chat;

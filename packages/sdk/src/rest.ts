@@ -1,8 +1,10 @@
 import {
   appearanceKeys,
   configKeyParams,
-  conversationGeneratedResponse,
-  conversationResponse,
+  conversationResponseFor,
+  type ConversationSelector,
+  type ConversationLifecycleResponse,
+  type ConversationCombinedResponse,
   idempotencyKey,
   type ConversationGeneratedResponse,
   type ConversationNotFound,
@@ -103,6 +105,14 @@ type ReadWithoutInput = 'health' | 'listSources' | 'startSlackSetup';
 type ConversationRequest = Omit<RequestOptions<'getConversation'>, 'query'>;
 export type RestClient = {
   getConversation(
+    input: ConversationRequest & { query: { properties: 'lifecycle' } },
+  ): Promise<ConversationLifecycleResponse | ConversationNotFound>;
+  getConversation(
+    input: ConversationRequest & {
+      query: { properties: 'generated,lifecycle' };
+    },
+  ): Promise<ConversationCombinedResponse | ConversationNotFound>;
+  getConversation(
     input: ConversationRequest & {
       query: { properties: 'generated' };
     },
@@ -117,7 +127,11 @@ export type RestClient = {
       query?: RouteInput<'getConversation', 'query'>;
     },
   ): Promise<
-    ConversationGeneratedResponse | ConversationResponse | ConversationNotFound
+    | ConversationGeneratedResponse
+    | ConversationResponse
+    | ConversationLifecycleResponse
+    | ConversationCombinedResponse
+    | ConversationNotFound
   >;
   listParticipants(input?: {
     query?: RouteInput<'listParticipants', 'query'>;
@@ -144,15 +158,16 @@ interface Input {
   signal?: AbortSignal;
 }
 
-// Settings reconciles these four keys before offering an exact replay. Other
-// config keys keep the existing receipt-backed automatic retries.
-function isAppearanceWrite(id: string, params: unknown) {
+// Settings reconciles appearance and shortcut edits before offering exact replay.
+// Other config keys keep the existing receipt-backed automatic retries.
+function isReconciledUiWrite(id: string, params: unknown) {
   if (id !== 'putConfig') return false;
   const parsed = configKeyParams.safeParse(params);
   return (
     parsed.success &&
     parsed.data.namespace === 'ui' &&
-    appearanceKeys.some((key) => key === parsed.data.key)
+    (parsed.data.key === 'shortcuts' ||
+      appearanceKeys.some((key) => key === parsed.data.key))
   );
 }
 
@@ -271,9 +286,10 @@ export function createTransport(options: ClientOptions) {
               const body = await responseBody(response, input.signal);
               const schema =
                 id === 'getConversation' && response.status === 200
-                  ? prepared.url.searchParams.get('properties') === 'generated'
-                    ? conversationGeneratedResponse
-                    : conversationResponse
+                  ? conversationResponseFor(
+                      (prepared.url.searchParams.get('properties') ??
+                        undefined) as ConversationSelector,
+                    )
                   : definition.responses[response.status]?.schema;
               const validated = schema?.safeParse(body);
               if (validated?.success) return validated.data;
@@ -284,7 +300,7 @@ export function createTransport(options: ClientOptions) {
                 id === 'createAiCredential' ||
                 id === 'updateAiCredential' ||
                 id === 'submitSlackTokens' ||
-                isAppearanceWrite(id, input.params) ||
+                isReconciledUiWrite(id, input.params) ||
                 attempt >= 3 ||
                 !isTemporary(error)
               )

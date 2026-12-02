@@ -16,6 +16,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import Sqlite from 'better-sqlite3';
+import { sql } from 'drizzle-orm';
 import { Jobs } from '@accomplice/jobs';
 import { Properties } from '@accomplice/properties';
 import {
@@ -49,6 +50,7 @@ import {
 import {
   conversationResponse,
   conversationGeneratedResponse,
+  conversationLifecycleResponse,
   source,
   slackSubmitResult,
   type Source,
@@ -60,6 +62,7 @@ import {
   groupingTransport,
   pairAnswer,
   type ModelTurn,
+  type OutcomeTurn,
 } from '../grouping.test-support.js';
 import type { ConversationFixture } from '../database-protocol.js';
 import type { AiFetch } from '@accomplice/ai';
@@ -132,6 +135,7 @@ class FakeSlots implements SecretStore {
 }
 
 const cleanups: (() => Promise<void>)[] = [];
+const postWorkerMessage = Worker.prototype.postMessage;
 const coordinatorWait = { timeout: 5000, interval: 50 };
 afterEach(async () => {
   vi.useRealTimers();
@@ -162,14 +166,13 @@ async function fixture(realtime = false) {
   const checkSafe = (wire: string) => {
     for (const needle of needles) expect(wire).not.toContain(needle);
   };
-  const barePost = Worker.prototype.postMessage;
   vi.spyOn(Worker.prototype, 'postMessage').mockImplementation(function (
     this: Worker,
     request,
     transfer,
   ) {
     checkSafe(JSON.stringify(request));
-    return barePost.call(this, request, transfer);
+    return postWorkerMessage.call(this, request, transfer);
   });
   const bearer = Buffer.alloc(32, 12);
   const logs: string[] = [];
@@ -3274,9 +3277,16 @@ test('emitted participants refresh the directory and replay VIP corrections thro
   ).rejects.toBeInstanceOf(ApiError);
 
   ambiguous = true;
+  // Unlike the other waits, this one needs a whole fixture cycle: the cycle in
+  // flight finishes its profile steps, idles for the fixture interval, and
+  // only then reads the fields again. Each step is one background job, queued
+  // in arrival order behind the post-import catch-up (grouping, embeddings and
+  // one lifecycle evidence job per conversation). That takes about 1 s on an
+  // idle machine and 5.5 to 8 s with every core contended, so 8 s was not a
+  // hang bound. See context-agent/wiki/lifecycle.md.
   await vi.waitFor(
     async () => expect(labels(await read('Successor'))).toEqual([]),
-    { timeout: 8000 },
+    { timeout: 20_000 },
   );
   expect(
     (
@@ -3612,12 +3622,25 @@ async function legacyConversationSeed(
   const db = new ApplicationDatabase(filename);
   try {
     db.migrate(previous);
+    // Let the current CommonRecords writer populate its clocks and grants,
+    // then restore the real pre-formation table shapes before startup.
+    const writerColumns = [
+      ['source_messages', 'qualifying_edit', 'text'],
+      ['source_messages', 'qualifying_post', 'integer DEFAULT 1 NOT NULL'],
+      ['source_messages', 'original_missing', 'integer DEFAULT 0 NOT NULL'],
+      ['source_activities', 'visibility', 'text'],
+      ['source_work_items', 'visibility', 'text'],
+    ] as const;
+    db.transaction((tx) => {
+      for (const [table, name, type] of writerColumns)
+        tx.db.run(sql.raw(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`));
+    });
     registerSourceChanges(db);
     const jobs = new Jobs(db);
     const properties = new Properties(db, jobs);
     const records = new CommonRecords(db, properties, jobs);
     properties.seal();
-    return db.transaction((tx) => {
+    const ids = db.transaction((tx) => {
       const sourceId = 'synthetic-legacy-source';
       const viewer = 'UPRIYA';
       writeSlackConnection(
@@ -3693,6 +3716,11 @@ async function legacyConversationSeed(
         ).id;
       });
     });
+    db.transaction((tx) => {
+      for (const [table, name] of writerColumns)
+        tx.db.run(sql.raw(`ALTER TABLE ${table} DROP COLUMN ${name}`));
+    });
+    return ids;
   } finally {
     db.close();
   }
@@ -4384,6 +4412,8 @@ const groupingViewer = 'UOWNER';
 async function outcomeWalkthrough(
   decide: (turn: ModelTurn) => unknown | Promise<unknown>,
   vector?: (text: string) => number[],
+  lifecycleScript?: (turn: OutcomeTurn) => unknown | Promise<unknown>,
+  viewer = groupingViewer,
 ) {
   const f = await fixture(true);
   const now = f.now();
@@ -4402,7 +4432,7 @@ async function outcomeWalkthrough(
           workspaceId: 'TACME',
           workspaceName: 'Synthetic outcomes',
           workspaceDomain: 'synthetic',
-          slackUserId: groupingViewer,
+          slackUserId: viewer,
           slackUserDisplayName: null,
           appId: 'ASYNTHETIC',
           grantedScopes: [],
@@ -4436,10 +4466,23 @@ async function outcomeWalkthrough(
     start: false,
     collect: false,
     conversations: true,
-    groupingFetch: groupingTransport((turn) => {
-      calls.push(turn);
-      return decide(turn);
-    }, vector),
+    ...(lifecycleScript
+      ? {
+          generatedProvider: groupingTransport(
+            (turn) => {
+              calls.push(turn);
+              return decide(turn);
+            },
+            vector,
+            lifecycleScript,
+          ),
+        }
+      : {
+          groupingFetch: groupingTransport((turn) => {
+            calls.push(turn);
+            return decide(turn);
+          }, vector),
+        }),
   });
   const { database, request } = client;
   const rows = <T>(sql: string, ...params: unknown[]) =>
@@ -4532,7 +4575,7 @@ async function outcomeWalkthrough(
     send({
       access: entries.map(([id]) => ({
         place: identity(id),
-        viewer: groupingViewer,
+        viewer,
         visible: true,
         sourceVersion: snapshot(),
       })),
@@ -4549,7 +4592,7 @@ async function outcomeWalkthrough(
       access: [
         {
           place: identity(id),
-          viewer: groupingViewer,
+          viewer,
           visible,
           sourceVersion: snapshot(sequence),
         },
@@ -4660,6 +4703,13 @@ async function outcomeWalkthrough(
     said,
     idle,
     component,
+    merge: (left: string, right: string) =>
+      database.conversationFixture({
+        kind: 'merge',
+        left: component(left),
+        right: component(right),
+        proof: left,
+      }),
     cutCount,
     afterOutcome,
     hasVector,
@@ -4669,6 +4719,9 @@ async function outcomeWalkthrough(
     wait,
     request,
     startVectors: () => database.startEmbeddings(),
+    advanceWork: (ms: number) => database.advanceConversationFixtureClock(ms),
+    client: generatedFixtureSdk(client),
+    identity,
   };
 }
 
@@ -5431,6 +5484,12 @@ test.each([false, true])(
           reason: 'Independent',
           supportingMessageIds: [],
         };
+      } else if (prompt.startsWith('Evaluate the latest evidence')) {
+        content = {
+          verdict: 'unsettled',
+          witnesses: [],
+          reason: 'Not settled',
+        };
       } else {
         const summary = prompt.startsWith(
           'Conversation task conversation-summary',
@@ -5818,3 +5877,434 @@ test.each([false, true])(
   },
   45_000,
 );
+
+test('emitted detail uses broker evidence, a durable timer, and finished-outcome reconsideration', async () => {
+  const sevenDays = 7 * 86_400_000;
+  let outcomeCalls = 0;
+  const w = await outcomeWalkthrough(
+    (turn) => {
+      if (turn.kind === 'pair') return pairAnswer(turn, 'neither');
+      const bug = turn.messages.find(({ text }) => text === 'Another bug');
+      const rest = turn.messages.filter((entry) => entry !== bug);
+      return {
+        segments: [
+          { messageIds: rest.map(({ id }) => id), outcome: 'Release' },
+          ...(bug
+            ? [
+                {
+                  messageIds: [bug.id],
+                  outcome: 'Repair the bug',
+                  relation: 'related',
+                  supportingMessageIds: [bug.id, rest[0]!.id],
+                },
+              ]
+            : []),
+        ],
+      };
+    },
+    undefined,
+    ({ entries }) => {
+      outcomeCalls++;
+      const evidence = entries
+        .slice()
+        .reverse()
+        .find(({ text }) =>
+          ['Default on', 'Still off', 'Let’s drop it'].includes(text),
+        );
+      return evidence
+        ? {
+            verdict:
+              evidence.text === 'Default on'
+                ? 'achieved'
+                : evidence.text === 'Still off'
+                  ? 'unachieved_again'
+                  : 'abandoned',
+            reason: evidence.text,
+            witnesses: [{ kind: evidence.kind, id: evidence.id }],
+          }
+        : { verdict: 'unsettled', witnesses: [], reason: 'No confirmation' };
+    },
+  );
+
+  await w.places([
+    ['CROLLOUT', 'channel'],
+    ['CISSUE', 'channel'],
+  ]);
+  const draft = w.post('CROLLOUT', 0, 'Can we ship?');
+  const issue = w.post('CISSUE', -sevenDays, 'Still blocked?');
+  const [root, issueId] = await w.send({ messages: [draft, issue] });
+  const address = await w.address(root!);
+  const issueAddress = await w.address(issueId!);
+  const read = async (id = address) => {
+    const body = await w.client.getConversation({
+      params: { address: id },
+      query: { properties: 'lifecycle' },
+    });
+    if (body.kind !== 'row')
+      throw new Error('Expected the authorized lifecycle row');
+    return body.row.properties;
+  };
+  const waitForStatus = (value: string, addr = address) =>
+    w.wait('the current authorized outcome', async () => {
+      const props = await read(addr);
+      return props.outcomeStatus.state === 'set' &&
+        !props.outcomeStatus.stale &&
+        props.outcomeStatus.value === value
+        ? props
+        : undefined;
+    });
+  expect(await read()).toMatchObject({
+    outcomeStatus: { state: 'pending', stale: false },
+    fidelity: { value: 'full' },
+  });
+  await w.advanceWork(2100);
+  expect(await waitForStatus('unachieved')).toMatchObject({
+    lifecycleState: { value: 'active' },
+  });
+  expect(await waitForStatus('unachieved', issueAddress)).toMatchObject({
+    lifecycleState: { value: 'inactive' },
+  });
+  const callsBeforeTimer = outcomeCalls;
+  await w.advanceWork(sevenDays);
+  await w.wait(
+    'the timer transition committed without a detail read',
+    () =>
+      w.rows(
+        "SELECT position FROM change_log WHERE kind='conversation.lifecycle-state.changed' AND subject_id=?",
+        'r-' + address,
+      ).length >= 2 || undefined,
+  );
+  expect(outcomeCalls).toBe(callsBeforeTimer);
+  expect(await read()).toMatchObject({ lifecycleState: { value: 'inactive' } });
+
+  const active = w.post('CROLLOUT', sevenDays + 65_000, 'Are we shipping?', {
+    parent: draft,
+  });
+  await w.send({ messages: [active] });
+  expect(await read()).toMatchObject({
+    outcomeStatus: { value: 'unachieved', stale: true },
+    lifecycleState: { value: 'active', stale: true },
+  });
+  const confirmed = w.post('CROLLOUT', sevenDays + 66_000, 'Default on', {
+    parent: draft,
+  });
+  const [confirmation] = await w.send({ messages: [confirmed] });
+  await w.advanceWork(2100);
+  expect(await waitForStatus('achieved')).toMatchObject({
+    lifecycleState: { value: 'complete' },
+    lastQualifyingActivityAt: { value: confirmed.sourceTime },
+    outcomeStatus: {
+      explanation: {
+        witnesses: [{ id: confirmation, kind: 'message' }],
+        reason: 'Default on',
+      },
+    },
+  });
+  const reactedAt = confirmed.sourceTime + 2000;
+  await w.send({
+    reactions: [
+      {
+        message: w.identity(confirmed.identifier),
+        name: 'ack',
+        user: 'UACK',
+        revision: slackTime(reactedAt),
+        sequence: 20,
+        present: true,
+      },
+    ],
+  });
+  expect(await read()).toMatchObject({
+    lifecycleState: { value: 'complete' },
+    lastQualifyingActivityAt: { value: reactedAt },
+  });
+  await w.advanceWork(2100);
+  await waitForStatus('achieved');
+  const bug = w.post('CROLLOUT', sevenDays + 69_000, 'Another bug', {
+    parent: draft,
+  });
+  const [bugId] = await w.send({ messages: [bug] });
+  expect(
+    w.rows(
+      'SELECT message_id FROM conversation_grouping_after_outcome WHERE message_id=?',
+      bugId,
+    ),
+  ).toHaveLength(1);
+  await w.wait(
+    'grouping published the related bug row',
+    () => w.component(root!) !== w.component(bugId!) || undefined,
+  );
+  const bugAddress = await w.address(bugId!);
+  await w.said(
+    address,
+    [
+      root!,
+      w.rows<{ id: string }>(
+        'SELECT id FROM source_messages WHERE identifier=?',
+        active.identifier,
+      )[0]!.id,
+      confirmation!,
+    ],
+    [{ kind: 'related', address: bugAddress }],
+  );
+  await w.advanceWork(2100);
+  expect(await waitForStatus('achieved')).toMatchObject({
+    lifecycleState: { value: 'complete' },
+  });
+  const corrected = w.post('CROLLOUT', sevenDays + 70_000, 'Still off', {
+    parent: draft,
+  });
+  await w.send({ messages: [corrected] });
+  expect(await read()).toMatchObject({
+    outcomeStatus: { value: 'achieved', stale: true },
+  });
+  await w.advanceWork(2100);
+  expect(await waitForStatus('unachieved')).toMatchObject({
+    lifecycleState: { value: 'active' },
+  });
+  const dropped = w.post('CROLLOUT', sevenDays + 73_000, 'Let’s drop it', {
+    parent: draft,
+  });
+  await w.send({ messages: [dropped] });
+  await w.advanceWork(2100);
+  expect(await waitForStatus('abandoned')).toMatchObject({
+    lifecycleState: { value: 'complete' },
+  });
+
+  const activityAt = dropped.sourceTime + 1000;
+  const work = w.identity('TASK-1');
+  await w.send({
+    workItems: [
+      {
+        ...work,
+        state: 'unblocked',
+        title: 'Blocked work',
+        assignee: null,
+        requestedActors: [],
+        visibility: { viewer: groupingViewer },
+        link: null,
+        sourceVersion: { kind: 'snapshot', sequence: 1 },
+      },
+    ],
+    evidence: [
+      {
+        sourceId: groupingSource,
+        subject: work,
+        subjectKind: 'work-item',
+        factKey: 'explicit-work-item',
+        visibility: { viewer: groupingViewer },
+        sourceVersion: { kind: 'snapshot', sequence: 1 },
+        assertion: {
+          state: 'asserted',
+          value: {
+            kind: 'conversation-about-work-item',
+            message: w.identity(issue.identifier),
+          },
+        },
+      },
+    ],
+    activities: [
+      {
+        ...w.identity('task-unblocked'),
+        affected: work,
+        affectedKind: 'work-item',
+        actor: null,
+        link: null,
+        type: 'status',
+        sourceVersion: { kind: 'immutable' },
+        visibility: { viewer: groupingViewer },
+        sourceTime: activityAt,
+        result: { kind: 'work-item-status', state: 'unblocked' },
+      },
+    ],
+  });
+  expect(await read(issueAddress)).toMatchObject({
+    lifecycleState: { value: 'active' },
+    lastQualifyingActivityAt: { value: activityAt },
+  });
+  await w.advanceWork(2100);
+  expect(await waitForStatus('unachieved', issueAddress)).toMatchObject({
+    lifecycleState: { value: 'active' },
+  });
+  expect(
+    w.rows(
+      "SELECT DISTINCT task FROM ai_usage WHERE task='outcome-evidence' AND outcome='success'",
+    ),
+  ).toEqual([{ task: 'outcome-evidence' }]);
+
+  const basePath = '/v1/conversations/' + address;
+  expect(
+    conversationResponse.safeParse((await w.request(basePath)).body).success,
+  ).toBe(true);
+  expect(
+    conversationGeneratedResponse.safeParse(
+      (await w.request(basePath + '?properties=generated')).body,
+    ).success,
+  ).toBe(true);
+  const combined = await w.client.getConversation({
+    params: { address },
+    query: { properties: 'generated,lifecycle' },
+  });
+  expect(combined).toMatchObject({
+    kind: 'row',
+    row: { properties: { title: {}, lifecycleState: { value: 'complete' } } },
+  });
+  expect(conversationLifecycleResponse.safeParse(combined).success).toBe(false);
+}, 30_000);
+
+test('the emitted detail selector withdraws private outcome evidence while preserving public activity', async () => {
+  const held = Promise.withResolvers<void>();
+  let pause = false;
+  let waiting = false;
+  const grouping = (turn: ModelTurn) =>
+    turn.kind === 'pair'
+      ? pairAnswer(turn, 'neither')
+      : {
+          segments: [
+            {
+              messageIds: turn.messages.map(({ id }) => id),
+              outcome: 'Release',
+            },
+          ],
+        };
+  const result = ({ entries }: OutcomeTurn) => {
+    const privateWitness = entries.find(
+      ({ text }) => text === 'Private: default on',
+    );
+    return privateWitness
+      ? {
+          verdict: 'achieved',
+          reason: privateWitness.text,
+          witnesses: [{ kind: privateWitness.kind, id: privateWitness.id }],
+        }
+      : {
+          verdict: 'unsettled',
+          reason: 'No public confirmation',
+          witnesses: [],
+        };
+  };
+  try {
+    const priya = await outcomeWalkthrough(
+      grouping,
+      undefined,
+      async (turn) => {
+        if (
+          pause &&
+          turn.entries.some(({ text }) => text === 'Private: default on')
+        ) {
+          waiting = true;
+          await held.promise;
+        }
+        return result(turn);
+      },
+      'UPRIYA',
+    );
+    const curtis = await outcomeWalkthrough(
+      grouping,
+      undefined,
+      result,
+      'UCURTIS',
+    );
+    for (const w of [priya, curtis])
+      await w.places([
+        ['CPUBLIC', 'channel'],
+        ['GPRIVATE', 'private-channel'],
+      ]);
+    await curtis.access('GPRIVATE', false, 2);
+    const old = -8 * 86_400_000;
+    const question = priya.post('CPUBLIC', old, 'Is the default on?');
+    const answer = priya.post('GPRIVATE', 0, 'Private: default on');
+    const missingParent = priya.post(
+      'GPRIVATE',
+      1000,
+      'This original was never visible',
+    );
+    const privateReply = priya.post('GPRIVATE', 2000, 'Private reply', {
+      parent: missingParent,
+    });
+    const [publicId, privateId] = await priya.send({
+      messages: [question, answer, privateReply],
+    });
+    await priya.merge(publicId!, privateId!);
+    const [curtisId] = await curtis.send({
+      messages: [question, answer, privateReply],
+    });
+    const pa = await priya.address(publicId!);
+    const ca = await curtis.address(curtisId!);
+    const read = async (w: typeof priya, address: string) => {
+      const result = await w.client.getConversation({
+        params: { address },
+        query: { properties: 'lifecycle' },
+      });
+      if (result.kind !== 'row')
+        throw new Error('Expected the authorized lifecycle row');
+      return result.row;
+    };
+    const ready = (w: typeof priya, address: string, value: string) =>
+      w.wait('authorized and current outcome', async () => {
+        const row = await read(w, address);
+        const { outcomeStatus } = row.properties;
+        return outcomeStatus.state === 'set' &&
+          !outcomeStatus.stale &&
+          outcomeStatus.value === value
+          ? row
+          : undefined;
+      });
+    await priya.advanceWork(2200);
+    await curtis.advanceWork(2200);
+    expect((await ready(priya, pa, 'achieved')).properties).toMatchObject({
+      lifecycleState: { value: 'complete' },
+      lastQualifyingActivityAt: { value: answer.sourceTime },
+    });
+    const visible = await ready(curtis, ca, 'unachieved');
+    expect(visible).toMatchObject({
+      visibleMessageIds: [curtisId],
+      properties: {
+        lifecycleState: { value: 'inactive' },
+        lastQualifyingActivityAt: { value: question.sourceTime },
+        fidelity: { value: 'full' },
+      },
+    });
+    expect(JSON.stringify(visible)).not.toContain('Private:');
+    expect(visible.properties.fidelity).not.toHaveProperty('missingOriginals');
+    pause = true;
+    const followUp = priya.post('CPUBLIC', old + 2000, 'Can anyone confirm?', {
+      parent: question,
+    });
+    await priya.send({ messages: [followUp] });
+    await priya.advanceWork(2200);
+    await priya.wait(
+      'private attempt waiting for the model',
+      () => waiting || undefined,
+    );
+    await priya.access('GPRIVATE', false, 2);
+    const withdrawn = await read(priya, pa);
+    expect(withdrawn.properties).toMatchObject({
+      outcomeStatus: { state: 'pending', stale: false },
+      lifecycleState: { state: 'pending', stale: false },
+      lastQualifyingActivityAt: { value: followUp.sourceTime },
+    });
+    expect(withdrawn.properties.outcomeStatus).not.toHaveProperty(
+      'explanation',
+    );
+    expect(JSON.stringify(withdrawn)).not.toContain('Private:');
+    pause = false;
+    held.resolve();
+    await priya.wait(
+      'late outcome was rejected',
+      () =>
+        priya.rows(
+          "SELECT a.id FROM job_attempts a JOIN jobs j ON j.id=a.job_id WHERE j.type='lifecycle.evidence' AND a.outcome='rejected-access'",
+        ).length || undefined,
+    );
+    expect((await read(priya, pa)).properties.outcomeStatus).toEqual({
+      state: 'pending',
+      stale: false,
+    });
+    await priya.advanceWork(2200);
+    expect((await ready(priya, pa, 'unachieved')).properties).toMatchObject({
+      lifecycleState: { value: 'inactive' },
+    });
+  } finally {
+    held.resolve();
+  }
+}, 30_000);

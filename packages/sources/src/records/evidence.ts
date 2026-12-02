@@ -45,11 +45,21 @@ export const evidenceValue = z.discriminatedUnion('kind', [
   }),
   z.strictObject({ kind: z.literal('slack-vip'), at: z.int() }),
   z.strictObject({ kind: z.literal('grouping'), identifier: nativeId }),
+  z.strictObject({
+    kind: z.literal('conversation-about-work-item'),
+    message: identity,
+  }),
+  z.strictObject({
+    kind: z.literal('expected-original'),
+    message: identity,
+    place: identity,
+    nativeId,
+  }),
 ]);
 export const evidenceInput = z.strictObject({
   sourceId: nativeId,
   subject: identity,
-  subjectKind: z.enum(['account', 'work-item']),
+  subjectKind: z.enum(['account', 'work-item', 'message']),
   factKey: nativeId,
   visibility: z.strictObject({ viewer: nativeId, place: identity.optional() }),
   sourceVersion,
@@ -95,6 +105,16 @@ export const sourceEvidence = sqliteTable(
       t.subjectKind,
       t.factKey,
       t.sourceVersion,
+    ),
+    index('source_evidence_conversation_anchor').on(
+      sql`json_extract(assertion, '$.value.message.sourceId')`,
+      sql`json_extract(assertion, '$.value.message.identifier')`,
+      t.current,
+    ),
+    index('source_evidence_expected_original').on(
+      sql`json_extract(assertion, '$.value.place.sourceId')`,
+      sql`json_extract(assertion, '$.value.nativeId')`,
+      t.current,
     ),
     index('source_evidence_scope').on(
       sql`json_extract(visibility, '$.place.sourceId')`,

@@ -81,6 +81,7 @@ export class Fixture {
   openSlack = vi.fn(async () => {});
   power?: (event: PowerEvent) => void;
   menu?: () => void;
+  shortcutMenu?: () => void;
   native: NativeClient = {
     connectionInfo: this.info,
     startService: this.start,
@@ -88,7 +89,10 @@ export class Fixture {
     listen: async (name, callback) => {
       if (name === 'service-power')
         this.power = callback as (event: PowerEvent) => void;
-      else this.menu = () => (callback as (payload: null) => void)(null);
+      else if (name === 'open-settings')
+        this.menu = () => (callback as (payload: null) => void)(null);
+      else
+        this.shortcutMenu = () => (callback as (payload: null) => void)(null);
       return this.unlisten;
     },
   };

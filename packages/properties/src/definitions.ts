@@ -56,6 +56,12 @@ const definitionSchema = z.discriminatedUnion('kind', [
   common.extend({ kind: z.literal('date') }),
   common.extend({ kind: z.literal('number') }),
   common.extend({ kind: z.literal('text') }),
+  common.extend({
+    kind: z.literal('structured'),
+    schema: z.custom<z.ZodType<Record<string, unknown>>>(
+      (value) => value instanceof z.ZodType,
+    ),
+  }),
 ]);
 
 export type PropertyDefinitionInput = z.input<typeof definitionSchema>;
@@ -65,7 +71,13 @@ export type PropertyDefinition = Readonly<
   }
 >;
 export type PropertyPayload =
-  string | boolean | number | ItemRef | readonly string[] | readonly ItemRef[];
+  | string
+  | boolean
+  | number
+  | ItemRef
+  | readonly string[]
+  | readonly ItemRef[]
+  | Record<string, unknown>;
 
 export type PublishedValue =
   { state: 'empty' } | { state: 'set'; value: PropertyPayload };
@@ -107,6 +119,8 @@ export function valueSchema(
       return z.number();
     case 'text':
       return z.string();
+    case 'structured':
+      return def.schema;
   }
 }
 
@@ -177,6 +191,12 @@ const modes: Record<PropertyDefinition['kind'], Readonly<Operations>> = {
     filter: 'range',
     sort: 'value',
     group: 'range',
+    search: false,
+  }),
+  structured: Object.freeze({
+    filter: false,
+    sort: false,
+    group: false,
     search: false,
   }),
   text: Object.freeze({
@@ -299,6 +319,10 @@ export class Definitions {
     const type = propertyJobType(def.itemKind, def.name);
     if (
       this.#definitions.has(type) ||
+      (def.kind === 'structured' &&
+        (def.origin !== 'model' ||
+          def.scope !== 'shared' ||
+          def.correctable)) ||
       (def.correctable &&
         (def.scope !== 'personal' || def.origin === 'user')) ||
       (def.kind === 'text' && def.staleUsableForViewOps === true)

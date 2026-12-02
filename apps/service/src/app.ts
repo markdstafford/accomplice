@@ -229,11 +229,7 @@ export function buildApp(deps: AppDependencies) {
     {
       async getConversation({ params, query }, reply) {
         if (!deps.conversations) throw new StorageUnavailable();
-        await deps.conversations.read(
-          params.address,
-          reply,
-          query.properties === 'generated',
-        );
+        await deps.conversations.read(params.address, reply, query.properties);
       },
       ...participantHandlers(
         () => {

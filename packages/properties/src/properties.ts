@@ -23,6 +23,8 @@ import {
 import {
   captureExternal,
   conversationModelDetails,
+  outcomeModelDetails,
+  type OutcomeModelDetails,
   captureGate,
   materialGate,
   gateOpen,
@@ -193,7 +195,9 @@ export class Properties {
           value: PublishedValue;
           ruleId: string;
           ruleVersion: number;
+          basis?: string;
           support: readonly MaterialEvidence[];
+          upstream?: readonly string[];
         };
         correction?: {
           value: PublishedValue;
@@ -227,14 +231,47 @@ export class Properties {
       };
       if (change.pending) updated.base = pending('withdrawn');
       if (change.base) {
-        const { ruleId, ruleVersion, support } = change.base;
+        const {
+          ruleId,
+          ruleVersion,
+          basis,
+          support,
+          upstream = [],
+        } = change.base;
         const value = validateValue(addr.def, change.base.value);
+        const inputs = new ReadSet();
+        for (const edge of capture(value, support)) inputs.add(edge);
+        let stale = false;
+        for (const dependency of upstream) {
+          const input = this.#addr(addr.item, dependency);
+          const current = this.#read(db, input, false);
+          if (!current.provenance) throw new PropertyAccessError();
+          const edge = captureProperty(db, input.key);
+          inputs.add({ ...edge, contentVersion: null });
+          inputs.inherit(current.provenance.support);
+          stale ||= current.stale;
+        }
+        const edges = inputs.snapshot();
+        assertAcyclic(db, addr.key, edges);
         updated.base = this.#slot(
           value,
-          ruleDetails.parse({ ruleId, ruleVersion }),
-          capture(value, support),
+          ruleDetails.parse({
+            ruleId,
+            ruleVersion,
+            ...(basis === undefined ? {} : { basis }),
+          }),
+          edges,
           this.#time(),
+          stale,
         );
+        if (
+          old.base.computedAt !== null &&
+          sameSlot(old.base, {
+            ...updated.base,
+            computedAt: old.base.computedAt,
+          })
+        )
+          updated.base = old.base;
       }
       if (change.correction !== undefined) {
         if (!allowCorrection)
@@ -263,7 +300,11 @@ export class Properties {
     };
   }
   /** Register an owner for model slots that are always published together. */
-  registerModelBatch(itemKind: string, names: readonly string[]) {
+  registerModelBatch(
+    itemKind: string,
+    names: readonly string[],
+    provenanceKind: 'generated-text' | 'outcome-evidence' = 'generated-text',
+  ) {
     this.#definitions.assertOpen();
     const required = new Set(names);
     const lastKnown = this.#lastKnownKinds.has(itemKind);
@@ -271,7 +312,13 @@ export class Properties {
       throw new TypeError('Invalid model batch');
     for (const name of required) {
       const def = this.#definitions.get(itemKind, name);
-      if (def.origin !== 'model' || def.scope !== 'shared' || def.correctable)
+      if (
+        def.origin !== 'model' ||
+        def.scope !== 'shared' ||
+        def.correctable ||
+        (provenanceKind === 'outcome-evidence' &&
+          (def.kind !== 'structured' || names.length !== 1))
+      )
         throw new TypeError('Expected a shared model slot');
       const key = propertyJobType(itemKind, name);
       if (this.#batchMembers.has(key) || this.#computerMembers.has(key))
@@ -282,6 +329,23 @@ export class Properties {
     const addresses = (itemId: string) =>
       [...required].map((name) => this.#addr({ itemKind, itemId }, name));
     return {
+      reset: (tx: DatabaseTransaction, itemId: string) => {
+        const db = this.#writeScope(tx);
+        for (const addr of addresses(itemId)) {
+          const old = load(db, addr);
+          if (old.base.state.state === 'pending') continue;
+          const withdrawals: Address[] = [];
+          this.#write(
+            tx,
+            addr,
+            old,
+            { ...old, base: pending('withdrawn') },
+            withdrawals,
+          );
+          this.#notify(tx, addr, true);
+          this.#invalidateDirect(tx, addr.key);
+        }
+      },
       notSuperseded: (db: ReadDatabase, itemId: string, sequence: number) =>
         addresses(itemId).every(
           (addr) => sequence > (computationSequence(db, addr) ?? 0),
@@ -290,15 +354,19 @@ export class Properties {
         tx: DatabaseTransaction,
         itemId: string,
         values: Readonly<Record<string, PublishedValue>>,
-        provenance: ConversationModelDetails,
+        provenance: ConversationModelDetails | OutcomeModelDetails,
         evidence: readonly MaterialEvidence[],
         sequence: number,
         stale: boolean,
+        upstream: readonly Support[] = [],
       ) => {
         const db = this.#writeScope(tx);
         if (Object.keys(values).length !== required.size)
           throw new TypeError('Incomplete model batch');
-        const details = conversationModelDetails.parse(provenance);
+        const details =
+          provenanceKind === 'outcome-evidence'
+            ? outcomeModelDetails.parse(provenance)
+            : conversationModelDetails.parse(provenance);
         const inputs = new ReadSet();
         for (const captured of sourceEvidenceSchema.parse(evidence)) {
           const edge = direct(captured);
@@ -309,19 +377,37 @@ export class Properties {
             throw new PropertyAccessError();
           inputs.add(edge);
         }
+        for (const edge of upstream) {
+          if (!isAccessible(db, edge, true, lastKnown))
+            throw new PropertyAccessError();
+          if (edge.role === 'direct') {
+            if (!stale && !versionMatches(db, edge))
+              throw new PropertyAccessError();
+            inputs.add(edge);
+          } else inputs.inherit([edge]);
+        }
         const support = inputs.snapshot();
         const covered = new Map(
-          support.map((edge) => [edge.materialRef, edge.observedVersion]),
+          support
+            .filter((edge) => edge.role === 'direct')
+            .map((edge) => [edge.materialRef, edge.observedVersion]),
         );
+        const read =
+          'messagesRead' in details
+            ? details.messagesRead.map((input) => ({
+                kind: 'message',
+                ...input,
+              }))
+            : details.inputsRead;
         if (
-          new Set(details.messagesRead.map(({ id }) => id)).size !==
-            details.messagesRead.length ||
-          details.messagesRead.some(
-            ({ id, version }) =>
-              covered.get(`source-message:${id}`) !== version,
+          new Set(read.map(({ kind, id }) => kind + ':' + id)).size !==
+            read.length ||
+          read.some(
+            ({ kind, id, version }) =>
+              covered.get('source-' + kind + ':' + id) !== version,
           )
         )
-          throw new TypeError('Missing covered message version');
+          throw new TypeError('Missing covered input version');
         const at = this.#time();
         // Prepare the entire batch before writing any slot or index row.
         const prepared = addresses(itemId).map((addr) => {
@@ -348,6 +434,24 @@ export class Properties {
             this.#write(tx, addr, old, { ...old, sequence, base });
         });
       },
+    };
+  }
+
+  capturePropertyInput(tx: DatabaseTransaction, item: ItemRef, name: string) {
+    const db = this.database.requireTransaction(tx);
+    const addr = this.#addr(item, name);
+    const value = this.#read(db, addr, false);
+    return {
+      value,
+      support: value.provenance
+        ? [
+            { ...captureProperty(db, addr.key), contentVersion: null },
+            ...value.provenance.support.map((edge): Support => ({
+              ...edge,
+              role: 'inherited-access',
+            })),
+          ]
+        : [],
     };
   }
 

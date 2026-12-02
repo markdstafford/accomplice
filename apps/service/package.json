@@ -9,6 +9,7 @@
     "@accomplice/conversations": "workspace:*",
     "@accomplice/embeddings": "workspace:*",
     "@accomplice/jobs": "workspace:*",
+    "@accomplice/lifecycle": "workspace:*",
     "@accomplice/participants": "workspace:*",
     "@accomplice/properties": "workspace:*",
     "@accomplice/source-slack": "workspace:*",

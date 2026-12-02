@@ -30,7 +30,7 @@ export function useOverlayTarget() {
 }
 
 export type OverlayProps = {
-  trigger: ReactElement;
+  trigger?: ReactElement;
   title: string;
   description?: string | undefined;
   children: ReactNode;
@@ -45,15 +45,33 @@ export function Dialog({
   children,
   open,
   onOpenChange,
-}: OverlayProps) {
+  onOpenAutoFocus,
+  onCloseAutoFocus,
+  onEscapeKeyDown,
+  closeLabel,
+}: OverlayProps & {
+  onOpenAutoFocus?: (event: Event) => void;
+  onCloseAutoFocus?: (event: Event) => void;
+  onEscapeKeyDown?: (event: globalThis.KeyboardEvent) => void;
+  closeLabel?: string;
+}) {
   const target = useOverlayTarget();
   return (
     <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
-      <DialogPrimitive.Trigger asChild>{trigger}</DialogPrimitive.Trigger>
+      {trigger && (
+        <DialogPrimitive.Trigger asChild>{trigger}</DialogPrimitive.Trigger>
+      )}
       {target && (
         <DialogPrimitive.Portal container={target}>
           <DialogPrimitive.Overlay className="ac-ui-scrim" />
-          <DialogBody title={title} description={description}>
+          <DialogBody
+            title={title}
+            description={description}
+            onOpenAutoFocus={onOpenAutoFocus}
+            onCloseAutoFocus={onCloseAutoFocus}
+            closeLabel={closeLabel}
+            onEscapeKeyDown={onEscapeKeyDown}
+          >
             {children}
           </DialogBody>
         </DialogPrimitive.Portal>
@@ -66,7 +84,16 @@ function DialogBody({
   title,
   description,
   children,
-}: Pick<OverlayProps, 'title' | 'description' | 'children'>) {
+  onOpenAutoFocus,
+  onCloseAutoFocus,
+  onEscapeKeyDown,
+  closeLabel,
+}: Pick<OverlayProps, 'title' | 'description' | 'children'> & {
+  onOpenAutoFocus: ((event: Event) => void) | undefined;
+  onCloseAutoFocus: ((event: Event) => void) | undefined;
+  onEscapeKeyDown: ((event: globalThis.KeyboardEvent) => void) | undefined;
+  closeLabel: string | undefined;
+}) {
   // Using the content itself as the nested target keeps portalled focus and
   // accessibility inside this modal without putting fixed content in its scroller.
   const [content, setContent] = useState<HTMLDivElement | null>(null);
@@ -76,6 +103,9 @@ function DialogBody({
       ref={setContent}
       className="ac-ui-overlay ac-ui-dialog"
       aria-modal="true"
+      {...(onOpenAutoFocus && { onOpenAutoFocus })}
+      {...(onCloseAutoFocus && { onCloseAutoFocus })}
+      {...(onEscapeKeyDown && { onEscapeKeyDown })}
       {...descriptionProps}
     >
       <div className="ac-ui-dialog-body">
@@ -92,7 +122,7 @@ function DialogBody({
           className="ac-ui-button"
           data-variant="secondary"
         >
-          Close dialog
+          {closeLabel ?? 'Close dialog'}
         </DialogPrimitive.Close>
       </div>
     </DialogPrimitive.Content>
@@ -109,6 +139,7 @@ export function Popover({
   contentRef,
   onCloseAutoFocus,
 }: OverlayProps & {
+  trigger: ReactElement;
   contentRef?: Ref<HTMLDivElement>;
   onCloseAutoFocus?: (event: Event) => void;
 }) {

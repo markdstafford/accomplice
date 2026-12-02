@@ -114,31 +114,16 @@ export function useViewsColumn({
     let outsideTimer: ReturnType<typeof setTimeout> | undefined;
     function keydown(event: KeyboardEvent) {
       if (modal || activeModal()) return;
-      if (event.key === 'Escape') {
-        // A Radix tooltip may also consume Escape; passive hints do not own
-        // this dismissal. The interactive popover does.
-        if (!popoverOpen && (mode === 'peek' || mode === 'overlay')) {
-          event.preventDefault();
-          restore.current = !!inside(document.activeElement);
-          setPeek(false);
-          setOverlayOpen(false);
-        }
-        return;
-      }
+      // Passive tooltips do not own Escape; the interactive popover does.
       if (
-        !event.defaultPrevented &&
+        event.key === 'Escape' &&
         !popoverOpen &&
-        shellActions.views.matches(event) &&
-        !(
-          event.target instanceof HTMLElement &&
-          (event.target.isContentEditable ||
-            event.target.closest(
-              'input, textarea, select, [role="textbox"], [contenteditable]:not([contenteditable="false"])',
-            ))
-        )
+        (mode === 'peek' || mode === 'overlay')
       ) {
         event.preventDefault();
-        toggle();
+        restore.current = !!inside(document.activeElement);
+        setPeek(false);
+        setOverlayOpen(false);
       }
     }
     function focusin(event: FocusEvent) {

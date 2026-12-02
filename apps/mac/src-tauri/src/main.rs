@@ -11,6 +11,51 @@ use tauri::{
 };
 
 const SETTINGS: &str = "settings";
+const SHORTCUTS: &str = "keyboard-shortcuts";
+
+struct ShortcutMenus {
+    settings: MenuItem<tauri::Wry>,
+    shortcuts: MenuItem<tauri::Wry>,
+}
+
+fn shortcut_title(base: &str, hint: &str) -> Option<String> {
+    if hint.chars().count() > 96
+        || !hint
+            .chars()
+            .all(|ch| matches!(ch, ' '..='~' | '⌘' | '⇧' | '⌃'))
+    {
+        return None;
+    }
+    Some(if hint.is_empty() {
+        base.to_owned()
+    } else {
+        format!("{base} ({hint})")
+    })
+}
+
+// This is not a general menu API. Only the two shortcut labels can change.
+#[tauri::command]
+fn update_shortcut_hints(
+    window: tauri::WebviewWindow,
+    menus: tauri::State<'_, ShortcutMenus>,
+    settings: String,
+    shortcuts: String,
+) -> Result<(), &'static str> {
+    if window.label() != "main" {
+        return Err("not-main-window");
+    }
+    let settings = shortcut_title("Settings…", &settings).ok_or("invalid-shortcut-hint")?;
+    let shortcuts =
+        shortcut_title("Keyboard shortcuts", &shortcuts).ok_or("invalid-shortcut-hint")?;
+    menus
+        .settings
+        .set_text(settings)
+        .map_err(|_| "menu-unavailable")?;
+    menus
+        .shortcuts
+        .set_text(shortcuts)
+        .map_err(|_| "menu-unavailable")
+}
 
 // This command takes no URL from the WebView.
 #[tauri::command]
@@ -41,10 +86,11 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             connection::connection_info,
             connection::start_service,
-            open_slack_setup
+            open_slack_setup,
+            update_shortcut_hints
         ])
         .menu(|app| {
-            let settings = MenuItem::with_id(app, SETTINGS, "Settings…", true, Some("Cmd+,"))?;
+            let settings = MenuItem::with_id(app, SETTINGS, "Settings…", true, None::<&str>)?;
             let app_menu = SubmenuBuilder::new(app, "Accomplice")
                 .about(None)
                 .separator()
@@ -61,12 +107,24 @@ fn main() {
                 .paste()
                 .select_all()
                 .build()?;
-            MenuBuilder::new(app).items(&[&app_menu, &edit]).build()
+            let shortcuts =
+                MenuItem::with_id(app, SHORTCUTS, "Keyboard shortcuts", true, None::<&str>)?;
+            let help = SubmenuBuilder::new(app, "Help").item(&shortcuts).build()?;
+            app.manage(ShortcutMenus {
+                settings,
+                shortcuts,
+            });
+            MenuBuilder::new(app)
+                .items(&[&app_menu, &edit, &help])
+                .build()
         })
         .on_menu_event(|app, event| {
-            if event.id().as_ref() == SETTINGS {
-                let _ = app.emit_to("main", "open-settings", ());
-            }
+            let name = match event.id().as_ref() {
+                SETTINGS => "open-settings",
+                SHORTCUTS => "open-shortcuts",
+                _ => return,
+            };
+            let _ = app.emit_to("main", name, ());
         })
         .setup(|app| {
             // Resolve once, off the event loop, before any WebView IPC.
@@ -84,4 +142,24 @@ fn main() {
         RunEvent::Exit => drop(power.take()),
         _ => {}
     });
+}
+
+#[cfg(test)]
+mod shortcut_menu_tests {
+    use super::shortcut_title;
+
+    #[test]
+    fn accepts_only_bounded_display_text() {
+        assert_eq!(
+            shortcut_title("Settings…", "⌘,"),
+            Some("Settings… (⌘,)".to_owned())
+        );
+        assert_eq!(
+            shortcut_title("Keyboard shortcuts", ""),
+            Some("Keyboard shortcuts".to_owned())
+        );
+        for bad in ["J\nK", "J\tK", "J\u{202e}K", &"J".repeat(97)] {
+            assert_eq!(shortcut_title("Settings…", bad), None);
+        }
+    }
 }

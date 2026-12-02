@@ -111,6 +111,8 @@ export const recordReferenceInput = z.strictObject({
 export const messageInput = base
   .extend({
     sourceVersion: messageVersion,
+    // A connector can admit an exact structural identity without an original.
+    originalMissing: z.literal(true).optional(),
     place: identity,
     author: identity.nullable().optional(),
     timestamp: exactTime,
@@ -131,21 +133,34 @@ export const messageInput = base
   .refine((m) =>
     [m.place, m.author, m.parent].every((r) => !r || r.sourceId === m.sourceId),
   );
-export const activityInput = base.extend({
-  affectedKind: z.enum(['account', 'place', 'message', 'work-item']),
-  affected: identity,
-  actor: identity.nullable(),
-  sourceTime: z.int().nonnegative(),
-  type: nativeId,
-  result: z.discriminatedUnion('kind', [
-    z.strictObject({ kind: z.literal('membership'), joined: z.boolean() }),
-    z.strictObject({ kind: z.literal('rename'), name: label }),
-    z.strictObject({ kind: z.literal('place-state'), archived: z.boolean() }),
-    z.strictObject({ kind: z.literal('notice'), text: label }),
-    z.strictObject({ kind: z.literal('place-deleted') }),
-  ]),
+export const recordVisibility = z.strictObject({
+  viewer: nativeId,
+  place: identity.optional(),
 });
+export const activityInput = base
+  .extend({
+    visibility: recordVisibility.optional(),
+    affectedKind: z.enum(['account', 'place', 'message', 'work-item']),
+    affected: identity,
+    actor: identity.nullable(),
+    sourceTime: z.int().nonnegative(),
+    type: nativeId,
+    result: z.discriminatedUnion('kind', [
+      z.strictObject({ kind: z.literal('membership'), joined: z.boolean() }),
+      z.strictObject({ kind: z.literal('rename'), name: label }),
+      z.strictObject({ kind: z.literal('place-state'), archived: z.boolean() }),
+      z.strictObject({ kind: z.literal('notice'), text: label }),
+      z.strictObject({ kind: z.literal('place-deleted') }),
+      z.strictObject({ kind: z.literal('work-item-status'), state: nativeId }),
+    ]),
+  })
+  .refine(
+    (event) =>
+      event.result.kind !== 'work-item-status' ||
+      event.affectedKind === 'work-item',
+  );
 export const workItemInput = base.extend({
+  visibility: recordVisibility.optional(),
   title: label,
   state: nativeId,
   assignee: identity.nullable(),

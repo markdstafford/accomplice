@@ -57,3 +57,22 @@ readable.
 
 Only set text enters FTS. Pending and computed empty do not match. The batch writer
 replaces slots, support, provenance, search projections, and invalidations together.
+
+### Lifecycle
+
+Lifecycle definitions are shared, non-correctable, and independently stored on the
+same stable viewer-row item key. A generated `outcome` is an optional input; it is
+not evidence of settlement on its own.
+
+| Name | Kind | Origin | Inputs |
+| --- | --- | --- | --- |
+| `outcomeEvidence` | Structured, internal | Model (`outcome-evidence`) | Exact authorized recipe inputs and permission dependencies; one accepted snapshot |
+| `outcomeStatus` | Choice (unachieved, achieved, abandoned) | Rule | Consumed evidence slot, including its version and staleness |
+| `lastQualifyingActivityAt` | Date | Rule | Latest readable qualifying source event; empty if evaluated and none |
+| `lifecycleState` | Choice (active, inactive, complete) | Rule | Outcome status; activity date and inactivity period for unachieved outcomes |
+| `fidelity` | Choice (full, summarized, partial) | Rule | Admitted exact originals; summarized is reserved and not written |
+
+The structured slot has no search or view operations and never appears in the
+detail payload. Activity is separate from the structural `lastActivityAt` and
+lifecycle state is separate from the generated descriptive `state`. A pending
+value carries no explanation or previous value. See [lifecycle](lifecycle.md).

@@ -99,16 +99,54 @@ const guards = {
   notSuperseded: () => true,
 };
 
+/** Service composition port. Consumers never receive a saved address redirect. */
+export interface ConversationProjectionObserver {
+  reconcile(
+    tx: DatabaseTransaction,
+    changes: {
+      changed: ReadonlySet<string>;
+      retired: ReadonlySet<string>;
+      reshaped: ReadonlySet<string>;
+      permissions: ReadonlySet<string>;
+      deferRefresh?: boolean;
+    },
+  ): void;
+  admitNewMessages(
+    tx: DatabaseTransaction,
+    messages: ReadonlySet<string>,
+    reshaped: ReadonlySet<string>,
+  ): void;
+  project(tx: DatabaseTransaction, address: string): Record<string, unknown>;
+  wakeSource(tx: DatabaseTransaction, sourceId: string): void;
+  seed(tx: DatabaseTransaction): void;
+}
+
 export class Conversations {
   readonly #maintenance;
   readonly #projection;
   readonly grouping?: OutcomeGrouping;
   readonly #generated?: GeneratedJobs;
+  #observer?: ConversationProjectionObserver;
+
+  observeProjection(observer: ConversationProjectionObserver) {
+    if (this.#observer || !this.#generated)
+      throw new Error('Expected one observer on the generated projection');
+    this.#observer = observer;
+  }
+
+  prepareProjection(tx: DatabaseTransaction, viewer: string) {
+    if (!this.#maintenance.state(tx.db)?.seeded || importing(tx.db))
+      return false;
+    this.#project(tx, viewer);
+    return true;
+  }
+
   readonly #generation = new WeakMap<
     DatabaseTransaction,
     {
       topology: boolean;
       messages: Set<string>;
+      newMessages: Set<string>;
       authors: Map<string, RecordIdentity>;
       places: Map<string, RecordIdentity>;
       permissions: Set<string>;
@@ -154,6 +192,7 @@ export class Conversations {
       (tx) => {
         this.grouping?.seed(tx);
         this.#generated?.seed(tx);
+        this.#observer?.seed(tx);
       },
     );
     jobs.defineJobType({
@@ -235,6 +274,7 @@ export class Conversations {
     changes = {
       topology: false,
       messages: new Set(),
+      newMessages: new Set(),
       authors: new Map(),
       places: new Map(),
       permissions: new Set(),
@@ -246,6 +286,7 @@ export class Conversations {
       this.#generation.delete(tx);
       const changed = new Set<string>();
       const retired = new Set<string>();
+      const reshaped = new Set<string>();
       const source = readSlackSource(tx.db);
       if (source && this.#maintenance.state(tx.db)?.seeded) {
         const viewer = source.identity.slackUserId;
@@ -274,7 +315,8 @@ export class Conversations {
             }
           }
         if (topology)
-          project(tx, viewer, (after, removed, imported) => {
+          project(tx, viewer, (after, removed, imported, moves) => {
+            for (const id of moves) reshaped.add(id);
             for (const row of after) changed.add(row.id);
             for (const row of removed) retired.add(row.id);
             for (const id of generated.forMessages(tx.db, viewer, imported))
@@ -289,7 +331,14 @@ export class Conversations {
           for (const id of generated.forPlace(tx.db, viewer, ref))
             changed.add(id);
       }
+      this.#observer?.admitNewMessages(tx, state.newMessages, reshaped);
       generated.reconcile(tx, changed, retired, permissions);
+      this.#observer?.reconcile(tx, {
+        changed,
+        retired,
+        reshaped,
+        permissions,
+      });
     });
     return changes;
   }
@@ -331,7 +380,12 @@ export class Conversations {
           input.previousAuthor,
         );
         this.#projection.invalidate(tx, [messageRef(message.id)]);
-        if (!imported) this.#collect(tx)?.messages.add(message.id);
+        if (!imported) {
+          const changes = this.#collect(tx);
+          changes?.messages.add(message.id);
+          if (input.change === 'new' && !this.records.isOriginalsFetch(tx))
+            changes?.newMessages.add(message.id);
+        }
         break;
       }
       case 'place': {
@@ -417,6 +471,7 @@ export class Conversations {
         if (!input.held && slackAccessOpen(tx.db, input.sourceId)) {
           this.grouping?.accessChanged(tx, { sourceId: input.sourceId }, true);
           this.#generated?.wakeSource(tx, input.sourceId);
+          this.#observer?.wakeSource(tx, input.sourceId);
         }
         break;
     }
@@ -521,16 +576,20 @@ export class Conversations {
   #project(tx: DatabaseTransaction, viewer: string): Row[] {
     const generated = this.#generated;
     if (!generated) return project(tx, viewer);
-    return project(tx, viewer, (changed, retired, imported) => {
-      generated.reconcile(
-        tx,
-        new Set([
-          ...changed.map(({ id }) => id),
-          ...generated.forMessages(tx.db, viewer, imported),
-        ]),
-        new Set(retired.map(({ id }) => id)),
-        new Set(),
-      );
+    return project(tx, viewer, (changed, retired, imported, reshaped) => {
+      const touched = new Set([
+        ...changed.map(({ id }) => id),
+        ...generated.forMessages(tx.db, viewer, imported),
+      ]);
+      const dropped = new Set(retired.map(({ id }) => id));
+      generated.reconcile(tx, touched, dropped, new Set());
+      this.#observer?.reconcile(tx, {
+        changed: touched,
+        retired: dropped,
+        reshaped,
+        permissions: new Set(),
+        deferRefresh: true,
+      });
     });
   }
 
@@ -557,6 +616,7 @@ export class Conversations {
     address: string,
     viewer: string,
     generated = false,
+    lifecycle = false,
   ) {
     const rows = this.#current(tx, viewer);
     const found = destinations(tx.db, address, viewer, rows);
@@ -637,6 +697,7 @@ export class Conversations {
           ...(generated
             ? generatedProjection(tx, this.properties, row.id)
             : {}),
+          ...(lifecycle ? this.#observer?.project(tx, row.id) : {}),
         },
         visibleMessageIds: row.members,
         links,
@@ -701,6 +762,7 @@ export class Conversations {
     tx: DatabaseTransaction,
     address: string,
     generated = false,
+    lifecycle = false,
   ) {
     if (!this.#maintenance.state(tx.db)?.seeded)
       throw new ConversationUnavailable();
@@ -708,7 +770,13 @@ export class Conversations {
     if (!source || source.status !== 'connected' || source.health.accessIssue)
       return { kind: 'not_found' } as const;
     try {
-      return this.#resolve(tx, address, source.identity.slackUserId, generated);
+      return this.#resolve(
+        tx,
+        address,
+        source.identity.slackUserId,
+        generated,
+        lifecycle,
+      );
     } catch (error) {
       if (error instanceof PropertyAccessError)
         throw new ConversationUnavailable();

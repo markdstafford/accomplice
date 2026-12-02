@@ -6,7 +6,7 @@ export * from './routes.js';
 export * from './scratch.js';
 export * from './motion.js';
 export * from './appearance.js';
-export * from './appearance.js';
+export * from './shortcuts.js';
 export * from './sources/index.js';
 
 export * from './ai/index.js';

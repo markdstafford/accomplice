@@ -15,6 +15,7 @@ import type {
   mention,
   placeType,
   reaction,
+  recordVisibility,
   visibleLink,
   SourceVersion,
   MessageVersion,
@@ -96,7 +97,14 @@ export const sourceMessages = sqliteTable(
       .$type<string[]>()
       .notNull(),
     edited: text(),
+    qualifyingEdit: text('qualifying_edit'),
+    qualifyingPost: integer('qualifying_post', { mode: 'boolean' })
+      .notNull()
+      .default(true),
     deleted: integer({ mode: 'boolean' }).notNull(),
+    originalMissing: integer('original_missing', { mode: 'boolean' })
+      .notNull()
+      .default(false),
     observation: integer(),
   },
   (t) => [
@@ -150,6 +158,9 @@ export const sourceActivities = sqliteTable(
   'source_activities',
   {
     ...base<SourceVersion>(),
+    visibility: text({ mode: 'json' }).$type<
+      z.infer<typeof recordVisibility>
+    >(),
     affectedKind: text('affected_kind')
       .$type<z.infer<typeof activityInput>['affectedKind']>()
       .notNull(),
@@ -176,6 +187,9 @@ export const sourceWorkItems = sqliteTable(
   'source_work_items',
   {
     ...base<SourceVersion>(),
+    visibility: text({ mode: 'json' }).$type<
+      z.infer<typeof recordVisibility>
+    >(),
     title: text().notNull(),
     state: text().notNull(),
     assignee: text({ mode: 'json' }).$type<Identity>(),

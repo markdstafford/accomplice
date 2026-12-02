@@ -2,6 +2,7 @@ import {
   ListOption,
   RowEffects,
   RowList,
+  spokenKeys,
   type RowMotionPlayback,
 } from '@accomplice/ui';
 import {
@@ -13,6 +14,9 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import type { ShortcutOverrides } from '@accomplice/contract';
+import { interactiveOverlay } from '../keyboard/dispatch.js';
+import { controlHint, hintFor } from '../keyboard/hints.js';
 import { itemKey } from './reducer.js';
 import type { ViewPresentation } from './use-live-view.js';
 import { useRowMotion } from '../motion/row-motion.js';
@@ -43,6 +47,8 @@ export function ScratchList({
   list,
   onEmptyFocus,
   renderPanes,
+  movement,
+  shortcuts,
 }: {
   view: ViewPresentation;
   motion: RowMotionPlayback;
@@ -51,6 +57,8 @@ export function ScratchList({
   suspended?: boolean;
   list: RefObject<HTMLDivElement | null>;
   onEmptyFocus: () => void;
+  movement?: RefObject<((delta: 1 | -1) => void) | null>;
+  shortcuts?: ShortcutOverrides;
   renderPanes: (list: ReactNode, title: string | undefined) => ReactNode;
 }) {
   const [selected, setSelected] = useState<string>();
@@ -116,10 +124,44 @@ export function ScratchList({
     motionPreferenceKey,
   );
 
+  const index = active === undefined ? -1 : (keys?.indexOf(active) ?? -1);
+  function move(delta: 1 | -1) {
+    if (!keys?.length || suspended) return;
+    const next =
+      index < 0 && delta === -1
+        ? keys.length - 1
+        : Math.max(0, Math.min(index + delta, keys.length - 1));
+    setSelected(keys[next]);
+  }
+  useLayoutEffect(() => {
+    if (!movement) return;
+    movement.current = keys?.length && !suspended ? move : null;
+    return () => {
+      movement.current = null;
+    };
+  });
+
   if (!live || !keys) return null;
   const empty = keys.length === 0;
-  const index = active === undefined ? -1 : keys.indexOf(active);
+  const ariaKeys =
+    shortcuts && !empty && !suspended
+      ? [
+          'ArrowUp',
+          'ArrowDown',
+          controlHint(shortcuts, 'nextItem').shortcut,
+          controlHint(shortcuts, 'previousItem').shortcut,
+        ]
+          .filter(Boolean)
+          .join(' ')
+      : undefined;
   const title = (value: unknown) => (typeof value === 'string' ? value : '');
+  const description =
+    shortcuts && ariaKeys
+      ? 'Next item: ' +
+        spokenKeys(hintFor(shortcuts, 'nextItem')) +
+        '. Previous item: ' +
+        spokenKeys(hintFor(shortcuts, 'previousItem'))
+      : undefined;
   return renderPanes(
     <RowList
       ref={attach}
@@ -127,24 +169,23 @@ export function ScratchList({
       aria-label={empty ? undefined : 'Scratch items'}
       aria-hidden={empty || undefined}
       data-motion-empty={empty || undefined}
+      aria-keyshortcuts={ariaKeys}
+      aria-describedby={description ? id + '-bindings' : undefined}
       tabIndex={empty ? undefined : 0}
       aria-activedescendant={
         active === undefined ? undefined : optionId(active)
       }
       onKeyDown={(event) => {
         if (
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          interactiveOverlay() ||
           event.target !== event.currentTarget ||
           (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')
         )
           return;
         event.preventDefault();
-        const next =
-          event.key === 'ArrowDown'
-            ? Math.min(index + 1, keys.length - 1)
-            : index < 0
-              ? keys.length - 1
-              : Math.max(index - 1, 0);
-        setSelected(keys[next]!);
+        move(event.key === 'ArrowDown' ? 1 : -1);
       }}
     >
       {live.projection.items.map((row, index) => {
@@ -163,6 +204,11 @@ export function ScratchList({
           />
         );
       })}
+      {description && (
+        <span hidden id={id + '-bindings'}>
+          {description}
+        </span>
+      )}
       <RowEffects ref={layer} />
     </RowList>,
     active === undefined

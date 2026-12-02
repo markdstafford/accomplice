@@ -1,3 +1,4 @@
+import type { JobContext } from '@accomplice/jobs';
 import { z } from 'zod';
 import type { SourceHealth } from '@accomplice/contract';
 import {
@@ -19,7 +20,7 @@ export const originalsRequest = z.union([
 export type OriginalsRequest = z.infer<typeof originalsRequest>;
 export type Original =
   | { status: 'recovered'; message: MessageRecord }
-  | { status: 'deleted' | 'unavailable'; id: string };
+  | { status: 'deleted' | 'unavailable' | 'not_visible'; id: string };
 export type CoverageLimit = Extract<
   SourceHealth['history'],
   { status: 'limited' }
@@ -46,3 +47,13 @@ export interface SourceConnector {
     parent?: RecordIdentity;
   }): Promise<{ status: 'confirmed' | 'rejected' | 'unknown' }>;
 }
+
+/** Internal, source-owned lookup for a verified original identity (not a range). */
+export type ExactOriginal = { place: RecordIdentity; nativeId: string };
+/** A source hold stops an exact lookup without making a fetch disposition. */
+export type ExactOriginalResult = OriginalsResult | { status: 'held' };
+export type ExactOriginals = (
+  target: ExactOriginal,
+  stillNeeded: (db: import('@accomplice/store').ReadDatabase) => boolean,
+  work?: Pick<JobContext, 'signal' | 'call'>,
+) => Promise<ExactOriginalResult>;

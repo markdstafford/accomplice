@@ -64,17 +64,25 @@ export function ContentFallback({
   state,
   stacked,
   previewWidth,
+  previewHidden,
   retry,
 }: {
   state: ReturnType<typeof contentState>;
   stacked: boolean;
   previewWidth: number;
+  previewHidden: boolean;
   retry: MouseEventHandler<HTMLButtonElement>;
 }) {
   // This fallback stays outside the session-keyed list. Only ending the
   // loading interval unmounts the timer.
   if (state.kind === 'loading')
-    return <LoadingPanes stacked={stacked} previewWidth={previewWidth} />;
+    return (
+      <LoadingPanes
+        stacked={stacked}
+        previewWidth={previewWidth}
+        previewHidden={previewHidden}
+      />
+    );
   if (state.kind === 'live') return null;
   return (
     <CenterPane>
@@ -93,9 +101,11 @@ export function ContentFallback({
 function LoadingPanes({
   stacked,
   previewWidth,
+  previewHidden,
 }: {
   stacked: boolean;
   previewWidth: number;
+  previewHidden: boolean;
 }) {
   const [show, setShow] = useState(false);
   useLayoutEffect(() => {
@@ -107,6 +117,7 @@ function LoadingPanes({
     <PaneFrame
       stacked={stacked}
       previewWidth={previewWidth}
+      previewHidden={previewHidden}
       list={Array.from({ length: 5 }, (_, index) => (
         <Skeleton key={index} kind="row" decorative />
       ))}

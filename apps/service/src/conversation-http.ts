@@ -1,7 +1,7 @@
 import type { FastifyReply } from 'fastify';
 import {
-  conversationResponse,
-  conversationGeneratedResponse,
+  conversationResponseFor,
+  type ConversationSelector,
   routes,
   validateReply,
 } from '@accomplice/contract';
@@ -18,7 +18,7 @@ export class ConversationHttp {
     private worker: {
       conversation(
         address: string,
-        generated?: boolean,
+        selector?: ConversationSelector,
       ): Promise<ConversationRead>;
     },
     private log: { debug(fields: object, message: string): void },
@@ -27,17 +27,14 @@ export class ConversationHttp {
   async read(
     address: string,
     reply: FastifyReply,
-    generated = false,
+    selector?: ConversationSelector,
   ): Promise<void> {
     const started = performance.now();
     for (let attempt = 0; attempt < 2; attempt++) {
-      const result = await this.worker.conversation(address, generated);
+      const result = await this.worker.conversation(address, selector);
       const body = JSON.stringify(
         result.reply.status === 200
-          ? (generated
-              ? conversationGeneratedResponse
-              : conversationResponse
-            ).parse(result.reply.body)
+          ? conversationResponseFor(selector).parse(result.reply.body)
           : validateReply(routes.getConversation, result.reply),
       );
       const admitted = await this.permit.run(() => {

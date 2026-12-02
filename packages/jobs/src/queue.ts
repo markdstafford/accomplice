@@ -165,12 +165,11 @@ export class Queue {
   }
 
   get(tx: DatabaseTransaction, id: number): Row | undefined {
-    return this.database
-      .requireTransaction(tx)
-      .select()
-      .from(jobRows)
-      .where(eq(jobRows.id, id))
-      .get();
+    return this.readJob(this.database.requireTransaction(tx), id);
+  }
+
+  readJob(db: ReadDatabase, id: number): Row | undefined {
+    return db.select().from(jobRows).where(eq(jobRows.id, id)).get();
   }
 
   pending(tx: DatabaseTransaction, key: string): Row | undefined {

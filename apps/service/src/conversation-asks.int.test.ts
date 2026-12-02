@@ -35,8 +35,10 @@ import {
   ApplicationDatabase,
   ConfigurationStore,
   NamespaceRegistry,
+  SecretMetadata,
 } from '@accomplice/store';
-import type { AskTurn } from './grouping.test-support.js';
+import { AiWriter } from './ai-writer.js';
+import { type AskTurn, type PolicyTurn } from './grouping.test-support.js';
 
 const epoch = 1_800_000_000_000;
 const viewer = 'UPRIYA';
@@ -130,7 +132,7 @@ function fixture(
   filename = ':memory:',
   existingPeople?: Map<string, string>,
   trackModels = false,
-  withJudgments = false,
+  withJudgments: boolean | 'scripted' = false,
 ) {
   if (!vi.isFakeTimers()) {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -151,6 +153,7 @@ function fixture(
   });
   const calls: AskTurn[] = [];
   const sharedCalls: string[] = [];
+  const policyCalls: PolicyTurn[] = [];
   let script: (input: AskTurn) => unknown | Promise<unknown> = judgment;
   let betweenCaptureAndDispatch: (() => void) | undefined;
   let needsSetup = false;
@@ -160,6 +163,7 @@ function fixture(
       attention.materialLost(tx, refs, deletion);
       judgments?.materialLost(tx, refs);
     },
+    onMaterialChanged: (tx, ref) => judgments?.materialChanged(tx, ref),
   });
   const records = new CommonRecords(db, properties, jobs);
   properties.registerItemKind('participant', ({ itemId }) => 'actor:' + itemId);
@@ -251,36 +255,39 @@ function fixture(
       };
     },
   });
-  const lifecycle = trackModels
-    ? new Lifecycle(db, properties, jobs, config, records, {
-        now: Date.now,
-        priority: () => 0,
-        author,
-        prepareProjection: (tx, who) => formation.prepareProjection(tx, who),
-        reconsider() {},
-        async fetchOriginal() {
-          return { status: 'retryable' };
-        },
-        async generate(_job, _prompt, schema) {
-          sharedCalls.push('outcome-evidence');
-          return {
-            kind: 'result',
-            value: schema.parse({
-              verdict: 'unsettled',
-              witnesses: [],
-              reason: 'No confirmation',
-            }),
-            provenance: {
-              task: 'outcome-evidence',
-              provider: 'scripted',
-              model: 'fixture',
-              profileRevision: 1,
-              profileId: 'fast',
-            },
-          };
-        },
-      })
-    : undefined;
+  const lifecycle =
+    trackModels || withJudgments === 'scripted'
+      ? new Lifecycle(db, properties, jobs, config, records, {
+          now: Date.now,
+          priority: () => 0,
+          author,
+          prepareProjection: (tx, who) => formation.prepareProjection(tx, who),
+          reconsider() {},
+          onActivitiesChanged: (tx, address) =>
+            judgments?.inputsChanged(tx, address),
+          async fetchOriginal() {
+            return { status: 'retryable' };
+          },
+          async generate(_job, _prompt, schema) {
+            sharedCalls.push('outcome-evidence');
+            return {
+              kind: 'result',
+              value: schema.parse({
+                verdict: 'unsettled',
+                witnesses: [],
+                reason: 'No confirmation',
+              }),
+              provenance: {
+                task: 'outcome-evidence',
+                provider: 'scripted',
+                model: 'fixture',
+                profileRevision: 1,
+                profileId: 'fast',
+              },
+            };
+          },
+        })
+      : undefined;
   formation.observeProjection({
     admitNewMessages: (tx, ids, reshaped) =>
       lifecycle?.admitNewMessages(tx, ids, reshaped),
@@ -310,12 +317,60 @@ function fixture(
         manager: people.get('UBOSS')!,
         material: [...people.values()].map((id) => 'actor:' + id),
       }),
-      activities: () => ({ values: [], support: [] }),
+      activities(tx, binding, address) {
+        const values = [];
+        const support = [];
+        for (const [id, activity] of lifecycle?.visibleActivities(
+          tx,
+          binding,
+          address,
+        ) ?? []) {
+          const actor = activity.actor && author(tx.db, activity.actor);
+          values.push({
+            id,
+            addedViewer: activity.addedViewer,
+            actor: actor
+              ? {
+                  id: actor.id,
+                  kind: actor.kind,
+                  own: actor.id === people.get(viewer),
+                }
+              : null,
+          });
+          support.push(...activity.support);
+        }
+        return { values, support };
+      },
       topics: () => ({ values: [], revision: 1, material: [] }),
       placeRows: (db, binding, identifier) =>
         formation.rowsForPlace(db, binding.viewer, identity(identifier)),
-      async generate() {
-        throw new Error('Model must stay blocked');
+      async generate(_job, prompt, schema) {
+        if (withJudgments !== 'scripted')
+          throw new Error('Model must stay blocked');
+        const turn = JSON.parse(prompt.split('\n').at(-1)!) as PolicyTurn;
+        policyCalls.push(turn);
+        const witness =
+          turn.messages.find(({ text }) => text?.startsWith('Detail:')) ??
+          turn.messages[0];
+        return {
+          kind: 'result',
+          value: schema.parse({
+            decisions: turn.rules.flatMap(({ id, askIds }) =>
+              askIds.map((askId) => ({
+                ruleId: id,
+                askId,
+                matched: id === 'question-back',
+                messageIds: witness ? [witness.id] : [],
+              })),
+            ),
+          }),
+          provenance: {
+            provider: 'scripted',
+            model: 'scripted-model',
+            profileId: 'fast',
+            profileRevision: 2,
+          },
+        };
       },
     });
     formation.observeProjection(judgments);
@@ -343,6 +398,42 @@ function fixture(
         properties.materialChanged(tx, 'actor:' + id, 1);
       }
     });
+  if (withJudgments === 'scripted' && !existingPeople)
+    db.transaction((tx) => {
+      tx.db
+        .run(sql`INSERT INTO ai_credentials (id, name, secret_ref, key_present, status)
+        VALUES ('fixture-key', 'Scripted key', 'ai:fixture-key', 1, 'valid')`);
+      const target = {
+        kind: 'remote',
+        endpointId: 'scripted-attention',
+        protocol: 'openai-compatible',
+        baseAddress: 'https://synthetic.invalid/v1',
+        credentialId: 'fixture-key',
+        allowInsecureLoopback: false,
+      };
+      tx.db
+        .run(sql`INSERT INTO ai_endpoints (id, name, protocol, base_address, credential_id, status)
+        VALUES (${target.endpointId}, 'Scripted attention', ${target.protocol}, ${target.baseAddress}, 'fixture-key', 'valid')`);
+      tx.db
+        .run(sql`INSERT INTO ai_profile_revisions (id, profile_id, revision_number, name, created_at_ms, model, settings, target, endpoint_id)
+        VALUES ('fast:2', 'fast', 2, 'Scripted attention', 1, 'scripted-model', '{}', ${JSON.stringify(target)}, ${target.endpointId})`);
+      tx.db.run(
+        sql`UPDATE ai_profiles SET current_revision_id = 'fast:2' WHERE id = 'fast'`,
+      );
+      tx.db
+        .run(sql`INSERT INTO ai_target_checks (revision_id, endpoint_version, credential_version, checked_at_ms, status)
+        VALUES ('fast:2', 1, 1, 1, 'valid')`);
+    });
+  const ai =
+    withJudgments === 'scripted'
+      ? new AiWriter(
+          db,
+          new SecretMetadata(db),
+          jobs,
+          () => null,
+          (tx) => judgments?.routeChanged(tx),
+        )
+      : undefined;
   let releaseShared = Promise.withResolvers<void>();
   jobs.defineJobType({
     type: 'fixture.shared',
@@ -519,6 +610,21 @@ function fixture(
     db,
     calls,
     sharedCalls,
+    policyCalls,
+    credential: (presence: 'present' | 'absent' | 'unavailable') =>
+      ai!.observeCredential({ id: 'fixture-key', version: 1, presence }),
+    policyResults: () =>
+      db.read((db) =>
+        db.all(
+          sql`SELECT * FROM attention_unstructured_results ORDER BY item_id`,
+        ),
+      ),
+    policyJobs: () =>
+      db.read((db) =>
+        db.all<{ type: string; state: string; priority_class: string }>(sql`
+      SELECT * FROM jobs WHERE type IN ('attention.judge', 'attention.judge.background', 'attention.unstructured',
+        'attention.unstructured.background', 'attention.sweep') ORDER BY id`),
+      ),
     records,
     profileChanged: () =>
       db.transaction((tx) => attention.profileChanged(tx, viewer)),
@@ -1503,4 +1609,272 @@ test('private evidence withdrawal beats the check hold and recomputes the surviv
   });
   expect(JSON.stringify(refreshed)).not.toContain(privateId);
   expect(JSON.stringify(refreshed)).not.toContain('manager-asks');
+});
+
+async function settlePolicy(w: ReturnType<typeof fixture>, place = 'CASK') {
+  w.place(place, true);
+  const root = w.post(place, 1_000, 'Request: Pick the rollout size');
+  const address = w.address(root);
+  await timers(11_000);
+  expect(w.detail(address)).toMatchObject({
+    state: 'set',
+    attention: 'input',
+    headline: 'Question back to you',
+  });
+  expect(w.policyCalls).toHaveLength(1);
+  expect(w.policyResults()).toHaveLength(1);
+  return { root, address };
+}
+
+test('settled policy ignores Slack hold, heartbeat expiry and reopen; real loss still withdraws during a hold', async () => {
+  const w = fixture(':memory:', undefined, false, 'scripted');
+  const { address } = await settlePolicy(w);
+  const before = w.detail(address);
+  const model = w.policyResults();
+  const jobs = w.policyJobs();
+  const position = w.head();
+  w.gate(true);
+  expect(w.detail(address)).toEqual(before);
+  w.gate(false, true);
+  expect(w.gateOpen()).toBe(true);
+  await timers(21_000);
+  expect(w.gateOpen()).toBe(false);
+  expect(w.detail(address)).toEqual(before);
+  w.gate(false);
+  await timers();
+  expect(w.detail(address)).toEqual(before);
+  expect(w.policyResults()).toEqual(model);
+  expect(w.policyJobs()).toEqual(jobs);
+  expect(w.head()).toBe(position);
+  expect(w.policyCalls).toHaveLength(1);
+
+  w.gate(true);
+  w.access('CASK', false, 2);
+  expect(w.detail(address)).toBeUndefined();
+  expect(w.todo()).toEqual({ items: [] });
+  expect(w.policyResults()).toEqual([]);
+  expect(w.policyCalls).toHaveLength(1);
+});
+
+test('unrelated record edits and a writer restart do not repeat a settled policy recipe', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'attention-policy-restart-'));
+  cleanup.push(async () => rmSync(folder, { recursive: true, force: true }));
+  const filename = join(folder, 'db.sqlite');
+  const w = fixture(filename, undefined, false, 'scripted');
+  const { address } = await settlePolicy(w);
+  const before = w.detail(address);
+  const model = w.policyResults();
+  w.db.transaction((tx) =>
+    w.records.place(
+      tx,
+      {
+        ...identity('CASK'),
+        type: 'private-channel',
+        link: null,
+        name: 'Renamed',
+        sourceVersion: { kind: 'snapshot', sequence: 2 },
+      },
+      Date.now(),
+      viewer,
+    ),
+  );
+  for (const sequence of [1, 2])
+    w.db.transaction((tx) =>
+      w.records.workItem(
+        tx,
+        {
+          ...identity('unrelated-ticket'),
+          title: 'Unrelated ticket ' + sequence,
+          state: 'open',
+          assignee: null,
+          requestedActors: [],
+          link: null,
+          visibility: { viewer },
+          sourceVersion: { kind: 'snapshot', sequence },
+        },
+        Date.now(),
+      ),
+    );
+  await timers(11_000);
+  expect(w.detail(address)).toEqual(before);
+  expect(w.policyResults()).toEqual(model);
+  expect(w.policyCalls).toHaveLength(1);
+  await w.shutdown();
+
+  const restarted = fixture(filename, w.people, false, 'scripted');
+  await timers(40_000);
+  expect(restarted.detail(address)).toEqual(before);
+  expect(restarted.policyResults()).toEqual(model);
+  expect(restarted.policyCalls).toEqual([]);
+});
+
+test('a temporarily unavailable credential parks dispatch without invalidating the settled route', async () => {
+  const w = fixture(':memory:', undefined, false, 'scripted');
+  const { address } = await settlePolicy(w);
+  const before = w.detail(address);
+  const model = w.policyResults();
+  const jobs = w.policyJobs();
+  w.credential('unavailable');
+  await timers(11_000);
+  expect(w.detail(address)).toEqual(before);
+  expect(w.policyResults()).toEqual(model);
+  expect(w.policyJobs()).toEqual(jobs);
+  expect(w.policyCalls).toHaveLength(1);
+  w.credential('present');
+  await timers(11_000);
+  expect(w.detail(address)).toEqual(before);
+  expect(w.policyJobs()).toEqual(jobs);
+  expect(w.policyCalls).toHaveLength(1);
+
+  // Confirmed absence, even for the same credential version, is a real setup loss.
+  w.credential('absent');
+  await timers(11_000);
+  expect(w.detail(address)).toMatchObject({
+    state: 'set',
+    attention: 'none',
+    why: {
+      model: expect.arrayContaining([
+        { ruleId: 'question-back', state: 'waiting for AI setup' },
+      ]),
+    },
+  });
+  expect(w.todo()).toEqual({ items: [] });
+  expect(w.policyCalls).toHaveLength(1);
+});
+
+test('activity and message witness edits preserve stale values; only recipe changes buy a new call', async () => {
+  const w = fixture(':memory:', undefined, false, 'scripted');
+  w.place('CASK', true);
+  const root = w.post('CASK', 1_000, 'Request: Pick the rollout size');
+  w.post('CASK', 1_020, 'Detail: Initial rollout note', asker, 1_000);
+  const address = w.address(root);
+  await timers(11_000);
+  expect(w.detail(address)).toMatchObject({ state: 'set', attention: 'input' });
+  expect(w.policyCalls).toHaveLength(1);
+  const activity = (sequence: number, text: string) =>
+    w.db.transaction((tx) =>
+      w.records.activity(
+        tx,
+        {
+          ...identity('membership'),
+          link: null,
+          sourceVersion: { kind: 'snapshot', sequence },
+          affectedKind: 'message',
+          affected: identity('CASK/' + timestamp(epoch + 1_000)),
+          actor: identity('UBOSS'),
+          sourceTime: epoch + 1_050,
+          visibility: { viewer, place: identity('CASK') },
+          type: text,
+          result: {
+            kind: 'membership',
+            member: identity(viewer),
+            joined: true,
+          },
+        },
+        Date.now(),
+        viewer,
+      ),
+    );
+  activity(1, 'Member added');
+  await timers();
+  expect(w.detail(address)).toMatchObject({ importance: 'high' });
+  const model = w.policyResults();
+  expect(w.policyCalls).toHaveLength(1);
+
+  activity(2, 'Membership updated');
+  expect(w.detail(address)).toMatchObject({
+    state: 'stale',
+    attention: 'input',
+  });
+  expect(w.policyResults()).toEqual(model);
+  expect(w.todo()?.items).toMatchObject([
+    { itemId: rowItemId(address), state: 'stale' },
+  ]);
+  await timers(11_000);
+  expect(w.policyResults()).toEqual(model);
+  expect(w.policyCalls).toHaveLength(1);
+  expect(w.detail(address)).toMatchObject({ state: 'set', attention: 'input' });
+
+  w.post('CASK', 1_020, 'Detail: Revised rollout note', asker, 1_000, {
+    kind: 'edited',
+    edited: timestamp(epoch + 3_000),
+  });
+  expect(w.detail(address)).toMatchObject({
+    state: 'stale',
+    attention: 'input',
+  });
+  expect(w.detail(address)).not.toMatchObject({
+    why: {
+      matches: expect.arrayContaining([
+        expect.objectContaining({ ruleId: 'question-back' }),
+      ]),
+    },
+  });
+  expect(w.policyResults()).toEqual(model);
+  expect(w.todo()?.items).toMatchObject([
+    { itemId: rowItemId(address), state: 'stale' },
+  ]);
+  await timers(16_000);
+  expect(w.policyCalls).toHaveLength(2);
+  expect(w.detail(address)).toMatchObject({ state: 'set', attention: 'input' });
+});
+
+test('a live reply judgment runs while bulk history and model work are in the background lane', async () => {
+  const w = fixture(':memory:', undefined, false, 'scripted');
+  const { address } = await settlePolicy(w);
+  expect(w.policyJobs()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        type: 'attention.unstructured.background',
+        priority_class: 'background',
+        state: 'done',
+      }),
+    ]),
+  );
+  w.occupyShared();
+  await timers(1);
+  w.db.transaction((tx) =>
+    tx.db
+      .insert(slackHistoryRuns)
+      .values({
+        id: 'active-import',
+        sourceId,
+        from: epoch,
+        to: epoch + 1,
+        depth: 1,
+        phase: 'history',
+        window: 1,
+        windowTo: epoch + 1,
+        discoveryComplete: true,
+      })
+      .run(),
+  );
+  w.post('CASK', 2_000, 'Five customers', viewer, 1_000);
+  expect(w.detail(address)).toMatchObject({
+    attention: 'input',
+    checking: true,
+  });
+  await timers(100);
+  expect(w.detail(address)).toMatchObject({
+    attention: 'watch',
+    checking: false,
+    topAsk: null,
+  });
+  expect(w.todo()).toEqual({ items: [] });
+  expect(w.policyJobs()).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        type: 'attention.judge',
+        priority_class: 'live',
+        state: 'done',
+      }),
+    ]),
+  );
+  expect(
+    w.db.read(
+      (db) =>
+        db.get<{ count: number }>(sql`SELECT count(*) AS count
+    FROM jobs WHERE type='fixture.shared' AND state='running'`)?.count,
+    ),
+  ).toBeGreaterThan(0);
 });

@@ -643,7 +643,11 @@ job and foreground replay reconcile generated work from that suffix. The separat
   `policy/combine.test.ts` permutes generated rules, signals, and evidence while keeping the
   canonical policy order fixed for headline and why comparisons.
 - `judgments.ts` owns the writer observer, `attention.judge`, the background sweep, and
-  `attention.unstructured`. Migration 0023 holds viewer policy assignments, judgments, model
+  `attention.unstructured`. The `.background` variants carry sweep, import, and derived inputs;
+  reply-check transitions use the live judge. A topic-view withdrawal is not an Attention
+  withdrawal, and edited witnesses scrub stale why without discarding paid decisions.
+  Credential probe failures park dispatch without advancing the policy route generation.
+  Migration 0023 holds viewer policy assignments, judgments, model
   results, their reverse support, and a durable route/version sweep cursor. The judgment row backs
   rule-origin personal Properties reads. `effective.ts` is the future correction/suppression seam;
   `todo.ts` selects effective input and uses the admitted ask rank/oldest date.

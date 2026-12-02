@@ -68,6 +68,7 @@ export type BeginCall = { request: DispatchIdentity; observed: Observed };
 type Unusable =
   | { status: 'withdrawn'; missing?: Missing }
   | { status: 'recheck' }
+  | { status: 'credential-unavailable' }
   | { status: 'restricted' }
   | { status: 'blocked'; reason: string }
   | { status: 'stopped' };
@@ -410,6 +411,8 @@ export class AiJobs {
         rechecks++;
         continue;
       }
+      if (response.status === 'credential-unavailable')
+        return { kind: 'deferred', until: Date.now() + 1_000 } as const;
       if (response.status === 'blocked')
         return { kind: 'blocked', reason: response.reason } as const;
       if (response.status === 'stopped') throw new Error('AI claim stopped');

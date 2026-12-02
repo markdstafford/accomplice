@@ -147,11 +147,7 @@ export interface TopicOptions {
     | { kind: 'result'; value: Judgments; provenance: ModelDetails }
   >;
   embeddings?: Embeddings;
-  onMembershipChanged?: (
-    tx: DatabaseTransaction,
-    address: string,
-    withdrawal: boolean,
-  ) => void;
+  onMembershipChanged?: (tx: DatabaseTransaction, address: string) => void;
 }
 
 export class Topics implements ConversationProjectionObserver {
@@ -234,7 +230,6 @@ export class Topics implements ConversationProjectionObserver {
           for (const { address } of page) {
             this.vectors?.rowChanged(tx, address, false, true);
             this.membership.publish(tx, viewer, address, live);
-            this.options.onMembershipChanged?.(tx, address, false);
             this.#enqueueIfDue(tx, live, address, roster);
           }
           if (page.length === tuning.pageSize)
@@ -782,6 +777,16 @@ export class Topics implements ConversationProjectionObserver {
 
   #evaluated(tx: DatabaseTransaction, address: string, evaluated: Evaluation) {
     const { born, roster, fingerprint } = evaluated;
+    const previous = tx.db
+      .select()
+      .from(evaluations)
+      .where(
+        and(
+          eq(evaluations.viewer, this.viewer),
+          eq(evaluations.address, address),
+        ),
+      )
+      .get();
     const row = { viewer: this.viewer, address, born, roster, fingerprint };
     tx.db
       .insert(evaluations)
@@ -791,6 +796,9 @@ export class Topics implements ConversationProjectionObserver {
         set: row,
       })
       .run();
+    // An admitted empty topic set can become known without a membership event.
+    if (previous?.born !== born || previous.roster !== roster)
+      this.options.onMembershipChanged?.(tx, address);
   }
 
   #candidates(db: ReadDatabase, view: string) {
@@ -1060,7 +1068,6 @@ export class Topics implements ConversationProjectionObserver {
         saveBasis(tx, row);
       }
       this.membership.publish(tx, this.viewer, data.address, snapshot.live);
-      this.options.onMembershipChanged?.(tx, data.address, false);
     });
   }
 }

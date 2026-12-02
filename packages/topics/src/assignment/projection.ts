@@ -40,11 +40,7 @@ export class Membership {
   constructor(
     private p: Properties,
     private catalog: TopicCatalog,
-    private onChanged?: (
-      tx: DatabaseTransaction,
-      row: string,
-      withdrawal: boolean,
-    ) => void,
+    private onChanged?: (tx: DatabaseTransaction, row: string) => void,
   ) {}
 
   decisions(
@@ -195,8 +191,9 @@ export class Membership {
       address,
       current ? current.mappedBases : [],
     );
+    let changed = false;
     const event = (topicId: string, kind: string, withdrawal: boolean) => {
-      this.onChanged?.(tx, address, withdrawal);
+      changed = true;
       tx.recordChange({
         kind,
         subjectKind: 'topic',
@@ -217,7 +214,12 @@ export class Membership {
       const digest = createHash('sha256')
         .update(
           JSON.stringify(
-            [decision, effectiveWeight, relationship],
+            [
+              decision,
+              effectiveWeight,
+              relationship,
+              ...(decision.belongs ? [topic.name, topic.description] : []),
+            ],
             (key, value) => (key === 'at' ? undefined : value),
           ),
         )
@@ -275,6 +277,7 @@ export class Membership {
         )
         .run();
     }
+    if (changed || mappingChanged) this.onChanged?.(tx, address);
     return mappingChanged;
   }
 

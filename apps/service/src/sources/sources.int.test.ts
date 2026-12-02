@@ -4848,6 +4848,8 @@ async function outcomeWalkthrough(
       const restarted = await startClient();
       return {
         client: generatedFixtureSdk(restarted),
+        advanceWork: (ms: number) =>
+          restarted.database.advanceConversationFixtureClock(ms),
         signals: (address: string) => signals(address, restarted.database),
       };
     },
@@ -6895,7 +6897,7 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
       'late attention model result is rejected',
       () =>
         w.rows(
-          "SELECT a.id FROM job_attempts a JOIN jobs j ON j.id=a.job_id WHERE j.type='attention.unstructured' AND a.outcome='rejected-access'",
+          "SELECT a.id FROM job_attempts a JOIN jobs j ON j.id=a.job_id WHERE j.type IN ('attention.unstructured', 'attention.unstructured.background') AND a.outcome='rejected-access'",
         ).length || undefined,
     );
     expect(w.rows('SELECT 1 FROM attention_unstructured_results')).toEqual([]);
@@ -7130,7 +7132,7 @@ test('setup loss removes just model effects; restoration admits no old decisions
     await w.advanceWork(5_200);
     await w.wait('setup blocks policy jobs without spending attempts', () => {
       const parked = w.rows<{ attempts: number }>(
-        "SELECT attempts FROM jobs WHERE type = 'attention.unstructured' AND state = 'blocked' AND blocked_reason = 'needs-setup:route:attention'",
+        "SELECT attempts FROM jobs WHERE type IN ('attention.unstructured', 'attention.unstructured.background') AND state = 'blocked' AND blocked_reason = 'needs-setup:route:attention'",
       );
       return (
         (parked.length === 2 &&
@@ -8496,3 +8498,184 @@ test('Launch keeps its manual choice, carries a merged mapping, and accepts a ne
       { topicId: launch.id, effectiveWeight: 'low', relationship: [] },
     ]);
 }, 30_000);
+
+test('unmapping a topic while checking retains To do without buying another policy decision', async () => {
+  const held = Promise.withResolvers<void>();
+  let checking = false;
+  let policyCalls = 0;
+  const w = await outcomeWalkthrough(
+    (turn) => (turn.kind === 'pair' ? pairAnswer(turn, 'neither') : undefined),
+    undefined,
+    undefined,
+    groupingViewer,
+    (turn) => ({
+      judgments: turn.topics.map(({ id }) => ({
+        topicId: id,
+        belongs: false,
+        reason: 'Only an explicit mapping assigns this topic',
+        supportingMessageIds: [],
+      })),
+    }),
+    [],
+    async (turn) => {
+      if (turn.triggeringReply) {
+        checking = true;
+        await held.promise;
+        return {
+          decisions: turn.prior
+            .filter(({ status }) => status === 'outstanding')
+            .map(({ id }) => ({ status: 'kept', askId: id })),
+        };
+      }
+      const intro = turn.messages.find(
+        ({ text }) => text === 'Choose a rollout size',
+      );
+      return {
+        outstanding: intro?.author
+          ? [
+              {
+                kind: 'decision',
+                askerId: intro.author,
+                introducingMessageId: intro.id,
+                supportingMessageIds: [intro.id],
+                text: 'Choose a rollout size',
+                existingAskId: turn.prior[0]?.id ?? null,
+              },
+            ]
+          : [],
+        handled: [],
+      };
+    },
+    undefined,
+    (turn) => {
+      policyCalls++;
+      return {
+        decisions: turn.rules.flatMap(({ id, askIds }) =>
+          askIds.map((askId) => ({
+            ruleId: id,
+            askId,
+            matched: id === 'owned-decision' && askId !== null,
+            messageIds: turn.messages[0] ? [turn.messages[0].id] : [],
+          })),
+        ),
+      };
+    },
+  );
+  try {
+    await w.places([['CROLLOUT', 'channel']]);
+    await w.send({
+      accounts: [w.account(groupingViewer), w.account('UENGINEER')],
+    });
+    const project = await w.client.createTopic({
+      body: { name: 'Rollout', relationship: ['owner'] },
+    });
+    const places = await w.client.listTopicMappingOptions({
+      query: { kind: 'slack-channel' },
+    });
+    const target = places.options.find(
+      ({ label }) => label === 'CROLLOUT',
+    )!.target;
+    const mapping = await w.client.addTopicMapping({
+      params: { topicId: project.id },
+      body: { revision: project.revision, target },
+    });
+    const root = w.post('CROLLOUT', 1000, 'Choose a rollout size', {
+      author: 'UENGINEER',
+    });
+    const [rootId] = await w.send({ messages: [root] });
+    const itemId = 'r-' + (await w.address(rootId!));
+    const params = { id: itemId };
+    const read = () => w.client.getItemAttention({ params });
+    const readWhenAvailable = async () => {
+      try {
+        return await read();
+      } catch (error) {
+        // A worker commit can race the REST projection's access permit.
+        if (error instanceof ApiError && error.code === 'storage_unavailable')
+          return undefined;
+        throw error;
+      }
+    };
+    await w.advanceWork(5_200);
+    await w.wait(
+      'rollout ask admitted',
+      async () => (await readWhenAvailable())?.topAsk ?? undefined,
+    );
+    await w.advanceWork(5_200);
+    await w.wait('owned rollout has a settled policy result', async () => {
+      const detail = await readWhenAvailable();
+      return detail?.state === 'set' && detail.attention === 'input'
+        ? detail
+        : undefined;
+    });
+    const count = policyCalls;
+    const stored = () =>
+      w.rows(
+        'SELECT * FROM attention_unstructured_results WHERE item_id = ?',
+        itemId,
+      );
+    const before = stored();
+    expect(before).toHaveLength(1);
+    await w.send({
+      messages: [
+        w.post('CROLLOUT', 2_000, 'What date?', {
+          author: groupingViewer,
+          parent: root,
+        }),
+      ],
+    });
+    await w.wait('reply check entered provider', () => checking || undefined);
+
+    await w.client.deleteTopicMapping({
+      params: { topicId: project.id, mappingId: mapping.mapping.id },
+      body: { revision: mapping.revision },
+    });
+    await w.advanceWork(8_000);
+    expect(await read()).toMatchObject({
+      checking: true,
+      attention: 'input',
+      headline: 'Your decision on something you own',
+    });
+    expect((await w.client.getAttentionTodo()).items).toMatchObject([
+      { itemId, checking: true },
+    ]);
+    expect(stored()).toEqual(before);
+    expect(policyCalls).toBe(count);
+
+    held.resolve();
+    await w.wait(
+      'formal judgment uses the new topic membership after checking',
+      async () => {
+        const detail = await readWhenAvailable();
+        return detail &&
+          detail.state !== 'pending' &&
+          !detail.checking &&
+          detail.attention === 'watch'
+          ? detail
+          : undefined;
+      },
+    );
+    await w.advanceWork(5_200);
+    const refreshed = await w.wait(
+      'model settles on the new inputs',
+      async () => {
+        const detail = await readWhenAvailable();
+        return detail?.state === 'set' &&
+          detail.why.model.every(({ state }) => state === 'ready')
+          ? detail
+          : undefined;
+      },
+    );
+    const afterCalls = policyCalls;
+    const afterModel = stored();
+    const restarted = await w.restart();
+    await restarted.advanceWork(40_000);
+    expect(await restarted.client.getItemAttention({ params })).toEqual(
+      refreshed,
+    );
+    expect(stored()).toEqual(afterModel);
+    expect(policyCalls).toBe(afterCalls);
+  } finally {
+    held.resolve();
+  }
+}, 35_000);

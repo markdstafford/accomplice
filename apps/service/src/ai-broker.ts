@@ -10,6 +10,7 @@ import type {
   CallPort,
   DispatchIdentity,
 } from './ai-jobs.js';
+import { StorageUnavailable } from './database-client.js';
 import type { ManagedSecrets } from './managed-secrets.js';
 
 export interface DispatchDatabase {
@@ -41,7 +42,7 @@ export function safeBody(
 
 export function broker(
   database: DispatchDatabase,
-  secrets: ManagedSecrets,
+  secrets: Pick<ManagedSecrets, 'readAi'>,
   fetchPort?: AiFetch,
 ): CallPort {
   return async (request, signal) => {
@@ -53,7 +54,14 @@ export function broker(
     if (inspected.status !== 'inspect') return inspected;
     const { revision, endpointVersion, credential, nativeSchema } =
       inspected.value;
-    const key = credential ? await secrets.readAi(credential.secretRef) : null;
+    let key: string | null;
+    try {
+      key = credential ? await secrets.readAi(credential.secretRef) : null;
+    } catch (error) {
+      if (!(error instanceof StorageUnavailable)) throw error;
+      // Unknown presence is not a missing secret. Defer before reserving a call.
+      return { status: 'credential-unavailable' };
+    }
     if (signal.aborted) return { status: 'stopped' };
     const observed = {
       endpointVersion,

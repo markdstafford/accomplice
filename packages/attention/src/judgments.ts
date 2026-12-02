@@ -3,7 +3,9 @@ import { and, eq, inArray } from 'drizzle-orm';
 import {
   attentionRulesRecipe,
   blockedRoute,
-  dispatchTarget,
+  findPin,
+  isPendingModel,
+  snapshot,
   resolveTask,
 } from '@accomplice/ai';
 import {
@@ -87,6 +89,7 @@ import { judgmentTiming } from './tuning.js';
 const judge = 'attention.judge';
 const bulk = 'attention.judge.background';
 const model = 'attention.unstructured';
+const bulkModel = 'attention.unstructured.background';
 const sweep = 'attention.sweep';
 const event = 'attention.judgment.changed';
 const payload = z.strictObject({
@@ -117,17 +120,36 @@ const getModel = (db: ReadDatabase, viewer: string, itemId: string) =>
 const getRefresh = (db: ReadDatabase, viewer: string) =>
   db.select().from(refresh).where(refreshScope(viewer)).get();
 
-function routeIdentity(db: ReadDatabase) {
-  const route = resolveTask(db, task);
-  if (route.status !== 'ready') return 'needs-setup';
-  const target = dispatchTarget(db, route.revision);
-  return target.kind === 'remote'
-    ? digest([
-        route.revision.id,
-        target.endpoint.version,
-        target.credential?.version ?? null,
-      ])
-    : 'needs-setup';
+// Configuration and confirmed missing setup fence results. Probe health
+// (including a temporarily unreadable Keychain slot) only gates dispatch.
+function policyRoute(db: ReadDatabase) {
+  const configuration = snapshot(db);
+  const profile = configuration.routes.find(
+    (route) => route.task === task,
+  )?.profileId;
+  const revision = configuration.revisions.find(
+    (row) => row.profileId === profile,
+  );
+  const endpoint = configuration.endpoints.find(
+    (row) => row.id === revision?.endpointId,
+  );
+  const credential = configuration.credentials.find(
+    (row) => row.id === endpoint?.credentialId,
+  );
+  const setup =
+    !revision ||
+    revision.target.kind !== 'remote' ||
+    isPendingModel(revision.model) ||
+    !endpoint ||
+    (!endpoint.allowInsecureLoopback &&
+      (!credential ||
+        (!credential.keyPresent && credential.status !== 'invalid')));
+  return {
+    setup,
+    identity: setup
+      ? 'needs-setup'
+      : digest([revision?.id, endpoint?.version, credential?.version ?? null]),
+  };
 }
 
 const askStamp = (value: ConversationAsks) => ({
@@ -231,16 +253,14 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         },
       );
     }
-    for (const name of ['asks', 'asksChecking', 'title', 'summary']) {
+    for (const name of ['asks', 'asksChecking']) {
       properties.onValueChanged('conversation', name, (tx, { itemId }) => {
         const binding = currentConversationBinding(tx.db);
         if (!binding || !itemId.startsWith('r-')) return;
         const address = itemId.slice(2);
-        this.#queue(tx, address, true, name === 'asksChecking');
-        if (name === 'asks' || name === 'asksChecking')
-          this.database.beforeCommit(tx, () =>
-            this.#askChanged(tx, binding, address),
-          );
+        this.database.beforeCommit(tx, () =>
+          this.#askChanged(tx, binding, address, name === 'asksChecking'),
+        );
       });
     }
     for (const type of [judge, bulk])
@@ -272,21 +292,24 @@ export class AttentionJudgments implements ConversationProjectionObserver {
                 job.job.lastTriggerSeq,
                 acceptedAt,
                 reply,
+                type === judge,
               ),
           );
         },
       });
-    jobs.defineJobType({
-      type: model,
-      payload,
-      keyFor: ({ address }) => jobKey(model, address),
-      debounceMs: judgmentTiming.debounceMs,
-      maxWaitMs: judgmentTiming.maxWaitMs,
-      priorityClass: 'user-visible',
-      retry,
-      onLeaseExpired: 'reclaim',
-      handler: (job, { address }) => this.#unstructured(job, address),
-    });
+    for (const type of [model, bulkModel])
+      jobs.defineJobType({
+        type,
+        payload,
+        keyFor: ({ address }) => jobKey(type, address),
+        debounceMs: judgmentTiming.debounceMs,
+        maxWaitMs: judgmentTiming.maxWaitMs,
+        priorityClass: type === model ? 'user-visible' : 'background',
+        retry,
+        onLeaseExpired: 'reclaim',
+        handler: (job, { address }) =>
+          this.#unstructured(job, address, type === model),
+      });
     jobs.defineJobType({
       type: sweep,
       payload: z.strictObject({ viewer: z.string() }),
@@ -352,6 +375,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     tx: DatabaseTransaction,
     binding: ConversationBinding,
     address: string,
+    checkMarker: boolean,
   ) {
     if (!currentConversationRow(tx.db, binding, address)) return;
     const itemId = rowItemId(address);
@@ -364,6 +388,8 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       prior.fingerprint === current.fingerprint
     )
       return;
+    const reply = checkMarker || !!(prior?.checking || current.checking);
+    this.#queue(tx, address, reply, reply);
     this.jobs.unblock(tx, checkingHold(address));
     if (row?.manifest) {
       tx.db
@@ -547,7 +573,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     const binding = currentConversationBinding(tx.db);
     if (!binding) return;
     const viewer = binding.viewer;
-    const identity = routeIdentity(tx.db);
+    const { identity } = policyRoute(tx.db);
     const prior = getRefresh(tx.db, viewer);
     const assignment = tx.db
       .select()
@@ -616,7 +642,11 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       this.#withdraw(tx, binding.viewer, rowItemId(address), false);
     for (const address of changes.changed)
       if (!changes.retired.has(address))
-        this.#queue(tx, address, !changes.deferRefresh);
+        this.#queue(
+          tx,
+          address,
+          !changes.deferRefresh && !changes.placeMetadataOnly?.has(address),
+        );
   }
 
   admitNewMessages() {}
@@ -655,11 +685,8 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     return true;
   }
 
-  inputsChanged(tx: DatabaseTransaction, address: string, withdrawal = false) {
-    const binding = currentConversationBinding(tx.db);
-    if (binding && withdrawal)
-      this.#withdraw(tx, binding.viewer, rowItemId(address), false);
-    this.#queue(tx, address);
+  inputsChanged(tx: DatabaseTransaction, address: string) {
+    this.#queue(tx, address, false);
   }
 
   materialChanged(tx: DatabaseTransaction, ref: string) {
@@ -680,31 +707,47 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         messageId || ref.startsWith('source-activity:')
           ? getJudgment(tx.db, binding.viewer, itemId)
           : undefined;
+      let changedWitness = false;
       if (messageId) {
         const witness = prior?.manifest?.citations?.[messageId];
         if (witness) {
           const current = currentConversationMessage(tx.db, binding, messageId);
-          if (
+          changedWitness =
             !current ||
             current.deleted ||
-            messageWitness(current, witness.sensitivity) !== witness.digest
-          )
-            this.#withdraw(tx, binding.viewer, itemId, false);
+            messageWitness(current, witness.sensitivity) !== witness.digest;
         }
-      } else if (
-        prior?.why?.matches.some(({ evidence }) =>
-          evidence.some(
-            (entry) =>
-              entry.kind === 'activity' &&
-              ref === 'source-activity:' + entry.id,
-          ),
-        ) &&
-        prior.manifest?.support.find((edge) => edge.materialRef === ref)
-          ?.observedVersion !== this.properties.materialVersion(tx.db, ref)
-      ) {
-        this.#withdraw(tx, binding.viewer, itemId, false);
+      } else if (ref.startsWith('source-activity:')) {
+        changedWitness =
+          prior?.manifest?.support.find((edge) => edge.materialRef === ref)
+            ?.observedVersion !== this.properties.materialVersion(tx.db, ref);
       }
-      this.#queue(tx, itemId.slice(2));
+      if (changedWitness && prior?.why) {
+        const matches = prior.why.matches.filter(
+          ({ evidence }) =>
+            !evidence.some(
+              (entry) =>
+                (entry.kind === 'message' && entry.id === messageId) ||
+                (entry.kind === 'activity' &&
+                  ref === 'source-activity:' + entry.id),
+            ),
+        );
+        if (matches.length !== prior.why.matches.length) {
+          // The result is still authorized. Hide an outdated witness immediately
+          // without clearing the held value or discarding the paid model result.
+          tx.db
+            .update(judgments)
+            .set({
+              why: { ...prior.why, matches },
+              state: 'stale',
+              revision: prior.revision + 1,
+            })
+            .where(judgmentScope(binding.viewer, itemId))
+            .run();
+          this.#change(tx, itemId);
+        }
+      }
+      this.#queue(tx, itemId.slice(2), false);
     }
   }
 
@@ -794,13 +837,25 @@ export class AttentionJudgments implements ConversationProjectionObserver {
           : min;
   }
 
-  #modelQueue(tx: DatabaseTransaction, address: string, priority: number) {
-    const key = jobKey(model, address);
+  #modelQueue(
+    tx: DatabaseTransaction,
+    address: string,
+    priority: number,
+    live: boolean,
+    supersedesRoute = false,
+  ) {
+    const type = live ? model : bulkModel;
+    const key = jobKey(type, address);
+    const other = jobKey(live ? bulkModel : model, address);
     const seen = this.#requested.get(tx) ?? new Set<string>();
     if (seen.has(key)) return;
+    if (live || supersedesRoute) this.jobs.retireUnclaimed(tx, other);
+    // Within one route generation an in-flight call owns any refresh. A new
+    // generation must create its own obligation: the old attempt cannot commit.
+    if (!supersedesRoute && this.jobs.hasObligation(tx, other)) return;
     seen.add(key);
     this.#requested.set(tx, seen);
-    this.jobs.enqueue(tx, { type: model, key, payload: { address }, priority });
+    this.jobs.enqueue(tx, { type, key, payload: { address }, priority });
   }
 
   #judge(
@@ -809,6 +864,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     trigger: number,
     acceptedAt: number,
     reply: boolean,
+    live: boolean,
   ) {
     const current = this.#capture(tx, address);
     if (!current || current.signals.checking) return;
@@ -818,7 +874,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       topology,
       signals,
     } = current;
-    const route = routeIdentity(tx.db);
+    const { identity: route, setup } = policyRoute(tx.db);
     const routeGeneration = getRefresh(tx.db, viewer)?.routeGeneration ?? 0;
     const input = recipeInput(defaultPolicy, signals);
     const recipe = fingerprint(
@@ -829,7 +885,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     const prior = getJudgment(tx.db, viewer, itemId);
     const result = getModel(tx.db, viewer, itemId);
     const usable =
-      route !== 'needs-setup' &&
+      !setup &&
       result &&
       result.policyVersion === defaultPolicy.version &&
       result.recipeVersion === recipeVersion &&
@@ -864,12 +920,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       checking: false,
       model: input.rules.map(({ id }) => ({
         ruleId: id,
-        state:
-          route === 'needs-setup'
-            ? 'waiting for AI setup'
-            : settled
-              ? 'ready'
-              : 'checking',
+        state: setup ? 'waiting for AI setup' : settled ? 'ready' : 'checking',
       })),
     });
     const citationSensitivity = new Map<string, WitnessSensitivity>();
@@ -955,35 +1006,61 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       this.#change(tx, itemId);
       this.#observe(
         tx,
-        route === 'needs-setup' ? 'formal-setup' : 'formal-published',
+        setup ? 'formal-setup' : 'formal-published',
         this.options.now() - acceptedAt,
       );
     }
     if (
       !settled &&
-      (route === 'needs-setup' || signals.asks !== null) &&
+      (setup || signals.asks !== null) &&
       prior?.manifest?.semantic !== recipe
     )
-      this.#modelQueue(tx, address, this.#priority(combined, reply));
+      this.#modelQueue(
+        tx,
+        address,
+        this.#priority(combined, reply),
+        live,
+        !prior?.manifest ||
+          prior.routeGeneration !== routeGeneration ||
+          prior.policyVersion !== defaultPolicy.version,
+      );
   }
 
-  async #unstructured(job: JobContext, address: string) {
+  async #unstructured(job: JobContext, address: string, live: boolean) {
     const current = this.database.transaction((tx) => {
       if (!this.jobs.ownsAttempt(tx, job.job)) return;
-      if (currentConversationHistoryImport(tx.db)) return { hold: historyHold };
+      if (!live && currentConversationHistoryImport(tx.db))
+        return { hold: historyHold };
       const snapshot = this.#capture(tx, address);
       if (!snapshot) return;
       if (snapshot.signals.checking) return { hold: checkingHold(address) };
       if (!snapshot.binding.dispatchAllowed(tx.db))
         return { hold: hold(snapshot.binding.sourceId) };
-      const route = routeIdentity(tx.db);
-      if (route === 'needs-setup') return { hold: blockedRoute(task) };
+      const generation =
+        getRefresh(tx.db, snapshot.binding.viewer)?.routeGeneration ?? 0;
+      const judgment = getJudgment(
+        tx.db,
+        snapshot.binding.viewer,
+        snapshot.itemId,
+      );
+      // An unblock may wake a previous lane before the readiness sweep gets
+      // here. Formal recomputation owns the first request for the new route.
+      if (
+        judgment?.routeGeneration !== generation ||
+        judgment.policyVersion !== defaultPolicy.version
+      )
+        return;
+      const { identity: route, setup } = policyRoute(tx.db);
+      const selected = resolveTask(tx.db, task);
+      if (setup || selected.status !== 'ready')
+        return { hold: blockedRoute(task) };
+      const pin = findPin(tx.db, job.job);
+      if (pin && pin.revisionId !== selected.revision.id)
+        return { reselect: true as const };
       // All ask rules require admitted asks, and neither absence-based item
       // rule can be used while that upstream projection is unknown.
       if (snapshot.signals.asks === null)
         return { hold: checkingHold(address) };
-      const generation =
-        getRefresh(tx.db, snapshot.binding.viewer)?.routeGeneration ?? 0;
       const input = recipeInput(defaultPolicy, snapshot.signals);
       const recipe = fingerprint(
         defaultPolicy,
@@ -1004,20 +1081,23 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         return;
       return { ...snapshot, input, recipe, route, generation };
     });
-    if (!current) {
+    if (!current || 'reselect' in current) {
       job.commitIfCurrent(
         {
           accessIntact: () => true,
           notSuperseded: () => true,
           inputsUnchanged: () => true,
         },
-        () => {},
+        () => (current ? continueWith({ address }) : undefined),
       );
       return;
     }
     if ('hold' in current) {
       this.options.onOutcome?.(
-        current.hold === blockedRoute(task) ? 'model-setup' : 'model-held',
+        current.hold === blockedRoute(task) &&
+          this.database.read((db) => policyRoute(db).setup)
+          ? 'model-setup'
+          : 'model-held',
       );
       return blocked(current.hold);
     }
@@ -1040,7 +1120,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
           lastKnown: true,
         }),
       notSuperseded: (db) =>
-        routeIdentity(db) === route &&
+        policyRoute(db).identity === route &&
         getRefresh(db, binding.viewer)?.routeGeneration === generation &&
         (getModel(db, binding.viewer, itemId)?.acceptedSequence ?? -1) <=
           job.job.lastTriggerSeq,
@@ -1049,7 +1129,8 @@ export class AttentionJudgments implements ConversationProjectionObserver {
           recipe && this.properties.materialSnapshotCurrent(db, recipeSupport),
       dispatchBlock: (db) => {
         if (!binding.dispatchAllowed(db)) return hold(binding.sourceId);
-        if (currentConversationHistoryImport(db)) return historyHold;
+        if (!live && currentConversationHistoryImport(db)) return historyHold;
+        if (resolveTask(db, task).status !== 'ready') return blockedRoute(task);
         const marker = this.properties.readValue(
           db,
           { itemKind: 'conversation', itemId },
@@ -1130,9 +1211,9 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         })
         .run();
       this.#basis(tx, binding.viewer, itemId, 'model', recipeSupport);
-      this.#queue(tx, address);
+      this.#queue(tx, address, live);
       if (!exact)
-        this.#modelQueue(tx, address, this.jobs.tuning.minBasePriority);
+        this.#modelQueue(tx, address, this.jobs.tuning.minBasePriority, live);
     });
     this.options.onOutcome?.(published);
   }

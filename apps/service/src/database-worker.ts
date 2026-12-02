@@ -369,8 +369,8 @@ function start({
     const topics = (personalTopics = new Topics(db, properties, jobs, {
       embeddings,
       viewer: 'local',
-      onMembershipChanged: (tx, address, withdrawal) =>
-        policyJudgments?.inputsChanged(tx, address, withdrawal),
+      onMembershipChanged: (tx, address) =>
+        policyJudgments?.inputsChanged(tx, address),
       now: fixtureClock?.clock.now ?? Date.now,
       person: (snapshot, id) => participants.visiblePerson(snapshot, id),
       author: (snapshot, author, viewer) =>

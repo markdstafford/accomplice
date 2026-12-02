@@ -19,6 +19,28 @@ builds, or have the owner approve a baseline change and verify the actual minimu
 The signed image, Metal smoke, cache hit after successful staging, and owner acceptance are
 not yet proven.
 
+### Baseline decision needed
+
+Round 2 rechecked the locked inputs on arm64. The uncached bundle build still rejects
+Node at 13.5 and both sqlite-vec and the Metal payload at 14.0, so `mac:package`
+stops at its `service:bundle` prerequisite. The same audit accepts an arm64 test
+executable linked for 13.0 and rejects one linked for 14.0. The other locally
+available Node (24.22.3) also reports 13.5 and does not match the workspace pin.
+No verified Ventura-compatible set was available; this workspace could not reach
+Node's release host, npm, or GitHub to obtain alternatives.
+
+Bring **Apple silicon on macOS 14.0 (Sonoma)** back to spec review as the candidate
+minimum. It is the first OS version that meets all three declared floors, not proof
+that the full app runs on 14.0. The tradeoff is dropping Ventura rather than taking
+on custom runtime and native builds. If Ventura remains required, use verified compatible
+pins or source builds for all three payloads and prove them on Ventura.
+
+Until the spec approves a different floor, keep the Tauri minimum and Mach-O gate at
+13.0. After approval, rerun `service:bundle`, demonstrate cache reuse and a runtime-pin
+rebuild, and run `mac:package` and the signed arm64 smoke. On the approved minimum OS,
+verify the Metal backend and the installed app; a pass on a newer macOS host does not
+establish minimum-OS support.
+
 Use the official arm64 Node distribution with its matching headers and npm-managed node-gyp; a
 version match alone is not verification. Verify the upstream archive against Node's signed
 release checksums before updating the binary digest in `tools/mac/node-darwin-arm64.json`.

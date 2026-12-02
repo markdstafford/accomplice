@@ -19,16 +19,18 @@ const groups = ['Navigate', 'Item actions', 'App', 'Fixed controls'] as const;
 export function ShortcutGroups({
   render,
   filter,
+  heading,
 }: {
   render: (id: ShortcutId) => React.ReactNode;
   filter?: (id: ShortcutId) => boolean;
+  heading?: 'h2' | 'h3';
 }) {
   return groups.map((group) => {
     const ids = shortcutIds.filter(
       (id) => shortcutAction(id).group === group && (!filter || filter(id)),
     );
     return ids.length > 0 ? (
-      <ShortcutGroup key={group} title={group}>
+      <ShortcutGroup key={group} title={group} {...(heading && { heading })}>
         {ids.map(render)}
       </ShortcutGroup>
     ) : null;
@@ -87,6 +89,7 @@ export function ShortcutList({
   return (
     <>
       <TextField
+        layout="stacked"
         label="Search shortcuts"
         ref={search}
         value={query}
@@ -95,6 +98,7 @@ export function ShortcutList({
       {shortcutIds.some(matches) ? (
         <ShortcutGroups
           filter={matches}
+          heading="h3"
           render={(id) => (
             <ShortcutRow
               label={shortcutAction(id).label}

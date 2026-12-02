@@ -123,14 +123,12 @@ export function KeyboardSettings({
         </p>
       )}
       <ShortcutControls>
-        {Object.keys(value).length > 0 && (
-          <Button
-            disabled={!editing}
-            onClick={(event) => confirm({ id: 'all' }, event.currentTarget)}
-          >
-            Reset all
-          </Button>
-        )}
+        <Button
+          disabled={!editing || Object.keys(value).length === 0}
+          onClick={(event) => confirm({ id: 'all' }, event.currentTarget)}
+        >
+          Reset all
+        </Button>
         <FieldNote feedback={feedback('all')} />
       </ShortcutControls>
       <ShortcutGroups
@@ -144,6 +142,22 @@ export function KeyboardSettings({
               changed={changed}
               detail={bindingDetail(id, changed)}
               key={id}
+              editor
+              reset={
+                changed && (
+                  <Button
+                    variant="ghost"
+                    disabled={!editing}
+                    aria-label={'Reset ' + action.label}
+                    onClick={(event) => confirm(reset(id), event.currentTarget)}
+                  >
+                    Reset
+                  </Button>
+                )
+              }
+              feedback={
+                isEditableShortcut(id) && <FieldNote feedback={feedback(id)} />
+              }
             >
               {isEditableShortcut(id) ? (
                 <Button
@@ -165,17 +179,6 @@ export function KeyboardSettings({
               ) : (
                 <Binding value={value} id={id} />
               )}
-              {changed && (
-                <Button
-                  variant="ghost"
-                  disabled={!editing}
-                  aria-label={'Reset ' + action.label}
-                  onClick={(event) => confirm(reset(id), event.currentTarget)}
-                >
-                  Reset
-                </Button>
-              )}
-              {isEditableShortcut(id) && <FieldNote feedback={feedback(id)} />}
             </ShortcutRow>
           );
         }}

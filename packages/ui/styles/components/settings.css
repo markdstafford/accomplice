@@ -276,24 +276,30 @@
 }
 
 .ac-ui-shortcut-group {
+  container-type: inline-size;
   display: grid;
+  justify-self: stretch;
+  min-inline-size: 0;
   gap: var(--spacing-ui-1);
   margin-block: var(--spacing-ui-3);
 }
-.ac-ui-shortcut-group > h2 {
+.ac-ui-shortcut-heading {
   margin: 0;
   font-size: var(--text-ui-heading);
   font-weight: var(--font-weight-ui-semibold);
 }
 .ac-ui-shortcut-row {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   align-items: center;
-  justify-content: space-between;
-  margin-inline: calc(-1 * var(--spacing-ui-2));
-  padding: var(--spacing-ui-1) var(--spacing-ui-2);
   gap: var(--spacing-ui-2);
+  padding-block: var(--spacing-ui-1);
   border-radius: var(--radius-ui-panel);
+}
+.ac-ui-shortcut-row[data-editor] {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 5em 9em;
+  margin-inline: calc(-1 * var(--spacing-ui-2));
+  padding-inline: var(--spacing-ui-2);
 }
 .ac-ui-shortcut-row[data-changed='true'] {
   background: var(--color-accent-tint);
@@ -301,13 +307,46 @@
 .ac-ui-shortcut-detail {
   color: var(--color-text-muted);
 }
+.ac-ui-shortcut-binding {
+  display: flex;
+  justify-content: flex-end;
+  text-align: end;
+}
+.ac-ui-shortcut-binding :is(.ac-ui-button, .ac-ui-button-label) {
+  min-inline-size: 0;
+}
+.ac-ui-shortcut-binding .ac-ui-keys {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.ac-ui-shortcut-row[data-editor] > .ac-ui-shortcut-binding:not(:has(> button)) {
+  /* Match the binding button's inset so fixed caps use the same edge. */
+  padding-inline-end: calc(var(--spacing-ui-2) + 1px);
+}
+.ac-ui-shortcut-feedback > .ac-ui-field-note {
+  flex-wrap: wrap;
+  block-size: auto;
+}
+.ac-ui-shortcut-feedback > .ac-ui-field-note[data-feedback] {
+  min-block-size: var(--ui-control-size);
+}
+@container (max-width: 560px) {
+  .ac-ui-shortcut-row[data-editor] {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) 5em;
+  }
+  .ac-ui-shortcut-feedback {
+    grid-column: 1 / -1;
+  }
+  .ac-ui-shortcut-feedback:not(:has(> .ac-ui-field-note[data-feedback])) {
+    position: absolute;
+  }
+}
 .ac-ui-shortcut-controls {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: var(--spacing-ui-2);
 }
-
 .ac-ui-shortcut-controls > .ac-ui-field-note:not([data-feedback]) {
   position: absolute;
 }

@@ -403,7 +403,8 @@ this first design as close enough to build from; expect refinement.
   menus, the shortcuts sheet, and Settings.
 - **Key cap.** 11px, 500, a 1px `color-border-strong` border with a 2px bottom edge, 4px radius.
 - **Sheet.** `?` opens a read-only dialog listing every shortcut in groups, searchable, with a button to
-  Settings.
+  Settings. Use a full-width stacked `TextField` and align the row labels and key caps to
+  its left and right edges.
 - **Rebinding.** Settings › Keyboard lists every action. Selecting a binding records a new one. A changed
   binding is tinted and has Reset, and the page has Reset all. A conflict names what already uses the key
   and changes nothing until the user chooses. Bindings are stored in the service (ADR-013).
@@ -412,7 +413,10 @@ this first design as close enough to build from; expect refinement.
   notation; keep sequence and punctuation descriptions as text. `ShortcutGroup`,
   `ShortcutRow`, and `ShortcutControls` share spacing in the sheet and Settings. Changed rows
   use `color-accent-tint` plus the text “Changed,” never color alone. The row text stays on the 16px
-  edge and the tint starts on the 8px edge.
+  edge and the tint starts on the 8px edge. Settings rows leave separate space for Reset and
+  feedback so both editable and fixed caps stay aligned. At narrow widths feedback goes
+  below its row. Reset all is disabled when the map matches shipped bindings; its space
+  remains reserved.
 - **Recorder.** Focus a stroke control to record. Remove focuses the adjacent Remove control, or
   Add alternative when that was the last one. Tab moves focus and Return activates buttons.
   Option is unsupported; keep the draft unchanged on rejection.

@@ -1448,11 +1448,12 @@ test.each(matrix)(
       await page.keyboard.press('Tab');
       expect(await saved.getByRole('status').textContent()).toBe('Saved');
       expect(await isFocused(input)).toBe(false);
-      for (const [kind, spoken] of [
-        ['key', 'E'],
-        ['combination', 'Command plus K'],
-        ['sequence', 'G then J'],
-        ['alternatives', 'J or Down arrow'],
+      for (const [kind, spoken, caps] of [
+        ['key', 'E', 1],
+        ['combination', 'Command plus K', 2],
+        ['sequence', 'G then J', 2],
+        ['alternatives', 'J or Down arrow', 2],
+        ['binding', 'Command plus G then J or Down arrow', 4],
       ]) {
         expect(
           await specimen(preview, 'keys-' + kind)
@@ -1463,8 +1464,34 @@ test.each(matrix)(
           await specimen(preview, 'keys-' + kind)
             .locator('.ac-ui-key-part[aria-hidden="true"]')
             .count(),
-        ).toBe(kind === 'key' ? 1 : 2);
+        ).toBe(caps);
       }
+      const shortcuts = specimen(preview, 'shortcut-rows');
+      expect(
+        await shortcuts.getByRole('heading', { level: 3 }).textContent(),
+      ).toBe('Sample navigation');
+      const search = shortcuts.getByRole('textbox', {
+        name: 'Search sample shortcuts',
+      });
+      expect(await search.getAttribute('type')).toBe('text');
+      const changed = shortcuts.locator(
+        '.ac-ui-shortcut-row[data-changed="true"]',
+      );
+      expect(
+        await changed.getByText('Changed · Fixed: Down arrow').count(),
+      ).toBe(1);
+      expect(
+        await changed.getByRole('button', { name: 'Reset' }).isEnabled(),
+      ).toBe(true);
+      expect(await changed.getByRole('status').textContent()).toBe('Saving…');
+      expect(
+        await shortcuts
+          .getByRole('button', { name: 'Not assigned' })
+          .isDisabled(),
+      ).toBe(true);
+      expect(
+        await shortcuts.getByText('Reserved', { exact: true }).count(),
+      ).toBe(1);
     } finally {
       await page.close();
     }

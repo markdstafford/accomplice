@@ -2,17 +2,21 @@ import { useId, type ReactNode } from 'react';
 
 export function ShortcutGroup({
   title,
+  heading: Heading = 'h2',
   children,
 }: {
   title: string;
+  heading?: 'h2' | 'h3';
   children: ReactNode;
 }) {
   const id = useId();
   return (
-    <section className="ac-ui-shortcut-group" aria-labelledby={id}>
-      <h2 id={id}>{title}</h2>
+    <div className="ac-ui-shortcut-group" role="group" aria-labelledby={id}>
+      <Heading id={id} className="ac-ui-shortcut-heading">
+        {title}
+      </Heading>
       {children}
-    </section>
+    </div>
   );
 }
 
@@ -20,20 +24,36 @@ export function ShortcutRow({
   label,
   changed,
   detail,
+  editor = false,
+  reset,
+  feedback,
   children,
 }: {
   label: string;
   changed?: boolean;
   detail: string | undefined;
+  editor?: boolean;
+  reset?: ReactNode;
+  feedback?: ReactNode;
   children: ReactNode;
 }) {
   return (
-    <div className="ac-ui-shortcut-row" data-changed={changed || undefined}>
+    <div
+      className="ac-ui-shortcut-row"
+      data-editor={editor || undefined}
+      data-changed={changed || undefined}
+    >
       <div>
         <strong>{label}</strong>
         {detail && <div className="ac-ui-shortcut-detail">{detail}</div>}
       </div>
-      <ShortcutControls>{children}</ShortcutControls>
+      <div className="ac-ui-shortcut-binding">{children}</div>
+      {editor && (
+        <>
+          <div className="ac-ui-shortcut-reset">{reset}</div>
+          <div className="ac-ui-shortcut-feedback">{feedback}</div>
+        </>
+      )}
     </div>
   );
 }

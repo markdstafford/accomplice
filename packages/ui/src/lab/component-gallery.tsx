@@ -10,6 +10,7 @@ import {
   Chip,
   ContextMenu,
   Dialog,
+  FieldNote,
   IconButton,
   Keys,
   Menu,
@@ -668,23 +669,26 @@ export function ComponentGallery({
         )}
       </div>
       <Specimen id="shortcut-rows" label="Shortcut states">
-        <ShortcutGroup title="Sample navigation">
+        <TextField layout="stacked" label="Search sample shortcuts" />
+        <ShortcutGroup title="Sample navigation" heading="h3">
           <ShortcutRow
             label="Next sample"
+            editor
             changed
             detail="Changed · Fixed: Down arrow"
+            reset={<Button variant="ghost">Reset</Button>}
+            feedback={<FieldNote feedback={{ kind: 'pending' }} />}
           >
             <Button variant="secondary" aria-label="Edit next sample">
               <Keys hint={mixed} />
             </Button>
-            <Button variant="ghost">Reset</Button>
           </ShortcutRow>
-          <ShortcutRow label="Sample settings" detail="Coming later">
+          <ShortcutRow editor label="Sample settings" detail="Coming later">
             <Button variant="secondary" disabled>
               Not assigned
             </Button>
           </ShortcutRow>
-          <ShortcutRow label="Pause samples" detail="Reserved">
+          <ShortcutRow editor label="Pause samples" detail="Reserved">
             <Keys hint={{ kind: 'key', keys: ['S'] }} />
           </ShortcutRow>
         </ShortcutGroup>

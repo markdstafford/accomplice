@@ -172,6 +172,17 @@
 .ac-ui-form-message {
   grid-column: 2;
 }
+.ac-ui-form-row[data-layout='stacked'] {
+  justify-self: stretch;
+  min-inline-size: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.ac-ui-form-row[data-layout='stacked'] > * {
+  grid-column: 1;
+}
+.ac-ui-form-row[data-layout='stacked'] > .ac-ui-saved:empty {
+  display: none;
+}
 .ac-ui-form-message,
 .ac-ui-saved {
   font-size: var(--text-ui-small);

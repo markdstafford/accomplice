@@ -414,7 +414,11 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `connection/native.ts` queues hint projections; `src-tauri/src/main.rs` owns two mutable menu
   titles with no native accelerators, and emits their clicks to `main` only.
 - `packages/ui/src/components/keys.tsx` renders mixed branches. `components/shortcuts.tsx` owns
-  the grouped rows and changed tint; look in the gallery's Key hints and Window shell specimens.
+  the grouped rows, binding edge, and reserved editor slots for Reset and feedback. The sheet uses
+  stacked `TextField` and full-width read-only rows. The gallery's `keys-binding` and
+  `shortcut-rows` specimens are listed in the independent browser inventory. The two side-by-side
+  lab previews share the specimen titles, so `ShortcutGroup` labels a group instead of creating
+  duplicate landmarks; give nested specimens a level-3 heading.
 
 ## Local embeddings
 

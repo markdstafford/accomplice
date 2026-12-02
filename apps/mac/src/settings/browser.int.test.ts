@@ -525,10 +525,35 @@ test('discovers shortcuts from the list, edits without an optimistic change, and
     );
     await page.getByText('Saved', { exact: true }).waitFor();
   };
-  const focused = async (locator: Locator) =>
-    expect(await locator.evaluate((el) => document.activeElement === el)).toBe(
-      true,
+  const focused = async (locator: Locator) => {
+    await page.waitForFunction(
+      (el) => document.activeElement === el,
+      await locator.elementHandle(),
     );
+  };
+  const settingsHeadingY = () =>
+    page
+      .getByRole('heading', { name: 'Navigate', exact: true })
+      .evaluate((el) => {
+        const scroller = el.closest('.ac-ui-settings-scroll')!;
+        return (
+          el.getBoundingClientRect().top -
+          scroller.getBoundingClientRect().top +
+          scroller.scrollTop
+        );
+      });
+  const capRight = (edit: Locator) =>
+    edit
+      .locator('kbd')
+      .evaluateAll((caps) =>
+        Math.max(...caps.map((cap) => cap.getBoundingClientRect().right)),
+      );
+  async function alignedSettingsCaps() {
+    const unchanged = await capRight(button(page, 'Edit Previous item'));
+    const changed = await capRight(next);
+    expect(Number.isFinite(changed)).toBe(true);
+    expect(Math.abs(changed - unchanged)).toBeLessThanOrEqual(1);
+  }
   const list = page.getByRole('listbox', { name: 'Scratch items' });
   const sheet = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
   const search = sheet.getByRole('textbox', { name: 'Search shortcuts' });
@@ -550,10 +575,43 @@ test('discovers shortcuts from the list, edits without an optimistic change, and
     await button(page, 'Toggle preview').click();
     await preview.waitFor();
     expect(await list.getAttribute('aria-activedescendant')).toBe(selection);
+    await page.setViewportSize({ width: 1280, height: 850 });
     await list.focus();
-    await page.keyboard.press('Shift+/');
+    // Playwright's shifted slash reports "/" on this fixture. Send the logical key.
+    await page.keyboard.press('?');
     await sheet.waitFor();
     await focused(search);
+    const sheetEdges = await sheet.evaluate((dialog) => {
+      const input = dialog.querySelector('input')!;
+      const search = input.getBoundingClientRect();
+      const label = input.labels![0]!.getBoundingClientRect();
+      const rows = Array.from(
+        dialog.querySelectorAll('.ac-ui-shortcut-row'),
+        (row) => ({
+          left: row.firstElementChild!.getBoundingClientRect().left,
+          right: Math.max(
+            ...Array.from(
+              row.querySelectorAll('kbd'),
+              (cap) => cap.getBoundingClientRect().right,
+            ),
+          ),
+        }),
+      );
+      return {
+        labelAbove: label.bottom <= search.top,
+        leftError: Math.max(
+          ...rows.map((row) => Math.abs(row.left - search.left)),
+        ),
+        rightError: Math.max(
+          ...rows.map((row) => Math.abs(row.right - search.right)),
+        ),
+        rowCount: rows.length,
+      };
+    });
+    expect(sheetEdges.rowCount).toBeGreaterThan(1);
+    expect(sheetEdges.labelAbove).toBe(true);
+    expect(sheetEdges.leftError).toBeLessThanOrEqual(1);
+    expect(sheetEdges.rightError).toBeLessThanOrEqual(1);
     await search.fill('down arrow');
     expect(await sheet.getByText('Next item', { exact: true }).count()).toBe(1);
     await search.fill('⌘');
@@ -566,12 +624,14 @@ test('discovers shortcuts from the list, edits without an optimistic change, and
       () => document.activeElement?.getAttribute('role') === 'listbox',
     );
     const before = await reads();
-    await page.keyboard.press('Shift+/');
+    await page.keyboard.press('?');
     await sheet.getByRole('button', { name: 'Keyboard settings' }).click();
     await next.waitFor();
     await focused(page.getByRole('heading', { name: 'Settings › Keyboard' }));
     expect(await reads()).toEqual(before);
     await audit(page);
+    const navigateY = await settingsHeadingY();
+    expect(await button(page, 'Reset all').isDisabled()).toBe(true);
     await next.focus();
     await page.keyboard.press('Enter');
     const recorder = page.getByRole('dialog', { name: 'Edit Next item' });
@@ -600,6 +660,20 @@ test('discovers shortcuts from the list, edits without an optimistic change, and
     await next.getByText('J or Down arrow').waitFor();
     await saved();
     await next.getByText('J or G then J or Down arrow').waitFor();
+    expect(await button(page, 'Reset all').isEnabled()).toBe(true);
+    expect(
+      Math.abs((await settingsHeadingY()) - navigateY),
+    ).toBeLessThanOrEqual(1);
+    await alignedSettingsCaps();
+    const noteRight = await page
+      .getByText('Saved', { exact: true })
+      .evaluate((el) => {
+        const row = el.closest('.ac-ui-shortcut-row')!;
+        return (
+          el.getBoundingClientRect().right - row.getBoundingClientRect().right
+        );
+      });
+    expect(noteRight).toBeLessThanOrEqual(0);
 
     await next.click();
     await recorder
@@ -629,6 +703,7 @@ test('discovers shortcuts from the list, edits without an optimistic change, and
     await saved();
     expect(await button(page, 'Edit Done').textContent()).toBe('Not assigned');
     await next.getByText('E or Down arrow').waitFor();
+    await alignedSettingsCaps();
 
     await button(page, 'Reset all').click();
     await page

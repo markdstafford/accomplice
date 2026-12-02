@@ -3277,9 +3277,16 @@ test('emitted participants refresh the directory and replay VIP corrections thro
   ).rejects.toBeInstanceOf(ApiError);
 
   ambiguous = true;
+  // Unlike the other waits, this one needs a whole fixture cycle: the cycle in
+  // flight finishes its profile steps, idles for the fixture interval, and
+  // only then reads the fields again. Each step is one background job, queued
+  // in arrival order behind the post-import catch-up (grouping, embeddings and
+  // one lifecycle evidence job per conversation). That takes about 1 s on an
+  // idle machine and 5.5 to 8 s with every core contended, so 8 s was not a
+  // hang bound. See context-agent/wiki/lifecycle.md.
   await vi.waitFor(
     async () => expect(labels(await read('Successor'))).toEqual([]),
-    { timeout: 8000 },
+    { timeout: 20_000 },
   );
   expect(
     (

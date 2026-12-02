@@ -36,6 +36,14 @@
   The exact connector reports transient holds separately, including a gate generation change
   during dispatch. Lifecycle parks that job without modifying the ledger; reopening wakes only
   parked jobs. Tombstones are terminal, and successful recovery uses CommonRecords precedence.
+- Post-import catch-up is visible to every other background job. The seed pass costs about
+  7 ms of writer time per row in 64-row transactions, and each row then gets one
+  `lifecycle.evidence` job that captures its inputs before it parks on a missing AI route.
+  Background jobs with the same base priority run in due-time order, so a multi-step job such
+  as `slack.participant-directory` re-queues behind that burst at every step. Nothing is
+  starved, but a wait on a full directory cycle right after an import takes several seconds on a
+  contended runner (5.5 to 8 s with 20 CPU hogs on 10 cores; 1.6 to 5.2 s on main before this
+  package). Smaller seed pages do not shorten it; the total writer work is what counts.
 - Run `pnpm nx run @accomplice/lifecycle:test` and
   `pnpm nx run @accomplice/lifecycle:test:integration`. The emitted writer + HTTP permit walkthrough is
   the `emitted detail uses broker evidence` and `emitted detail selector withdraws` cases in

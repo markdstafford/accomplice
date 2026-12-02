@@ -8,7 +8,15 @@ const sourceTime = z.string().regex(/^(?:0|[1-9]\d{0,12})\.\d{1,12}$/);
 export const conversationParams = z.strictObject({ address });
 export const conversationQuery = z.strictObject({
   properties: z
-    .enum(['generated', 'lifecycle', 'generated,lifecycle'])
+    .enum([
+      'generated',
+      'lifecycle',
+      'generated,lifecycle',
+      'asks',
+      'generated,asks',
+      'lifecycle,asks',
+      'generated,lifecycle,asks',
+    ])
     .optional(),
 });
 
@@ -200,6 +208,59 @@ const lifecycleProperties = {
     .optional(),
 };
 
+export const askKind = z.enum(['answer', 'decision', 'action']);
+export const askHandledReason = z.enum([
+  'answered-by-user',
+  'answered-by-other',
+  'taken-on-by-other',
+  'moot',
+]);
+export type AskKind = z.infer<typeof askKind>;
+export type AskHandledReason = z.infer<typeof askHandledReason>;
+const askFields = {
+  id: text,
+  kind: askKind,
+  asker: z.strictObject({
+    itemKind: z.literal('participant'),
+    itemId: messageId,
+  }),
+  since: time,
+  text: generatedText,
+  restored: z.boolean(),
+  mergeOrigin: z.boolean(),
+};
+export const outstandingAsk = z.strictObject({
+  ...askFields,
+  status: z.literal('outstanding'),
+});
+export const handledAsk = z.strictObject({
+  ...askFields,
+  status: z.literal('handled'),
+  handledReason: askHandledReason,
+});
+export const ask = z.discriminatedUnion('status', [outstandingAsk, handledAsk]);
+export const conversationAsks = z.discriminatedUnion('state', [
+  pending.extend({ checking: z.literal(false) }),
+  z.strictObject({
+    state: z.literal('empty'),
+    stale: z.boolean(),
+    checking: z.literal(false),
+    handled: z.array(handledAsk),
+  }),
+  z
+    .strictObject({
+      state: z.literal('set'),
+      stale: z.boolean(),
+      checking: z.boolean(),
+      value: z.array(outstandingAsk).min(1),
+      headlineAskId: text,
+      handled: z.array(handledAsk),
+    })
+    .refine(({ value, headlineAskId }) => value[0]?.id === headlineAskId),
+]);
+export type Ask = z.infer<typeof ask>;
+export type ConversationAsks = z.infer<typeof conversationAsks>;
+
 const row = z
   .strictObject({
     address,
@@ -255,8 +316,53 @@ export const conversationCombinedResponse = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('row'), row: combinedRow }),
   choices,
 ]);
+const asksProperties = { asks: conversationAsks };
+const asksRow = row.safeExtend({
+  properties: ruleProperties.extend(asksProperties),
+});
+const generatedAsksRow = row.safeExtend({
+  properties: generatedProperties.extend(asksProperties),
+});
+const lifecycleAsksRow = row.safeExtend({
+  properties: ruleProperties.extend(lifecycleProperties).extend(asksProperties),
+});
+const combinedAsksRow = row.safeExtend({
+  properties: generatedProperties
+    .extend(lifecycleProperties)
+    .extend(asksProperties),
+});
+export const conversationAsksResponse = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('row'), row: asksRow }),
+  choices,
+]);
+export const conversationGeneratedAsksResponse = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('row'), row: generatedAsksRow }),
+  choices,
+]);
+export const conversationLifecycleAsksResponse = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('row'), row: lifecycleAsksRow }),
+  choices,
+]);
+export const conversationCombinedAsksResponse = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('row'), row: combinedAsksRow }),
+  choices,
+]);
+export interface ConversationAsksResponses {
+  asks: z.infer<typeof conversationAsksResponse>;
+  'generated,asks': z.infer<typeof conversationGeneratedAsksResponse>;
+  'lifecycle,asks': z.infer<typeof conversationLifecycleAsksResponse>;
+  'generated,lifecycle,asks': z.infer<typeof conversationCombinedAsksResponse>;
+}
 export function conversationResponseFor(selector: ConversationSelector) {
   switch (selector) {
+    case 'asks':
+      return conversationAsksResponse;
+    case 'generated,asks':
+      return conversationGeneratedAsksResponse;
+    case 'lifecycle,asks':
+      return conversationLifecycleAsksResponse;
+    case 'generated,lifecycle,asks':
+      return conversationCombinedAsksResponse;
     case 'generated':
       return conversationGeneratedResponse;
     case 'lifecycle':
@@ -277,7 +383,16 @@ export type ConversationCombinedResponse = z.infer<
 export const conversationCatalogResponse = z.discriminatedUnion('kind', [
   z.strictObject({
     kind: z.literal('row'),
-    row: z.union([row, generatedRow, lifecycleRow, combinedRow]),
+    row: z.union([
+      row,
+      generatedRow,
+      lifecycleRow,
+      combinedRow,
+      asksRow,
+      generatedAsksRow,
+      lifecycleAsksRow,
+      combinedAsksRow,
+    ]),
   }),
   choices,
 ]);

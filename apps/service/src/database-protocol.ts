@@ -65,6 +65,7 @@ export interface ConversationRead {
     seedMs: number;
     replayBacklogMs: number;
     sourceCommitAt: number | null;
+    checkingStoredAt?: number;
   };
 }
 

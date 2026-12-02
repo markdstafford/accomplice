@@ -94,6 +94,12 @@ export interface JobType<P = unknown> {
    */
   onLeaseExpired: 'reclaim' | 'reconcile-only' | 'dead';
   reconcile?: Handler<P>;
+  /** Owner cleanup in the terminal failure transaction, including lease exhaustion. */
+  onDead?: (
+    tx: DatabaseTransaction,
+    payload: P,
+    job: { id: number; lastTriggerSeq: number },
+  ) => void;
 }
 
 export interface Enqueue {

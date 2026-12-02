@@ -24,6 +24,8 @@ import {
   captureExternal,
   conversationModelDetails,
   outcomeModelDetails,
+  asksModelDetails,
+  type AsksModelDetails,
   type OutcomeModelDetails,
   captureGate,
   materialGate,
@@ -89,6 +91,11 @@ export type ValueChangedHandler = (
 interface Options {
   now?: () => number;
   tuning?: Partial<PropertyTuning>;
+  onMaterialLost?: (
+    tx: DatabaseTransaction,
+    refs: readonly string[],
+    deletion: boolean,
+  ) => void;
   onMaterialChanged?: (tx: DatabaseTransaction, materialRef: string) => void;
 }
 
@@ -119,6 +126,7 @@ export class Properties {
   readonly #now: () => number;
   readonly #handlers = new Map<string, ValueChangedHandler[]>();
   readonly #batchMembers = new Set<string>();
+  #asksFreshness?: (materialRef: string) => boolean;
   readonly #lastKnownKinds = new Set<string>();
   readonly #computerMembers = new Set<string>();
   readonly #ownedReads = new Map<
@@ -328,6 +336,31 @@ export class Properties {
     names: readonly string[],
     provenanceKind: 'generated-text' | 'outcome-evidence' = 'generated-text',
   ) {
+    return this.#registerModelBatch(itemKind, names, provenanceKind);
+  }
+
+  /** Only the registered Attention owner can publish the personal asks model slot. */
+  registerAsksProjection(profileClock: (materialRef: string) => boolean) {
+    assertSynchronousCallback(profileClock);
+    const owner = this.#registerModelBatch('conversation', ['asks'], 'asks');
+    this.#asksFreshness = profileClock;
+    return {
+      ...owner,
+      setStale: (tx: DatabaseTransaction, itemId: string, stale: boolean) => {
+        const db = this.#writeScope(tx);
+        const addr = this.#addr({ itemKind: 'conversation', itemId }, 'asks');
+        const old = load(db, addr);
+        if (old.base.state.state !== 'pending' && old.base.stale !== stale)
+          this.#write(tx, addr, old, { ...old, base: { ...old.base, stale } });
+      },
+    };
+  }
+
+  #registerModelBatch(
+    itemKind: string,
+    names: readonly string[],
+    provenanceKind: 'generated-text' | 'outcome-evidence' | 'asks',
+  ) {
     this.#definitions.assertOpen();
     const required = new Set(names);
     const lastKnown = this.#lastKnownKinds.has(itemKind);
@@ -337,12 +370,12 @@ export class Properties {
       const def = this.#definitions.get(itemKind, name);
       if (
         def.origin !== 'model' ||
-        def.scope !== 'shared' ||
+        def.scope !== (provenanceKind === 'asks' ? 'personal' : 'shared') ||
         def.correctable ||
-        (provenanceKind === 'outcome-evidence' &&
+        (provenanceKind !== 'generated-text' &&
           (def.kind !== 'structured' || names.length !== 1))
       )
-        throw new TypeError('Expected a shared model slot');
+        throw new TypeError('Expected a compatible model slot');
       const key = propertyJobType(itemKind, name);
       if (this.#batchMembers.has(key) || this.#computerMembers.has(key))
         throw new TypeError('Duplicate model slot owner');
@@ -377,19 +410,25 @@ export class Properties {
         tx: DatabaseTransaction,
         itemId: string,
         values: Readonly<Record<string, PublishedValue>>,
-        provenance: ConversationModelDetails | OutcomeModelDetails,
+        provenance:
+          ConversationModelDetails | OutcomeModelDetails | AsksModelDetails,
         evidence: readonly MaterialEvidence[],
         sequence: number,
         stale: boolean,
         upstream: readonly Support[] = [],
+        admitted?: readonly MaterialEvidence[],
       ) => {
         const db = this.#writeScope(tx);
+        if (admitted && provenanceKind !== 'asks')
+          throw new TypeError('Only asks can revalidate a semantic snapshot');
         if (Object.keys(values).length !== required.size)
           throw new TypeError('Incomplete model batch');
         const details =
           provenanceKind === 'outcome-evidence'
             ? outcomeModelDetails.parse(provenance)
-            : conversationModelDetails.parse(provenance);
+            : provenanceKind === 'asks'
+              ? asksModelDetails.parse(provenance)
+              : conversationModelDetails.parse(provenance);
         const inputs = new ReadSet();
         for (const captured of sourceEvidenceSchema.parse(evidence)) {
           const edge = direct(captured);
@@ -422,12 +461,29 @@ export class Properties {
                 ...input,
               }))
             : details.inputsRead;
+        // A semantically equivalent snapshot may have newer record versions
+        // (e.g. reactions). Preserve the exact manifest sent to the provider
+        // while storing the newly checked support for the accepted result.
+        const manifest = admitted
+          ? new Map(
+              sourceEvidenceSchema.parse(admitted).map((edge) => {
+                if (
+                  !covered.has(edge.materialRef) ||
+                  !isAccessible(db, edge, true, lastKnown)
+                )
+                  throw new PropertyAccessError();
+                return [edge.materialRef, edge.observedVersion] as const;
+              }),
+            )
+          : covered;
         if (
           new Set(read.map(({ kind, id }) => kind + ':' + id)).size !==
             read.length ||
           read.some(
-            ({ kind, id, version }) =>
-              covered.get('source-' + kind + ':' + id) !== version,
+            (input) =>
+              !('tombstone' in input && input.tombstone === true) &&
+              manifest.get('source-' + input.kind + ':' + input.id) !==
+                input.version,
           )
         )
           throw new TypeError('Missing covered input version');
@@ -1128,6 +1184,15 @@ export class Properties {
     )) {
       const addr = this.#resolveStored(tx, edge.propertyRef);
       if (!addr || edge.slot !== 'base' || addr.def.origin === 'user') continue;
+      // The asks owner marks semantic changes itself. These broad clocks
+      // still fence capture and withdrawal, but include names and reactions.
+      if (
+        addr.item.itemKind === 'conversation' &&
+        addr.def.name === 'asks' &&
+        this.#asksFreshness &&
+        !this.#asksFreshness(ref)
+      )
+        continue;
       const old = load(db, addr);
       if (old.base.state.state === 'pending') {
         // An immediate rule may already have tried before a withdrawn model could regenerate.
@@ -1256,6 +1321,7 @@ export class Properties {
       if (addr) this.#refreshProjection(tx, addr);
     }
     for (const addr of withdrawals) this.#notify(tx, addr, true);
+    this.options.onMaterialLost?.(tx, work, deletion);
     for (const ref of work) this.options.onMaterialChanged?.(tx, ref);
   }
 }

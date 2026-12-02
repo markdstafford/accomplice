@@ -103,6 +103,7 @@ export class Queue {
     )
       throw new TypeError('Invalid or duplicate job type');
     if (keyFor) assertSynchronousCallback(keyFor);
+    if (definition.onDead) assertSynchronousCallback(definition.onDead);
     if (keyFor && !type.startsWith('property.')) this.#hasArbitraryKeys = true;
     // This is the only erased handler boundary. Calls below always parse with its own schema.
     this.#types.set(
@@ -375,6 +376,32 @@ export class Queue {
     const now = this.now();
     for (const row of rows) this.#terminal(tx, row, now, 'done', 'retired');
     if (rows.length) this.database.afterCommit(tx, this.wake);
+  }
+
+  /** Fence one replaceable handler obligation, even if it owns a live lease. */
+  retireHandler(tx: DatabaseTransaction, key: string, id: number): void {
+    this.database.requireTransaction(tx);
+    const row = tx.db
+      .select()
+      .from(jobRows)
+      .where(
+        and(
+          eq(jobRows.id, id),
+          eq(jobRows.key, key),
+          eq(jobRows.executionMode, 'handler'),
+          or(
+            eq(jobRows.state, 'pending'),
+            eq(jobRows.state, 'blocked'),
+            eq(jobRows.state, 'running'),
+          ),
+        ),
+      )
+      .get();
+    if (!row) return;
+    if (this.type(row.type).onLeaseExpired !== 'reclaim')
+      throw new TypeError('Only reclaimable handler work can be retired by ID');
+    this.#terminal(tx, row, this.now(), 'done', 'retired');
+    this.database.afterCommit(tx, this.wake);
   }
 
   ensureDue(
@@ -833,6 +860,14 @@ export class Queue {
         error === 'lease-expired' ? 'lease-expired-dead' : 'dead',
         error,
       );
+      const notify = this.type(row.type).onDead;
+      if (notify)
+        assertSynchronousResult(
+          notify(tx, this.payload(row), {
+            id: row.id,
+            lastTriggerSeq: row.lastTriggerSeq,
+          }),
+        );
       this.#signal(tx, 'dead', row, error);
     }
   }

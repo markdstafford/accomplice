@@ -3,6 +3,7 @@ import {
   configKeyParams,
   conversationResponseFor,
   type ConversationSelector,
+  type ConversationAsksResponses,
   type ConversationLifecycleResponse,
   type ConversationCombinedResponse,
   idempotencyKey,
@@ -104,6 +105,9 @@ type RequestOptions<K extends OperationId> = {
 type ReadWithoutInput = 'health' | 'listSources' | 'startSlackSetup';
 type ConversationRequest = Omit<RequestOptions<'getConversation'>, 'query'>;
 export type RestClient = {
+  getConversation<S extends keyof ConversationAsksResponses>(
+    input: ConversationRequest & { query: { properties: S } },
+  ): Promise<ConversationAsksResponses[S] | ConversationNotFound>;
   getConversation(
     input: ConversationRequest & { query: { properties: 'lifecycle' } },
   ): Promise<ConversationLifecycleResponse | ConversationNotFound>;
@@ -131,6 +135,7 @@ export type RestClient = {
     | ConversationResponse
     | ConversationLifecycleResponse
     | ConversationCombinedResponse
+    | ConversationAsksResponses[keyof ConversationAsksResponses]
     | ConversationNotFound
   >;
   listParticipants(input?: {

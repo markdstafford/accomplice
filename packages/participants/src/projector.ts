@@ -54,6 +54,7 @@ import {
   directoryObservations,
   selfAccount,
   selfManager,
+  selfManagerEvidence,
   factRefs,
   type Observation,
 } from './relationships.js';
@@ -824,6 +825,45 @@ export class Participants {
       .sort()
       .map((ref) => this.properties.captureMaterial(tx, ref));
   }
+  /** Authorized profile for personal conversation judgments. */
+  askProfile(db: ReadDatabase, sourceId: string, viewer: string) {
+    const binding = readSlackSource(db);
+    if (
+      binding?.status !== 'connected' ||
+      binding.id !== sourceId ||
+      binding.identity.slackUserId !== viewer ||
+      !bindingAllowed(db, binding)
+    )
+      return {
+        accounts: [],
+        self: null,
+        manager: null,
+        material: [],
+        managerAccount: null,
+      };
+    const selfAccount = { sourceId, identifier: viewer };
+    const self = this.visibleAuthor(db, selfAccount, viewer);
+    const evidence = selfManagerEvidence(db, binding, true);
+    const manager = evidence?.identifier
+      ? this.visibleAuthor(
+          db,
+          { sourceId, identifier: evidence.identifier },
+          viewer,
+        )
+      : undefined;
+    return {
+      accounts: [selfAccount],
+      self: self?.id ?? null,
+      manager: manager?.id ?? null,
+      managerAccount: evidence?.identifier ?? null,
+      material: [
+        bindingMaterial,
+        ...(self?.material ?? []),
+        ...(manager ? [...manager.material, ...evidence!.material] : []),
+      ],
+    };
+  }
+
   /** A current, permission-checked view identity for an author in another concept. */
   visibleAuthor(db: ReadDatabase, ref: RecordIdentity, viewer: string) {
     const binding = readSlackSource(db);

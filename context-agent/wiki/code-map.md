@@ -23,7 +23,7 @@
 | `packages/conversations` | `@accomplice/conversations` | `scope:service`, `layer:concept`, `concept:conversations` | Conversation formation and membership. |
 | `packages/lifecycle` | `@accomplice/lifecycle` | `scope:service`, `layer:concept`, `concept:lifecycle` | Conversation outcome, state, and fidelity. |
 | `packages/topics` | `@accomplice/topics` | `scope:service`, `layer:concept`, `concept:topics` | Topic ownership and assignment. |
-| `packages/attention` | `@accomplice/attention` | `scope:service`, `layer:concept`, `concept:attention` | Attention and importance judgments. |
+| `packages/attention` | `@accomplice/attention` | `scope:service`, `layer:concept`, `concept:attention` | Personal conversation asks; attention and importance policy are separate. |
 | `packages/views` | `@accomplice/views` | `scope:service`, `layer:concept`, `concept:views` | View definitions and results. |
 | `tools/boundary-check` | `boundary-check` | `type:tool` | Non-shipping lint policy conformance tests. |
 | `tools/service` | `service` | `type:tool` | Forwards the development launch-agent Nx targets. |
@@ -562,6 +562,32 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - The detail selector in `packages/contract/src/conversations.ts` drives the SDK and
   `apps/service/src/conversation-http.ts`; ordinary and generated reads keep their strict shapes.
   See [lifecycle operations and tests](lifecycle.md).
+
+## Conversation asks
+
+- `packages/attention/src/asks/coordinator.ts` registers the personal slots and durable seed,
+  generation, and priority check jobs. `inputs.ts` captures permitted messages, profile, and
+  prior identities; `recipe.ts` builds and validates the two structured prompts.
+  `reconcile.ts` applies the accepted ranked snapshot and status transitions.
+  `storage.ts` is the private ledger and support read/write layer. `asks/schema.ts`
+  owns the tables discovered through `src/schema/attention.ts` in migration 0022.
+  `src/tuning.ts` holds the normal 5 s pause, 30 s maximum wait, and seed batch size.
+  The same migration includes the generation baseline and semantic witness digests;
+  `inputs.ts` compares meaning independently of broad record clocks.
+- Conversations owns the viewer row and its topology. `visibility/read-port.ts` exposes
+  last-known readable messages and permission capture. `visibility/replay.ts` records
+  merge origins and supplies visible transfers by introduction, never by saved alias.
+  Origin-only checkpoint hydration does not notify model observers.
+- `apps/service/src/database-worker.ts` composes one Conversations observer for Lifecycle
+  and Attention, supplies the Participants profile, and calls the AI broker. The `asks`
+  recipe in `packages/ai/src/tasks.ts` uses the existing `attention` route. Properties
+  calls Attention during withdrawal; Jobs calls it in the terminal-failure transaction.
+- `packages/contract/src/conversations.ts` and `packages/sdk/src/rest.ts` add the four
+  ordered asks selectors. The worker reads the slot and admitted ledger entries in one
+  transaction; `conversation-http.ts` rechecks the publication permit before sending.
+  The writer tests in `apps/service/src/conversation-asks.int.test.ts` use a controlled Jobs clock.
+  The emitted Slack-to-broker walkthrough lives in `apps/service/src/sources/sources.int.test.ts`.
+  See [fences and scheduling](../decisions/conversation-asks-fences.md).
 
 ## Personal topics
 

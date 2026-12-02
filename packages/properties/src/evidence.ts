@@ -47,10 +47,24 @@ export const outcomeModelDetails = modelRoute.extend({
   outcomeVersion: versionSchema.optional(),
   outcomeExcerptLength: versionSchema.optional(),
 });
+export const asksModelDetails = modelRoute.extend({
+  task: z.literal('asks'),
+  routingKey: z.literal('attention'),
+  promptVersion: z.int().positive(),
+  messagesRead: z.array(
+    z.strictObject({
+      id: z.uuid(),
+      version: versionSchema,
+      tombstone: z.literal(true).optional(),
+    }),
+  ),
+});
+export type AsksModelDetails = z.infer<typeof asksModelDetails>;
 export const modelDetails = z.union([
   modelRoute,
   conversationModelDetails,
   outcomeModelDetails,
+  asksModelDetails,
 ]);
 export type OutcomeModelDetails = z.infer<typeof outcomeModelDetails>;
 export type ConversationModelDetails = z.infer<typeof conversationModelDetails>;

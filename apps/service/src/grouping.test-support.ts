@@ -62,6 +62,27 @@ export type OutcomeTurn = {
   entries: (ShownMessage & { kind: 'message' | 'activity'; at: number })[];
 };
 
+export type AskTurn = {
+  messages: (Omit<ShownMessage, 'text'> & {
+    text: string | null;
+    author: string | null;
+    own: boolean;
+    deleted: boolean;
+    version: number;
+  })[];
+  prior: {
+    id: string;
+    kind: string;
+    status: string;
+    introducingMessageId: string;
+    handlingNeedsReview: boolean;
+    text: string | null;
+  }[];
+  self: string | null;
+  manager: string | null;
+  triggeringReply: string | null;
+};
+
 export type TopicTurn = {
   topics: {
     id: string;
@@ -72,10 +93,12 @@ export type TopicTurn = {
   conversation: string;
   messageIds: string[];
 };
+
 export function groupingTransport(
   decide: (turn: ModelTurn) => unknown | Promise<unknown>,
   vector?: (text: string) => number[],
   outcome?: (turn: OutcomeTurn) => unknown | Promise<unknown>,
+  asks?: (turn: AskTurn) => unknown | Promise<unknown>,
   topics?: (turn: TopicTurn) => unknown | Promise<unknown>,
 ): AiFetch {
   return async (request, init) => {
@@ -109,6 +132,12 @@ export function groupingTransport(
         ],
         usage: { prompt_tokens: 12, completion_tokens: 4 },
       });
+    if (prompt.startsWith('Task asks /'))
+      return reply(
+        asks
+          ? await asks(JSON.parse(prompt.split('\n').at(-1)!))
+          : { outstanding: [], handled: [] },
+      );
     if (topics && prompt.startsWith('Judge whether the conversation'))
       return reply(await topics(JSON.parse(prompt.split('\n').at(-1)!)));
     if (prompt.startsWith('Evaluate the latest evidence'))

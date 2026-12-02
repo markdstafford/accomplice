@@ -68,6 +68,14 @@ export class ConversationHttp {
             projectionMs: result.timings.projectionMs,
             seedMs: result.timings.seedMs,
             replayBacklogMs: result.timings.replayBacklogMs,
+            ...(result.timings.checkingStoredAt != null
+              ? {
+                  checkingStoreToReadMs: Math.max(
+                    0,
+                    Date.now() - result.timings.checkingStoredAt,
+                  ),
+                }
+              : {}),
             ...(result.timings.sourceCommitAt !== null
               ? {
                   sourceCommitToReadMs: Math.max(

@@ -1,5 +1,7 @@
 import { Attention, asksTiming } from '@accomplice/attention';
 import { asksRecipe } from '@accomplice/ai';
+import { Topics, assignmentTuning } from '@accomplice/topics';
+import { topicRequest } from './topics-writer.js';
 import {
   Lifecycle,
   outcomeEvidenceTask,
@@ -32,6 +34,8 @@ import {
   CommonRecords,
   readSlackSource,
   registerSourceChanges,
+  writeSlackConnection,
+  writeSourceHealth,
 } from '@accomplice/sources';
 import { AiDispatchWriter, AiJobs } from './ai-jobs.js';
 import { AiWorkerPort } from './ai-worker-port.js';
@@ -48,6 +52,7 @@ import {
   ApplicationDatabase,
   ConfigurationStore,
   SecretMetadata,
+  type DatabaseTransaction,
 } from '@accomplice/store';
 import { Properties } from '@accomplice/properties';
 import type {
@@ -122,6 +127,7 @@ function start({
     const calls = new AiJobs(db, jobs, aiPort.call, dispatch);
     let conversations: Conversations | undefined;
     let attention: Attention | undefined;
+    let personalTopics: Topics | undefined;
     const vectorWork = composeEmbeddings(
       db,
       jobs,
@@ -135,8 +141,9 @@ function start({
       downloadLocalModel === true ? globalThis.fetch : undefined,
       (tx, ref) => {
         if (!ref) conversations?.grouping?.seed(tx);
-        else if (ref.kind === 'unit')
+        else if (ref.kind === 'unit' && !ref.id.startsWith('topics-row:'))
           conversations?.grouping?.vectorChanged(tx, ref.id);
+        personalTopics?.vectorPublished(tx, ref);
       },
     );
     const { embeddings } = vectorWork;
@@ -144,6 +151,7 @@ function start({
       onMaterialLost: (tx, refs, deletion) =>
         attention?.materialLost(tx, refs, deletion),
       onMaterialChanged: (tx, ref) => {
+        personalTopics?.materialChanged(tx, ref);
         if (ref.startsWith('participant-view:'))
           conversations?.groupingMaterialChanged(tx, ref);
         const split = ref.indexOf(':');
@@ -343,6 +351,43 @@ function start({
         };
       },
     }));
+    const topics = (personalTopics = new Topics(db, properties, jobs, {
+      embeddings,
+      viewer: 'local',
+      now: fixtureClock?.clock.now ?? Date.now,
+      person: (snapshot, id) => participants.visiblePerson(snapshot, id),
+      author: (snapshot, author, viewer) =>
+        participants.visibleAuthor(snapshot, author, viewer),
+      scope: (tx, address, viewer) =>
+        formation.currentScope(tx, address, viewer),
+      prepare: (tx, viewer) => formation.prepareProjection(tx, viewer),
+      async generate(job, prompt, schema, guards, payload, validate) {
+        const result = await calls.generateStructured(
+          job,
+          'topic-assignment',
+          prompt,
+          schema,
+          guards,
+          payload,
+          validate,
+          assignmentTuning.outputTokens,
+        );
+        if (result.kind !== 'result') return result;
+        const route = result.provenance;
+        if (!('protocol' in route) || !route.protocol)
+          throw new Error('Topic assignment requires a remote provider');
+        return {
+          ...result,
+          provenance: {
+            task: 'topic-assignment',
+            provider: route.protocol,
+            model: route.model,
+            profileId: route.profileId,
+            profileRevision: route.revisionNumber,
+          },
+        };
+      },
+    }));
     formation.observeProjection({
       admitNewMessages: (tx, ids, reshaped) =>
         lifecycle.admitNewMessages(tx, ids, reshaped),
@@ -377,8 +422,12 @@ function start({
       )
         asks.profileChanged(tx, binding.identity.slackUserId);
     });
+    formation.observeProjection(topics);
+    records.onProjectionChange((tx, change) =>
+      topics.recordsChanged(tx, change),
+    );
     const grouping = formation.grouping!;
-    embeddings.inputs.register({
+    topics.vectors!.register({
       kind: 'unit',
       changes: {
         upsert: 'conversation-unit.upsert',
@@ -423,6 +472,7 @@ function start({
     });
     participants.onVisibleAuthorsChanged((tx, refs) => {
       formation.authorsChanged(tx, refs);
+      topics.peopleChanged(tx);
       const binding = readSlackSource(tx.db);
       if (binding?.status !== 'connected') return;
       const viewer = binding.identity.slackUserId;
@@ -515,17 +565,22 @@ function start({
     const connector = history
       ? new SlackConnector(history, shutdown.signal)
       : undefined;
+    const bindingChange = (
+      tx: DatabaseTransaction,
+      visible: boolean,
+      restart: boolean,
+    ) => {
+      participants.bindingChanged(tx, visible);
+      const source = readSlackSource(tx.db);
+      if (source) conversations.bindingChanged(tx, source.id);
+      if (visible && directory) directory.configure(tx, restart);
+    };
     const sources = new SourceWriter(
       db,
       metadata,
       history && ((tx, record) => history.seed(tx, record)),
       intake && ((tx, record, kind) => intake.changed(tx, record, kind)),
-      (tx, visible, restart) => {
-        participants.bindingChanged(tx, visible);
-        const source = readSlackSource(tx.db);
-        if (source) conversations.bindingChanged(tx, source.id);
-        if (visible && directory) directory.configure(tx, restart);
-      },
+      bindingChange,
     );
     properties.seal();
     const ai = new AiWriter(db, metadata, jobs, (reader) =>
@@ -667,6 +722,73 @@ function start({
                   );
                 return ids;
               });
+            } else if (command.kind === 'topic-signals') {
+              value = {
+                status: 200,
+                body: db.transaction((tx) =>
+                  topics.topicsFor(tx, command.address, topics.viewer),
+                ),
+              };
+            } else if (command.kind === 'topic-scan') {
+              db.transaction((tx) => {
+                if (command.history) records.historyFinished(tx);
+                else topics.seed(tx);
+              });
+              value = null;
+            } else if (command.kind === 'topic-retry') {
+              db.transaction((tx) =>
+                jobs.enqueue(tx, {
+                  type: 'topics.assign',
+                  key: 'topics.assign:' + topics.viewer + ':' + command.address,
+                  payload: { viewer: topics.viewer, address: command.address },
+                }),
+              );
+              value = null;
+            } else if (command.kind === 'topic-gate') {
+              db.transaction((tx) => {
+                const source = readSlackSource(tx.db);
+                if (!source)
+                  throw new Error('Topic fixture needs a bound source');
+                tx.db
+                  .run(sql`INSERT INTO slack_live_state(source_id,binding,held)
+                  VALUES(${source.id},'topics-fixture',${command.held ? 1 : 0})
+                  ON CONFLICT(source_id) DO UPDATE SET held=excluded.held`);
+                records.setSourceGate(tx, source.id, command.held, null, null);
+                const health = {
+                  ...source.health,
+                  live: command.held
+                    ? {
+                        status: 'behind' as const,
+                        reason: 'Synthetic reconnect',
+                      }
+                    : { status: 'current' as const, since: Date.now() },
+                };
+                writeSourceHealth(tx, source.id, health, Date.now(), {
+                  resnapshot: true,
+                });
+              });
+              value = null;
+            } else if (command.kind === 'topic-binding') {
+              // Synthetic authoritative identity transition. Public Slack setup
+              // deliberately rejects changing the identity of a locked source.
+              db.transaction((tx) => {
+                const source = readSlackSource(tx.db);
+                if (!source)
+                  throw new Error('Topic fixture needs a source binding');
+                const now = Date.now();
+                writeSlackConnection(
+                  tx,
+                  source.id,
+                  { ...source.identity, slackUserId: command.viewer },
+                  now,
+                  true,
+                );
+                writeSourceHealth(tx, source.id, source.health, now, {
+                  connectionChanged: true,
+                });
+                bindingChange(tx, true, true);
+              });
+              value = null;
             } else if (command.kind === 'after-outcome') {
               db.transaction((tx) =>
                 formation.reconsiderAfterOutcome(
@@ -751,6 +873,17 @@ function start({
             // Property publication reserves positions; the actual head
             // advances with their commit, not inside its callback.
             value = { ...result, head: db.changeLog.head() };
+            break;
+          }
+          case 'topic_request': {
+            const reply = topicRequest(
+              db,
+              topics,
+              operation.request,
+              operation.at,
+              metadata.installationReceipts,
+            );
+            value = { reply, head: db.changeLog.head() };
             break;
           }
           case 'participant_list':

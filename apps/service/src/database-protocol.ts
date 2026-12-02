@@ -1,3 +1,5 @@
+import type { TopicResponse } from './topics-http.js';
+import type { TopicRequest } from './topics-writer.js';
 import type { ConversationSelector } from '@accomplice/contract';
 import type {
   LiveCommand,
@@ -119,6 +121,11 @@ export interface DatabaseStartup {
 
 export type ConversationFixture =
   | { kind: 'address'; messageId: string }
+  | { kind: 'topic-gate'; held: boolean }
+  | { kind: 'topic-binding'; viewer: string }
+  | { kind: 'topic-signals'; address: string }
+  | { kind: 'topic-scan'; history: boolean }
+  | { kind: 'topic-retry'; address: string }
   | {
       kind: 'grouping-inputs';
       accounts?: z.input<typeof accountInput>[];
@@ -158,6 +165,7 @@ export type Operation =
       selector?: ConversationSelector;
     }
   | { op: 'conversation_fixture'; command: ConversationFixture }
+  | { op: 'topic_request'; request: TopicRequest; at: number }
   | { op: 'participant_list'; after: string; limit: number }
   | { op: 'participant_detail'; id: string }
   | {
@@ -216,6 +224,7 @@ export type Response =
         | ConfigResult<ConfigRecord[]>
         | ContractReply
         | ConversationRead
+        | TopicResponse
         | string[]
         | SecretLocation
         | SourceState

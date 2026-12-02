@@ -54,11 +54,12 @@ export function renderBatch(
 ): Batch {
   const { databaseId, head, oldestRetained } = readLogHead(db);
   const after = checkpoint?.position ?? head;
+  const topicsOnly = views.size === 1 && views.has('personal-topics');
   if (checkpoint && checkpoint.databaseId !== databaseId)
     return rejection(head, 'unknown-database');
   if (after < oldestRetained - 1) return rejection(head, 'too-old');
   if (after > head) return rejection(head, 'ahead-of-head');
-  if (logRequiresResnapshot(db, after, head))
+  if (!topicsOnly && logRequiresResnapshot(db, after, head))
     return rejection(head, 'not-replayable');
   if (initial && head - after > replayLimit)
     return rejection(head, 'gap-too-large');
@@ -67,14 +68,30 @@ export function renderBatch(
 
   try {
     check();
-    const rows = head === after ? [] : readLogRange(db, after, head);
-    if (rows.length !== head - after) throw new UnsafeProjection();
+    const range = head === after ? [] : readLogRange(db, after, head);
+    if (range.length !== head - after) throw new UnsafeProjection();
+    // Slack uses source-health resets to fence gate-sensitive views on a
+    // hold and reopen. Topic reads instead use stored permissions; actual
+    // source authority changes publish topic withdrawals or invalidations.
+    const rows = topicsOnly
+      ? range.filter(
+          (row) =>
+            row.subjectKind !== 'source' ||
+            row.kind !== 'source-health-changed',
+        )
+      : range;
+    if (topicsOnly && rows.some((row) => row.requiresResnapshot))
+      throw new UnsafeProjection();
     const scope = providers.read(db, check);
     const logged: { ref: ItemRef; position: number }[] = [];
     const deniedUntilEnter = new Map<string, number>();
     for (const row of rows) {
       check();
-      if (!row.withdrawal) continue;
+      if (
+        !row.withdrawal ||
+        (row.subjectKind === 'topic' && !views.has('personal-topics'))
+      )
+        continue;
       const ref = scope.withdrawal(row);
       logged.push({ ref, position: row.position });
       deniedUntilEnter.set(refKey(ref), row.position);

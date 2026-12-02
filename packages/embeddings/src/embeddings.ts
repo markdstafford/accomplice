@@ -304,6 +304,7 @@ export class Embeddings {
       kind: provider.changes[action],
       subjectKind: ref.kind,
       subjectId: ref.id,
+      viewHints: [],
       data: action === 'upsert' ? { mode } : {},
     });
     for (const space of activeSpaces(tx.db))
@@ -411,6 +412,41 @@ export class Embeddings {
       if (Math.max(-1, Math.min(1, score)) >= min) near.add(other);
     }
     return near;
+  }
+
+  /** Undefined means unavailable or incomplete coverage, not a zero-hit result. */
+  completeScores(
+    db: ReadDatabase,
+    input: InputRef,
+    targets: readonly InputRef[],
+  ) {
+    const space = activeSpaces(db).find(({ status }) => status === 'serving');
+    if (
+      !space ||
+      !this.#storage.vectorEnabled ||
+      !selectEmbeddingRevision(db, space.id)
+    )
+      return;
+    const revision = revisionById(db, space.definingRevisionId);
+    if (!revision) return;
+    const { dimension } = embeddingSettings.parse(revision.settings);
+    const source = this.#storage.get(db, space.id, input);
+    if (!source || !this.#storage.eligible(db, source)) return;
+    const vector = this.#storage.vector(db, source, dimension);
+    if (!vector) return;
+    const scores = new Map<string, number>();
+    for (const target of targets) {
+      const entry = this.#storage.get(db, space.id, target);
+      if (!entry || !this.#storage.eligible(db, entry)) return;
+      if (!entry.hasVector) continue;
+      const other = this.#storage.vector(db, entry, dimension);
+      if (!other) return;
+      let dot = 0;
+      for (let index = 0; index < dimension; index++)
+        dot += vector[index]! * other[index]!;
+      scores.set(target.id, Math.max(-1, Math.min(1, dot)));
+    }
+    return scores;
   }
 
   similar(query: SimilarQuery) {

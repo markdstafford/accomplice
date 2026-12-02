@@ -362,6 +362,7 @@ export type RecordProjectionChange =
       id: string;
       previous: string | null;
       fact: z.output<typeof evidenceInput>;
+      previousFact?: typeof sourceEvidence.$inferSelect;
     };
 export class CommonRecords {
   readonly #originalsFetches = new WeakSet<DatabaseTransaction>();
@@ -1583,7 +1584,11 @@ export class CommonRecords {
       if (next.assertion.state === 'asserted') {
         if (
           next.assertion.value.kind === 'conversation-about-work-item' ||
-          next.assertion.value.kind === 'expected-original'
+          next.assertion.value.kind === 'expected-original' ||
+          next.assertion.value.kind === 'topic-grouping' ||
+          next.assertion.value.kind === 'work-item-discussion' ||
+          next.assertion.value.kind === 'resolved-work-item-reference' ||
+          next.assertion.value.kind === 'work-item-topic-link'
         )
           this.properties.bindSourceMaterial(
             tx,
@@ -1609,6 +1614,7 @@ export class CommonRecords {
         id,
         previous: before?.id ?? null,
         fact: { ...next, subject },
+        ...(before && { previousFact: before }),
       });
     });
   }

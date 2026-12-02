@@ -97,6 +97,8 @@ export {
 export {
   SettingsPage,
   SettingsControl,
+  SettingsField,
+  SettingsTextField,
   ChoiceField,
   CheckField,
   FieldNote,

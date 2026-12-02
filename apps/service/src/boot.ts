@@ -1,3 +1,5 @@
+import { TopicsHttp } from './topics-http.js';
+import { topicsLive } from './topics-live.js';
 import { ConversationHttp } from './conversation-http.js';
 import { broker } from './ai-broker.js';
 import { AiHttp } from './ai-http.js';
@@ -158,11 +160,11 @@ export async function boot(
       stage = 'bind';
       const scratch = composition === 'development' && settings.devFixtures;
       const permit = new PublicationPermit();
-      const providers = new LiveProviders(
-        scratch
-          ? [scratchProvider, ...(injected.liveProviders ?? [])]
-          : injected.liveProviders,
-      );
+      const providers = new LiveProviders([
+        topicsLive,
+        ...(scratch ? [scratchProvider] : []),
+        ...(injected.liveProviders ?? []),
+      ]);
       const filename = join(settings.dataDirectory, 'accomplice.sqlite');
       const deps: AppDependencies = {
         settings,
@@ -266,6 +268,7 @@ export async function boot(
             worker,
             app.log,
           );
+          deps.topics = new TopicsHttp(reader, permit, worker, accessSecret);
           deps.live = live = new LiveTransport(
             reader,
             permit,

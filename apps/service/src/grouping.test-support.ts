@@ -83,11 +83,23 @@ export type AskTurn = {
   triggeringReply: string | null;
 };
 
+export type TopicTurn = {
+  topics: {
+    id: string;
+    name: string;
+    description?: string;
+    people: string[];
+  }[];
+  conversation: string;
+  messageIds: string[];
+};
+
 export function groupingTransport(
   decide: (turn: ModelTurn) => unknown | Promise<unknown>,
   vector?: (text: string) => number[],
   outcome?: (turn: OutcomeTurn) => unknown | Promise<unknown>,
   asks?: (turn: AskTurn) => unknown | Promise<unknown>,
+  topics?: (turn: TopicTurn) => unknown | Promise<unknown>,
 ): AiFetch {
   return async (request, init) => {
     const url = new URL(
@@ -126,6 +138,8 @@ export function groupingTransport(
           ? await asks(JSON.parse(prompt.split('\n').at(-1)!))
           : { outstanding: [], handled: [] },
       );
+    if (topics && prompt.startsWith('Judge whether the conversation'))
+      return reply(await topics(JSON.parse(prompt.split('\n').at(-1)!)));
     if (prompt.startsWith('Evaluate the latest evidence'))
       return reply(
         outcome

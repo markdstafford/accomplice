@@ -1,3 +1,5 @@
+import type { TopicResponse } from './topics-http.js';
+import type { TopicRequest } from './topics-writer.js';
 import type { ConversationSelector } from '@accomplice/contract';
 import type {
   ConversationFixture,
@@ -320,6 +322,14 @@ export class DatabaseWorker
       address,
       selector: selector === true ? 'generated' : selector || undefined,
     })) as ConversationRead;
+  }
+
+  async topicRequest(request: TopicRequest, at: number) {
+    return (await this.#call({
+      op: 'topic_request',
+      request,
+      at,
+    })) as TopicResponse;
   }
 
   async participantRequest(

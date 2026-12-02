@@ -6,6 +6,7 @@ CREATE TABLE `attention_ask_row_state` (
 	`input_revision` integer DEFAULT 0 NOT NULL,
 	`accepted_revision` integer DEFAULT 0 NOT NULL,
 	`accepted_sequence` integer DEFAULT 0 NOT NULL,
+	`generation_fingerprint` text,
 	`reply_generation` integer DEFAULT 0 NOT NULL,
 	`pending_generation` integer,
 	`trigger_id` text,
@@ -29,6 +30,7 @@ CREATE TABLE `attention_ask_support` (
 	`observed_version` integer NOT NULL,
 	`access_epoch` integer NOT NULL,
 	`visibility_epoch` integer,
+	`semantic_hash` text,
 	PRIMARY KEY(`viewer_id`, `ask_id`, `owner_ordinal`, `material_ref`),
 	FOREIGN KEY (`viewer_id`,`ask_id`) REFERENCES `attention_asks`(`viewer_id`,`ask_id`) ON UPDATE no action ON DELETE cascade
 );

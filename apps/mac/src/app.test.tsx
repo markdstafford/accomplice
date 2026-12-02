@@ -2729,3 +2729,52 @@ test('native commands stay clickable when unassigned and hints change only after
   );
   expect(document.activeElement?.textContent).toBe('Settings › Sources');
 });
+
+test('Topics keeps explanations during Slack reconnect and handles Escape inside Settings first', async () => {
+  const fixture = createSettingsFixture();
+  const writes: string[] = [];
+  const source = slackSource();
+  const fetch: typeof globalThis.fetch = (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (init?.method && init.method !== 'GET') writes.push(path);
+    return path === '/v1/sources'
+      ? Promise.resolve(json({ sources: [source] }))
+      : fixture.fetch(input, init);
+  };
+  root = createRoot(host);
+  await act(async () =>
+    root!.render(<App native={fixture.native} fetch={fetch} />),
+  );
+  await tick();
+  const invoker = toolbarButton('App settings');
+  await act(async () => invoker.click());
+  expect(document.activeElement?.textContent).toBe('Settings › Sources');
+  expect(fixture.topicReads()).toBe(0);
+  await click('Topics');
+  expect(document.activeElement?.textContent).toBe('Settings › Topics');
+  expect(button('Topics').getAttribute('aria-current')).toBe('page');
+  await click('Launch');
+  const explanation = 'Model judgment · Tenant rollout decision';
+  const mapping = 'Mapped Slack channel';
+  expect(settingsPage().textContent).toContain(explanation);
+  expect(settingsPage().textContent).toContain(mapping);
+
+  source.health.live = { status: 'behind', reason: 'Mac woke' };
+  source.health.accessCheckPending = true;
+  await tick(30_000);
+  expect(toolbarButton('Source warning')).toBeDefined();
+  expect(settingsPage().textContent).toContain(explanation);
+  expect(settingsPage().textContent).toContain(mapping);
+
+  await click('Archive');
+  expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+  await press('Escape', document.activeElement as HTMLElement);
+  await tick(25);
+  expect(host.querySelector('[role="dialog"]')).toBeNull();
+  expect(settingsPage().textContent).toContain(explanation);
+  expect(document.activeElement).toBe(button('Archive'));
+  expect(writes).toEqual([]);
+  await press('Escape', button('Archive'));
+  expect(settingsPage()).toBeNull();
+  expect(document.activeElement).toBe(toolbarButton('App settings'));
+});

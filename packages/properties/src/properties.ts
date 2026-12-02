@@ -129,6 +129,10 @@ export class Properties {
   #asksFreshness?: (materialRef: string) => boolean;
   readonly #lastKnownKinds = new Set<string>();
   readonly #computerMembers = new Set<string>();
+  readonly #ownedReads = new Map<
+    string,
+    (db: ReadDatabase, item: ItemRef) => PropertyValue
+  >();
   #reacting = false;
 
   constructor(
@@ -180,6 +184,25 @@ export class Properties {
   defineProperty(definition: PropertyDefinitionInput) {
     return this.#definitions.define(definition);
   }
+  /**
+   * Read a concept-owned personal ledger. The resolver must authorize the
+   * item and each independent proof at the supplied snapshot. This path is
+   * for properties whose supports are alternatives, not a slot's conjunction.
+   */
+  registerPersonalRead(
+    itemKind: string,
+    name: string,
+    resolve: (db: ReadDatabase, item: ItemRef) => PropertyValue,
+  ) {
+    this.#definitions.assertOpen();
+    const def = this.#definitions.get(itemKind, name);
+    const key = propertyJobType(itemKind, name);
+    if (def.scope !== 'personal' || this.#ownedReads.has(key))
+      throw new Error('Expected an unregistered personal read projection');
+    assertSynchronousCallback(resolve);
+    this.#ownedReads.set(key, resolve);
+  }
+
   /** Registered owner-only projection for rule bases and ledger-derived corrections. */
   registerRuleProjection(
     itemKind: string,
@@ -641,6 +664,13 @@ export class Properties {
     );
   }
 
+  captureLastKnownEvidence(
+    db: ReadDatabase,
+    materialRef: string,
+  ): MaterialEvidence {
+    return captureExternal(db, materialRef, false, true);
+  }
+
   readValue(
     scope: PropertyReadScope,
     item: ItemRef,
@@ -1002,6 +1032,20 @@ export class Properties {
     baseOnly: boolean,
     internalProjection = false,
   ): PropertyValue {
+    const owned = this.#ownedReads.get(
+      propertyJobType(addr.def.itemKind, addr.def.name),
+    );
+    if (owned) {
+      const value = owned(db, addr.item);
+      if (value.state !== 'pending')
+        validateValue(
+          addr.def,
+          value.state === 'set'
+            ? { state: 'set', value: value.value }
+            : { state: 'empty' },
+        );
+      return value;
+    }
     const ignoreSourceGate =
       internalProjection || this.#lastKnownKinds.has(addr.item.itemKind);
     try {

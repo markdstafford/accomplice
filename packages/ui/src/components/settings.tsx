@@ -259,3 +259,62 @@ export function CheckField({
     </div>
   );
 }
+
+/** A Settings text control aligned with ChoiceField and its feedback slot. */
+export function SettingsTextField({
+  label,
+  feedback,
+  multiline,
+  ...input
+}: Pick<
+  React.InputHTMLAttributes<HTMLInputElement>,
+  | 'onBlur'
+  | 'onChange'
+  | 'value'
+  | 'disabled'
+  | 'maxLength'
+  | 'required'
+  | 'readOnly'
+  | 'defaultValue'
+> & {
+  label: string;
+  feedback?: FeedbackSlot;
+  multiline?: boolean;
+}) {
+  const id = useId();
+  return (
+    <div className="ac-ui-settings-field">
+      <label htmlFor={id}>{label}</label>
+      <SettingsControl feedback={feedback}>
+        {multiline ? (
+          <textarea
+            id={id}
+            className="ac-ui-input ac-ui-settings-textarea"
+            rows={3}
+            {...(input as React.TextareaHTMLAttributes<HTMLTextAreaElement>)}
+          />
+        ) : (
+          <input id={id} className="ac-ui-input" {...input} />
+        )}
+      </SettingsControl>
+    </div>
+  );
+}
+
+export function SettingsField({
+  label,
+  children,
+  feedback,
+}: {
+  label: string;
+  children: ReactNode;
+  feedback?: FeedbackSlot;
+}) {
+  const id = useId();
+  return (
+    <div className="ac-ui-settings-field" role="group" aria-labelledby={id}>
+      <span id={id}>{label}</span>
+      <SettingsControl feedback={feedback}>{children}</SettingsControl>
+    </div>
+  );
+}

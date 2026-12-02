@@ -111,6 +111,8 @@ export interface ConversationProjectionObserver {
       retired: ReadonlySet<string>;
       reshaped: ReadonlySet<string>;
       permissions: ReadonlySet<string>;
+      /** Rows touched only because the source place record was edited. */
+      placeMetadataOnly?: ReadonlySet<string>;
       deferRefresh?: boolean;
       transfers?: readonly VisibleRowTransfer[];
       acceptedMessages?: readonly AcceptedConversationMessage[];
@@ -135,12 +137,12 @@ export class Conversations {
   readonly #projection;
   readonly grouping?: OutcomeGrouping;
   readonly #generated?: GeneratedJobs;
-  #observer?: ConversationProjectionObserver;
+  #observers: ConversationProjectionObserver[] = [];
 
   observeProjection(observer: ConversationProjectionObserver) {
-    if (this.#observer || !this.#generated)
-      throw new Error('Expected one observer on the generated projection');
-    this.#observer = observer;
+    if (!this.#generated || this.#observers.includes(observer))
+      throw new Error('Expected a new observer on the generated projection');
+    this.#observers.push(observer);
   }
 
   prepareProjection(tx: DatabaseTransaction, viewer: string) {
@@ -203,7 +205,7 @@ export class Conversations {
       (tx) => {
         this.grouping?.seed(tx);
         this.#generated?.seed(tx);
-        this.#observer?.seed(tx);
+        for (const observer of this.#observers) observer.seed(tx);
       },
     );
     jobs.defineJobType({
@@ -299,6 +301,7 @@ export class Conversations {
       this.#generation.delete(tx);
       const changed = new Set<string>();
       const asksChanged = new Set<string>();
+      const placeMetadataOnly = new Set<string>();
       const retired = new Set<string>();
       const reshaped = new Set<string>();
       const transfers: VisibleRowTransfer[] = [];
@@ -360,19 +363,23 @@ export class Conversations {
           }
         for (const ref of places.values())
           for (const id of generated.forPlace(tx.db, viewer, ref))
-            changed.add(id);
+            if (!changed.has(id)) placeMetadataOnly.add(id);
       }
-      this.#observer?.admitNewMessages(tx, state.newMessages, reshaped);
+      for (const observer of this.#observers)
+        observer.admitNewMessages(tx, state.newMessages, reshaped);
+      for (const id of placeMetadataOnly) changed.add(id);
       generated.reconcile(tx, changed, retired, permissions);
-      this.#observer?.reconcile(tx, {
-        changed,
-        asksChanged,
-        retired,
-        reshaped,
-        permissions,
-        transfers,
-        acceptedMessages: [...state.acceptedMessages.values()],
-      });
+      for (const observer of this.#observers)
+        observer.reconcile(tx, {
+          changed,
+          asksChanged,
+          retired,
+          reshaped,
+          permissions,
+          placeMetadataOnly,
+          transfers,
+          acceptedMessages: [...state.acceptedMessages.values()],
+        });
     });
     return changes;
   }
@@ -530,7 +537,8 @@ export class Conversations {
         if (!input.held && slackAccessOpen(tx.db, input.sourceId)) {
           this.grouping?.accessChanged(tx, { sourceId: input.sourceId }, true);
           this.#generated?.wakeSource(tx, input.sourceId);
-          this.#observer?.wakeSource(tx, input.sourceId);
+          for (const observer of this.#observers)
+            observer.wakeSource(tx, input.sourceId);
         }
         break;
     }
@@ -645,15 +653,16 @@ export class Conversations {
         ]);
         const dropped = new Set(retired.map(({ id }) => id));
         generated.reconcile(tx, touched, dropped, new Set());
-        this.#observer?.reconcile(tx, {
-          changed: touched,
-          asksChanged: touched,
-          retired: dropped,
-          reshaped,
-          permissions: new Set(),
-          deferRefresh: true,
-          transfers,
-        });
+        for (const observer of this.#observers)
+          observer.reconcile(tx, {
+            changed: touched,
+            asksChanged: touched,
+            retired: dropped,
+            reshaped,
+            permissions: new Set(),
+            deferRefresh: true,
+            transfers,
+          });
       },
     );
   }
@@ -763,8 +772,22 @@ export class Conversations {
           ...(generated
             ? generatedProjection(tx, this.properties, row.id)
             : {}),
-          ...(lifecycle ? this.#observer?.project(tx, row.id) : {}),
-          ...(asks ? this.#observer?.projectAsks?.(tx, row.id) : {}),
+          ...(lifecycle
+            ? Object.assign(
+                {},
+                ...this.#observers.map((observer) =>
+                  observer.project(tx, row.id),
+                ),
+              )
+            : {}),
+          ...(asks
+            ? Object.assign(
+                {},
+                ...this.#observers.map((observer) =>
+                  observer.projectAsks?.(tx, row.id),
+                ),
+              )
+            : {}),
         },
         visibleMessageIds: row.members,
         links,
@@ -855,15 +878,28 @@ export class Conversations {
 
   scopeOf(address: string, viewer: string): ConversationScope | undefined {
     return this.db.transaction((tx) => {
-      const rows = this.#current(tx, viewer);
-      const found = destinations(tx.db, address, viewer, rows);
-      if (found.length !== 1) return;
-      const row = found[0]!;
-      return Object.freeze({
+      const result = this.currentScope(tx, address, viewer);
+      return result.kind === 'row' ? result.scope : undefined;
+    });
+  }
+
+  /** Writer-side scope resolution for consumers capturing an atomic user action. */
+  currentScope(tx: DatabaseTransaction, address: string, viewer: string) {
+    if (!this.#maintenance.state(tx.db)?.seeded)
+      return { kind: 'not_found' } as const;
+
+    const rows = this.#current(tx, viewer);
+    const found = destinations(tx.db, address, viewer, rows);
+    if (found.length !== 1)
+      return { kind: found.length ? 'ambiguous' : 'not_found' } as const;
+    const row = found[0]!;
+    return {
+      kind: 'row',
+      scope: Object.freeze({
         address: row.id,
         messageIds: Object.freeze([...row.members]),
-      });
-    });
+      }),
+    } as const;
   }
 
   rowsWithin(scope: ConversationScope, viewer: string): string[] {

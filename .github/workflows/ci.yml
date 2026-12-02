@@ -193,6 +193,7 @@ jobs:
           esac
           echo "service=$service" >> "$GITHUB_OUTPUT"
           echo "run=$selected" >> "$GITHUB_OUTPUT"
+          echo "package=$([[ "$selected" == true || "$service" == true ]] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - name: Check native SQLite and launch plist
         if: steps.select.outputs.service == 'true'
@@ -202,7 +203,7 @@ jobs:
         run: pnpm nx run @accomplice/service:test:integration --parallel=1 --skip-nx-cache
 
       - name: Install the pinned Rust toolchain
-        if: steps.select.outputs.run == 'true'
+        if: steps.select.outputs.package == 'true'
         working-directory: apps/mac/src-tauri
         shell: bash
         run: |
@@ -227,3 +228,17 @@ jobs:
           else
             pnpm nx affected -t rust-check
           fi
+
+      - name: Verify the unsigned payload against the approved macOS baseline
+        if: steps.select.outputs.package == 'true'
+        run: pnpm nx run service:bundle
+
+      - name: Install pinned Tauri packaging CLI
+        if: steps.select.outputs.package == 'true'
+        working-directory: apps/mac/src-tauri
+        run: cargo install tauri-cli --locked --version 2.13.0
+
+      - name: Check packaged arm64 app and service with disposable signing
+        if: steps.select.outputs.package == 'true'
+        shell: bash
+        run: bash tools/mac/ci-package.sh

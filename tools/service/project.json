@@ -3,6 +3,25 @@
   "projectType": "application",
   "tags": ["type:tool"],
   "targets": {
+    "bundle": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "dependsOn": [{ "projects": ["@accomplice/service"], "target": "build" }],
+      "inputs": [
+        "sharedGlobals",
+        "{workspaceRoot}/apps/service/**/*",
+        "{workspaceRoot}/packages/*/package.json",
+        "{workspaceRoot}/packages/store/migrations/**/*",
+        "{workspaceRoot}/packages/store/src/keychain-helper.m",
+        "{workspaceRoot}/tools/mac/bundle-service.mjs",
+        "{workspaceRoot}/tools/mac/native-payload.mjs",
+        "{workspaceRoot}/tools/mac/node-darwin-arm64.json",
+        { "dependentTasksOutputFiles": "**/*", "transitive": true },
+        { "runtime": "node tools/mac/bundle-service.mjs --inputs" }
+      ],
+      "outputs": ["{projectRoot}/dist/service"],
+      "options": { "command": "node tools/mac/bundle-service.mjs" }
+    },
     "install-agent": {
       "executor": "nx:run-commands",
       "cache": false,

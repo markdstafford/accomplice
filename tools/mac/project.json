@@ -3,6 +3,26 @@
   "projectType": "application",
   "tags": ["type:tool"],
   "targets": {
+    "package": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": [
+        { "projects": ["service"], "target": "bundle" },
+        { "projects": ["@accomplice/mac"], "target": "build" }
+      ],
+      "inputs": [
+        "sharedGlobals",
+        "{workspaceRoot}/tools/mac/**/*",
+        "{workspaceRoot}/tools/build-mac-bundle.mjs",
+        "{workspaceRoot}/apps/mac/**/*",
+        "{workspaceRoot}/packages/ui/**/*",
+        "{workspaceRoot}/apps/mac/src-tauri/Cargo.lock",
+        "{workspaceRoot}/apps/mac/src-tauri/rust-toolchain.toml",
+        { "dependentTasksOutputFiles": "**/*", "transitive": true }
+      ],
+      "outputs": ["{projectRoot}/dist/package"],
+      "options": { "command": "node tools/mac/package.mjs" }
+    },
     "dev": {
       "executor": "nx:run-commands",
       "options": { "command": "nx run @accomplice/mac:dev" },

@@ -391,7 +391,10 @@ export const routes = {
     operationId: 'getAiEmbeddingsStatus',
     method: 'GET',
     path: '/v1/ai/embeddings/status',
-    responses: { 200: json(ai.aiEmbeddingsStatus) },
+    query: ai.aiEmbeddingsStatusQuery,
+    responses: {
+      200: json(z.union([ai.aiEmbeddingsStatus, ai.aiEmbeddingsProgress])),
+    },
   }),
   getAiUsage: endpoint({
     operationId: 'getAiUsage',
@@ -683,10 +686,17 @@ export function validateError(
 export function validateReply(
   route: RouteDefinition,
   { status, body }: ContractReply,
+  query?: unknown,
 ): unknown {
   const response = route.responses[status];
   if (response) {
-    const parsed = response.schema.safeParse(body);
+    const schema =
+      status === 200 && route.operationId === 'getAiEmbeddingsStatus'
+        ? ai.aiEmbeddingsStatusQuery.parse(query ?? {}).detail === 'progress'
+          ? ai.aiEmbeddingsProgress
+          : ai.aiEmbeddingsStatus
+        : response.schema;
+    const parsed = schema.safeParse(body);
     if (parsed.success) return parsed.data;
   }
   return validateError(route, status, body);

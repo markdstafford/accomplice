@@ -5,6 +5,11 @@
   "permissions": [
     "allow-connection-info",
     "allow-start-service",
+    "allow-background-status",
+    "allow-remove-background-service",
+    "allow-setup-background-service",
+    "allow-open-login-items",
+    "allow-copy-start-command",
     "allow-open-slack-setup",
     "allow-update-shortcut-hints",
     "core:event:allow-listen",

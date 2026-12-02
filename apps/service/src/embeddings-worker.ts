@@ -43,6 +43,8 @@ export function composeEmbeddings(
     undefined,
     managedArtifact,
     fetchModel,
+    ({ state, reason }) =>
+      log('local-model-' + (reason ? state + '-' + reason : state)),
   );
   registerLocalTargetValidator(local.validator);
   const batches = new LocalBatches(local);
@@ -141,7 +143,6 @@ export function composeEmbeddings(
   let started = false;
   let startTurn: NodeJS.Immediate | undefined;
   let probeTimer: NodeJS.Timeout | undefined;
-  let modelState = local.download.state;
   function start(ai: AiWriter) {
     if (started || closing) return;
     started = true;
@@ -161,15 +162,11 @@ export function composeEmbeddings(
       } catch {
         // A local validation failure cannot take down general service readiness.
       } finally {
-        const state = local.download.state;
-        if (state !== modelState) {
-          if (state === 'verified') log('local-model-verified');
-          if (state === 'failed') log('local-model-failed');
-          if (state === 'retrying') log('local-model-retrying');
-          modelState = state;
-        }
         if (!closing) {
-          probeTimer = setTimeout(() => void probeModels(), 5000);
+          probeTimer = setTimeout(
+            () => void probeModels(),
+            local.retryInMs ?? 5000,
+          );
           probeTimer.unref();
         }
       }

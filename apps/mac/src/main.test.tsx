@@ -20,6 +20,7 @@ test('the normal entry sends SDK health, snapshot and stream requests through th
       args?: { rid: number },
       options?: { headers: { 'client-config': string } },
     ) => {
+      if (command === 'background_status') return 'development';
       if (command === 'connection_info') return { baseUrl: origin, secret };
       if (command === 'plugin:http|fetch') {
         const config = JSON.parse(

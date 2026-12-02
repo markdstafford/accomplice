@@ -56,7 +56,9 @@ export class LocalModels {
   >();
   readonly #abort = new AbortController();
   readonly #download?: ModelDownload;
-  #managedFailure?: DownloadStatus['reason'];
+  #managedFailure:
+    | { identity: string; reason: 'runtime-unavailable' | 'dimension-mismatch' }
+    | undefined;
   #polling: Promise<boolean> | undefined;
   readonly validator: LocalTargetValidator = {
     version: 'node-llama-cpp:verified-f16:v1',
@@ -85,8 +87,15 @@ export class LocalModels {
     private readonly runtime = new LlamaRuntime(),
     private readonly pin?: ArtifactPin,
     fetchModel?: typeof fetch,
+    private readonly reportPhase?: (status: DownloadStatus) => void,
   ) {
-    if (pin) this.#download = new ModelDownload(directory, pin, fetchModel);
+    if (pin)
+      this.#download = new ModelDownload(
+        directory,
+        pin,
+        fetchModel,
+        reportPhase ? { phase: reportPhase } : {},
+      );
   }
 
   get download(): DownloadStatus {
@@ -99,9 +108,15 @@ export class LocalModels {
     ) {
       return { ...initialDownload };
     }
-    return this.#managedFailure
-      ? { ...status, state: 'failed', reason: this.#managedFailure }
+    return status.state === 'verified' &&
+      this.#managedFailure &&
+      this.#managedFailure.identity === this.#download?.verifiedIdentity
+      ? { ...status, state: 'failed', reason: this.#managedFailure.reason }
       : status;
+  }
+
+  get retryInMs(): number | undefined {
+    return this.#download?.retryInMs;
   }
 
   poll(revisions: readonly Revision[]): Promise<boolean> {
@@ -137,7 +152,9 @@ export class LocalModels {
         observed = await fileIdentity(path);
         if (
           previous?.observed === observed &&
-          (observed !== null || !managed) &&
+          (!managed ||
+            (observed !== null &&
+              previous.result.status !== 'pending-download')) &&
           previous.result.reason !== 'runtime-unavailable'
         )
           continue;
@@ -160,13 +177,12 @@ export class LocalModels {
               : (await sha256File(path, this.#abort.signal)) !== digest
           ) {
             result = { status: 'invalid', reason: 'invalid-settings' };
-            if (managed) this.#managedFailure = 'checksum-mismatch';
           } else if ((await fileIdentity(path)) === observed) {
             await this.runtime.verify(path, observed, dimension);
             if ((await fileIdentity(path)) === observed) {
               evidence = { identity: observed, path, dimension };
               result = { status: 'valid', reason: null };
-              if (managed) this.#managedFailure = null;
+              if (managed) this.#managedFailure = undefined;
             }
           }
         }
@@ -175,11 +191,23 @@ export class LocalModels {
           error instanceof DimensionMismatch
             ? { status: 'invalid', reason: 'invalid-settings' }
             : unavailable;
-        if (managed)
-          this.#managedFailure =
+        if (
+          managed &&
+          observed &&
+          this.#download?.verifiedIdentity === observed
+        ) {
+          const reason =
             error instanceof DimensionMismatch
               ? 'dimension-mismatch'
               : 'runtime-unavailable';
+          if (
+            this.#managedFailure?.identity !== observed ||
+            this.#managedFailure.reason !== reason
+          ) {
+            this.#managedFailure = { identity: observed, reason };
+            this.reportPhase?.(this.download);
+          }
+        }
       }
       this.#checks.set(checkKey, {
         observed,

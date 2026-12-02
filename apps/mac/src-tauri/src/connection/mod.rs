@@ -1,4 +1,8 @@
+mod installed;
+mod intent;
 mod keychain;
+
+pub use installed::cli as maintenance_cli;
 mod settings;
 mod supervisor;
 
@@ -10,6 +14,16 @@ use tauri::{async_runtime::spawn_blocking, State};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NativeError {
+    ApprovalRequired,
+    BackgroundServiceOff,
+    BackgroundStateUnavailable,
+    DevAgentPresent,
+    InvalidAccount,
+    InvalidBackgroundIntent,
+    InvalidMaintenanceCommand,
+    NotMainWindow,
+    ReadinessDeadline,
+    RegistrationFailed,
     InvalidPort,
     ConflictingPort,
     InvalidAgentSettings,
@@ -25,13 +39,20 @@ pub struct Connection {
     base_url: Result<String, NativeError>,
     starts: Arc<supervisor::Starts>,
     uid: libc::uid_t,
+    installed: bool,
 }
 
 impl Connection {
     pub fn discover() -> Self {
         // SAFETY: geteuid takes no arguments and has no safety preconditions.
         let uid = unsafe { libc::geteuid() };
-        Self::new(settings::system_origin(uid), uid)
+        if cfg!(feature = "installed") {
+            let mut connection = Self::new(Ok(installed::origin()), uid);
+            connection.installed = true;
+            connection
+        } else {
+            Self::new(settings::system_origin(uid), uid)
+        }
     }
 
     pub(crate) fn new(base_url: Result<String, NativeError>, uid: libc::uid_t) -> Self {
@@ -39,6 +60,7 @@ impl Connection {
             base_url,
             starts: Arc::default(),
             uid,
+            installed: false,
         }
     }
 
@@ -59,7 +81,11 @@ pub async fn connection_info(
     connection: State<'_, Connection>,
 ) -> Result<ConnectionInfo, NativeError> {
     let base_url = connection.origin()?.to_owned();
+    let installed = connection.installed;
     spawn_blocking(move || {
+        if installed && intent::Account::current()?.read()? != intent::Intent::Enabled {
+            return Err(NativeError::BackgroundServiceOff);
+        }
         Ok(ConnectionInfo {
             base_url,
             secret: keychain::local_access_secret()?,
@@ -74,7 +100,114 @@ pub async fn start_service(connection: State<'_, Connection>) -> Result<(), Nati
     connection.origin()?;
     let uid = connection.uid;
     let starts = connection.starts.clone();
-    spawn_blocking(move || starts.kickstart(uid))
+    let installed = connection.installed;
+    spawn_blocking(move || {
+        starts.run(|| {
+            if installed {
+                installed::start()
+            } else {
+                supervisor::start_dev(uid)
+            }
+        })
+    })
+    .await
+    .map_err(|_| NativeError::Internal)?
+}
+
+fn main_window(window: &tauri::WebviewWindow) -> Result<(), NativeError> {
+    if window.label() != "main" {
+        return Err(NativeError::NotMainWindow);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn background_status(
+    window: tauri::WebviewWindow,
+    connection: State<'_, Connection>,
+) -> Result<installed::Lifecycle, NativeError> {
+    main_window(&window)?;
+    if !connection.installed {
+        return Ok(installed::Lifecycle::Development);
+    }
+    spawn_blocking(installed::status)
         .await
         .map_err(|_| NativeError::Internal)?
+}
+
+#[tauri::command]
+pub async fn remove_background_service(
+    window: tauri::WebviewWindow,
+    connection: State<'_, Connection>,
+) -> Result<(), NativeError> {
+    main_window(&window)?;
+    if !connection.installed {
+        return Err(NativeError::NotInstalled);
+    }
+    spawn_blocking(installed::remove)
+        .await
+        .map_err(|_| NativeError::Internal)?
+}
+
+#[tauri::command]
+pub async fn setup_background_service(
+    window: tauri::WebviewWindow,
+    connection: State<'_, Connection>,
+) -> Result<(), NativeError> {
+    main_window(&window)?;
+    if !connection.installed {
+        return Err(NativeError::NotInstalled);
+    }
+    spawn_blocking(installed::setup)
+        .await
+        .map_err(|_| NativeError::Internal)?
+}
+
+#[tauri::command]
+pub fn open_login_items(
+    window: tauri::WebviewWindow,
+    connection: State<'_, Connection>,
+) -> Result<(), NativeError> {
+    main_window(&window)?;
+    if !connection.installed {
+        return Err(NativeError::NotInstalled);
+    }
+    window
+        .run_on_main_thread(|| unsafe {
+            let _: () = objc2::msg_send![objc2::class!(SMAppService), openSystemSettingsLoginItems];
+        })
+        .map_err(|_| NativeError::Internal)
+}
+
+#[tauri::command]
+pub fn copy_start_command(
+    window: tauri::WebviewWindow,
+    connection: State<'_, Connection>,
+) -> Result<(), NativeError> {
+    main_window(&window)?;
+    if !connection.installed {
+        return Err(NativeError::NotInstalled);
+    }
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    const COMMAND: &str = r#""/Applications/Accomplice.app/Contents/MacOS/accomplice-mac" background-service start-after-replacement"#;
+    let mut copy = Command::new("/usr/bin/pbcopy")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|_| NativeError::Internal)?;
+    let wrote = copy
+        .stdin
+        .take()
+        .ok_or(NativeError::Internal)?
+        .write_all(COMMAND.as_bytes());
+    let status = copy.wait().map_err(|_| NativeError::Internal)?;
+    if wrote.is_ok() && status.success() {
+        Ok(())
+    } else {
+        Err(NativeError::Internal)
+    }
 }

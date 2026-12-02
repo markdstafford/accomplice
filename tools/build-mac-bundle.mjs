@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 
+const installedBuild = process.argv[2] === '--installed';
 const tauriCli = '2.13.0';
 
 if (process.platform !== 'darwin') {
@@ -30,6 +31,16 @@ const build = spawnSync(
   [
     ...cargoArgs,
     'build',
+    ...(installedBuild
+      ? [
+          '--target',
+          'aarch64-apple-darwin',
+          '--features',
+          'installed',
+          '--config',
+          'src-tauri/tauri.installed.conf.json',
+        ]
+      : []),
     '--bundles',
     'app',
     '--no-sign',

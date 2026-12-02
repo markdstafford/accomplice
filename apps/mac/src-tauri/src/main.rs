@@ -80,12 +80,26 @@ fn app_context<R: tauri::Runtime>() -> tauri::Context<R> {
 }
 
 fn main() {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let Some(result) = connection::maintenance_cli(&args) {
+        if let Err(error) = result {
+            eprintln!("Background service maintenance did not complete: {error:?}");
+            std::process::exit(1);
+        }
+        println!("Background service maintenance completed.");
+        return;
+    }
     startup::install_capability_failure_hook();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_http::init())
         .invoke_handler(tauri::generate_handler![
             connection::connection_info,
             connection::start_service,
+            connection::background_status,
+            connection::remove_background_service,
+            connection::setup_background_service,
+            connection::open_login_items,
+            connection::copy_start_command,
             open_slack_setup,
             update_shortcut_hints
         ])

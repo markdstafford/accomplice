@@ -1,3 +1,7 @@
+import {
+  backgroundWorkAllowed,
+  InvalidBackgroundIntent,
+} from './background-intent.js';
 import { TopicsHttp } from './topics-http.js';
 import { topicsLive } from './topics-live.js';
 import { ConversationHttp } from './conversation-http.js';
@@ -60,6 +64,7 @@ interface BootDependencies {
   liveProviders?: readonly LiveProvider[];
   aiFetch?: AiFetch;
   downloadLocalModel?: true;
+  installed?: true;
   liveWorkNow?: () => number;
 }
 
@@ -134,17 +139,33 @@ export async function boot(
   process.on('SIGINT', stop);
   try {
     const home = injected.accountHome ?? userInfo().homedir;
-    const settings = readSettings(process.env, home);
+    const canonical = canonicalDirectory(home);
+    stage = 'background-intent';
+    if (!backgroundWorkAllowed(canonical)) {
+      log('info', stage, 'background work disabled');
+      return 0;
+    }
+    stage = 'settings';
+    const settings = readSettings(injected.installed ? {} : process.env, home);
 
     stage = 'directories';
     settings.dataDirectory = privateDirectory(settings.dataDirectory);
-    const accountDirectory = privateDirectory(canonicalDirectory(home));
+    const accountDirectory = privateDirectory(canonical);
 
     stage = 'logging';
-    logFd = openPrivateLog(join(settings.dataDirectory, 'service.log'));
+    const logs = injected.installed
+      ? privateDirectory(join(home, 'Library/Logs/Accomplice'))
+      : settings.dataDirectory;
+    logFd = openPrivateLog(join(logs, 'service.log'));
     const fd = logFd;
     stage = 'lock';
     releaseLocks = acquireLocks(accountDirectory, settings.dataDirectory);
+
+    stage = 'background-intent';
+    if (!backgroundWorkAllowed(accountDirectory)) {
+      log('info', stage, 'background work disabled');
+      return 0;
+    }
 
     stage = 'secrets';
     // Only keychain mode constructs and invokes the native adapter.
@@ -346,7 +367,9 @@ export async function boot(
         stage,
         error instanceof SettingsError
           ? error.message
-          : 'service startup failed',
+          : error instanceof InvalidBackgroundIntent
+            ? 'invalid background service record'
+            : 'service startup failed',
       );
     }
   } finally {
@@ -390,9 +413,15 @@ export async function boot(
   return exitCode;
 }
 
-export async function runService(composition: Composition): Promise<void> {
+export async function runService(
+  composition: Composition,
+  installed?: true,
+): Promise<void> {
   try {
-    process.exitCode = await boot(composition, { downloadLocalModel: true });
+    process.exitCode = await boot(composition, {
+      downloadLocalModel: true,
+      ...(installed && { installed }),
+    });
   } catch {
     // Do not let an unexpected logging/filesystem error print a raw exception.
     process.stderr.write(

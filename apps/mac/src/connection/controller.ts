@@ -5,7 +5,12 @@ import {
 import { ApiError, createClient, TransportError } from '@accomplice/sdk';
 import type { LiveView, Session } from '../live/use-live-view.js';
 import { bounded, Deadline, delay, paintStarting, wait } from './async.js';
-import type { ConnectionInfo, NativeClient, PowerEvent } from './native.js';
+import type {
+  BackgroundStatus,
+  ConnectionInfo,
+  NativeClient,
+  PowerEvent,
+} from './native.js';
 import { State } from './state.js';
 
 type Phase =
@@ -15,12 +20,18 @@ type Phase =
   | 'ready'
   | 'reconnecting'
   | 'not-installed'
-  | 'unavailable';
+  | 'unavailable'
+  | 'approval-required'
+  | 'maintenance-hold'
+  | 'removal-pending'
+  | 'removed'
+  | 'setup-pending';
 export interface ConnectionState {
   phase: Phase;
   session: Session | undefined;
   healthy: boolean;
   guidance?: string;
+  background?: BackgroundStatus | 'invalid';
   failure?: 'view';
 }
 
@@ -48,6 +59,22 @@ type ConnectionDiagnostic =
 
 export const attemptMs = 30_000;
 const callMs = 5_000;
+const lifecycleProbeMs = 2_000;
+const blocked = (
+  status: Phase | ConnectionState['background'],
+): status is Extract<
+  Phase,
+  | 'approval-required'
+  | 'maintenance-hold'
+  | 'removal-pending'
+  | 'removed'
+  | 'setup-pending'
+> =>
+  status === 'approval-required' ||
+  status === 'maintenance-hold' ||
+  status === 'removal-pending' ||
+  status === 'removed' ||
+  status === 'setup-pending';
 const keychainStatusMs = 250;
 const absentProbeMs = 2_000;
 const authorizationRejected = (error: unknown) =>
@@ -81,6 +108,11 @@ export class ConnectionController {
   #readyOnce = false;
   #closed = true;
   #asleep = false;
+  #background: ConnectionState['background'];
+  #readingBackground: Promise<boolean> | undefined;
+  #lifecycleTimer: ReturnType<typeof setInterval> | undefined;
+  #generation = 0;
+  #starting = false;
 
   constructor(
     private readonly native: NativeClient,
@@ -94,11 +126,22 @@ export class ConnectionController {
 
   open() {
     this.#closed = false;
+    this.#generation += 1;
     this.retry();
+    if (this.native.backgroundStatus) {
+      this.#lifecycleTimer = setInterval(() => {
+        if (this.#background !== 'development') this.focus();
+      }, lifecycleProbeMs);
+    }
   }
 
   close() {
     this.#closed = true;
+    this.#generation += 1;
+    clearInterval(this.#lifecycleTimer);
+    this.#readingBackground = undefined;
+    this.#background = undefined;
+    this.#starting = false;
     this.#cancel();
     this.view.clear();
     this.#secret = null;
@@ -108,8 +151,86 @@ export class ConnectionController {
   }
 
   retry = () => {
-    if (this.#closed || this.#asleep || (this.#attempt && this.#pendingInfo))
+    if (
+      this.#closed ||
+      this.#asleep ||
+      this.#starting ||
+      (this.#attempt && this.#pendingInfo)
+    )
       return;
+    if (!this.native.backgroundStatus) {
+      this.#connect();
+      return;
+    }
+    this.#starting = true;
+    const generation = this.#generation;
+    void this.#readBackground().then((allowed) => {
+      if (generation !== this.#generation) return;
+      this.#starting = false;
+      if (allowed) this.#connect();
+    });
+  };
+
+  focus = () => {
+    if (this.#closed || this.#asleep || !this.native.backgroundStatus) return;
+    const previous = this.#background;
+    void this.#readBackground().then((allowed) => {
+      if (
+        allowed &&
+        blocked(previous) &&
+        !this.#starting &&
+        !this.#attempt &&
+        !this.state.get().healthy &&
+        blocked(this.state.get().phase)
+      ) {
+        this.#connect();
+      }
+    });
+  };
+
+  #readBackground(): Promise<boolean> {
+    if (!this.native.backgroundStatus) return Promise.resolve(true);
+    if (this.#readingBackground) return this.#readingBackground;
+    const generation = this.#generation;
+    this.#readingBackground = bounded(
+      new AbortController().signal,
+      callMs,
+      () => this.native.backgroundStatus!(),
+    )
+      .then(
+        (status) => {
+          if (generation !== this.#generation || this.#asleep) return false;
+          const changed = this.#background !== status;
+          this.#background = status;
+          if (blocked(status)) {
+            if (this.state.get().phase !== status) {
+              this.#cancel();
+              this.view.pause();
+              this.#publish(status);
+            }
+            return false;
+          }
+          if (changed && !blocked(this.state.get().phase))
+            this.state.set({ ...this.state.get(), background: status });
+          return true;
+        },
+        (error: unknown) => {
+          if (generation === this.#generation && !this.#asleep) {
+            this.#background = 'invalid';
+            this.#fail(error);
+          }
+          return false;
+        },
+      )
+      .finally(() => {
+        if (generation === this.#generation)
+          this.#readingBackground = undefined;
+      });
+    return this.#readingBackground;
+  }
+
+  #connect() {
+    if (this.#closed || this.#asleep) return;
     this.view.pause();
     if (!this.fetch) {
       this.#end('unavailable', 'This build has no native service transport.');
@@ -117,22 +238,29 @@ export class ConnectionController {
     }
     const attempt = this.#begin('connecting', this.#readyOnce);
     this.#pump(attempt, { lookup: true });
-  };
+  }
 
   power = (event: PowerEvent) => {
     if (this.#closed || !this.fetch) return;
     const phase = this.state.get().phase;
-    if (phase === 'unavailable' || phase === 'not-installed') return;
+    if (
+      !this.native.backgroundStatus &&
+      (phase === 'unavailable' || phase === 'not-installed')
+    )
+      return;
     if (event === 'will-sleep') {
       this.#asleep = true;
       this.#cancel();
-      this.#publish('reconnecting');
+      if (!blocked(phase)) this.#publish('reconnecting');
       this.view.pause();
     } else if (event === 'did-wake') {
       this.#asleep = false;
-      this.#publish('reconnecting');
-      this.view.pause();
-      this.#pump(this.#begin('reconnecting', true), { lookup: true });
+      if (this.native.backgroundStatus) this.retry();
+      else {
+        this.#publish('reconnecting');
+        this.view.pause();
+        this.#pump(this.#begin('reconnecting', true), { lookup: true });
+      }
     }
   };
 
@@ -141,6 +269,7 @@ export class ConnectionController {
       phase,
       healthy,
       session: this.#session,
+      ...(this.#background ? { background: this.#background } : {}),
       ...(guidance ? { guidance } : {}),
       ...(failure ? { failure } : {}),
     });
@@ -168,7 +297,9 @@ export class ConnectionController {
   }
 
   #fail(error: unknown) {
-    if (error === 'not-installed') {
+    if (error === 'background-service-off' || error === 'approval-required') {
+      void this.#readBackground();
+    } else if (error === 'not-installed') {
       this.log({ code: 'agent-absent' });
       this.#end('not-installed');
     } else if (error instanceof Deadline || error === 'supervisor-deadline') {
@@ -177,15 +308,30 @@ export class ConnectionController {
       this.#end(
         'unavailable',
         error === 'keychain-unavailable'
-          ? 'Allow Accomplice to read its local access item in Keychain, then retry.'
-          : undefined,
+          ? !this.#background || this.#background === 'development'
+            ? 'Allow Accomplice to read its local access item in Keychain, then retry.'
+            : 'Unlock your login Keychain or allow access to the local access item, then retry.'
+          : error === 'registration-failed'
+            ? 'Could not register the background service. Check Login Items, then retry.'
+            : error === 'invalid-background-intent'
+              ? 'The background service record is invalid or inaccessible. It was not changed.'
+              : error === 'dev-agent-present'
+                ? 'Stop the Accomplice development agent before using the installed app.'
+                : error === 'invalid-account'
+                  ? 'Open Accomplice in your own macOS login session.'
+                  : undefined,
       );
     }
   }
 
   #deadlineExceeded() {
     this.log({ code: 'deadline-exceeded' });
-    this.#end('unavailable');
+    this.#end(
+      'unavailable',
+      this.native.backgroundStatus && this.#background !== 'development'
+        ? 'The background service did not become ready in time. Retry to check again.'
+        : undefined,
+    );
   }
 
   #armDeadline(attempt: Attempt, remainingMs: number) {
@@ -299,6 +445,15 @@ export class ConnectionController {
     const signal = attempt.abort.signal;
     if (options.delay) await this.#backoff(attempt);
     else if (options.defer) await delay(0, signal);
+    if (
+      this.native.backgroundStatus &&
+      (!(await this.#readBackground()) || !this.#current(attempt))
+    )
+      return;
+    if (this.#background === 'needs-registration') {
+      await this.#startService(attempt);
+      if (!(await this.#readBackground()) || !this.#current(attempt)) return;
+    }
     if (options.lookup) await this.#readInfo(attempt);
     while (this.#current(attempt)) {
       if (attempt.reread) {
@@ -320,6 +475,12 @@ export class ConnectionController {
           );
           if (!this.#current(attempt)) return;
           if (health.status === 'ready' && health.database === 'ok') {
+            if (
+              this.native.backgroundStatus &&
+              this.#background !== 'development' &&
+              (!(await this.#readBackground()) || !this.#current(attempt))
+            )
+              return;
             if (attempt.reread) continue;
             attempt.healthy = true;
             this.#publish('reconnecting', true);
@@ -344,15 +505,27 @@ export class ConnectionController {
       }
       this.#publish(attempt.recovering ? 'reconnecting' : 'starting');
       if (kickstart && !attempt.requestedStart) {
-        attempt.requestedStart = true;
-        await this.paint(signal);
-        await bounded(signal, callMs, () => {
-          this.log({ code: 'start-requested' });
-          return this.native.startService();
-        });
+        await this.#startService(attempt);
       }
       await this.#backoff(attempt);
       if (!this.#session) await this.#readInfo(attempt);
+    }
+  }
+
+  async #startService(attempt: Attempt) {
+    attempt.requestedStart = true;
+    const signal = attempt.abort.signal;
+    this.#publish(attempt.recovering ? 'reconnecting' : 'starting');
+    await this.paint(signal);
+    try {
+      await bounded(signal, callMs, () => {
+        this.log({ code: 'start-requested' });
+        return this.native.startService();
+      });
+    } catch (error) {
+      if (error !== 'approval-required' && error !== 'background-service-off')
+        throw error;
+      if ((await this.#readBackground()) && this.#current(attempt)) throw error;
     }
   }
 

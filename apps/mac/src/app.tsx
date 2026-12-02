@@ -19,6 +19,7 @@ import {
 import { ConnectionController } from './connection/controller.js';
 import { nativeClient, type NativeClient } from './connection/native.js';
 import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
+import { BackgroundServiceSettings } from './settings/background-service.js';
 import { AiSettings } from './ai/settings.js';
 import { appearanceKeys, type AppearanceValues } from '@accomplice/contract';
 import { createClientCache } from './live/cache.js';
@@ -48,7 +49,14 @@ interface AppOptions {
   cache?: QueryClient;
 }
 
-const sections = ['Sources', 'AI', 'Appearance', 'Keyboard', 'Topics'] as const;
+const sections = [
+  'Sources',
+  'AI',
+  'Appearance',
+  'Keyboard',
+  'Topics',
+  'Background Service',
+] as const;
 type Section = (typeof sections)[number];
 const sharesMotion = (section: Section | undefined) =>
   section === 'AI' || section === 'Appearance';
@@ -102,7 +110,11 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
   const active = useRef(settingsActive);
   active.current = settingsActive;
   const openSettings = useCallback(
-    (invoker: SettingsInvoker, fromWarning = false) => {
+    (
+      invoker: SettingsInvoker,
+      fromWarning = false,
+      initial: Section = 'Sources',
+    ) => {
       if (
         active.current ||
         sheetOpen.current ||
@@ -111,7 +123,7 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
         return;
       active.current = true;
       restore.current = invoker;
-      setSection('Sources');
+      setSection(initial);
     },
     [],
   );
@@ -171,10 +183,12 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
       shortcuts.connect(undefined, false);
     };
     window.addEventListener('pagehide', close);
+    window.addEventListener('focus', connection.focus);
     connection.open();
     return () => {
       listening = false;
       window.removeEventListener('pagehide', close);
+      window.removeEventListener('focus', connection.focus);
       for (const stop of stops) stop();
       close();
     };
@@ -366,12 +380,26 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
             openSettings={() => openSettings('settings')}
             openSources={() => openSettings('warning', true)}
             retry={connection.retry}
+            openBackground={() =>
+              openSettings(currentInvoker(), false, 'Background Service')
+            }
+            openLoginItems={() =>
+              void native
+                .openLoginItems?.()
+                .catch(() =>
+                  openSettings(currentInvoker(), false, 'Background Service'),
+                )
+            }
           />
         </div>
         {section && (
           <SettingsPage
             title={'Settings › ' + section}
-            sections={sections}
+            sections={
+              state.background && state.background !== 'development'
+                ? sections
+                : sections.slice(0, -1)
+            }
             current={section}
             select={openSection}
             back={closeSettings}
@@ -395,6 +423,13 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
                   up to date.
                 </p>
               ))}
+            {section === 'Background Service' && (
+              <BackgroundServiceSettings
+                state={state}
+                native={native}
+                recheck={connection.focus}
+              />
+            )}
             {section === 'AI' && (
               <AiSettings
                 key={state.session?.id}

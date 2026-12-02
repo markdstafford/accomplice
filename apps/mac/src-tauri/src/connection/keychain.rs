@@ -1,4 +1,8 @@
-use std::{ffi::c_void, ptr, slice};
+use std::{
+    ffi::{c_void, CString},
+    os::unix::ffi::OsStrExt,
+    ptr, slice,
+};
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 
@@ -42,11 +46,13 @@ fn read_secret(keychain: &impl Keychain) -> Result<Option<String>, NativeError> 
 
 struct SystemKeychain;
 
-// Use the user's default (normally login) file keychain, where the service's
-// SecItemAdd creates its local generic password. Do not search other keychains
-// or suppress the system's per-item access prompt.
+// Installed builds use the effective account's login file keychain and
+// never prompt. The development adapter retains its default-Keychain flow.
 #[link(name = "Security", kind = "framework")]
 unsafe extern "C" {
+    fn SecKeychainSetUserInteractionAllowed(allowed: u8) -> i32;
+    fn SecKeychainOpen(path: *const libc::c_char, keychain: *mut *const c_void) -> i32;
+    fn SecKeychainGetStatus(keychain: *const c_void, state: *mut u32) -> i32;
     fn SecKeychainCopyDefault(keychain: *mut *const c_void) -> i32;
     fn SecKeychainFindGenericPassword(
         keychain: *const c_void,
@@ -77,7 +83,24 @@ impl Keychain for SystemKeychain {
         // live for the entire call with their exact byte lengths. Release the
         // retained keychain and Security-owned bytes with the matching APIs.
         unsafe {
-            if SecKeychainCopyDefault(&mut keychain) != 0 || keychain.is_null() {
+            if cfg!(feature = "installed") {
+                if SecKeychainSetUserInteractionAllowed(0) != 0 {
+                    return Err(ReadFailure::Unavailable);
+                }
+                let path = super::settings::account_home(libc::geteuid())
+                    .map_err(|_| ReadFailure::Unavailable)?
+                    .join("Library/Keychains/login.keychain-db");
+                let path = CString::new(path.as_os_str().as_bytes())
+                    .map_err(|_| ReadFailure::Unavailable)?;
+                if SecKeychainOpen(path.as_ptr(), &mut keychain) != 0 || keychain.is_null() {
+                    return Err(ReadFailure::Unavailable);
+                }
+                let mut state = 0;
+                if SecKeychainGetStatus(keychain, &mut state) != 0 || state & 1 == 0 {
+                    CFRelease(keychain);
+                    return Err(ReadFailure::Unavailable);
+                }
+            } else if SecKeychainCopyDefault(&mut keychain) != 0 || keychain.is_null() {
                 return Err(ReadFailure::Unavailable);
             }
             let status = SecKeychainFindGenericPassword(

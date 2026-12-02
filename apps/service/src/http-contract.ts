@@ -81,7 +81,7 @@ export function registerRoutes(
         const input = readRequest(route, request) as Input<K>;
         const result = await handlers[key](input, reply);
         if (!result) return;
-        const body = validateReply(route, result);
+        const body = validateReply(route, result, input.query);
         if (result.status === 409)
           app.log.debug(
             { code: (body as ErrorResponse).error.code },

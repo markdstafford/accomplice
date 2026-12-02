@@ -1,5 +1,9 @@
 import {
   appearanceKeys,
+  aiEmbeddingsStatus,
+  aiEmbeddingsProgress,
+  type AiEmbeddingsStatus,
+  type AiEmbeddingsProgress,
   configKeyParams,
   conversationResponseFor,
   type ConversationSelector,
@@ -105,6 +109,14 @@ type RequestOptions<K extends OperationId> = {
 type ReadWithoutInput = 'health' | 'listSources' | 'startSlackSetup';
 type ConversationRequest = Omit<RequestOptions<'getConversation'>, 'query'>;
 export type RestClient = {
+  getAiEmbeddingsStatus(input?: {
+    signal?: AbortSignal;
+    query?: { detail?: undefined };
+  }): Promise<AiEmbeddingsStatus>;
+  getAiEmbeddingsStatus(input: {
+    signal?: AbortSignal;
+    query: { detail: 'progress' };
+  }): Promise<AiEmbeddingsProgress | AiEmbeddingsStatus>;
   getConversation<S extends keyof ConversationAsksResponses>(
     input: ConversationRequest & { query: { properties: S } },
   ): Promise<ConversationAsksResponses[S] | ConversationNotFound>;
@@ -146,7 +158,11 @@ export type RestClient = {
   [
     K in Exclude<
       OperationId,
-      'stream' | ReadWithoutInput | 'listParticipants' | 'getConversation'
+      | 'stream'
+      | ReadWithoutInput
+      | 'listParticipants'
+      | 'getConversation'
+      | 'getAiEmbeddingsStatus'
     >
   ]: (input: RequestOptions<K>) => Promise<RouteOutput<K>>;
 } & {
@@ -278,17 +294,45 @@ export function createTransport(options: ClientOptions) {
   }
 
   function rest() {
+    let legacyEmbeddingSelector = false;
     const entries = Object.entries(routes)
       .filter(([id]) => id !== 'stream')
       .map(([id, route]) => [
         id,
         async (input: Input = {}) => {
-          const prepared = prepare(route, input);
+          let prepared = prepare(route, input);
+          let progress =
+            id === 'getAiEmbeddingsStatus' &&
+            prepared.url.searchParams.get('detail') === 'progress';
           const definition: RouteDefinition = route;
+          if (progress && legacyEmbeddingSelector) {
+            prepared = prepare(route, { ...input, query: undefined });
+            progress = false;
+          }
+          let retriedLegacy = false;
           for (let attempt = 0; ; ++attempt) {
             try {
               const response = await request(prepared.url, prepared.init);
+              if (progress && response.status === 400) {
+                await response.body?.cancel().catch(() => undefined);
+                prepared = prepare(route, { ...input, query: undefined });
+                progress = false;
+                retriedLegacy = true;
+                continue;
+              }
               const body = await responseBody(response, input.signal);
+              if (id === 'getAiEmbeddingsStatus' && response.status === 200) {
+                if (progress) {
+                  const selected = aiEmbeddingsProgress.safeParse(body);
+                  if (selected.success) return selected.data;
+                }
+                const legacy = aiEmbeddingsStatus.safeParse(body);
+                if (legacy.success) {
+                  if (retriedLegacy) legacyEmbeddingSelector = true;
+                  return legacy.data;
+                }
+                throw new InvalidReplyError();
+              }
               const schema =
                 id === 'getConversation' && response.status === 200
                   ? conversationResponseFor(

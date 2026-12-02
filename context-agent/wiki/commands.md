@@ -221,6 +221,14 @@ web assets in both build modes; this does not replace the native smoke checks. T
 files in the WebView.
 
 
+## Installed Mac distribution
+
+Use `pnpm nx run service:bundle` for the unsigned arm64 service stage and
+`pnpm nx run mac:package` for the installed app's disk image. These are separate
+from the unsigned development bundle below. See
+[installed Mac](installed-mac.md) for the current macOS compatibility gate, signing,
+maintenance, and removal instructions.
+
 ## Native (macOS only)
 
 Install Xcode command-line tools and `rustup`. Rustup selects the pinned toolchain in

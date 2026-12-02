@@ -1,9 +1,10 @@
+/// <reference lib="es2024.promise" />
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile, stat } from 'node:fs/promises';
+import { mkdtemp, open, readFile, rm, writeFile, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
-import { checksumPath, ModelDownload } from './download.js';
+import { checksumPath, ModelDownload, sha256File } from './download.js';
 import { LlamaRuntime } from './llama.js';
 import { LocalModels } from './local.js';
 import {
@@ -60,6 +61,7 @@ test('matches strong ETag and range offset, deduplicates and publishes only afte
   expect(await pending).toBe(path);
   expect(await readFile(path, 'utf8')).toBe(contents);
   expect(manager.status).toEqual({
+    bytesPerSecond: null,
     state: 'verified',
     bytesReceived: pin.bytes,
     totalBytes: pin.bytes,
@@ -69,7 +71,7 @@ test('matches strong ETag and range offset, deduplicates and publishes only afte
 });
 
 test('restarts on invalid resume, backs off on transport errors and refuses wrong bytes', async () => {
-  const { dir, pin, part, path } = await fixture();
+  const { dir, pin, contents, part, path } = await fixture();
   await writeFile(part, 'partial');
   await writeFile(part + '.etag', '"identity"');
   const fetcher = vi
@@ -84,9 +86,10 @@ test('restarts on invalid resume, backs off on transport errors and refuses wron
       }),
     )
     .mockResolvedValueOnce(new Response(null, { status: 503 }))
-    .mockResolvedValueOnce(new Response('x'.repeat(pin.bytes)));
+    .mockResolvedValueOnce(new Response('x'.repeat(pin.bytes)))
+    .mockResolvedValueOnce(new Response(contents));
   let now = 1000;
-  const manager = new ModelDownload(dir, pin, fetcher, () => now);
+  const manager = new ModelDownload(dir, pin, fetcher, { now: () => now });
   const signal = new AbortController().signal;
   expect(await manager.ensure(signal)).toBeNull();
   expect(manager.status).toMatchObject({
@@ -99,10 +102,15 @@ test('restarts on invalid resume, backs off on transport errors and refuses wron
   now += 1000;
   expect(await manager.ensure(signal)).toBeNull();
   expect(manager.status).toMatchObject({
-    state: 'failed',
+    state: 'retrying',
     reason: 'checksum-mismatch',
   });
   await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' });
+  await expect(stat(part)).rejects.toMatchObject({ code: 'ENOENT' });
+  now += 2000;
+  expect(await manager.ensure(signal)).toBe(path);
+  expect(fetcher.mock.calls[3]?.[1]?.headers).toEqual({});
+  expect(await readFile(path, 'utf8')).toBe(contents);
 });
 
 test('without a fetch transport a missing managed file leaves storage untouched', async () => {
@@ -141,7 +149,7 @@ test('refuses an existing file if its size contradicts the pin', async () => {
   );
   expect(await manager.ensure(new AbortController().signal)).toBeNull();
   expect(manager.status).toMatchObject({
-    state: 'failed',
+    state: 'retrying',
     reason: 'checksum-mismatch',
   });
   expect(fetcher).not.toHaveBeenCalled();
@@ -212,3 +220,181 @@ test('file identity and exact immutable revision fence cached model evidence', a
   expect(status()).toBe('invalid');
   await models.close();
 });
+
+test('preflights initial and resumed transfers and rechecks a full response before truncating', async () => {
+  const { dir, pin, contents, part } = await fixture();
+  const headroom = 128 * 1024 * 1024;
+  let capacity = headroom + pin.bytes - 4;
+  let now = 0;
+  const fetcher = vi.fn<typeof fetch>(async () => new Response(contents));
+  const manager = new ModelDownload(dir, pin, fetcher, {
+    now: () => now,
+    usableBytes: async () => capacity,
+  });
+  const signal = new AbortController().signal;
+  expect(await manager.ensure(signal)).toBeNull();
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(manager.status).toMatchObject({
+    state: 'retrying',
+    reason: 'insufficient-space',
+    bytesPerSecond: null,
+  });
+  await writeFile(part, contents.slice(0, 4));
+  await writeFile(part + '.etag', '"resume"');
+  now += 1000;
+  expect(await manager.ensure(signal)).toBeNull();
+  expect(fetcher.mock.calls[0]?.[1]?.headers).toEqual({
+    Range: 'bytes=4-',
+    'If-Range': '"resume"',
+  });
+  expect(manager.status).toMatchObject({
+    state: 'retrying',
+    reason: 'insufficient-space',
+    bytesReceived: 0,
+  });
+  expect(await readFile(part, 'utf8')).toBe(contents.slice(0, 4));
+  now += 2000;
+  capacity += 4;
+  expect(await manager.ensure(signal)).toBe(checksumPath(dir, pin.sha256));
+});
+
+test('a new process verifies the existing file while same-identity use avoids hashing or fetching', async () => {
+  const { dir, pin, path, contents } = await fixture();
+  await writeFile(path, contents);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const hash = vi.fn(async (path: string, signal?: AbortSignal) => {
+    entered.resolve();
+    await release.promise;
+    return sha256File(path, signal);
+  });
+  const fetcher = vi.fn<typeof fetch>();
+  const manager = new ModelDownload(dir, pin, fetcher, { hash });
+  const signal = new AbortController().signal;
+  const setup = manager.ensure(signal);
+  await entered.promise;
+  expect(manager.status).toMatchObject({
+    state: 'verifying',
+    bytesPerSecond: null,
+  });
+  release.resolve();
+  expect(await setup).toBe(path);
+  expect(await manager.ensure(signal)).toBe(path);
+  expect(hash).toHaveBeenCalledOnce();
+  await writeFile(path, contents);
+  expect(await manager.ensure(signal)).toBe(path);
+  expect(hash).toHaveBeenCalledTimes(2);
+  expect(fetcher).not.toHaveBeenCalled();
+});
+
+test('partial writes account only for new bytes and preserve a resume after disk exhaustion', async () => {
+  const { dir, pin, contents, part, path } = await fixture();
+  await writeFile(part, contents.slice(0, 4));
+  await writeFile(part + '.etag', '"resume"');
+  let now = 10;
+  const response = (offset: number) =>
+    new Response(contents.slice(offset), {
+      status: 206,
+      headers: {
+        etag: '"resume"',
+        'content-range':
+          'bytes ' + offset + '-' + (pin.bytes - 1) + '/' + pin.bytes,
+      },
+    });
+  const fetcher = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(response(4))
+    .mockResolvedValueOnce(response(7));
+  let captured: ModelDownload['status'] | undefined;
+  let inject = true;
+  const manager = new ModelDownload(dir, pin, fetcher, {
+    now: () => now,
+    openPartial: async (...args) => {
+      const file = await open(...args);
+      if (!inject) return file;
+      const write = file.write.bind(file);
+      let writes = 0;
+      Object.defineProperty(file, 'write', {
+        value: async (data: Uint8Array) => {
+          if (writes++ === 0) {
+            now += 1000;
+            return write(data.subarray(0, 3));
+          }
+          captured = manager.status;
+          throw Object.assign(new Error('Disk is full'), { code: 'ENOSPC' });
+        },
+      });
+      return file;
+    },
+  });
+  const signal = new AbortController().signal;
+  expect(await manager.ensure(signal)).toBeNull();
+  expect(captured).toMatchObject({
+    state: 'downloading',
+    bytesReceived: 7,
+    bytesPerSecond: 3,
+  });
+  expect(manager.status).toMatchObject({
+    state: 'retrying',
+    reason: 'insufficient-space',
+    bytesReceived: 7,
+    bytesPerSecond: null,
+  });
+  expect(await readFile(part, 'utf8')).toBe(contents.slice(0, 7));
+  inject = false;
+  now += 1000;
+  expect(await manager.ensure(signal)).toBe(path);
+  expect(fetcher.mock.calls[1]?.[1]?.headers).toEqual({
+    Range: 'bytes=7-',
+    'If-Range': '"resume"',
+  });
+});
+
+test.each(['runtime-unavailable', 'dimension-mismatch'] as const)(
+  'a checksum-valid file survives %s and cannot be used for embeddings',
+  async (reason) => {
+    const { contents, path, dir, pin } = await fixture();
+    await writeFile(path, contents);
+    const fetcher = vi.fn<typeof fetch>();
+    const runtime = new LlamaRuntime(1000, async () => {
+      if (reason === 'runtime-unavailable')
+        throw new Error('Runtime unavailable');
+      return {
+        dimension: 2,
+        dispose: async () => undefined,
+        embed: async () => [1, 0],
+      };
+    });
+    const models = new LocalModels(dir, runtime, pin, fetcher);
+    const revision: Revision = {
+      ...defaultLocal,
+      target: {
+        ...defaultLocal.target,
+        checksum: 'sha256:' + pin.sha256,
+        fileName: pin.fileName,
+      },
+      id: 'local:2',
+      profileId: 'local',
+      revisionNumber: 2,
+      endpointId: null,
+      createdAtMs: 0,
+      name: 'Fixture',
+    };
+    try {
+      await models.poll([revision]);
+      expect(models.download).toMatchObject({ state: 'failed', reason });
+      expect(
+        models.validator.check(
+          revision.target as typeof defaultLocal.target,
+          revision,
+        ).status,
+      ).toBe('invalid');
+      await expect(models.embed(revision, ['synthetic'])).rejects.toThrow();
+      await models.poll([revision]);
+      expect(fetcher).not.toHaveBeenCalled();
+      expect(await readFile(path, 'utf8')).toBe(contents);
+    } finally {
+      await models.close();
+    }
+  },
+);

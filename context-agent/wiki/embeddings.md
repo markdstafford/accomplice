@@ -10,7 +10,9 @@
   [optional embedding startup](../decisions/embedding-startup.md).
   The writer owns the model directory, native runtime, similarity reads and all
   per-space writes. The HTTP process still owns AI credentials and remote calls.
-  The SDK derives `GET /v1/ai/embeddings/status` from the route catalog.
+  The SDK derives `GET /v1/ai/embeddings/status` from the route catalog. AI Settings
+  requests `detail=progress` on its existing poll. Legacy reads remove the rate and
+  translate `insufficient-space` to `storage` from the same worker snapshot.
 - Register input providers before calling `start()`. The service registers
   readable conversation units and parts through grouping; there is no topic
   provider yet. Grouping compares only current inputs in the serving space.
@@ -44,7 +46,7 @@
   leave vector work pending; no substitute vector store is used. Normal storage
   tests use the same installed extension and fail if it does not load. Bind
   vec0 row IDs as BigInt; better-sqlite3 binds JS numbers as SQLite REALs and
-  vec0 requires integer primary keys. Signed native packaging is outside this slice.
+  vec0 requires integer primary keys. Installed native packaging and its OS gate are in [installed Mac](installed-mac.md).
 - The current epoch defines desired coverage. Replay must reach the current head
   without a partial material page; an ahead-of-replay vector only covers a target
   at an exact version. Unrelated changes cost replay budget but no model work.
@@ -71,6 +73,15 @@
   nor create `models/` during probes. The emitted service guard test rejects
   unexpected publisher fetches. Transport tests inject synthetic responses.
   See [model download injection](../decisions/model-download-injection.md).
+- The downloader checks filesystem free space before fetching and before writing a
+  selected response. Only a validated resume earns credit toward remaining bytes;
+  keep 128 MiB free beyond the remaining payload. Transport, low space and rejected
+  bytes retry from one second up to five minutes. A checksum-valid model is rehashed
+  on each new process start without delaying core readiness; within the process,
+  reuse requires matching device, inode, size, modification time and change time.
+  Runtime validation failures leave the verified file on disk and don't publish
+  vector readiness. The UI shows transfer, route readiness, and serving coverage
+  separately. The worker logs phase changes, never the byte-level counters.
 - **Owner follow-ups:** the live llama runtime dimension and Metal checks and
   the Experiment 9 gate are pending the owner. None were run here. Once the
   real F16 file is available, the owner can also use

@@ -2,6 +2,11 @@ fn main() {
     let permissions = tauri_build::AppManifest::new().commands(&[
         "connection_info",
         "start_service",
+        "background_status",
+        "remove_background_service",
+        "setup_background_service",
+        "open_login_items",
+        "copy_start_command",
         "open_slack_setup",
         "update_shortcut_hints",
     ]);

@@ -2778,3 +2778,57 @@ test('Topics keeps explanations during Slack reconnect and handles Escape inside
   expect(settingsPage()).toBeNull();
   expect(document.activeElement).toBe(toolbarButton('App settings'));
 });
+
+test('held startup links to the exact offline copyable start command', async () => {
+  const service = new Fixture();
+  service.native.backgroundStatus = async () => 'maintenance-hold';
+  const copy = vi.fn(async () => {});
+  service.native.copyStartCommand = copy;
+  await mount(service);
+  expect(host.textContent).toContain(
+    'Background service paused for app replacement',
+  );
+  await act(async () => button('Open Background Service Settings').click());
+  expect(settingsPage().textContent).toContain(
+    '"/Applications/Accomplice.app/Contents/MacOS/accomplice-mac" background-service start-after-replacement',
+  );
+  await act(async () => button('Copy start command').click());
+  expect(copy).toHaveBeenCalledOnce();
+  expect(service.start).not.toHaveBeenCalled();
+  expect(service.calls).toHaveLength(0);
+});
+
+test('Cancel is the safe initial removal choice and successful removal requires explicit setup', async () => {
+  const service = new Fixture();
+  let removed = false;
+  service.native.backgroundStatus = async () =>
+    removed ? 'removed' : 'enabled';
+  const remove = vi.fn(async () => {
+    removed = true;
+  });
+  const setup = vi.fn(async () => {
+    removed = false;
+  });
+  service.native.removeBackgroundService = remove;
+  service.native.setupBackgroundService = setup;
+  await mount(service);
+  await act(async () => service.menu?.());
+  await act(async () => button('Background Service').click());
+  await act(async () => button('Remove background service').click());
+  expect(document.activeElement?.textContent).toBe('Cancel');
+  await act(async () => button('Cancel').click());
+  expect(remove).not.toHaveBeenCalled();
+  await act(async () => button('Remove background service').click());
+  await act(async () => {
+    const dialog = document.querySelector('[role="dialog"]')!;
+    Array.from(dialog.querySelectorAll('button'))
+      .find((node) => node.textContent === 'Remove background service')!
+      .click();
+  });
+  await tick();
+  expect(remove).toHaveBeenCalledOnce();
+  expect(button('Set up background service')).toBeDefined();
+  expect(setup).not.toHaveBeenCalled();
+  await act(async () => button('Set up background service').click());
+  expect(setup).toHaveBeenCalledOnce();
+});

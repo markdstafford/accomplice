@@ -248,28 +248,29 @@ export const aiEmbeddingConflict = z.strictObject({
   embeddingConfirmation: confirmation,
 });
 export type AiEmbeddingConflict = z.infer<typeof aiEmbeddingConflict>;
+const legacyDownload = z.strictObject({
+  state: z.enum([
+    'not-started',
+    'downloading',
+    'verifying',
+    'verified',
+    'retrying',
+    'failed',
+  ]),
+  bytesReceived: time,
+  totalBytes: time.nullable(),
+  reason: z
+    .enum([
+      'transport',
+      'checksum-mismatch',
+      'runtime-unavailable',
+      'dimension-mismatch',
+      'storage',
+    ])
+    .nullable(),
+});
 export const aiEmbeddingsStatus = z.strictObject({
-  download: z.strictObject({
-    state: z.enum([
-      'not-started',
-      'downloading',
-      'verifying',
-      'verified',
-      'retrying',
-      'failed',
-    ]),
-    bytesReceived: time,
-    totalBytes: time.nullable(),
-    reason: z
-      .enum([
-        'transport',
-        'checksum-mismatch',
-        'runtime-unavailable',
-        'dimension-mismatch',
-        'storage',
-      ])
-      .nullable(),
-  }),
+  download: legacyDownload,
   serving: z
     .strictObject({
       spaceId: id,
@@ -293,5 +294,34 @@ export const aiEmbeddingsStatus = z.strictObject({
     })
     .nullable(),
 });
+export const aiEmbeddingsStatusQuery = z.strictObject({
+  detail: z.literal('progress').optional(),
+});
+export const aiEmbeddingsProgress = aiEmbeddingsStatus.extend({
+  download: legacyDownload.extend({
+    bytesPerSecond: z.number().nonnegative().nullable(),
+    reason: legacyDownload.shape.reason
+      .unwrap()
+      .or(z.literal('insufficient-space'))
+      .nullable(),
+  }),
+});
+export type AiEmbeddingsProgress = z.infer<typeof aiEmbeddingsProgress>;
+
+export function projectAiEmbeddingsStatus(
+  snapshot: AiEmbeddingsProgress,
+): AiEmbeddingsStatus {
+  const { bytesReceived, totalBytes, state, reason } = snapshot.download;
+  return {
+    ...snapshot,
+    download: {
+      bytesReceived,
+      totalBytes,
+      state,
+      reason: reason === 'insufficient-space' ? 'storage' : reason,
+    },
+  };
+}
+
 export type AiEmbeddingsStatus = z.infer<typeof aiEmbeddingsStatus>;
 export type AiTask = z.infer<typeof aiTask>;

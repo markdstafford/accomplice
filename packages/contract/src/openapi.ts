@@ -126,7 +126,12 @@ export function projectOpenApi(
     for (const [status, { schema, mediaType }] of Object.entries(
       route.responses,
     )) {
-      responses[status] = { description: 'Operation reply' };
+      responses[status] = {
+        description:
+          operationId === 'getAiEmbeddingsStatus' && status === '200'
+            ? 'Omit detail for the legacy status. Select detail=progress for rate and detailed low disk status.'
+            : 'Operation reply',
+      };
       if (mediaType)
         responses[status].content = {
           [mediaType]: {

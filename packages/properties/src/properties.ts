@@ -126,6 +126,7 @@ export class Properties {
   readonly #now: () => number;
   readonly #handlers = new Map<string, ValueChangedHandler[]>();
   readonly #batchMembers = new Set<string>();
+  #asksFreshness?: (materialRef: string) => boolean;
   readonly #lastKnownKinds = new Set<string>();
   readonly #computerMembers = new Set<string>();
   #reacting = false;
@@ -316,8 +317,20 @@ export class Properties {
   }
 
   /** Only the registered Attention owner can publish the personal asks model slot. */
-  registerAsksProjection() {
-    return this.#registerModelBatch('conversation', ['asks'], 'asks');
+  registerAsksProjection(profileClock: (materialRef: string) => boolean) {
+    assertSynchronousCallback(profileClock);
+    const owner = this.#registerModelBatch('conversation', ['asks'], 'asks');
+    this.#asksFreshness = profileClock;
+    return {
+      ...owner,
+      setStale: (tx: DatabaseTransaction, itemId: string, stale: boolean) => {
+        const db = this.#writeScope(tx);
+        const addr = this.#addr({ itemKind: 'conversation', itemId }, 'asks');
+        const old = load(db, addr);
+        if (old.base.state.state !== 'pending' && old.base.stale !== stale)
+          this.#write(tx, addr, old, { ...old, base: { ...old.base, stale } });
+      },
+    };
   }
 
   #registerModelBatch(
@@ -380,8 +393,11 @@ export class Properties {
         sequence: number,
         stale: boolean,
         upstream: readonly Support[] = [],
+        admitted?: readonly MaterialEvidence[],
       ) => {
         const db = this.#writeScope(tx);
+        if (admitted && provenanceKind !== 'asks')
+          throw new TypeError('Only asks can revalidate a semantic snapshot');
         if (Object.keys(values).length !== required.size)
           throw new TypeError('Incomplete model batch');
         const details =
@@ -422,13 +438,28 @@ export class Properties {
                 ...input,
               }))
             : details.inputsRead;
+        // A semantically equivalent snapshot may have newer record versions
+        // (e.g. reactions). Preserve the exact manifest sent to the provider
+        // while storing the newly checked support for the accepted result.
+        const manifest = admitted
+          ? new Map(
+              sourceEvidenceSchema.parse(admitted).map((edge) => {
+                if (
+                  !covered.has(edge.materialRef) ||
+                  !isAccessible(db, edge, true, lastKnown)
+                )
+                  throw new PropertyAccessError();
+                return [edge.materialRef, edge.observedVersion] as const;
+              }),
+            )
+          : covered;
         if (
           new Set(read.map(({ kind, id }) => kind + ':' + id)).size !==
             read.length ||
           read.some(
             (input) =>
               !('tombstone' in input && input.tombstone === true) &&
-              covered.get('source-' + input.kind + ':' + input.id) !==
+              manifest.get('source-' + input.kind + ':' + input.id) !==
                 input.version,
           )
         )
@@ -1109,6 +1140,15 @@ export class Properties {
     )) {
       const addr = this.#resolveStored(tx, edge.propertyRef);
       if (!addr || edge.slot !== 'base' || addr.def.origin === 'user') continue;
+      // The asks owner marks semantic changes itself. These broad clocks
+      // still fence capture and withdrawal, but include names and reactions.
+      if (
+        addr.item.itemKind === 'conversation' &&
+        addr.def.name === 'asks' &&
+        this.#asksFreshness &&
+        !this.#asksFreshness(ref)
+      )
+        continue;
       const old = load(db, addr);
       if (old.base.state.state === 'pending') {
         // An immediate rule may already have tried before a withdrawn model could regenerate.

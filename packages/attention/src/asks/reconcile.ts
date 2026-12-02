@@ -26,7 +26,7 @@ export function publishLedger(
     at: number;
   },
 ) {
-  const { stored, byId, input, readable, promptBasis } = current;
+  const { stored, byId, input, witnesses, promptBasis } = current;
   const old = new Map(stored.map((ask) => [ask.askId, ask]));
   const selected = new Map<string, StoredAsk>();
   const outstanding: string[] = [];
@@ -166,7 +166,7 @@ export function publishLedger(
     };
     write(next);
     currentSupport(next, entry.witnessMessageIds);
-    const existing = handlingEvidence(tx.db, properties, before, readable);
+    const existing = handlingEvidence(tx.db, properties, before, witnesses);
     if (
       before.status !== 'handled' ||
       existing?.reason !== entry.reason ||
@@ -182,13 +182,15 @@ export function publishLedger(
         ordinal,
         entry.witnessMessageIds.flatMap((id) => {
           const message = byId.get(id)!;
-          return message.edges.map((edge) => ({
-            ...edge,
-            role:
-              edge.materialRef === message.materialRef
-                ? ('witness' as const)
-                : ('access' as const),
-          }));
+          return message.edges.map((edge) =>
+            edge.materialRef === message.materialRef
+              ? {
+                  ...edge,
+                  role: 'witness' as const,
+                  semanticHash: witnesses.get(id)!,
+                }
+              : { ...edge, role: 'access' as const },
+          );
         }),
       );
       tx.db
@@ -226,7 +228,7 @@ export function publishLedger(
       !prior.has(ask.askId) ||
       selected.has(ask.askId) ||
       ask.status !== 'handled' ||
-      !handlingEvidence(tx.db, properties, ask, readable)
+      !handlingEvidence(tx.db, properties, ask, witnesses)
     )
       continue;
     const intro = byId.get(ask.introductionId)!;

@@ -90,7 +90,10 @@ export function replaceSupport(
   tx: DatabaseTransaction,
   ask: StoredAsk,
   ordinal: number,
-  edges: readonly (MaterialEvidence & { role: Edge['role'] })[],
+  edges: readonly (MaterialEvidence & {
+    role: Edge['role'];
+    semanticHash?: string;
+  })[],
 ) {
   tx.db
     .delete(support)
@@ -116,6 +119,7 @@ export function replaceSupport(
         observedVersion: edge.observedVersion,
         accessEpoch: edge.accessEpoch,
         visibilityEpoch: edge.visibilityEpoch ?? null,
+        semanticHash: edge.semanticHash ?? null,
       })
       .run();
   }
@@ -162,19 +166,30 @@ export function handlingEvidence(
   db: ReadDatabase,
   properties: Properties,
   ask: StoredAsk,
-  messages: ReadonlySet<string>,
+  messages: ReadonlyMap<string, string>,
 ) {
   const handled = handlingFor(db, ask);
   if (!handled?.handledReason) return;
   const edges = supportFor(db, ask, handled.ordinal);
-  const witnessIds = edges
-    .filter(({ role }) => role === 'witness')
-    .map(({ materialRef }) => materialRef.slice('source-message:'.length));
-  if (!witnessIds.length || !witnessIds.every((id) => messages.has(id))) return;
+  const witnesses = edges.filter(({ role }) => role === 'witness');
+  const witnessIds = witnesses.map(({ materialRef }) =>
+    materialRef.slice('source-message:'.length),
+  );
+  if (
+    !witnessIds.length ||
+    !witnessIds.every(
+      (id, index) =>
+        messages.has(id) &&
+        (witnesses[index]!.semanticHash === null ||
+          messages.get(id) === witnesses[index]!.semanticHash),
+    )
+  )
+    return;
   const evidence = edges.map(evidenceOf);
   if (
     !properties.materialSnapshotAccessible(db, evidence, { lastKnown: true }) ||
-    !properties.materialSnapshotCurrent(db, evidence)
+    (witnesses.some(({ semanticHash }) => semanticHash === null) &&
+      !properties.materialSnapshotCurrent(db, evidence))
   )
     return;
   return { reason: handled.handledReason, witnessIds, evidence };

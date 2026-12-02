@@ -107,6 +107,7 @@ export interface ConversationProjectionObserver {
     tx: DatabaseTransaction,
     changes: {
       changed: ReadonlySet<string>;
+      asksChanged: ReadonlySet<string>;
       retired: ReadonlySet<string>;
       reshaped: ReadonlySet<string>;
       permissions: ReadonlySet<string>;
@@ -154,6 +155,7 @@ export class Conversations {
     {
       topology: boolean;
       messages: Set<string>;
+      askMessages: Set<string>;
       newMessages: Set<string>;
       acceptedMessages: Map<string, AcceptedConversationMessage>;
       authors: Map<string, RecordIdentity>;
@@ -283,6 +285,7 @@ export class Conversations {
     changes = {
       topology: false,
       messages: new Set(),
+      askMessages: new Set(),
       newMessages: new Set(),
       acceptedMessages: new Map(),
       authors: new Map(),
@@ -295,6 +298,7 @@ export class Conversations {
     this.db.beforeCommit(tx, () => {
       this.#generation.delete(tx);
       const changed = new Set<string>();
+      const asksChanged = new Set<string>();
       const retired = new Set<string>();
       const reshaped = new Set<string>();
       const transfers: VisibleRowTransfer[] = [];
@@ -332,17 +336,28 @@ export class Conversations {
             (after, removed, imported, moves, rowTransfers) => {
               transfers.push(...rowTransfers);
               for (const id of moves) reshaped.add(id);
-              for (const row of after) changed.add(row.id);
+              for (const row of after) {
+                changed.add(row.id);
+                asksChanged.add(row.id);
+              }
               for (const row of removed) retired.add(row.id);
-              for (const id of generated.forMessages(tx.db, viewer, imported))
+              for (const id of generated.forMessages(tx.db, viewer, imported)) {
                 changed.add(id);
+                asksChanged.add(id);
+              }
             },
           );
         for (const id of generated.forMessages(tx.db, viewer, [...messages]))
           changed.add(id);
+        for (const id of generated.forMessages(tx.db, viewer, [
+          ...state.askMessages,
+        ]))
+          asksChanged.add(id);
         for (const ref of authors.values())
-          for (const id of generated.forAuthor(tx.db, viewer, ref))
+          for (const id of generated.forAuthor(tx.db, viewer, ref)) {
             changed.add(id);
+            asksChanged.add(id);
+          }
         for (const ref of places.values())
           for (const id of generated.forPlace(tx.db, viewer, ref))
             changed.add(id);
@@ -351,6 +366,7 @@ export class Conversations {
       generated.reconcile(tx, changed, retired, permissions);
       this.#observer?.reconcile(tx, {
         changed,
+        asksChanged,
         retired,
         reshaped,
         permissions,
@@ -404,6 +420,12 @@ export class Conversations {
             const live = !this.records.isOriginalsFetch(tx);
             const previous = changes.acceptedMessages.get(message.id);
             changes.messages.add(message.id);
+            if (
+              input.messageInputChanged ||
+              input.change === 'deleted' ||
+              input.change === 'access-changed'
+            )
+              changes.askMessages.add(message.id);
             // Coalesce metadata changes without losing a substantive live
             // placement earlier in the transaction. Check the final version.
             changes.acceptedMessages.delete(message.id);
@@ -441,6 +463,10 @@ export class Conversations {
       }
       case 'account':
       case 'account-access':
+        if (input.kind === 'account' && input.authorKindChanged) {
+          const ref = input.authorKindChanged;
+          this.#collect(tx)?.authors.set(authorKey(ref), ref);
+        }
         this.groupingMaterialChanged(
           tx,
           'source-account:' + input.id,
@@ -621,6 +647,7 @@ export class Conversations {
         generated.reconcile(tx, touched, dropped, new Set());
         this.#observer?.reconcile(tx, {
           changed: touched,
+          asksChanged: touched,
           retired: dropped,
           reshaped,
           permissions: new Set(),

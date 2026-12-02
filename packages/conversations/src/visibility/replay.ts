@@ -489,14 +489,24 @@ function cacheProjection(
     if (!before) return true;
     if (
       before.born !== row.born ||
-      JSON.stringify([
-        before.members,
-        before.explanations,
-        before.mergeOrigins ?? {},
-      ]) !==
-        JSON.stringify([row.members, row.explanations, row.mergeOrigins ?? {}])
+      JSON.stringify([before.members, before.explanations]) !==
+        JSON.stringify([row.members, row.explanations])
     )
       return true;
+    // Origin metadata can be hydrated on upgrade without a cohort change.
+    for (const messageId of row.members) {
+      const origin = row.mergeOrigins?.[messageId] ?? null;
+      if (origin !== (before.mergeOrigins?.[messageId] ?? null))
+        db.update(conversationProjectedMembers)
+          .set({ mergeOrigin: origin })
+          .where(
+            and(
+              eq(conversationProjectedMembers.viewer, viewer),
+              eq(conversationProjectedMembers.messageId, messageId),
+            ),
+          )
+          .run();
+    }
     existing.delete(row.id);
     return false;
   });

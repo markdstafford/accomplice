@@ -572,9 +572,12 @@ job and foreground replay reconcile generated work from that suffix. The separat
   `storage.ts` is the private ledger and support read/write layer. `asks/schema.ts`
   owns the tables discovered through `src/schema/attention.ts` in migration 0020.
   `src/tuning.ts` holds the normal 5 s pause, 30 s maximum wait, and seed batch size.
+  Migration 0021 adds the generation baseline and semantic witness digests;
+  `inputs.ts` compares meaning independently of broad record clocks.
 - Conversations owns the viewer row and its topology. `visibility/read-port.ts` exposes
   last-known readable messages and permission capture. `visibility/replay.ts` records
   merge origins and supplies visible transfers by introduction, never by saved alias.
+  Origin-only checkpoint hydration does not notify model observers.
 - `apps/service/src/database-worker.ts` composes one Conversations observer for Lifecycle
   and Attention, supplies the Participants profile, and calls the AI broker. The `asks`
   recipe in `packages/ai/src/tasks.ts` uses the existing `attention` route. Properties

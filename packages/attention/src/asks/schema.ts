@@ -91,6 +91,7 @@ export const attentionAskSupport = sqliteTable(
     observedVersion: integer('observed_version').notNull(),
     accessEpoch: integer('access_epoch').notNull(),
     visibilityEpoch: integer('visibility_epoch'),
+    semanticHash: text('semantic_hash'),
   },
   (t) => [
     primaryKey({
@@ -115,6 +116,7 @@ export const attentionAskRowState = sqliteTable(
     inputRevision: integer('input_revision').notNull().default(0),
     acceptedRevision: integer('accepted_revision').notNull().default(0),
     acceptedSequence: integer('accepted_sequence').notNull().default(0),
+    generationFingerprint: text('generation_fingerprint'),
     replyGeneration: integer('reply_generation').notNull().default(0),
     pendingGeneration: integer('pending_generation'),
     triggerId: text('trigger_id'),

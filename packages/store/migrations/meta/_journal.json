@@ -148,6 +148,13 @@
       "when": 1796178655611,
       "tag": "0020_conversation_asks",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1796187207645,
+      "tag": "0021_ask_semantic_fingerprints",
+      "breakpoints": true
     }
   ]
 }

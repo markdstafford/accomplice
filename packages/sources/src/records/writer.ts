@@ -330,6 +330,8 @@ type ReferenceTarget = Pick<
 >;
 type MessageGroupingChange = {
   replyContentChanged?: boolean;
+  messageInputChanged?: boolean;
+  authorKindChanged?: RecordIdentity;
   removedReferences?: readonly ReferenceTarget[];
   previousAuthor?: RecordIdentity;
   previousVisibility?: z.infer<typeof recordVisibility> | undefined;
@@ -776,6 +778,13 @@ export class CommonRecords {
             replyContentChanged:
               !prior ||
               (msg.sourceVersion.kind === 'edited' && prior.text !== row.text),
+            messageInputChanged:
+              !prior ||
+              prior.text !== row.text ||
+              prior.deleted !== row.deleted ||
+              prior.originalMissing !== row.originalMissing ||
+              prior.sourceTime !== row.sourceTime ||
+              !equal(prior.author, row.author),
             removedReferences: priorRefs
               .filter(
                 (previous) =>
@@ -1210,6 +1219,17 @@ export class CommonRecords {
           row.name,
           before ? 'edited' : 'new',
           now,
+          undefined,
+          true,
+          false,
+          before && before.kind !== row.kind
+            ? {
+                authorKindChanged: {
+                  sourceId: row.sourceId,
+                  identifier: row.identifier,
+                },
+              }
+            : undefined,
         );
       return row;
     });

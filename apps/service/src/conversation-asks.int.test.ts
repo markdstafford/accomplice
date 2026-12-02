@@ -15,6 +15,7 @@ import {
   rowItemId,
 } from '@accomplice/conversations';
 import { blocked, Jobs } from '@accomplice/jobs';
+import { Lifecycle, registerLifecycleTuning } from '@accomplice/lifecycle';
 import { Properties } from '@accomplice/properties';
 import {
   CommonRecords,
@@ -22,6 +23,7 @@ import {
   monotonicMilliseconds,
   registerSourceChanges,
   slackAccessOpen,
+  slackHistoryRuns,
   slackLiveState,
   writeSlackConnection,
   writeSourceHealth,
@@ -122,7 +124,11 @@ function judgment(turn: AskTurn) {
   return { outstanding: remaining, handled };
 }
 
-function fixture(filename = ':memory:', existingPeople?: Map<string, string>) {
+function fixture(
+  filename = ':memory:',
+  existingPeople?: Map<string, string>,
+  trackModels = false,
+) {
   if (!vi.isFakeTimers()) {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     vi.setSystemTime(epoch);
@@ -141,6 +147,7 @@ function fixture(filename = ':memory:', existingPeople?: Map<string, string>) {
     },
   });
   const calls: AskTurn[] = [];
+  const sharedCalls: string[] = [];
   let script: (input: AskTurn) => unknown | Promise<unknown> = judgment;
   let betweenCaptureAndDispatch: (() => void) | undefined;
   let needsSetup = false;
@@ -166,6 +173,7 @@ function fixture(filename = ':memory:', existingPeople?: Map<string, string>) {
   };
   const registry = new NamespaceRegistry();
   registerConversationTuning(registry);
+  registerLifecycleTuning(registry);
   const config = new ConfigurationStore(db, registry);
   const formation = new Conversations(
     db,
@@ -177,7 +185,32 @@ function fixture(filename = ':memory:', existingPeople?: Map<string, string>) {
     Date.now,
     undefined,
     {
-      generate: noGroups,
+      generate: trackModels
+        ? async (_job, task, _prompt, schema) => {
+            sharedCalls.push(task);
+            return {
+              kind: 'result',
+              value: schema.parse(
+                task === 'conversation-summary'
+                  ? { summary: 'Fixture summary' }
+                  : {
+                      title: 'Fixture',
+                      state: 'Open',
+                      outcome: null,
+                      mover: [],
+                      progress: null,
+                    },
+              ),
+              provenance: {
+                task,
+                provider: 'scripted',
+                model: 'fixture',
+                profileRevision: 1,
+                profileId: 'fast',
+              },
+            };
+          }
+        : noGroups,
       priority: () => 0,
     },
   );
@@ -212,15 +245,53 @@ function fixture(filename = ':memory:', existingPeople?: Map<string, string>) {
       };
     },
   });
+  const lifecycle = trackModels
+    ? new Lifecycle(db, properties, jobs, config, records, {
+        now: Date.now,
+        priority: () => 0,
+        author,
+        prepareProjection: (tx, who) => formation.prepareProjection(tx, who),
+        reconsider() {},
+        async fetchOriginal() {
+          return { status: 'retryable' };
+        },
+        async generate(_job, _prompt, schema) {
+          sharedCalls.push('outcome-evidence');
+          return {
+            kind: 'result',
+            value: schema.parse({
+              verdict: 'unsettled',
+              witnesses: [],
+              reason: 'No confirmation',
+            }),
+            provenance: {
+              task: 'outcome-evidence',
+              provider: 'scripted',
+              model: 'fixture',
+              profileRevision: 1,
+              profileId: 'fast',
+            },
+          };
+        },
+      })
+    : undefined;
   formation.observeProjection({
-    admitNewMessages() {},
-    reconcile: (tx, change) => attention.reconcile(tx, change),
-    project() {
-      return {};
+    admitNewMessages: (tx, ids, reshaped) =>
+      lifecycle?.admitNewMessages(tx, ids, reshaped),
+    reconcile(tx, change) {
+      lifecycle?.reconcile(tx, change);
+      attention.reconcile(tx, change);
     },
+    project: (tx, address) => lifecycle?.project(tx, address) ?? {},
     projectAsks: (tx, address) => attention.project(tx, address),
-    wakeSource: (tx, sourceId) => attention.wakeSource(tx, sourceId),
-    seed: (tx) => attention.seed(tx),
+    wakeSource(tx, sourceId) {
+      lifecycle?.wakeSource(tx, sourceId);
+      attention.wakeSource(tx, sourceId);
+    },
+    seed(tx) {
+      lifecycle?.seed(tx);
+      attention.seed(tx);
+    },
   });
   if (!existingPeople)
     db.transaction((tx) => {
@@ -415,6 +486,10 @@ function fixture(filename = ':memory:', existingPeople?: Map<string, string>) {
   return {
     db,
     calls,
+    sharedCalls,
+    records,
+    profileChanged: () =>
+      db.transaction((tx) => attention.profileChanged(tx, viewer)),
     place,
     access,
     gate,
@@ -472,6 +547,264 @@ async function seedRow(w: ReturnType<typeof fixture>) {
   if (before.state !== 'set') throw new Error('Expected a settled ask');
   return { address, first: before.value[0]!, before };
 }
+
+test('reaction, channel rename, and author name edit leave settled semantic inputs alone', async () => {
+  const w = fixture();
+  w.db.transaction((tx) => {
+    for (const id of [viewer, asker])
+      w.records.account(
+        tx,
+        {
+          ...identity(id),
+          kind: 'person',
+          name: id,
+          link: null,
+          sourceVersion: { kind: 'snapshot', sequence: 1 },
+        },
+        Date.now(),
+      );
+  });
+  const { address, first } = await seedRow(w);
+  w.post('CASK', 2_000, 'Handled: Pick the rollout size', 'UCOLLEAGUE', 1_000);
+  await timers();
+  const settled = w.read(address);
+  expect(settled).toMatchObject({
+    state: 'empty',
+    stale: false,
+    handled: [{ id: first.id }],
+  });
+  const jobs = w.askJobs();
+  const calls = w.calls.length;
+  const metadata = [
+    () =>
+      w.db.transaction((tx) =>
+        w.records.reaction(
+          tx,
+          identity('CASK/' + timestamp(epoch + 2_000)),
+          'thumbsup',
+          viewer,
+          timestamp(epoch + 3_000),
+          2,
+          true,
+          Date.now(),
+          viewer,
+        ),
+      ),
+    () =>
+      w.db.transaction((tx) =>
+        w.records.place(
+          tx,
+          {
+            ...identity('CASK'),
+            type: 'channel',
+            link: null,
+            name: 'new channel name',
+            sourceVersion: { kind: 'snapshot', sequence: 2 },
+          },
+          Date.now(),
+          viewer,
+        ),
+      ),
+    () =>
+      w.db.transaction((tx) =>
+        w.records.account(
+          tx,
+          {
+            ...identity(asker),
+            kind: 'person',
+            name: 'new display name',
+            link: null,
+            sourceVersion: { kind: 'snapshot', sequence: 2 },
+          },
+          Date.now(),
+        ),
+      ),
+  ];
+  for (const edit of metadata) {
+    edit();
+    await timers();
+    expect(w.read(address)).toEqual(settled);
+    expect(w.askJobs()).toEqual(jobs);
+    expect(w.calls).toHaveLength(calls);
+  }
+  // A profile evidence notification can still reach the bounded seed if the
+  // manager and self identities are unchanged. The fingerprint skips it.
+  w.profileChanged();
+  await timers();
+  expect(w.read(address)).toEqual(settled);
+  expect(w.calls).toHaveLength(calls);
+});
+
+test('a live reply check settles while history generation is parked', async () => {
+  const w = fixture();
+  const { address, first } = await seedRow(w);
+  w.db.transaction((tx) =>
+    tx.db
+      .insert(slackHistoryRuns)
+      .values({
+        id: 'active-import',
+        sourceId,
+        from: epoch,
+        to: epoch + 1,
+        depth: 1,
+        phase: 'history',
+        window: 1,
+        windowTo: epoch + 1,
+        discoveryComplete: true,
+      })
+      .run(),
+  );
+  w.post('CASK', 2_000, 'Five customers', viewer, 1_000);
+  expect(w.read(address)).toMatchObject({ state: 'set', checking: true });
+  await timers();
+  expect(w.read(address)).toMatchObject({
+    state: 'empty',
+    checking: false,
+    handled: [{ id: first.id, handledReason: 'answered-by-user' }],
+  });
+  expect(
+    w.calls.filter(({ triggeringReply }) => !!triggeringReply),
+  ).toHaveLength(1);
+  expect(w.askJobs()).toContainEqual(
+    expect.objectContaining({
+      type: 'attention.asks.generate',
+      state: 'blocked',
+      blocked_reason: 'attention-history-import',
+    }),
+  );
+});
+
+test('a reaction during generation does not spend a second provider call', async () => {
+  const w = fixture();
+  const barrier = Promise.withResolvers<void>();
+  w.model(async (input) => {
+    await barrier.promise;
+    return judgment(input);
+  });
+  w.place('CASK');
+  const root = w.post('CASK', 1_000, 'Request: Pick the rollout size');
+  await timers();
+  const address = w.address(root);
+  try {
+    expect(w.calls).toHaveLength(1);
+    w.db.transaction((tx) =>
+      w.records.reaction(
+        tx,
+        identity('CASK/' + timestamp(epoch + 1_000)),
+        'thumbsup',
+        viewer,
+        timestamp(epoch + 3_000),
+        2,
+        true,
+        Date.now(),
+        viewer,
+      ),
+    );
+    barrier.resolve();
+    await timers();
+    expect(w.read(address)).toMatchObject({ state: 'set', stale: false });
+    expect(w.calls).toHaveLength(1);
+  } finally {
+    barrier.resolve();
+  }
+});
+
+test('a reaction on a reply does not replace its running check', async () => {
+  const w = fixture();
+  const { address, first } = await seedRow(w);
+  const barrier = Promise.withResolvers<void>();
+  w.model(async (input) => {
+    if (input.triggeringReply) await barrier.promise;
+    return judgment(input);
+  });
+  w.post('CASK', 2_000, 'Five customers', viewer, 1_000);
+  await timers(1);
+  try {
+    expect(
+      w.calls.filter(({ triggeringReply }) => triggeringReply),
+    ).toHaveLength(1);
+    w.db.transaction((tx) =>
+      w.records.reaction(
+        tx,
+        identity('CASK/' + timestamp(epoch + 2_000)),
+        'thumbsup',
+        asker,
+        timestamp(epoch + 3_000),
+        2,
+        true,
+        Date.now(),
+        viewer,
+      ),
+    );
+    barrier.resolve();
+    await timers(1);
+    expect(w.read(address)).toMatchObject({
+      state: 'empty',
+      checking: false,
+      handled: [{ id: first.id }],
+    });
+    expect(
+      w.calls.filter(({ triggeringReply }) => triggeringReply),
+    ).toHaveLength(1);
+  } finally {
+    barrier.resolve();
+  }
+});
+
+test('upgrading a legacy merge checkpoint hydrates origins without any model calls', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'accomplice-ask-origins-'));
+  cleanup.push(async () => rmSync(folder, { recursive: true, force: true }));
+  const filename = join(folder, 'personal.sqlite');
+  const before = fixture(filename, undefined, true);
+  const { first } = await seedRow(before);
+  const root = before.post('CASK', 1_000, 'Request: Pick the rollout size');
+  before.place('COTHER');
+  const second = before.post('COTHER', 1_500, 'Request: Pick the release day');
+  before.merge(root, second);
+  await timers(125_000);
+  const address = before.address(root);
+  const settled = before.read(address);
+  expect(settled).toMatchObject({
+    state: 'set',
+    value: [first, { mergeOrigin: true }],
+  });
+  expect(before.sharedCalls).toEqual(
+    expect.arrayContaining([
+      'conversation-properties',
+      'conversation-summary',
+      'outcome-evidence',
+    ]),
+  );
+  await before.shutdown();
+  const legacy = new ApplicationDatabase(filename);
+  try {
+    legacy.transaction((tx) => {
+      tx.db.run(sql`UPDATE conversation_replay SET rows = (
+        SELECT json_group_array(json_remove(value, '$.mergeOrigins')) FROM json_each(rows)
+      )`);
+      tx.db.run(
+        sql`UPDATE conversation_projected_members SET merge_origin = NULL`,
+      );
+      tx.db.run(
+        sql`UPDATE conversation_projection_generation SET permission = 'legacy'`,
+      );
+    });
+  } finally {
+    legacy.close();
+  }
+  const after = fixture(filename, before.people, true);
+  await timers(125_000);
+  expect(after.sharedCalls).toEqual([]);
+  expect(after.calls).toEqual([]);
+  expect(after.read(address)).toEqual(settled);
+  expect(
+    after.db.read((db) =>
+      db.get(
+        sql`SELECT merge_origin FROM conversation_projected_members WHERE message_id = ${second}`,
+      ),
+    ),
+  ).toMatchObject({ merge_origin: expect.any(String) });
+});
 
 test('idle hold, heartbeat expiry, and reopen change no ask state, jobs, epochs, or calls', async () => {
   const w = fixture();

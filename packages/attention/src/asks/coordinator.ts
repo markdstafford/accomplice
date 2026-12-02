@@ -24,7 +24,11 @@ import {
   type DomainGuards,
   type Disposition,
 } from '@accomplice/jobs';
-import { type ModelDetails, type Properties } from '@accomplice/properties';
+import {
+  PropertyAccessError,
+  type ModelDetails,
+  type Properties,
+} from '@accomplice/properties';
 import type {
   ApplicationDatabase,
   DatabaseTransaction,
@@ -32,9 +36,12 @@ import type {
 } from '@accomplice/store';
 import { asksTiming } from '../tuning.js';
 import {
+  admitMessages,
   capture,
   gather,
+  generationFingerprint,
   isOwn,
+  semanticWitnesses,
   unique,
   type AskProfile,
   type InputsPort,
@@ -159,7 +166,9 @@ export class Attention {
       kind: 'flag',
       origin: 'rule',
     });
-    this.#model = properties.registerAsksProjection();
+    this.#model = properties.registerAsksProjection((material) =>
+      material.startsWith(profileClock('')),
+    );
     this.#checking = properties.registerRuleProjection('conversation', flag);
     database.changeLog.registerKind('attention.ask.changed', { askId: 'id' });
     jobs.defineJobType({
@@ -228,7 +237,15 @@ export class Attention {
             const owner = this.#ensureRow(tx, binding.viewer, address);
             this.#recoverCheck(tx, owner);
             const value = properties.readValue(tx, ref(address), slot);
-            if (value.state === 'pending' || value.stale)
+            const same =
+              value.state !== 'pending' &&
+              value.stale &&
+              owner.generationFingerprint &&
+              generationFingerprint(
+                this.#captureInput(tx, binding, address).input,
+              ) === owner.generationFingerprint;
+            if (same) this.#model.setStale(tx, owner.rowItemId, false);
+            else if (value.state === 'pending' || value.stale)
               this.#refresh(tx, address);
           }
           if (rows.length === asksTiming.seedBatch)
@@ -312,9 +329,33 @@ export class Attention {
       this.jobs.enqueue(tx, request);
   }
 
+  #captureInput(
+    tx: DatabaseTransaction,
+    binding: ConversationBinding,
+    address: string,
+    checkInput?: Parameters<typeof gather>[6],
+  ) {
+    const row = currentConversationRow(tx.db, binding, address)!;
+    const basis = captureConversationPermission(
+      tx,
+      this.properties,
+      binding,
+      row,
+    );
+    return gather(
+      tx.db,
+      this.properties,
+      this.options,
+      binding,
+      address,
+      basis,
+      checkInput,
+    );
+  }
+
   #setChecking(tx: DatabaseTransaction, address: string, value: boolean) {
     const item = ref(address);
-    const basis = capture(tx, this.properties, [rowMaterial(item.itemId)]);
+    const basis = capture(tx.db, [rowMaterial(item.itemId)]);
     this.#checking(
       tx,
       item,
@@ -421,7 +462,7 @@ export class Attention {
   reconcile(
     tx: DatabaseTransaction,
     {
-      changed,
+      asksChanged,
       retired,
       reshaped,
       transfers,
@@ -433,7 +474,7 @@ export class Attention {
     const binding = currentConversationBinding(tx.db);
     if (!binding) return; // Stored permission loss is handled by materialLost.
     this.#ensureProfile(tx, binding.viewer);
-    const touched = new Set(changed);
+    const touched = new Set(asksChanged);
     for (const transfer of transfers ?? []) {
       for (const ask of introducedIn(
         tx.db,
@@ -564,18 +605,19 @@ export class Attention {
       string,
       NonNullable<ReturnType<typeof currentConversationMessage>>
     >();
+    const refreshTrigger = new Set<string>();
     let profile: AskProfile | undefined;
     const currentProfile = () =>
       (profile ??= this.options.profile(tx.db, binding));
     for (const accepted of acceptedMessages ?? []) {
-      if (
-        !accepted.live ||
-        !accepted.replyContentChanged ||
-        accepted.change === 'deleted'
-      )
-        continue;
+      if (accepted.change === 'deleted') continue;
       const address = currentConversationAddress(tx.db, binding, accepted.id);
       if (!address || reshaped.has(address) || retired.has(address)) continue;
+      if (!accepted.live || !accepted.replyContentChanged) {
+        const owner = rowState(tx.db, binding.viewer, address);
+        if (owner?.triggerId === accepted.id) refreshTrigger.add(address);
+        continue;
+      }
       const owner = rowState(tx.db, binding.viewer, address);
       if (
         !owner?.acceptedRevision ||
@@ -594,15 +636,18 @@ export class Attention {
         continue;
       triggers.set(address, reply);
     }
-    for (const address of touched) {
+    for (const address of new Set([...touched, ...refreshTrigger])) {
       if (retired.has(address)) continue;
+      if (touched.has(address))
+        this.#model.setStale(tx, rowItemId(address), true);
       if (deferRefresh && !reshaped.has(address)) continue;
       const owner = this.#ensureRow(tx, binding.viewer, address);
-      tx.db
-        .update(states)
-        .set({ inputRevision: owner.inputRevision + 1 })
-        .where(stateKey(binding.viewer, address))
-        .run();
+      if (touched.has(address))
+        tx.db
+          .update(states)
+          .set({ inputRevision: owner.inputRevision + 1 })
+          .where(stateKey(binding.viewer, address))
+          .run();
       const trigger = triggers.get(address);
       if (trigger) this.#startCheck(tx, owner, trigger, true);
       else if (owner.triggerId) {
@@ -619,12 +664,22 @@ export class Attention {
         )
           this.#clear(tx, owner, true);
         else if (current.version !== owner.triggerVersion) {
-          if (isOwn(current.author, currentProfile()))
+          if (!isOwn(current.author, currentProfile())) {
+            this.#clear(tx, owner, true);
+          } else if (refreshTrigger.has(address) && !touched.has(address)) {
+            // Metadata advanced the record version, not the reply. Keep its
+            // obligation; admission and publication recheck the actual input.
+            tx.db
+              .update(states)
+              .set({ triggerVersion: current.version })
+              .where(stateKey(binding.viewer, address))
+              .run();
+          } else {
             this.#startCheck(tx, owner, current, false);
-          else this.#clear(tx, owner, true);
+          }
         }
       }
-      this.#refresh(tx, address, true);
+      if (touched.has(address)) this.#refresh(tx, address, true);
     }
   }
 
@@ -755,16 +810,8 @@ export class Attention {
         'pending';
       const triggerLost = lostTriggers.has(owner.rowItemId);
       if (slotWithdrawn || triggerLost) {
-        if (!slotWithdrawn && owner.pendingGeneration !== null) {
-          const rowRef = rowMaterial(owner.rowItemId);
-          const basis = capture(tx, this.properties, [rowRef]);
-          if (basis)
-            this.properties.materialChanged(
-              tx,
-              rowRef,
-              basis[0]!.observedVersion + 1,
-            );
-        }
+        if (!slotWithdrawn && owner.pendingGeneration !== null)
+          this.#model.setStale(tx, owner.rowItemId, true);
         this.#clear(tx, owner, true);
         this.database.afterCommit(tx, () =>
           this.options.onOutcome?.('withdrawn'),
@@ -811,16 +858,16 @@ export class Attention {
     );
     const handled: Extract<Ask, { status: 'handled' }>[] = [];
     if (owner.handledIds.length) {
-      const readable = new Set(
-        currentConversationMessages(tx.db, binding, address)
-          .filter((message) => !message.deleted && !message.missing)
-          .map(({ id }) => id),
+      const witnesses = semanticWitnesses(
+        admitMessages(tx.db, this.options, binding, address).map(
+          ({ input }) => input,
+        ),
       );
       for (const id of owner.handledIds) {
         const ask = records.get(id);
         const evidence =
           ask?.status === 'handled' &&
-          handlingEvidence(tx.db, this.properties, ask, readable);
+          handlingEvidence(tx.db, this.properties, ask, witnesses);
         if (ask && evidence) {
           const item = asWire(ask, evidence.reason);
           if (item.status === 'handled') handled.push(item);
@@ -893,7 +940,8 @@ export class Attention {
       const dispatchBlock = dispatchFor(binding);
       const hold = dispatchBlock(tx.db);
       if (hold) return { hold };
-      if (currentConversationHistoryImport(tx.db)) return { hold: heldImport };
+      if (mode === 'generate' && currentConversationHistoryImport(tx.db))
+        return { hold: heldImport };
       const item = ref(address);
       const prior = this.properties.readValue(tx, item, slot);
       if (mode === 'check' && (prior.state !== 'set' || !owner.triggerId)) {
@@ -924,7 +972,7 @@ export class Attention {
             }
           : undefined;
       const input = gather(
-        tx,
+        tx.db,
         this.properties,
         this.options,
         binding,
@@ -933,8 +981,16 @@ export class Attention {
         checkInput,
       );
       if (
+        mode === 'generate' &&
+        prior.state !== 'pending' &&
+        owner.generationFingerprint === generationFingerprint(input.input)
+      ) {
+        this.#model.setStale(tx, item.itemId, false);
+        return;
+      }
+      if (
         checkInput &&
-        (!input.readable.has(checkInput.trigger) ||
+        (!input.witnesses.has(checkInput.trigger) ||
           input.input.prior.filter(
             (ask) => ask.status === 'outstanding' && !!ask.text,
           ).length !== checkInput.outstanding.size)
@@ -955,6 +1011,7 @@ export class Attention {
         binding,
         owner,
         input,
+        checkInput,
         evidence: unique([...input.support, profile]),
       };
     });
@@ -963,9 +1020,37 @@ export class Attention {
       return;
     }
     if ('hold' in attempt) return this.#park(attempt.hold);
-    const { binding, owner, input, evidence } = attempt;
+    const { binding, owner, input, checkInput, evidence } = attempt;
     const item = ref(address);
     const seq = job.job.lastTriggerSeq;
+    const capturedFingerprint = generationFingerprint(input.input);
+    const copyIsCurrent = (db: ReadDatabase) =>
+      this.properties.materialSnapshotCurrent(db, evidence);
+    const inputsUnchanged = (db: ReadDatabase) => {
+      if (copyIsCurrent(db)) return true;
+      // Check the current row proof separately. Broad message and account
+      // versions can change without changing anything read by this recipe.
+      if (!this.properties.materialSnapshotCurrent(db, input.rowBasis.slice(1)))
+        return false;
+      try {
+        return (
+          generationFingerprint(
+            gather(
+              db,
+              this.properties,
+              this.options,
+              binding,
+              address,
+              input.rowBasis,
+              checkInput,
+            ).input,
+          ) === capturedFingerprint
+        );
+      } catch (error) {
+        if (!(error instanceof PropertyAccessError)) throw error;
+        return false;
+      }
+    };
     const guards: Guards = {
       dispatchBlock: dispatchFor(binding),
       accessIntact: (db) => {
@@ -988,7 +1073,7 @@ export class Attention {
           current.acceptedRevision !== owner.acceptedRevision ||
           current.acceptedSequence >= seq ||
           !this.#model.notSuperseded(db, item.itemId, seq) ||
-          !this.properties.materialSnapshotCurrent(db, evidence)
+          !inputsUnchanged(db)
         )
           return false;
         if (mode === 'generate') return current.pendingGeneration === null;
@@ -1007,7 +1092,7 @@ export class Attention {
       },
       // No stale-on-arrival ledger transitions. Every stale attempt is rejected
       // and the existing obligation (or a current successor) owns the retry.
-      inputsUnchanged: () => true,
+      inputsUnchanged,
     };
     const prompt = asksPrompt(mode, input.input);
     const payload =
@@ -1041,10 +1126,23 @@ export class Attention {
         throw new Error('Ask result rejected');
       const publication = job.commitIfCurrent(guards, (tx) => {
         const revision = owner.acceptedRevision + 1;
+        const sameVersions = copyIsCurrent(tx.db);
+        const latest = sameVersions
+          ? input
+          : this.#captureInput(tx, binding, address, checkInput);
+        const support = sameVersions
+          ? evidence
+          : unique([
+              ...capture(
+                tx.db,
+                evidence.map(({ materialRef }) => materialRef),
+              )!,
+              ...latest.support,
+            ]);
         const { outstanding, handled } = publishLedger(
           tx,
           this.properties,
-          input,
+          latest,
           output,
           {
             viewer: binding.viewer,
@@ -1081,9 +1179,11 @@ export class Attention {
               }),
             ),
           },
-          evidence,
+          support,
           seq,
           false,
+          [],
+          sameVersions ? undefined : evidence,
         );
         tx.db
           .update(states)
@@ -1091,6 +1191,13 @@ export class Attention {
             acceptedRevision: revision,
             acceptedSequence: seq,
             handledIds: handled,
+            ...(mode === 'generate' && {
+              // Fingerprint the newly accepted prior ledger, so the result
+              // does not invalidate itself by allocating or handling IDs.
+              generationFingerprint: generationFingerprint(
+                this.#captureInput(tx, binding, address).input,
+              ),
+            }),
           })
           .where(stateKey(binding.viewer, address))
           .run();

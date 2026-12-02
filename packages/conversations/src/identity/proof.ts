@@ -65,13 +65,18 @@ export function currentGroupingFact(
 
 /** Scope metadata to its own authority, not to whichever message happened to
  * introduce it in the prompt. Shared account/participant facts have no place. */
-export function metadataScope(db: ReadDatabase, ref: string, viewer: string) {
+export function metadataScope(
+  db: ReadDatabase,
+  ref: string,
+  viewer: string,
+  lastKnown = false,
+) {
   const source = readSlackSource(db);
   if (
     source?.identity.slackUserId !== viewer ||
     source.status !== 'connected' ||
     source.health.accessIssue ||
-    !slackAccessOpen(db, source.id)
+    (!lastKnown && !slackAccessOpen(db, source.id))
   )
     return;
   const global = { sourceId: source.id, placeId: null };
@@ -85,7 +90,9 @@ export function metadataScope(db: ReadDatabase, ref: string, viewer: string) {
       place &&
       !place.removed &&
       place.sourceId === source.id &&
-      canReadPlace(db, place, viewer)
+      (lastKnown
+        ? placeAccessEvidence(db, place, viewer)?.visible
+        : canReadPlace(db, place, viewer))
     )
       return { sourceId: source.id, placeId: place.identifier };
   } else if (ref.startsWith('source-account:')) {
@@ -127,7 +134,9 @@ export function metadataScope(db: ReadDatabase, ref: string, viewer: string) {
           evidence.assertion.value.kind !== 'grouping')) &&
       (!scope.place ||
         (scope.place.sourceId === source.id &&
-          canReadPlace(db, scope.place, scope.viewer)))
+          (lastKnown
+            ? placeAccessEvidence(db, scope.place, scope.viewer)?.visible
+            : canReadPlace(db, scope.place, scope.viewer))))
     )
       return { ...global, placeId: scope.place?.identifier ?? null };
   } else if (ref.startsWith('participant-view:')) return global;
@@ -140,14 +149,39 @@ export function captureProof(
   input: MaterialEvidence,
   lastKnown = false,
 ): MaterialEvidence | undefined {
+  return captureProofFrom(tx.db, viewer, input, lastKnown, (ref) =>
+    lastKnown
+      ? properties.captureLastKnownMaterial(tx, ref)
+      : properties.captureMaterial(tx, ref),
+  );
+}
+
+export function captureLastKnownProof(
+  db: ReadDatabase,
+  properties: Properties,
+  viewer: string,
+  input: MaterialEvidence,
+): MaterialEvidence | undefined {
+  return captureProofFrom(db, viewer, input, true, (ref) =>
+    properties.captureLastKnownEvidence(db, ref),
+  );
+}
+
+function captureProofFrom(
+  db: ReadDatabase,
+  viewer: string,
+  input: MaterialEvidence,
+  lastKnown: boolean,
+  capture: (ref: string) => MaterialEvidence,
+): MaterialEvidence | undefined {
   const canRead = (place: Parameters<typeof canReadPlace>[1]) =>
     lastKnown
-      ? placeAccessEvidence(tx.db, place, viewer)?.visible === true
-      : canReadPlace(tx.db, place, viewer);
+      ? placeAccessEvidence(db, place, viewer)?.visible === true
+      : canReadPlace(db, place, viewer);
   const { materialRef, observedVersion } = input;
   const id = messageIdOf(materialRef);
   if (id) {
-    const row = tx.db
+    const row = db
       .select({
         sourceId: sourceMessages.sourceId,
         placeId: sourceMessages.placeId,
@@ -163,21 +197,19 @@ export function captureProof(
     )
       return;
   } else {
-    const fact = currentGroupingFact(tx.db, materialRef);
-    if (!fact && !metadataScope(tx.db, materialRef, viewer)) return;
+    const fact = currentGroupingFact(db, materialRef);
+    if (!fact && !metadataScope(db, materialRef, viewer, lastKnown)) return;
     if (
       fact &&
       (fact.viewer !== viewer ||
-        (!lastKnown && !slackAccessOpen(tx.db, fact.sourceId)) ||
+        (!lastKnown && !slackAccessOpen(db, fact.sourceId)) ||
         (fact.placeId !== null &&
           !canRead({ sourceId: fact.sourceId, identifier: fact.placeId })))
     )
       return;
   }
   try {
-    const actual = lastKnown
-      ? properties.captureLastKnownMaterial(tx, materialRef)
-      : properties.captureMaterial(tx, materialRef);
+    const actual = capture(materialRef);
     if (actual.observedVersion === observedVersion) return actual;
   } catch (error) {
     if (!(error instanceof PropertyAccessError)) throw error;

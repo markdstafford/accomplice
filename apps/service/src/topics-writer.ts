@@ -1,0 +1,273 @@
+import {
+  routes,
+  validateReply,
+  type ContractReply,
+  type RouteInput,
+} from '@accomplice/contract';
+import {
+  executeAction,
+  type ActionIdentity,
+  type ApplicationDatabase,
+  type DatabaseTransaction,
+  type ReceiptScopes,
+} from '@accomplice/store';
+import { TopicError, type Topics } from '@accomplice/topics';
+import { errorReply } from './actions.js';
+
+type ReadRoute =
+  | 'listTopics'
+  | 'getTopic'
+  | 'listTopicMappings'
+  | 'listTopicMappingOptions'
+  | 'listConversationTopics';
+type WriteRoute =
+  | 'createTopic'
+  | 'updateTopic'
+  | 'archiveTopic'
+  | 'deleteTopic'
+  | 'mergeTopic'
+  | 'addTopicMapping'
+  | 'updateTopicMapping'
+  | 'deleteTopicMapping'
+  | 'setConversationTopic';
+export type TopicRequest =
+  | {
+      [K in ReadRoute]: {
+        route: K;
+        params: RouteInput<K, 'params'>;
+        after: string;
+        limit: number;
+      };
+    }[ReadRoute]
+  | {
+      [K in WriteRoute]: {
+        route: K;
+        params: RouteInput<K, 'params'>;
+        body: RouteInput<K, 'body'>;
+        action: ActionIdentity;
+      };
+    }[WriteRoute];
+
+type Logical = { topicId?: string; mappingId?: string };
+
+export function topicRequest(
+  database: ApplicationDatabase,
+  topics: Topics,
+  request: TopicRequest,
+  at: number,
+  scopes: ReceiptScopes,
+) {
+  try {
+    const reply =
+      'action' in request
+        ? executeAction(
+            database,
+            request.action,
+            () => at,
+            (tx) => write(tx, topics, request, at),
+            (result) => result.body,
+            scopes,
+          )
+        : undefined;
+    if ('action' in request && !reply)
+      return errorReply('idempotency_key_reused');
+    // The receipt commits only opaque result references. This is a fresh,
+    // permission-checked projection on both first delivery and every replay.
+    return database.transaction((tx) => {
+      const result = reply
+        ? resolve(tx, topics, request, reply)
+        : read(tx, topics, request);
+      validateReply(routes[request.route], result);
+      return result;
+    });
+  } catch (error) {
+    if (error instanceof TopicError) return errorReply(error.code);
+    throw error;
+  }
+}
+
+function write(
+  tx: DatabaseTransaction,
+  topics: Topics,
+  request: Extract<TopicRequest, { action: ActionIdentity }>,
+  at: number,
+): ContractReply {
+  const edit = { at, action: request.action.identity };
+  if (request.route === 'createTopic')
+    return {
+      status: 201,
+      body: {
+        topicId: topics.create(tx, request.body, edit).topicId,
+      } satisfies Logical,
+    };
+  if (request.route === 'setConversationTopic') {
+    const topicId = topics.setChoice(
+      tx,
+      request.params.address,
+      request.body.topicId,
+      request.body.choice,
+      edit,
+    );
+    return { status: 200, body: { topicId } satisfies Logical };
+  }
+  const row = topics.catalog.expected(
+    tx.db,
+    topics.viewer,
+    request.params.topicId,
+    request.body.revision,
+  );
+  const body = { topicId: row.topicId };
+  switch (request.route) {
+    case 'updateTopic':
+      topics.update(tx, row, request.body, edit);
+      return { status: 200, body };
+    case 'archiveTopic':
+      topics.update(tx, row, { status: 'archived' }, edit);
+      return { status: 200, body };
+    case 'deleteTopic':
+      topics.delete(tx, row);
+      return { status: 204 };
+    case 'mergeTopic':
+      topics.merge(
+        tx,
+        row,
+        topics.catalog.expected(
+          tx.db,
+          topics.viewer,
+          request.body.sourceTopicId,
+          request.body.sourceRevision,
+        ),
+        at,
+      );
+      return { status: 200, body };
+    case 'addTopicMapping':
+    case 'updateTopicMapping': {
+      const result = topics.putMapping(
+        tx,
+        row,
+        request.body.target,
+        at,
+        request.route === 'updateTopicMapping'
+          ? request.params.mappingId
+          : undefined,
+      );
+      return {
+        status:
+          request.route === 'addTopicMapping' && result.changed ? 201 : 200,
+        body: { ...body, mappingId: result.mapping.id },
+      };
+    }
+    case 'deleteTopicMapping':
+      topics.deleteMapping(tx, row, request.params.mappingId, at);
+      return { status: 204 };
+  }
+}
+
+function resolve(
+  tx: DatabaseTransaction,
+  topics: Topics,
+  req: TopicRequest,
+  result: ContractReply,
+): ContractReply {
+  if (result.status === 204) return { status: 204 };
+  const logical = result.body as Logical;
+  if (!logical.topicId) throw new Error('Invalid topic receipt');
+  if (req.route === 'setConversationTopic') {
+    const row = topics.catalog.resolve(tx.db, topics.viewer, logical.topicId);
+    const decision =
+      row &&
+      topics
+        .conversationTopics(tx, req.params.address)
+        .find((item) => item.topicId === row.topicId);
+    if (!decision) return errorReply('not_found');
+    return { status: result.status, body: decision };
+  }
+  if (logical.mappingId) {
+    const topic = topics.catalog.resolve(tx.db, topics.viewer, logical.topicId);
+    if (!topic) return errorReply('not_found');
+    const mapping = topics.mappingById(tx.db, topic, logical.mappingId);
+    if (!mapping) return errorReply('not_found');
+    return {
+      status: result.status,
+      body: { mapping, revision: topic.revision },
+    };
+  }
+  const detail = topics.detail(tx, logical.topicId, '', 51);
+  const { items, next } = page(
+    detail.assignments,
+    50,
+    ({ address }) => address,
+  );
+  return {
+    status: result.status,
+    body: { ...detail, assignments: items, nextCursor: next },
+  };
+}
+
+function page<T>(rows: readonly T[], limit: number, id: (item: T) => string) {
+  const items = rows.slice(0, limit);
+  return { items, next: rows.length > limit ? id(items.at(-1)!) : null };
+}
+
+function read(
+  tx: DatabaseTransaction,
+  topics: Topics,
+  req: TopicRequest,
+): ContractReply {
+  if ('action' in req) throw new Error('Missing topic receipt');
+  const { after, limit } = req;
+  switch (req.route) {
+    case 'listTopics': {
+      const result = page(
+        topics.list(tx, after, limit + 1),
+        limit,
+        ({ id }) => id,
+      );
+      return {
+        status: 200,
+        body: { topics: result.items, nextCursor: result.next },
+      };
+    }
+    case 'getTopic': {
+      const detail = topics.detail(tx, req.params.topicId, after, limit + 1);
+      const result = page(detail.assignments, limit, ({ address }) => address);
+      return {
+        status: 200,
+        body: { ...detail, assignments: result.items, nextCursor: result.next },
+      };
+    }
+    case 'listTopicMappings': {
+      const topic = topics.catalog.resolve(
+        tx.db,
+        topics.viewer,
+        req.params.topicId,
+      );
+      if (!topic) return errorReply('not_found');
+      const result = page(
+        topics.mappingList(tx.db, topic).filter(({ id }) => id > after),
+        limit,
+        ({ id }) => id,
+      );
+      return {
+        status: 200,
+        body: { mappings: result.items, nextCursor: result.next },
+      };
+    }
+    case 'listTopicMappingOptions': {
+      const result = page(
+        topics.picker(tx.db, after, limit + 1),
+        limit,
+        ({ target }) => target.id,
+      );
+      return {
+        status: 200,
+        body: { options: result.items, nextCursor: result.next },
+      };
+    }
+    case 'listConversationTopics':
+      return {
+        status: 200,
+        body: { decisions: topics.conversationTopics(tx, req.params.address) },
+      };
+  }
+}

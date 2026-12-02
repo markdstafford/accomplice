@@ -13,6 +13,8 @@ import {
   MotionControls,
   SecretField,
   SettingsControl,
+  SettingsField,
+  SettingsTextField,
   SettingsPage,
   TextField,
   ThemeScope,
@@ -20,7 +22,7 @@ import {
 } from '../index.ts';
 import type { Accent, Scheme } from '../tokens/shipped.ts';
 
-const sections = ['Sources', 'AI', 'Appearance', 'Keyboard'];
+const sections = ['Sources', 'AI', 'Appearance', 'Keyboard', 'Topics'];
 const options = [
   { value: 'system', label: 'System' },
   { value: 'light', label: 'Light' },
@@ -98,6 +100,38 @@ export function SettingsSpecimen({
                 chooseSpeed={() => {}}
                 settings={{}}
               />
+            </>
+          )}
+          {section === 'Topics' && (
+            <>
+              <SettingsTextField label="Name" value="Example launch" readOnly />
+              <SettingsTextField
+                label="Description"
+                multiline
+                defaultValue="Rollout decisions"
+                feedback={feedback ?? null}
+                onBlur={() => setFeedback({ kind: 'saved', at: Date.now() })}
+              />
+              <SettingsField label="Relationship" feedback={null}>
+                <CheckField
+                  label="Owner"
+                  checked={checked}
+                  onCheckedChange={setChecked}
+                />
+              </SettingsField>
+              <Button onClick={() => setFeedback({ kind: 'pending' })}>
+                Pending example
+              </Button>
+              <Button
+                onClick={() =>
+                  setFeedback({
+                    kind: 'failed',
+                    retry: () => setFeedback(undefined),
+                  })
+                }
+              >
+                Failed example
+              </Button>
             </>
           )}
           {section === 'Sources' && (

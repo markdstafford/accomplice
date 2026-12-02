@@ -350,3 +350,8 @@
 .ac-ui-shortcut-controls > .ac-ui-field-note:not([data-feedback]) {
   position: absolute;
 }
+
+.ac-ui-settings-textarea {
+  resize: vertical;
+  font: inherit;
+}

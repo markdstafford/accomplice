@@ -1,3 +1,4 @@
+import { launch, launchId, summary } from './topics.test-support.js';
 import {
   aiTasks,
   appearanceKeys,
@@ -53,6 +54,7 @@ export function createSettingsFixture(
   const menus = new Map<string, () => void>();
   let configReads = 0;
   let sourceReads = 0;
+  let topicReads = 0;
   const native: NativeClient = {
     connectionInfo: async () => ({
       baseUrl: 'http://127.0.0.1:43127',
@@ -76,6 +78,24 @@ export function createSettingsFixture(
       json({ error: { code, message: 'Invented failure' } }, { status });
     if (path === '/health')
       return json({ status: 'ready', database: 'ok', version: 'test' });
+    if (path === '/v1/views/personal-topics/snapshot')
+      return json({
+        viewId: 'personal-topics',
+        items: [],
+        count: 0,
+        marker: 'initial',
+      });
+    if (path === '/v1/topics') {
+      topicReads++;
+      return json({ topics: [summary(launch)], nextCursor: null });
+    }
+    if (path === '/v1/topics/' + launchId) return json(launch);
+    if (path === '/v1/topics/' + launchId + '/mappings')
+      return json({ mappings: [], nextCursor: null });
+    if (path === '/v1/topic-mapping-options')
+      return json({ options: [], nextCursor: null });
+    if (path === '/v1/participants')
+      return json({ participants: [], nextCursor: null });
     if (path === '/v1/views/scratch/snapshot')
       return json({
         viewId: 'scratch',
@@ -213,6 +233,7 @@ export function createSettingsFixture(
     fetch: fetchFixture,
     openNativeSettings: () => menus.get('open-settings')?.(),
     openNativeShortcuts: () => menus.get('open-shortcuts')?.(),
+    topicReads: () => topicReads,
     fixtureReads: () => ({ config: configReads, sources: sourceReads }),
   };
 }

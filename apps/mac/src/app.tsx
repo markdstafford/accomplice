@@ -1,3 +1,4 @@
+import { TopicsSettings } from './topics/settings.js';
 import {
   Button,
   Dialog,
@@ -47,7 +48,7 @@ interface AppOptions {
   cache?: QueryClient;
 }
 
-const sections = ['Sources', 'AI', 'Appearance', 'Keyboard'] as const;
+const sections = ['Sources', 'AI', 'Appearance', 'Keyboard', 'Topics'] as const;
 type Section = (typeof sections)[number];
 const sharesMotion = (section: Section | undefined) =>
   section === 'AI' || section === 'Appearance';
@@ -409,6 +410,18 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
                 reduced={reduced}
               />
             )}
+            {section === 'Topics' &&
+              (state.healthy && state.session ? (
+                <TopicsSettings
+                  key={state.session.id}
+                  client={state.session.client}
+                />
+              ) : (
+                <p role="status">
+                  The local service is unavailable. Topics will reload when it
+                  reconnects.
+                </p>
+              ))}
             {section === 'Keyboard' && (
               <KeyboardSettings
                 key={state.session?.id}

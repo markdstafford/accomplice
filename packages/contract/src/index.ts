@@ -14,3 +14,5 @@ export * from './ai/index.js';
 export * from './participants/index.js';
 
 export * from './conversations.js';
+
+export * from './topics.js';

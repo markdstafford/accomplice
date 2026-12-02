@@ -852,6 +852,26 @@ export class Participants {
     };
   }
 
+  /** Authorized name and dependencies for a personal topic's participant reference. */
+  visiblePerson(db: ReadDatabase, id: string) {
+    const view = visibleView(db, id);
+    if (!view) return;
+    const state = currentState(db, [id], true);
+    const accounts = state.byView.get(id) ?? [];
+    const identity = this.#identity(db, view, accounts, state.binding, true);
+    if (!identity) return;
+    return {
+      id,
+      name:
+        identity.name?.name ?? identity.name?.handle ?? 'Unknown participant',
+      material: [
+        viewMaterial(view.id),
+        ...accounts.map(({ id }) => accountMaterial(id)),
+        ...identity.graph.facts.flatMap(factRefs),
+      ],
+    };
+  }
+
   #identity(
     db: ReadDatabase,
     view: View,

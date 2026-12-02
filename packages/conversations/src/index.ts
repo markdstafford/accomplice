@@ -38,5 +38,5 @@ export {
   conversationMembership,
 } from './schema/conversations.js';
 
-export { captureProof } from './identity/proof.js';
+export { captureProof, captureLastKnownProof } from './identity/proof.js';
 export { componentOf } from './identity/grouping.js';

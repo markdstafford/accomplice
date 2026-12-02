@@ -167,7 +167,11 @@ export class AiDispatchWriter {
           (db) =>
             guards.accessIntact(db) &&
             guards.notSuperseded(db) &&
-            (!(request.spaceId || request.task === 'grouping-judge') ||
+            (!(
+              request.spaceId ||
+              request.task === 'grouping-judge' ||
+              request.task === 'topic-assignment'
+            ) ||
               guards.inputsUnchanged(db)),
         )
       )

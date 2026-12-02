@@ -1,0 +1,24 @@
+---
+date: 2026-12-02
+status: accepted
+superseded_by: null
+---
+# Personal topic proof admission
+
+**Decision:** Keep ordered choices and independent basis records, and recompute the visible
+winner at read time instead of using the publication deduplication marker as membership.
+
+**Rationale:**
+- Per-basis evidence lets a private explanation withdraw without clearing a public mapping
+  or a user choice; the historical scope of a choice survives both merge and split.
+- Logical receipt result IDs can be reprojected after a permission change without duplicating
+  the write or disclosing a previously returned reason.
+- Exact visible-row vectors share the unit recipe but use a reserved input ID prefix so a
+  grouping vector cannot accidentally stand in for a visible row.
+
+**Constraints:** Model admission checks Slack liveness as a dispatch fence; reads check stored
+permissions. Stream delivery carries only invalidations, and HTTP response admission shares
+the writer's publication permit.
+
+**Rejected:** A single material dependency union for the topic reference — withdrawing one
+branch would suppress independent visible branches.

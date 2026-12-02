@@ -46,6 +46,26 @@ export const evidenceValue = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('slack-vip'), at: z.int() }),
   z.strictObject({ kind: z.literal('grouping'), identifier: nativeId }),
   z.strictObject({
+    kind: z.literal('topic-grouping'),
+    name: z.string().min(1).max(500),
+  }),
+  z.strictObject({ kind: z.literal('work-item-discussion'), place: identity }),
+  z.strictObject({
+    kind: z.literal('resolved-work-item-reference'),
+    message: identity,
+    position: z.int().nonnegative(),
+    reference: z.strictObject({
+      namespace: z.enum(['slack', 'linear', 'github', 'amp', 'pylon']),
+      identifier: nativeId,
+    }),
+  }),
+  z.strictObject({
+    kind: z.literal('work-item-topic-link'),
+    targetKind: z.enum(['work_item', 'grouping']),
+    target: identity,
+    throughTicket: identity.optional(),
+  }),
+  z.strictObject({
     kind: z.literal('conversation-about-work-item'),
     message: identity,
   }),
@@ -59,7 +79,7 @@ export const evidenceValue = z.discriminatedUnion('kind', [
 export const evidenceInput = z.strictObject({
   sourceId: nativeId,
   subject: identity,
-  subjectKind: z.enum(['account', 'work-item', 'message']),
+  subjectKind: z.enum(['account', 'work-item', 'message', 'grouping']),
   factKey: nativeId,
   visibility: z.strictObject({ viewer: nativeId, place: identity.optional() }),
   sourceVersion,

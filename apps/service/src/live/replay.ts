@@ -74,7 +74,11 @@ export function renderBatch(
     const deniedUntilEnter = new Map<string, number>();
     for (const row of rows) {
       check();
-      if (!row.withdrawal) continue;
+      if (
+        !row.withdrawal ||
+        (row.subjectKind === 'topic' && !views.has('personal-topics'))
+      )
+        continue;
       const ref = scope.withdrawal(row);
       logged.push({ ref, position: row.position });
       deniedUntilEnter.set(refKey(ref), row.position);

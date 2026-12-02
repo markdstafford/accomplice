@@ -562,3 +562,32 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - The detail selector in `packages/contract/src/conversations.ts` drives the SDK and
   `apps/service/src/conversation-http.ts`; ordinary and generated reads keep their strict shapes.
   See [lifecycle operations and tests](lifecycle.md).
+
+## Personal topics
+
+- `packages/topics/src/schema/topics.ts` and store migration 0020 add viewer-scoped topic
+  metadata, mappings and label lineage, ordered choices with immutable scoped messages, and
+  proof, support, previous-publication and embedding indexes.
+- `catalog.ts` owns canonical identities and edits, author provenance, merge precedence, and
+  the separate metadata, semantic and embedding clocks. `weight.ts` implements the 12-cell rule.
+  `mappings.ts` qualifies visible places, resolved work-item references and authoritative
+  discussion and account/group links. Typed evidence is defined in Sources' CommonRecords;
+  current and previous fact endpoints reach writer observers in the original transaction.
+- `assignment/` owns permitted row inputs, strict structured judging, embedding replay,
+  and a shared reducer for the REST decisions, Properties read projections, and `Topics.topicsFor`.
+  `topics.ts` owns the `topics.assign` viewer-row job and resumable `topics.scan` job.
+  Conversations supports multiple projection observers; Lifecycle can still enrich detail while
+  Topics uses its own read surface. Service composition registers Topics and its embedding
+  inputs before job recovery and optional vector startup. `topics-row:` embedding IDs are
+  never passed to grouping.
+- `apps/service/src/topics-{writer,http,live}.ts` compose idempotent actions, signed cursors,
+  publication and a content-free `personal-topics` subscription. Responses and receipt replays
+  are rebuilt from current permission, then admitted at the committed log head under the permit.
+  `packages/contract/src/topics.ts` owns the strict wire data; SDK methods are catalog-derived.
+- `apps/mac/src/topics/` renders the Settings list, editor, pickers, assignments, and
+  confirmations. The dedicated subscription invalidates permission-sensitive reads rather than
+  carrying them. Ordinary draft values and save intent remain separate from remotely loaded
+  participant names, mapped channel options, and assignment explanations.
+- Focused tests: the Topics package unit suite, Contract's `topics.test.ts`, Mac's
+  `topics/settings.test.tsx`, and the topics walkthroughs in Service's
+  `sources/sources.int.test.ts`. Run each with its project's normal Nx test target.

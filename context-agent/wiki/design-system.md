@@ -302,8 +302,8 @@ is held back (service down), the centered error state takes the banner's place.
 
 ## Settings pages
 
-- Page mode: the left column lists Sources, AI, Appearance, Keyboard, with "Back to app" first. The
-  toolbar title reads "Settings › Section" on the normal toolbar's vertical centerline. All five
+- Page mode: the left column lists Sources, AI, Appearance, Keyboard, and Topics, with "Back to app" first. The
+  toolbar title reads "Settings › Section" on the normal toolbar's vertical centerline. All six
   left-column labels use the same row inset. Content is one column, at most 680px wide, on the 16px edge.
 - Save as you go. Text fields save on blur. Show "Saved" beside the field, then fade it. On failure show
   "Could not save" and Retry in the same place.
@@ -323,6 +323,10 @@ is held back (service down), the centered error state takes the banner's place.
   controls, with a reserved line below each save-on-change field. The motion segments stay on one line
   at the 360px minimum window width. A section-wide outage gets one notice, not a note on every field.
   Keep read-only table overflow within the table region.
+- Topics uses `SettingsTextField` for aligned name and multiline description controls and
+  `SettingsField` for labeled groups, read-only values, and grouped choices. Both reserve the
+  shared note slot when `feedback` is null. The Settings lab's Topics specimen exercises the
+  same text and choice start edges and saved, pending, and failed states in each theme.
 - Focus the Settings heading on entry and section changes. Back to app and unhandled Escape reveal
   the live view without replaying row motion. A Select or confirmation handles Escape before the page.
   Restore the invoker, or App settings and then the app heading when a source warning has cleared.

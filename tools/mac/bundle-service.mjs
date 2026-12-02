@@ -193,6 +193,8 @@ function stage() {
         (file) =>
           isRuntimeFile(file) &&
           (pkg.name !== 'node-llama-cpp' ||
+            relative(from, file) === 'llama' ||
+            relative(from, file) === 'llama/binariesGithubRelease.json' ||
             !/^(?:llama|templates)(?:\/|$)/.test(relative(from, file))),
       );
     }
@@ -225,7 +227,12 @@ function stage() {
           continue;
         throw new Error('Missing locked production dependency: ' + name);
       }
-      const link = join(to, 'node_modules', name);
+      // sqlite-vec 0.1.6 builds its loadable path with "../<platform-package>",
+      // not Node's resolver. Keep that package alongside the adapter.
+      const link =
+        pkg.name === 'sqlite-vec' && name === 'sqlite-vec-darwin-arm64'
+          ? join(dirname(to), name)
+          : join(to, 'node_modules', name);
       mkdirSync(dirname(link), { recursive: true });
       symlinkSync(relative(dirname(link), visit(resolved)), link);
     }

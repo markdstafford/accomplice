@@ -18,7 +18,7 @@ import {
   sep,
 } from 'node:path';
 
-export const minimumMacOS = '13.0';
+export const minimumMacOS = '14.0';
 export const capture = (program, args) =>
   execFileSync(program, args, { encoding: 'utf8' }).trim();
 export const run = (program, args, options) =>

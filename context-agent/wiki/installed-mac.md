@@ -2,9 +2,9 @@
 
 ## Packaging and the OS gate
 
-Target: native Apple silicon, macOS 13.0 (Ventura). **The current pins do not meet this
-target; do not ship or advertise a supported install yet.** The unsigned bundle audit
-found these Mach-O deployment minimums on arm64:
+Target: native Apple silicon, macOS 14.0 (Sonoma). The owner approved this floor because
+the locked native payloads require it. See [installed Mac minimum](../decisions/installed-macos-minimum.md).
+The unsigned bundle audit found these Mach-O deployment minimums on arm64:
 
 | Payload | Locked input | Actual minimum |
 | --- | --- | --- |
@@ -12,34 +12,10 @@ found these Mach-O deployment minimums on arm64:
 | sqlite-vec | 0.1.6 darwin-arm64 loadable | 14.0 |
 | node-llama-cpp Metal | 3.22.3 darwin-arm64 addon and libraries | 14.0 |
 
-The gate also inspects better-sqlite3 and the Keychain helper rebuilt at 13.0. Staging and
-native compilation succeeded locally; the deployment checks rejected the bundle before Tauri
-assembly. Do not rewrite Mach-O headers to lower the claim. Pin compatible verified
-builds, or have the owner approve a baseline change and verify the actual minimum on that OS.
-The signed image, Metal smoke, cache hit after successful staging, and owner acceptance are
-not yet proven.
-
-### Baseline decision needed
-
-Round 2 rechecked the locked inputs on arm64. The uncached bundle build still rejects
-Node at 13.5 and both sqlite-vec and the Metal payload at 14.0, so `mac:package`
-stops at its `service:bundle` prerequisite. The same audit accepts an arm64 test
-executable linked for 13.0 and rejects one linked for 14.0. The other locally
-available Node (24.22.3) also reports 13.5 and does not match the workspace pin.
-No verified Ventura-compatible set was available; this workspace could not reach
-Node's release host, npm, or GitHub to obtain alternatives.
-
-Bring **Apple silicon on macOS 14.0 (Sonoma)** back to spec review as the candidate
-minimum. It is the first OS version that meets all three declared floors, not proof
-that the full app runs on 14.0. The tradeoff is dropping Ventura rather than taking
-on custom runtime and native builds. If Ventura remains required, use verified compatible
-pins or source builds for all three payloads and prove them on Ventura.
-
-Until the spec approves a different floor, keep the Tauri minimum and Mach-O gate at
-13.0. After approval, rerun `service:bundle`, demonstrate cache reuse and a runtime-pin
-rebuild, and run `mac:package` and the signed arm64 smoke. On the approved minimum OS,
-verify the Metal backend and the installed app; a pass on a newer macOS host does not
-establish minimum-OS support.
+The gate also checks the Tauri executable, better-sqlite3, and the Keychain helper.
+Better-sqlite3 and the helper are built at 14.0. The audit accepts an arm64 fixture
+linked for 14.0 and rejects one linked for 15.0. Do not rewrite Mach-O headers to
+lower the claim.
 
 Use the official arm64 Node distribution with its matching headers and npm-managed node-gyp; a
 version match alone is not verification. Verify the upstream archive against Node's signed
@@ -60,6 +36,27 @@ Mach-O inventory checks arm64, deployment versions and library paths before asse
 `mac:package` builds the Tauri `installed` feature, inserts the service and plist, signs
 inside out, and verifies the mounted image. Signing and the disk image are never cached.
 `mac:bundle` still builds the development transport, not the installed supervisor.
+
+### Verification
+
+- On arm64 macOS 27.2, `service:bundle` staged Node 26.13.1 (ABI 147) and passed the
+  14.0 audit. The next identical run reported `service:bundle [local cache]`.
+  A second verified runtime distribution was not available for a runtime-pin rebuild test.
+- A relocated copy of the stage, using its Node with no system Node on `PATH` and
+  networking disabled by the smoke fixture, migrated SQLite, loaded sqlite-vec, and
+  initialized the Metal backend without weights or runtime compilation. The sqlite-vec
+  adapter requires a sibling platform package. The llama loader needs its release JSON
+  even when source, build tooling, and downloads are excluded.
+- The package target built the installed app and its staged ad hoc signature passed
+  individual verification on all 16 Mach-O files and `codesign --verify --deep --strict`.
+  This sandbox could not create a disk image, even from a small synthetic directory
+  (`Device not configured`), or bind IPv4 loopback (`EPERM`). This is not a mounted-image
+  or authenticated-service smoke result.
+- Run `bash tools/mac/ci-package.sh` on the native arm64 macOS 14+ runner with working
+  Metal, disk-image mounts and IPv4 loopback. The workflow uses `macos-latest` unless
+  `MACOS_RUNNER` overrides it. The disposable signed-image smoke and installed checks on
+  the oldest supported OS still need a run; a pass on newer macOS does not establish
+  Sonoma runtime support.
 
 ## Owner signing and installation
 
@@ -160,7 +157,7 @@ removal choice; do not do it with an app you want to remain off.
 
 ## Acceptance still required
 
-After the OS gate is resolved, verify from a clean GUI login with synthetic data: separate
+Verify from a clean GUI login with synthetic data: separate
 launch and background approvals; readiness across logout/reboot with the window closed;
 verified first model transfer; exact ACL and direct-client denial for a managed item;
 same-identity old-to-new replacement with no new Keychain or Login Items prompts; held

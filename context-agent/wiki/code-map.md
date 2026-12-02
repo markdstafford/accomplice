@@ -59,7 +59,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
   uses the emitted worker in a child process and waits for post-commit readiness before SIGKILL;
   it does not use HTTP or add operations to the writer protocol.
 - Installed Mac: `tools/mac/bundle-service.mjs` stages the runtime closure for
-  `service:bundle`. `tools/mac/native-payload.mjs` audits symlinks, Mach-O minimums
+  `service:bundle`, with the sibling sqlite-vec loadable and llama release metadata
+  required by the relocated loaders. `tools/mac/native-payload.mjs` audits symlinks, Mach-O minimums
   and loader bindings. `tools/mac/package.mjs` builds and signs the Tauri `installed`
   feature for `mac:package` and verifies the finished DMG. CI runs
   `tools/mac/ci-package.sh` and `smoke-service.mjs` against the relocated app. See

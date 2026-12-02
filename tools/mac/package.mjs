@@ -82,6 +82,13 @@ export function verifyApp(app) {
     (file) => (file.includes('/Resources/service/') ? node : main),
     code,
   );
+  verifySignatures(app, code);
+  console.log(
+    'Verified image app and ' + code.length + ' individual Mach-O files.',
+  );
+}
+
+function verifySignatures(app, code) {
   for (const file of code)
     run('/usr/bin/codesign', ['--verify', '--strict', file], {
       stdio: 'ignore',
@@ -89,9 +96,6 @@ export function verifyApp(app) {
   run('/usr/bin/codesign', ['--verify', '--deep', '--strict', app], {
     stdio: 'ignore',
   });
-  console.log(
-    'Verified image app and ' + code.length + ' individual Mach-O files.',
-  );
 }
 
 export function signCode(signing, file, id, entitlements) {
@@ -197,6 +201,10 @@ function packageMac() {
     for (const container of nested)
       signCode(signing, container, identifier(container));
     signCode(signing, app, bundleId);
+    verifySignatures(app, code);
+    console.log(
+      'Verified staged app and ' + code.length + ' Mach-O signatures.',
+    );
     symlinkSync('/Applications', join(temp, 'Applications'));
     run('/usr/bin/hdiutil', [
       'create',

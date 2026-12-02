@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray } from 'drizzle-orm';
 import {
   attentionRulesRecipe,
   blockedRoute,
@@ -74,6 +74,7 @@ import {
   attentionUserPolicies as policies,
   attentionSupport as edges,
   attentionRefresh as refresh,
+  attentionJudgeBacklog as backlog,
   inputManifest,
 } from './storage/schema.js';
 import {
@@ -91,6 +92,11 @@ const bulk = 'attention.judge.background';
 const model = 'attention.unstructured';
 const bulkModel = 'attention.unstructured.background';
 const sweep = 'attention.sweep';
+const drain = 'attention.judge.drain';
+const drainKey = drain + ':all';
+// Background judgments queued per drain step. Each is about 17 ms on the
+// single writer; other background jobs wait behind at most one step.
+const drainPage = 8;
 const event = 'attention.judgment.changed';
 const payload = z.strictObject({
   address: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
@@ -311,6 +317,43 @@ export class AttentionJudgments implements ConversationProjectionObserver {
           this.#unstructured(job, address, type === model),
       });
     jobs.defineJobType({
+      type: drain,
+      payload: z.strictObject({}),
+      debounceMs: 0,
+      maxWaitMs: 0,
+      priorityClass: 'background',
+      retry,
+      onLeaseExpired: 'reclaim',
+      handler: (job) => {
+        job.commitIfCurrent(
+          {
+            accessIntact: () => true,
+            inputsUnchanged: () => true,
+            notSuperseded: () => true,
+          },
+          (tx) => {
+            const page = tx.db
+              .select()
+              .from(backlog)
+              .orderBy(asc(backlog.acceptedAt), asc(backlog.address))
+              .limit(drainPage)
+              .all();
+            for (const { address, acceptedAt } of page) {
+              tx.db.delete(backlog).where(eq(backlog.address, address)).run();
+              this.jobs.enqueue(tx, {
+                type: bulk,
+                key: jobKey(bulk, address),
+                payload: { address, acceptedAt, reply: false },
+              });
+            }
+            // The continuation is younger than the jobs it just queued, so it
+            // runs after them and after anything else already waiting.
+            if (page.length === drainPage) return continueWith({});
+          },
+        );
+      },
+    });
+    jobs.defineJobType({
       type: sweep,
       payload: z.strictObject({ viewer: z.string() }),
       keyFor: ({ viewer }) => jobKey(sweep, viewer),
@@ -418,8 +461,9 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       subjectId: itemId,
       data: {},
       viewHints: [],
+      // The withdrawal alone tells a stream to drop this row. A resnapshot
+      // flag is global: it would make every client reload every view.
       withdrawal,
-      requiresResnapshot: withdrawal,
     });
   }
 
@@ -430,6 +474,23 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     if (seen.has(key) && !reply) return;
     seen.add(key);
     this.#queued.set(tx, seen);
+    if (!live) {
+      // An import, a policy sweep or one lost profile can touch every row. A
+      // job per row would be paid for inside that transaction and then sit
+      // ahead of other background jobs until all had run. Record the row and
+      // let the drain job pace the judgments.
+      tx.db
+        .insert(backlog)
+        .values({ address, acceptedAt: this.options.now() })
+        .onConflictDoNothing()
+        .run();
+      if (!seen.has(drainKey)) {
+        seen.add(drainKey);
+        if (!this.jobs.hasObligation(tx, drainKey))
+          this.jobs.enqueue(tx, { type: drain, key: drainKey, payload: {} });
+      }
+      return;
+    }
     this.jobs.enqueue(tx, {
       type,
       key,
@@ -761,7 +822,10 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       const binding = currentConversationBinding(tx.db);
       for (const { viewer, itemId } of owners) {
         this.#withdraw(tx, viewer, itemId, false);
-        if (binding?.viewer === viewer) this.#queue(tx, itemId.slice(2));
+        // One lost input, such as a participant's profile, can support every
+        // row. Recomputing them is background work, not the user's live reply:
+        // in the live class they run ahead of everything else until done.
+        if (binding?.viewer === viewer) this.#queue(tx, itemId.slice(2), false);
       }
     }
   }

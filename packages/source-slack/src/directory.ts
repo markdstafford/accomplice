@@ -168,6 +168,12 @@ export class SlackDirectory {
       tx,
       {
         type: job,
+        // A cycle is one short job at a time, re-queued after every step.
+        // At the default base priority each step waits behind whatever
+        // per-row catch-up is queued (grouping, lifecycle, attention), so a
+        // cycle after an import took many seconds. Running first among
+        // background jobs cannot starve them: there is only ever one.
+        priority: this.jobs.tuning.maxBasePriority,
         key: job + ':' + cycle.sourceId,
         payload: { sourceId: cycle.sourceId, generation: cycle.generation },
       },

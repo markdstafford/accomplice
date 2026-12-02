@@ -159,3 +159,10 @@ export const attentionRefresh = sqliteTable('attention_refresh', {
   after: text().notNull(),
   sweeping: integer({ mode: 'boolean' }).notNull(),
 });
+// Rows waiting for a background judgment. The drain job queues them a few at
+// a time, so a change that touches every row neither fills the job queue at
+// once nor pays for a job per row inside the transaction that caused it.
+export const attentionJudgeBacklog = sqliteTable('attention_judge_backlog', {
+  address: text().primaryKey().notNull(),
+  acceptedAt: integer('accepted_at').notNull(),
+});

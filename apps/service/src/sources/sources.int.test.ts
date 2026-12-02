@@ -135,6 +135,9 @@ const { LiveProviders } = (await import(
 const { topicsLive } = (await import(
   /* @vite-ignore */ dist('topics-live.js')
 )) as typeof import('../topics-live.js');
+const { attentionLive } = (await import(
+  /* @vite-ignore */ dist('attention-live.js')
+)) as typeof import('../attention-live.js');
 
 class FakeSlots implements SecretStore {
   readonly values = new Map<string, string>();
@@ -4814,17 +4817,32 @@ async function outcomeWalkthrough(
       committed((db) => {
         const batch = renderBatch(
           db,
-          new LiveProviders([topicsLive]),
+          // The providers boot.ts registers. A partial set rejects any
+          // replay that crosses another kind's withdrawal.
+          new LiveProviders([topicsLive, attentionLive]),
           new Set(['personal-topics']),
           checkpoint,
           false,
           1000,
           () => {},
         );
-        return batch.data
-          .split('\n')
-          .filter((line) => line.startsWith('data: '))
-          .map((line) => streamEvent.parse(JSON.parse(line.slice(6))));
+        return (
+          batch.data
+            .split('\n')
+            .filter((line) => line.startsWith('data: '))
+            .map((line) => streamEvent.parse(JSON.parse(line.slice(6))))
+            // Conversation detail invalidations reach every stream. These
+            // assertions are about topics, so leave those out.
+            .filter(
+              (event) =>
+                !(
+                  ('itemRef' in event &&
+                    event.itemRef.kind === 'conversation') ||
+                  ('itemRefs' in event &&
+                    event.itemRefs.every(({ kind }) => kind === 'conversation'))
+                ),
+            )
+        );
       }),
     sourceIssue: async () => {
       const state = (await database.slackState(f.now()))!;
@@ -5633,7 +5651,21 @@ test.each([false, true])(
           witnesses: [],
           reason: 'Not settled',
         };
+      } else if (prompt.startsWith('Assess these attention rules')) {
+        const turn = JSON.parse(prompt.split('\n').at(-1)!) as PolicyTurn;
+        content = {
+          decisions: turn.rules.flatMap(({ id, askIds }) =>
+            askIds.map((askId) => ({
+              ruleId: id,
+              askId,
+              matched: false,
+              messageIds: [],
+            })),
+          ),
+        };
       } else {
+        // Only the two generated-property tasks may land here: they are counted.
+        expect(prompt).toMatch(/^Conversation task conversation-/);
         const summary = prompt.startsWith(
           'Conversation task conversation-summary',
         );
@@ -8191,6 +8223,15 @@ test.each(['access issue', 'disconnect', 'identity change'] as const)(
         early: false,
         itemRefs: [{ kind: 'topic', id: topic.id }],
       });
+      // The same change withdraws this row's attention judgment. That entry
+      // must not carry the global resnapshot flag, or no view could replay
+      // across it.
+      expect(
+        w.rows<{ withdrawal: number; resnapshot: number }>(
+          "SELECT withdrawal, requires_resnapshot AS resnapshot FROM change_log WHERE kind = 'attention.judgment.changed' AND withdrawal = 1 AND position > ?",
+          checkpoint.position,
+        ),
+      ).toEqual([{ withdrawal: 1, resnapshot: 0 }]);
     } else {
       // The wider source withdrawal can require a new snapshot; it cannot
       // authorize replay over the old explanations.

@@ -39,8 +39,10 @@
 - Post-import catch-up is visible to every other background job. The seed pass costs about
   7 ms of writer time per row in 64-row transactions, and each row then gets one
   `lifecycle.evidence` job that captures its inputs before it parks on a missing AI route.
-  Background jobs with the same base priority run in due-time order, so a multi-step job such
-  as `slack.participant-directory` re-queues behind that burst at every step. Nothing is
+  Background jobs with the same base priority run in due-time order, so a multi-step job
+  re-queues behind that burst at every step. `slack.participant-directory` now takes the top
+  background base priority for that reason (see [jobs](jobs.md)); the figures below predate it.
+  Before that it re-queued behind the burst at every step. Nothing is
   starved, but a wait on a full directory cycle right after an import takes several seconds on a
   contended runner (5.5 to 8 s with 20 CPU hogs on 10 cores; 1.6 to 5.2 s on main before this
   package). Smaller seed pages do not shorten it; the total writer work is what counts.

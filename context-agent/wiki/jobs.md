@@ -29,6 +29,19 @@ validation, interrupted-lease recovery, and idempotent recovery hooks.
   The 12-place import test in `sources.int.test.ts` is the budget: on hosted CI main
   takes about 37 s of its 60 s. If a feature slows it, fix the feature, not the deadline.
 
+- **Keep per-row catch-up out of the way.** Background jobs with the same base priority run in
+  due-time order, and nothing ranks below the default. So N jobs queued in one transaction
+  run ahead of every background job queued after them, and the transaction pays for N
+  enqueues. Record the rows and let one drain job queue a few per step
+  (`attention.judge.drain`, `conversations.grouping.refresh`): its continuation is younger
+  than the jobs it queued, so other work interleaves. A short multi-step chain that must
+  stay responsive after an import takes the top base priority in its class instead, as
+  `slack.participant-directory` does; that is safe only because one such job exists at a time.
+  Reserve the `live` and `user-visible` classes for what the user just did.
+- **`requiresResnapshot` is global.** Any stream replaying across the entry is rejected,
+  whatever views it follows. A row leaving a view is `withdrawal: true`; the kind's live
+  provider turns that into a `withdrawn` event.
+
 ## Writing handlers
 
 - Register a stable type and synchronous Zod schema through `jobs.defineJobType`. Keep payloads

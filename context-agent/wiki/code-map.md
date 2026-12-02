@@ -647,6 +647,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
   reply-check transitions use the live judge. A topic-view withdrawal is not an Attention
   withdrawal, and edited witnesses scrub stale why without discarding paid decisions.
   Credential probe failures park dispatch without advancing the policy route generation.
+  Background judgments do not get a job per row at the trigger: `#queue` records the row in
+  `attention_judge_backlog` (migration 0024) and `attention.judge.drain` queues eight at a
+  time. A lost input queues background work too, never the live judge. A withdrawal entry
+  carries `withdrawal` but not `requiresResnapshot`, which is global to every view.
   Migration 0023 holds viewer policy assignments, judgments, model
   results, their reverse support, and a durable route/version sweep cursor. The judgment row backs
   rule-origin personal Properties reads. `effective.ts` is the future correction/suppression seam;

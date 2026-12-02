@@ -7,6 +7,7 @@ import { SettingsPage } from '@accomplice/ui';
 import {
   marker,
   type StreamEvent,
+  type TopicTarget,
   type TopicDetail,
 } from '@accomplice/contract';
 import {
@@ -31,6 +32,11 @@ beforeEach(() => {
       disconnect() {}
     },
   );
+  vi.useFakeTimers();
+  Object.defineProperty(Element.prototype, 'scrollIntoView', {
+    value: vi.fn(),
+    configurable: true,
+  });
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
@@ -38,11 +44,58 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  Reflect.deleteProperty(Element.prototype, 'scrollIntoView');
+  vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 const button = (name: string) =>
   [...host.querySelectorAll('button')].find((el) => el.textContent === name)!;
-const click = (name: string) => act(async () => button(name).click());
+const tick = () =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(25);
+  });
+const click = async (name: string) => {
+  await act(async () => button(name).click());
+  await tick();
+};
+const combo = (label: string) =>
+  host.querySelector<HTMLButtonElement>(
+    `[role="combobox"][aria-label="${label}"]`,
+  )!;
+const press = (key: string, target: Element) =>
+  act(async () => {
+    target.dispatchEvent(
+      new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
+    );
+  });
+async function choose(label: string, name: string) {
+  const trigger = combo(label);
+  expect(trigger.disabled).toBe(false);
+  act(() => trigger.focus());
+  await press('Enter', trigger);
+  await tick();
+  const option = [...host.querySelectorAll('[role="option"]')].find(
+    (node) => node.textContent === name,
+  );
+  expect(option, name).toBeDefined();
+  await press('Enter', option!);
+  await tick();
+}
+const dialog = () => host.querySelector('[role="dialog"]');
+const feedback = (control: Element) =>
+  control.closest('.ac-ui-settings-field')!.querySelector('.ac-ui-field-note')!;
+const person = {
+  id: docsId,
+  name: 'Sam',
+  membershipRevision: docsId,
+  kind: 'person',
+  self: false,
+  inactive: false,
+  accounts: [
+    { id: docsId, sourceId: 'test-source', name: 'Sam', handle: null },
+  ],
+} as const;
 const field = (name: string) =>
   [...host.querySelectorAll('label')].find((el) => el.textContent === name)
     ?.control as HTMLInputElement | HTMLTextAreaElement;
@@ -89,12 +142,16 @@ const changes = (
   };
 };
 
-function fixture(initial: TopicDetail[] = [launch, docs]) {
+function fixture(initial: TopicDetail[] = [launch, docs], mapped = true) {
   const topics = new Map(initial.map((detail) => [detail.id, detail]));
   const calls: {
     path: string;
     method: string;
-    body?: Partial<TopicDetail> & { sourceTopicId?: string };
+    body?: Partial<TopicDetail> & {
+      sourceTopicId?: string;
+      peopleIds?: string[];
+      target?: TopicTarget;
+    };
     key: string | null;
   }[] = [];
   let stream: ReadableStreamDefaultController<Uint8Array>;
@@ -102,7 +159,7 @@ function fixture(initial: TopicDetail[] = [launch, docs]) {
   let firstWrite: Response | Promise<Response> | undefined;
   let heldRead: Promise<Response> | undefined;
   let unavailable = false;
-  let removed = false;
+  let mappedTopic = mapped ? launchId : undefined;
   const mappingTarget = { kind: 'place', sourceId: 'test-source', id: docsId };
   const emit = (event: StreamEvent) =>
     stream.enqueue(
@@ -116,7 +173,11 @@ function fixture(initial: TopicDetail[] = [launch, docs]) {
       const method = init?.method ?? 'GET';
       const body = (
         init?.body ? JSON.parse(String(init.body)) : {}
-      ) as Partial<TopicDetail> & { sourceTopicId?: string };
+      ) as Partial<TopicDetail> & {
+        sourceTopicId?: string;
+        peopleIds?: string[];
+        target?: TopicTarget;
+      };
       calls.push({
         path,
         method,
@@ -145,7 +206,7 @@ function fixture(initial: TopicDetail[] = [launch, docs]) {
           { headers: { 'Content-Type': 'text/event-stream' } },
         );
       if (path === '/v1/participants')
-        return Response.json({ participants: [], nextCursor: null });
+        return Response.json({ participants: [person], nextCursor: null });
       if (path === '/v1/topic-mapping-options')
         return Response.json({
           options: unavailable
@@ -188,28 +249,45 @@ function fixture(initial: TopicDetail[] = [launch, docs]) {
       const [, id, suffix] = /^\/v1\/topics\/([^/]+)(.*)$/.exec(path) ?? [];
       const item = topics.get(id ?? '');
       if (!item) throw new Error('Unexpected route ' + path);
+      if (suffix === '/mappings' && method === 'POST') {
+        mappedTopic = item.id;
+        topics.set(item.id, { ...item, revision: item.revision + 1 });
+        return Response.json(
+          {
+            mapping: {
+              id: mapId,
+              available: true,
+              target: mappingTarget,
+              label: 'Invented channel',
+            },
+            revision: item.revision + 1,
+          },
+          { status: 201 },
+        );
+      }
       if (suffix === '/mappings')
         return Response.json({
-          mappings: removed
-            ? []
-            : [
-                unavailable
-                  ? { id: mapId, available: false }
-                  : {
-                      id: mapId,
-                      available: true,
-                      target: mappingTarget,
-                      label: 'Invented channel',
-                    },
-              ],
+          mappings:
+            mappedTopic !== item.id
+              ? []
+              : [
+                  unavailable
+                    ? { id: mapId, available: false }
+                    : {
+                        id: mapId,
+                        available: true,
+                        target: mappingTarget,
+                        label: 'Invented channel',
+                      },
+                ],
           nextCursor: null,
         });
       if (suffix === '/mappings/' + mapId && method === 'DELETE') {
-        removed = true;
+        mappedTopic = undefined;
         return new Response(null, { status: 204 });
       }
       if (method === 'GET') return heldRead ?? Response.json(item);
-      if (method === 'PATCH' && firstWrite) {
+      if (method !== 'GET' && firstWrite) {
         const reply = firstWrite;
         firstWrite = undefined;
         return reply;
@@ -224,7 +302,10 @@ function fixture(initial: TopicDetail[] = [launch, docs]) {
         });
         return new Response(null, { status: 204 });
       }
-      if (suffix === '/merge') topics.delete(body.sourceTopicId!);
+      if (suffix === '/merge') {
+        topics.delete(body.sourceTopicId!);
+        if (mappedTopic === body.sourceTopicId) mappedTopic = item.id;
+      }
       const next = changes(
         item,
         suffix === '/archive'
@@ -232,9 +313,13 @@ function fixture(initial: TopicDetail[] = [launch, docs]) {
           : suffix === '/merge'
             ? {}
             : Object.fromEntries(
-                Object.entries(body).filter(([k]) => k !== 'revision'),
+                Object.entries(body).filter(
+                  ([k]) => !['revision', 'peopleIds'].includes(k),
+                ),
               ),
       );
+      if (body.peopleIds)
+        next.people = body.peopleIds.map((id) => ({ id, name: person.name }));
       topics.set(item.id, next);
       emit({ type: 'count', viewId: 'personal-topics', position: 5, count: 0 });
       return Response.json(next);
@@ -295,6 +380,7 @@ test('distinct delayed, empty and error lists, and name-only creation', async ()
   expect(host.textContent).toContain('No personal topics yet.');
   await click('New topic');
   expect(button('Create').disabled).toBe(true);
+  expect(button('Owner').getAttribute('aria-checked')).toBe('false');
   await value('Name', 'New launch');
   await click('Create');
   expect(fx.writes()[0]?.body).toMatchObject({
@@ -303,6 +389,7 @@ test('distinct delayed, empty and error lists, and name-only creation', async ()
     relationship: [],
   });
   expect(document.activeElement?.textContent).toBe('New launch');
+  expect(button('Owner').getAttribute('aria-checked')).toBe('false');
 });
 
 test('saves only on blur, preserves a failed draft, and reuses the write identity', async () => {
@@ -375,4 +462,176 @@ test('requires archive and delete confirmation and keeps unavailable mapping det
   await click('Confirm delete');
   expect(fx.writes().at(-1)?.method).toBe('DELETE');
   expect(document.activeElement?.textContent).toBe('Topics');
+});
+
+test('merge shows its direction, cancels without writing, and focuses the survivor', async () => {
+  const fx = fixture();
+  await fx.mount();
+  await click('Launch');
+  const invoker = button('Merge');
+  await click('Merge');
+  expect(dialog()?.textContent).toContain('Choose the surviving topic');
+  expect(button('Confirm merge').disabled).toBe(true);
+  await choose('Surviving topic', 'Docs');
+  expect(dialog()?.textContent).toContain('Merge Launch into Docs');
+  expect(dialog()?.textContent).toContain(
+    'Docs keeps its name, description, status, and people.',
+  );
+  expect(fx.writes()).toEqual([]);
+  await click('Cancel');
+  expect(dialog()).toBeNull();
+  expect(document.activeElement).toBe(invoker);
+  expect(fx.writes()).toEqual([]);
+  await click('Merge');
+  await choose('Surviving topic', 'Docs');
+  await click('Confirm merge');
+  expect(fx.writes()).toMatchObject([
+    {
+      path: '/v1/topics/' + docsId + '/merge',
+      body: {
+        sourceTopicId: launchId,
+        revision: docs.revision,
+        sourceRevision: launch.revision,
+      },
+    },
+  ]);
+  expect(dialog()).toBeNull();
+  expect(document.activeElement?.textContent).toBe('Docs');
+  expect(field('Description').value).toBe(docs.description);
+  expect(host.textContent).toContain('Invented channel');
+});
+
+test('choosing Archived opens a confirmation; failure stays open and a pending confirmation submits once', async () => {
+  const fx = fixture();
+  await fx.mount();
+  await click('Launch');
+  const status = combo('Status');
+  await choose('Status', 'Archived');
+  expect(dialog()?.textContent).toContain('Archive Launch?');
+  expect(fx.writes()).toEqual([]);
+  await click('Cancel');
+  expect(document.activeElement).toBe(status);
+  expect(status.textContent).toContain('Active');
+  await choose('Status', 'Archived');
+  const pending = delayReply<Response>();
+  fx.firstWrite(pending.promise);
+  const confirm = button('Confirm archive');
+  await act(async () => {
+    confirm.click();
+    confirm.click();
+  });
+  expect(fx.writes()).toHaveLength(1);
+  expect(button('Saving…').disabled).toBe(true);
+  await act(async () =>
+    pending.resolve(
+      Response.json(
+        { error: { code: 'invalid_request', message: 'Invented' } },
+        { status: 400 },
+      ),
+    ),
+  );
+  expect(dialog()?.textContent).toContain('Could not save');
+  expect(status.textContent).toContain('Active');
+  await click('Confirm archive');
+  expect(fx.writes()).toHaveLength(2);
+  expect(fx.writes()[1]?.key).toBe(fx.writes()[0]?.key);
+  expect(fx.writes()[1]?.path).toBe('/v1/topics/' + launchId + '/archive');
+  expect(dialog()).toBeNull();
+  expect(status.textContent).toContain('Archived');
+  expect(document.activeElement?.textContent).toBe('Launch');
+});
+
+test('selects participants and Slack channels, filtering channels already mapped', async () => {
+  const fx = fixture([launch], false);
+  await fx.mount();
+  await click('Launch');
+  await choose('Add people', 'Sam');
+  expect(fx.writes()[0]?.body).toMatchObject({ peopleIds: [person.id] });
+  expect(button('Sam').getAttribute('aria-checked')).toBe('true');
+  const add = button('Add mapping');
+  expect(add.disabled).toBe(true);
+  await choose('Slack channel', 'Invented channel');
+  expect(fx.writes()).toHaveLength(1);
+  expect(add.disabled).toBe(false);
+  await click('Add mapping');
+  expect(fx.writes()[1]).toMatchObject({
+    path: '/v1/topics/' + launchId + '/mappings',
+    body: { target: { kind: 'place', id: docsId, sourceId: 'test-source' } },
+  });
+  expect(combo('Slack channel').disabled).toBe(true);
+  expect(button('Add mapping').disabled).toBe(true);
+  expect(host.textContent).toContain('Invented channel');
+});
+
+test('a stale destructive action must reload before it can be reviewed again', async () => {
+  const fx = fixture();
+  await fx.mount();
+  await click('Launch');
+  await click('Delete');
+  fx.firstWrite(
+    Response.json(
+      {
+        error: { code: 'topic_conflict', message: 'Invented conflict' },
+      },
+      { status: 409 },
+    ),
+  );
+  await click('Confirm delete');
+  expect(dialog()?.textContent).toContain('Reload and review');
+  expect(button('Confirm delete').disabled).toBe(true);
+  await click('Reload topic');
+  expect(dialog()).toBeNull();
+  expect(fx.writes()).toHaveLength(1);
+  expect(field('Name').value).toBe('Launch');
+});
+
+test('ordinary status, label and override changes show field-local feedback only after confirmation', async () => {
+  const fx = fixture();
+  await fx.mount();
+  await click('Launch');
+  const edits = [
+    {
+      control: () => combo('Status'),
+      choose: () => choose('Status', 'Upcoming'),
+      patch: { status: 'upcoming' },
+    },
+    {
+      control: () => button('Owner'),
+      choose: () => click('Owner'),
+      patch: { relationship: [] },
+    },
+    ...['High', 'Medium', 'Low', 'Use computed weight'].map((name) => ({
+      control: () => combo('Weight'),
+      choose: () => choose('Weight', name),
+      patch: {
+        weightOverride:
+          name === 'Use computed weight' ? null : name.toLowerCase(),
+      },
+    })),
+  ];
+  for (const [index, edit] of edits.entries()) {
+    const pending = delayReply<Response>();
+    fx.firstWrite(pending.promise);
+    expect(feedback(edit.control()).textContent).not.toContain('Saved');
+    await edit.choose();
+    expect(fx.writes()[index]?.body).toMatchObject(edit.patch);
+    expect(feedback(edit.control()).textContent).toContain('Saving…');
+    expect(host.textContent).not.toContain('Saved');
+    // Expiring the previous note before the next action keeps this assertion field-local.
+    const updated = {
+      ...launch,
+      revision: index + 2,
+      status: 'upcoming',
+      computedWeight: 'low',
+      relationship: index === 0 ? ['owner'] : [],
+      effectiveWeight: 'low',
+      weightOverride: null,
+      ...edit.patch,
+    };
+    await act(async () => pending.resolve(Response.json(updated)));
+    expect(feedback(edit.control()).textContent).toContain('Saved');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+  }
 });

@@ -583,11 +583,16 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - `apps/service/src/topics-{writer,http,live}.ts` compose idempotent actions, signed cursors,
   publication and a content-free `personal-topics` subscription. Responses and receipt replays
   are rebuilt from current permission, then admitted at the committed log head under the permit.
+  `live/replay.ts` skips source-health records for a Topics-only subscription, so a Slack
+  gate-only reset for another view does not blank permitted assignment explanations in Settings.
   `packages/contract/src/topics.ts` owns the strict wire data; SDK methods are catalog-derived.
 - `apps/mac/src/topics/` renders the Settings list, editor, pickers, assignments, and
   confirmations. The dedicated subscription invalidates permission-sensitive reads rather than
   carrying them. Ordinary draft values and save intent remain separate from remotely loaded
   participant names, mapped channel options, and assignment explanations.
-- Focused tests: the Topics package unit suite, Contract's `topics.test.ts`, Mac's
-  `topics/settings.test.tsx`, and the topics walkthroughs in Service's
-  `sources/sources.int.test.ts`. Run each with its project's normal Nx test target.
+- Focused tests: the Topics package unit suite (including the source/embedding inputs and
+  basis reducer), Contract's `topics.test.ts`, Mac's `topics/settings.test.tsx` and
+  `app.test.tsx`, and Service's `live/replay.test.ts` and emitted topic walkthroughs in
+  `sources/sources.int.test.ts`. The walkthroughs distinguish a liveness-only replay from an
+  authoritative source change and use provider barriers for late delete and split results.
+  Run each with its project's normal Nx test target.

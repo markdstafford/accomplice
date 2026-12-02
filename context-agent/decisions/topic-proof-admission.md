@@ -18,7 +18,10 @@ winner at read time instead of using the publication deduplication marker as mem
 
 **Constraints:** Model admission checks Slack liveness as a dispatch fence; reads check stored
 permissions. Stream delivery carries only invalidations, and HTTP response admission shares
-the writer's publication permit.
+the writer's publication permit. Replay for a Topics-only subscription advances over Slack health
+records without treating their gate-sensitive reset marker as a withdrawal. Stored permission
+changes publish topic-specific invalidations in the writer transaction; other replay fences still
+apply, including health reset markers for subscriptions that also request another view.
 
 **Rejected:** A single material dependency union for the topic reference — withdrawing one
 branch would suppress independent visible branches.

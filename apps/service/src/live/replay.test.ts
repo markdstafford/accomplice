@@ -11,6 +11,7 @@ import {
   type ScratchInput,
 } from '../dev/scratch/actions.js';
 import { scratchProvider } from '../dev/scratch/provider.js';
+import { topicsLive } from '../topics-live.js';
 import { decodeMarker } from './marker.js';
 import { LiveProviders, type LiveProvider } from './providers.js';
 import { renderBatch, WorkBudgetExceeded } from './replay.js';
@@ -40,7 +41,7 @@ const alternate: LiveProvider = {
     },
   }),
 };
-const providers = new LiveProviders([scratchProvider, alternate]);
+const providers = new LiveProviders([scratchProvider, alternate, topicsLive]);
 beforeEach(() => {
   db = new ApplicationDatabase(':memory:', () => 100);
   db.migrate();
@@ -217,6 +218,53 @@ test('unsafe and discontinuous tails emit no partial batch', () => {
     tx.db.run(sql`DELETE FROM change_log WHERE position = 5`),
   );
   expect(read(4, { initial: false }).result.reason).toBe('not-replayable');
+});
+
+test('source health alone only resets subscriptions that include gate-sensitive views', () => {
+  const topic = 'personal-topics';
+  const topicViews = new Set([topic]);
+  db.changeLog.registerKind('source-health-changed', {});
+  db.changeLog.registerKind('topic.membership.removed', {});
+  const after = db.changeLog.head();
+  const health = db.transaction((tx) =>
+    tx.recordChange({
+      kind: 'source-health-changed',
+      subjectKind: 'source',
+      subjectId: 'slack',
+      data: {},
+      requiresResnapshot: true,
+    }),
+  );
+  expect(read(after, { views: topicViews }).events).toEqual([
+    { type: 'caught-up', position: health, marker: expect.any(String) },
+  ]);
+  expect(
+    read(after, { views: new Set([topic, 'scratch']) }).result.reason,
+  ).toBe('not-replayable');
+
+  const loss = db.transaction((tx) =>
+    tx.recordChange({
+      kind: 'topic.membership.removed',
+      subjectKind: 'topic',
+      subjectId: 'launch',
+      data: {},
+      withdrawal: true,
+      viewHints: [topic],
+    }),
+  );
+  expect(read(after, { views: topicViews }).events).toMatchObject([
+    {
+      type: 'withdrawn',
+      position: loss,
+      itemRefs: [{ kind: 'topic', id: 'launch' }],
+      early: true,
+    },
+    { type: 'caught-up', position: loss },
+  ]);
+  db.transaction((tx) => proof(tx, true));
+  expect(read(after, { views: topicViews }).result.reason).toBe(
+    'not-replayable',
+  );
 });
 
 test('a later hide suppresses earlier item content rather than exposing a private edit', () => {

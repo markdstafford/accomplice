@@ -35,6 +35,21 @@ export const launch: TopicDetail = {
   weightOverride: null,
   assignments: [
     {
+      address: 'mapped-row',
+      label: 'Launch checklist',
+      decision: {
+        topicId: launchId,
+        belongs: true,
+        winningBasis: {
+          ...judgment,
+          kind: 'mapping',
+          reason: 'Mapped Slack channel',
+          provenance: { origin: 'rule', version: 1 },
+        },
+        otherBases: [],
+      },
+    },
+    {
       address: 'rollout-row',
       label: 'Rollout options',
       decision: {

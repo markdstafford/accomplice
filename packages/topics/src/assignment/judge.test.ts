@@ -71,16 +71,55 @@ it('requires exactly one validated result for every candidate and citations from
   expect(test([{ ...positive, supportingMessageIds: [b] }, negative])).toBe(
     false,
   );
-  expect(test([{ ...positive, reason: ' ' }, negative])).toBe(false);
-  expect(test([{ ...positive, extra: true }, negative])).toBe(false);
+});
+
+it('rejects malformed structured output before interpreting citations', () => {
+  const item = {
+    topicId: a,
+    belongs: true,
+    reason: 'Rollout',
+    supportingMessageIds: [m],
+  };
+  expect(judgment.safeParse({ judgments: [item] }).success).toBe(true);
+  for (const invalid of [
+    { judgments: [item], extra: true },
+    { judgments: [{ ...item, extra: true }] },
+    { judgments: [{ ...item, reason: ' ' }] },
+    { judgments: [{ ...item, belongs: 'true' }] },
+    { judgments: [{ ...item, supportingMessageIds: ['invented'] }] },
+  ])
+    expect(judgment.safeParse(invalid).success).toBe(false);
+});
+
+it('omits a blank description without omitting the other permitted judge inputs', () => {
   const wire = JSON.parse(
     judgePrompt(
-      [{ topic: { topicId: a, name: 'Launch', description: '' }, names: [] }],
+      [
+        {
+          topic: { topicId: a, name: 'Launch', description: '' },
+          names: ['Sam'],
+        },
+        {
+          topic: {
+            topicId: b,
+            name: 'Docs',
+            description: 'Reference material',
+          },
+          names: [],
+        },
+      ],
       'Rollout',
       [m],
     )
       .split('\n')
       .at(-1)!,
   );
-  expect(wire.topics).toEqual([{ id: a, name: 'Launch', people: [] }]);
+  expect(wire).toEqual({
+    topics: [
+      { id: a, name: 'Launch', people: ['Sam'] },
+      { id: b, name: 'Docs', description: 'Reference material', people: [] },
+    ],
+    conversation: 'Rollout',
+    messageIds: [m],
+  });
 });

@@ -32,6 +32,8 @@ import {
   CommonRecords,
   readSlackSource,
   registerSourceChanges,
+  writeSlackConnection,
+  writeSourceHealth,
 } from '@accomplice/sources';
 import { AiDispatchWriter, AiJobs } from './ai-jobs.js';
 import { AiWorkerPort } from './ai-worker-port.js';
@@ -48,6 +50,7 @@ import {
   ApplicationDatabase,
   ConfigurationStore,
   SecretMetadata,
+  type DatabaseTransaction,
 } from '@accomplice/store';
 import { Properties } from '@accomplice/properties';
 import type {
@@ -467,17 +470,22 @@ function start({
     const connector = history
       ? new SlackConnector(history, shutdown.signal)
       : undefined;
+    const bindingChange = (
+      tx: DatabaseTransaction,
+      visible: boolean,
+      restart: boolean,
+    ) => {
+      participants.bindingChanged(tx, visible);
+      const source = readSlackSource(tx.db);
+      if (source) conversations.bindingChanged(tx, source.id);
+      if (visible && directory) directory.configure(tx, restart);
+    };
     const sources = new SourceWriter(
       db,
       metadata,
       history && ((tx, record) => history.seed(tx, record)),
       intake && ((tx, record, kind) => intake.changed(tx, record, kind)),
-      (tx, visible, restart) => {
-        participants.bindingChanged(tx, visible);
-        const source = readSlackSource(tx.db);
-        if (source) conversations.bindingChanged(tx, source.id);
-        if (visible && directory) directory.configure(tx, restart);
-      },
+      bindingChange,
     );
     properties.seal();
     const ai = new AiWriter(db, metadata, jobs, (reader) =>
@@ -636,6 +644,39 @@ function start({
                   VALUES(${source.id},'topics-fixture',${command.held ? 1 : 0})
                   ON CONFLICT(source_id) DO UPDATE SET held=excluded.held`);
                 records.setSourceGate(tx, source.id, command.held, null, null);
+                const health = {
+                  ...source.health,
+                  live: command.held
+                    ? {
+                        status: 'behind' as const,
+                        reason: 'Synthetic reconnect',
+                      }
+                    : { status: 'current' as const, since: Date.now() },
+                };
+                writeSourceHealth(tx, source.id, health, Date.now(), {
+                  resnapshot: true,
+                });
+              });
+              value = null;
+            } else if (command.kind === 'topic-binding') {
+              // Synthetic authoritative identity transition. Public Slack setup
+              // deliberately rejects changing the identity of a locked source.
+              db.transaction((tx) => {
+                const source = readSlackSource(tx.db);
+                if (!source)
+                  throw new Error('Topic fixture needs a source binding');
+                const now = Date.now();
+                writeSlackConnection(
+                  tx,
+                  source.id,
+                  { ...source.identity, slackUserId: command.viewer },
+                  now,
+                  true,
+                );
+                writeSourceHealth(tx, source.id, source.health, now, {
+                  connectionChanged: true,
+                });
+                bindingChange(tx, true, true);
               });
               value = null;
             } else if (command.kind === 'after-outcome') {

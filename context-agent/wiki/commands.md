@@ -387,7 +387,7 @@ WebView focus return, and development design lab shortcut still need a logged-in
 Run the focused Mac unit and browser tests with:
 
 ```sh
-pnpm nx run @accomplice/mac:test -- src/app.test.tsx src/settings
+pnpm nx run @accomplice/mac:test -- src/app.test.tsx src/settings src/topics
 ```
 
 For a manual walkthrough, run Vite from `apps/mac` with `pnpm exec vite` and open

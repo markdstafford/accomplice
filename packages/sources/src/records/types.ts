@@ -102,7 +102,7 @@ export const markup = z.strictObject({
 });
 export const recordReferenceInput = z.strictObject({
   position: z.int().nonnegative(),
-  namespace: z.enum(['slack', 'linear', 'github', 'amp']),
+  namespace: z.enum(['slack', 'linear', 'github', 'amp', 'pylon']),
   identifier: nativeId,
   label: label.nullable(),
   resolution: z.literal('unresolved'),

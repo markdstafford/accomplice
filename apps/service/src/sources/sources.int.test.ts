@@ -24,6 +24,9 @@ import {
   ConfigurationStore,
   NamespaceRegistry,
   openCommittedReader,
+  readLogHead,
+  type ReadDatabase,
+  type Synchronous,
   MemorySecretStore,
   type SecretStore,
 } from '@accomplice/store';
@@ -51,6 +54,9 @@ import {
   conversationResponse,
   conversationGeneratedResponse,
   conversationLifecycleResponse,
+  topicDetail,
+  streamEvent,
+  type StreamEvent,
   source,
   slackSubmitResult,
   type Source,
@@ -63,6 +69,7 @@ import {
   pairAnswer,
   type ModelTurn,
   type OutcomeTurn,
+  type TopicTurn,
 } from '../grouping.test-support.js';
 import type { ConversationFixture } from '../database-protocol.js';
 import type { AiFetch } from '@accomplice/ai';
@@ -95,6 +102,9 @@ const { AiHttp } = (await import(
 const { broker } = (await import(
   /* @vite-ignore */ dist('ai-broker.js')
 )) as typeof import('../ai-broker.js');
+const { TopicsHttp } = (await import(
+  /* @vite-ignore */ dist('topics-http.js')
+)) as typeof import('../topics-http.js');
 const { ConversationHttp } = (await import(
   /* @vite-ignore */ dist('conversation-http.js')
 )) as typeof import('../conversation-http.js');
@@ -110,6 +120,16 @@ const { SlackLiveCoordinator } = (await import(
 const { readSettings } = (await import(
   /* @vite-ignore */ dist('settings.js')
 )) as typeof import('../settings.js');
+
+const { renderBatch } = (await import(
+  /* @vite-ignore */ dist('live/replay.js')
+)) as typeof import('../live/replay.js');
+const { LiveProviders } = (await import(
+  /* @vite-ignore */ dist('live/providers.js')
+)) as typeof import('../live/providers.js');
+const { topicsLive } = (await import(
+  /* @vite-ignore */ dist('topics-live.js')
+)) as typeof import('../topics-live.js');
 
 class FakeSlots implements SecretStore {
   readonly values = new Map<string, string>();
@@ -281,6 +301,7 @@ async function fixture(realtime = false) {
         : {}),
       ...(reader && permit
         ? {
+            topics: new TopicsHttp(reader, permit, database, bearer),
             conversations: new ConversationHttp(
               reader,
               permit,
@@ -330,7 +351,7 @@ async function fixture(realtime = false) {
     cleanups.push(stop);
     const request = async (
       url: string,
-      method: 'POST' | 'GET' | 'PUT' = 'GET',
+      method: 'POST' | 'GET' | 'PUT' | 'PATCH' | 'DELETE' = 'GET',
       payload?: object,
       identity = randomUUID() as string,
       authorized = true,
@@ -4414,6 +4435,8 @@ async function outcomeWalkthrough(
   vector?: (text: string) => number[],
   lifecycleScript?: (turn: OutcomeTurn) => unknown | Promise<unknown>,
   viewer = groupingViewer,
+  topicJudge?: (turn: TopicTurn) => unknown | Promise<unknown>,
+  extraSources: readonly string[] = [],
 ) {
   const f = await fixture(true);
   const now = f.now();
@@ -4442,6 +4465,16 @@ async function outcomeWalkthrough(
       );
       writeSourceHealth(tx, groupingSource, initialHealth(now), now);
       lockSourceIdentity(tx, groupingSource);
+      if (extraSources.length) {
+        // Synthetic authorities provide work-item fixtures only. The shipped
+        // connection registry still accepts Slack and has no other connector.
+        tx.db.run(sql`PRAGMA ignore_check_constraints = ON`);
+        for (const id of extraSources)
+          tx.db
+            .run(sql`INSERT INTO sources (id,kind,display_name,status,created_at_ms)
+            VALUES (${id},${id},${id},'connected',${now})`);
+        tx.db.run(sql`PRAGMA ignore_check_constraints = OFF`);
+      }
       installGroupingRoute(tx, vector ? 4 : undefined);
       expect(
         config.putInTransaction(tx, 'conversations', 'groupingQuietMs', 20, now)
@@ -4462,28 +4495,35 @@ async function outcomeWalkthrough(
   }
 
   const calls: ModelTurn[] = [];
-  const client = await f.restart({
-    start: false,
-    collect: false,
-    conversations: true,
-    ...(lifecycleScript
-      ? {
-          generatedProvider: groupingTransport(
-            (turn) => {
-              calls.push(turn);
-              return decide(turn);
-            },
-            vector,
-            lifecycleScript,
-          ),
-        }
-      : {
-          groupingFetch: groupingTransport((turn) => {
-            calls.push(turn);
-            return decide(turn);
-          }, vector),
-        }),
-  });
+  const startClient = () =>
+    f.restart({
+      start: false,
+      collect: false,
+      conversations: true,
+      ...(lifecycleScript
+        ? {
+            generatedProvider: groupingTransport(
+              (turn) => {
+                calls.push(turn);
+                return decide(turn);
+              },
+              vector,
+              lifecycleScript,
+            ),
+          }
+        : {
+            groupingFetch: groupingTransport(
+              (turn) => {
+                calls.push(turn);
+                return decide(turn);
+              },
+              vector,
+              undefined,
+              topicJudge,
+            ),
+          }),
+    });
+  const client = await startClient();
   const { database, request } = client;
   const rows = <T>(sql: string, ...params: unknown[]) =>
     query<T>(f.filename, sql, ...params);
@@ -4685,6 +4725,21 @@ async function outcomeWalkthrough(
       b,
       a,
     ).length;
+  const signals = async (address: string, worker = database) =>
+    (
+      (await worker.conversationFixture({
+        kind: 'topic-signals',
+        address,
+      })) as unknown as { body: unknown }
+    ).body;
+  const committed = <T>(fn: (db: ReadDatabase) => Synchronous<T>) => {
+    const reader = openCommittedReader(f.filename);
+    try {
+      return reader.readCommitted(fn);
+    } finally {
+      reader.close();
+    }
+  };
   return {
     calls,
     send,
@@ -4721,6 +4776,68 @@ async function outcomeWalkthrough(
     startVectors: () => database.startEmbeddings(),
     advanceWork: (ms: number) => database.advanceConversationFixtureClock(ms),
     client: generatedFixtureSdk(client),
+    holdTopics: (held: boolean) =>
+      database.conversationFixture({ kind: 'topic-gate', held }),
+    scanTopics: (history: boolean) =>
+      database.conversationFixture({ kind: 'topic-scan', history }),
+    retryTopic: (address: string) =>
+      database.conversationFixture({ kind: 'topic-retry', address }),
+    signals,
+    checkpoint: () =>
+      committed((db) => {
+        const { databaseId, head } = readLogHead(db);
+        return { databaseId, position: head };
+      }),
+    topicEvents: (
+      checkpoint: import('../live/marker.js').Checkpoint,
+    ): StreamEvent[] =>
+      committed((db) => {
+        const batch = renderBatch(
+          db,
+          new LiveProviders([topicsLive]),
+          new Set(['personal-topics']),
+          checkpoint,
+          false,
+          1000,
+          () => {},
+        );
+        return batch.data
+          .split('\n')
+          .filter((line) => line.startsWith('data: '))
+          .map((line) => streamEvent.parse(JSON.parse(line.slice(6))));
+      }),
+    sourceIssue: async () => {
+      const state = (await database.slackState(f.now()))!;
+      return database.commitSource({
+        now: f.now(),
+        effect: {
+          kind: 'check',
+          id: groupingSource,
+          version: state.version,
+          check: {
+            outcome: 'needs-attention',
+            issue: { code: 'token-revoked', credentialRole: 'user' },
+          },
+        },
+      });
+    },
+    changeViewer: (viewer: string) =>
+      database.conversationFixture({ kind: 'topic-binding', viewer }),
+    restart: async () => {
+      await client.stop();
+      const restarted = await startClient();
+      return {
+        client: generatedFixtureSdk(restarted),
+        signals: (address: string) => signals(address, restarted.database),
+      };
+    },
+    split: (first: string, messages: string[]) =>
+      database.conversationFixture({
+        kind: 'split',
+        conversationId: component(first),
+        messages,
+        proof: first,
+      }),
     identity,
   };
 }
@@ -5385,11 +5502,13 @@ function generatedFixtureSdk(resumed: LiveClient) {
       const headers = new Headers(init?.headers);
       const result = await resumed.request(
         url.pathname + url.search,
-        init?.method as 'GET' | 'POST' | 'PUT',
+        init?.method as 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
         init?.body ? (JSON.parse(String(init.body)) as object) : undefined,
         headers.get('idempotency-key') ?? '',
       );
-      return Response.json(result.body, { status: result.status });
+      return result.status === 204
+        ? new Response(null, { status: 204 })
+        : Response.json(result.body, { status: result.status });
     },
   });
 }
@@ -6307,4 +6426,1308 @@ test('the emitted detail selector withdraws private outcome evidence while prese
   } finally {
     held.resolve();
   }
+}, 30_000);
+
+test('personal topics over the emitted writer: mapping, judgment, revisions, receipts, and withdrawal', async () => {
+  let calls = 0;
+  const w = await outcomeWalkthrough(
+    (turn) => (turn.kind === 'pair' ? pairAnswer(turn, 'neither') : undefined),
+    undefined,
+    undefined,
+    groupingViewer,
+    (turn) => {
+      calls++;
+      return {
+        judgments: turn.topics.map(({ id, name }) => {
+          const belongs =
+            name === 'Launch' && turn.conversation.includes('Rollout options');
+          return {
+            topicId: id,
+            belongs,
+            reason: belongs ? 'Rollout decision' : 'Unrelated',
+            supportingMessageIds: belongs ? [turn.messageIds[0]] : [],
+          };
+        }),
+      };
+    },
+  );
+  await w.places([
+    ['CLAUNCH', 'channel'],
+    ['GENGINEERING', 'private-channel'],
+  ]);
+  const [mappedId, inferredId] = await w.send({
+    messages: [
+      w.post('CLAUNCH', 0, 'Launch checklist'),
+      w.post('GENGINEERING', 1000, 'Rollout options'),
+    ],
+  });
+  const mapped = await w.address(mappedId!);
+  const inferred = await w.address(inferredId!);
+  const { client } = w;
+  const list = async () => (await client.listTopics({ query: {} })).topics;
+  expect(await list()).toEqual([]);
+  const createBody = {
+    name: 'Launch',
+    description: 'Rollout decisions',
+    relationship: ['owner' as const],
+  };
+  const first = await client.createTopic({
+    body: createBody,
+    identity: 'create-launch',
+  });
+  expect(first).toMatchObject({
+    revision: 1,
+    status: 'active',
+    computedWeight: 'high',
+    effectiveWeight: 'high',
+  });
+  expect(
+    (await client.createTopic({ body: createBody, identity: 'create-launch' }))
+      .id,
+  ).toBe(first.id);
+  expect(
+    await w.request('/v1/topics', 'POST', { name: 'Other' }, 'create-launch'),
+  ).toMatchObject({ status: 409 });
+  expect(
+    await w.request('/v1/topics', 'GET', undefined, '', false),
+  ).toMatchObject({ status: 401 });
+  const params = { topicId: first.id };
+  const detail = () => client.getTopic({ params, query: {} });
+  const picker = await client.listTopicMappingOptions({
+    query: { kind: 'slack-channel' },
+  });
+  const channel = picker.options.find(
+    ({ label }) => label === 'CLAUNCH',
+  )!.target;
+  const engineering = picker.options.find(
+    ({ label }) => label === 'GENGINEERING',
+  )!.target;
+  const mapping = await client.addTopicMapping({
+    params,
+    body: { revision: 1, target: channel },
+    identity: 'add-channel',
+  });
+  expect(mapping.revision).toBe(2);
+  expect(
+    await client.addTopicMapping({
+      params,
+      body: { revision: 2, target: channel },
+    }),
+  ).toEqual(mapping);
+  expect(
+    (await client.listTopicMappings({ params, query: {} })).mappings,
+  ).toEqual([mapping.mapping]);
+  await w.wait('both launch assignments published', async () => {
+    const result = await detail();
+    if (result.assignments.length !== 2) return;
+    return result;
+  });
+  expect(
+    (await client.listConversationTopics({ params: { address: mapped } }))
+      .decisions[0]?.winningBasis?.kind,
+  ).toBe('mapping');
+  expect(
+    (await client.listConversationTopics({ params: { address: inferred } }))
+      .decisions[0]?.winningBasis,
+  ).toMatchObject({ kind: 'model', reason: 'Rollout decision' });
+  expect(await w.signals(inferred)).toEqual([
+    { topicId: first.id, relationship: ['owner'], effectiveWeight: 'high' },
+  ]);
+  const lighter = await client.updateTopic({
+    params,
+    body: { revision: 2, relationship: [] },
+  });
+  expect(lighter).toMatchObject({
+    computedWeight: 'low',
+    effectiveWeight: 'low',
+  });
+  expect(lighter.assignments).toHaveLength(2);
+  expect(
+    await w.request('/v1/topics/' + first.id, 'PATCH', {
+      revision: 2,
+      name: 'Stale edit',
+    }),
+  ).toMatchObject({ status: 409 });
+
+  const workCount = () =>
+    w.rows<{ n: number }>(
+      "SELECT count(*) n FROM jobs WHERE type = 'topics.assign'",
+    )[0]!.n;
+  await w.wait(
+    'topic assignments idle',
+    () =>
+      w.rows(
+        "SELECT id FROM jobs WHERE type LIKE 'topics.%' AND state IN ('pending','running','blocked')",
+      ).length === 0 || undefined,
+  );
+  const before = [calls, workCount()];
+  const cycle = w.checkpoint();
+  const permitted = (await detail()).assignments;
+  const heldSignal = await w.signals(inferred);
+  await w.holdTopics(true);
+  expect((await detail()).assignments).toEqual(permitted);
+  expect(await w.signals(inferred)).toEqual(heldSignal);
+  await w.holdTopics(false);
+  expect([calls, workCount()]).toEqual(before);
+  expect(w.topicEvents(cycle)).toEqual([
+    expect.objectContaining({ type: 'caught-up' }),
+  ]);
+
+  await w.holdTopics(true);
+  await w.send({
+    messages: [
+      w.post('GENGINEERING', 1_001, 'Rollout options updated', {
+        parent: w.post('GENGINEERING', 1000, 'Rollout options'),
+      }),
+    ],
+  });
+  await w.wait(
+    'genuine input work parks at the liveness gate',
+    () =>
+      w.rows(
+        "SELECT id FROM jobs WHERE type='topics.assign' AND state='blocked'",
+      ).length || undefined,
+  );
+  expect(calls).toBe(before[0]);
+  expect((await detail()).assignments).toHaveLength(2);
+  await w.holdTopics(false);
+  await w.wait(
+    'parked work resumes on reopen',
+    () => calls === before[0]! + 1 || undefined,
+  );
+
+  await w.holdTopics(true);
+  await w.access('GENGINEERING', false, 2);
+  expect((await detail()).assignments.map(({ address }) => address)).toEqual([
+    mapped,
+  ]);
+  expect(await w.signals(inferred)).toEqual([]);
+  expect(
+    (
+      await client.createTopic({ body: createBody, identity: 'create-launch' })
+    ).assignments.map(({ address }) => address),
+  ).toEqual([mapped]);
+  await w.holdTopics(false);
+  await w.access('GENGINEERING', true, 3);
+
+  const other = await client.createTopic({
+    body: { name: 'Docs', description: '', weightOverride: 'high' },
+  });
+  expect(other.description).toBe('');
+  const otherParams = { topicId: other.id };
+  const archived = await client.archiveTopic({
+    params: otherParams,
+    body: { revision: other.revision },
+  });
+  expect(archived).toMatchObject({
+    status: 'archived',
+    computedWeight: 'low',
+    effectiveWeight: 'high',
+  });
+  expect(
+    (
+      await client.setConversationTopic({
+        params: { address: mapped },
+        body: { topicId: other.id, choice: 'add' },
+      })
+    ).belongs,
+  ).toBe(true);
+  expect(await w.signals(mapped)).toHaveLength(2);
+  const movedMapping = await client.updateTopicMapping({
+    params: { ...params, mappingId: mapping.mapping.id },
+    body: { revision: lighter.revision, target: engineering },
+  });
+  expect(movedMapping.mapping).toMatchObject({
+    id: mapping.mapping.id,
+    target: engineering,
+  });
+  await client.deleteTopicMapping({
+    params: { ...params, mappingId: mapping.mapping.id },
+    body: { revision: movedMapping.revision },
+  });
+  const cleared = await client.updateTopic({
+    params,
+    body: { revision: (await detail()).revision, description: '' },
+  });
+  expect(cleared.description).toBe('');
+  expect((await w.request('/v1/topics/' + first.id)).body).toEqual(
+    topicDetail.parse((await w.request('/v1/topics/' + first.id)).body),
+  );
+  const merged = await client.mergeTopic({
+    params,
+    body: {
+      revision: cleared.revision,
+      sourceTopicId: other.id,
+      sourceRevision: archived.revision,
+    },
+  });
+  expect(merged).toMatchObject({
+    name: 'Launch',
+    description: '',
+    effectiveWeight: 'high',
+  });
+  expect(await list()).toHaveLength(1);
+  expect((await client.getTopic({ params: otherParams, query: {} })).id).toBe(
+    first.id,
+  );
+  await client.deleteTopic({ params, body: { revision: merged.revision } });
+  expect(await list()).toEqual([]);
+  expect((await w.request('/v1/conversations/' + mapped)).status).toBe(200);
+}, 40_000);
+
+test('keeps a permitted survivor model proof across merge refresh without republishing membership', async () => {
+  const release = Promise.withResolvers<void>();
+  let holding = false;
+  let admitted = false;
+  const w = await outcomeWalkthrough(
+    (turn) => (turn.kind === 'pair' ? pairAnswer(turn, 'neither') : undefined),
+    undefined,
+    undefined,
+    groupingViewer,
+    async (turn) => {
+      if (holding) {
+        admitted = true;
+        await release.promise;
+      }
+      return {
+        judgments: turn.topics.map(({ id, name }) => {
+          const belongs = turn.conversation.includes(name + ' work');
+          return {
+            topicId: id,
+            belongs,
+            reason: belongs ? 'Work decision' : 'Unrelated',
+            supportingMessageIds: belongs ? [turn.messageIds[0]] : [],
+          };
+        }),
+      };
+    },
+  );
+  try {
+    await w.places([
+      ['CA', 'channel'],
+      ['GB', 'private-channel'],
+    ]);
+    const [a, b] = await w.send({
+      messages: [
+        w.post('CA', 0, 'Alpha work'),
+        w.post('GB', 1000, 'Beta work'),
+      ],
+    });
+    const aa = await w.address(a!),
+      ba = await w.address(b!);
+    const { client } = w;
+    const alpha = await client.createTopic({
+      body: { name: 'Alpha', description: 'Alpha description' },
+    });
+    const beta = await client.createTopic({
+      body: { name: 'Beta', description: 'Beta description' },
+    });
+    const params = { topicId: alpha.id };
+    const detail = () => client.getTopic({ params, query: {} });
+    await w.wait(
+      'initial model decisions settle',
+      async () =>
+        (((await w.signals(aa)) as unknown[]).length === 1 &&
+          ((await w.signals(ba)) as unknown[]).length === 1) ||
+        undefined,
+    );
+    const transitionCount = () =>
+      w.rows(
+        "SELECT position FROM change_log WHERE subject_id = ? AND kind IN ('topic.membership.added','topic.membership.removed')",
+        alpha.id,
+      ).length;
+    expect(transitionCount()).toBe(1);
+    holding = true;
+    const survivor = await client.mergeTopic({
+      params,
+      body: {
+        revision: alpha.revision,
+        sourceTopicId: beta.id,
+        sourceRevision: beta.revision,
+      },
+    });
+    expect(survivor.description).toBe('Alpha description');
+    await w.wait(
+      'survivor refresh at the model barrier',
+      () => admitted || undefined,
+    );
+    expect(
+      (await detail()).assignments.map(({ address, decision }) => [
+        address,
+        decision.winningBasis?.stale,
+      ]),
+    ).toEqual([[aa, true]]);
+    expect(await w.signals(aa)).toEqual([
+      { topicId: alpha.id, effectiveWeight: 'low', relationship: [] },
+    ]);
+    expect(await w.signals(ba)).toEqual([]);
+    release.resolve();
+    await w.wait(
+      'survivor proof is fresh',
+      async () =>
+        (await detail()).assignments[0]?.decision.winningBasis?.stale ===
+          false || undefined,
+    );
+    expect(transitionCount()).toBe(1);
+  } finally {
+    release.resolve();
+  }
+}, 30_000);
+
+test('the latest scoped choice wins on conversation merge and each original scope returns on split', async () => {
+  const w = await outcomeWalkthrough((turn) =>
+    turn.kind === 'pair' ? pairAnswer(turn, 'neither') : undefined,
+  );
+  await w.places([
+    ['CSCOPEA', 'channel'],
+    ['CSCOPEB', 'channel'],
+  ]);
+  const [a, b] = await w.send({
+    messages: [
+      w.post('CSCOPEA', 0, 'First'),
+      w.post('CSCOPEB', 1000, 'Second'),
+    ],
+  });
+  const aa = await w.address(a!),
+    ba = await w.address(b!);
+  const { client } = w;
+  const topic = await client.createTopic({ body: { name: 'Docs' } });
+  const choice = (address: string, action: 'add' | 'remove') =>
+    client.setConversationTopic({
+      params: { address },
+      body: { topicId: topic.id, choice: action },
+    });
+  const decision = async (address: string) =>
+    (await client.listConversationTopics({ params: { address } })).decisions[0];
+  await choice(aa, 'add');
+  await choice(ba, 'remove');
+  await w.merge(a!, b!);
+  const merged = await w.address(a!);
+  expect(await decision(merged)).toMatchObject({
+    belongs: false,
+    winningBasis: { coveredMessageIds: [b!] },
+    otherBases: [{ coveredMessageIds: [a!] }],
+  });
+  await w.split(a!, [b!]);
+  const aa2 = await w.address(a!),
+    ba2 = await w.address(b!);
+  expect(await decision(aa2)).toMatchObject({
+    belongs: true,
+    winningBasis: { coveredMessageIds: [a!] },
+  });
+  expect(await decision(ba2)).toMatchObject({
+    belongs: false,
+    winningBasis: { coveredMessageIds: [b!] },
+  });
+  await w.merge(a!, b!);
+  await choice(await w.address(a!), 'add');
+  await w.split(a!, [b!]);
+  expect(await decision(await w.address(a!))).toMatchObject({
+    belongs: true,
+    winningBasis: { coveredMessageIds: [a!] },
+  });
+  expect(await decision(await w.address(b!))).toMatchObject({
+    belongs: true,
+    winningBasis: { coveredMessageIds: [b!] },
+  });
+}, 30_000);
+
+test('topic mappings require authoritative cross-source work-item and account evidence', async () => {
+  const w = await outcomeWalkthrough(
+    (turn) => (turn.kind === 'pair' ? pairAnswer(turn, 'neither') : undefined),
+    undefined,
+    undefined,
+    groupingViewer,
+    ({ conversation, topics, messageIds }) => ({
+      judgments: topics.map(({ id, name }) => {
+        const belongs =
+          name === 'Second customer' &&
+          conversation.includes('Customer escalation');
+        return {
+          topicId: id,
+          belongs,
+          reason: belongs ? 'Customer discussion' : 'Unrelated',
+          supportingMessageIds: belongs ? [messageIds[0]] : [],
+        };
+      }),
+    }),
+    ['synthetic-linear', 'synthetic-pylon'],
+  );
+  const linear = 'synthetic-linear',
+    pylon = 'synthetic-pylon';
+  const issue = { sourceId: linear, identifier: 'native-issue-1' };
+  const ticket = { sourceId: pylon, identifier: 'ticket-1' };
+  const oldAccount = { sourceId: pylon, identifier: 'account-1' };
+  const newAccount = { sourceId: pylon, identifier: 'account-2' };
+  const version = (sequence: number) => ({
+    kind: 'snapshot' as const,
+    sequence,
+  });
+  const visibility = { viewer: groupingViewer };
+  const item = (subject: typeof issue, title: string) => ({
+    ...subject,
+    title,
+    visibility,
+    sourceVersion: version(1),
+    link: null,
+    state: 'open',
+    assignee: null,
+    requestedActors: [],
+  });
+  const grouping = (subject: typeof oldAccount, name: string) => ({
+    sourceId: subject.sourceId,
+    subject,
+    subjectKind: 'grouping' as const,
+    visibility,
+    factKey: 'identity',
+    sourceVersion: version(1),
+    assertion: {
+      state: 'asserted' as const,
+      value: { kind: 'topic-grouping' as const, name },
+    },
+  });
+  const link = (
+    subject: typeof issue,
+    target: typeof oldAccount,
+    throughTicket?: typeof ticket,
+    sequence = 1,
+  ) => ({
+    sourceId: subject.sourceId,
+    subject,
+    subjectKind: 'work-item' as const,
+    factKey: 'account',
+    visibility,
+    sourceVersion: version(sequence),
+    assertion: {
+      state: 'asserted' as const,
+      value: {
+        kind: 'work-item-topic-link' as const,
+        targetKind: 'grouping' as const,
+        target,
+        ...(throughTicket && { throughTicket }),
+      },
+    },
+  });
+  await w.places([
+    ['CENGINEERING', 'channel'],
+    ['COTHER', 'channel'],
+  ]);
+  const message = w.post('CENGINEERING', 0, 'Issue linked in engineering');
+  message.markup!.references = [
+    {
+      position: 0,
+      namespace: 'linear',
+      identifier: 'WORK-101',
+      label: null,
+      nativeEvent: null,
+      resolution: 'unresolved',
+    },
+  ];
+  const bare = w.post('COTHER', 1000, 'No authoritative resolution');
+  bare.markup!.references = message.markup!.references;
+  const [a, b] = await w.send({
+    messages: [message, bare],
+    workItems: [
+      item(issue, 'Engineer discussion'),
+      item(ticket, 'Customer ticket'),
+    ],
+    evidence: [
+      grouping(oldAccount, 'First account'),
+      grouping(newAccount, 'Second account'),
+    ],
+  });
+  const addr = await w.address(a!),
+    unresolved = await w.address(b!);
+  const groups = w.rows<{ id: string; subject_identifier: string }>(
+    "SELECT id,subject_identifier FROM source_evidence WHERE subject_kind='grouping' AND current=1",
+  );
+  const { client } = w;
+  const first = await client.createTopic({ body: { name: 'First customer' } });
+  const second = await client.createTopic({
+    body: { name: 'Second customer' },
+  });
+  for (const [topic, native] of [
+    [first, oldAccount],
+    [second, newAccount],
+  ] as const)
+    await client.addTopicMapping({
+      params: { topicId: topic.id },
+      body: {
+        revision: topic.revision,
+        target: {
+          sourceId: pylon,
+          kind: 'grouping',
+          id: groups.find(
+            (row) => row.subject_identifier === native.identifier,
+          )!.id,
+        },
+      },
+    });
+  await w.wait(
+    'initial cross-source evaluations settle',
+    () => topicStates(w).length === 0 || undefined,
+  );
+  const tail = w.rows<{ id: number }>('SELECT max(id) AS id FROM jobs')[0]!.id;
+  const ids = async (address: string) =>
+    ((await w.signals(address)) as { topicId: string }[]).map(
+      ({ topicId }) => topicId,
+    );
+  expect(await ids(addr)).toEqual([]);
+  await w.send({
+    evidence: [
+      {
+        sourceId: linear,
+        subject: issue,
+        subjectKind: 'work-item',
+        factKey: 'resolved-reference',
+        visibility,
+        sourceVersion: version(1),
+        assertion: {
+          state: 'asserted',
+          value: {
+            kind: 'resolved-work-item-reference',
+            position: 0,
+            reference: { namespace: 'linear', identifier: 'WORK-101' },
+            message: {
+              sourceId: message.sourceId,
+              identifier: message.identifier,
+            },
+          },
+        },
+      },
+      link(issue, oldAccount, ticket),
+    ],
+  });
+  expect(await ids(addr)).toEqual([]);
+  await w.send({ evidence: [link(ticket, oldAccount)] });
+  expect(await ids(addr)).toEqual([first.id]);
+  expect(topicMemberChanges(w, first.id)).toMatchObject([
+    { kind: 'topic.membership.added', row: 'r-' + addr },
+  ]);
+  expect(await ids(unresolved)).toEqual([]);
+  await w.send({
+    evidence: [
+      link(issue, newAccount, ticket, 2),
+      link(ticket, newAccount, undefined, 2),
+    ],
+  });
+  expect(await ids(addr)).toEqual([second.id]);
+  expect(topicMemberChanges(w, first.id)).toMatchObject([
+    { kind: 'topic.membership.added' },
+    { kind: 'topic.membership.removed', row: 'r-' + addr },
+  ]);
+  expect(topicMemberChanges(w, second.id)).toMatchObject([
+    { kind: 'topic.membership.added', row: 'r-' + addr },
+  ]);
+  await w.send({
+    evidence: [
+      {
+        ...link(ticket, newAccount, undefined, 3),
+        assertion: { state: 'withdrawn' },
+      },
+    ],
+  });
+  // With the account assertion withdrawn, content can still supply an independent judgment.
+  await w.send({
+    messages: [
+      w.edit(
+        message,
+        {
+          ...message,
+          markup: { ...message.markup!, text: 'Customer escalation' },
+        },
+        4,
+      ),
+    ],
+  });
+  await w.wait(
+    'Curtis receives model fallback, not the withdrawn account proof',
+    async () => {
+      const { decisions } = await client.listConversationTopics({
+        params: { address: addr },
+      });
+      const decision = decisions.find(({ topicId }) => topicId === second.id);
+      return decision?.winningBasis?.kind === 'model' && decision.belongs
+        ? decision
+        : undefined;
+    },
+  );
+  expect(await ids(addr)).toEqual([second.id]);
+  const neither = await w.wait(
+    'another pasted reference gets a negative judgment without any mapping',
+    async () => {
+      const { decisions } = await client.listConversationTopics({
+        params: { address: unresolved },
+      });
+      return decisions.length === 2 ? decisions : undefined;
+    },
+  );
+  expect(
+    neither.every((d) => !d.belongs && d.winningBasis?.kind === 'model'),
+  ).toBe(true);
+  expect(await ids(unresolved)).toEqual([]);
+  const followups = w.rows<{ type: string; address: string | null }>(
+    "SELECT type, json_extract(payload, '$.address') AS address FROM jobs WHERE id > ? AND type LIKE 'topics.%'",
+    tail,
+  );
+  expect(followups.length).toBeGreaterThan(0);
+  expect(followups).toEqual(
+    followups.map(() => ({ type: 'topics.assign', address: addr })),
+  );
+}, 30_000);
+
+const noAutomaticJoin = (turn: ModelTurn) =>
+  turn.kind === 'pair' ? pairAnswer(turn, 'neither') : undefined;
+const topicWalkthrough = (
+  judge?: (turn: TopicTurn) => unknown | Promise<unknown>,
+) =>
+  outcomeWalkthrough(
+    noAutomaticJoin,
+    undefined,
+    undefined,
+    groupingViewer,
+    judge,
+  );
+const judgeTopics = (
+  turn: TopicTurn,
+  belongs: (name: string) => boolean,
+  reason = 'Scripted assigned',
+) => ({
+  judgments: turn.topics.map(({ id, name }) => ({
+    topicId: id,
+    belongs: belongs(name),
+    reason,
+    supportingMessageIds: belongs(name) ? [turn.messageIds[0]] : [],
+  })),
+});
+const topicMemberChanges = (
+  w: Awaited<ReturnType<typeof topicWalkthrough>>,
+  topic: string,
+) =>
+  w.rows<{ kind: string; position: number; row: string }>(
+    "SELECT kind, position, json_extract(data,'$.row') AS row FROM change_log WHERE subject_id = ? AND kind IN ('topic.membership.added','topic.membership.removed') ORDER BY position",
+    topic,
+  );
+const topicDetailFor = (
+  w: Awaited<ReturnType<typeof topicWalkthrough>>,
+  topicId: string,
+) => w.client.getTopic({ params: { topicId }, query: {} });
+const topicStates = (w: Awaited<ReturnType<typeof topicWalkthrough>>) =>
+  w.rows(
+    "SELECT id FROM jobs WHERE type LIKE 'topics.%' AND state IN ('pending','running','blocked')",
+  );
+
+test('ordinary source edits and unchanged topic scans do not enqueue row work or call the judge again', async () => {
+  const calls: TopicTurn[] = [];
+  const w = await topicWalkthrough((turn) => {
+    calls.push(turn);
+    return judgeTopics(turn, () => turn.conversation.includes('Rollout'));
+  });
+  const revision = (sequence: number) => ({
+    kind: 'snapshot' as const,
+    sequence,
+  });
+  const item = (identifier: string) => ({
+    ...w.identity(identifier),
+    title: identifier,
+    visibility: { viewer: groupingViewer },
+    sourceVersion: revision(1),
+    link: null,
+    state: 'open',
+    assignee: null,
+    requestedActors: [],
+  });
+  await w.places([
+    ['CROLLOUT', 'channel'],
+    ['CRANDOM', 'channel'],
+  ]);
+  const original = w.post('CROLLOUT', 0, 'Rollout options');
+  const unrelated = item('unmapped-work-item');
+  const [a, b] = await w.send({
+    messages: [original, w.post('CRANDOM', 1_000, 'Unrelated notes')],
+    workItems: [item('mapped-work-item'), unrelated],
+    evidence: [
+      {
+        sourceId: groupingSource,
+        subject: w.identity(unrelated.identifier),
+        subjectKind: 'work-item',
+        factKey: 'discussion',
+        visibility: { viewer: groupingViewer },
+        sourceVersion: revision(1),
+        assertion: {
+          state: 'asserted',
+          value: {
+            kind: 'work-item-discussion',
+            place: w.identity('CROLLOUT'),
+          },
+        },
+      },
+    ],
+  });
+  const address = await w.address(a!);
+  const other = await w.address(b!);
+  const topic = await w.client.createTopic({ body: { name: 'Launch' } });
+  const target = w.rows<{ id: string }>(
+    "SELECT id FROM source_work_items WHERE identifier = 'mapped-work-item'",
+  )[0]!;
+  await w.client.addTopicMapping({
+    params: { topicId: topic.id },
+    body: {
+      revision: topic.revision,
+      target: {
+        kind: 'work_item',
+        sourceId: groupingSource,
+        id: target.id,
+      },
+    },
+  });
+  const idle = (reason: string) =>
+    w.wait(reason, () => topicStates(w).length === 0 || undefined);
+  const jobs = (kind: string) =>
+    w
+      .rows<{ id: number }>(
+        'SELECT id FROM jobs WHERE type = ? ORDER BY id',
+        kind,
+      )
+      .map(({ id }) => id);
+  await idle('both initial topic evaluations settle');
+  expect(calls.map(({ messageIds }) => messageIds)).toEqual(
+    expect.arrayContaining([[a], [b]]),
+  );
+  expect(await w.signals(address)).toMatchObject([{ topicId: topic.id }]);
+  expect(await w.signals(other)).toEqual([]);
+  const assignmentJobs = jobs('topics.assign');
+  const scanJobs = jobs('topics.scan');
+  const called = calls.length;
+  const evidence = topicMemberChanges(w, topic.id);
+
+  await w.send({
+    workItems: [{ ...unrelated, state: 'closed', sourceVersion: revision(2) }],
+  });
+  await w.send({
+    places: [
+      {
+        ...w.identity('CROLLOUT'),
+        type: 'channel',
+        name: 'renamed rollout',
+        sourceVersion: revision(2),
+        link: null,
+      },
+    ],
+  });
+  await idle('ordinary source work settles');
+  expect(jobs('topics.scan')).toEqual(scanJobs);
+  expect(jobs('topics.assign')).toEqual(assignmentJobs);
+  expect(calls).toHaveLength(called);
+  expect(topicMemberChanges(w, topic.id)).toEqual(evidence);
+
+  for (const history of [false, true]) {
+    await w.scanTopics(history);
+    await idle(history ? 'history pass settles' : 'explicit scan settles');
+    expect(jobs('topics.assign')).toEqual(assignmentJobs);
+    expect(calls).toHaveLength(called);
+  }
+  expect(jobs('topics.scan')).toHaveLength(scanJobs.length + 2);
+  await w.retryTopic(address);
+  await idle('duplicate row obligation settles');
+  expect(jobs('topics.assign')).toHaveLength(assignmentJobs.length + 1);
+  expect(calls).toHaveLength(called);
+
+  await w.send({
+    messages: [
+      w.edit(original, {
+        ...original,
+        markup: { ...original.markup!, text: 'Rollout decision' },
+      }),
+    ],
+  });
+  await idle('a genuine message edit settles');
+  expect(calls.slice(called).map(({ messageIds }) => messageIds)).toEqual([
+    [a],
+  ]);
+  expect(await w.signals(address)).toMatchObject([{ topicId: topic.id }]);
+  expect(topicMemberChanges(w, topic.id).slice(evidence.length)).toMatchObject([
+    { kind: 'topic.membership.removed', row: 'r-' + address },
+    { kind: 'topic.membership.added', row: 'r-' + address },
+  ]);
+}, 30_000);
+
+test('Enzo archives Following-only Hiring and keeps its low-weight assignment', async () => {
+  const w = await topicWalkthrough((turn) => judgeTopics(turn, () => true));
+  await w.places([['CHIRING', 'channel']]);
+  const [id] = await w.send({
+    messages: [w.post('CHIRING', 0, 'Panel schedule')],
+  });
+  const address = await w.address(id!);
+  const hiring = await w.client.createTopic({
+    body: { name: 'Hiring', status: 'upcoming', relationship: ['following'] },
+  });
+  expect(hiring).toMatchObject({
+    relationship: ['following'],
+    computedWeight: 'low',
+    effectiveWeight: 'low',
+  });
+  await w.wait(
+    'Hiring membership commits',
+    async () => (await topicDetailFor(w, hiring.id)).assignments[0],
+  );
+  const archived = await w.client.archiveTopic({
+    params: { topicId: hiring.id },
+    body: { revision: hiring.revision },
+  });
+  expect(archived).toMatchObject({
+    status: 'archived',
+    relationship: ['following'],
+    computedWeight: 'low',
+    effectiveWeight: 'low',
+    assignments: [
+      { address, decision: { belongs: true, winningBasis: { kind: 'model' } } },
+    ],
+  });
+  expect(await w.signals(address)).toEqual([
+    { topicId: hiring.id, effectiveWeight: 'low', relationship: ['following'] },
+  ]);
+  expect(topicMemberChanges(w, hiring.id).map(({ kind }) => kind)).toEqual([
+    'topic.membership.added',
+  ]);
+});
+
+test('removing a historical Docs mapping withdraws only Docs across REST, signals, replay and the log', async () => {
+  const w = await topicWalkthrough((turn) => judgeTopics(turn, () => false));
+  await w.places([['CDOCS', 'channel']]);
+  const [id] = await w.send({
+    messages: [w.post('CDOCS', 0, 'Reference notes')],
+  });
+  const address = await w.address(id!);
+  const docs = await w.client.createTopic({ body: { name: 'Docs' } });
+  const mcp = await w.client.createTopic({ body: { name: 'MCP' } });
+  const checkpoint = w.checkpoint();
+  const serviceEvents = () => w.topicEvents(checkpoint);
+  const target = (
+    await w.client.listTopicMappingOptions({ query: { kind: 'slack-channel' } })
+  ).options[0]!.target;
+  const mapping = await w.client.addTopicMapping({
+    params: { topicId: docs.id },
+    body: { revision: docs.revision, target },
+  });
+  await w.client.setConversationTopic({
+    params: { address },
+    body: { topicId: mcp.id, choice: 'add' },
+  });
+  const [added] = await w.wait('historical Docs proof published', () => {
+    const changes = topicMemberChanges(w, docs.id);
+    return changes.length ? changes : undefined;
+  });
+  expect(added).toMatchObject({
+    kind: 'topic.membership.added',
+    row: 'r-' + address,
+  });
+  const historicalProofs = () =>
+    w.rows(
+      "SELECT address FROM personal_topic_bases WHERE topic_id = ? AND origin_key != 'model'",
+      docs.id,
+    );
+  expect(historicalProofs()).toEqual([{ address }]);
+  expect(serviceEvents()).toContainEqual({
+    type: 'count',
+    count: 0,
+    viewId: 'personal-topics',
+    position: added!.position,
+  });
+  expect((await topicDetailFor(w, docs.id)).assignments).toMatchObject([
+    { address, decision: { winningBasis: { kind: 'mapping' } } },
+  ]);
+  expect(await w.signals(address)).toEqual(
+    expect.arrayContaining([
+      { topicId: docs.id, effectiveWeight: 'low', relationship: [] },
+      { topicId: mcp.id, effectiveWeight: 'low', relationship: [] },
+    ]),
+  );
+  await w.client.deleteTopicMapping({
+    params: { topicId: docs.id, mappingId: mapping.mapping.id },
+    body: { revision: mapping.revision },
+  });
+  expect((await topicDetailFor(w, docs.id)).assignments).toEqual([]);
+  expect(historicalProofs()).toEqual([]);
+  expect(await w.signals(address)).toEqual([
+    { topicId: mcp.id, effectiveWeight: 'low', relationship: [] },
+  ]);
+  const changes = topicMemberChanges(w, docs.id);
+  expect(changes.map(({ kind }) => kind)).toEqual([
+    'topic.membership.added',
+    'topic.membership.removed',
+  ]);
+  expect(changes[1]?.row).toBe('r-' + address);
+  expect(serviceEvents()).toContainEqual({
+    type: 'withdrawn',
+    position: changes[1]!.position,
+    early: true,
+    itemRefs: [{ kind: 'topic', id: docs.id }],
+  });
+  await w.wait(
+    'topic jobs settle after removal',
+    () => topicStates(w).length === 0 || undefined,
+  );
+  expect(topicMemberChanges(w, docs.id)).toEqual(changes);
+});
+
+test.each(['access issue', 'disconnect', 'identity change'] as const)(
+  'a source %s withdraws settled topic evidence and restart cannot restore it',
+  async (mode) => {
+    const w = await topicWalkthrough((turn) =>
+      judgeTopics(turn, () => true, 'Withdrawable source reason'),
+    );
+    await w.places([['GLOSS', 'private-channel']]);
+    const [id] = await w.send({
+      messages: [w.post('GLOSS', 0, 'Old private topic text')],
+    });
+    const address = await w.address(id!);
+    const body = { name: 'Private notes' };
+    const identity = 'create-with-replay';
+    const topic = await w.client.createTopic({ body, identity });
+    await w.wait(
+      'model assignment commits before losing authority',
+      async () => (await topicDetailFor(w, topic.id)).assignments[0],
+    );
+    const checkpoint = w.checkpoint();
+    await w.holdTopics(true);
+    if (mode === 'access issue')
+      expect(await w.sourceIssue()).toMatchObject({
+        status: 200,
+        body: {
+          source: { health: { accessIssue: { code: 'token-revoked' } } },
+        },
+      });
+    else if (mode === 'disconnect') {
+      await w.client.disconnectSource({ params: { id: groupingSource } });
+      expect((await w.client.listSources()).sources[0]?.status).toBe(
+        'disconnected',
+      );
+    } else {
+      await w.changeViewer('UOTHER');
+      expect((await w.client.listSources()).sources[0]?.slackUserId).toBe(
+        'UOTHER',
+      );
+    }
+    expect((await topicDetailFor(w, topic.id)).assignments).toEqual([]);
+    expect(await w.signals(address)).toEqual([]);
+    const changes = topicMemberChanges(w, topic.id);
+    expect(changes.map(({ kind }) => kind)).toEqual([
+      'topic.membership.added',
+      'topic.membership.removed',
+    ]);
+    const events = w.topicEvents(checkpoint);
+    if (mode === 'identity change') {
+      expect(events).toContainEqual({
+        type: 'withdrawn',
+        position: changes[1]!.position,
+        early: false,
+        itemRefs: [{ kind: 'topic', id: topic.id }],
+      });
+    } else {
+      // The wider source withdrawal can require a new snapshot; it cannot
+      // authorize replay over the old explanations.
+      expect(events).toEqual([
+        expect.objectContaining({
+          type: 'snapshot-required',
+          reason: 'not-replayable',
+        }),
+      ]);
+    }
+    const resumed = await w.restart();
+    expect(
+      (await resumed.client.createTopic({ body, identity })).assignments,
+    ).toEqual([]);
+    await w.wait(
+      'recovered topic obligations settle',
+      () => topicStates(w).length === 0 || undefined,
+    );
+    expect(await resumed.signals(address)).toEqual([]);
+    expect(
+      w.rows(
+        'SELECT address FROM personal_topic_bases WHERE topic_id = ?',
+        topic.id,
+      ),
+    ).toEqual([]);
+    expect(topicMemberChanges(w, topic.id)).toEqual(changes);
+  },
+  30_000,
+);
+
+test('row retirement withdraws the old proof and private loss during a hold keeps the public manual choice', async () => {
+  const w = await topicWalkthrough((turn) =>
+    judgeTopics(
+      turn,
+      () => true,
+      turn.conversation.includes('Private supplement')
+        ? 'Private model explanation'
+        : 'Public model explanation',
+    ),
+  );
+  await w.places([
+    ['CBASE', 'channel'],
+    ['GSUPPLEMENT', 'private-channel'],
+  ]);
+  const [a, b] = await w.send({
+    messages: [
+      w.post('CBASE', 0, 'Public notes'),
+      w.post('GSUPPLEMENT', 1000, 'Private supplement'),
+    ],
+  });
+  const publicAddress = await w.address(a!);
+  const privateAddress = await w.address(b!);
+  const topic = await w.client.createTopic({ body: { name: 'Rollout' } });
+  await w.wait('both original rows have standalone model proofs', async () => {
+    const { assignments } = await topicDetailFor(w, topic.id);
+    return assignments.length === 2 ? assignments : undefined;
+  });
+  await w.merge(a!, b!);
+  const merged = await w.address(a!);
+  expect(await w.address(b!)).toBe(merged);
+  const retired = [publicAddress, privateAddress].find(
+    (addr) => addr !== merged,
+  )!;
+  expect(await w.signals(retired)).toEqual([]);
+  expect(topicMemberChanges(w, topic.id)).toContainEqual(
+    expect.objectContaining({
+      kind: 'topic.membership.removed',
+      row: 'r-' + retired,
+    }),
+  );
+  await w.wait('judge sees the merged row before the manual choice', async () =>
+    (await topicDetailFor(w, topic.id)).assignments.find(
+      ({ address, decision }) =>
+        address === merged &&
+        decision.winningBasis?.coveredMessageIds.includes(b!),
+    ),
+  );
+  await w.client.setConversationTopic({
+    params: { address: merged },
+    body: { topicId: topic.id, choice: 'add' },
+  });
+  expect(
+    (await topicDetailFor(w, topic.id)).assignments[0]?.decision.otherBases,
+  ).toContainEqual(
+    expect.objectContaining({
+      kind: 'model',
+      reason: 'Private model explanation',
+    }),
+  );
+  await w.holdTopics(true);
+  await w.access('GSUPPLEMENT', false, 2);
+  const current = await w.address(a!);
+  const { assignments } = await topicDetailFor(w, topic.id);
+  expect(assignments).toHaveLength(1);
+  expect(assignments[0]).toMatchObject({
+    address: current,
+    decision: {
+      belongs: true,
+      winningBasis: { kind: 'choice', coveredMessageIds: [a!] },
+      otherBases: [],
+    },
+  });
+  expect(await w.signals(current)).toEqual([
+    { topicId: topic.id, effectiveWeight: 'low', relationship: [] },
+  ]);
+  if (merged !== current) expect(await w.signals(merged)).toEqual([]);
+  expect(JSON.stringify(assignments)).not.toContain('Private');
+  await w.holdTopics(false);
+  await w.wait(
+    'readable public choice settles independently',
+    () => topicStates(w).length === 0 || undefined,
+  );
+  expect((await topicDetailFor(w, topic.id)).assignments).toEqual(assignments);
+}, 30_000);
+
+test.each(['delete', 'split'] as const)(
+  '%s fences a late topic judge reply against the changed assignment scope',
+  async (mode) => {
+    let entered = false;
+    const reply = Promise.withResolvers<void>();
+    const w = await topicWalkthrough(async (turn) => {
+      const original = mode === 'delete' || turn.messageIds.length === 2;
+      if (original) {
+        entered = true;
+        await reply.promise;
+      }
+      return judgeTopics(turn, () => original, 'Obsolete in-flight proof');
+    });
+    try {
+      await w.places([
+        ['CONE', 'channel'],
+        ['CTWO', 'channel'],
+      ]);
+      const [a, b] = await w.send({
+        messages: [w.post('CONE', 0, 'One'), w.post('CTWO', 1000, 'Two')],
+      });
+      if (mode === 'split') await w.merge(a!, b!);
+      const address = await w.address(a!);
+      const topic = await w.client.createTopic({
+        body: { name: 'In-flight topic' },
+      });
+      await w.wait(
+        'model request reached provider',
+        () => entered || undefined,
+      );
+      if (mode === 'delete')
+        await w.client.deleteTopic({
+          params: { topicId: topic.id },
+          body: { revision: topic.revision },
+        });
+      else {
+        expect(await w.address(b!)).toBe(address);
+        await w.split(a!, [b!]);
+        expect(await w.address(b!)).not.toBe(await w.address(a!));
+      }
+      expect(await w.signals(address)).toEqual([]);
+      reply.resolve();
+      await w.wait(
+        'old and replacement assignment attempts settle',
+        () => topicStates(w).length === 0 || undefined,
+      );
+      if (mode === 'delete') {
+        expect(await w.request('/v1/topics/' + topic.id)).toMatchObject({
+          status: 404,
+        });
+        expect(
+          w.rows(
+            'SELECT * FROM personal_topic_bases WHERE topic_id = ?',
+            topic.id,
+          ),
+        ).toEqual([]);
+      } else {
+        expect((await topicDetailFor(w, topic.id)).assignments).toEqual([]);
+        for (const item of [a!, b!]) {
+          const address = await w.address(item);
+          expect(await w.signals(address)).toEqual([]);
+          expect(
+            (await w.client.listConversationTopics({ params: { address } }))
+              .decisions,
+          ).toMatchObject([
+            {
+              topicId: topic.id,
+              belongs: false,
+              winningBasis: { kind: 'model', coveredMessageIds: [item] },
+            },
+          ]);
+        }
+      }
+      expect(topicMemberChanges(w, topic.id)).toEqual([]);
+    } finally {
+      reply.resolve();
+    }
+  },
+  30_000,
+);
+
+test('Launch keeps its manual choice, carries a merged mapping, and accepts a new survivor judgment', async () => {
+  let merged = false;
+  const captured: string[] = [];
+  const w = await topicWalkthrough((turn) => {
+    if (merged && turn.conversation.includes('Needs new model')) {
+      captured.push(
+        ...turn.topics
+          .filter(({ name }) => name === 'Launch')
+          .map(({ description }) => description ?? ''),
+      );
+      return judgeTopics(
+        turn,
+        (name) => name === 'Launch',
+        'Surviving Launch judgment',
+      );
+    }
+    return judgeTopics(turn, () => false);
+  });
+  await w.places([
+    ['CMANUAL', 'channel'],
+    ['CMAPPED', 'channel'],
+    ['CMODEL', 'channel'],
+  ]);
+  const [a, b, c] = await w.send({
+    messages: [
+      w.post('CMANUAL', 0, 'Pinned Launch work'),
+      w.post('CMAPPED', 1000, 'Channel plan'),
+      w.post('CMODEL', 2000, 'Needs new model'),
+    ],
+  });
+  const manual = await w.address(a!),
+    mapped = await w.address(b!),
+    inferred = await w.address(c!);
+  const launch = await w.client.createTopic({
+    body: { name: 'Launch', description: 'Keep Launch scope' },
+  });
+  const incoming = await w.client.createTopic({
+    body: {
+      name: 'Archive duplicate',
+      description: 'Do not keep duplicate scope',
+    },
+  });
+  const target = (
+    await w.client.listTopicMappingOptions({ query: { kind: 'slack-channel' } })
+  ).options.find(({ label }) => label === 'CMAPPED')!.target;
+  const mapping = await w.client.addTopicMapping({
+    params: { topicId: incoming.id },
+    body: { revision: incoming.revision, target },
+  });
+  await w.client.setConversationTopic({
+    params: { address: manual },
+    body: { topicId: launch.id, choice: 'add' },
+  });
+  await w.wait(
+    'both topics and model settle before merge',
+    () => topicStates(w).length === 0 || undefined,
+  );
+  expect(await w.signals(inferred)).toEqual([]);
+  merged = true;
+  const survivor = await w.client.mergeTopic({
+    params: { topicId: launch.id },
+    body: {
+      revision: launch.revision,
+      sourceTopicId: incoming.id,
+      sourceRevision: mapping.revision,
+    },
+  });
+  expect(survivor.description).toBe('Keep Launch scope');
+  expect(survivor.assignments).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        address: manual,
+        decision: expect.objectContaining({
+          winningBasis: expect.objectContaining({
+            kind: 'choice',
+            originalTopicId: launch.id,
+          }),
+        }),
+      }),
+      expect.objectContaining({
+        address: mapped,
+        decision: expect.objectContaining({
+          winningBasis: expect.objectContaining({
+            kind: 'mapping',
+            originalTopicId: incoming.id,
+          }),
+        }),
+      }),
+    ]),
+  );
+  expect(
+    (
+      await w.client.listTopicMappings({
+        params: { topicId: launch.id },
+        query: {},
+      })
+    ).mappings,
+  ).toEqual([mapping.mapping]);
+  await w.wait('survivor is evaluated against its own description', async () =>
+    (await topicDetailFor(w, launch.id)).assignments.find(
+      ({ address, decision }) =>
+        address === inferred &&
+        decision.winningBasis?.reason === 'Surviving Launch judgment',
+    ),
+  );
+  expect(captured).toContain('Keep Launch scope');
+  for (const address of [manual, mapped, inferred])
+    expect(await w.signals(address)).toEqual([
+      { topicId: launch.id, effectiveWeight: 'low', relationship: [] },
+    ]);
 }, 30_000);

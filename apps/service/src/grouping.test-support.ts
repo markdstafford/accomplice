@@ -62,10 +62,21 @@ export type OutcomeTurn = {
   entries: (ShownMessage & { kind: 'message' | 'activity'; at: number })[];
 };
 
+export type TopicTurn = {
+  topics: {
+    id: string;
+    name: string;
+    description?: string;
+    people: string[];
+  }[];
+  conversation: string;
+  messageIds: string[];
+};
 export function groupingTransport(
   decide: (turn: ModelTurn) => unknown | Promise<unknown>,
   vector?: (text: string) => number[],
   outcome?: (turn: OutcomeTurn) => unknown | Promise<unknown>,
+  topics?: (turn: TopicTurn) => unknown | Promise<unknown>,
 ): AiFetch {
   return async (request, init) => {
     const url = new URL(
@@ -98,6 +109,8 @@ export function groupingTransport(
         ],
         usage: { prompt_tokens: 12, completion_tokens: 4 },
       });
+    if (topics && prompt.startsWith('Judge whether the conversation'))
+      return reply(await topics(JSON.parse(prompt.split('\n').at(-1)!)));
     if (prompt.startsWith('Evaluate the latest evidence'))
       return reply(
         outcome

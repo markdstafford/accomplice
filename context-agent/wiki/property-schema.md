@@ -76,3 +76,19 @@ The structured slot has no search or view operations and never appears in the
 detail payload. Activity is separate from the structural `lastActivityAt` and
 lifecycle state is separate from the generated descriptive `state`. A pending
 value carries no explanation or previous value. See [lifecycle](lifecycle.md).
+
+## Personal topics
+
+| Item kind | Name | Kind | Origin | Scope |
+| --- | --- | --- | --- | --- |
+| Topic | `name`, `description` | Text | User | Personal |
+| Topic | `status` | Choice (active, upcoming, archived) | User | Personal |
+| Topic | `people` | Reference (multiple participants) | User | Personal |
+| Topic | `relationship` | Labels (owner, contributor, following) | User | Personal |
+| Topic | `computedWeight`, `effectiveWeight` | Choice (low, medium, high) | Rule | Personal |
+| Conversation | `topics` | Reference (multiple topics) | Rule | Personal |
+
+Topics registers read projections on Properties rather than an aggregate slot. The owner's
+projection admits each basis separately; dropping one route to membership does not require all
+other proofs to be regenerated. Choices and explicit weights use the Topics command ledger, not
+generic correction. An evaluated negative or bounded empty result is not a positive reference.

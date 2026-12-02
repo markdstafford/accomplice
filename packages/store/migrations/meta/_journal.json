@@ -141,6 +141,20 @@
       "when": 1796163073975,
       "tag": "0019_conversation_lifecycle",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "6",
+      "when": 1796177751308,
+      "tag": "0020_personal_topics",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "6",
+      "when": 1796186146004,
+      "tag": "0021_topic_evaluation_fences",
+      "breakpoints": true
     }
   ]
 }

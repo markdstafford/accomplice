@@ -313,6 +313,7 @@ test.each(
           'AI',
           'Appearance',
           'Keyboard',
+          'Topics',
         ]);
         for (const { left } of navLabels)
           expect(Math.abs(left - 16)).toBeLessThanOrEqual(1);
@@ -731,3 +732,65 @@ test('discovers shortcuts from the list, edits without an optimistic change, and
     await page.close();
   }
 }, 45_000);
+
+test.each([1280, 480])(
+  'Topics stays in Settings and aligns controls at %s px',
+  async (width) => {
+    const page = await browser.newPage({
+      viewport: { width, height: 900 },
+      reducedMotion: 'reduce',
+    });
+    try {
+      await open(
+        page,
+        width === 1280 ? 'latte' : 'macchiato',
+        width === 1280 ? 'compact' : 'regular',
+        'inter',
+      );
+      const invoker = button(page, 'App settings');
+      await invoker.click();
+      const count = () =>
+        page.evaluate(() =>
+          (window as unknown as { topicReads: () => number }).topicReads(),
+        );
+      expect(await count()).toBe(0);
+      await section(page, 'Topics').click();
+      const settings = page.getByRole('heading', { name: 'Settings › Topics' });
+      expect(
+        await settings.evaluate((node) => document.activeElement === node),
+      ).toBe(true);
+      expect(await section(page, 'Topics').getAttribute('aria-current')).toBe(
+        'page',
+      );
+      await button(page, 'Launch').click();
+      expect(await count()).toBeGreaterThan(0);
+      const name = page.getByRole('textbox', { name: 'Name', exact: true });
+      const description = page.getByRole('textbox', { name: 'Description' });
+      await name.waitFor();
+      const [a, b, c] = await Promise.all([
+        name.boundingBox(),
+        description.boundingBox(),
+        field(page, 'Status').boundingBox(),
+      ]);
+      expect(a).not.toBeNull();
+      for (const rect of [b, c]) {
+        expect(Math.abs(a!.x - rect!.x)).toBeLessThanOrEqual(1);
+        expect(
+          Math.abs(a!.x + a!.width - rect!.x - rect!.width),
+        ).toBeLessThanOrEqual(1);
+      }
+      await choose(page, 'Status', 'Archived');
+      await page.getByRole('dialog', { name: 'Archive Launch?' }).waitFor();
+      await page.keyboard.press('Escape');
+      await page.getByRole('dialog').waitFor({ state: 'hidden' });
+      expect(await field(page, 'Status').textContent()).toContain('Active');
+      await section(page, 'Back to app').click();
+      await page.getByRole('heading', { name: 'Scratch view' }).waitFor();
+      expect(
+        await invoker.evaluate((node) => document.activeElement === node),
+      ).toBe(true);
+    } finally {
+      await page.close();
+    }
+  },
+);

@@ -1,3 +1,4 @@
+import { topicHandlers, type TopicsHttp } from './topics-http.js';
 import type { ConversationHttp } from './conversation-http.js';
 import {
   participantHandlers,
@@ -65,6 +66,7 @@ export interface AppDependencies {
   live?: LiveTransport;
   ai?: AiHttp;
   conversations?: ConversationHttp;
+  topics?: TopicsHttp;
 }
 
 export { unavailableDuringBoot };
@@ -231,6 +233,15 @@ export function buildApp(deps: AppDependencies) {
         if (!deps.conversations) throw new StorageUnavailable();
         await deps.conversations.read(params.address, reply, query.properties);
       },
+      ...topicHandlers(
+        () => {
+          if (!deps.topics) throw new StorageUnavailable();
+          return deps.topics;
+        },
+        actions,
+        conflict,
+        deps.now,
+      ),
       ...participantHandlers(
         () => {
           if (!deps.database.participantRequest) throw new StorageUnavailable();

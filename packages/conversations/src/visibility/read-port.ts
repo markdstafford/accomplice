@@ -1,4 +1,4 @@
-import { and, eq, gt } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull } from 'drizzle-orm';
 import {
   placeMaterial,
   readSlackSource,
@@ -13,6 +13,8 @@ import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import { sourceMaterial } from '../generated/recipe.js';
 import { captureProof, messageRef } from '../identity/proof.js';
 import {
+  conversationHistory,
+  conversationHistoryMembers,
   conversationProjectedMembers as members,
   conversationProjectedRows as rows,
 } from '../schema/conversations.js';
@@ -74,32 +76,33 @@ export function currentConversationPage(
     .all();
 }
 
+const messageFields = {
+  address: members.address,
+  origin: members.mergeOrigin,
+  id: sourceMessages.id,
+  author: sourceMessages.author,
+  at: sourceMessages.sourceTime,
+  version: sourceMessages.materialVersion,
+  deleted: sourceMessages.deleted,
+  missing: sourceMessages.originalMissing,
+  text: sourceMessages.text,
+  placeId: sourceMessages.placeId,
+  mentions: sourceMessages.mentions,
+};
+function placePermission(binding: ConversationBinding) {
+  return and(
+    eq(sourcePlaceAccess.sourceId, binding.sourceId),
+    eq(sourcePlaceAccess.place, sourceMessages.placeId),
+    eq(sourcePlaceAccess.viewer, binding.viewer),
+    eq(sourcePlaceAccess.visible, true),
+  );
+}
 function readableMessages(db: ReadDatabase, binding: ConversationBinding) {
   return db
-    .select({
-      address: members.address,
-      origin: members.mergeOrigin,
-      id: sourceMessages.id,
-      author: sourceMessages.author,
-      at: sourceMessages.sourceTime,
-      version: sourceMessages.materialVersion,
-      deleted: sourceMessages.deleted,
-      missing: sourceMessages.originalMissing,
-      text: sourceMessages.text,
-      placeId: sourceMessages.placeId,
-      mentions: sourceMessages.mentions,
-    })
+    .select(messageFields)
     .from(members)
     .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
-    .innerJoin(
-      sourcePlaceAccess,
-      and(
-        eq(sourcePlaceAccess.sourceId, binding.sourceId),
-        eq(sourcePlaceAccess.place, sourceMessages.placeId),
-        eq(sourcePlaceAccess.viewer, binding.viewer),
-        eq(sourcePlaceAccess.visible, true),
-      ),
-    );
+    .innerJoin(sourcePlaceAccess, placePermission(binding));
 }
 
 function describe<T extends { id: string; placeId: string; deleted: boolean }>(
@@ -159,6 +162,64 @@ export function currentConversationMessages(
         eq(members.viewer, binding.viewer),
         eq(sourceMessages.sourceId, binding.sourceId),
         eq(members.address, address),
+      ),
+    )
+    .orderBy(members.ordinal)
+    .all()
+    .map((message) => describe(binding, message));
+}
+
+/** An authorized tombstone may outlive its placement. Unlike an inaccessible
+ * or unplaced live message, it cannot contribute a current row to an undo. */
+export function currentConversationScopeMember(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  id: string,
+) {
+  const entry = db
+    .select({ address: members.address, deleted: sourceMessages.deleted })
+    .from(sourceMessages)
+    .innerJoin(sourcePlaceAccess, placePermission(binding))
+    .leftJoin(
+      members,
+      and(
+        eq(members.viewer, binding.viewer),
+        eq(members.messageId, sourceMessages.id),
+      ),
+    )
+    .where(
+      and(
+        eq(sourceMessages.sourceId, binding.sourceId),
+        eq(sourceMessages.id, id),
+      ),
+    )
+    .get();
+  if (entry?.deleted) return { kind: 'removed' } as const;
+  if (entry?.address)
+    return { kind: 'current', address: entry.address } as const;
+}
+
+/** Readable membership for a personal action needs no source body. */
+export function currentConversationScopeMessages(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  address: string,
+) {
+  return db
+    .select({
+      id: sourceMessages.id,
+      placeId: sourceMessages.placeId,
+      deleted: sourceMessages.deleted,
+    })
+    .from(members)
+    .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
+    .innerJoin(sourcePlaceAccess, placePermission(binding))
+    .where(
+      and(
+        eq(members.viewer, binding.viewer),
+        eq(sourceMessages.sourceId, binding.sourceId),
+        eq(members.address, address),
+        eq(sourceMessages.deleted, false),
       ),
     )
     .orderBy(members.ordinal)
@@ -241,4 +302,53 @@ export function hasCurrentConversationMessage(
       ),
     )
     .get();
+}
+
+/** Stable accepted order, independent of wall-clock time and of model admission. */
+export function conversationHistoryPosition(db: ReadDatabase): number {
+  return (
+    db
+      .select({ position: conversationHistory.sequence })
+      .from(conversationHistory)
+      .orderBy(desc(conversationHistory.sequence))
+      .limit(1)
+      .get()?.position ?? 0
+  );
+}
+
+export function conversationIntroductionPosition(
+  db: ReadDatabase,
+  messageId: string,
+) {
+  return db
+    .select({ position: conversationHistoryMembers.sequence })
+    .from(conversationHistoryMembers)
+    .where(
+      and(
+        eq(conversationHistoryMembers.messageId, messageId),
+        isNull(conversationHistoryMembers.beforeConversation),
+      ),
+    )
+    .orderBy(conversationHistoryMembers.sequence)
+    .limit(1)
+    .get()?.position;
+}
+
+/** Source authorship can be resolved before placement, without reading content. */
+export function conversationMessageAuthor(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  id: string,
+) {
+  return db
+    .select({ author: sourceMessages.author })
+    .from(sourceMessages)
+    .where(
+      and(
+        eq(sourceMessages.sourceId, binding.sourceId),
+        eq(sourceMessages.id, id),
+        eq(sourceMessages.deleted, false),
+      ),
+    )
+    .get()?.author;
 }

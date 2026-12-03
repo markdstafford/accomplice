@@ -49,6 +49,8 @@ export const ordinaryError = z.strictObject({
     'invalid_config',
     'ai_edit_conflict',
     'topic_conflict',
+    'attention_scope_changed',
+    'attention_undo_conflict',
     'participant_view_changed',
     'participant_choice_conflict',
     'payload_too_large',

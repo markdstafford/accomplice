@@ -2,3 +2,4 @@
 export * from '../asks/schema.js';
 
 export * from '../storage/schema.js';
+export * from '../actions/schema.js';

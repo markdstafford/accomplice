@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { and, desc, eq, gt, lte } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, lte } from 'drizzle-orm';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import { readSlackSource, sourcePlaceAccess } from '@accomplice/sources';
 import {
@@ -18,6 +18,7 @@ import {
   conversationAddressMembers,
   conversationAddresses,
   conversationHistory,
+  conversationHistoryMembers,
   conversationReplay,
   conversationProjectionGeneration,
   conversationProjectedRows,
@@ -462,12 +463,81 @@ export interface VisibleRowTransfer {
   mergeOrigin?: string;
 }
 
+export interface VisibleGrowth {
+  address: string;
+  messageId: string;
+  parents: readonly string[];
+}
+
+function growthSince(
+  db: ReadDatabase,
+  position: number,
+  state: Facts,
+  before: Row[],
+  after: Row[],
+): VisibleGrowth[] {
+  if (!before.length) return [];
+  const newIds = new Set(
+    db
+      .select({ id: conversationHistoryMembers.messageId })
+      .from(conversationHistoryMembers)
+      .where(
+        and(
+          gt(conversationHistoryMembers.sequence, position),
+          isNull(conversationHistoryMembers.beforeConversation),
+        ),
+      )
+      .all()
+      .map(({ id }) => id),
+  );
+  if (!newIds.size) return [];
+  const prior = new Map(
+    before.flatMap((row) => row.members.map((id) => [id, row.id] as const)),
+  );
+  const owner = new Map(
+    after.flatMap((row) => row.members.map((id) => [id, row.id] as const)),
+  );
+  const places = new Set(
+    [...newIds].flatMap((id) => {
+      const fact = state.messages.get(id);
+      return fact && owner.has(id) ? [placeKey(fact)] : [];
+    }),
+  );
+  const results: VisibleGrowth[] = [];
+  for (const place of places) {
+    const tuning = state.neighborhoods.get(place);
+    if (!tuning) continue;
+    const visible = [...(state.byPlace.get(place) ?? [])].flatMap((id) => {
+      const fact = state.messages.get(id);
+      return owner.has(id) && fact?.deletion === 'none' ? [fact] : [];
+    });
+    for (const unit of partition(visible, tuning)) {
+      const cohorts = grouped(unit.members, ({ id }) => owner.get(id)!);
+      for (const [address, messages] of cohorts) {
+        const parents = messages
+          .filter(({ id }) => prior.has(id) && !newIds.has(id))
+          .map(({ id }) => id);
+        if (
+          !parents.length ||
+          new Set(parents.map((id) => prior.get(id))).size !== 1
+        )
+          continue;
+        for (const { id } of messages)
+          if (newIds.has(id) && !prior.has(id))
+            results.push({ address, messageId: id, parents });
+      }
+    }
+  }
+  return results;
+}
+
 export type ProjectionChanges = (
   changed: readonly Row[],
   retired: readonly Row[],
   imported: readonly string[],
   reshaped: ReadonlySet<string>,
   transfers: readonly VisibleRowTransfer[],
+  growth: readonly VisibleGrowth[],
 ) => void;
 
 function cacheProjection(
@@ -478,12 +548,22 @@ function cacheProjection(
   rows: Row[],
   onChange?: ProjectionChanges,
   imported: readonly string[] = [],
+  growthBasis?: { position: number; state: Facts },
 ): void {
   const db = tx.db;
   // Keep independent lineages in place, even when another lineage is dirty.
   const existing = new Map(
     projectionCache(db, viewer).map((row) => [row.id, row]),
   );
+  const growth = growthBasis
+    ? growthSince(
+        db,
+        growthBasis.position,
+        growthBasis.state,
+        [...existing.values()],
+        rows,
+      )
+    : [];
   const changed = rows.filter((row) => {
     const before = existing.get(row.id);
     if (!before) return true;
@@ -578,6 +658,7 @@ function cacheProjection(
     imported,
     reshaped,
     transfers,
+    growth,
   );
   const generation = { viewer, position, permission };
   db.insert(conversationProjectionGeneration)
@@ -797,6 +878,7 @@ export function project(
             : [],
         )
       : [],
+    onChange ? { position: generation?.position ?? 0, state } : undefined,
   );
   return rows;
 }

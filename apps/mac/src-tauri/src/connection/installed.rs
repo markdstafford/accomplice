@@ -473,13 +473,18 @@ mod tests {
     }
 
     fn account_test(run: impl FnOnce(&Account, &Control<'_>)) {
+        // Tests run in parallel in one process, and the macOS clock ticks in
+        // microseconds: a timestamp alone gave two tests the same folder, and
+        // the first to finish deleted it under the other.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let name = format!(
-            "accomplice-lifecycle-{}-{}",
+            "accomplice-lifecycle-{}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
-                .as_nanos()
+                .as_nanos(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         );
         let folder = std::env::temp_dir().join(name);
         let account = Account::fixture(folder.clone());

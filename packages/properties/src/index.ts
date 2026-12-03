@@ -1,6 +1,6 @@
 export const packageName = '@accomplice/properties';
 
-export { Properties } from './properties.js';
+export { Properties, materialSnapshotAccessible } from './properties.js';
 export type {
   PropertyValue,
   Provenance,

@@ -39,6 +39,9 @@ inside out, and verifies the mounted image. Signing and the disk image are never
 For a workspace package the bundle takes `dist/` plus whatever else its `package.json`
 lists in `files` (the Slack package's `manifest/`). A runtime asset beside `dist/` that is
 not listed there is not shipped, and the packaged service fails at startup with `ENOENT`.
+The bundle trims tests, fixtures, examples and coverage folders by name from third-party
+packages only. Our own compiled files are trimmed by suffix alone, so a source file may be
+called `coverage.ts` or `fixtures.ts`.
 The packaging tools must not discard a command's stderr: `ci-package.sh`, `signCode` and the
 smoke test each failed silently on first run (a 66-character certificate CN; a
 `--requirements` value without the `=` that marks inline text; the missing manifest). Run

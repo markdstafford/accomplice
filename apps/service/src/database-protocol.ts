@@ -1,3 +1,4 @@
+import type { AttentionCommand } from '@accomplice/attention';
 import type { TopicResponse } from './topics-http.js';
 import type { TopicRequest } from './topics-writer.js';
 import type { ConversationSelector } from '@accomplice/contract';
@@ -57,7 +58,10 @@ export interface DatabaseFacade {
 }
 
 export type AttentionReadRequest =
-  { kind: 'policy' } | { kind: 'todo' } | { kind: 'detail'; itemId: string };
+  | { kind: 'policy' }
+  | { kind: 'todo' }
+  | { kind: 'detail'; itemId: string; extended?: boolean }
+  | { kind: 'action'; identity: ActionIdentity; command: AttentionCommand };
 export type AttentionRead = Pick<
   ConversationRead,
   'reply' | 'head' | 'sourceId'

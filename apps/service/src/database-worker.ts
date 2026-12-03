@@ -1,11 +1,17 @@
 import {
   Attention,
   AttentionJudgments,
+  attentionActionReadable,
   asksTiming,
   contributorKind,
   defaultPolicy,
   judgmentTiming,
 } from '@accomplice/attention';
+import {
+  attentionActionResult,
+  routes,
+  validateReply,
+} from '@accomplice/contract';
 import { asksRecipe, attentionRulesRecipe } from '@accomplice/ai';
 import { Topics, assignmentTuning } from '@accomplice/topics';
 import { topicRequest } from './topics-writer.js';
@@ -55,6 +61,7 @@ import { composeJobs } from './jobs.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import {
   ApplicationDatabase,
+  executeAction,
   ConfigurationStore,
   SecretMetadata,
   type DatabaseTransaction,
@@ -429,6 +436,7 @@ async function start({
             },
           }),
         prepare: (tx, viewer) => formation.prepareProjection(tx, viewer),
+        prepareAction: (tx, viewer) => formation.prepareActionScope(tx, viewer),
         author: (snapshot, author, viewer) =>
           participants.visibleAuthor(snapshot, author, viewer),
         profile: (snapshot, binding) =>
@@ -530,6 +538,8 @@ async function start({
       },
     });
     records.onProjectionChange((tx, change) => {
+      if (change.kind === 'message' && change.change === 'new')
+        judgments.actions.acceptMessage(tx, change.id);
       if (change.kind === 'history-finished') {
         asks.historyFinished(tx);
         judgments.historyFinished(tx);
@@ -1065,6 +1075,39 @@ async function start({
             break;
           }
           case 'attention_read': {
+            if (operation.kind === 'action') {
+              const route = routes[operation.command.route];
+              const response =
+                executeAction(
+                  db,
+                  operation.identity,
+                  Date.now,
+                  (tx) => {
+                    const applied = judgments.actions.execute(
+                      tx,
+                      operation.command,
+                    );
+                    return applied.ok
+                      ? { status: 200, body: applied.value }
+                      : errorReply(applied.code);
+                  },
+                  (reply) => validateReply(route, reply),
+                  metadata.installationReceipts,
+                  true,
+                ) ?? errorReply('idempotency_key_reused');
+              const reply =
+                response.status === 200 &&
+                !db.read((snapshot) =>
+                  attentionActionReadable(
+                    snapshot,
+                    attentionActionResult.parse(response.body).actionId,
+                  ),
+                )
+                  ? errorReply('not_found')
+                  : response;
+              value = { reply, head: db.changeLog.head(), sourceId: null };
+              break;
+            }
             const result = db.transaction((tx) => {
               const source = readSlackSource(tx.db);
               if (operation.kind === 'policy')
@@ -1077,7 +1120,7 @@ async function start({
               const body =
                 operation.kind === 'todo'
                   ? judgments.todo(tx)
-                  : judgments.read(tx, operation.itemId);
+                  : judgments.read(tx, operation.itemId, operation.extended);
               return body
                 ? {
                     reply: { status: 200, body },

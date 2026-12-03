@@ -1388,14 +1388,6 @@
           "notNull": true,
           "autoincrement": false
         },
-        "introduction_edited": {
-          "name": "introduction_edited",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": false
-        },
         "text": {
           "name": "text",
           "type": "text",

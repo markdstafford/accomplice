@@ -684,6 +684,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
 
 - `packages/attention/src/actions/commands.ts` validates the exact current viewer scope, records
   explicit requests and deferred own source replies, and finishes snapshots in the writer.
+  Undo resolves surviving parts through Conversations' `currentConversationScopeMember` port;
+  authorized tombstones do not contribute parts, and inaccessible members still block undo.
   `record.ts` gates historical values and receipt publication on their evidence; `last-opened.ts`
   reads the maximum occurrence time over action-time membership, not over expanded choice coverage.
 - `choices/coverage.ts` persists per-message continuation and scoped predecessor transitions;

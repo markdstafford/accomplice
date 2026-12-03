@@ -20,14 +20,13 @@ test('only full coverage has a winner and only writer sequence orders choices', 
   });
 });
 
-test('admission time, edits and restorations cannot move an ask beyond the choice boundary', () => {
+test('only the original intake can place an unrestored ask beyond the choice boundary', () => {
   const choice = { occurredAt: 50, historyPosition: 10 };
   const ask = {
     kind: 'message',
     id: 'm',
     firstArrival: 50,
     restored: false,
-    edited: false,
   } as const;
   expect(arrivedAfterChoice(ask, choice, 10)).toBe(false);
   expect(arrivedAfterChoice(ask, choice, undefined)).toBe(false);
@@ -38,5 +37,4 @@ test('admission time, edits and restorations cannot move an ask beyond the choic
   expect(arrivedAfterChoice({ ...ask, restored: true }, choice, 11)).toBe(
     false,
   );
-  expect(arrivedAfterChoice({ ...ask, edited: true }, choice, 11)).toBe(false);
 });

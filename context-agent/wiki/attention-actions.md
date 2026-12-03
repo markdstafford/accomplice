@@ -17,3 +17,9 @@
   the writer time and current projection drive the recorded snapshot.
 - Fresh commands prepare committed placement even during a history import. Ordinary reads keep
   the import-aware projection path, and receipt replay never prepares or revalidates a scope.
+- Undo validates and snapshots surviving rows. It also ends the target's active coverage on
+  authorized tombstones so restoring an inferred deletion cannot revive the undone choice.
+  A missing placement without an authorized tombstone is not proof of deletion.
+- Ask eligibility uses the introduction's original source time and intake position. A typo fixed
+  before admission does not disqualify an ask that was originally posted after the choice;
+  edits to messages already present at the boundary do not change their intake position.

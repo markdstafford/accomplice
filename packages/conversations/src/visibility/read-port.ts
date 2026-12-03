@@ -85,7 +85,6 @@ const messageFields = {
   version: sourceMessages.materialVersion,
   deleted: sourceMessages.deleted,
   missing: sourceMessages.originalMissing,
-  edited: sourceMessages.edited,
   text: sourceMessages.text,
   placeId: sourceMessages.placeId,
   mentions: sourceMessages.mentions,
@@ -168,6 +167,36 @@ export function currentConversationMessages(
     .orderBy(members.ordinal)
     .all()
     .map((message) => describe(binding, message));
+}
+
+/** An authorized tombstone may outlive its placement. Unlike an inaccessible
+ * or unplaced live message, it cannot contribute a current row to an undo. */
+export function currentConversationScopeMember(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  id: string,
+) {
+  const entry = db
+    .select({ address: members.address, deleted: sourceMessages.deleted })
+    .from(sourceMessages)
+    .innerJoin(sourcePlaceAccess, placePermission(binding))
+    .leftJoin(
+      members,
+      and(
+        eq(members.viewer, binding.viewer),
+        eq(members.messageId, sourceMessages.id),
+      ),
+    )
+    .where(
+      and(
+        eq(sourceMessages.sourceId, binding.sourceId),
+        eq(sourceMessages.id, id),
+      ),
+    )
+    .get();
+  if (entry?.deleted) return { kind: 'removed' } as const;
+  if (entry?.address)
+    return { kind: 'current', address: entry.address } as const;
 }
 
 /** Readable membership for a personal action needs no source body. */

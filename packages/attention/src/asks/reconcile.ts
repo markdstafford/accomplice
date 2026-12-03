@@ -96,7 +96,6 @@ export function publishLedger(
       asker: entry.askerId,
       since: before?.since ?? intro.at,
       firstArrival: before?.firstArrival ?? intro.at,
-      introductionEdited: before?.introductionEdited ?? intro.edited !== null,
       text: entry.text,
       introductionKind: 'message',
       introductionId: intro.id,

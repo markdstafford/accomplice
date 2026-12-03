@@ -213,7 +213,7 @@ export function undoChoice(
   scope: string[],
 ) {
   transition(tx, binding, target, scope, 'undone', undo, sequence);
-  const visible = new Set(scope);
+  const affected = new Set(scope);
   const predecessors = tx.db
     .select()
     .from(coverage)
@@ -225,7 +225,7 @@ export function undoChoice(
       ),
     )
     .all()
-    .filter(({ messageId }) => visible.has(messageId));
+    .filter(({ messageId }) => affected.has(messageId));
   for (const [prior, members] of byAction(predecessors))
     transition(tx, binding, prior, members, 'restored', undo, sequence);
 }

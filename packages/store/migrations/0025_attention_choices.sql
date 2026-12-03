@@ -123,5 +123,4 @@ CREATE TABLE `attention_scope_state` (
 	PRIMARY KEY(`viewer_id`, `source_binding`, `item_id`)
 );
 --> statement-breakpoint
-ALTER TABLE `attention_asks` ADD `introduction_edited` integer DEFAULT false NOT NULL;--> statement-breakpoint
 ALTER TABLE `action_requests` ADD `durable` integer DEFAULT false NOT NULL;

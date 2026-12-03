@@ -2055,7 +2055,14 @@ test('choice boundary accepts ordinary growth, ignores delayed detection and reo
   await timers();
   const before = w.extended(address);
   const at = () => Date.now() - epoch;
-  const early = w.post('DM', at(), 'Request: Earlier decision', 'UBOSS', 1_000);
+  const earlyAt = at();
+  const early = w.post(
+    'DM',
+    earlyAt,
+    'Request: Earlier decison',
+    'UBOSS',
+    1_000,
+  );
   const params = { id: rowItemId(address) };
   const body = { scopeVersion: before.scopeVersion };
   const done = attentionActionResult.parse(
@@ -2067,6 +2074,10 @@ test('choice boundary accepts ordinary growth, ignores delayed detection and reo
   const mute = attentionActionResult.parse(
     w.action({ route: 'muteItem', params, body })?.body,
   );
+  w.post('DM', earlyAt, 'Request: Earlier decision', 'UBOSS', 1_000, {
+    kind: 'edited',
+    edited: timestamp(Date.now() + 1),
+  });
   await timers();
   expect(w.extended(address)).toMatchObject({
     suppressed: true,
@@ -2074,7 +2085,13 @@ test('choice boundary accepts ordinary growth, ignores delayed detection and reo
     topAsk: { text: 'Earlier decision' },
   });
   expect(w.todo()?.items).toEqual([]);
-  w.post('DM', at(), 'Request: New decision', 'UBOSS', 1_000);
+  const newAt = at();
+  w.post('DM', newAt, 'Request: New decison', 'UBOSS', 1_000);
+  w.post('DM', newAt, 'Request: New decision', 'UBOSS', 1_000, {
+    kind: 'edited',
+    edited: timestamp(Date.now() + 1),
+  });
+  expect(w.extended(address).suppressed).toBe(true);
   await timers();
   expect(w.extended(address)).toMatchObject({
     suppressed: false,
@@ -2262,6 +2279,13 @@ test('undo after a split returns every affected part, or none when a later repla
   const parts = [w.address(a), w.address(b)].map(rowItemId).sort();
   expect(w.extended(w.address(a)).suppressed).toBe(true);
   expect(w.extended(w.address(b)).suppressed).toBe(true);
+  w.access('RIGHT', false, 2);
+  const revoked = w.head();
+  expect(undo(choice.actionId)?.status).toBe(404);
+  expect(w.head()).toBe(revoked);
+  expect(w.extended(w.address(a)).activeChoice?.actionId).toBe(choice.actionId);
+  w.access('RIGHT', true, 3);
+  expect(w.extended(w.address(b)).activeChoice?.actionId).toBe(choice.actionId);
   const bDone = mark(b, 'markItemDone');
   const head = w.head();
   expect(undo(choice.actionId)?.status).toBe(409);
@@ -2276,4 +2300,69 @@ test('undo after a split returns every affected part, or none when a later repla
       ({ suppressed, lastOpenedAt }) => !suppressed && lastOpenedAt !== null,
     ),
   ).toBe(true);
+});
+
+test('undo uses surviving parts after a captured message and an ordinary addition are deleted', async () => {
+  const w = fixture(':memory:', undefined, false, true);
+  w.place('DM', 'dm');
+  const root = w.post('DM', 1_000, 'Status update');
+  const removed = w.post('DM', 2_000, 'First note', asker, 1_000);
+  await timers();
+  const address = w.address(root);
+  const itemId = rowItemId(address);
+  const mute = attentionActionResult.parse(
+    w.action({
+      route: 'muteItem',
+      params: { id: itemId },
+      body: { scopeVersion: w.extended(address).scopeVersion },
+    })?.body,
+  );
+  const grown = w.post('DM', 3_000, 'Second note', asker, 1_000);
+  w.post('DM', 2_000, '', asker, 1_000, { kind: 'deleted' });
+  w.post('DM', 3_000, '', asker, 1_000, {
+    kind: 'inferred-deleted',
+    observation: 1,
+  });
+  await timers();
+  expect(w.extended(address)).toMatchObject({
+    activeChoice: { actionId: mute.actionId },
+    suppressed: true,
+  });
+  expect(
+    w.db.read((db) =>
+      db.all(
+        sql`SELECT message_id FROM attention_choice_coverage WHERE action_id = ${mute.actionId}`,
+      ),
+    ),
+  ).toEqual(
+    expect.arrayContaining([{ message_id: removed }, { message_id: grown }]),
+  );
+  const command = {
+    route: 'undoAttentionChoice',
+    params: { actionId: mute.actionId },
+    body: {},
+  } as const;
+  const accepted = w.action(command, 'undo-deleted');
+  expect(accepted?.status).toBe(200);
+  const response = attentionActionResult.parse(accepted?.body);
+  expect(response.items).toMatchObject([
+    {
+      itemId,
+      activeChoice: null,
+      suppressed: false,
+      attention: 'watch',
+      lastOpenedAt: mute.items[0]!.lastOpenedAt,
+    },
+  ]);
+  expect(w.history(address).at(-1)?.parts[0]?.members).toEqual([root]);
+  expect(w.action(command, 'undo-deleted')?.body).toEqual(response);
+  expect(w.action(command)?.status).toBe(409);
+  w.post('DM', 3_000, 'Second note restored', asker, 1_000, {
+    kind: 'original',
+    observation: 2,
+  });
+  expect(w.extended(w.address(root))).toMatchObject({
+    activeChoice: null,
+    partsMarkedEarlier: null,
+  });
 });

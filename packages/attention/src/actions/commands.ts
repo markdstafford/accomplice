@@ -10,6 +10,7 @@ import {
   conversationMessageAuthor,
   currentConversationBinding,
   currentConversationMessage,
+  currentConversationScopeMember,
   rowItemId,
   type ConversationBinding,
 } from '@accomplice/conversations';
@@ -89,20 +90,31 @@ export class AttentionActions {
     const target =
       command.route === 'undoAttentionChoice' ? command.params.actionId : null;
     let scopes: Scope[];
-    let footprint: string[] = [];
+    const footprint: string[] = [];
     if (command.route === 'undoAttentionChoice') {
       const id = command.params.actionId;
       const choice = choiceById(tx.db, binding, id);
       if (!choice) return fail('not_found');
       const members = choiceMembers(tx.db, binding, id);
       const addresses = new Set<string>();
-      for (const { messageId } of members) {
-        const message = currentConversationMessage(tx.db, binding, messageId);
-        if (!message || message.deleted) return fail('not_found');
-        addresses.add(rowItemId(message.address));
+      let stale = false;
+      for (const { messageId, status } of members) {
+        const member = currentConversationScopeMember(
+          tx.db,
+          binding,
+          messageId,
+        );
+        if (!member) return fail('not_found');
+        if (member.kind === 'current') {
+          addresses.add(rowItemId(member.address));
+          stale ||= status !== 'active';
+        }
+        // End active coverage on removed messages as well, so a later
+        // restoration cannot bring the undone choice back.
+        if (status === 'active') footprint.push(messageId);
       }
-      if (members.some(({ status }) => status !== 'active') || !addresses.size)
-        return fail('attention_undo_conflict');
+      if (!addresses.size) return fail('not_found');
+      if (stale) return fail('attention_undo_conflict');
       scopes = [];
       for (const itemId of [...addresses].sort()) {
         const scope = scopeFor(itemId);
@@ -117,7 +129,6 @@ export class AttentionActions {
           return fail('attention_undo_conflict');
         scopes.push(scope);
       }
-      footprint = members.map(({ messageId }) => messageId);
     } else {
       const scope = scopeFor(command.params.id);
       if (!scope) return fail('not_found');

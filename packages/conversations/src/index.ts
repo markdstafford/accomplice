@@ -48,6 +48,7 @@ export {
   conversationIntroductionPosition,
   currentConversationRow,
   currentConversationMessages,
+  currentConversationScopeMember,
   currentConversationScopeMessages,
   hasCurrentConversationMessage,
   currentConversationMessage,

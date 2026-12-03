@@ -7,16 +7,15 @@ export interface Introduction {
   id: string;
   firstArrival: number;
   restored: boolean;
-  edited: boolean;
 }
 export function arrivedAfterChoice(
   ask: Introduction,
   choice: Pick<Choice, 'occurredAt' | 'historyPosition'>,
   position: number | undefined,
 ) {
+  // Compare the original intake, not the latest edit or the admission time.
   return (
     !ask.restored &&
-    !ask.edited &&
     ask.firstArrival >= choice.occurredAt &&
     position !== undefined &&
     position > choice.historyPosition

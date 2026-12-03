@@ -1,4 +1,5 @@
 import { topicHandlers, type TopicsHttp } from './topics-http.js';
+import type { AttentionHttp } from './attention-http.js';
 import type { ConversationHttp } from './conversation-http.js';
 import {
   participantHandlers,
@@ -66,6 +67,7 @@ export interface AppDependencies {
   live?: LiveTransport;
   ai?: AiHttp;
   conversations?: ConversationHttp;
+  attention?: AttentionHttp;
   topics?: TopicsHttp;
 }
 
@@ -232,6 +234,18 @@ export function buildApp(deps: AppDependencies) {
       async getConversation({ params, query }, reply) {
         if (!deps.conversations) throw new StorageUnavailable();
         await deps.conversations.read(params.address, reply, query.properties);
+      },
+      async getItemAttention({ params }, reply) {
+        if (!deps.attention) throw new StorageUnavailable();
+        await deps.attention.read({ kind: 'detail', itemId: params.id }, reply);
+      },
+      async getAttentionPolicy(_request, reply) {
+        if (!deps.attention) throw new StorageUnavailable();
+        await deps.attention.read({ kind: 'policy' }, reply);
+      },
+      async getAttentionTodo(_request, reply) {
+        if (!deps.attention) throw new StorageUnavailable();
+        await deps.attention.read({ kind: 'todo' }, reply);
       },
       ...topicHandlers(
         () => {

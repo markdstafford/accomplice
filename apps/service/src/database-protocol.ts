@@ -56,6 +56,12 @@ export interface DatabaseFacade {
   mutate(request: MutationRequest): Promise<ContractReply>;
 }
 
+export type AttentionReadRequest =
+  { kind: 'policy' } | { kind: 'todo' } | { kind: 'detail'; itemId: string };
+export type AttentionRead = Pick<
+  ConversationRead,
+  'reply' | 'head' | 'sourceId'
+>;
 export interface ConversationRead {
   reply: ContractReply;
   head: number;
@@ -165,6 +171,7 @@ export type Operation =
       selector?: ConversationSelector;
     }
   | { op: 'conversation_fixture'; command: ConversationFixture }
+  | ({ op: 'attention_read' } & AttentionReadRequest)
   | { op: 'topic_request'; request: TopicRequest; at: number }
   | { op: 'participant_list'; after: string; limit: number }
   | { op: 'participant_detail'; id: string }
@@ -224,6 +231,7 @@ export type Response =
         | ConfigResult<ConfigRecord[]>
         | ContractReply
         | ConversationRead
+        | AttentionRead
         | TopicResponse
         | string[]
         | SecretLocation

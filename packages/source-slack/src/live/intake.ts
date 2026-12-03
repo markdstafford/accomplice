@@ -872,8 +872,8 @@ export class SlackIntake {
         activity(
           event.place,
           event.joined ? 'member_joined_channel' : 'member_left_channel',
-          { kind: 'membership', joined: event.joined },
-          event.user,
+          { kind: 'membership', joined: event.joined, member: key(event.user) },
+          event.inviter ?? event.user,
         );
         break;
       }

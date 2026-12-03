@@ -411,3 +411,13 @@ For a manual walkthrough, run Vite from `apps/mac` with `pnpm exec vite` and ope
 `/src/settings/browser.test-support.html` on its dev URL. This page uses only invented data; it
 does not connect to a service. It accepts `scheme`, `density`, and `font` query parameters.
 Without `holdSaves=1`, fixture saves settle automatically.
+
+## Offline attention agreement
+
+`pnpm nx run attention:evaluate` uses the local review and answer files under `data/lab/`.
+It uses the configured attention and topic-assignment routes when credentials are available.
+Pass `--formal-only` to make no provider calls and ignore cached AI decisions. The report includes
+scored counts, expected-by-predicted confusion tables, and case IDs and rule names for
+disagreements. The report and cache are private, gitignored artifacts under `data/lab/`.
+The guarded suite is `vitest run --config ../../vitest.config.ts --mode local-model` from
+`packages/attention`; it skips in CI or when the owner files are absent.

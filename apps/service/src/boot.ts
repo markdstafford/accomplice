@@ -2,8 +2,10 @@ import {
   backgroundWorkAllowed,
   InvalidBackgroundIntent,
 } from './background-intent.js';
+import { attentionLive } from './attention-live.js';
 import { TopicsHttp } from './topics-http.js';
 import { topicsLive } from './topics-live.js';
+import { AttentionHttp } from './attention-http.js';
 import { ConversationHttp } from './conversation-http.js';
 import { broker } from './ai-broker.js';
 import { AiHttp } from './ai-http.js';
@@ -183,6 +185,7 @@ export async function boot(
       const permit = new PublicationPermit();
       const providers = new LiveProviders([
         topicsLive,
+        attentionLive,
         ...(scratch ? [scratchProvider] : []),
         ...(injected.liveProviders ?? []),
       ]);
@@ -289,6 +292,7 @@ export async function boot(
             worker,
             app.log,
           );
+          deps.attention = new AttentionHttp(reader, permit, worker);
           deps.topics = new TopicsHttp(reader, permit, worker, accessSecret);
           deps.live = live = new LiveTransport(
             reader,

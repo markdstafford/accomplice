@@ -884,6 +884,14 @@ export class Conversations {
   }
 
   /** Writer-side scope resolution for consumers capturing an atomic user action. */
+  rowsForPlace(db: ReadDatabase, viewer: string, ref: RecordIdentity) {
+    return this.#generated?.forPlace(db, viewer, ref) ?? [];
+  }
+
+  rowsForAuthor(db: ReadDatabase, viewer: string, ref: RecordIdentity) {
+    return this.#generated?.forAuthor(db, viewer, ref) ?? [];
+  }
+
   currentScope(tx: DatabaseTransaction, address: string, viewer: string) {
     if (!this.#maintenance.state(tx.db)?.seeded)
       return { kind: 'not_found' } as const;

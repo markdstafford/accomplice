@@ -66,6 +66,10 @@ import {
   participantBindingAccess,
   participantImportance,
   participantLabelValues,
+  participantChoices,
+  participantChoiceAccounts,
+  participantAssignments,
+  participantAssignmentAccounts,
   participantSeed,
   participants,
   participantViewAccounts,
@@ -864,6 +868,125 @@ export class Participants {
     };
   }
 
+  /** Resolve the current effective relationship labels for the installed viewer. */
+  attentionProfile(db: ReadDatabase, sourceId: string, viewer: string) {
+    const base = this.askProfile(db, sourceId, viewer);
+    if (!base.accounts.length) return { ...base, team: [], vips: [] };
+    const kinds = ['manager', 'team', 'vip'] as const;
+    const automatic = db
+      .select({ id: participantLabelValues.viewId })
+      .from(participantLabelValues)
+      .where(
+        and(
+          eq(participantLabelValues.viewer, localViewer),
+          inArray(participantLabelValues.label, kinds),
+        ),
+      )
+      .all()
+      .map(({ id }) => id);
+    // Include endpoints of manual additions even when no automatic label ever
+    // cited that participant, including choices assigned to a split account.
+    const manual = db
+      .select({ id: participantViewAccounts.viewId })
+      .from(participantChoices)
+      .leftJoin(
+        participantAssignments,
+        and(
+          eq(participantAssignments.choiceId, participantChoices.id),
+          eq(participantAssignments.current, true),
+        ),
+      )
+      .leftJoin(
+        participantChoiceAccounts,
+        and(
+          eq(participantChoiceAccounts.choiceId, participantChoices.id),
+          isNull(participantAssignments.id),
+        ),
+      )
+      .leftJoin(
+        participantAssignmentAccounts,
+        eq(
+          participantAssignmentAccounts.assignmentId,
+          participantAssignments.id,
+        ),
+      )
+      .innerJoin(
+        participantViewAccounts,
+        eq(
+          participantViewAccounts.accountId,
+          sql`coalesce(${participantAssignmentAccounts.accountId}, ${participantChoiceAccounts.accountId})`,
+        ),
+      )
+      .where(
+        and(
+          eq(participantChoices.viewer, localViewer),
+          eq(participantViewAccounts.viewer, localViewer),
+          eq(participantChoices.operation, 'label-add'),
+          inArray(participantChoices.label, kinds),
+        ),
+      )
+      .all()
+      .map(({ id }) => id);
+    const values = {
+      manager: [] as string[],
+      team: [] as string[],
+      vip: [] as string[],
+    };
+    // If the authoritative directory result has not projected yet, it can
+    // supply the manager; a projected removal is authoritative over it.
+    const material = new Set(base.material);
+    for (const id of [
+      ...new Set([
+        ...automatic,
+        ...manual,
+        ...(base.manager ? [base.manager] : []),
+      ]),
+    ].sort()) {
+      if (!visibleView(db, id)) continue;
+      const labels = this.properties.readValue(db, item(id), 'relationship');
+      for (const kind of kinds)
+        if (
+          (labels.state === 'set' &&
+            Array.isArray(labels.value) &&
+            labels.value.includes(kind)) ||
+          (labels.state === 'pending' &&
+            kind === 'manager' &&
+            id === base.manager)
+        )
+          values[kind].push(id);
+      if (kinds.some((kind) => values[kind].includes(id)))
+        for (const { materialRef } of labels.provenance?.support ?? [])
+          if (!materialRef.startsWith('property:')) material.add(materialRef);
+    }
+    const manager =
+      values.manager.find((id) => id === base.manager) ??
+      values.manager[0] ??
+      null;
+    return {
+      ...base,
+      selfMaterial: [
+        bindingMaterial,
+        ...(base.self
+          ? (this.visiblePerson(db, base.self)?.material ?? [])
+          : []),
+      ],
+      manager,
+      team: values.team,
+      vips: values.vip,
+      material: [...material],
+    };
+  }
+
+  relationshipAccounts(db: ReadDatabase, id: string): RecordIdentity[] {
+    const view = visibleView(db, id);
+    return view
+      ? viewAccounts(db, view).map(({ sourceId, identifier }) => ({
+          sourceId,
+          identifier,
+        }))
+      : [];
+  }
+
   /** A current, permission-checked view identity for an author in another concept. */
   visibleAuthor(db: ReadDatabase, ref: RecordIdentity, viewer: string) {
     const binding = readSlackSource(db);
@@ -902,6 +1025,7 @@ export class Participants {
     if (!identity) return;
     return {
       id,
+      kind: identity.kind,
       name:
         identity.name?.name ?? identity.name?.handle ?? 'Unknown participant',
       material: [

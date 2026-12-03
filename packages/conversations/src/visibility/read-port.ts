@@ -5,6 +5,7 @@ import {
   slackAccessOpen,
   slackHistoryRuns,
   sourceMessages,
+  sourcePlaces,
   sourcePlaceAccess,
 } from '@accomplice/sources';
 import { PropertyAccessError, type Properties } from '@accomplice/properties';
@@ -86,6 +87,7 @@ function readableMessages(db: ReadDatabase, binding: ConversationBinding) {
       missing: sourceMessages.originalMissing,
       text: sourceMessages.text,
       placeId: sourceMessages.placeId,
+      mentions: sourceMessages.mentions,
     })
     .from(members)
     .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
@@ -185,4 +187,58 @@ export function captureConversationPermission(
     if (parent) edges.push(capture(parent));
   }
   return edges;
+}
+
+/** Current channel identity and permission, never an opaque place alias. */
+export function currentConversationPlace(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  identifier: string,
+  key: 'native' | 'opaque' = 'native',
+) {
+  return db
+    .select({
+      id: sourcePlaces.id,
+      kind: sourcePlaces.type,
+      identifier: sourcePlaces.identifier,
+    })
+    .from(sourcePlaces)
+    .innerJoin(
+      sourcePlaceAccess,
+      and(
+        eq(sourcePlaceAccess.sourceId, sourcePlaces.sourceId),
+        eq(sourcePlaceAccess.place, sourcePlaces.identifier),
+        eq(sourcePlaceAccess.viewer, binding.viewer),
+        eq(sourcePlaceAccess.visible, true),
+      ),
+    )
+    .where(
+      and(
+        eq(sourcePlaces.sourceId, binding.sourceId),
+        eq(
+          key === 'native' ? sourcePlaces.identifier : sourcePlaces.id,
+          identifier,
+        ),
+        eq(sourcePlaces.removed, false),
+      ),
+    )
+    .get();
+}
+
+/** A live invalidation has no body, but its row identity still needs a visible placement. */
+export function hasCurrentConversationMessage(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  address: string,
+) {
+  return !!readableMessages(db, binding)
+    .where(
+      and(
+        eq(members.viewer, binding.viewer),
+        eq(sourceMessages.sourceId, binding.sourceId),
+        eq(members.address, address),
+        eq(sourceMessages.deleted, false),
+      ),
+    )
+    .get();
 }

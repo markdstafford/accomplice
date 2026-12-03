@@ -34,6 +34,7 @@ import {
   TopicError,
   defineTopicProperties,
   semanticsMaterial,
+  topicMaterial,
   type Edit,
   type Fields,
   type PersonLookup,
@@ -146,6 +147,7 @@ export interface TopicOptions {
     | { kind: 'result'; value: Judgments; provenance: ModelDetails }
   >;
   embeddings?: Embeddings;
+  onMembershipChanged?: (tx: DatabaseTransaction, address: string) => void;
 }
 
 export class Topics implements ConversationProjectionObserver {
@@ -168,7 +170,11 @@ export class Topics implements ConversationProjectionObserver {
     this.viewer = options.viewer;
     defineTopicProperties(properties);
     this.catalog = new TopicCatalog(properties, options.person);
-    this.membership = new Membership(properties, this.catalog);
+    this.membership = new Membership(
+      properties,
+      this.catalog,
+      options.onMembershipChanged,
+    );
     registerTopicReads(properties, this.catalog, this.membership, this.viewer);
     if (options.embeddings)
       this.vectors = new TopicVectors(
@@ -663,6 +669,88 @@ export class Topics implements ConversationProjectionObserver {
     return this.membership.forRow(tx.db, viewer, address, live);
   }
 
+  /** Authorized personal topic inputs and the material behind membership. */
+  attentionInputs(tx: DatabaseTransaction, address: string) {
+    const live = binding(tx.db);
+    const item = { itemKind: 'conversation', itemId: 'r-' + address };
+    const admitted = this.properties.readValue(tx, item, 'topics');
+    if (!live || admitted.state === 'pending')
+      return { values: null, material: [], revision: 0 };
+    const viewer = this.viewer;
+    const material = new Set<string>();
+    const candidates = this.#candidates(tx.db, viewer);
+    const evaluation = tx.db
+      .select()
+      .from(evaluations)
+      .where(
+        and(eq(evaluations.viewer, viewer), eq(evaluations.address, address)),
+      )
+      .get();
+    const current = rowAt(tx.db, live, address);
+    const complete =
+      !candidates.length ||
+      (evaluation?.born === current?.born &&
+        evaluation?.roster === topicRoster(candidates));
+    for (const candidate of candidates)
+      material.add(topicMaterial(candidate.topicId));
+    const basisRows = tx.db
+      .select()
+      .from(bases)
+      .where(and(eq(bases.viewer, viewer), eq(bases.address, address)))
+      .all();
+    for (const row of basisRows) {
+      if (
+        this.properties.materialSnapshotAccessible(tx.db, row.support, {
+          lastKnown: true,
+        }) &&
+        this.properties.materialSnapshotCurrent(tx.db, row.support)
+      )
+        for (const edge of row.support) material.add(edge.materialRef);
+    }
+    const values = this.membership
+      .forRow(tx.db, viewer, address, live)
+      .flatMap((membership) => {
+        const topic = this.catalog.find(tx.db, viewer, membership.topicId);
+        if (!topic) return [];
+        material.add(topicMaterial(topic.topicId));
+        const labels = membership.relationship;
+        const relationship = labels.includes('owner')
+          ? ('owner' as const)
+          : labels.includes('contributor')
+            ? ('contributor' as const)
+            : labels.includes('following')
+              ? ('follower' as const)
+              : null;
+        return [
+          {
+            id: topic.topicId,
+            name: topic.name,
+            description: topic.description,
+            relationship,
+            weight: membership.effectiveWeight,
+          },
+        ];
+      });
+    const revision = Number.parseInt(
+      createHash('sha256')
+        .update(
+          JSON.stringify([
+            complete,
+            topicRoster(candidates),
+            values.map(({ id, weight, relationship }) => [
+              id,
+              weight,
+              relationship,
+            ]),
+          ]),
+        )
+        .digest('hex')
+        .slice(0, 12),
+      16,
+    );
+    return { values, material: [...material], revision, complete };
+  }
+
   list(tx: DatabaseTransaction, after: string, limit: number) {
     return this.catalog
       .list(tx.db, this.viewer, after, limit)
@@ -689,6 +777,16 @@ export class Topics implements ConversationProjectionObserver {
 
   #evaluated(tx: DatabaseTransaction, address: string, evaluated: Evaluation) {
     const { born, roster, fingerprint } = evaluated;
+    const previous = tx.db
+      .select()
+      .from(evaluations)
+      .where(
+        and(
+          eq(evaluations.viewer, this.viewer),
+          eq(evaluations.address, address),
+        ),
+      )
+      .get();
     const row = { viewer: this.viewer, address, born, roster, fingerprint };
     tx.db
       .insert(evaluations)
@@ -698,6 +796,9 @@ export class Topics implements ConversationProjectionObserver {
         set: row,
       })
       .run();
+    // An admitted empty topic set can become known without a membership event.
+    if (previous?.born !== born || previous.roster !== roster)
+      this.options.onMembershipChanged?.(tx, address);
   }
 
   #candidates(db: ReadDatabase, view: string) {

@@ -23,7 +23,7 @@
 | `packages/conversations` | `@accomplice/conversations` | `scope:service`, `layer:concept`, `concept:conversations` | Conversation formation and membership. |
 | `packages/lifecycle` | `@accomplice/lifecycle` | `scope:service`, `layer:concept`, `concept:lifecycle` | Conversation outcome, state, and fidelity. |
 | `packages/topics` | `@accomplice/topics` | `scope:service`, `layer:concept`, `concept:topics` | Topic ownership and assignment. |
-| `packages/attention` | `@accomplice/attention` | `scope:service`, `layer:concept`, `concept:attention` | Personal conversation asks; attention and importance policy are separate. |
+| `packages/attention` | `@accomplice/attention` | `scope:service`, `layer:concept`, `concept:attention` | Personal conversation asks, attention and importance policy, why, and To do. |
 | `packages/views` | `@accomplice/views` | `scope:service`, `layer:concept`, `concept:views` | View definitions and results. |
 | `tools/boundary-check` | `boundary-check` | `type:tool` | Non-shipping lint policy conformance tests. |
 | `tools/service` | `service` | `type:tool` | Development launch-agent targets and unsigned arm64 service bundle. |
@@ -643,3 +643,39 @@ job and foreground replay reconcile generated work from that suffix. The separat
   `sources/sources.int.test.ts`. The walkthroughs distinguish a liveness-only replay from an
   authoritative source change and use provider barriers for late delete and split results.
   Run each with its project's normal Nx test target.
+
+## Attention judgments and To do
+
+- `packages/attention/src/policy/` owns the versioned default rule table, pure formal predicates,
+  scoped combination and canonical why, and the validated matrix recipe on AI's `attention` route.
+  `signals/assemble.ts` joins the authorized message/placement read port, #18 admitted asks, Topics
+  membership and Lifecycle activity; `profile/places.ts` owns viewer-local important channels.
+  Participants resolves effective manager, team and VIP labels. The pure mention filter in
+  `signals/assemble.ts` takes only user mentions of accounts on the current source.
+- `policy/policy.test.ts` pins the 14 shipped policy rows and the recorded walkthroughs;
+  `policy/formal/index.test.ts` checks exact predicate evidence, including activity-only
+  introductions and bot notices in placements with passive humans. The roster in
+  `test/fixtures/walkthroughs.ts` is fixture metadata, not an item actor signal.
+  `policy/combine.test.ts` permutes generated rules, signals, and evidence while keeping the
+  canonical policy order fixed for headline and why comparisons.
+- `judgments.ts` owns the writer observer, `attention.judge`, the background sweep, and
+  `attention.unstructured`. The `.background` variants carry sweep, import, and derived inputs;
+  reply-check transitions use the live judge. A topic-view withdrawal is not an Attention
+  withdrawal, and edited witnesses scrub stale why without discarding paid decisions.
+  Credential probe failures park dispatch without advancing the policy route generation.
+  Background judgments do not get a job per row at the trigger: `#queue` records the row in
+  `attention_judge_backlog` (migration 0024) and `attention.judge.drain` queues eight at a
+  time. A lost input queues background work too, never the live judge. A withdrawal entry
+  carries `withdrawal` but not `requiresResnapshot`, which is global to every view.
+  Migration 0023 holds viewer policy assignments, judgments, model
+  results, their reverse support, and a durable route/version sweep cursor. The judgment row backs
+  rule-origin personal Properties reads. `effective.ts` is the future correction/suppression seam;
+  `todo.ts` selects effective input and uses the admitted ask rank/oldest date.
+- The service worker supplies the upstream ports and broker. `attention-http.ts` checks the
+  writer's log head and source under the publication permit. `attention-live.ts` projects
+  identifier-only detail invalidations, with no additional subscribed view. Contract and SDK own
+  the three read routes; there is no policy/profile write endpoint.
+- `evaluation.ts` normalizes labels and summarizes disagreement; `evaluation-model.ts` validates
+  and caches local recipe decisions by semantic input and route version. The local script and
+  service's read-only evaluation transport are not part of service startup. See
+  [attention policy decisions](../decisions/attention-judgment-policy.md).

@@ -25,7 +25,11 @@ import {
   type JobContext,
   type Jobs,
 } from '@accomplice/jobs';
-import type { ApplicationDatabase, ReadDatabase } from '@accomplice/store';
+import type {
+  ApplicationDatabase,
+  DatabaseTransaction,
+  ReadDatabase,
+} from '@accomplice/store';
 import { z } from 'zod';
 
 type Job = JobContext['job'];
@@ -64,6 +68,7 @@ export type BeginCall = { request: DispatchIdentity; observed: Observed };
 type Unusable =
   | { status: 'withdrawn'; missing?: Missing }
   | { status: 'recheck' }
+  | { status: 'credential-unavailable' }
   | { status: 'restricted' }
   | { status: 'blocked'; reason: string }
   | { status: 'stopped' };
@@ -119,6 +124,7 @@ export class AiDispatchWriter {
   constructor(
     private readonly database: ApplicationDatabase,
     private readonly jobs: Jobs,
+    private readonly readinessChanged?: (tx: DatabaseTransaction) => void,
   ) {}
   async dispatch(
     request: CallRequest,
@@ -198,10 +204,12 @@ export class AiDispatchWriter {
           id: target.credential.id,
           version: target.credential.version,
         };
-        if (!resolution.pinned && missing)
+        if (!resolution.pinned && missing) {
           reconcileMissing(tx, missing.id, missing.version, now, (task) =>
             this.jobs.unblock(tx, blockedRoute(task)),
           );
+          this.readinessChanged?.(tx);
+        }
         return { status: 'withdrawn', ...(missing && { missing }) };
       }
       pinExecution(tx.db, request.job, request.task, revision.id, now);
@@ -229,6 +237,7 @@ export class AiJobs {
     private readonly jobs: Jobs,
     private readonly call: CallPort,
     private readonly dispatch: AiDispatchWriter,
+    private readonly readinessChanged?: (tx: DatabaseTransaction) => void,
   ) {}
 
   generateStructured<T>(
@@ -388,6 +397,7 @@ export class AiJobs {
                 },
                 (current) => this.jobs.unblock(tx, blockedRoute(current)),
               );
+            this.readinessChanged?.(tx);
           }
         });
         if (result.status === 'failure') {
@@ -401,6 +411,8 @@ export class AiJobs {
         rechecks++;
         continue;
       }
+      if (response.status === 'credential-unavailable')
+        return { kind: 'deferred', until: Date.now() + 1_000 } as const;
       if (response.status === 'blocked')
         return { kind: 'blocked', reason: response.reason } as const;
       if (response.status === 'stopped') throw new Error('AI claim stopped');
@@ -435,6 +447,7 @@ export class AiJobs {
                 Date.now(),
                 (current) => this.jobs.unblock(tx, blockedRoute(current)),
               );
+              this.readinessChanged?.(tx);
             }
             tx.recordChange({
               kind: 'ai.job.handoff',

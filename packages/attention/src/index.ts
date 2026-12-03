@@ -2,3 +2,20 @@ export const packageName = '@accomplice/attention';
 export { Attention, type AttentionOptions } from './asks/coordinator.js';
 export type { AskProfile } from './asks/inputs.js';
 export { asksTiming } from './tuning.js';
+
+export { AttentionJudgments, type JudgmentOptions } from './judgments.js';
+export { defaultPolicy } from './policy/default-policy.js';
+export { contributorKind } from './signals/assemble.js';
+export { judgmentTiming } from './tuning.js';
+export {
+  adaptReview,
+  evaluateDefaults,
+  type ReviewCase,
+  type EvaluatedCase,
+} from './evaluation.js';
+export {
+  evaluateCase,
+  evaluationCacheValue,
+  type EvaluationCall,
+} from './evaluation-model.js';
+export type { ItemSignals, SignalTopic } from './signals/types.js';

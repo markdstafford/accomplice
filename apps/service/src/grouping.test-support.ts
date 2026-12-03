@@ -94,17 +94,33 @@ export type TopicTurn = {
   messageIds: string[];
 };
 
+export type PolicyTurn = {
+  rules: { id: string; askIds: (string | null)[] }[];
+  asks: { id: string; need: string }[] | null;
+  messages: ShownMessage[];
+};
+
 export function groupingTransport(
   decide: (turn: ModelTurn) => unknown | Promise<unknown>,
   vector?: (text: string) => number[],
   outcome?: (turn: OutcomeTurn) => unknown | Promise<unknown>,
   asks?: (turn: AskTurn) => unknown | Promise<unknown>,
   topics?: (turn: TopicTurn) => unknown | Promise<unknown>,
+  attention?: (turn: PolicyTurn) => unknown | Promise<unknown>,
 ): AiFetch {
   return async (request, init) => {
     const url = new URL(
       request instanceof Request ? request.url : String(request),
     );
+    if (url.pathname.endsWith('/models'))
+      return Response.json({
+        object: 'list',
+        data: [
+          { id: 'scripted-model', capabilities: { chat: true } },
+          { id: 'scripted-vectors', capabilities: { embeddings: true } },
+        ],
+        has_more: false,
+      });
     const body = JSON.parse(String(init?.body)) as {
       input: string[];
       messages: { role: string; content: string }[];
@@ -138,6 +154,23 @@ export function groupingTransport(
           ? await asks(JSON.parse(prompt.split('\n').at(-1)!))
           : { outstanding: [], handled: [] },
       );
+    if (prompt.startsWith('Assess these attention rules')) {
+      const turn = JSON.parse(prompt.split('\n').at(-1)!) as PolicyTurn;
+      return reply(
+        attention
+          ? await attention(turn)
+          : {
+              decisions: turn.rules.flatMap(({ id, askIds }) =>
+                askIds.map((askId) => ({
+                  ruleId: id,
+                  askId,
+                  matched: false,
+                  messageIds: [],
+                })),
+              ),
+            },
+      );
+    }
     if (topics && prompt.startsWith('Judge whether the conversation'))
       return reply(await topics(JSON.parse(prompt.split('\n').at(-1)!)));
     if (prompt.startsWith('Evaluate the latest evidence'))

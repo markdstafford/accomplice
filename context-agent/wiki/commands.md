@@ -36,7 +36,9 @@ service backend tests (including `plutil -lint` and service integration) only wh
 Mac checks or the packaged smoke is selected. A workflow edit is an Nx shared input and
 selects every project. The initial push with no previous main commit runs Rust checks directly.
 
-Packaging is always selected on main. On PRs its own changed-file filter
+Packaging does not run on pushes to main, which would repeat the PR's run. It runs
+nightly (10:00 UTC) and on manual dispatch, where CI checks everything as on a bootstrap
+push, to catch drift such as a new runner image. On PRs its own changed-file filter
 (`tools/mac/package-selected.mjs`) selects packaging tools, the native Mac project,
 native sources and dependency manifests, raw migrations, the toolchain and lockfiles,
 or the workflow itself; ordinary product-only changes skip it. Hosted Rust checks

@@ -4,6 +4,10 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The packaged Mac app builds nightly rather than on every merge.
+  schedule:
+    - cron: '0 10 * * *'
+  workflow_dispatch:
 
 permissions:
   actions: read
@@ -59,6 +63,10 @@ jobs:
             git rev-parse --verify "$PR_BASE^{commit}"
             git rev-parse --verify "$PR_HEAD^{commit}"
             base=$(git merge-base "$PR_BASE" "$PR_HEAD")
+          elif [[ "$GITHUB_EVENT_NAME" != push ]]; then
+            echo 'Nightly or manual run; checking everything.'
+            echo 'bootstrap=true' >> "$GITHUB_OUTPUT"
+            exit 0
           elif [[ "$PUSH_BEFORE" =~ ^0+$ ]]; then
             echo 'No previous main commit; this is a bootstrap push.'
             echo 'bootstrap=true' >> "$GITHUB_OUTPUT"
@@ -128,7 +136,7 @@ jobs:
           fi
 
       - name: Common checks on main
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         run: |
           pnpm nx run-many -t build lint typecheck
           pnpm nx run-many -t test -c unit --parallel=1
@@ -141,7 +149,7 @@ jobs:
         run: pnpm nx affected -t test -c integration --parallel=1 --skip-nx-cache
 
       - name: Integration tests on main
-        if: github.event_name == 'push'
+        if: github.event_name != 'pull_request'
         run: pnpm nx run-many -t test -c integration --parallel=1 --skip-nx-cache
 
   native:
@@ -188,7 +196,7 @@ jobs:
               selected=$(node tools/project-selected.mjs @accomplice/mac <<< "$projects")
               # Main always proves the service on macOS; pull requests only
               # when the service or something it depends on changed.
-              if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+              if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
                 service=true
               fi
               echo "Service checks: $service. Rust checks: $selected."
@@ -201,6 +209,9 @@ jobs:
             # packaging to this PR's changed files instead.
             package_base=$(git merge-base "$PR_BASE" "$NX_HEAD")
             package=$(node tools/mac/package-selected.mjs "$package_base" "$NX_HEAD")
+          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            # Main pushes repeat the PR's run; the nightly build covers drift.
+            package=false
           fi
           echo "Packaged smoke: $package."
           echo "service=$service" >> "$GITHUB_OUTPUT"

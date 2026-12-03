@@ -283,6 +283,8 @@ export function Splitter({
   max,
   value,
   onResize,
+  onResizeEnd,
+  onCancel,
   onReset,
   onDragging,
   edge = 'end',
@@ -295,6 +297,8 @@ export function Splitter({
   max: number;
   value: number;
   onResize: (width: number) => void;
+  onResizeEnd?: ((width: number) => void) | undefined;
+  onCancel?: (() => void) | undefined;
   onReset: () => void;
   onDragging?: (
     dragging: boolean,
@@ -311,6 +315,9 @@ export function Splitter({
     x: number;
     width: number;
   }>(null);
+  const lastKeyWidth = useRef<number | undefined>(undefined);
+  const latest = useRef({ onCancel, onResizeEnd });
+  latest.current = { onCancel, onResizeEnd };
   const dragging = useRef(onDragging);
   dragging.current = onDragging;
   function end(event?: { clientX: number; clientY: number }) {
@@ -320,11 +327,27 @@ export function Splitter({
     if (held.node.hasPointerCapture?.(held.pointer))
       held.node.releasePointerCapture(held.pointer);
     dragging.current?.(false, event);
+    if (event && event.clientX !== held.x)
+      latest.current.onResizeEnd?.(
+        clampWidth(held.width + direction * (event.clientX - held.x), min, max),
+      );
+    else latest.current.onCancel?.();
   }
-  useLayoutEffect(() => () => end(), [mode]);
+  useLayoutEffect(
+    () => () => {
+      end();
+      if (lastKeyWidth.current !== undefined) {
+        lastKeyWidth.current = undefined;
+        latest.current.onCancel?.();
+      }
+    },
+    [mode],
+  );
   const direction = edge === 'end' ? 1 : -1;
-  function resize(width: number) {
-    onResize(clampWidth(width, min, max));
+  function resize(width: number, keyboard = false) {
+    const next = clampWidth(width, min, max);
+    if (keyboard) lastKeyWidth.current = next;
+    onResize(next);
   }
   return (
     <div
@@ -367,21 +390,36 @@ export function Splitter({
         if (event.pointerId === drag.current?.pointer) end();
       }}
       onDoubleClick={onReset}
+      onBlur={() => {
+        if (lastKeyWidth.current === undefined) return;
+        lastKeyWidth.current = undefined;
+        latest.current.onCancel?.();
+      }}
+      onKeyUp={(event) => {
+        if (
+          !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key) ||
+          lastKeyWidth.current === undefined
+        )
+          return;
+        const next = lastKeyWidth.current;
+        lastKeyWidth.current = undefined;
+        latest.current.onResizeEnd?.(next);
+      }}
       onKeyDown={(event) => {
         if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)
           return;
         switch (event.key) {
           case 'ArrowLeft':
-            resize(value - direction * 8);
+            resize((lastKeyWidth.current ?? value) - direction * 8, true);
             break;
           case 'ArrowRight':
-            resize(value + direction * 8);
+            resize((lastKeyWidth.current ?? value) + direction * 8, true);
             break;
           case 'Home':
-            resize(min);
+            resize(min, true);
             break;
           case 'End':
-            resize(max);
+            resize(max, true);
             break;
           case 'Enter':
             onReset();

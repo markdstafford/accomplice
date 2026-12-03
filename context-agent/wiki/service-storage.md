@@ -76,6 +76,20 @@
   removes a durable Keychain binding. A restored database without its slots
   needs credentials re-entered.
 
+## Live view storage
+
+Migration 0026 stores three owner-scoped definitions in `views`, distinct row
+placements and unread bits in `view_membership`, and view readiness and revisions
+in `view_projection_state`. `view_dirty_refs` stores the durable coalescing input
+and whether the change included an open. These tables contain no source text or
+evidence. The production owner ID identifies the local installation.
+
+View settings use the installation-scoped action receipt. A sort or property
+edit makes the affected view unready until reconciliation writes the new
+projection. An edit of preview width alone changes only the definition, receipt
+and a settings log entry. The value is a fraction of usable side-by-side width,
+not a clamped pixel width. Seed inserts never replace a prior definition.
+
 ## Shortcut preferences
 
 Both writer compositions register the same strict `ui.shortcuts` value. The existing config route

@@ -130,13 +130,17 @@ type MenuContentsProps =
 
 type MenuProps = MenuContentsProps & { label: string; trigger: ReactElement };
 
+type SelectionMark = { selectionMark?: 'check' | 'current' };
+
 function MenuContents({
   primitive: Primitive,
   items,
   options,
   value,
   onValueChange,
-}: MenuContentsProps & { primitive: typeof Dropdown | typeof Context }) {
+  selectionMark = 'check',
+}: MenuContentsProps &
+  SelectionMark & { primitive: typeof Dropdown | typeof Context }) {
   return (
     <>
       {items?.map((item) =>
@@ -158,19 +162,24 @@ function MenuContents({
       )}
       {options && (
         <Primitive.RadioGroup value={value} onValueChange={onValueChange}>
-          {options.map(({ value, label, hint, disabled }) => (
+          {options.map(({ value: option, label, hint, disabled }) => (
             <Primitive.RadioItem
-              key={value}
-              value={value}
+              key={option}
+              value={option}
               textValue={label}
               disabled={disabled}
               className="ac-ui-option"
+              data-current={
+                (selectionMark === 'current' && option === value) || undefined
+              }
             >
-              <span className="ac-ui-option-mark">
-                <Primitive.ItemIndicator>
-                  <Icon icon={Check} />
-                </Primitive.ItemIndicator>
-              </span>
+              {selectionMark === 'check' && (
+                <span className="ac-ui-option-mark">
+                  <Primitive.ItemIndicator>
+                    <Icon icon={Check} />
+                  </Primitive.ItemIndicator>
+                </span>
+              )}
               <span>{label}</span>
               {hint && <Keys hint={hint} />}
             </Primitive.RadioItem>
@@ -181,7 +190,11 @@ function MenuContents({
   );
 }
 
-export function Menu({ trigger, label, ...contents }: MenuProps) {
+export function Menu({
+  trigger,
+  label,
+  ...contents
+}: MenuProps & SelectionMark) {
   const target = useOverlayTarget();
   return (
     <Dropdown.Root>
@@ -203,7 +216,12 @@ export function Menu({ trigger, label, ...contents }: MenuProps) {
   );
 }
 
-export function ContextMenu({ label, trigger, ...contents }: MenuProps) {
+export function ContextMenu({
+  label,
+  trigger,
+  returnFocus,
+  ...contents
+}: MenuProps & { returnFocus?: () => void }) {
   const target = useOverlayTarget();
   const origin = useRef<HTMLElement>(null);
   const [open, setOpen] = useState(false);
@@ -249,7 +267,8 @@ export function ContextMenu({ label, trigger, ...contents }: MenuProps) {
             onCloseAutoFocus={(event) => {
               if (origin.current?.isConnected) {
                 event.preventDefault();
-                origin.current.focus({ preventScroll: true });
+                if (returnFocus) returnFocus();
+                else origin.current.focus({ preventScroll: true });
               }
             }}
           >

@@ -75,26 +75,26 @@ export const shortcutCatalog = {
   viewSettings: {
     label: 'View settings',
     group: 'Navigate',
-    scope: 'planned',
+    scope: 'shell',
     defaults: single('.'),
     sequences: true,
   },
   done: {
     label: 'Done',
     group: 'Item actions',
-    scope: 'planned',
+    scope: 'list',
     defaults: single('e'),
   },
   mute: {
     label: 'Mute',
     group: 'Item actions',
-    scope: 'planned',
+    scope: 'list',
     defaults: single('m'),
   },
   openInSource: {
     label: 'Open in source',
     group: 'Item actions',
-    scope: 'planned',
+    scope: 'list',
     defaults: single('v'),
   },
   askAboutThis: {
@@ -112,7 +112,7 @@ export const shortcutCatalog = {
   undo: {
     label: 'Undo',
     group: 'Item actions',
-    scope: 'planned',
+    scope: 'shell',
     defaults: single('z', 'Meta'),
   },
   snooze: {

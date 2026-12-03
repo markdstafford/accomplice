@@ -1,6 +1,11 @@
 export const packageName = '@accomplice/topics';
 export { Topics, type TopicOptions } from './topics.js';
-export { TopicError, type Edit } from './catalog.js';
+export {
+  TopicError,
+  conversationTopicProperty,
+  topicMaterial,
+  type Edit,
+} from './catalog.js';
 export { assignmentTuning } from './tuning.js';
 export { computedWeight, weights } from './weight.js';
 export {

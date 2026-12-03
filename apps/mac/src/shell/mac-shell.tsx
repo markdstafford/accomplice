@@ -6,7 +6,12 @@ import {
   type RefObject,
 } from 'react';
 import {
+  ActionFailure,
   Button,
+  Chip,
+  KeyCap,
+  Menu,
+  ViewChips,
   clampWidth,
   Icon,
   IconButton,
@@ -28,9 +33,15 @@ import {
   type RowMotionPlayback,
 } from '@accomplice/ui';
 import type { ConnectionState } from '../connection/controller.js';
+import { ViewSettings } from '../live/view-settings.js';
 import { ScratchList } from '../live/scratch-list.js';
 import type { ViewPresentation } from '../live/use-live-view.js';
-import { shortcutAction, type ShortcutOverrides } from '@accomplice/contract';
+import {
+  defaultPreviewWidth,
+  shortcutAction,
+  type ShortcutOverrides,
+  type ViewPatch,
+} from '@accomplice/contract';
 import type { Commands } from '../keyboard/dispatch.js';
 import { controlHint } from '../keyboard/hints.js';
 import { shellActions } from './actions.js';
@@ -43,6 +54,9 @@ const geometry = shellGeometry;
 export function MacShell({
   connection,
   view,
+  selectView,
+  viewIdentity,
+  openSource,
   motion,
   motionPreferenceKey,
   reduced,
@@ -64,6 +78,9 @@ export function MacShell({
 }: {
   connection: ConnectionState;
   view: ViewPresentation;
+  selectView?: (id: string) => void;
+  viewIdentity?: string;
+  openSource?: ((url: string) => Promise<void>) | undefined;
   motion: RowMotionPlayback;
   motionPreferenceKey: string;
   reduced: boolean;
@@ -86,6 +103,67 @@ export function MacShell({
   const width = useShellWidth();
   const stacked = width <= geometry.stackAt;
   const state = contentState(connection, view);
+  const directory =
+    view.status === 'live' ? view.projection.directory?.views : undefined;
+  const preset =
+    view.status === 'live'
+      ? directory?.find((p) => p.definition.id === view.viewId)
+      : undefined;
+  const viewToken = preset?.definition.id;
+  const [viewMenu, setViewMenu] = useState(false);
+  const [browse, setBrowse] = useState(false);
+  const [draft, setDraft] = useState<{ id: string; share: number }>();
+  const [saveFailure, setSaveFailure] = useState<{
+    id: string;
+    patch: ViewPatch;
+  }>();
+  const [savingSettings, setSavingSettings] = useState<string>();
+  const savedSession = useRef(connection.session);
+  const activeView = useRef(viewToken);
+  const saving = useRef(new Map<string, { nextWidth?: ViewPatch }>());
+  savedSession.current = connection.session;
+  activeView.current = viewToken;
+  useLayoutEffect(() => {
+    setDraft(undefined);
+    setViewMenu(false);
+    setSaveFailure(undefined);
+  }, [viewToken, connection.session?.id]);
+  function patch(patch: ViewPatch) {
+    const session = connection.session;
+    if (!session || !viewToken) return;
+    const key = session.id + ':' + viewToken;
+    const inFlight = saving.current.get(key);
+    if (inFlight) {
+      if (patch.previewWidth !== undefined) inFlight.nextWidth = patch;
+      return;
+    }
+    const queue: { nextWidth?: ViewPatch } = {};
+    saving.current.set(key, queue);
+    setSavingSettings(viewToken);
+    const save = async () => {
+      let intent: ViewPatch | undefined = patch;
+      while (intent && savedSession.current === session) {
+        const current = () =>
+          savedSession.current === session && activeView.current === viewToken;
+        if (current()) setSaveFailure(undefined);
+        try {
+          await session.client.patchView({
+            params: { viewId: viewToken },
+            body: intent,
+          });
+        } catch {
+          if (current()) setSaveFailure({ id: viewToken, patch: intent });
+        }
+        intent = queue.nextWidth;
+        delete queue.nextWidth;
+      }
+      saving.current.delete(key);
+      if (savedSession.current === session)
+        setSavingSettings((id) => (id === viewToken ? undefined : id));
+    };
+    void save();
+  }
+  const itemCommands = useRef<Commands>({});
   const serviceDown =
     state.kind === 'notice' || (state.kind === 'error' && state.serviceDown);
   const showWarning = !settingsActive && !serviceDown && !!warning;
@@ -113,13 +191,31 @@ export function MacShell({
     focusContent,
     modal: settingsActive,
     popoverOpen: showWarning && warningOpen,
+    live: !!preset,
+    selected: preset?.key,
+    onTodo: () => {
+      setBrowse(false);
+      if (directory?.[0]) selectView?.(directory[0].definition.id);
+    },
+    onBrowse: () => {
+      setBrowse(true);
+      const all = directory?.find((entry) => entry.key === 'all');
+      if (!browse && all) selectView?.(all.definition.id);
+    },
   });
   const inPlace = views.mode === 'in-place';
   const contentWidth = width - (inPlace ? views.columnWidth : 0);
+  const chipLimit =
+    contentWidth > 900 ? (directory?.length ?? 0) : contentWidth > 680 ? 1 : 0;
   const usable = contentWidth - geometry.paneGap - geometry.previewMargin;
   const previewMax = Math.max(geometry.paneMin, usable - geometry.paneMin);
   const previewWidth = clampWidth(
-    usable * previewShare,
+    usable *
+      (draft && draft.id === viewToken
+        ? draft.share
+        : preset
+          ? (preset.definition.previewWidth ?? defaultPreviewWidth)
+          : previewShare),
     geometry.paneMin,
     previewMax,
   );
@@ -147,6 +243,24 @@ export function MacShell({
         available: listAvailable,
         run: () => movement.current?.(-1),
         repeats: true,
+      },
+      ...Object.fromEntries(
+        (['done', 'mute', 'openInSource', 'undo'] as const).map((id) => [
+          id,
+          {
+            available: () =>
+              shellAvailable &&
+              (id === 'undo' ||
+                list.current === document.activeElement ||
+                preview.current?.contains(document.activeElement)) &&
+              !!itemCommands.current[id]?.available(),
+            run: () => itemCommands.current[id]?.run(),
+          },
+        ]),
+      ),
+      viewSettings: {
+        available: () => shellAvailable && !!preset,
+        run: () => setViewMenu(true),
       },
       toggleViews: { available: () => shellAvailable, run: views.toggle },
       togglePreview: { available: () => shellAvailable, run: togglePreview },
@@ -241,10 +355,57 @@ export function MacShell({
           title={
             <>
               <h1 ref={heading} tabIndex={-1}>
-                {view.status === 'live' ? 'Scratch view' : 'Accomplice'}
+                {preset
+                  ? browse
+                    ? 'Conversations'
+                    : preset.definition.name
+                  : view.status === 'live' && view.viewId === 'scratch'
+                    ? 'Scratch view'
+                    : 'Accomplice'}
               </h1>
-              {!stacked &&
+              {browse && directory && (
+                <ViewChips>
+                  {directory.slice(0, chipLimit).map((entry) => (
+                    <Chip
+                      key={entry.key}
+                      active={preset?.key === entry.key}
+                      onActivate={() => selectView?.(entry.definition.id)}
+                    >
+                      {entry.definition.name}
+                      {entry.counts.unread > 0 && (
+                        <KeyCap>{String(entry.counts.unread)}</KeyCap>
+                      )}
+                    </Chip>
+                  ))}
+                  {chipLimit < directory.length && (
+                    <Menu
+                      label="All views"
+                      selectionMark="current"
+                      trigger={
+                        <Button variant="ghost">
+                          {directory.length - chipLimit} more…
+                        </Button>
+                      }
+                      options={directory.map((entry) => ({
+                        value: entry.definition.id,
+                        label: entry.definition.name,
+                      }))}
+                      value={viewToken ?? ''}
+                      onValueChange={(id) => selectView?.(id)}
+                    />
+                  )}
+                </ViewChips>
+              )}
+              {!browse && preset && !stacked && (
+                <ShellCount
+                  unread={preset.counts.unread}
+                  total={preset.counts.total}
+                />
+              )}
+              {!preset &&
+                !stacked &&
                 view.status === 'live' &&
+                view.viewId === 'scratch' &&
                 view.projection.count !== null && (
                   <ShellCount total={view.projection.count} />
                 )}
@@ -284,12 +445,36 @@ export function MacShell({
                   </Popover>
                 </ShellIndicator>
               )}
-              <IconButton
-                label="View settings"
-                icon={shellIcons.viewSettings}
-                variant="ghost"
-                disabled
-              />
+              {preset && shellAvailable ? (
+                <ViewSettings
+                  key={preset.definition.id}
+                  preset={preset}
+                  save={patch}
+                  retry={
+                    saveFailure && saveFailure.id === viewToken
+                      ? () => patch(saveFailure.patch)
+                      : undefined
+                  }
+                  saving={savingSettings === viewToken}
+                  open={viewMenu}
+                  setOpen={setViewMenu}
+                  trigger={
+                    <IconButton
+                      label="View settings"
+                      icon={shellIcons.viewSettings}
+                      variant="ghost"
+                      {...controlHint(shortcuts, 'viewSettings')}
+                    />
+                  }
+                />
+              ) : (
+                <IconButton
+                  label="View settings"
+                  icon={shellIcons.viewSettings}
+                  variant="ghost"
+                  disabled
+                />
+              )}
               {!settingsActive && (
                 <IconButton
                   {...shellActions.appSettings}
@@ -324,8 +509,19 @@ export function MacShell({
               }}
             />
           )}
+          {saveFailure && saveFailure.id === viewToken && !viewMenu && (
+            <ActionFailure
+              action="save view settings"
+              retry={() => patch(saveFailure.patch)}
+            />
+          )}
           <ScratchList
-            key={connection.session?.id}
+            key={`${connection.session?.id}:${viewIdentity ?? ''}`}
+            session={connection.session}
+            previewShown={previewShown}
+            openSource={openSource}
+            actionCommands={itemCommands}
+            refresh={retry}
             view={view}
             list={list}
             movement={movement}
@@ -338,14 +534,14 @@ export function MacShell({
               if (!settingsActive && !activeModal())
                 focusAvailable(heading.current);
             }}
-            renderPanes={(listbox, title) => (
+            renderPanes={(listbox, title, itemPreview) => (
               <PaneFrame
                 stacked={stacked}
                 previewWidth={previewWidth}
                 previewHidden={!previewShown}
                 list={listbox}
                 empty={
-                  state.kind === 'empty' ? (
+                  state.kind === 'empty' && title === undefined ? (
                     <ContentFallback
                       state={state}
                       stacked={stacked}
@@ -356,18 +552,19 @@ export function MacShell({
                   ) : undefined
                 }
                 preview={
-                  state.kind === 'empty' ? null : (
+                  state.kind === 'empty' && title === undefined ? null : (
                     <PreviewPane
                       id={previewId}
                       ref={preview}
                       tabIndex={0}
                       aria-label="Preview"
                     >
-                      {title === undefined ? (
-                        <p>Select an item to preview</p>
-                      ) : (
-                        <h2>{title}</h2>
-                      )}
+                      {itemPreview ??
+                        (title === undefined ? (
+                          <p>Select an item to preview</p>
+                        ) : (
+                          <h2>{title}</h2>
+                        ))}
                     </PreviewPane>
                   )
                 }
@@ -382,8 +579,22 @@ export function MacShell({
                       min={geometry.paneMin}
                       max={previewMax}
                       value={previewWidth}
-                      onResize={(value) => onPreviewShare(value / usable)}
-                      onReset={() => onPreviewShare(geometry.previewShare)}
+                      onResize={(value) =>
+                        viewToken
+                          ? setDraft({ id: viewToken, share: value / usable })
+                          : onPreviewShare(value / usable)
+                      }
+                      onResizeEnd={(value) => {
+                        setDraft(undefined);
+                        if (viewToken) patch({ previewWidth: value / usable });
+                      }}
+                      onCancel={() => setDraft(undefined)}
+                      onReset={() => {
+                        setDraft(undefined);
+                        if (viewToken)
+                          patch({ previewWidth: defaultPreviewWidth });
+                        else onPreviewShare(geometry.previewShare);
+                      }}
                     />
                   ) : undefined
                 }

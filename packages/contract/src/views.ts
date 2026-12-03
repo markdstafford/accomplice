@@ -1,0 +1,139 @@
+import { z } from 'zod';
+import { extendedItemAttention } from './attention.js';
+import { conversationAsks } from './conversations.js';
+import { identifier } from './service.js';
+
+export const builtinViewKey = z.enum(['todo', 'catch-up', 'all']);
+const propertyName = z.string().regex(/^[a-z][A-Za-z0-9_-]{0,63}$/);
+const ref = z.strictObject({ kind: identifier, id: identifier });
+const operand = z.union([
+  z.string().max(128),
+  z.number(),
+  z.boolean(),
+  z.strictObject({ itemKind: identifier, itemId: identifier }),
+]);
+export const condition = z.strictObject({
+  property: propertyName,
+  operator: z.enum([
+    'is',
+    'isNot',
+    'contains',
+    'notContains',
+    'before',
+    'after',
+    'between',
+    'empty',
+    'notEmpty',
+  ]),
+  operands: z.array(operand).max(2),
+});
+export const viewFilter = z.strictObject({
+  match: z.enum(['allOf', 'anyOf']),
+  conditions: z.array(condition).min(1).max(32),
+});
+export const sortKey = z.strictObject({
+  property: propertyName,
+  direction: z.enum(['asc', 'desc']),
+});
+const properties = z.array(propertyName).max(32);
+export const defaultPreviewWidth = 0.44;
+export const viewDefinition = z.strictObject({
+  id: identifier,
+  ownerId: identifier,
+  itemKind: identifier,
+  name: z.string().trim().min(1).max(128),
+  filter: viewFilter.optional(),
+  sort: z.array(sortKey).max(32),
+  group: propertyName.optional(),
+  rowProperties: properties,
+  pinnedPreviewProperties: properties,
+  pinned: z.boolean(),
+  shipped: z.boolean(),
+  previewWidth: z.number().gt(0).lt(1).optional(),
+});
+export const viewPatch = viewDefinition
+  .pick({
+    sort: true,
+    rowProperties: true,
+    pinnedPreviewProperties: true,
+    previewWidth: true,
+  })
+  .partial()
+  .refine((value) => Object.values(value).some((v) => v !== undefined));
+export const viewPropertyCapability = z.strictObject({
+  property: propertyName,
+  label: z.string(),
+  kind: z.enum([
+    'text',
+    'flag',
+    'number',
+    'date',
+    'choice',
+    'labels',
+    'reference',
+    'structured',
+  ]),
+  sortable: z.boolean(),
+  choices: z.array(z.string()).optional(),
+});
+export const viewCounts = z
+  .strictObject({ unread: z.int().nonnegative(), total: z.int().nonnegative() })
+  .refine(({ unread, total }) => unread <= total);
+export const viewDirectoryEntry = z.strictObject({
+  key: builtinViewKey,
+  definition: viewDefinition,
+  catalog: z.array(viewPropertyCapability),
+  counts: viewCounts,
+});
+export const viewDirectory = z.strictObject({
+  views: z.array(viewDirectoryEntry),
+});
+export const viewProperty = z.discriminatedUnion('state', [
+  z.strictObject({ property: propertyName, state: z.literal('pending') }),
+  z.strictObject({
+    property: propertyName,
+    state: z.literal('empty'),
+    stale: z.boolean(),
+  }),
+  z.strictObject({
+    property: propertyName,
+    state: z.literal('set'),
+    stale: z.boolean(),
+    value: z.json(),
+  }),
+]);
+export const viewActionContext = extendedItemAttention.options[0]
+  .pick({
+    scopeVersion: true,
+    activeChoice: true,
+  })
+  .extend({ checking: z.boolean() });
+export const previewParams = z.strictObject({ id: identifier });
+export const previewQuery = z.strictObject({ view: identifier });
+export const previewBody = z.strictObject({
+  itemRef: ref,
+  marker: z.string().min(1).max(256).brand<'ViewMarker'>(),
+  title: z.string(),
+  place: z.string().nullable(),
+  pins: z.array(viewProperty),
+  messages: z.array(
+    z.strictObject({
+      id: identifier,
+      text: z.string(),
+      at: z.number(),
+      author: z.string().nullable(),
+    }),
+  ),
+  asks: conversationAsks.nullable(),
+  attention: extendedItemAttention.nullable(),
+  links: z.array(
+    z.strictObject({ label: z.string(), url: z.url({ protocol: /^https$/ }) }),
+  ),
+});
+export type ViewDefinition = z.infer<typeof viewDefinition>;
+export type ViewPatch = z.infer<typeof viewPatch>;
+export type BuiltinViewKey = z.infer<typeof builtinViewKey>;
+export type ViewDirectory = z.infer<typeof viewDirectory>;
+export type ViewProperty = z.infer<typeof viewProperty>;
+export type ViewPreset = z.infer<typeof viewDirectoryEntry>;
+export type ItemPreview = z.infer<typeof previewBody>;

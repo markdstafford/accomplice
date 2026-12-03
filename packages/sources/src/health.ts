@@ -167,6 +167,7 @@ export function writeSourceHealth(
     kind: 'source-health-changed',
     ...(options.resnapshot ? { requiresResnapshot: true } : {}),
     subjectKind: 'source',
+    viewHints: [],
     subjectId: sourceId,
     data: {},
   });

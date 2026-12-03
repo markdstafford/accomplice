@@ -3,7 +3,11 @@ export { Attention, type AttentionOptions } from './asks/coordinator.js';
 export type { AskProfile } from './asks/inputs.js';
 export { asksTiming } from './tuning.js';
 
-export { AttentionJudgments, type JudgmentOptions } from './judgments.js';
+export {
+  readViewAttention,
+  AttentionJudgments,
+  type JudgmentOptions,
+} from './judgments.js';
 export { defaultPolicy } from './policy/default-policy.js';
 export { contributorKind } from './signals/assemble.js';
 export { judgmentTiming } from './tuning.js';

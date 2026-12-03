@@ -71,6 +71,19 @@ export type PropertyDefinition = Readonly<
     staleUsableForViewOps: boolean;
   }
 >;
+
+/** Normalize an owner's definition without registering computers or a writer. */
+export function normalizePropertyDefinition(
+  input: PropertyDefinitionInput,
+): PropertyDefinition {
+  const parsed = definitionSchema.safeParse(input);
+  if (!parsed.success) throw new TypeError('Invalid property definition');
+  return Object.freeze({
+    ...parsed.data,
+    staleUsableForViewOps:
+      parsed.data.staleUsableForViewOps ?? parsed.data.kind !== 'text',
+  });
+}
 export type PropertyPayload =
   | string
   | boolean
@@ -312,9 +325,7 @@ export class Definitions {
   }
   define(input: PropertyDefinitionInput): PropertyDefinition {
     this.assertOpen();
-    const parsed = definitionSchema.safeParse(input);
-    if (!parsed.success) throw new TypeError('Invalid property definition');
-    const def = parsed.data;
+    const def = normalizePropertyDefinition(input);
     this.requireKind(def.itemKind);
     if (def.kind === 'reference') this.requireKind(def.targetKind);
     const type = propertyJobType(def.itemKind, def.name);
@@ -327,12 +338,8 @@ export class Definitions {
       (def.kind === 'text' && def.staleUsableForViewOps === true)
     )
       throw new TypeError('Invalid or duplicate property definition');
-    const result = Object.freeze({
-      ...def,
-      staleUsableForViewOps: def.staleUsableForViewOps ?? def.kind !== 'text',
-    });
-    this.#definitions.set(type, result);
-    return result;
+    this.#definitions.set(type, def);
+    return def;
   }
   get(itemKind: string, name: string): PropertyDefinition {
     const def = this.find(itemKind, name);

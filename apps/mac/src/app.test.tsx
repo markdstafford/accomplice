@@ -3,7 +3,12 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { QueryClient } from '@tanstack/react-query';
-import { slackCreateAppUrl, type Source } from '@accomplice/contract';
+import {
+  marker,
+  slackCreateAppUrl,
+  type Source,
+  type ViewRow,
+} from '@accomplice/contract';
 import {
   endpoint,
   language,
@@ -127,11 +132,17 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function mount(service: Fixture, transport = true, cache?: QueryClient) {
+async function mount(
+  service: Fixture,
+  transport = true,
+  cache?: QueryClient,
+  viewId = 'scratch',
+) {
   root = createRoot(host);
   await act(async () => {
     root?.render(
       <App
+        initialViewId={viewId}
         native={service.native}
         {...(transport ? { fetch: service.fetch } : {})}
         {...(cache ? { cache } : {})}
@@ -148,6 +159,308 @@ async function send(
     service.streams.at(-1)!.send(...events);
   });
 }
+
+test('a current built-in preview dwells only after settings arrive, lingers on open and purges on withdrawal', async () => {
+  const service = new Fixture();
+  const viewId = 'local-catch-up';
+  const directory = (total: number) => ({
+    views: [
+      {
+        key: 'catch-up' as const,
+        definition: {
+          id: viewId,
+          ownerId: 'local',
+          itemKind: 'conversation',
+          name: 'Catch up',
+          sort: [],
+          rowProperties: ['title'],
+          pinnedPreviewProperties: [],
+          shipped: true,
+          pinned: false,
+        },
+        catalog: [],
+        counts: { total, unread: total },
+      },
+    ],
+  });
+  const scopeVersion = 'S'.repeat(43);
+  const makeRow = (suffix: string): ViewRow => {
+    const id = 'r-' + suffix.repeat(43);
+    return {
+      itemRef: { kind: 'conversation', id },
+      occurrenceId: id,
+      fields: { title: 'Conversation ' + suffix },
+      action: { scopeVersion, activeChoice: null, checking: false },
+      unread: true,
+    };
+  };
+  const [first, second] = [makeRow('a'), makeRow('b')] as const;
+  const checkpoint = (position: number) =>
+    marker.parse(
+      btoa(JSON.stringify([1, 'test-database', position])).replace(/=+$/, ''),
+    );
+  const preview = (title: string, position: number) =>
+    json({
+      itemRef: first.itemRef,
+      marker: checkpoint(position),
+      title,
+      place: 'Release planning',
+      pins: [],
+      messages: [],
+      asks: null,
+      attention: null,
+      links: [],
+    });
+  const config = deferred<Response>();
+  const late = deferred<Response>();
+  const open = vi.fn(() => failure(400, 'invalid_request'));
+  let reads = 0;
+  const transport = service.fetch;
+  service.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    if (url.pathname === '/v1/views/' + viewId + '/snapshot')
+      return json({
+        viewId,
+        marker: checkpoint(1),
+        items: [first, second],
+        count: 2,
+        directory: directory(2),
+      });
+    if (url.pathname === '/v1/settings') return config.promise;
+    if (url.pathname === '/v1/items/' + first.itemRef.id + '/preview')
+      return ++reads === 1 ? preview('Authorized preview', 1) : late.promise;
+    if (url.pathname === '/v1/items/' + first.itemRef.id + '/open')
+      return open();
+    return transport(input, init);
+  };
+  await mount(service, true, undefined, viewId);
+  await send(service, caught(1, checkpoint(1)));
+  act(() => list().focus());
+  await press('ArrowDown');
+  expect(host.textContent).toContain('Authorized preview');
+  await tick(1000);
+  expect(open).not.toHaveBeenCalled();
+  await act(async () => config.resolve(json({ openDwellThresholdMs: 125 })));
+  await tick(124);
+  expect(open).not.toHaveBeenCalled();
+  await tick(1);
+  expect(open).toHaveBeenCalledOnce();
+  await send(
+    service,
+    {
+      type: 'view-left',
+      viewId,
+      itemRef: first.itemRef,
+      position: 2,
+      reason: 'opened',
+    },
+    { type: 'view-directory', directory: directory(1), position: 2 },
+    { type: 'preview-invalidated', itemRef: first.itemRef, position: 2 },
+    caught(2, checkpoint(2)),
+  );
+  expect(selection()).toBe('Conversation a');
+  expect(options()).toHaveLength(2);
+  expect(count()?.textContent).toBe('1 unread | 1 total');
+  await send(service, {
+    type: 'withdrawn',
+    itemRefs: [first.itemRef],
+    position: 3,
+    early: true,
+  });
+  expect(options()).toHaveLength(1);
+  expect(selection()).toBe('Unread: Conversation b');
+  await act(async () => late.resolve(preview('Withdrawn late preview', 2)));
+  expect(host.textContent).not.toContain('Withdrawn late preview');
+  expect(host.textContent).not.toContain('Conversation a');
+});
+
+test('Done advances once when the live leave beats its receipt, and Undo survives feedback expiry', async () => {
+  const service = new Fixture();
+  const viewId = 'local-all';
+  const scopeVersion = 'S'.repeat(43);
+  const actionId = '67bde711-d454-45bd-ba95-523d86d408aa';
+  const undoId = '67bde711-d454-45bd-ba95-523d86d408ab';
+  const items: ViewRow[] = ['First', 'Second', 'Third'].map((title, index) => {
+    const id = 'r-' + String(index).repeat(43);
+    return {
+      itemRef: { kind: 'conversation', id },
+      occurrenceId: id,
+      fields: { title },
+      action: { scopeVersion, checking: false, activeChoice: null },
+    };
+  });
+  const first = items[0]!;
+  const target = first.itemRef.id;
+  const done = deferred<Response>();
+  const detail = (suppressed: boolean) => ({
+    itemId: target,
+    scopeVersion,
+    state: 'pending',
+    topAsk: null,
+    checking: false,
+    activeChoice: suppressed ? { kind: 'done', actionId } : null,
+    attention: suppressed ? 'none' : null,
+    suppressed,
+    breakthrough: null,
+    partsMarkedEarlier: null,
+    lastOpenedAt: 1000,
+    why: null,
+  });
+  const doneRequest = vi.fn(() => done.promise);
+  const undoRequest = vi.fn(() =>
+    json({ actionId: undoId, items: [detail(false)] }),
+  );
+  const transport = service.fetch;
+  service.fetch = async (input, init) => {
+    const { pathname } = new URL(String(input));
+    if (pathname === `/v1/views/${viewId}/snapshot`)
+      return json({ viewId, items, marker: 'initial', count: 3 });
+    if (pathname === `/v1/items/${target}/done`) return doneRequest();
+    if (pathname === `/v1/items/${target}/attention`) return json(detail(true));
+    if (pathname === `/v1/actions/${actionId}/undo`) return undoRequest();
+    if (pathname.endsWith('/preview')) return failure(404, 'not_found');
+    if (pathname === '/v1/settings') return json({ openDwellThresholdMs: 500 });
+    return transport(input, init);
+  };
+  await mount(service, true, undefined, viewId);
+  await send(service, caught(1));
+  act(() => list().focus());
+  await press('ArrowDown');
+  expect(selection()).toBe('First');
+  await press('e');
+  await press('e');
+  expect(doneRequest).toHaveBeenCalledOnce();
+  await send(
+    service,
+    {
+      type: 'view-left',
+      viewId,
+      itemRef: first.itemRef,
+      reason: 'ordinary',
+      position: 2,
+    },
+    caught(2),
+  );
+  expect(selection()).toBe('Second');
+  await act(async () =>
+    done.resolve(json({ actionId, items: [detail(true)] })),
+  );
+  expect(selection()).toBe('Second');
+  expect(host.textContent).toContain('Done: First');
+  await tick(5000);
+  expect(host.textContent).not.toContain('Done: First');
+  await act(async () =>
+    list().dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'z',
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    ),
+  );
+  expect(undoRequest).toHaveBeenCalledOnce();
+  expect(selection()).toBe('Second');
+  await send(
+    service,
+    {
+      type: 'view-entered',
+      viewId,
+      itemRef: first.itemRef,
+      row: first,
+      after: null,
+      position: 3,
+    },
+    caught(3),
+  );
+  expect(selection()).toBe('First');
+});
+
+test('the built-in preview saves one keyboard gesture by view, then follows committed width', async () => {
+  const service = new Fixture();
+  const viewId = 'local-catch-up';
+  const definition = (previewWidth: number) => ({
+    id: viewId,
+    ownerId: 'local',
+    itemKind: 'conversation',
+    name: 'Catch up',
+    sort: [],
+    rowProperties: ['title'],
+    pinnedPreviewProperties: [],
+    shipped: true,
+    pinned: false,
+    previewWidth,
+  });
+  const directory = (width: number) => ({
+    views: [
+      {
+        key: 'catch-up' as const,
+        definition: definition(width),
+        catalog: [],
+        counts: { total: 1, unread: 0 },
+      },
+    ],
+  });
+  const item = {
+    occurrenceId: 'first',
+    itemRef: { kind: 'conversation', id: 'first' },
+    fields: { title: 'First' },
+  };
+  const widths: number[] = [];
+  const transport = service.fetch;
+  const path = '/v1/views/' + viewId;
+  service.fetch = async (input, init) => {
+    const { pathname } = new URL(String(input));
+    if (pathname === path + '/snapshot')
+      return json({
+        viewId,
+        marker: 'initial',
+        count: 1,
+        items: [item],
+        directory: directory(0.44),
+      });
+    if (pathname === path && init?.method === 'PATCH') {
+      const { previewWidth } = JSON.parse(String(init.body)) as {
+        previewWidth: number;
+      };
+      widths.push(previewWidth);
+      return json(definition(previewWidth));
+    }
+    if (pathname === '/v1/settings') return json({ openDwellThresholdMs: 500 });
+    return transport(input, init);
+  };
+  await mount(service, true, undefined, viewId);
+  await send(service, caught(1));
+  const handle = splitter('preview');
+  const pixels = () => Number(handle.getAttribute('aria-valuenow'));
+  const initial = pixels();
+  act(() => handle.focus());
+  await press('ArrowLeft', handle);
+  await press('ArrowLeft', handle);
+  const draft = pixels();
+  expect(draft).toBeGreaterThan(initial);
+  expect(widths).toEqual([]);
+  await send(
+    service,
+    { type: 'view-directory', directory: directory(0.55), position: 2 },
+    caught(2),
+  );
+  expect(pixels()).toBe(draft);
+  await act(async () =>
+    handle.dispatchEvent(
+      new KeyboardEvent('keyup', { key: 'ArrowLeft', bubbles: true }),
+    ),
+  );
+  expect(widths).toHaveLength(1);
+  expect(widths[0]).toBeGreaterThan(0.44);
+  expect(pixels()).toBeGreaterThan(draft);
+  await send(
+    service,
+    { type: 'view-directory', directory: directory(widths[0]!), position: 3 },
+    caught(3),
+  );
+  expect(pixels()).toBe(draft);
+});
 
 test('renders the committed TanStack Query entry while sharing that client with Appearance', async () => {
   const service = new Fixture();
@@ -2454,7 +2767,7 @@ test('the Settings browser fixture connects through the real client and loads ea
   );
   root = createRoot(host);
   await act(async () => {
-    root!.render(<App native={native} fetch={fetch} />);
+    root!.render(<App initialViewId="scratch" native={native} fetch={fetch} />);
   });
   await tick();
   expect(heading().textContent).toBe('Scratch view');
@@ -2743,7 +3056,9 @@ test('Topics keeps explanations during Slack reconnect and handles Escape inside
   };
   root = createRoot(host);
   await act(async () =>
-    root!.render(<App native={fixture.native} fetch={fetch} />),
+    root!.render(
+      <App initialViewId="scratch" native={fixture.native} fetch={fetch} />,
+    ),
   );
   await tick();
   const invoker = toolbarButton('App settings');

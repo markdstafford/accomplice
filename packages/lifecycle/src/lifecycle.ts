@@ -9,7 +9,11 @@ import {
   type ConversationProjectionObserver,
 } from '@accomplice/conversations';
 import { continueWith, type Jobs } from '@accomplice/jobs';
-import type { MaterialEvidence, Properties } from '@accomplice/properties';
+import type {
+  MaterialEvidence,
+  Properties,
+  PropertyDefinitionInput,
+} from '@accomplice/properties';
 import type { CommonRecords, ExactOriginals } from '@accomplice/sources';
 import type {
   ApplicationDatabase,
@@ -67,6 +71,30 @@ const unique = (support: readonly MaterialEvidence[]) => [
   ...new Map(support.map((edge) => [edge.materialRef, edge])).values(),
 ];
 
+const common = { itemKind: 'conversation', scope: 'shared' } as const;
+const rule = { ...common, origin: 'rule' } as const;
+export const lifecycleRuleProperties = [
+  {
+    ...rule,
+    name: names.status,
+    kind: 'choice',
+    choices: ['unachieved', 'achieved', 'abandoned'],
+  },
+  { ...rule, name: names.date, kind: 'date' },
+  {
+    ...rule,
+    name: names.state,
+    kind: 'choice',
+    choices: ['active', 'inactive', 'complete'],
+  },
+  {
+    ...rule,
+    name: names.fidelity,
+    kind: 'choice',
+    choices: ['full', 'summarized', 'partial'],
+  },
+] as const satisfies readonly PropertyDefinitionInput[];
+
 export class Lifecycle implements ConversationProjectionObserver {
   readonly #evidence;
   readonly #rules;
@@ -82,8 +110,6 @@ export class Lifecycle implements ConversationProjectionObserver {
     records: CommonRecords,
     private options: LifecycleOptions,
   ) {
-    const common = { itemKind: 'conversation', scope: 'shared' } as const;
-    const rule = { ...common, origin: 'rule' } as const;
     properties.defineProperty({
       ...common,
       name: names.evidence,
@@ -91,25 +117,8 @@ export class Lifecycle implements ConversationProjectionObserver {
       kind: 'structured',
       schema: evidenceSchema,
     });
-    properties.defineProperty({
-      ...rule,
-      name: names.status,
-      kind: 'choice',
-      choices: ['unachieved', 'achieved', 'abandoned'],
-    });
-    properties.defineProperty({ ...rule, name: names.date, kind: 'date' });
-    properties.defineProperty({
-      ...rule,
-      name: names.state,
-      kind: 'choice',
-      choices: ['active', 'inactive', 'complete'],
-    });
-    properties.defineProperty({
-      ...rule,
-      name: names.fidelity,
-      kind: 'choice',
-      choices: ['full', 'summarized', 'partial'],
-    });
+    for (const definition of lifecycleRuleProperties)
+      properties.defineProperty(definition);
     this.#evidence = properties.registerModelBatch(
       'conversation',
       [names.evidence],

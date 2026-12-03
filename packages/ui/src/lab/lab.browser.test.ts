@@ -1858,7 +1858,7 @@ test.each([1280, 680])(
   30_000,
 );
 
-test.each([1280, 900, 680])(
+test.each([1280, 900, 680, 360])(
   'both preview alignment edges at %ipx',
   async (width) => {
     const page = await browser.newPage({ viewport: { width, height: 800 } });
@@ -1918,6 +1918,49 @@ test.each([1280, 900, 680])(
     }
   },
 );
+
+test('live view preview pins and settings use the shared layout and overlay', async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 800 },
+    reducedMotion: 'reduce',
+  });
+  try {
+    await page.goto(url);
+    await page.addScriptTag({ path: axe });
+    for (const density of ['compact', 'regular']) {
+      await page.getByLabel('Density').selectOption(density);
+      for (const theme of previews) {
+        const specimen = previewFor(page, theme).locator(
+          '[data-specimen="live-view"]',
+        );
+        expect(
+          await specimen
+            .locator('dt')
+            .first()
+            .evaluate((label) => label.getBoundingClientRect().width),
+        ).toBe(72);
+        const done = specimen.getByRole('button', { name: 'Done' });
+        await done.hover();
+        const tooltip = previewFor(page, theme).getByRole('tooltip');
+        await tooltip.waitFor();
+        await audit(page, theme + ' live preview tooltip', tooltip);
+        await page.keyboard.press('Escape');
+        await specimen
+          .getByRole('button', { name: 'Sample view settings' })
+          .click();
+        const menu = previewFor(page, theme).getByRole('dialog', {
+          name: 'View settings',
+        });
+        await menu.waitFor();
+        expect((await menu.boundingBox())?.width).toBeCloseTo(360, 0);
+        await audit(page, theme + ' view settings', menu);
+        await page.keyboard.press('Escape');
+      }
+    }
+  } finally {
+    await page.close();
+  }
+}, 30_000);
 
 test('shell specimens exercise listbox focus, both separators, stacked panes and decorative loading', async () => {
   const page = await browser.newPage({

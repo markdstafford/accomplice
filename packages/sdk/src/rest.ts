@@ -111,7 +111,7 @@ type RequestOptions<K extends OperationId> = {
     : object);
 
 type ReadWithoutInput =
-  'health' | 'listSources' | 'startSlackSetup' | 'getSettings';
+  'health' | 'listSources' | 'startSlackSetup' | 'getSettings' | 'listViews';
 type ConversationRequest = Omit<RequestOptions<'getConversation'>, 'query'>;
 export type RestClient = {
   getAiEmbeddingsStatus(input?: {

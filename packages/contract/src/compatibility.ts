@@ -155,6 +155,20 @@ export function checkCompatibility(before: OpenApi, after: OpenApi): string[] {
     if (!condition) throw new Incompatible(message);
   };
   const compareOperation = (old: Operation, next: Operation, at: string) => {
+    const builtIn = old['x-built-in-view-response'];
+    if (builtIn)
+      check(() => {
+        const current = next['x-built-in-view-response'];
+        need(current, `${at}: removed built-in view response`);
+        compareSchema(
+          before,
+          after,
+          builtIn.schema,
+          current!.schema,
+          `${at} built-in view response`,
+          'response',
+        );
+      });
     const key = ({ name, in: location }: Operation['parameters'][number]) =>
       `${location}:${location === 'header' ? name.toLowerCase() : name}`;
     const oldParams = new Map(

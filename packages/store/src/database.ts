@@ -145,6 +145,7 @@ export class ApplicationDatabase {
           throw new RangeError('Change log position overflow');
         scope.entries.push({ ...value, position });
         scope.head = position;
+        this.changeLog.recorded(tx, { ...value, position });
         return position;
       },
     });

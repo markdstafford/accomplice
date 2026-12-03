@@ -1,6 +1,14 @@
 import { useId, useRef, useState } from 'react';
 import {
   Button,
+  Chip,
+  KeyCap,
+  PreviewHeader,
+  PreviewProperties,
+  ViewChips,
+  ViewSettingsPanel,
+  ViewSettingRow,
+  viewIcons,
   CenterPane,
   EdgeZone,
   Icon,
@@ -299,6 +307,57 @@ export function ShellSpecimen({
           )}
         </ShellContent>
       </ShellFrame>
+    </div>
+  );
+}
+
+export function LiveViewSpecimen() {
+  const [current, setCurrent] = useState('To do');
+  return (
+    <div>
+      <ViewChips>
+        {['To do', 'Catch up', 'All'].map((name, index) => (
+          <Chip
+            key={name}
+            active={current === name}
+            onActivate={() => setCurrent(name)}
+          >
+            {name}
+            {index < 2 && <KeyCap>{String(index + 1)}</KeyCap>}
+          </Chip>
+        ))}
+      </ViewChips>
+      <PreviewHeader
+        actions={
+          <>
+            <IconButton icon={viewIcons.done} label="Done" />
+            <IconButton icon={viewIcons.mute} label="Mute" />
+            <IconButton icon={viewIcons.openInSource} label="Open in source" />
+          </>
+        }
+      >
+        Night garden
+      </PreviewHeader>
+      <PreviewProperties
+        pins={[
+          { label: 'Top ask', value: 'Choose a light for the garden path' },
+          { label: 'State', value: 'Reviewing options' },
+        ]}
+      />
+      <Popover
+        width="view-settings"
+        title="View settings"
+        trigger={<Button>Sample view settings</Button>}
+      >
+        <ViewSettingsPanel>
+          <ViewSettingRow label="Name">{current}</ViewSettingRow>
+          <ViewSettingRow label="Properties">Title, State</ViewSettingRow>
+          <ViewSettingRow label="Filter">Set by attention</ViewSettingRow>
+          <ViewSettingRow label="Built in">
+            <Button disabled>Delete view</Button>
+          </ViewSettingRow>
+        </ViewSettingsPanel>
+      </Popover>
     </div>
   );
 }

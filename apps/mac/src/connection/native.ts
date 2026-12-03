@@ -29,6 +29,7 @@ export interface NativeClient {
   copyStartCommand?(): Promise<void>;
   connectionInfo(): Promise<ConnectionInfo>;
   startService(): Promise<void>;
+  openSource?(url: string): Promise<void>;
   openSlackSetup?(): Promise<void>;
   updateShortcutHints?(hints: {
     settings: string;
@@ -83,6 +84,9 @@ export const nativeClient: NativeClient = {
   },
   async startService() {
     return tauri().core.invoke('start_service');
+  },
+  async openSource(url) {
+    await tauri().core.invoke('open_source', { url });
   },
   async openSlackSetup() {
     return tauri().core.invoke('open_slack_setup');

@@ -3,6 +3,7 @@ import { attentionActionResult } from './attention.js';
 import { aiEmbeddingConflict } from './ai/index.js';
 import { errors, routes, type RouteDefinition } from './routes.js';
 import { scratchFields, scratchRank, scratchTitle } from './scratch.js';
+import { legacyStreamEvent, streamEvent } from './live.js';
 
 export interface Schema {
   $ref?: string;
@@ -36,6 +37,7 @@ export interface Operation {
   >;
   'x-availability': string;
   'x-action': string;
+  'x-built-in-view-response'?: Content;
 }
 export interface OpenApi {
   openapi: '3.1.0';
@@ -124,6 +126,7 @@ export function projectOpenApi(
         });
     }
     const responses: Operation['responses'] = {};
+    let builtInViewResponse: Content | undefined;
     for (const [status, { schema, mediaType }] of Object.entries(
       route.responses,
     )) {
@@ -133,7 +136,9 @@ export function projectOpenApi(
             ? 'Omit detail for the legacy status. Select detail=progress for rate and detailed low disk status.'
             : operationId === 'getItemAttention' && status === '200'
               ? 'Omit includeChoiceState for the legacy judgment. Select includeChoiceState=true for choice state, scope version and last open.'
-              : 'Operation reply',
+              : schema === streamEvent
+                ? 'Built-in view subscriptions opt into extended frames. Other subscriptions receive only generic frames.'
+                : 'Operation reply',
       };
       if (mediaType)
         responses[status].content = {
@@ -142,10 +147,20 @@ export function projectOpenApi(
               schema === attentionActionResult
                 ? 'attentionActionResult'
                 : `${operationId}_${status}`,
-              schema,
+              mode === 'released' && schema === streamEvent
+                ? legacyStreamEvent
+                : schema,
             ),
           },
         };
+      if (schema === streamEvent) {
+        builtInViewResponse = {
+          schema:
+            mode === 'released'
+              ? component(`${operationId}_${status}_builtIn`, streamEvent)
+              : { $ref: `#/components/schemas/${operationId}_${status}` },
+        };
+      }
     }
     const codesByStatus = new Map<number, string[]>();
     for (const code of route.errors) {
@@ -188,6 +203,9 @@ export function projectOpenApi(
       responses,
       'x-availability': route.availability,
       'x-action': route.action,
+      ...(builtInViewResponse
+        ? { 'x-built-in-view-response': builtInViewResponse }
+        : {}),
       ...(route.body
         ? {
             requestBody: {

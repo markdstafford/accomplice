@@ -461,6 +461,7 @@ export interface VisibleRowTransfer {
   from: string;
   to: string;
   mergeOrigin?: string;
+  fullRetirement?: boolean;
 }
 
 export interface VisibleGrowth {
@@ -652,6 +653,21 @@ function cacheProjection(
         if (active.has(old)) reshaped.add(old);
       }
     }
+  const byOrigin = new Map<string, VisibleRowTransfer[]>();
+  for (const transfer of transfers) {
+    const list = byOrigin.get(transfer.from) ?? [];
+    list.push(transfer);
+    byOrigin.set(transfer.from, list);
+  }
+  for (const [from, group] of byOrigin) {
+    if (
+      !active.has(from) &&
+      group.length === existing.get(from)?.members.length &&
+      group.every((transfer) => transfer.to === group[0]!.to)
+    ) {
+      for (const transfer of group) transfer.fullRetirement = true;
+    }
+  }
   onChange?.(
     changed,
     [...existing.values()].filter((row) => !active.has(row.id)),

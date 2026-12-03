@@ -344,3 +344,102 @@
   background: var(--color-accent-tint);
   --ui-row-ring: inset 0 0 0 var(--ui-selection-width) var(--color-accent);
 }
+
+.ac-ui-view-chips,
+.ac-ui-preview-heading,
+.ac-ui-preview-heading > div,
+.ac-ui-view-setting-row,
+.ac-ui-view-setting-row > div {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-ui-1);
+}
+
+.ac-ui-view-chips {
+  flex: none;
+  min-width: 0;
+  pointer-events: auto;
+  white-space: nowrap;
+}
+
+.ac-ui-shell .ac-ui-shell-toolbar-content:has(.ac-ui-view-chips) {
+  grid-template-columns: minmax(0, 1fr) clamp(40px, 23%, 300px) max-content;
+}
+
+@media (max-width: 680px) {
+  .ac-ui-shell .ac-ui-shell-toolbar-content:has(.ac-ui-view-chips) {
+    grid-template-columns: minmax(0, 1fr) max-content;
+  }
+  .ac-ui-shell-toolbar-content:has(.ac-ui-view-chips) .ac-ui-shell-search {
+    display: none;
+  }
+}
+
+.ac-ui-preview-heading,
+.ac-ui-view-setting-row {
+  justify-content: space-between;
+}
+
+.ac-ui-preview-heading > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ac-ui-preview-properties {
+  display: grid;
+  gap: var(--spacing-ui-2);
+}
+
+.ac-ui-preview-properties > div {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: var(--spacing-ui-2);
+}
+
+.ac-ui-preview-properties dt {
+  color: var(--color-text-muted);
+}
+
+.ac-ui-preview-properties dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ac-ui-view-settings {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-inline-size: 0;
+  max-height: 65vh;
+  overflow: auto;
+}
+
+.ac-ui-view-setting-row > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ac-ui-row[data-unread='true'] .ac-ui-row-text strong {
+  font-weight: 600;
+}
+
+.ac-ui-feedback-surface {
+  flex: 1;
+  min-block-size: 0;
+  position: relative;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.ac-ui-feedback-slot {
+  block-size: var(--ui-row-size);
+}
+
+.ac-ui-feedback-overlay {
+  position: absolute;
+  inset-inline: var(--spacing-ui-2);
+  inset-block-start: 0;
+  z-index: 1;
+}

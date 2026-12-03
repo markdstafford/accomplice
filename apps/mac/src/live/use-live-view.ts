@@ -3,6 +3,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import type {
   SnapshotRequiredReason,
   StreamEvent,
+  ViewMarker,
   ViewSnapshot,
 } from '@accomplice/contract';
 import {
@@ -38,6 +39,7 @@ export type ViewPresentation =
   | (LiveStatus & {
       projection: ViewState['committed'];
       withdrawnAt: ViewState['withdrawnAt'];
+      marker?: ViewMarker;
     });
 
 interface Lifecycle {
@@ -63,13 +65,14 @@ export function useLiveView(
     engine.subscribeCache,
     engine.getWithdrawals,
   );
+  const marker = useSyncExternalStore(engine.subscribeCache, engine.getMarker);
   return useMemo(() => {
     if (!healthy) return { status: 'held' };
     if (view.status !== 'live') return view;
     return projection && withdrawnAt
-      ? { ...view, projection, withdrawnAt }
+      ? { ...view, projection, withdrawnAt, ...(marker ? { marker } : {}) }
       : { status: 'held' };
-  }, [healthy, view, projection, withdrawnAt]);
+  }, [healthy, view, projection, withdrawnAt, marker]);
 }
 
 /** One session/view per engine. SDK callbacks are fenced by an individual follow token. */
@@ -83,9 +86,20 @@ export class LiveView {
   #generation = 0;
 
   constructor(
-    readonly viewId: string,
+    private activeView: string,
     private readonly cache: QueryClient,
   ) {}
+
+  get viewId() {
+    return this.activeView;
+  }
+
+  select(viewId: string) {
+    if (viewId === this.activeView) return false;
+    this.clear();
+    this.activeView = viewId;
+    return true;
+  }
 
   // Read the committed projection directly. Subscribing to cache
   // notifications synchronously avoids a second, lagging copy of rows that
@@ -103,6 +117,7 @@ export class LiveView {
 
   getCommitted = () => this.#get()?.committed;
   getWithdrawals = () => this.#get()?.withdrawnAt;
+  getMarker = () => this.#get()?.marker;
 
   follow(session: Session, budget: AbortSignal, lifecycle: Lifecycle) {
     if (this.#session !== session.id) {
@@ -132,16 +147,31 @@ export class LiveView {
     let live = false;
     let reconciled = false;
     try {
-      const starting =
-        this.#get() ??
-        installViewSnapshot(
-          await bounded(signal, 5_000, (signal) =>
-            session.client.getViewSnapshot({
-              params: { viewId: this.viewId },
-              signal,
-            }),
-          ),
+      const snapshot = () =>
+        bounded(signal, 5_000, (signal) =>
+          session.client.getViewSnapshot({
+            params: { viewId: this.viewId },
+            signal,
+          }),
         );
+      let starting = this.#get();
+      if (!starting) {
+        try {
+          starting = installViewSnapshot(await snapshot());
+        } catch (error) {
+          if (!current() || signal.aborted) return;
+          if (
+            !(error instanceof ApiError) ||
+            error.code !== 'not_found' ||
+            this.viewId !== 'local-todo'
+          )
+            throw error;
+          // The development fixture predates the production projection.
+          this.activeView = 'scratch';
+          this.#key = ['view', session.id, this.viewId];
+          starting = installViewSnapshot(await snapshot());
+        }
+      }
       if (!current() || signal.aborted) return;
       this.#install(starting);
       token.handle = session.client.openViewStream({

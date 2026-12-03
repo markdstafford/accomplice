@@ -21,11 +21,19 @@ export function useViewsColumn({
   focusContent,
   modal,
   popoverOpen,
+  live,
+  selected,
+  onTodo,
+  onBrowse,
 }: {
   width: number;
   focusContent: () => void;
   modal: boolean;
   popoverOpen: boolean;
+  live?: boolean;
+  selected?: string | undefined;
+  onTodo?: () => void;
+  onBrowse?: () => void;
 }) {
   const wide = width > shellGeometry.overlayAt;
   const [wideOpen, setWideOpen] = useState(true);
@@ -245,13 +253,19 @@ export function useViewsColumn({
               />
             }
           >
-            <NavItem disabled icon={<Icon icon={shellIcons.todo} />}>
+            <NavItem
+              disabled={!live}
+              current={selected === 'todo'}
+              {...(onTodo ? { onActivate: onTodo } : {})}
+              icon={<Icon icon={shellIcons.todo} />}
+            >
               To do
             </NavItem>
-            <SectionLabel as="h2">Pinned</SectionLabel>
+            {!live && <SectionLabel as="h2">Pinned</SectionLabel>}
             <NavItem
               ref={browse}
               onActivate={() => {
+                onBrowse?.();
                 focusContent();
                 setOverlayOpen(false);
                 setPeek(false);

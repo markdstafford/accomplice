@@ -1,6 +1,10 @@
 export const packageName = '@accomplice/properties';
 
-export { Properties, materialSnapshotAccessible } from './properties.js';
+export {
+  Properties,
+  materialSnapshotAccessible,
+  readStoredProperty,
+} from './properties.js';
 export type {
   PropertyValue,
   Provenance,
@@ -9,6 +13,7 @@ export type {
 export {
   propertyKey,
   propertyJobType,
+  normalizePropertyDefinition,
   valueSchema,
   operationsFor,
   usableFor,

@@ -1,3 +1,18 @@
+import { attachConversationViews } from './view-writer.js';
+import { encodeMarker } from './live/marker.js';
+import { readLogHead } from '@accomplice/store';
+import { extendedItemAttention, conversationAsks } from '@accomplice/contract';
+import {
+  savedViews,
+  viewOwner,
+  viewSettled,
+  savedDefinition,
+} from '@accomplice/views';
+import {
+  conversationViewReads,
+  viewProperties,
+  titleFor,
+} from './view-reads.js';
 import {
   Attention,
   AttentionJudgments,
@@ -675,6 +690,7 @@ async function start({
       )
         asks.profileChanged(tx, viewer);
     });
+    const viewWriter = attachConversationViews(db, jobs, formation, records);
     formation.initialize();
     const session =
       slackHistoryPort &&
@@ -761,6 +777,7 @@ async function start({
       visible: boolean,
       restart: boolean,
     ) => {
+      viewWriter.sourceChanged(tx);
       participants.bindingChanged(tx, visible);
       const source = readSlackSource(tx.db);
       if (source) conversations.bindingChanged(tx, source.id);
@@ -1212,6 +1229,112 @@ async function start({
           case 'list':
             value = config.list(operation.namespace);
             break;
+          case 'view_preview': {
+            const response = db.transaction((tx) => {
+              const row = savedViews(tx.db, viewOwner).find(
+                ({ id }) => id === operation.viewId,
+              );
+              const ref = {
+                itemKind: 'conversation',
+                itemId: operation.itemId,
+              };
+              const ports = conversationViewReads(tx.db);
+              if (!row || !ports.visible(ref)) return;
+              if (!viewSettled(tx.db, viewOwner)) return null;
+              const body = formation.readInstallation(
+                tx,
+                ref.itemId.slice(2),
+                false,
+                false,
+                true,
+              );
+              if (
+                body.kind !== 'row' ||
+                body.row.address !== ref.itemId.slice(2)
+              )
+                return;
+              const attention = extendedItemAttention.safeParse(
+                judgments.read(tx, ref.itemId, true),
+              );
+              const asks = conversationAsks.safeParse(
+                'asks' in body.row.properties ? body.row.properties.asks : null,
+              );
+              const { value } = ports.read(ref);
+              const messages = ports.messages(ref.itemId);
+              const first = messages[0];
+              const source = readSlackSource(tx.db);
+              const place = first && ports.place(first.placeId);
+              const nativeTime = first?.timestamp;
+              const link =
+                source?.status === 'connected' &&
+                place &&
+                nativeTime &&
+                /^[A-Z0-9]{1,32}$/.test(place.identifier) &&
+                /^\d{1,18}\.\d{6}$/.test(nativeTime)
+                  ? `https://app.slack.com/archives/${place.identifier}/p${nativeTime.replace('.', '')}`
+                  : null;
+              return {
+                itemRef: { kind: 'conversation', id: ref.itemId },
+                title: titleFor(ports, ref.itemId, value),
+                place: place?.name ?? null,
+                pins: viewProperties(
+                  savedDefinition(row).pinnedPreviewProperties,
+                  value,
+                ),
+                messages: messages.map((message) => ({
+                  id: message.id,
+                  at: message.at,
+                  text: message.text ?? '',
+                  author: null,
+                })),
+                asks: asks.success ? asks.data : null,
+                attention: attention.success ? attention.data : null,
+                links: link ? [{ label: 'Open in Slack', url: link }] : [],
+              };
+            });
+            const { head, databaseId } = db.readCommitted(readLogHead);
+            value = {
+              head,
+              reply: response
+                ? {
+                    status: 200,
+                    body: {
+                      ...response,
+                      marker: encodeMarker(databaseId, head),
+                    },
+                  }
+                : errorReply(
+                    response === null ? 'storage_unavailable' : 'not_found',
+                  ),
+            };
+            break;
+          }
+          case 'view_patch': {
+            value =
+              executeAction(
+                db,
+                operation.identity,
+                Date.now,
+                (tx) => {
+                  const result = viewWriter.patch(
+                    tx,
+                    operation.viewId,
+                    operation.patch,
+                  );
+                  return result.kind === 'saved'
+                    ? { status: 200, body: result.definition }
+                    : errorReply(
+                        result.kind === 'missing'
+                          ? 'not_found'
+                          : 'invalid_request',
+                      );
+                },
+                (reply) => validateReply(routes.patchView, reply),
+                metadata.installationReceipts,
+                true,
+              ) ?? errorReply('idempotency_key_reused');
+            break;
+          }
           case 'mutate':
             if (
               operation.mutation.input.route !== 'putConfig' &&

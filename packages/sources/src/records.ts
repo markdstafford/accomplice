@@ -167,6 +167,7 @@ export function deleteSlackSetup(tx: DatabaseTransaction, id: string): void {
   tx.recordChange({
     kind: 'source-forgotten',
     subjectKind: 'source',
+    viewHints: [],
     subjectId: id,
     data: {},
   });

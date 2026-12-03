@@ -18,3 +18,5 @@ export * from './conversations.js';
 export * from './topics.js';
 
 export * from './attention.js';
+
+export * from './views.js';

@@ -1,0 +1,287 @@
+import { useState, type ReactElement } from 'react';
+import type { ViewPatch, ViewPreset } from '@accomplice/contract';
+import {
+  ActionFailure,
+  Button,
+  Popover,
+  Select,
+  TextField,
+  ViewSettingRow,
+  ViewSettingsPanel,
+} from '@accomplice/ui';
+
+type Panel = 'main' | 'properties' | 'pins' | 'sort' | 'filter';
+const labels: Record<Panel, string> = {
+  main: 'View settings',
+  properties: 'Properties',
+  pins: 'Pinned preview properties',
+  sort: 'Sort',
+  filter: 'Filter',
+};
+const reorder = <T,>(values: readonly T[], i: number, j: number) => {
+  if (i === j || i < 0 || j < 0 || i >= values.length || j >= values.length)
+    return [...values];
+  const next = [...values];
+  next.splice(j, 0, next.splice(i, 1)[0]!);
+  return next;
+};
+
+export function ViewSettings({
+  preset,
+  save,
+  retry,
+  saving,
+  open,
+  setOpen,
+  trigger,
+}: {
+  preset: ViewPreset;
+  save: (patch: ViewPatch) => void;
+  retry: (() => void) | undefined;
+  saving: boolean;
+  open: boolean;
+  setOpen: (value: boolean) => void;
+  trigger: ReactElement;
+}) {
+  const [panel, setPanel] = useState<Panel>('main');
+  const [search, setSearch] = useState('');
+  const [drag, setDrag] = useState<number>();
+  const def = preset.definition;
+  const label = (name: string) =>
+    preset.catalog.find((p) => p.property === name)?.label ?? name;
+  const propertyList =
+    panel === 'pins' ? def.pinnedPreviewProperties : def.rowProperties;
+  const writeProperties = (value: string[]) =>
+    save(
+      panel === 'pins'
+        ? { pinnedPreviewProperties: value }
+        : { rowProperties: value },
+    );
+  const visible = (name: string) =>
+    label(name).toLowerCase().includes(search.trim().toLowerCase());
+  const reorderButtons = (
+    name: string,
+    i: number,
+    length: number,
+    move: (i: number, j: number) => void,
+  ) => (
+    <>
+      <Button
+        aria-label={`Move ${name} up`}
+        disabled={i === 0}
+        onClick={() => move(i, i - 1)}
+      >
+        ↑
+      </Button>
+      <Button
+        aria-label={`Move ${name} down`}
+        disabled={i === length - 1}
+        onClick={() => move(i, i + 1)}
+      >
+        ↓
+      </Button>
+    </>
+  );
+  const filter =
+    preset.key === 'todo'
+      ? 'Set by attention'
+      : preset.key === 'catch-up'
+        ? 'Watching with activity since opened'
+        : 'All conversations';
+  return (
+    <Popover
+      width="view-settings"
+      title={labels[panel]}
+      trigger={trigger}
+      open={open}
+      onOpenChange={(v) => {
+        setOpen(v);
+        if (!v) {
+          setPanel('main');
+          setSearch('');
+        }
+      }}
+    >
+      <ViewSettingsPanel busy={saving}>
+        {panel !== 'main' && (
+          <Button
+            aria-label="Back to view settings"
+            onClick={() => {
+              setPanel(panel === 'pins' ? 'properties' : 'main');
+              setSearch('');
+            }}
+          >
+            ← Back
+          </Button>
+        )}
+        {panel === 'main' && (
+          <>
+            <ViewSettingRow label="Name">{def.name}</ViewSettingRow>
+            <ViewSettingRow label="Properties">
+              <Button onClick={() => setPanel('properties')}>
+                {def.rowProperties.length} shown ›
+              </Button>
+            </ViewSettingRow>
+            <ViewSettingRow label="Filter">
+              <Button onClick={() => setPanel('filter')}>{filter} ›</Button>
+            </ViewSettingRow>
+            <ViewSettingRow label="Sort">
+              <Button onClick={() => setPanel('sort')}>
+                {def.sort.map((s) => label(s.property)).join(', ') || 'Default'}{' '}
+                ›
+              </Button>
+            </ViewSettingRow>
+            <ViewSettingRow label="Built in">
+              <Button disabled>Delete view</Button>
+            </ViewSettingRow>
+          </>
+        )}
+        {(panel === 'properties' || panel === 'pins') && (
+          <>
+            <TextField
+              label="Search properties"
+              value={search}
+              onChange={(event) => setSearch(event.currentTarget.value)}
+            />
+            <h3>{panel === 'pins' ? 'Pinned' : 'Shown on rows'}</h3>
+            {propertyList.map(
+              (name, i) =>
+                visible(name) && (
+                  <ViewSettingRow
+                    key={name}
+                    label={label(name)}
+                    onReorder={{
+                      start: () => setDrag(i),
+                      drop: () => {
+                        if (drag !== undefined)
+                          writeProperties(reorder(propertyList, drag, i));
+                        setDrag(undefined);
+                      },
+                    }}
+                  >
+                    {reorderButtons(
+                      label(name),
+                      i,
+                      propertyList.length,
+                      (i, j) => writeProperties(reorder(propertyList, i, j)),
+                    )}
+                    <Button
+                      aria-label={`Hide ${label(name)}`}
+                      disabled={panel === 'properties' && name === 'title'}
+                      onClick={() =>
+                        writeProperties(propertyList.filter((p) => p !== name))
+                      }
+                    >
+                      Hide
+                    </Button>
+                  </ViewSettingRow>
+                ),
+            )}
+            <h3>Hidden</h3>
+            {preset.catalog
+              .filter(
+                (p) =>
+                  !propertyList.includes(p.property) && visible(p.property),
+              )
+              .map((p) => (
+                <ViewSettingRow key={p.property} label={p.label}>
+                  <Button
+                    aria-label={`Show ${p.label}`}
+                    onClick={() =>
+                      writeProperties([...propertyList, p.property])
+                    }
+                  >
+                    Show
+                  </Button>
+                </ViewSettingRow>
+              ))}
+            {panel === 'properties' && (
+              <Button
+                onClick={() => {
+                  setPanel('pins');
+                  setSearch('');
+                }}
+              >
+                Pinned preview properties ›
+              </Button>
+            )}
+          </>
+        )}
+        {panel === 'sort' && (
+          <>
+            {def.sort.map((sort, i) => (
+              <ViewSettingRow
+                key={sort.property}
+                label={label(sort.property)}
+                onReorder={{
+                  start: () => setDrag(i),
+                  drop: () => {
+                    if (drag !== undefined)
+                      save({ sort: reorder(def.sort, drag, i) });
+                    setDrag(undefined);
+                  },
+                }}
+              >
+                <Select
+                  label={`Direction for ${label(sort.property)}`}
+                  value={sort.direction}
+                  options={[
+                    { value: 'asc', label: 'Ascending' },
+                    { value: 'desc', label: 'Descending' },
+                  ]}
+                  onValueChange={(value) =>
+                    save({
+                      sort: def.sort.map((entry, n) =>
+                        n === i
+                          ? {
+                              ...entry,
+                              direction: value === 'desc' ? 'desc' : 'asc',
+                            }
+                          : entry,
+                      ),
+                    })
+                  }
+                />
+                {reorderButtons(
+                  label(sort.property),
+                  i,
+                  def.sort.length,
+                  (i, j) => save({ sort: reorder(def.sort, i, j) }),
+                )}
+                <Button
+                  aria-label={`Remove ${label(sort.property)} sort`}
+                  onClick={() =>
+                    save({ sort: def.sort.filter((_, n) => n !== i) })
+                  }
+                >
+                  Remove
+                </Button>
+              </ViewSettingRow>
+            ))}
+            {preset.catalog.some(
+              (p) =>
+                p.sortable && !def.sort.some((s) => s.property === p.property),
+            ) && (
+              <Select
+                label="Add sort property"
+                placeholder="Add sort property"
+                options={preset.catalog
+                  .filter(
+                    (p) =>
+                      p.sortable &&
+                      !def.sort.some((s) => s.property === p.property),
+                  )
+                  .map((p) => ({ label: p.label, value: p.property }))}
+                onValueChange={(property) =>
+                  save({ sort: [...def.sort, { property, direction: 'asc' }] })
+                }
+              />
+            )}
+          </>
+        )}
+        {panel === 'filter' && <p>{filter}</p>}
+        {retry && <ActionFailure action="save view settings" retry={retry} />}
+      </ViewSettingsPanel>
+    </Popover>
+  );
+}

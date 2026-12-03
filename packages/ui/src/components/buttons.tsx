@@ -195,7 +195,7 @@ export function UndoMarker({
 }: {
   action: string;
   title: string;
-  onUndo: () => void;
+  onUndo?: (() => void) | undefined;
   nextHint?: KeyHint | undefined;
 }) {
   return (
@@ -203,9 +203,11 @@ export function UndoMarker({
       <span>
         {action}: <strong>{title}</strong>
       </span>
-      <Button onClick={onUndo}>
-        Undo {nextHint && <Keys hint={nextHint} />}
-      </Button>
+      {onUndo && (
+        <Button onClick={onUndo}>
+          Undo {nextHint && <Keys hint={nextHint} />}
+        </Button>
+      )}
     </div>
   );
 }

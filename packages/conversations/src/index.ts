@@ -26,10 +26,12 @@ export {
 } from './grouping/evaluation.js';
 export type { GeneratedOptions } from './generated/jobs.js';
 export { conversationOutputBudget } from './generated/recipe.js';
+export { conversationGeneratedProperties } from './generated/definitions.js';
 
 export {
   rowItemId,
   rowMaterial,
+  conversationRuleProperties,
   type AuthorLookup,
 } from './visibility/properties.js';
 export {
@@ -48,6 +50,7 @@ export {
   conversationIntroductionPosition,
   currentConversationRow,
   currentConversationMessages,
+  firstCurrentConversationMessage,
   currentConversationScopeMember,
   currentConversationScopeMessages,
   hasCurrentConversationMessage,

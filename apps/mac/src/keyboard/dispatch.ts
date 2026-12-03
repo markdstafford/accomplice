@@ -10,6 +10,11 @@ import {
 export type CommandId =
   | 'nextItem'
   | 'previousItem'
+  | 'done'
+  | 'mute'
+  | 'openInSource'
+  | 'undo'
+  | 'viewSettings'
   | 'toggleViews'
   | 'togglePreview'
   | 'settings'

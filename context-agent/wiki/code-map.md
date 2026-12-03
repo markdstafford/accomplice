@@ -701,3 +701,41 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - `apps/service/src/attention-http.ts` admits projected and replayed values under the publication
   permit. The worker uses the installation receipt namespace with retained per-action identities;
   the SDK's unflagged attention method decodes the original strict shape.
+
+## Built-in live views
+
+- `packages/views/src/model.ts` validates a definition against per-kind catalog
+  capabilities. `catalog.ts` names the owner-provided properties and declares
+  To do, Catch up, and All. `membership.ts` gates by visibility and effective
+  suppression before applying usable values; `order.ts` supplies deterministic
+  ordering and tie-breaks. None of these modules runs a model or fetches Slack.
+- `packages/views/src/projection.ts` seeds the saved definitions and owns the
+  zero-debounce writer job, dirty refs, readiness fence and predecessor edit
+  script. `schema/views.ts` owns its tables (store migration 0026). The job
+  reads committed owner inputs inside its final transaction; placement and
+  identifier-only log entries commit together.
+- `apps/service/src/view-writer.ts` wires transactional ref invalidations and
+  authorized conversation transfers. `view-reads.ts` reads supported
+  Properties, Attention and Lifecycle values and builds viewer-safe rows.
+  Its catalog uses shared owner definitions, normalized without starting a
+  Properties writer or any computers.
+  `attention-live.ts` is also the built-in view provider; it resolves directory,
+  row and transition payloads under the existing live permit. `views-http.ts`
+  admits the worker's preview only if the read head still matches. The worker
+  also saves settings through installation-scoped receipts.
+- `packages/contract/src/views.ts` owns saved settings, catalog, directory and
+  preview schemas; `live.ts` owns built-in frames alongside the dev fixture
+  frames. `packages/sdk/src/stream.ts` recovers when the reducer reports an unsafe
+  anchor and checks preview read markers without exposing marker internals to UI.
+- `apps/mac/src/live/use-live-view.ts` follows a selected view; `reducer.ts`
+  stages and commits stream batches in the in-memory Query cache.
+  `scratch-list.tsx` is the shared Mac list controller for built-in and dev rows:
+  local selection, next/previous fallback, Catch up linger and focus.
+  `item-actions.tsx` owns preview reads, dwell, choice receipts and Undo feedback.
+  `view-settings.tsx` edits confirmed settings; `shell/mac-shell.tsx` owns the
+  transient per-view splitter gesture. `motion/row-motion.ts` passes committed
+  placements, structural transitions and withdrawals to shared row effects.
+- `packages/ui/src/components/live-view.tsx` owns chips, preview property
+  layout, settings rows and feedback placement. Its lab samples are in
+  `lab/shell-specimen.tsx`. The library takes content and commands as props;
+  it never loads service data.

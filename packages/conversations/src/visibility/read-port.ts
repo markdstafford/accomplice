@@ -82,6 +82,7 @@ const messageFields = {
   id: sourceMessages.id,
   author: sourceMessages.author,
   at: sourceMessages.sourceTime,
+  timestamp: sourceMessages.timestamp,
   version: sourceMessages.materialVersion,
   deleted: sourceMessages.deleted,
   missing: sourceMessages.originalMissing,
@@ -167,6 +168,25 @@ export function currentConversationMessages(
     .orderBy(members.ordinal)
     .all()
     .map((message) => describe(binding, message));
+}
+
+export function firstCurrentConversationMessage(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  address: string,
+) {
+  return readableMessages(db, binding)
+    .where(
+      and(
+        eq(members.viewer, binding.viewer),
+        eq(sourceMessages.sourceId, binding.sourceId),
+        eq(members.address, address),
+        eq(sourceMessages.deleted, false),
+        eq(sourceMessages.originalMissing, false),
+      ),
+    )
+    .orderBy(members.ordinal)
+    .get();
 }
 
 /** An authorized tombstone may outlive its placement. Unlike an inaccessible
@@ -261,6 +281,7 @@ export function currentConversationPlace(
     .select({
       id: sourcePlaces.id,
       kind: sourcePlaces.type,
+      name: sourcePlaces.name,
       identifier: sourcePlaces.identifier,
     })
     .from(sourcePlaces)

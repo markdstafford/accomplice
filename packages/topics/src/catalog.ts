@@ -7,7 +7,10 @@ import {
   type TopicSummary,
   type RouteInput,
 } from '@accomplice/contract';
-import type { Properties } from '@accomplice/properties';
+import type {
+  Properties,
+  PropertyDefinitionInput,
+} from '@accomplice/properties';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import {
   personalTopics as topics,
@@ -53,6 +56,15 @@ export const semanticsMaterial = (id: string) =>
   'personal-topic-semantics:' + id;
 export const embeddingMaterial = (id: string) => 'personal-topic-input:' + id;
 export const topicItem = (id: string) => ({ itemKind: 'topic', itemId: id });
+export const conversationTopicProperty = {
+  itemKind: 'conversation',
+  name: 'topics',
+  origin: 'rule',
+  scope: 'personal',
+  kind: 'reference',
+  targetKind: 'topic',
+  multiple: true,
+} as const satisfies PropertyDefinitionInput;
 export function defineTopicProperties(p: Properties) {
   const topic = { itemKind: 'topic', scope: 'personal' } as const;
   p.registerItemKind(topic.itemKind, ({ itemId }) => topicMaterial(itemId));
@@ -88,15 +100,7 @@ export function defineTopicProperties(p: Properties) {
       kind: 'choice',
       choices: topicWeight.options,
     });
-  p.defineProperty({
-    itemKind: 'conversation',
-    name: 'topics',
-    origin: 'rule',
-    scope: 'personal',
-    kind: 'reference',
-    targetKind: 'topic',
-    multiple: true,
-  });
+  p.defineProperty(conversationTopicProperty);
 }
 
 export class TopicCatalog {

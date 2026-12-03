@@ -9,6 +9,7 @@ import {
   PropertyAccessError,
   type MaterialEvidence,
   type Properties,
+  type PropertyDefinitionInput,
   type PropertyPayload,
   type PropertyValue,
   type PublishedValue,
@@ -41,6 +42,26 @@ export const authorKey = ({ sourceId, identifier }: RecordIdentity) =>
   `author:${JSON.stringify([sourceId, identifier])}`;
 
 const kind = 'conversation';
+const base = { itemKind: kind, scope: 'shared', origin: 'rule' } as const;
+export const conversationRuleProperties = [
+  {
+    ...base,
+    name: 'places',
+    kind: 'reference',
+    targetKind: 'source-place',
+    multiple: true,
+  },
+  {
+    ...base,
+    name: 'participants',
+    kind: 'reference',
+    targetKind: 'participant',
+    multiple: true,
+  },
+  { ...base, name: 'startedAt', kind: 'date' },
+  { ...base, name: 'lastActivityAt', kind: 'date' },
+  { ...base, name: 'messageCount', kind: 'number' },
+] as const satisfies readonly PropertyDefinitionInput[];
 export const rowMaterial = (id: string) => `conversation-row:${id}`;
 export const rowItemId = (address: string) => `r-${address}`;
 const collection = (id: string) => `conversation-members:${id}`;
@@ -118,32 +139,8 @@ export class ConversationProperties {
     properties.registerItemKind(kind, ({ itemId }) => rowMaterial(itemId), {
       readLastKnown: true,
     });
-    const base = { itemKind: kind, scope: 'shared', origin: 'rule' } as const;
-    properties.defineProperty({
-      ...base,
-      name: 'places',
-      kind: 'reference',
-      targetKind: 'source-place',
-      multiple: true,
-    });
-    properties.defineProperty({
-      ...base,
-      name: 'participants',
-      kind: 'reference',
-      targetKind: 'participant',
-      multiple: true,
-    });
-    properties.defineProperty({ ...base, name: 'startedAt', kind: 'date' });
-    properties.defineProperty({
-      ...base,
-      name: 'lastActivityAt',
-      kind: 'date',
-    });
-    properties.defineProperty({
-      ...base,
-      name: 'messageCount',
-      kind: 'number',
-    });
+    for (const definition of conversationRuleProperties)
+      properties.defineProperty(definition);
     this.#places = properties.registerRuleProjection(kind, 'places');
     this.#participants = properties.registerRuleProjection(
       kind,

@@ -183,6 +183,27 @@ At 1280×800, compact:
 - The first nav item, the first row, and the preview share a top edge.
 - The search field and anything dropped from it (chat, search results) share a center line.
 
+### Live conversation views
+
+- The production shell shows To do in title mode and uses `ViewChips` when
+  browsing conversations. An unread count is a key cap only when nonzero.
+  The overflow menu has every view, marks the current one, and omits counts.
+  Holdback removes counts and item-bearing content rather than covering it.
+- `PreviewHeader` places the source name beside action icon buttons.
+  `PreviewProperties` uses a 72px label column and the saved pin order. The
+  compact shell stacks the preview rather than removing it. A completed
+  splitter gesture, not a resize of the window, writes the preferred fraction.
+- `ViewSettingsPanel` and `ViewSettingRow` use the shared viewport-constrained
+  360px popover. They show confirmed Properties, pins, Sort and a read-only
+  Filter. Built-in names cannot be edited and Delete is disabled.
+- `FeedbackSurface` renders one marker at the first affected visible slot.
+  `FeedbackSlot` reserves geometry inside the scroller; the Undo button is
+  outside the listbox and effect layers are hidden from assistive technology. Marker expiry uses the shared
+  displacement motion and never changes the committed counts.
+- The lab's Live view controls specimen uses synthetic chips, preview pins,
+  action tooltips, and view settings. The shared feedback component also has a
+  two-slot synthetic render test; it does not add bulk actions to the app.
+
 ### Window sizes
 
 | Width | Left column | Preview |

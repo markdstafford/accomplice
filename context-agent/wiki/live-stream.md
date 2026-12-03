@@ -96,6 +96,11 @@
 - The writer marks inputs dirty in the transaction that changed them. It
   drains coalesced refs using the latest committed values and publishes an
   edit script in predecessor order. Changes to access fence immediately.
+  `views.fenced` applies only to subscriptions that include a built-in view;
+  it does not set the global `requiresResnapshot` flag or replace a Topics
+  withdrawal. Reconciliation appends a content-free `views.changed: settled`
+  wake even after an empty restart rebuild. It advances the shared log head
+  without an ordinary frame for Scratch or other unrelated views.
   A visible topology change can replace exact property-withdrawal positions
   only after the provider rechecks every transfer witness and its destination.
   Any separate access withdrawal wins; ambiguous replay requires a snapshot.

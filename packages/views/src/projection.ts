@@ -28,6 +28,7 @@ export const viewIds = builtinKeys.map(
   (key) => builtinDefinition(viewOwner, key).id,
 );
 export const viewChange = 'views.changed';
+export const viewFence = 'views.fenced';
 export const topologyChange = 'views.topology';
 const jobType = 'views.reconcile';
 const start = 'start';
@@ -156,7 +157,7 @@ export class ViewProjectionWriter {
       after: 'id',
       view: 'id',
     });
-    database.changeLog.registerKind('views.fenced', {});
+    database.changeLog.registerKind(viewFence, {});
     database.changeLog.registerKind(topologyChange, {
       transition: ['merge', 'split'],
       view: 'id',
@@ -224,11 +225,10 @@ export class ViewProjectionWriter {
       .run();
     if (fence)
       tx.recordChange({
-        kind: 'views.fenced',
+        kind: viewFence,
         subjectKind: 'conversation',
         subjectId: viewOwner,
         viewHints: [...viewIds],
-        requiresResnapshot: true,
         data: {},
       });
     this.#enqueue(tx, {});
@@ -544,6 +544,7 @@ export class ViewProjectionWriter {
       .update(projectionState)
       .set({ applied: sql`${projectionState.input}` })
       .run();
+    // Wake readers that held back with dirty inputs even if no row changed.
     this.#log(tx, viewIds[0]!, viewIds[0]!, 'settled');
   }
 }

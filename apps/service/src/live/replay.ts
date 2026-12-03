@@ -1,4 +1,4 @@
-import { topologyChange, viewIds } from '@accomplice/views';
+import { topologyChange, viewFence, viewIds } from '@accomplice/views';
 import {
   routes,
   legacyStreamEvent,
@@ -97,7 +97,12 @@ export function renderBatch(
     if (builtIn) {
       for (const row of rows) {
         check();
-        if (row.requiresResnapshot && !row.withdrawal)
+        // This fence invalidates built-in placements and counts only.
+        // Other subscriptions can still replay their own precise withdrawals.
+        if (
+          row.kind === viewFence ||
+          (row.requiresResnapshot && !row.withdrawal)
+        )
           throw new UnsafeProjection();
         if (row.kind !== topologyChange) continue;
         const proof = scope.structure(row);

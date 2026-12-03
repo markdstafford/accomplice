@@ -3,6 +3,7 @@ import {
   ApplicationDatabase,
   type DatabaseTransaction,
 } from '@accomplice/store';
+import { viewFence, viewIds } from '@accomplice/views';
 import { sql } from 'drizzle-orm';
 import { afterEach, beforeEach, expect, test } from 'vitest';
 import {
@@ -11,6 +12,7 @@ import {
   type ScratchInput,
 } from '../dev/scratch/actions.js';
 import { scratchProvider } from '../dev/scratch/provider.js';
+import { attentionLive } from '../attention-live.js';
 import { topicsLive } from '../topics-live.js';
 import { decodeMarker } from './marker.js';
 import { LiveProviders, type LiveProvider } from './providers.js';
@@ -41,7 +43,12 @@ const alternate: LiveProvider = {
     },
   }),
 };
-const providers = new LiveProviders([scratchProvider, alternate, topicsLive]);
+const providers = new LiveProviders([
+  scratchProvider,
+  alternate,
+  topicsLive,
+  { ...attentionLive, ready: () => true },
+]);
 beforeEach(() => {
   db = new ApplicationDatabase(':memory:', () => 100);
   db.migrate();
@@ -265,6 +272,48 @@ test('source health alone only resets subscriptions that include gate-sensitive 
   expect(read(after, { views: topicViews }).result.reason).toBe(
     'not-replayable',
   );
+});
+
+test('a built-in projection fence does not replace a precise topic withdrawal', () => {
+  const topic = 'personal-topics';
+  db.changeLog.registerKind(viewFence, {});
+  db.changeLog.registerKind('topic.membership.removed', {});
+  const [loss, fence] = db.transaction((tx) => [
+    tx.recordChange({
+      kind: 'topic.membership.removed',
+      subjectKind: 'topic',
+      subjectId: 'launch',
+      withdrawal: true,
+      viewHints: [topic],
+      data: {},
+    }),
+    tx.recordChange({
+      kind: viewFence,
+      subjectKind: 'conversation',
+      subjectId: 'local',
+      viewHints: [...viewIds],
+      data: {},
+    }),
+  ]);
+  const withdrawal = {
+    type: 'withdrawn',
+    position: loss,
+    early: false,
+    itemRefs: [{ kind: 'topic', id: 'launch' }],
+  };
+  const caughtUp = {
+    type: 'caught-up',
+    position: fence,
+    marker: expect.any(String),
+  };
+  const tail = (views: string[]) =>
+    read(0, { initial: false, views: new Set(views) }).events;
+  expect(tail([topic])).toEqual([withdrawal, caughtUp]);
+  expect(tail([topic, 'scratch'])).toEqual([withdrawal, caughtUp]);
+  for (const views of [[viewIds[0]!], [topic, viewIds[0]!]])
+    expect(tail(views)).toEqual([
+      { type: 'snapshot-required', position: fence, reason: 'not-replayable' },
+    ]);
 });
 
 test('a later hide suppresses earlier item content rather than exposing a private edit', () => {

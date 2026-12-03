@@ -12,6 +12,7 @@ import {
 import {
   savedDefinition,
   savedViews,
+  viewChange,
   viewIds,
   viewOwner,
   viewSettled,
@@ -70,6 +71,7 @@ test('emitted worker seeds stable views and syncs width through one idempotent s
       live: transport,
       views: new ViewsHttp(reader, permit, worker),
     });
+    let beforeRestart: number;
     try {
       const get = (url: string) => app.inject({ url, headers: auth });
       const ready = () =>
@@ -159,6 +161,7 @@ test('emitted worker seeds stable views and syncs width through one idempotent s
       expect(changes.map((row) => row.data)).toEqual([
         { view: catchUp, event: 'settings', after: 'start' },
       ]);
+      beforeRestart = changes[0]!.position;
     } finally {
       await app.close();
       reader.close();
@@ -179,7 +182,19 @@ test('emitted worker seeds stable views and syncs width through one idempotent s
           description: 'restarted built-in projection',
         },
       );
-      const views = restarted.readCommitted((db) => savedViews(db, viewOwner));
+      const { views, wake } = restarted.readCommitted((db) => ({
+        views: savedViews(db, viewOwner),
+        wake: readLogRange(db, beforeRestart, readLogHead(db).head),
+      }));
+      expect(wake).toMatchObject([
+        {
+          kind: viewChange,
+          position: beforeRestart + 1,
+          withdrawal: false,
+          requiresResnapshot: false,
+          data: { view: todo, event: 'settled', after: 'start' },
+        },
+      ]);
       expect(views).toHaveLength(3);
       expect(
         savedDefinition(views.find((view) => view.id === catchUp)!)

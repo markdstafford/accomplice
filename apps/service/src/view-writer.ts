@@ -6,6 +6,7 @@ import {
   ViewProjectionWriter,
   topologyChange,
   viewChange,
+  viewFence,
 } from '@accomplice/views';
 import {
   conversationViewReads,
@@ -28,7 +29,7 @@ export function attachConversationViews(
     if (
       change.kind === topologyChange ||
       change.kind === viewChange ||
-      change.kind === 'views.fenced'
+      change.kind === viewFence
     )
       return;
     if (

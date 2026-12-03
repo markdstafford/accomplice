@@ -315,9 +315,7 @@ test.each(
 
       const done = preview.getByRole('button', { name: 'Done', exact: true });
       await done.hover();
-      const tip = page
-        .locator('.ac-ui-tooltip')
-        .filter({ has: page.getByRole('tooltip', { name: /Done/ }) });
+      const tip = page.getByRole('tooltip', { name: /Done/ });
       await tip.waitFor();
       await audit(page, tip);
       await page.keyboard.press('Escape');
@@ -344,6 +342,13 @@ test.each(
           );
         })
         .toBeLessThanOrEqual(1);
+      const [marker, following] = await Promise.all([
+        feedback.boundingBox(),
+        second.boundingBox(),
+      ]);
+      expect(marker!.y + marker!.height).toBeLessThanOrEqual(
+        following!.y + 0.5,
+      );
       await feedback.getByRole('button', { name: /Undo/ }).click();
       await first.waitFor();
       await feedback.waitFor({ state: 'hidden' });

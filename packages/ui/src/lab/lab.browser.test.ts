@@ -1967,6 +1967,29 @@ test('live view preview pins and settings use the shared layout and overlay', as
         expect(await feedback.getByRole('status').textContent()).toContain(
           'Could not mute.',
         );
+        await expect
+          .poll(() =>
+            feedback.evaluateAll((markers) =>
+              Math.max(
+                ...markers.map((marker) => {
+                  const slot = document
+                    .getElementById(marker.getAttribute('data-feedback-slot')!)!
+                    .getBoundingClientRect();
+                  const bounds = marker.getBoundingClientRect();
+                  const action = marker
+                    .querySelector('button')!
+                    .getBoundingClientRect();
+                  return Math.max(
+                    slot.top - bounds.top,
+                    bounds.bottom - slot.bottom,
+                    slot.top - action.top,
+                    action.bottom - slot.bottom,
+                  );
+                }),
+              ),
+            ),
+          )
+          .toBeLessThanOrEqual(0.5);
         await specimen
           .getByRole('button', { name: 'Show live-view toast' })
           .click();
@@ -1975,6 +1998,7 @@ test('live view preview pins and settings use the shared layout and overlay', as
           .filter({ hasText: 'Muted: Winter planting' });
         await toast.waitFor();
         await audit(page, theme + ' live view toast', toast);
+        // The toast itself must accept input, even though its viewport is transparent to it.
         await toast.getByRole('button', { name: /Undo/ }).click();
         await toast.waitFor({ state: 'hidden' });
       }

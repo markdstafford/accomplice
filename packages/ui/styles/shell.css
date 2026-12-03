@@ -443,3 +443,23 @@
   inset-block-start: 0;
   z-index: 1;
 }
+
+.ac-ui-feedback-overlay > .ac-ui-undo {
+  block-size: var(--ui-row-size);
+  padding-block: 0;
+}
+
+.ac-ui-feedback-overlay > .ac-ui-undo > span {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ac-ui-feedback-overlay > .ac-ui-undo > .ac-ui-button {
+  flex: none;
+  /* Fit the button and its outside focus outline in one row. */
+  min-block-size: calc(
+    var(--ui-row-size) - 2 * (var(--ui-focus-width) + var(--ui-focus-offset))
+  );
+}

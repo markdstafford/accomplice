@@ -200,6 +200,8 @@ At 1280×800, compact:
   `FeedbackSlot` reserves geometry inside the scroller; the Undo button is
   outside the listbox and effect layers are hidden from assistive technology. Marker expiry uses the shared
   displacement motion and never changes the committed counts.
+  In a slot, the marker uses the row-height token. The title truncates, and
+  the action button leaves room for its outside keyboard focus outline.
 - The lab's Live view controls specimen uses synthetic chips, preview pins,
   action tooltips, view settings, and populated rows with an Undo marker and a
   retryable failure. Its off-screen action toast uses the lab's measured,
@@ -301,7 +303,8 @@ lab in every state listed.
 - The toast anchors to the visible intersection of the invoking preview content, comparison
   scroller client area, and viewport. It wraps if necessary, leaves an 8px bottom gap, and
   dismisses if the intersection disappears or becomes too small. Opening a second toast replaces
-  the first. Toast routing and undo expiry fixtures are lab-local, not product logic.
+  the first. The shared viewport passes clicks through empty space; the toast itself accepts
+  clicks, including on Undo. Toast routing and undo expiry fixtures are lab-local, not product logic.
 
 ## Feedback
 

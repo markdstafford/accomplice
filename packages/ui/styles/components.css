@@ -689,6 +689,8 @@
 }
 .ac-ui-toast {
   max-inline-size: 100%;
+  /* Empty viewport space passes clicks through; the toast and its action do not. */
+  pointer-events: auto;
 }
 
 [data-reduced-motion='true'] :is(.ac-ui-busy, .ac-ui-skeleton-line) {

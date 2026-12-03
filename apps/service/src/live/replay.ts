@@ -1,4 +1,9 @@
-import { topologyChange, viewFence, viewIds } from '@accomplice/views';
+import {
+  topologyChange,
+  viewAccessLost,
+  viewFence,
+  viewIds,
+} from '@accomplice/views';
 import {
   routes,
   legacyStreamEvent,
@@ -72,6 +77,23 @@ export function renderBatch(
   if (head - after > hardPositions) return rejection(head, 'not-replayable');
   if (!initial && head === after) return { head, data: '', frames: 0 };
 
+  const accessLosses = new Map<string, { ref: ItemRef; position: number }>();
+  const rejected = () => {
+    const result = rejection(head, 'not-replayable');
+    if (!accessLosses.size) return result;
+    // Certified access losses are safe to deliver even when the placement
+    // history cannot be replayed. They never move the checkpoint.
+    const prefix = [...accessLosses.values()].map(({ ref, position }) =>
+      encodeEvent(
+        { type: 'withdrawn', itemRefs: [ref], position, early: true },
+        true,
+      ),
+    );
+    const data = prefix.join('') + result.data;
+    return Buffer.byteLength(data) > hardBytes
+      ? result
+      : { ...result, data, frames: prefix.length + 1 };
+  };
   try {
     check();
     const range = head === after ? [] : readLogRange(db, after, head);
@@ -89,6 +111,15 @@ export function renderBatch(
     if (topicsOnly && rows.some((row) => row.requiresResnapshot))
       throw new UnsafeProjection();
     const scope = providers.read(db, check);
+    if (builtIn) {
+      for (const row of rows) {
+        check();
+        if (row.kind !== viewAccessLost) continue;
+        const ref = scope.withdrawal(row);
+        accessLosses.set(refKey(ref), { ref, position: row.position });
+      }
+      if (accessLosses.size) return rejected();
+    }
     // A structural change can invalidate old property material without
     // withdrawing access. Only skip exact withdrawal positions certified
     // in that transaction, while their transfer witnesses are still readable.
@@ -100,7 +131,9 @@ export function renderBatch(
         // This fence invalidates built-in placements and counts only.
         // Other subscriptions can still replay their own precise withdrawals.
         if (
-          row.kind === viewFence ||
+          (row.kind === viewFence &&
+            (row.viewHints === null ||
+              row.viewHints.some((id) => views.has(id)))) ||
           (row.requiresResnapshot && !row.withdrawal)
         )
           throw new UnsafeProjection();
@@ -166,6 +199,10 @@ export function renderBatch(
       to.push(data);
     };
     let firstOrdinary = Infinity;
+    const groups = new Map<
+      string,
+      Extract<StreamEvent, { type: 'view-groups' }>
+    >();
     let directory:
       Extract<StreamEvent, { type: 'view-directory' }>['directory'] | undefined;
     for (const row of rows) {
@@ -204,7 +241,16 @@ export function renderBatch(
           )
             throw new UnsafeProjection();
           const mergeLeave = event.type === 'view-left' && retired.has(key);
-          if (!mergeLeave && !scope.visible(event.itemRef)) {
+          const mergeRetirement =
+            event.type === 'preview-invalidated' &&
+            event.retired &&
+            row.kind === topologyChange &&
+            retired.has(key);
+          if (
+            !mergeLeave &&
+            !mergeRetirement &&
+            !scope.visible(event.itemRef)
+          ) {
             if (
               event.type === 'view-entered' ||
               event.type === 'view-moved' ||
@@ -218,7 +264,18 @@ export function renderBatch(
             throw new UnsafeProjection();
         }
         if (event.type === 'view-directory') directory = event.directory;
-        else append(event, ordinary);
+        else if (event.type === 'view-groups') {
+          const previous = groups.get(event.viewId);
+          const replacements = new Map(
+            [...(previous?.replacements ?? []), ...event.replacements].map(
+              (group) => [group.id, group],
+            ),
+          );
+          groups.set(event.viewId, {
+            ...event,
+            replacements: [...replacements.values()],
+          });
+        } else append(event, ordinary);
         firstOrdinary = Math.min(firstOrdinary, event.position);
       }
     }
@@ -255,6 +312,17 @@ export function renderBatch(
       [...views].some((view) => providers.hasDirectory(view))
     )
       directory = providers.directory(db, check);
+    for (const event of groups.values()) {
+      if (
+        event.replacements.some(({ items }) =>
+          items.some(
+            (ref) => !scope.visible(ref) || deniedUntilEnter.has(refKey(ref)),
+          ),
+        )
+      )
+        throw new UnsafeProjection();
+      append({ ...event, position: head }, ordinary);
+    }
     if (directory)
       append({ type: 'view-directory', directory, position: head }, ordinary);
     append(
@@ -273,6 +341,6 @@ export function renderBatch(
       error instanceof UnsafeProjection || error instanceof WorkBudgetExceeded
     ))
       throw error;
-    return rejection(head, 'not-replayable');
+    return rejected();
   }
 }

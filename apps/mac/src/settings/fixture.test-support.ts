@@ -40,6 +40,7 @@ export function createSettingsFixture(
     density: query.get('density') ?? 'compact',
   };
   for (const key of appearanceKeys) set(key, choices[key]);
+  set('timeZone', 'UTC');
   set('motion', {
     style: 'slide',
     speeds: { slide: 'normal', lift: 'normal', crossfade: 'normal' },
@@ -240,6 +241,7 @@ export function createSettingsFixture(
     openNativeSettings: () => menus.get('open-settings')?.(),
     openNativeShortcuts: () => menus.get('open-shortcuts')?.(),
     topicReads: () => topicReads,
+    viewFixture,
     fixtureReads: () => ({ config: configReads, sources: sourceReads }),
   };
 }

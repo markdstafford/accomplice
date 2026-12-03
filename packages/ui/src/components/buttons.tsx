@@ -32,6 +32,7 @@ type ButtonProps = ActionProps &
     | 'value'
     | 'aria-label'
     | 'aria-describedby'
+    | 'aria-keyshortcuts'
   > & {
     children: ReactNode;
     ref?: Ref<HTMLButtonElement>;

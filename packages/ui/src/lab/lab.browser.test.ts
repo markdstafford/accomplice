@@ -147,7 +147,9 @@ test.each([
         await page.getByRole('cell', { name: 'Pass', exact: true }).count(),
       ).toBe(pairings.length * 2);
       const pageHeading = lab.getByRole('heading', { level: 1 });
-      const lightHeading = panels.first().getByRole('heading', { level: 2 });
+      const lightHeading = panels
+        .first()
+        .getByRole('heading', { level: 2, name: 'Light · Latte', exact: true });
       const textEdge = await pageHeading.evaluate(
         (e) => e.getBoundingClientRect().left,
       );

@@ -118,6 +118,72 @@ async function audit(page: Page, surface?: Locator) {
   expect(violations).toEqual([]);
 }
 
+test.each(
+  ['light', 'dark'].flatMap((scheme) =>
+    ['compact', 'regular'].flatMap((density) =>
+      [1280, 900, 680, 360].map((width) => ({ scheme, density, width })),
+    ),
+  ),
+)(
+  'grouping, pin, and triage at $width, $scheme, $density',
+  async ({ scheme, density, width }) => {
+    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    try {
+      await open(page, scheme, density, 'inter');
+      await page.addScriptTag({ path: axe });
+      await button(page, 'View settings').click();
+      await button(page, 'Group').click();
+      await choose(page, 'Group by', 'Topics');
+      const list = page.getByRole('listbox', { name: 'Conversations' });
+      const launch = list.getByRole('group', { name: /^Launch/ });
+      const docs = list.getByRole('group', { name: /^Docs/ });
+      const item = 'Approve launch checklist';
+      await launch.getByRole('option', { name: new RegExp(item) }).waitFor();
+      await docs.getByRole('option', { name: new RegExp(item) }).waitFor();
+      await button(page, 'Back to view settings').click();
+      await page.getByRole('switch', { name: 'Pin to sidebar' }).click();
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('[role="switch"][aria-label="Pin to sidebar"]')
+            ?.getAttribute('aria-checked') === 'true',
+      );
+      await page.keyboard.press('Escape');
+      await list.focus();
+      await page.keyboard.press('ArrowDown');
+      await button(page, 'Triage').click();
+      const triage = page.getByRole('region', { name: 'Triage item' });
+      await triage.getByRole('heading', { name: item }).waitFor();
+      expect(await triage.getByRole('status').textContent()).toBe('1 of 3');
+      expect(
+        await page.getByRole('button', { name: 'App settings' }).count(),
+      ).toBe(0);
+      expect(
+        await triage.evaluate((node) => node.scrollWidth - node.clientWidth),
+      ).toBeLessThanOrEqual(1);
+      await audit(page);
+      await page.keyboard.press('j');
+      await page.keyboard.press('j');
+      await page.keyboard.press('j');
+      const tally = page.getByRole('region', { name: 'Triage tally' });
+      await tally.getByRole('heading', { name: '3 left undecided' }).waitFor();
+      expect(await tally.getByRole('button').count()).toBe(1);
+      await page.keyboard.press('Enter');
+      await list.waitFor();
+      expect(
+        await button(page, 'Triage').evaluate(
+          (node) => node === document.activeElement,
+        ),
+      ).toBe(true);
+      expect(
+        await list.locator('[aria-selected="true"]').textContent(),
+      ).toContain(item);
+    } finally {
+      await page.close();
+    }
+  },
+);
+
 function measurements(page: Page) {
   const edges = new Map<string, [number, number]>();
   return async (section: string, required: string[]) => {
@@ -238,7 +304,7 @@ test.each(
       ).toBe(1);
       expect(await second.locator('.ac-ui-row-text > span').count()).toBe(0);
       expect(await first.getByText('input', { exact: true }).count()).toBe(1);
-      expect(await first.getByText('QA', { exact: true }).count()).toBe(1);
+      expect(await first.getByText('Docs', { exact: true }).count()).toBe(1);
       expect(await first.getByText('high', { exact: true }).count()).toBe(1);
       expect(await first.locator('time').textContent()).toBeTruthy();
       if (width === 680) await button(page, 'Views').click();

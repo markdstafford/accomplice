@@ -14,6 +14,7 @@ export type CommandId =
   | 'mute'
   | 'openInSource'
   | 'undo'
+  | 'triage'
   | 'viewSettings'
   | 'toggleViews'
   | 'togglePreview'

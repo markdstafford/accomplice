@@ -87,7 +87,7 @@
 - To do, Catch up, and All share the existing conversation provider. The
   snapshot carries a directory from the same read as its rows and marker.
   A directory frame supplies owned settings and authoritative counts together;
-  width-only changes need no row frame. Do not use a directory HTTP response
+  width-only and pin-only changes need no row or group frame. Do not use a directory HTTP response
   to patch an unrelated stream checkpoint.
 - A subscription that names a built-in opts into the extended frame union.
   Generic subscriptions still emit the generic frame schema. OpenAPI publishes
@@ -101,9 +101,18 @@
   withdrawal. Reconciliation appends a content-free `views.changed: settled`
   wake even after an empty restart rebuild. It advances the shared log head
   without an ordinary frame for Scratch or other unrelated views.
+  Group placements commit with distinct membership. Group edit obligations log IDs only;
+  publication uses the permitted head and coalesces replacement records and final order before
+  `caught-up`. Group rows reference the distinct snapshot items. The reducer fails closed on
+  missing references or inconsistent order/counts. A withdrawn proof purges group content;
+  an oversized or unsafe replay uses the existing snapshot handoff.
   A visible topology change can replace exact property-withdrawal positions
   only after the provider rechecks every transfer witness and its destination.
-  Any separate access withdrawal wins; ambiguous replay requires a snapshot.
+  Any separate access withdrawal wins; ambiguous replay requires a snapshot. Confirmed
+  item access losses can prefix a built-in snapshot rejection; a proven retired merge ref
+  invalidates its preview without purging the list's structural transition. Neither signal
+  is an ordinary filter leave or advances the marker. The Mac keeps a content-free access
+  ledger through replacement snapshots for triage, and rechecks off-view queue refs after a hold.
 - `GET /v1/items/:id/preview?view=…` admits an authorized item even off
   membership. The worker returns a preview and read head; the HTTP process
   compares the head under the publication permit before synchronous admission.

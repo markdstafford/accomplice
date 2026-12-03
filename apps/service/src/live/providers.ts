@@ -2,6 +2,7 @@ import type {
   ItemRef,
   StreamEvent,
   ViewRow,
+  ViewGroup,
   ViewDirectory,
 } from '@accomplice/contract';
 import type { ChangeRow, ReadDatabase } from '@accomplice/store';
@@ -20,6 +21,7 @@ type OrdinaryEvent = Extract<
       | 'view-moved'
       | 'view-row'
       | 'view-directory'
+      | 'view-groups'
       | 'preview-invalidated'
       | 'view-transition';
   }
@@ -28,6 +30,7 @@ export type CheckBudget = () => void;
 
 export interface ViewProjection {
   snapshot(): readonly ViewRow[];
+  groups?(): readonly ViewGroup[] | undefined;
 }
 
 export interface VisibilityProjection {
@@ -109,6 +112,8 @@ export class LiveProviders {
       visible,
       snapshot: (view: string) =>
         read(this.#views.get(view)!).view(view).snapshot(),
+      groups: (view: string) =>
+        read(this.#views.get(view)!).view(view).groups?.(),
       *denied() {
         for (const [kind, provider] of kinds) {
           for (const ref of read(provider).visibility.denied()) {

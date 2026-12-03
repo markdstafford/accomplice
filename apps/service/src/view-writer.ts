@@ -1,18 +1,28 @@
 import type { ApplicationDatabase } from '@accomplice/store';
 import type { Jobs } from '@accomplice/jobs';
-import type { Conversations } from '@accomplice/conversations';
+import {
+  conversationRuleProperties,
+  type Conversations,
+} from '@accomplice/conversations';
 import type { CommonRecords } from '@accomplice/sources';
 import {
   ViewProjectionWriter,
   topologyChange,
   viewChange,
+  viewAccessLost,
+  viewGroupsChanged,
   viewFence,
 } from '@accomplice/views';
 import {
   conversationViewReads,
   liveCatalog,
+  viewTimeZone,
   visibleConversationRefs,
 } from './view-reads.js';
+
+const groupRules = new Set<string>(
+  conversationRuleProperties.map(({ name }) => name),
+);
 
 export function attachConversationViews(
   db: ApplicationDatabase,
@@ -24,14 +34,37 @@ export function attachConversationViews(
     catalog: liveCatalog,
     read: conversationViewReads,
     refs: visibleConversationRefs,
+    zone: viewTimeZone,
+    prepareGroups(tx, property, refs, reads) {
+      if (!groupRules.has(property)) return false;
+      let refreshed = false;
+      for (const ref of refs) {
+        const value = reads.read(ref).value(property);
+        if ((value.state === 'pending' || value.stale) && reads.visible(ref))
+          refreshed =
+            formation.materializeViewRules(tx, ref.itemId.slice(2)) ||
+            refreshed;
+      }
+      return refreshed;
+    },
   });
   db.changeLog.onRecord((tx, change) => {
     if (
       change.kind === topologyChange ||
       change.kind === viewChange ||
+      change.kind === viewAccessLost ||
+      change.kind === viewGroupsChanged ||
       change.kind === viewFence
     )
       return;
+    if (change.subjectKind === 'topic')
+      writer.referenceChanged(
+        tx,
+        'topic',
+        change.withdrawal || change.kind === 'topic.access.changed',
+      );
+    if (change.subjectKind === 'participant')
+      writer.referenceChanged(tx, 'participant', change.withdrawal);
     if (
       change.subjectKind === 'conversation' &&
       change.subjectId === 'attention-policy' &&
@@ -52,6 +85,12 @@ export function attachConversationViews(
     }
   });
   records.onProjectionChange((tx, change) => {
+    if (change.kind === 'place' || change.kind === 'place-access')
+      writer.referenceChanged(
+        tx,
+        'source-place',
+        change.kind === 'place-access' && !change.visible,
+      );
     if (
       (change.kind === 'place-access' && !change.visible) ||
       (change.kind === 'account-access' && !change.visible)

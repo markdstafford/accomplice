@@ -230,3 +230,19 @@ Registry verification used 2026-11-17 as the two-week eligibility cutoff.
 
 `postcss` 8.5.34 was already locked transitively; it is now also a direct tooling dependency.
 Inter is an unmodified OFL binary (4.000, git-a52131595 as recorded in the font).
+
+## Grouped views, pins, and triage (2026-12-03)
+
+- The Mac unit suite and shared UI markup/token suite passed. The emitted views worker and
+  focused Conversation integration cases passed, including removal of both authorized
+  occurrences from one decision, directory pin settings, grouped replay, and normal Catch up.
+- The Mac fixture includes light/dark, compact/regular, and 1280/900/680/360px checks with axe.
+  Chromium could not start in the managed sandbox: Mach-port registration was denied.
+  The lab browser also could not bind IPv4 loopback (`listen EPERM`). These are not browser
+  passes. Rerun both on a desktop runner before signing off on geometry or accessibility.
+- The full service integration attempt did not pass. The loopback cases failed with
+  `listen EPERM`; the run also reported an AI subprocess import failure during a rebuild
+  and a participant importance assertion. The emitted views, AI subprocess, and
+  participant cases passed on focused reruns against a stable build.
+- The owner correction on GitHub #22 has not been verified. Use the approved spec’s fixed
+  queue acceptance criteria and record the issue owner’s correction link before review.

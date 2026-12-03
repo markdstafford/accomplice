@@ -25,6 +25,7 @@ import { appearanceKeys, type AppearanceValues } from '@accomplice/contract';
 import { createClientCache } from './live/cache.js';
 import { LiveView, useLiveView } from './live/use-live-view.js';
 import { Appearance } from './motion/appearance.js';
+import { TimeZoneReporter } from './settings/time-zone.js';
 import { AppearancePreference } from './settings/preference.js';
 import { MotionPreference } from './motion/preference.js';
 import { effectiveMotion, useReducedMotion } from './motion/reduced-motion.js';
@@ -71,12 +72,16 @@ export function App({
   initialViewId = 'local-todo',
 }: AppOptions) {
   const [queries] = useState(() => cache ?? createClientCache());
-  const { view, connection, preference, appearance, shortcuts } =
+  const { view, connection, preference, appearance, shortcuts, timeZone } =
     useMemo(() => {
       const view = new LiveView(initialViewId, queries);
+      const timeZone = new TimeZoneReporter();
       const appearance = new AppearancePreference(
         undefined,
-        (serial, response) => shortcuts.accept(serial, response),
+        (serial, response) => {
+          shortcuts.accept(serial, response);
+          timeZone.accept(response);
+        },
       );
       const shortcuts = new ShortcutPreference(appearance);
       return {
@@ -84,6 +89,7 @@ export function App({
         connection: new ConnectionController(native, view, fetch),
         appearance,
         shortcuts,
+        timeZone,
         preference: new MotionPreference(queries, undefined, appearance.read),
       };
     }, [queries, native, fetch, initialViewId]);
@@ -91,6 +97,8 @@ export function App({
     connection.state.subscribe,
     connection.state.get,
   );
+  const access = useSyncExternalStore(view.access.subscribe, view.access.get);
+  const triageActive = useRef(false);
   const rendered = useLiveView(view, state.phase === 'ready' && state.healthy);
   const [section, setSection] = useState<Section>();
   const [portal, setPortal] = useState<HTMLDivElement | null>(null);
@@ -123,6 +131,7 @@ export function App({
     ) => {
       if (
         active.current ||
+        triageActive.current ||
         sheetOpen.current ||
         (fromWarning ? activeModal() : interactiveOverlay())
       )
@@ -187,23 +196,46 @@ export function App({
       preference.dispose();
       appearance.connect(undefined, false);
       shortcuts.connect(undefined, false);
+      timeZone.connect(undefined);
     };
     window.addEventListener('pagehide', close);
     window.addEventListener('focus', connection.focus);
+    window.addEventListener('focus', timeZone.observe);
+    document.addEventListener('visibilitychange', timeZone.observe);
+    const zoneTimer = window.setInterval(timeZone.observe, 60_000);
     connection.open();
     return () => {
       listening = false;
       window.removeEventListener('pagehide', close);
       window.removeEventListener('focus', connection.focus);
+      window.removeEventListener('focus', timeZone.observe);
+      document.removeEventListener('visibilitychange', timeZone.observe);
+      window.clearInterval(zoneTimer);
       for (const stop of stops) stop();
       close();
     };
-  }, [appearance, connection, dispatcher, native, preference, shortcuts]);
+  }, [
+    appearance,
+    connection,
+    dispatcher,
+    native,
+    preference,
+    shortcuts,
+    timeZone,
+  ]);
   useLayoutEffect(() => {
+    timeZone.connect(state.healthy ? state.session : undefined);
     shortcuts.connect(state.session, state.healthy);
     appearance.connect(state.session, state.healthy);
     preference.connect(state.session, state.healthy);
-  }, [appearance, preference, shortcuts, state.session, state.healthy]);
+  }, [
+    appearance,
+    preference,
+    shortcuts,
+    timeZone,
+    state.session,
+    state.healthy,
+  ]);
 
   function currentInvoker(): SettingsInvoker {
     const target = document.activeElement;
@@ -222,6 +254,7 @@ export function App({
   }
 
   function goToKeyboard() {
+    if (triageActive.current) return;
     sheetToKeyboard.current = true;
     if (!active.current) restore.current = sheetInvoker.current;
     active.current = true;
@@ -232,7 +265,8 @@ export function App({
   useLayoutEffect(() => {
     appCommands.current = {
       settings: {
-        available: () => !active.current && !sheetOpen.current,
+        available: () =>
+          !active.current && !sheetOpen.current && !triageActive.current,
         run: () => openSettings(currentInvoker()),
       },
       shortcuts: {
@@ -357,6 +391,8 @@ export function App({
         <div hidden={settingsActive} inert={settingsActive}>
           <MacShell
             connection={state}
+            access={access}
+            triageActive={triageActive}
             view={rendered}
             selectView={connection.selectView}
             viewIdentity={view.viewId}
@@ -502,7 +538,9 @@ export function App({
             }}
           >
             <ShortcutList value={snapshot.value} search={search} />
-            <Button onClick={goToKeyboard}>Keyboard settings</Button>
+            {!triageActive.current && (
+              <Button onClick={goToKeyboard}>Keyboard settings</Button>
+            )}
           </Dialog>
           <div ref={setPortal} />
         </OverlayScope>

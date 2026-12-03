@@ -1,8 +1,15 @@
-import { BellOff, Check, Ellipsis, ExternalLink } from 'lucide-react';
+import {
+  BellOff,
+  Check,
+  Ellipsis,
+  ExternalLink,
+  ListChecks,
+} from 'lucide-react';
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { Button } from './buttons.tsx';
 
 export const viewIcons = {
+  triage: ListChecks,
   done: Check,
   mute: BellOff,
   openInSource: ExternalLink,

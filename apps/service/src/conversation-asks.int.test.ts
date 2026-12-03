@@ -480,7 +480,9 @@ function fixture(
       return blocked('fixture-shared-ended');
     },
   });
-  if (liveViews) attachConversationViews(db, jobs, formation, records);
+  const viewWriter = liveViews
+    ? attachConversationViews(db, jobs, formation, records)
+    : undefined;
   formation.initialize();
   properties.seal();
   jobs.start();
@@ -656,6 +658,7 @@ function fixture(
     );
   return {
     db,
+    viewWriter,
     calls,
     sharedCalls,
     policyCalls,
@@ -1723,6 +1726,80 @@ test('Catch up distinguishes opening from Done, and Undo follows qualifying acti
   expect(undo(second)?.status).toBe(200);
   await timers();
   expect(members(catchUp)).toEqual([itemId]);
+});
+
+test('one Conversation decision removes both authorized reference occurrences and replays the final groups', async () => {
+  const w = fixture(':memory:', undefined, true, true, true);
+  w.place('Launch');
+  w.place('Docs', true);
+  const launch = w.post('Launch', 1000, 'Release discussion');
+  const docs = w.post('Docs', 2000, 'Documentation discussion');
+  await timers();
+  w.merge(launch, docs);
+  await timers();
+  const viewId = viewIds[2]!;
+  const patch = w.db.transaction((tx) =>
+    w.viewWriter!.patch(tx, viewId, { group: 'places', pinned: true }),
+  );
+  expect(patch.kind).toBe('saved');
+  await timers();
+  const providers = new LiveProviders([attentionLive]);
+  const current = () =>
+    w.db.read((db) => {
+      const scope = providers.read(db, () => {});
+      return {
+        rows: scope.snapshot(viewId),
+        groups: scope.groups(viewId),
+        entry: providers
+          .directory(db, () => {})
+          ?.views.find((view) => view.definition.id === viewId),
+      };
+    });
+  const original = current();
+  expect(original.rows).toHaveLength(1);
+  const [row] = original.rows;
+  expect(w.property(row!.itemRef.id.slice(2), 'places').state).toBe('set');
+  expect(original.groups).toMatchObject([
+    { label: 'Docs', count: 1, items: [row!.itemRef] },
+    { label: 'Launch', count: 1, items: [row!.itemRef] },
+  ]);
+  expect(original.entry?.counts.total).toBe(1);
+  const head = w.db.read(readLogHead);
+  expect(
+    w.action({
+      route: 'markItemDone',
+      params: { id: row!.itemRef.id },
+      body: { scopeVersion: w.extended(row!.itemRef.id.slice(2)).scopeVersion },
+    })?.status,
+  ).toBe(200);
+  await timers();
+  const latest = current();
+  expect(latest.rows).toEqual([]);
+  expect(latest.groups).toEqual([]);
+  expect(latest.entry?.counts.total).toBe(0);
+  const replay = w.db.read((db) =>
+    renderBatch(
+      db,
+      providers,
+      new Set([viewId]),
+      { databaseId: head.databaseId, position: head.head },
+      true,
+      1000,
+      () => {},
+    ),
+  );
+  expect(replay.reason).toBeUndefined();
+  const edits = replay.data
+    .trim()
+    .split('\n\n')
+    .map((line) =>
+      routes.stream.responses[200].schema.parse(JSON.parse(line.slice(6))),
+    );
+  expect(edits.filter((event) => event.type === 'view-left')).toHaveLength(1);
+  expect(edits.find((event) => event.type === 'view-groups')).toMatchObject({
+    order: [],
+    replacements: [],
+  });
 });
 
 test('a visible consolidation and split publish one transition each with committed counts', async () => {

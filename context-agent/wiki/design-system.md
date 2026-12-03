@@ -185,6 +185,11 @@ At 1280×800, compact:
 
 ### Live conversation views
 
+- Directory-backed sidebar shortcuts show To do once and pinned views in directory order,
+  with distinct counts including zero. Pin entries do not expand. Browse all conversations
+  remains the entry to view chips, even when All has a separate shortcut.
+- `RowGroup` places a muted title and distinct count at the 16px text edge, with space
+  between groups. Rows keep their shared presentation and selection/focus styling.
 - The production shell shows To do in title mode and uses `ViewChips` when
   browsing conversations. An unread count is a key cap only when nonzero.
   The overflow menu has every view, marks the current one, and omits counts.
@@ -194,8 +199,9 @@ At 1280×800, compact:
   compact shell stacks the preview rather than removing it. A completed
   splitter gesture, not a resize of the window, writes the preferred fraction.
 - `ViewSettingsPanel` and `ViewSettingRow` use the shared viewport-constrained
-  360px popover. They show confirmed Properties, pins, Sort and a read-only
-  Filter. Built-in names cannot be edited and Delete is disabled.
+  360px popover. They show confirmed Properties, preview pins, Sort, Group, Pin to sidebar,
+  and a read-only Filter. The Group panel shows None and catalog-supported properties,
+  with Hide empty groups disabled while Group is None. Built-in names cannot be edited and Delete is disabled.
 - `FeedbackSurface` renders one marker at the first affected visible slot.
   `FeedbackSlot` reserves geometry inside the scroller; the Undo button is
   outside the listbox and effect layers are hidden from assistive technology. Marker expiry uses the shared
@@ -414,12 +420,18 @@ result on the right with its related items numbered 1 to 9; a footer of key hint
 - The queue is a rail of 16px circles 8px left of the item, no titles: a check for done, a gray mark for
   muted, an empty ring for undecided, a ring around the current one. The title is a tooltip, using the
   app's tooltip, not the system's.
-- A long queue shows a window of about nine circles and keeps the current one centered. How the ends of
-  the window are drawn is undecided (the prototype faded them; the owner is unsure).
+- A long queue shows at most nine full circles, with the current one centered when possible.
+  Reserve space for muted +N labels, clip without a fade, and slide one step when navigation
+  shifts the window. Under Reduce Motion, update without animation.
 - Actions under the item are labeled buttons with key caps: Done (E), Mute (M), Open in source (V). A
   decision saves at once and moves to the next item. J and K move without deciding, which is how an item
   is skipped; there is no Skip action and no undo, because the user goes back and decides again.
-- The end of the queue shows a tally and a way back. Its design and the view it recommends are undecided.
+- The end has one Back to the source view action. Show a green check and “<view> is clear” when
+  no item is undecided; otherwise show “N left undecided” and add the undecided count to the tally.
+  Return and Escape use the same exit and restore focus to the toolbar trigger.
+- `TriagePanel`, `TriageActions`, and `TriageCompletion` present these data-driven states.
+  The Grouped views, pins and triage lab specimen covers the multi-topic list, empty and pending
+  headings, both sidebar states, the long rail, a narrow action row, and both tallies.
 
 ## View settings menu
 
@@ -545,6 +557,4 @@ the listener, lab code, and lab assets.
 
 Do not guess these; ask the owner.
 
-- The end of a triage queue, and which view it recommends.
-- How the triage rail shows that more items lie above and below.
 - Whether each kind of item gets its own entry in the left column.

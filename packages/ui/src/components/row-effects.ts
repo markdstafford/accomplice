@@ -146,7 +146,9 @@ export function useRowEffects({
 
     const nodes = new Map(
       Array.from(
-        parent.querySelectorAll<HTMLElement>(':scope > [data-row-key]'),
+        parent.querySelectorAll<HTMLElement>(
+          ':scope > [data-row-key], :scope > .ac-ui-row-group > [data-row-key]',
+        ),
         (node) => [node.dataset.rowKey!, node],
       ),
     );

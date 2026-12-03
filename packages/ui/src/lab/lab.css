@@ -407,3 +407,7 @@
   --ac-shell-height: 420px;
   margin-block: var(--spacing-ui-4);
 }
+
+.ui-lab-triage-narrow {
+  max-inline-size: 360px;
+}

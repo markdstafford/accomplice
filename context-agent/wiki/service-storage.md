@@ -84,6 +84,13 @@ in `view_projection_state`. `view_dirty_refs` stores the durable coalescing inpu
 and whether the change included an open. These tables contain no source text or
 evidence. The production owner ID identifies the local installation.
 
+Migration 0027 adds `view_groups` and `view_group_membership` and invalidates derived view
+projections while preserving saved settings and distinct membership. Placement rows contain only
+opaque identities and ordinals; the provider proves group names and item refs at publication.
+`ui.timeZone` lives in ordinary configuration, not in a view or a triage table. A keyed
+`views.calendar` job schedules local date boundaries for date-grouped views. On recovery, the
+projection uses the current zone and local day, not the previous deadline.
+
 View settings use the installation-scoped action receipt. A sort or property
 edit makes the affected view unready until reconciliation writes the new
 projection. An edit of preview width alone changes only the definition, receipt

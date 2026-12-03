@@ -6,12 +6,14 @@ import type {
   ViewRow,
   ViewSnapshot,
   ViewDirectory,
+  ViewGroup,
 } from '@accomplice/contract';
 
 interface Projection {
   readonly items: readonly ViewRow[];
   readonly count: number | null;
   readonly directory?: ViewDirectory | undefined;
+  readonly groups?: readonly ViewGroup[] | undefined;
   readonly opened?: ReadonlySet<string>;
   readonly transitions?: readonly Extract<
     StreamEvent,
@@ -46,8 +48,10 @@ export function installViewSnapshot(snapshot: ViewSnapshot): ViewState {
   const projection = {
     items: snapshot.items,
     count: snapshot.count,
+    ...(snapshot.groups ? { groups: snapshot.groups } : {}),
     ...(snapshot.directory ? { directory: snapshot.directory } : {}),
   };
+  validateGroups(snapshot.viewId, projection);
   return {
     viewId: snapshot.viewId,
     marker: snapshot.marker,
@@ -76,6 +80,7 @@ export function commitViewBatch(state: ViewState, event: CaughtUp): ViewState {
     state.viewId === 'scratch'
       ? { ...state.working, items: scratchOrder(state.working.items) }
       : state.working;
+  validateGroups(state.viewId, committed);
   return resetViewBatch({ ...state, committed, marker: event.marker });
 }
 
@@ -133,6 +138,7 @@ function withdraw(state: ViewState, event: Withdrawal): ViewState {
     );
     if (
       !projection.directory &&
+      !projection.groups &&
       !projection.opened &&
       !projection.invalidations &&
       !projection.positions &&
@@ -144,6 +150,7 @@ function withdraw(state: ViewState, event: Withdrawal): ViewState {
       items,
       count: null,
       directory: undefined,
+      groups: undefined,
       opened,
       invalidations,
       positions,
@@ -199,6 +206,7 @@ export function applyViewEvent(
       'count',
       'view-entered',
       'view-directory',
+      'view-groups',
       'preview-invalidated',
       'view-moved',
       'view-left',
@@ -230,6 +238,69 @@ export function applyViewEvent(
   };
 }
 
+function validateGroups(viewId: string, projection: Projection) {
+  const groups = projection.groups;
+  const def = projection.directory?.views.find(
+    ({ definition }) => definition.id === viewId,
+  )?.definition;
+  if (def && !!def.group !== !!groups)
+    throw new ViewProjectionMismatch('Grouping settings and placements differ');
+  if (!groups) return;
+  const items = new Map(
+    projection.items.map(({ itemRef }, i) => [itemKey(itemRef), i]),
+  );
+  const used = new Set<string>();
+  const groupIds = new Set<string>();
+  for (const { id, count, items: refs } of groups) {
+    if (groupIds.has(id) || count !== refs.length)
+      throw new ViewProjectionMismatch('Invalid group count or identity');
+    groupIds.add(id);
+    let last = -1;
+    for (const ref of refs) {
+      const key = itemKey(ref);
+      const index = items.get(key);
+      if (index === undefined || index <= last)
+        throw new ViewProjectionMismatch('Invalid group placement');
+      last = index;
+      used.add(key);
+    }
+  }
+  if (items.size !== projection.items.length || items.size !== used.size)
+    throw new ViewProjectionMismatch(
+      'Group coverage differs from view membership',
+    );
+}
+
+function applyGroups(
+  working: Projection,
+  event: Extract<StreamEvent, { type: 'view-groups' }>,
+): Projection {
+  const { order, replacements } = event;
+  if (!order) {
+    if (replacements.length)
+      throw new ViewProjectionMismatch('Unexpected group replacements');
+    return { ...working, groups: undefined };
+  }
+  const ids = new Set(order);
+  const updates = new Map(replacements.map((group) => [group.id, group]));
+  if (
+    ids.size !== order.length ||
+    updates.size !== replacements.length ||
+    replacements.some(({ id }) => !ids.has(id))
+  )
+    throw new ViewProjectionMismatch('Invalid group order');
+  const prior = new Map(working.groups?.map((group) => [group.id, group]));
+  return {
+    ...working,
+    groups: order.map((id) => {
+      const group = updates.get(id) ?? prior.get(id);
+      if (!group)
+        throw new ViewProjectionMismatch('Group replacement was not present');
+      return group;
+    }),
+  };
+}
+
 function applyOrdinary(
   working: Projection,
   event: Ordinary,
@@ -237,6 +308,7 @@ function applyOrdinary(
 ): Projection {
   if (event.type === 'view-transition')
     return { ...working, transitions: [...(working.transitions ?? []), event] };
+  if (event.type === 'view-groups') return applyGroups(working, event);
   if (event.type === 'view-directory')
     return { ...working, directory: event.directory };
   if (event.type === 'preview-invalidated')

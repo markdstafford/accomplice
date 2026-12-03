@@ -45,6 +45,29 @@ const common = z.strictObject({
 const distinct = <T>(values: readonly T[]): boolean =>
   new Set(values).size === values.length;
 const options = z.array(z.string().min(1)).min(1).refine(distinct);
+const groupRanges = z
+  .array(
+    z.strictObject({
+      id: component,
+      label: z.string().trim().min(1).max(128),
+      lower: z.number().nullable(),
+      upper: z.number().nullable(),
+    }),
+  )
+  .min(1)
+  .refine(
+    (ranges) =>
+      distinct(ranges.map(({ id }) => id)) &&
+      ranges.every(
+        ({ lower, upper }, i) =>
+          (i === 0
+            ? lower === null
+            : lower !== null && lower === ranges[i - 1]?.upper) &&
+          (i === ranges.length - 1 ? upper === null : upper !== null) &&
+          (lower === null || upper === null || lower < upper),
+      ),
+  )
+  .readonly();
 const definitionSchema = z.discriminatedUnion('kind', [
   common.extend({ kind: z.literal('choice'), choices: options.readonly() }),
   common.extend({ kind: z.literal('labels'), labels: options.readonly() }),
@@ -55,7 +78,10 @@ const definitionSchema = z.discriminatedUnion('kind', [
   }),
   common.extend({ kind: z.literal('flag') }),
   common.extend({ kind: z.literal('date') }),
-  common.extend({ kind: z.literal('number') }),
+  common.extend({
+    kind: z.literal('number'),
+    groupRanges: groupRanges.optional(),
+  }),
   common.extend({ kind: z.literal('text') }),
   common.extend({
     kind: z.literal('structured'),

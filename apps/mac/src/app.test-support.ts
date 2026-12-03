@@ -146,7 +146,14 @@ export class Fixture {
     if (url.pathname === '/health') return this.readHealth(init);
     if (url.pathname === '/v1/views/scratch/snapshot') return this.readView();
     if (url.pathname === '/v1/stream') return this.openStream(init);
-    if (url.pathname === '/v1/config/ui') return this.readMotion();
+    if (url.pathname === '/v1/config/ui') {
+      const response = await this.readMotion();
+      if (!response.ok) return response;
+      const body = await response.json();
+      if (Array.isArray(body.records))
+        body.records.push({ ...motionRecord('UTC'), key: 'timeZone' });
+      return json(body);
+    }
     if (url.pathname === '/v1/config/ui/motion') return this.saveMotion(init);
     if (url.pathname.startsWith('/v1/config/ui/'))
       return this.saveAppearance(url.pathname.split('/').at(-1)!, init);

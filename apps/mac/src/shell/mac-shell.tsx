@@ -29,18 +29,24 @@ import {
   shellGeometry,
   shellIcons,
   Splitter,
+  TriageViewTag,
+  viewIcons,
   useShellWidth,
   type RowMotionPlayback,
 } from '@accomplice/ui';
 import type { ConnectionState } from '../connection/controller.js';
 import { ViewSettings } from '../live/view-settings.js';
 import { ScratchList } from '../live/scratch-list.js';
+import { TriageMode, type TriageEntry } from '../live/triage-mode.js';
+import { captureQueue } from '../live/triage-session.js';
+import { itemKey } from '../live/reducer.js';
 import type { ViewPresentation } from '../live/use-live-view.js';
 import {
   defaultPreviewWidth,
   shortcutAction,
   type ShortcutOverrides,
   type ViewPatch,
+  type ItemRef,
 } from '@accomplice/contract';
 import type { Commands } from '../keyboard/dispatch.js';
 import { controlHint } from '../keyboard/hints.js';
@@ -75,6 +81,8 @@ export function MacShell({
   retry,
   shortcuts,
   commands,
+  access,
+  triageActive,
 }: {
   connection: ConnectionState;
   view: ViewPresentation;
@@ -99,6 +107,8 @@ export function MacShell({
   retry: () => void;
   shortcuts: ShortcutOverrides;
   commands: RefObject<Commands>;
+  access: ReadonlyMap<string, number>;
+  triageActive: RefObject<boolean>;
 }) {
   const width = useShellWidth();
   const stacked = width <= geometry.stackAt;
@@ -110,6 +120,65 @@ export function MacShell({
       ? directory?.find((p) => p.definition.id === view.viewId)
       : undefined;
   const viewToken = preset?.definition.id;
+  const [triageEntry, setTriageEntry] = useState<TriageEntry>();
+  const triage =
+    triageEntry &&
+    triageEntry.sessionId === connection.session?.id &&
+    triageEntry.viewId === viewIdentity
+      ? triageEntry
+      : undefined;
+  const [triageDone, setTriageDone] = useState(false);
+  const triageButton = useRef<HTMLButtonElement>(null);
+  const triageCommands = useRef<Commands>({});
+  const returningFromTriage = useRef(false);
+  const [superseded, setSuperseded] = useState<ReadonlyMap<string, number>>(
+    new Map(),
+  );
+  const activeSession = useRef(connection.session?.id);
+  activeSession.current = connection.session?.id;
+  triageActive.current = !!triage;
+  useLayoutEffect(() => {
+    setSuperseded(new Map());
+  }, [connection.session?.id, viewIdentity]);
+  useLayoutEffect(() => {
+    if (triageEntry && !triage) setTriageEntry(undefined);
+    if (!triage) setTriageDone(false);
+    if (triage) focusAvailable(triageButton.current);
+    if (!triage && returningFromTriage.current) {
+      returningFromTriage.current = false;
+      if (!focusAvailable(triageButton.current))
+        focusAvailable(heading.current);
+    }
+  }, [triageEntry, triage, heading]);
+  function exitTriage() {
+    returningFromTriage.current = true;
+    setTriageEntry(undefined);
+  }
+  function toggleTriage() {
+    if (triage) {
+      exitTriage();
+      return;
+    }
+    if (!preset || !connection.session || view.status !== 'live') return;
+    setViewMenu(false);
+    setTriageEntry({
+      initial: captureQueue(
+        view.projection.items.map(({ itemRef }) => itemRef),
+      ),
+      viewId: view.viewId,
+      name: preset.definition.name,
+      generation: view.generation,
+      sessionId: connection.session.id,
+      baseline: access,
+    });
+  }
+  function supersede(ref: ItemRef, submitted: number) {
+    if (!triage || triage.sessionId !== activeSession.current) return;
+    setSuperseded((prior) => {
+      const key = itemKey(ref);
+      return new Map(prior).set(key, Math.max(prior.get(key) ?? -1, submitted));
+    });
+  }
   const [viewMenu, setViewMenu] = useState(false);
   const [browse, setBrowse] = useState(false);
   const [draft, setDraft] = useState<{ id: string; share: number }>();
@@ -166,7 +235,7 @@ export function MacShell({
   const itemCommands = useRef<Commands>({});
   const serviceDown =
     state.kind === 'notice' || (state.kind === 'error' && state.serviceDown);
-  const showWarning = !settingsActive && !serviceDown && !!warning;
+  const showWarning = !triage && !settingsActive && !serviceDown && !!warning;
   const [warningOpen, setWarningOpen] = useState(false);
   const shellAvailable = !settingsActive && !(showWarning && warningOpen);
   const [portal, setPortal] = useState<HTMLDivElement | null>(null);
@@ -189,13 +258,14 @@ export function MacShell({
   const views = useViewsColumn({
     width,
     focusContent,
-    modal: settingsActive,
+    modal: settingsActive || !!triage,
     popoverOpen: showWarning && warningOpen,
     live: !!preset,
-    selected: preset?.key,
-    onTodo: () => {
+    selected: browse ? 'browse' : viewIdentity,
+    directory,
+    onView: (id) => {
       setBrowse(false);
-      if (directory?.[0]) selectView?.(directory[0].definition.id);
+      selectView?.(id);
     },
     onBrowse: () => {
       setBrowse(true);
@@ -203,7 +273,7 @@ export function MacShell({
       if (!browse && all) selectView?.(all.definition.id);
     },
   });
-  const inPlace = views.mode === 'in-place';
+  const inPlace = !triage && views.mode === 'in-place';
   const contentWidth = width - (inPlace ? views.columnWidth : 0);
   const chipLimit =
     contentWidth > 900 ? (directory?.length ?? 0) : contentWidth > 680 ? 1 : 0;
@@ -233,38 +303,72 @@ export function MacShell({
       shellAvailable &&
       movement.current !== null &&
       list.current === document.activeElement;
-    commands.current = {
-      nextItem: {
-        available: listAvailable,
-        run: () => movement.current?.(1),
-        repeats: true,
-      },
-      previousItem: {
-        available: listAvailable,
-        run: () => movement.current?.(-1),
-        repeats: true,
-      },
-      ...Object.fromEntries(
-        (['done', 'mute', 'openInSource', 'undo'] as const).map((id) => [
-          id,
-          {
-            available: () =>
-              shellAvailable &&
-              (id === 'undo' ||
-                list.current === document.activeElement ||
-                preview.current?.contains(document.activeElement)) &&
-              !!itemCommands.current[id]?.available(),
-            run: () => itemCommands.current[id]?.run(),
+    commands.current = triage
+      ? {
+          ...Object.fromEntries(
+            (
+              [
+                'nextItem',
+                'previousItem',
+                'done',
+                'mute',
+                'openInSource',
+              ] as const
+            ).map((id) => [
+              id,
+              {
+                available: () =>
+                  shellAvailable && !!triageCommands.current[id]?.available(),
+                run: () => triageCommands.current[id]?.run(),
+                repeats:
+                  id === 'nextItem' || id === 'previousItem' ? true : undefined,
+              },
+            ]),
+          ),
+          triage: {
+            available: () => shellAvailable && !triageDone,
+            run: exitTriage,
           },
-        ]),
-      ),
-      viewSettings: {
-        available: () => shellAvailable && !!preset,
-        run: () => setViewMenu(true),
-      },
-      toggleViews: { available: () => shellAvailable, run: views.toggle },
-      togglePreview: { available: () => shellAvailable, run: togglePreview },
-    };
+        }
+      : {
+          triage: {
+            available: () => shellAvailable && !!preset,
+            run: toggleTriage,
+          },
+          nextItem: {
+            available: listAvailable,
+            run: () => movement.current?.(1),
+            repeats: true,
+          },
+          previousItem: {
+            available: listAvailable,
+            run: () => movement.current?.(-1),
+            repeats: true,
+          },
+          ...Object.fromEntries(
+            (['done', 'mute', 'openInSource', 'undo'] as const).map((id) => [
+              id,
+              {
+                available: () =>
+                  shellAvailable &&
+                  (id === 'undo' ||
+                    list.current === document.activeElement ||
+                    preview.current?.contains(document.activeElement)) &&
+                  !!itemCommands.current[id]?.available(),
+                run: () => itemCommands.current[id]?.run(),
+              },
+            ]),
+          ),
+          viewSettings: {
+            available: () => shellAvailable && !!preset,
+            run: () => setViewMenu(true),
+          },
+          toggleViews: { available: () => shellAvailable, run: views.toggle },
+          togglePreview: {
+            available: () => shellAvailable,
+            run: togglePreview,
+          },
+        };
     return () => {
       commands.current = {};
     };
@@ -322,48 +426,56 @@ export function MacShell({
         <ShellToolbar
           nativeDrag
           controls={
-            <>
-              <IconButton
-                label={shellActions.views.label}
-                icon={shellActions.views.icon}
-                {...(shellAvailable && controlHint(shortcuts, 'toggleViews'))}
-                ref={views.button}
-                variant="ghost"
-                aria-controls={views.mode ? views.id : undefined}
-                pressed={views.explicit}
-                onPressedChange={views.toggle}
-              />
-              <IconButton
-                label={shortcutAction('togglePreview').label}
-                icon={shellIcons.preview}
-                {...(shellAvailable && controlHint(shortcuts, 'togglePreview'))}
-                variant="ghost"
-                pressed={previewShown}
-                aria-controls={
-                  previewShown && state.kind === 'live' ? previewId : undefined
-                }
-                onPressedChange={togglePreview}
-              />
-              <IconButton
-                label="Chat"
-                icon={shellIcons.chat}
-                variant="ghost"
-                disabled
-              />
-            </>
+            triage ? null : (
+              <>
+                <IconButton
+                  label={shellActions.views.label}
+                  icon={shellActions.views.icon}
+                  {...(shellAvailable && controlHint(shortcuts, 'toggleViews'))}
+                  ref={views.button}
+                  variant="ghost"
+                  aria-controls={views.mode ? views.id : undefined}
+                  pressed={views.explicit}
+                  onPressedChange={views.toggle}
+                />
+                <IconButton
+                  label={shortcutAction('togglePreview').label}
+                  icon={shellIcons.preview}
+                  {...(shellAvailable &&
+                    controlHint(shortcuts, 'togglePreview'))}
+                  variant="ghost"
+                  pressed={previewShown}
+                  aria-controls={
+                    previewShown && state.kind === 'live'
+                      ? previewId
+                      : undefined
+                  }
+                  onPressedChange={togglePreview}
+                />
+                <IconButton
+                  label="Chat"
+                  icon={shellIcons.chat}
+                  variant="ghost"
+                  disabled
+                />
+              </>
+            )
           }
           title={
             <>
               <h1 ref={heading} tabIndex={-1}>
-                {preset
-                  ? browse
-                    ? 'Conversations'
-                    : preset.definition.name
-                  : view.status === 'live' && view.viewId === 'scratch'
-                    ? 'Scratch view'
-                    : 'Accomplice'}
+                {triage
+                  ? 'Triage'
+                  : preset
+                    ? browse
+                      ? 'Conversations'
+                      : preset.definition.name
+                    : view.status === 'live' && view.viewId === 'scratch'
+                      ? 'Scratch view'
+                      : 'Accomplice'}
               </h1>
-              {browse && directory && (
+              {triage && <TriageViewTag>{triage.name}</TriageViewTag>}
+              {!triage && browse && directory && (
                 <ViewChips>
                   {directory.slice(0, chipLimit).map((entry) => (
                     <Chip
@@ -396,7 +508,7 @@ export function MacShell({
                   )}
                 </ViewChips>
               )}
-              {!browse && preset && !stacked && (
+              {!triage && !browse && preset && !stacked && (
                 <ShellCount
                   unread={preset.counts.unread}
                   total={preset.counts.total}
@@ -411,7 +523,7 @@ export function MacShell({
                 )}
             </>
           }
-          search={<SearchPlaceholder />}
+          search={triage ? null : <SearchPlaceholder />}
           actions={
             <>
               {serviceDown && (
@@ -445,37 +557,49 @@ export function MacShell({
                   </Popover>
                 </ShellIndicator>
               )}
-              {preset && shellAvailable ? (
-                <ViewSettings
-                  key={preset.definition.id}
-                  preset={preset}
-                  save={patch}
-                  retry={
-                    saveFailure && saveFailure.id === viewToken
-                      ? () => patch(saveFailure.patch)
-                      : undefined
-                  }
-                  saving={savingSettings === viewToken}
-                  open={viewMenu}
-                  setOpen={setViewMenu}
-                  trigger={
-                    <IconButton
-                      label="View settings"
-                      icon={shellIcons.viewSettings}
-                      variant="ghost"
-                      {...controlHint(shortcuts, 'viewSettings')}
-                    />
-                  }
-                />
-              ) : (
+              {(preset || triage) && !(triage && triageDone) && (
                 <IconButton
-                  label="View settings"
-                  icon={shellIcons.viewSettings}
+                  ref={triageButton}
+                  label={shortcutAction('triage').label}
+                  icon={viewIcons.triage}
                   variant="ghost"
-                  disabled
+                  {...controlHint(shortcuts, 'triage')}
+                  pressed={!!triage}
+                  onPressedChange={toggleTriage}
                 />
               )}
-              {!settingsActive && (
+              {!triage &&
+                (preset && shellAvailable ? (
+                  <ViewSettings
+                    key={preset.definition.id}
+                    preset={preset}
+                    save={patch}
+                    retry={
+                      saveFailure && saveFailure.id === viewToken
+                        ? () => patch(saveFailure.patch)
+                        : undefined
+                    }
+                    saving={savingSettings === viewToken}
+                    open={viewMenu}
+                    setOpen={setViewMenu}
+                    trigger={
+                      <IconButton
+                        label="View settings"
+                        icon={shellIcons.viewSettings}
+                        variant="ghost"
+                        {...controlHint(shortcuts, 'viewSettings')}
+                      />
+                    }
+                  />
+                ) : (
+                  <IconButton
+                    label="View settings"
+                    icon={shellIcons.viewSettings}
+                    variant="ghost"
+                    disabled
+                  />
+                ))}
+              {!settingsActive && !triage && (
                 <IconButton
                   {...shellActions.appSettings}
                   {...(shellAvailable && controlHint(shortcuts, 'settings'))}
@@ -487,12 +611,29 @@ export function MacShell({
             </>
           }
         />
-        {views.column}
+        {!triage && views.column}
         <ShellContent>
-          <ShellStatus loading={state.kind === 'loading'}>
-            {'message' in state ? state.message : state.title}
-          </ShellStatus>
-          {(view.status !== 'live' || state.kind !== 'empty') && (
+          {triage && connection.session && (
+            <TriageMode
+              entry={triage}
+              session={connection.session}
+              view={view}
+              access={access}
+              shortcuts={shortcuts}
+              motion={motion}
+              commands={triageCommands}
+              exit={exitTriage}
+              openSource={openSource}
+              supersede={supersede}
+              onCompletion={setTriageDone}
+            />
+          )}
+          {!triage && (
+            <ShellStatus loading={state.kind === 'loading'}>
+              {'message' in state ? state.message : state.title}
+            </ShellStatus>
+          )}
+          {!triage && (view.status !== 'live' || state.kind !== 'empty') && (
             <ContentFallback
               state={state}
               stacked={stacked}
@@ -509,12 +650,15 @@ export function MacShell({
               }}
             />
           )}
-          {saveFailure && saveFailure.id === viewToken && !viewMenu && (
-            <ActionFailure
-              action="save view settings"
-              retry={() => patch(saveFailure.patch)}
-            />
-          )}
+          {!triage &&
+            saveFailure &&
+            saveFailure.id === viewToken &&
+            !viewMenu && (
+              <ActionFailure
+                action="save view settings"
+                retry={() => patch(saveFailure.patch)}
+              />
+            )}
           <ScratchList
             key={`${connection.session?.id}:${viewIdentity ?? ''}`}
             session={connection.session}
@@ -526,7 +670,8 @@ export function MacShell({
             list={list}
             movement={movement}
             shortcuts={shortcuts}
-            suspended={settingsActive}
+            suspended={settingsActive || !!triage}
+            superseded={superseded}
             motion={motion}
             motionPreferenceKey={motionPreferenceKey}
             motionLayout={`${contentWidth}:${!previewShown ? 'list-only' : stacked ? 'stacked' : previewWidth}`}
@@ -534,72 +679,79 @@ export function MacShell({
               if (!settingsActive && !activeModal())
                 focusAvailable(heading.current);
             }}
-            renderPanes={(listbox, title, itemPreview) => (
-              <PaneFrame
-                stacked={stacked}
-                previewWidth={previewWidth}
-                previewHidden={!previewShown}
-                list={listbox}
-                empty={
-                  state.kind === 'empty' && title === undefined ? (
-                    <ContentFallback
-                      state={state}
-                      stacked={stacked}
-                      previewWidth={previewWidth}
-                      previewHidden={!previewShown}
-                      retry={retry}
-                    />
-                  ) : undefined
-                }
-                preview={
-                  state.kind === 'empty' && title === undefined ? null : (
-                    <PreviewPane
-                      id={previewId}
-                      ref={preview}
-                      tabIndex={0}
-                      aria-label="Preview"
-                    >
-                      {itemPreview ??
-                        (title === undefined ? (
-                          <p>Select an item to preview</p>
-                        ) : (
-                          <h2>{title}</h2>
-                        ))}
-                    </PreviewPane>
-                  )
-                }
-                handle={
-                  showHandle ? (
-                    <Splitter
-                      ref={attachHandle}
-                      label="Resize preview"
-                      controls={previewId}
-                      edge="start"
-                      mode={`side-by-side:${contentWidth}`}
-                      min={geometry.paneMin}
-                      max={previewMax}
-                      value={previewWidth}
-                      onResize={(value) =>
-                        viewToken
-                          ? setDraft({ id: viewToken, share: value / usable })
-                          : onPreviewShare(value / usable)
-                      }
-                      onResizeEnd={(value) => {
-                        setDraft(undefined);
-                        if (viewToken) patch({ previewWidth: value / usable });
-                      }}
-                      onCancel={() => setDraft(undefined)}
-                      onReset={() => {
-                        setDraft(undefined);
-                        if (viewToken)
-                          patch({ previewWidth: defaultPreviewWidth });
-                        else onPreviewShare(geometry.previewShare);
-                      }}
-                    />
-                  ) : undefined
-                }
-              />
-            )}
+            renderPanes={(listbox, title, itemPreview) =>
+              triage ? null : (
+                <PaneFrame
+                  stacked={stacked}
+                  previewWidth={previewWidth}
+                  previewHidden={!previewShown}
+                  list={listbox}
+                  empty={
+                    state.kind === 'empty' &&
+                    title === undefined &&
+                    !(
+                      view.status === 'live' && view.projection.groups?.length
+                    ) ? (
+                      <ContentFallback
+                        state={state}
+                        stacked={stacked}
+                        previewWidth={previewWidth}
+                        previewHidden={!previewShown}
+                        retry={retry}
+                      />
+                    ) : undefined
+                  }
+                  preview={
+                    state.kind === 'empty' && title === undefined ? null : (
+                      <PreviewPane
+                        id={previewId}
+                        ref={preview}
+                        tabIndex={0}
+                        aria-label="Preview"
+                      >
+                        {itemPreview ??
+                          (title === undefined ? (
+                            <p>Select an item to preview</p>
+                          ) : (
+                            <h2>{title}</h2>
+                          ))}
+                      </PreviewPane>
+                    )
+                  }
+                  handle={
+                    showHandle ? (
+                      <Splitter
+                        ref={attachHandle}
+                        label="Resize preview"
+                        controls={previewId}
+                        edge="start"
+                        mode={`side-by-side:${contentWidth}`}
+                        min={geometry.paneMin}
+                        max={previewMax}
+                        value={previewWidth}
+                        onResize={(value) =>
+                          viewToken
+                            ? setDraft({ id: viewToken, share: value / usable })
+                            : onPreviewShare(value / usable)
+                        }
+                        onResizeEnd={(value) => {
+                          setDraft(undefined);
+                          if (viewToken)
+                            patch({ previewWidth: value / usable });
+                        }}
+                        onCancel={() => setDraft(undefined)}
+                        onReset={() => {
+                          setDraft(undefined);
+                          if (viewToken)
+                            patch({ previewWidth: defaultPreviewWidth });
+                          else onPreviewShare(geometry.previewShare);
+                        }}
+                      />
+                    ) : undefined
+                  }
+                />
+              )
+            }
           />
         </ShellContent>
         <div ref={setPortal} />

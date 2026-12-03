@@ -1,0 +1,236 @@
+import { createHash } from 'node:crypto';
+import {
+  groupMemberships,
+  operationsFor,
+  type ItemRef,
+  type PropertyDefinition,
+} from '@accomplice/properties';
+import type { Catalog } from './catalog.js';
+import type { ViewInput } from './membership.js';
+
+const dayMs = 86_400_000;
+const dateLabels = [
+  'Today',
+  'Yesterday',
+  'Earlier this week',
+  'Last week',
+  'Earlier this month',
+  'Older',
+] as const;
+
+export function normalizeTimeZone(value: string): string | undefined {
+  if (!/^[A-Za-z][A-Za-z0-9_/+-]*$/.test(value)) return;
+  try {
+    return new Intl.DateTimeFormat('en', { timeZone: value }).resolvedOptions()
+      .timeZone;
+  } catch {
+    return;
+  }
+}
+
+function calendar(zone: string) {
+  const format = new Intl.DateTimeFormat('en', {
+    timeZone: zone,
+    calendar: 'gregory',
+    numberingSystem: 'latn',
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    era: 'short',
+  });
+  return (time: number) => {
+    const parts = Object.fromEntries(
+      format.formatToParts(time).map(({ type, value }) => [type, value]),
+    );
+    const date = new Date(0);
+    date.setUTCFullYear(
+      parts.era === 'BC' ? 1 - Number(parts.year) : Number(parts.year),
+      Number(parts.month) - 1,
+      Number(parts.day),
+    );
+    return {
+      day: Math.floor(+date / dayMs),
+      monthDay: Number(parts.day),
+      weekday: date.getUTCDay(),
+    };
+  };
+}
+
+export function nextLocalDay(now: number, zone: string): number {
+  const date = calendar(zone);
+  const current = date(now).day;
+  // Search for the first change in local date, not an elapsed 24 hours.
+  let low = now;
+  let high = now + 2 * dayMs;
+  while (high - low > 1) {
+    const mid = Math.floor((high + low) / 2);
+    if (date(mid).day > current) high = mid;
+    else low = mid;
+  }
+  return high;
+}
+
+function periodFor(now: number, zone: string) {
+  const date = calendar(zone);
+  const today = date(now);
+  const week = today.day - ((today.weekday + 6) % 7);
+  const month = today.day - today.monthDay + 1;
+  return (timestamp: number): string => {
+    if (timestamp > now) return '0';
+    const { day } = date(timestamp);
+    return String(
+      day >= today.day
+        ? 0
+        : day === today.day - 1
+          ? 1
+          : day >= week
+            ? 2
+            : day >= week - 7
+              ? 3
+              : day >= month
+                ? 4
+                : 5,
+    );
+  };
+}
+
+const hash = (prefix: string, identity: unknown[]) =>
+  prefix +
+  '-' +
+  createHash('sha256').update(JSON.stringify(identity)).digest('base64url');
+export const groupId = (property: string, bucket: unknown[]) =>
+  hash('g', [property, ...bucket]);
+export const occurrenceId = (group: string, item: ItemRef) =>
+  hash('o', [group, item.itemKind, item.itemId]);
+
+export function canGroup(def: PropertyDefinition) {
+  return (
+    !!operationsFor(def).group && (def.kind !== 'number' || !!def.groupRanges)
+  );
+}
+
+export interface Group {
+  id: string;
+  label: string;
+  items: ItemRef[];
+}
+const names = new Intl.Collator('en-US', { sensitivity: 'variant' });
+const compareId = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+export function groupItems(input: {
+  catalog: Catalog;
+  property: string;
+  itemKind: string;
+  items: Iterable<ViewInput>;
+  referenceName(ref: ItemRef): string | undefined;
+  now: number;
+  zone: string;
+  hideEmpty: boolean;
+  check?: () => void;
+}): Group[] {
+  const { property, items, hideEmpty, check } = input;
+  const def = input.catalog.get(property);
+  if (
+    !def ||
+    !canGroup(def) ||
+    (input.itemKind !== 'eligible' && def.itemKind !== input.itemKind)
+  )
+    throw new TypeError('Property cannot group this view');
+  const finite: [string | boolean, string][] =
+    def.kind === 'choice'
+      ? def.choices.map((v) => [v, v])
+      : def.kind === 'labels'
+        ? def.labels.map((v) => [v, v])
+        : def.kind === 'flag'
+          ? [
+              [true, 'True'],
+              [false, 'False'],
+            ]
+          : def.kind === 'date'
+            ? dateLabels.map((label, i) => [String(i), label])
+            : def.kind === 'number'
+              ? def.groupRanges!.map(({ id, label }) => [id, label])
+              : [];
+  const groups = new Map(
+    finite.map(([id, label]) => [
+      id,
+      {
+        id: groupId(property, ['value', id]),
+        label,
+        items: [] as ItemRef[],
+      },
+    ]),
+  );
+  const references = new Map<string, Group>();
+  const empty = {
+    id: groupId(property, ['empty']),
+    label: 'Empty',
+    items: [] as ItemRef[],
+  };
+  const pending = {
+    id: groupId(property, ['pending']),
+    label: 'Not yet known',
+    items: [] as ItemRef[],
+  };
+  const period =
+    def.kind === 'date' ? periodFor(input.now, input.zone) : undefined;
+  const range =
+    def.kind === 'number'
+      ? (n: number) =>
+          def.groupRanges!.find(
+            ({ lower, upper }) =>
+              (lower === null || n >= lower) && (upper === null || n < upper),
+          )!.id
+      : undefined;
+  for (const item of items) {
+    check?.();
+    const memberships = new Set<Group>();
+    for (const bucket of groupMemberships(item.value(property), def, {
+      ...(period ? { period } : {}),
+      ...(range ? { range } : {}),
+    })) {
+      check?.();
+      if (bucket.kind === 'empty') memberships.add(empty);
+      else if (bucket.kind !== 'value') memberships.add(pending);
+      else if (typeof bucket.value === 'object') {
+        const { itemKind, itemId } = bucket.value;
+        const identity = itemKind + ':' + itemId;
+        let group = references.get(identity);
+        if (!group) {
+          const label = input.referenceName(bucket.value);
+          if (!label) {
+            memberships.add(pending);
+            continue;
+          }
+          group = {
+            id: groupId(property, ['reference', itemKind, itemId]),
+            label,
+            items: [],
+          };
+          references.set(identity, group);
+        }
+        memberships.add(group);
+      } else
+        memberships.add(
+          groups.get(bucket.value as string | boolean) ?? pending,
+        );
+    }
+    for (const group of memberships)
+      group.items.push({
+        itemKind: item.ref.itemKind,
+        itemId: item.ref.itemId,
+      });
+  }
+  return [
+    ...Array.from(groups.values()).filter(
+      ({ items }) => items.length || !hideEmpty,
+    ),
+    ...Array.from(references)
+      .sort(
+        ([a, first], [b, second]) =>
+          names.compare(first.label, second.label) || compareId(a, b),
+      )
+      .map(([, group]) => group),
+    ...[empty, pending].filter(({ items }) => items.length),
+  ];
+}

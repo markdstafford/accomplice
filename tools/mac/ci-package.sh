@@ -51,13 +51,16 @@ while IFS= read -r line; do
 done <<< "$search"
 
 pass=$(/usr/bin/openssl rand -hex 24)
-name="Accomplice Disposable Signing $(uuidgen)"
+# An X.509 common name holds at most 64 characters, and the UUID takes 36.
+name="Accomplice CI Signing $(uuidgen)"
+test "${#name}" -le 64
 printf '%s\n' '[req]' 'distinguished_name = dn' 'x509_extensions = codesign' \
   '[dn]' '[codesign]' 'keyUsage = digitalSignature' \
   'extendedKeyUsage = codeSigning' > "$scratch/openssl.cnf"
 /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes \
   -config "$scratch/openssl.cnf" -subj "/CN=$name" -days 1 \
-  -keyout "$scratch/key.pem" -out "$scratch/cert.pem" >/dev/null 2>&1
+  -keyout "$scratch/key.pem" -out "$scratch/cert.pem" >/dev/null 2>"$scratch/req.log" ||
+  { cat "$scratch/req.log" >&2; echo 'Could not create the signing certificate.' >&2; exit 1; }
 /usr/bin/openssl pkcs12 -export -inkey "$scratch/key.pem" -in "$scratch/cert.pem" \
   -keypbe PBE-SHA1-3DES -certpbe PBE-SHA1-3DES -out "$scratch/signing.p12" \
   -passout "pass:$pass" >/dev/null

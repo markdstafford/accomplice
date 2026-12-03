@@ -68,8 +68,9 @@ import {
   growCoverage,
   reopenChoice,
   resolveChoice,
+  type Choice,
 } from './choices/coverage.js';
-import { newAskIds } from './choices/new-asks.js';
+import { coveringChoices, newAskIds } from './choices/new-asks.js';
 import { capture, unique } from './asks/inputs.js';
 import { todoMember } from './todo.js';
 import { defaultPolicy, defaultPolicyKey } from './policy/default-policy.js';
@@ -270,10 +271,22 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         (db, { itemId }) => {
           const binding = currentConversationBinding(db);
           const row = binding && this.#permitted(db, binding, itemId);
+          const cached = binding && this.#storedProjection(db, binding, itemId);
+          const routeChanged = !!(
+            binding &&
+            cached &&
+            !this.#currentProjection(db, binding, itemId, cached)
+          );
           const projection =
-            binding && this.#effectiveStored(db, binding, itemId);
-          const value = projection
-            ? projectedValue(projection.detail, name)
+            cached &&
+            this.#projectionAccessible(db, cached) &&
+            (!routeChanged || cached.detail.suppressed)
+              ? cached
+              : undefined;
+          // Only upgrade rows with no projection may read raw judgment.
+          // A stale or withdrawn projection must never bypass a choice.
+          const value = cached
+            ? projectedValue(projection?.detail, name)
             : row?.[name];
           const support = projection?.support ?? row?.manifest?.support;
           if (!binding || !value || !support)
@@ -287,6 +300,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
             state: 'set',
             value,
             stale:
+              routeChanged ||
               projection?.detail.state === 'stale' ||
               row?.state === 'stale' ||
               (!!row &&
@@ -323,9 +337,9 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       'lastOpenedAt',
       (db, { itemId }) => {
         const binding = currentConversationBinding(db);
-        const row = binding && this.#effectiveStored(db, binding, itemId);
+        const row = binding && this.#storedProjection(db, binding, itemId);
         const at = row?.detail.lastOpenedAt;
-        if (!row || at == null)
+        if (!row || at == null || !this.#projectionAccessible(db, row))
           return { state: 'empty', stale: false, provenance: null };
         return {
           state: 'set',
@@ -651,23 +665,49 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     return row;
   }
 
+  #storedProjection(
+    db: ReadDatabase,
+    binding: ConversationBinding,
+    itemId: string,
+  ) {
+    return db
+      .select()
+      .from(projections)
+      .where(rowScope(projections, binding, itemId))
+      .get();
+  }
+
+  #projectionAccessible(
+    db: ReadDatabase,
+    row: typeof projections.$inferSelect,
+  ) {
+    return this.properties.materialSnapshotAccessible(db, row.support, {
+      lastKnown: true,
+    });
+  }
+
+  #currentProjection(
+    db: ReadDatabase,
+    binding: ConversationBinding,
+    itemId: string,
+    row: typeof projections.$inferSelect,
+  ) {
+    return (
+      row.routeGeneration ===
+        (getRefresh(db, binding.viewer)?.routeGeneration ?? 0) ||
+      !!(row.detail.checking && this.#permitted(db, binding, itemId))
+    );
+  }
+
   #effectiveStored(
     db: ReadDatabase,
     binding: ConversationBinding,
     itemId: string,
   ) {
-    const row = db
-      .select()
-      .from(projections)
-      .where(rowScope(projections, binding, itemId))
-      .get();
+    const row = this.#storedProjection(db, binding, itemId);
     return row &&
-      (row.routeGeneration ===
-        (getRefresh(db, binding.viewer)?.routeGeneration ?? 0) ||
-        (row.detail.checking && this.#permitted(db, binding, itemId))) &&
-      this.properties.materialSnapshotAccessible(db, row.support, {
-        lastKnown: true,
-      })
+      this.#currentProjection(db, binding, itemId, row) &&
+      this.#projectionAccessible(db, row)
       ? row
       : undefined;
   }
@@ -729,40 +769,53 @@ export class AttentionJudgments implements ConversationProjectionObserver {
             state: 'pending',
             checking: false,
           };
-    let { winner, partial, candidates } = resolveChoice(tx.db, binding, ids);
+    const resolved = resolveChoice(tx.db, binding, ids);
+    let { winner, partial } = resolved;
     let eligible = new Set<string>();
-    // Reopening is a writer transition, not an action. No predecessor is
-    // restored; each affected scope is committed before returning judgment.
-    while (winner) {
-      const choiceId = winner.actionId;
-      const footprint = candidates
-        .filter((entry) => entry.actionId === choiceId)
-        .map(({ messageId }) => messageId);
-      eligible = newAskIds(
-        tx.db,
-        read.introductions,
-        winner,
-        new Set(footprint),
-      );
-      if (!eligible.size || winner.kind === 'mute') break;
-      reopenChoice(tx, binding, choiceId, this.#change(tx, itemId), footprint);
-      this.#observe(tx, 'choice-reopened');
-      ({ winner, partial, candidates } = resolveChoice(tx.db, binding, ids));
-      eligible = new Set();
+    let contributingMute: Choice | undefined;
+    let reopened = false;
+    // Reopening affects this row only and never restores a predecessor. A
+    // losing choice still owns its part, so it retains its own ask boundary.
+    for (const { choice, footprint } of coveringChoices(resolved.candidates)) {
+      const asks = newAskIds(tx.db, read.introductions, choice, footprint);
+      if (!asks.size) continue;
+      if (choice.kind === 'done') {
+        reopenChoice(tx, binding, choice.actionId, this.#change(tx, itemId), [
+          ...footprint,
+        ]);
+        reopened = true;
+        this.#observe(tx, 'choice-reopened');
+      } else {
+        if (!contributingMute || choice.sequence > contributingMute.sequence)
+          contributingMute = choice;
+        for (const id of asks) eligible.add(id);
+      }
     }
+    if (reopened) ({ winner, partial } = resolveChoice(tx.db, binding, ids));
     const token = scopeVersion(tx.db, binding, scope);
+    const priorCause = prior?.detail.why?.choice;
     const safePrior =
+      winner &&
       prior?.detail.breakthrough &&
-      prior.detail.activeChoice?.actionId === winner?.actionId &&
+      priorCause?.kind === 'mute' &&
+      resolved.candidates.some(
+        ({ actionId }) => actionId === priorCause.actionId,
+      ) &&
+      prior.detail.activeChoice?.actionId === winner.actionId &&
       prior.detail.scopeVersion === token &&
-      this.properties.materialSnapshotAccessible(tx.db, prior.support, {
-        lastKnown: true,
-      })
+      this.#projectionAccessible(tx.db, prior)
         ? prior
         : undefined;
-    if (safePrior && admitted.state === 'pending')
+    if (safePrior && admitted.state === 'pending') {
       eligible = new Set(safePrior.eligibleAskIds);
-    const breakthrough = winner?.kind === 'mute' && eligible.size > 0;
+      contributingMute = resolved.candidates.find(
+        ({ actionId }) => actionId === priorCause?.actionId,
+      );
+    }
+    // Partial coverage always uses normal judgment: there is no suppressing
+    // overlay to suspend. Otherwise every qualifying mute contributes.
+    const breakthrough = !!(winner && contributingMute && eligible.size);
+    if (!breakthrough) eligible.clear();
     const eligibleAskIds = [...eligible].sort();
     const held =
       breakthrough &&
@@ -867,7 +920,9 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         winner ? { kind: winner.kind, actionId: winner.actionId } : null,
         partial,
         filtered,
-        breakthrough,
+        breakthrough && contributingMute
+          ? { kind: 'mute', actionId: contributingMute.actionId }
+          : null,
       ),
     );
     const proof = unique(support);

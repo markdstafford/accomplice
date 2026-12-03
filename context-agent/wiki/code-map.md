@@ -690,7 +690,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   reads the maximum occurrence time over action-time membership, not over expanded choice coverage.
 - `choices/coverage.ts` persists per-message continuation and scoped predecessor transitions;
   `choices/merge.ts` resolves full versus partial coverage by writer order. `choices/new-asks.ts`
-  uses admitted ask introductions and Conversation intake order, not model detection time.
+  checks admitted ask introductions against each active footprint's intake boundary, not
+  model detection time or only the winning choice.
 - `packages/conversations/src/visibility/replay.ts` reports authorized structural continuation
   through the projection observer. `actions/scopes.ts` keeps a separate monotonic command
   generation that does not advance for ordinary growth.

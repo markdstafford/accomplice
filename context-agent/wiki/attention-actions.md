@@ -23,3 +23,10 @@
 - Ask eligibility uses the introduction's original source time and intake position. A typo fixed
   before admission does not disqualify an ask that was originally posted after the choice;
   edits to messages already present at the boundary do not change their intake position.
+- A merged winner selects the visible choice and undo target, not the sole ask boundary.
+  Each active footprint checks its own admitted asks. Reopened done portions leave coverage
+  before the winner is recomputed; a fully covered row filters breakthrough attention to the
+  union of eligible asks across its mutes. The why names the newest contributing mute.
+- Properties reads fall back to raw judgment only on upgrade rows without an effective projection.
+  Between a route generation bump and the writer sweep, a still-authorized suppressed projection
+  remains stale rather than returning input. Last open depends on permission, not route freshness.

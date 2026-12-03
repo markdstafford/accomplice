@@ -647,6 +647,14 @@ function fixture(
     policyCalls,
     credential: (presence: 'present' | 'absent' | 'unavailable') =>
       ai!.observeCredential({ id: 'fixture-key', version: 1, presence }),
+    property: (address: string, name: string) =>
+      db.read((read) =>
+        properties.readValue(
+          read,
+          { itemKind: 'conversation', itemId: rowItemId(address) },
+          name,
+        ),
+      ),
     policyResults: () =>
       db.read((db) =>
         db.all(
@@ -2048,11 +2056,22 @@ test('choice snapshots, dwell, rollback, durable replay and undo leave an open o
 });
 
 test('choice boundary accepts ordinary growth, ignores delayed detection and reopens restored done', async () => {
-  const w = fixture(':memory:', undefined, false, true);
+  const w = fixture(':memory:', undefined, true, true);
   w.place('DM', 'dm');
   const root = w.post('DM', 1_000, 'Status update', 'UBOSS');
   const address = w.address(root);
   await timers();
+  const assertLifecycle = () => {
+    expect(w.property(address, 'lifecycleState')).toMatchObject({
+      state: 'set',
+      value: 'active',
+    });
+    expect(w.property(address, 'outcomeStatus')).toMatchObject({
+      state: 'set',
+      value: 'unachieved',
+    });
+  };
+  assertLifecycle();
   const before = w.extended(address);
   const at = () => Date.now() - epoch;
   const earlyAt = at();
@@ -2068,12 +2087,14 @@ test('choice boundary accepts ordinary growth, ignores delayed detection and reo
   const done = attentionActionResult.parse(
     w.action({ route: 'markItemDone', params, body })?.body,
   );
+  assertLifecycle();
   expect(w.history(address)[0]?.parts[0]?.members).toEqual(
     expect.arrayContaining([root, early]),
   );
   const mute = attentionActionResult.parse(
     w.action({ route: 'muteItem', params, body })?.body,
   );
+  assertLifecycle();
   w.post('DM', earlyAt, 'Request: Earlier decision', 'UBOSS', 1_000, {
     kind: 'edited',
     edited: timestamp(Date.now() + 1),
@@ -2100,6 +2121,7 @@ test('choice boundary accepts ordinary growth, ignores delayed detection and reo
     topAsk: { text: 'New decision' },
     why: { importanceMatches: expect.any(Array) },
   });
+  assertLifecycle();
   expect(w.todo()?.items).toMatchObject([
     { topAsk: { text: 'New decision' }, oldestAskSince: expect.any(Number) },
   ]);
@@ -2110,6 +2132,7 @@ test('choice boundary accepts ordinary growth, ignores delayed detection and reo
       body: {},
     })?.body,
   );
+  assertLifecycle();
   expect(undo.items).toMatchObject([
     {
       activeChoice: null,
@@ -2365,4 +2388,232 @@ test('undo uses surviving parts after a captured message and an ordinary additio
     activeChoice: null,
     partsMarkedEarlier: null,
   });
+});
+
+test.each([
+  ['markItemDone', 'muteItem'],
+  ['muteItem', 'muteItem'],
+  ['muteItem', 'markItemDone'],
+] as const)(
+  'merged coverage checks the losing %s choice under %s',
+  async (left, right) => {
+    const w = fixture(':memory:', undefined, false, true);
+    w.place('A');
+    w.place('B');
+    const a = w.post('A', 1_000, 'A update');
+    const b = w.post('B', 2_000, 'B update');
+    await timers();
+    const mark = (id: string, route: typeof left) => {
+      const address = w.address(id);
+      return attentionActionResult.parse(
+        w.action({
+          route,
+          params: { id: rowItemId(address) },
+          body: { scopeVersion: w.extended(address).scopeVersion },
+        })?.body,
+      );
+    };
+    const older = mark(a, left);
+    const winner = mark(b, right);
+    w.merge(a, b);
+    const merged = w.address(a);
+    expect(w.extended(merged)).toMatchObject({
+      suppressed: true,
+      activeChoice: { actionId: winner.actionId },
+    });
+    w.post(
+      'A',
+      Date.now() - epoch + 1,
+      'Request: Choose a date',
+      'UBOSS',
+      1_000,
+    );
+    await timers();
+    const doneReopened = left === 'markItemDone';
+    expect(w.extended(merged)).toMatchObject({
+      attention: 'input',
+      suppressed: false,
+      activeChoice: doneReopened ? null : { actionId: winner.actionId },
+      breakthrough: doneReopened ? null : 'muted · asked you',
+      partsMarkedEarlier: doneReopened
+        ? 'parts marked done or muted earlier'
+        : null,
+      why: {
+        choice: doneReopened
+          ? null
+          : { kind: 'mute', actionId: older.actionId, effect: 'breakthrough' },
+      },
+    });
+    expect(w.todo()?.items).toMatchObject([
+      { itemId: rowItemId(merged), topAsk: { text: 'Choose a date' } },
+    ]);
+    expect(
+      w.db.read((db) =>
+        db.all(
+          sql`SELECT action_id,status FROM attention_choices ORDER BY sequence`,
+        ),
+      ),
+    ).toEqual([
+      {
+        action_id: older.actionId,
+        status: doneReopened ? 'reopened' : 'active',
+      },
+      { action_id: winner.actionId, status: 'active' },
+    ]);
+  },
+);
+
+test('Properties keep suppression and last open while a route sweep is pending', async () => {
+  const w = fixture(':memory:', undefined, false, 'scripted');
+  // This input is formal, so the old raw input remains readable after a
+  // generation bump. The personal overlay must still win that race.
+  w.place('DM', 'dm');
+  const root = w.post('DM', 1_000, 'Request: Pick a date', 'UBOSS');
+  const address = w.address(root);
+  await timers();
+  expect(w.property(address, 'attention')).toMatchObject({
+    state: 'set',
+    value: 'input',
+  });
+  const muted = attentionActionResult.parse(
+    w.action({
+      route: 'muteItem',
+      params: { id: rowItemId(address) },
+      body: { scopeVersion: w.extended(address).scopeVersion },
+    })?.body,
+  );
+  expect(w.property(address, 'attention')).toMatchObject({
+    state: 'set',
+    value: 'none',
+    stale: false,
+  });
+  const generation = () =>
+    w.db.read(
+      (db) =>
+        db.get<{ route_generation: number }>(
+          sql`SELECT route_generation FROM attention_refresh`,
+        )!.route_generation,
+    );
+  const prior = generation();
+  w.credential('absent');
+  expect(generation()).toBeGreaterThan(prior);
+  // No timers and no attention detail read: neither the sweep nor a
+  // writer-side repair can run before these Properties reads.
+  expect(w.property(address, 'attention')).toMatchObject({
+    state: 'set',
+    value: 'none',
+    stale: true,
+  });
+  expect(w.property(address, 'importance')).toMatchObject({
+    state: 'set',
+    value: 'high',
+    stale: true,
+  });
+  expect(w.property(address, 'lastOpenedAt')).toMatchObject({
+    state: 'set',
+    value: muted.items[0]!.lastOpenedAt,
+    stale: false,
+  });
+  await timers(11_000);
+  expect(w.property(address, 'attention')).toMatchObject({
+    state: 'set',
+    value: 'none',
+    stale: false,
+  });
+});
+
+test('choices, opens, and a muted gate cycle do not queue or dispatch model work', async () => {
+  const w = fixture(':memory:', undefined, false, 'scripted');
+  const { address } = await settlePolicy(w);
+  const ticket = (sequence: number, title: string) =>
+    w.db.transaction((tx) =>
+      w.records.workItem(
+        tx,
+        {
+          ...identity('unrelated-ticket'),
+          title,
+          state: 'open',
+          assignee: null,
+          requestedActors: [],
+          link: null,
+          visibility: { viewer },
+          sourceVersion: { kind: 'snapshot', sequence },
+        },
+        Date.now(),
+      ),
+    );
+  ticket(1, 'Separate ticket');
+  await timers(11_000);
+
+  const modelWork = () => ({
+    calls: [w.calls.length, w.policyCalls.length, w.sharedCalls.length],
+    jobs: w.db.read((db) =>
+      db.all(
+        sql`SELECT id,type,state,attempts,last_trigger_seq FROM jobs ORDER BY id`,
+      ),
+    ),
+  });
+  const before = modelWork();
+  const initial = w.extended(address);
+  const params = { id: rowItemId(address) };
+  const body = { scopeVersion: initial.scopeVersion };
+  const mute = () =>
+    attentionActionResult.parse(
+      w.action({ route: 'muteItem', params, body })?.body,
+    );
+  const first = mute();
+  expect(modelWork()).toEqual(before);
+  expect(
+    w.action({
+      route: 'undoAttentionChoice',
+      params: { actionId: first.actionId },
+      body: {},
+    })?.status,
+  ).toBe(200);
+  expect(modelWork()).toEqual(before);
+  expect(
+    w.action({ route: 'openItem', params, body: { ...body, reason: 'opened' } })
+      ?.status,
+  ).toBe(200);
+  expect(modelWork()).toEqual(before);
+
+  mute();
+  const muted = w.extended(address);
+  expect(muted).toMatchObject({ suppressed: true, attention: 'none' });
+  const head = w.head();
+  w.gate(true);
+  await timers();
+  expect(w.extended(address)).toEqual(muted);
+  w.gate(false, true);
+  expect(w.gateOpen()).toBe(true);
+  await timers();
+  expect(w.extended(address)).toEqual(muted);
+  expect(w.head()).toBe(head);
+  expect(modelWork()).toEqual(before);
+
+  // A revision-only update carries no source material change.
+  ticket(2, 'Separate ticket');
+  await timers();
+  expect(w.extended(address)).toEqual(muted);
+  expect(w.head()).toBe(head);
+  expect(modelWork()).toEqual(before);
+
+  // A material edit publishes its own source value, not an Attention or
+  // conversation invalidation.
+  ticket(3, 'Renamed separate ticket');
+  await timers();
+  expect(w.extended(address)).toEqual(muted);
+  const changes = w.db.read((db) =>
+    db.all<{ kind: string; subject_kind: string }>(
+      sql`SELECT kind,subject_kind FROM change_log WHERE position > ${head} ORDER BY position`,
+    ),
+  );
+  expect(changes).toContainEqual({
+    kind: 'source-work-item.edited',
+    subject_kind: 'source-work-item',
+  });
+  expect(
+    changes.every(({ subject_kind }) => subject_kind === 'source-work-item'),
+  ).toBe(true);
+  expect(modelWork()).toEqual(before);
 });

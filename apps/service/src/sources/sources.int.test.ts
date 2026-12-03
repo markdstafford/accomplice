@@ -8733,12 +8733,21 @@ test('attention SDK replays its choice, surfaces only new asks, and withholds a 
     undefined,
     [],
     (turn) => {
-      if (turn.triggeringReply)
+      if (turn.triggeringReply) {
+        const reply = turn.messages.find(
+          ({ id }) => id === turn.triggeringReply,
+        );
+        const answered =
+          reply?.text === 'Approved'
+            ? 'New decision'
+            : reply?.text === 'Yes, coffee sounds good'
+              ? 'Coffee?'
+              : null;
         return {
           decisions: turn.prior
             .filter(({ status }) => status === 'outstanding')
             .map(({ id, text }) =>
-              text === 'New decision'
+              text === answered
                 ? {
                     status: 'handled',
                     askId: id,
@@ -8748,6 +8757,8 @@ test('attention SDK replays its choice, surfaces only new asks, and withholds a 
                 : { status: 'kept', askId: id },
             ),
         };
+      }
+      const reminder = turn.messages.find(({ text }) => text === 'Any update?');
       return {
         outstanding: turn.messages.flatMap((message) => {
           const prior = turn.prior.find(
@@ -8764,7 +8775,10 @@ test('attention SDK replays its choice, surfaces only new asks, and withholds a 
               kind: 'decision',
               askerId: message.author,
               introducingMessageId: message.id,
-              supportingMessageIds: [message.id],
+              supportingMessageIds:
+                reminder && message.text === 'Ask: Old decision'
+                  ? [message.id, reminder.id]
+                  : [message.id],
               text: message.text.slice(5),
               existingAskId: prior?.id ?? null,
             },
@@ -8862,9 +8876,35 @@ test('attention SDK replays its choice, surfaces only new asks, and withholds a 
 
     const after = (delta: number) =>
       muted.items[0]!.lastOpenedAt! - root.sourceTime + 1_000 + delta;
+    const [reminderId] = await w.send({
+      messages: [
+        w.post(place, after(1), 'Any update?', {
+          author: 'UMANAGER',
+          parent: root,
+        }),
+      ],
+    });
+    await w.advanceWork(5_200);
+    await w.wait(
+      'reminder admitted as evidence for the existing ask',
+      () =>
+        w.rows(
+          `SELECT a.ask_id FROM attention_asks a JOIN attention_ask_support s
+         ON a.viewer_id=s.viewer_id AND a.ask_id=s.ask_id
+         WHERE a.text='Old decision' AND s.owner_ordinal=0 AND s.role='supporting' AND s.material_ref=?`,
+          'source-message:' + reminderId,
+        )[0],
+    );
+    expect(await read()).toMatchObject({
+      suppressed: true,
+      breakthrough: null,
+      topAsk: { id: initial.topAsk?.id, text: 'Old decision' },
+    });
+    expect((await w.client.getAttentionTodo()).items).toEqual([]);
+
     await w.send({
       messages: [
-        w.post(place, after(1), 'Ask: New decision', {
+        w.post(place, after(5_300), 'Ask: New decision', {
           author: 'UMANAGER',
           parent: root,
         }),
@@ -8880,10 +8920,10 @@ test('attention SDK replays its choice, surfaces only new asks, and withholds a 
         itemId: params.id,
         attention: 'input',
         topAsk: { text: 'New decision' },
-        oldestAskSince: root.sourceTime + after(1) - 1_000,
+        oldestAskSince: root.sourceTime + after(5_300) - 1_000,
       },
     ]);
-    const reply = w.post(place, after(5_300), 'Approved', {
+    const reply = w.post(place, after(10_600), 'Approved', {
       author: groupingViewer,
       parent: root,
     });
@@ -8907,7 +8947,7 @@ test('attention SDK replays its choice, surfaces only new asks, and withholds a 
     expect(remuted.attention).toBe('none');
     await w.send({
       messages: [
-        w.post(place, after(10_550), 'Ask: Coffee?', {
+        w.post(place, after(16_000), 'Ask: Coffee?', {
           author: 'UPEER',
           parent: root,
         }),
@@ -8921,6 +8961,35 @@ test('attention SDK replays its choice, surfaces only new asks, and withholds a 
         : undefined;
     });
     expect(peer).toMatchObject({ attention: 'watch', importance: 'high' });
+    expect((await w.client.getAttentionTodo()).items).toEqual([]);
+
+    const coffeeReply = w.post(
+      place,
+      after(22_000),
+      'Yes, coffee sounds good',
+      {
+        author: groupingViewer,
+        parent: root,
+      },
+    );
+    await w.send({ messages: [coffeeReply] });
+    await w.advanceWork(5_200);
+    const afterCoffee = await w.wait(
+      'answer clears only the coffee invitation',
+      async () => {
+        const detail = await read();
+        return detail.suppressed &&
+          detail.topAsk?.text === 'Old decision' &&
+          detail.lastOpenedAt === coffeeReply.sourceTime
+          ? detail
+          : undefined;
+      },
+    );
+    expect(afterCoffee).toMatchObject({
+      activeChoice: { actionId: muted.actionId },
+      breakthrough: null,
+      attention: 'none',
+    });
     expect((await w.client.getAttentionTodo()).items).toEqual([]);
 
     intercept = true;

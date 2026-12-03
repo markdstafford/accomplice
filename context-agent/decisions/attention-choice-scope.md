@@ -13,6 +13,8 @@ coverage; do not use the surviving row ID as a growth witness.
   row without inferring continuity from a model join.
 - Scoped predecessor links carry active and superseded coverage forward. A later split or undo
   can reverse one explicit replacement without reviving a reopened choice.
+- The merge winner supplies default suppression and the undo target. Ask eligibility stays with
+  each active footprint, including when its choice loses the merge comparison.
 - Scope generations fence commands independently from choice, policy and content revisions.
 
 **Constraints:** The writer uses Conversations' current viewer projection and intake positions.

@@ -17,13 +17,17 @@ export function effective(
   choice: Choice | null,
   partial: boolean,
   filtered: Filtered | null,
-  breakthrough: boolean,
+  breakthroughChoice: Choice | null,
 ): ExtendedItemAttention {
   const base = corrected(computed);
+  const breakthrough = breakthroughChoice !== null;
   const suppressed = choice !== null && !breakthrough;
-  const whyChoice = choice
+  // The merged winner stays addressable for undo; the why names the mute
+  // that actually let the ask through, even when it lives on another part.
+  const reason = breakthroughChoice ?? choice;
+  const whyChoice = reason
     ? {
-        ...choice,
+        ...reason,
         effect: breakthrough
           ? ('breakthrough' as const)
           : ('suppressed' as const),

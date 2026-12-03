@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
   cpSync,
+  existsSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -132,6 +133,11 @@ function stage() {
             file,
           ),
       );
+      // A package can read assets that sit beside dist, such as the Slack
+      // app manifest. It declares them in "files"; ship those too.
+      for (const entry of pkg.files ?? [])
+        if (entry !== 'dist' && existsSync(join(from, entry)))
+          clone(join(from, entry), join(to, entry));
       if (pkg.name === '@accomplice/store') {
         clone(
           join(from, 'migrations'),

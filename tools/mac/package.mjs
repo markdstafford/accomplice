@@ -121,15 +121,26 @@ export function signCode(signing, file, id, entitlements) {
     args.push('--keychain', signing.keychain);
   if (signing.name !== '-')
     args.push(
+      // A leading "=" marks inline requirement text; without it codesign
+      // reads the argument as a file path.
       '--requirements',
-      'designated => identifier "' +
+      '=designated => identifier "' +
         id +
         '" and certificate leaf = H"' +
         signing.name +
         '"',
     );
   if (entitlements) args.push('--entitlements', entitlements);
-  run('/usr/bin/codesign', [...args, file], { stdio: 'ignore' });
+  // codesign reports progress on stderr. Keep the log quiet, but show what
+  // it said when it fails.
+  try {
+    run('/usr/bin/codesign', [...args, file], {
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+  } catch (error) {
+    process.stderr.write(String(error.stderr ?? ''));
+    throw error;
+  }
 }
 
 function packageMac() {

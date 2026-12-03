@@ -36,6 +36,13 @@ Mach-O inventory checks arm64, deployment versions and library paths before asse
 `mac:package` builds the Tauri `installed` feature, inserts the service and plist, signs
 inside out, and verifies the mounted image. Signing and the disk image are never cached.
 `mac:bundle` still builds the development transport, not the installed supervisor.
+For a workspace package the bundle takes `dist/` plus whatever else its `package.json`
+lists in `files` (the Slack package's `manifest/`). A runtime asset beside `dist/` that is
+not listed there is not shipped, and the packaged service fails at startup with `ENOENT`.
+The packaging tools must not discard a command's stderr: `ci-package.sh`, `signCode` and the
+smoke test each failed silently on first run (a 66-character certificate CN; a
+`--requirements` value without the `=` that marks inline text; the missing manifest). Run
+`bash tools/mac/ci-package.sh` on a Mac before review; no Linux check exercises it.
 
 ### Verification
 

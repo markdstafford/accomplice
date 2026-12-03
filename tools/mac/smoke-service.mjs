@@ -180,6 +180,7 @@ async function smoke(image) {
   let firstExit;
   let second;
   let secondExit;
+  let diagnostics = '';
   try {
     mountedImage(image, (mounted) => {
       verifyApp(mounted);
@@ -210,9 +211,14 @@ async function smoke(image) {
         {
           cwd: temp,
           env,
-          stdio: ['ignore', 'ignore', 'ignore'],
+          stdio: ['ignore', 'ignore', 'pipe'],
         },
       );
+      // Keep the tail of what the service said, to show if it never starts.
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', (chunk) => {
+        diagnostics = (diagnostics + chunk).slice(-4000);
+      });
       const exit = new Promise((resolve, reject) => {
         child.once('error', reject);
         child.once('exit', (code) => resolve(code));
@@ -232,7 +238,9 @@ async function smoke(image) {
     while (Date.now() < deadline) {
       if (first.exitCode !== null)
         throw new Error(
-          'Packaged service exited before readiness: ' + first.exitCode,
+          'Packaged service exited before readiness: ' +
+            first.exitCode +
+            (diagnostics ? '\n' + diagnostics : ''),
         );
       const result = await probe(smokeSecret).catch(() => null);
       if (result?.status === 200) {

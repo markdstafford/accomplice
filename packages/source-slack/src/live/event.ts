@@ -20,7 +20,11 @@ const callback = z.object({
   event: object,
 });
 const place = z.object({ channel: slackId });
-const member = z.object({ channel: slackId, user: slackId });
+const member = z.object({
+  channel: slackId,
+  user: slackId,
+  inviter: slackId.optional(),
+});
 const thread = z.object({
   channel: slackId,
   message: z.object({
@@ -73,6 +77,7 @@ export const liveEvent = z.discriminatedUnion('kind', [
     place: slackId,
     user: slackId,
     joined: z.boolean(),
+    inviter: slackId.optional(),
   }),
   z.strictObject({
     ...entry,
@@ -201,6 +206,7 @@ export function decodeDelivery(
           kind: 'membership',
           place: m.channel,
           user: m.user,
+          ...(m.inviter ? { inviter: m.inviter } : {}),
           joined: e.type === 'member_joined_channel',
         });
       }

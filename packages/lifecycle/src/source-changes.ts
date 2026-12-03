@@ -25,6 +25,7 @@ export function sourceChanged(
     seed(tx: DatabaseTransaction): void;
     refresh(tx: DatabaseTransaction, live: Binding, address: string): void;
     fidelity(tx: DatabaseTransaction, live: Binding, address: string): void;
+    signals?(tx: DatabaseTransaction, address: string): void;
     activity(tx: DatabaseTransaction, live: Binding, address: string): void;
   },
 ) {
@@ -201,6 +202,27 @@ export function sourceChanged(
       placeAccessEvidence(db, visibility.place, live.viewer)?.visible);
   const subjects: RecordIdentity[] = [];
   if (authorized(record.visibility)) {
+    if (
+      'affectedKind' in record &&
+      record.affectedKind === 'message' &&
+      actions.signals
+    ) {
+      database.beforeCommit(tx, () => {
+        const current = binding(db);
+        if (
+          current?.sourceId !== live.sourceId ||
+          current.viewer !== live.viewer
+        )
+          return;
+        for (const address of anchorRows(db, live.viewer, [
+          {
+            sourceId: record.affectedSourceId,
+            identifier: record.affectedIdentifier,
+          },
+        ]))
+          actions.signals?.(tx, address);
+      });
+    }
     if (!('affectedKind' in record)) subjects.push(record);
     else if (record.affectedKind === 'work-item')
       subjects.push({

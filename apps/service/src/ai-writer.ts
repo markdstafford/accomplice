@@ -69,6 +69,7 @@ export class AiWriter {
     readonly metadata: SecretMetadata,
     readonly jobs: Jobs,
     private readonly embeddingsStatus: (db: ReadDatabase) => unknown,
+    private readonly readinessChanged?: (tx: DatabaseTransaction) => void,
   ) {
     database.changeLog.registerKind('ai.readiness.changed', {
       task: tasks,
@@ -83,7 +84,10 @@ export class AiWriter {
       spaceId: 'id',
       status: ['serving', 'building', 'discarded', 'retired'],
     });
-    database.transaction((tx) => recoverAi(tx, Date.now(), this.unblock(tx)));
+    database.transaction((tx) => {
+      recoverAi(tx, Date.now(), this.unblock(tx));
+      this.readinessChanged?.(tx);
+    });
   }
   unblock(tx: DatabaseTransaction) {
     return (task: Task) => {
@@ -91,7 +95,7 @@ export class AiWriter {
     };
   }
   observeCredential({ id, version, presence }: BindingObservation) {
-    this.database.transaction((tx) =>
+    this.database.transaction((tx) => {
       observeCredentialPresence(
         tx,
         id,
@@ -99,8 +103,9 @@ export class AiWriter {
         presence,
         Date.now(),
         this.unblock(tx),
-      ),
-    );
+      );
+      this.readinessChanged?.(tx);
+    });
   }
   read(read: AiRead): ContractReply {
     try {
@@ -219,6 +224,7 @@ export class AiWriter {
               at,
               this.unblock(tx),
             );
+            this.readinessChanged?.(tx);
             const created = [
               'createAiCredential',
               'createAiEndpoint',

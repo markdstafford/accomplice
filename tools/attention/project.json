@@ -1,0 +1,16 @@
+{
+  "name": "attention",
+  "projectType": "library",
+  "tags": ["type:tool"],
+  "targets": {
+    "evaluate": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": [{ "projects": ["@accomplice/service"], "target": "build" }],
+      "options": {
+        "command": "node packages/attention/scripts/evaluate-defaults.ts",
+        "env": { "NX_NO_CLOUD": "true" }
+      }
+    }
+  }
+}

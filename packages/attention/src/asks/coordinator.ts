@@ -902,6 +902,43 @@ export class Attention {
     };
   }
 
+  /** Rank, introductions and proof from the same admitted projection snapshot. */
+  judgmentInput(
+    tx: DatabaseTransaction,
+    binding: ConversationBinding,
+    address: string,
+  ) {
+    const { asks: admitted } = this.project(tx, address);
+    const { provenance } = this.properties.readValue(tx, ref(address), slot);
+    const entries =
+      admitted.state === 'set'
+        ? new Set(admitted.value.map(({ id }) => id))
+        : new Set<string>();
+    const introductions = new Map(
+      rowAsks(tx.db, binding.viewer, address)
+        .filter(({ askId }) => entries.has(askId))
+        .map(
+          (ask) =>
+            [
+              ask.askId,
+              {
+                kind: ask.introductionKind,
+                id: ask.introductionId,
+              },
+            ] as const,
+        ),
+    );
+    return {
+      admitted,
+      introductions,
+      material:
+        provenance?.support
+          .map(({ materialRef }) => materialRef)
+          .filter((ref) => !ref.startsWith('property:')) ?? [],
+      revision: provenance?.valueVersion ?? 0,
+    };
+  }
+
   /** Private timing metadata for the authorized detail publication log. */
   checkingStoredAt(
     tx: DatabaseTransaction,

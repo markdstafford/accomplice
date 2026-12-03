@@ -16,3 +16,5 @@ export * from './participants/index.js';
 export * from './conversations.js';
 
 export * from './topics.js';
+
+export * from './attention.js';

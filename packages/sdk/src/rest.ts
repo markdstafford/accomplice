@@ -138,6 +138,15 @@ export type RestClient = {
     | ConversationAsksResponses[keyof ConversationAsksResponses]
     | ConversationNotFound
   >;
+  getItemAttention(
+    input: Omit<RequestOptions<'getItemAttention'>, 'query'>,
+  ): Promise<RouteOutput<'getItemAttention'>>;
+  getAttentionPolicy(input?: {
+    signal?: AbortSignal;
+  }): Promise<RouteOutput<'getAttentionPolicy'>>;
+  getAttentionTodo(input?: {
+    signal?: AbortSignal;
+  }): Promise<RouteOutput<'getAttentionTodo'>>;
   listParticipants(input?: {
     query?: RouteInput<'listParticipants', 'query'>;
     signal?: AbortSignal;
@@ -146,7 +155,13 @@ export type RestClient = {
   [
     K in Exclude<
       OperationId,
-      'stream' | ReadWithoutInput | 'listParticipants' | 'getConversation'
+      | 'stream'
+      | ReadWithoutInput
+      | 'listParticipants'
+      | 'getConversation'
+      | 'getItemAttention'
+      | 'getAttentionPolicy'
+      | 'getAttentionTodo'
     >
   ]: (input: RequestOptions<K>) => Promise<RouteOutput<K>>;
 } & {

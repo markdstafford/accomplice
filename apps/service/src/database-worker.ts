@@ -1,5 +1,12 @@
-import { Attention, asksTiming } from '@accomplice/attention';
-import { asksRecipe } from '@accomplice/ai';
+import {
+  Attention,
+  AttentionJudgments,
+  asksTiming,
+  contributorKind,
+  defaultPolicy,
+  judgmentTiming,
+} from '@accomplice/attention';
+import { asksRecipe, attentionRulesRecipe } from '@accomplice/ai';
 import { Topics, assignmentTuning } from '@accomplice/topics';
 import { topicRequest } from './topics-writer.js';
 import {
@@ -123,8 +130,11 @@ function start({
       (tx, limit) => metadata.pruneRetiredBoots(tx, limit),
     );
     const aiPort = new AiWorkerPort(send);
-    const dispatch = new AiDispatchWriter(db, jobs);
-    const calls = new AiJobs(db, jobs, aiPort.call, dispatch);
+    let policyJudgments: AttentionJudgments | undefined;
+    const readiness = (tx: DatabaseTransaction) =>
+      policyJudgments?.routeChanged(tx);
+    const dispatch = new AiDispatchWriter(db, jobs, readiness);
+    const calls = new AiJobs(db, jobs, aiPort.call, dispatch, readiness);
     let conversations: Conversations | undefined;
     let attention: Attention | undefined;
     let personalTopics: Topics | undefined;
@@ -148,10 +158,13 @@ function start({
     );
     const { embeddings } = vectorWork;
     const properties = new Properties(db, jobs, {
-      onMaterialLost: (tx, refs, deletion) =>
-        attention?.materialLost(tx, refs, deletion),
+      onMaterialLost: (tx, refs, deletion) => {
+        attention?.materialLost(tx, refs, deletion);
+        policyJudgments?.materialLost(tx, refs);
+      },
       onMaterialChanged: (tx, ref) => {
         personalTopics?.materialChanged(tx, ref);
+        policyJudgments?.materialChanged(tx, ref);
         if (ref.startsWith('participant-view:'))
           conversations?.groupingMaterialChanged(tx, ref);
         const split = ref.indexOf(':');
@@ -265,6 +278,8 @@ function start({
         if (component)
           formation.reconsiderAfterOutcome(tx, component, [messageId]);
       },
+      onActivitiesChanged: (tx, address) =>
+        policyJudgments?.inputsChanged(tx, address),
       onRecovery: (outcome, durationMs) =>
         send({
           type: 'job_event',
@@ -354,6 +369,8 @@ function start({
     const topics = (personalTopics = new Topics(db, properties, jobs, {
       embeddings,
       viewer: 'local',
+      onMembershipChanged: (tx, address) =>
+        policyJudgments?.inputsChanged(tx, address),
       now: fixtureClock?.clock.now ?? Date.now,
       person: (snapshot, id) => participants.visiblePerson(snapshot, id),
       author: (snapshot, author, viewer) =>
@@ -388,6 +405,106 @@ function start({
         };
       },
     }));
+    const judgments = (policyJudgments = new AttentionJudgments(
+      db,
+      properties,
+      jobs,
+      asks,
+      {
+        now: fixtureClock?.clock.now ?? Date.now,
+        onOutcome: (outcome, durationMs) =>
+          send({
+            type: 'job_event',
+            event: {
+              event: 'worker',
+              type: 'attention.judge',
+              outcome,
+              ...(durationMs === undefined ? {} : { durationMs }),
+            },
+          }),
+        prepare: (tx, viewer) => formation.prepareProjection(tx, viewer),
+        author: (snapshot, author, viewer) =>
+          participants.visibleAuthor(snapshot, author, viewer),
+        profile: (snapshot, binding) =>
+          participants.attentionProfile(
+            snapshot,
+            binding.sourceId,
+            binding.viewer,
+          ),
+        upstreamSlots: [
+          'outcomeStatus',
+          'lifecycleState',
+          'lastQualifyingActivityAt',
+          'fidelity',
+          'title',
+          'state',
+          'mover',
+          'outcome',
+          'progress',
+          'summary',
+        ],
+        placeRows: (snapshot, binding, identifier) =>
+          formation.rowsForPlace(snapshot, binding.viewer, {
+            sourceId: binding.sourceId,
+            identifier,
+          }),
+        topics: (tx, _binding, address) => topics.attentionInputs(tx, address),
+        requester: (snapshot, id) => participants.visiblePerson(snapshot, id),
+        activities(tx, binding, address) {
+          const values = [];
+          const support = [];
+          for (const [id, event] of lifecycle.visibleActivities(
+            tx,
+            binding,
+            address,
+          )) {
+            const actor =
+              event.actor &&
+              participants.visibleAuthor(tx.db, event.actor, binding.viewer);
+            values.push({
+              id,
+              addedViewer: event.addedViewer,
+              actor: actor
+                ? {
+                    id: actor.id,
+                    kind: contributorKind(actor.kind),
+                    own: event.actor?.identifier === binding.viewer,
+                  }
+                : null,
+            });
+            support.push(...event.support);
+            for (const ref of actor?.material ?? [])
+              support.push(properties.captureLastKnownMaterial(tx, ref));
+          }
+          return { values, support };
+        },
+        async generate(job, prompt, schema, guards, payload, validate) {
+          const result = await calls.generateStructured(
+            job,
+            attentionRulesRecipe.routingKey,
+            prompt,
+            schema,
+            guards,
+            payload,
+            validate,
+            judgmentTiming.outputTokens,
+          );
+          if (result.kind !== 'result') return result;
+          const route = result.provenance;
+          if (!('protocol' in route) || !route.protocol)
+            throw new Error('Attention rules require a remote provider');
+          return {
+            ...result,
+            provenance: {
+              provider: route.protocol,
+              profileId: route.profileId,
+              profileRevision: route.revisionNumber,
+              model: route.model,
+            },
+          };
+        },
+      },
+    ));
     formation.observeProjection({
       admitNewMessages: (tx, ids, reshaped) =>
         lifecycle.admitNewMessages(tx, ids, reshaped),
@@ -407,7 +524,10 @@ function start({
       },
     });
     records.onProjectionChange((tx, change) => {
-      if (change.kind === 'history-finished') asks.historyFinished(tx);
+      if (change.kind === 'history-finished') {
+        asks.historyFinished(tx);
+        judgments.historyFinished(tx);
+      }
       if (
         change.kind !== 'evidence' ||
         (change.fact.factKey !== 'participant-manager' &&
@@ -419,10 +539,63 @@ function start({
         binding?.status === 'connected' &&
         change.fact.subject.sourceId === binding.id &&
         change.fact.subject.identifier === binding.identity.slackUserId
-      )
-        asks.profileChanged(tx, binding.identity.slackUserId);
+      ) {
+        const viewer = binding.identity.slackUserId;
+        asks.profileChanged(tx, viewer);
+        const manager = participants.askProfile(
+          tx.db,
+          binding.id,
+          viewer,
+        ).managerAccount;
+        const previous = change.previousFact?.assertion;
+        const previousManager =
+          previous?.state === 'asserted' &&
+          previous.value.kind === 'slack-manager'
+            ? previous.value.manager
+            : null;
+        for (const identifier of [previousManager, manager]) {
+          if (!identifier) continue;
+          for (const address of formation.rowsForAuthor(tx.db, viewer, {
+            sourceId: binding.id,
+            identifier,
+          }))
+            judgments.inputsChanged(tx, address);
+        }
+      }
     });
     formation.observeProjection(topics);
+    formation.observeProjection(judgments);
+    properties.onValueChanged(
+      'participant',
+      'relationship',
+      (tx, { itemId }) => {
+        const source = readSlackSource(tx.db);
+        if (source?.status !== 'connected') return;
+        for (const ref of participants.relationshipAccounts(tx.db, itemId))
+          for (const address of formation.rowsForAuthor(
+            tx.db,
+            source.identity.slackUserId,
+            ref,
+          ))
+            judgments.inputsChanged(tx, address);
+        judgments.materialChanged(tx, 'participant-view:' + itemId);
+      },
+    );
+
+    for (const name of [
+      'outcomeStatus',
+      'lifecycleState',
+      'lastQualifyingActivityAt',
+      'fidelity',
+      'state',
+      'mover',
+      'outcome',
+      'progress',
+    ])
+      properties.onValueChanged('conversation', name, (tx, { itemId }) => {
+        if (itemId.startsWith('r-'))
+          judgments.inputsChanged(tx, itemId.slice(2));
+      });
     records.onProjectionChange((tx, change) =>
       topics.recordsChanged(tx, change),
     );
@@ -583,8 +756,12 @@ function start({
       bindingChange,
     );
     properties.seal();
-    const ai = new AiWriter(db, metadata, jobs, (reader) =>
-      embeddings.status(reader),
+    const ai = new AiWriter(
+      db,
+      metadata,
+      jobs,
+      (reader) => embeddings.status(reader),
+      readiness,
     );
     if (jobFixture === 'seed-ai' || jobFixture === 'resume-ai')
       registerAiFixture(jobs, calls, jobFixture === 'seed-ai');
@@ -872,6 +1049,34 @@ function start({
             });
             // Property publication reserves positions; the actual head
             // advances with their commit, not inside its callback.
+            value = { ...result, head: db.changeLog.head() };
+            break;
+          }
+          case 'attention_read': {
+            const result = db.transaction((tx) => {
+              const source = readSlackSource(tx.db);
+              if (operation.kind === 'policy')
+                return {
+                  reply: { status: 200, body: defaultPolicy },
+                  sourceId: null,
+                };
+              if (source?.status === 'connected' && !source.health.accessIssue)
+                formation.prepareProjection(tx, source.identity.slackUserId);
+              const body =
+                operation.kind === 'todo'
+                  ? judgments.todo(tx)
+                  : judgments.read(tx, operation.itemId);
+              return body
+                ? {
+                    reply: { status: 200, body },
+                    sourceId:
+                      source?.status === 'connected' &&
+                      !source.health.accessIssue
+                        ? source.id
+                        : null,
+                  }
+                : { reply: errorReply('not_found'), sourceId: null };
+            });
             value = { ...result, head: db.changeLog.head() };
             break;
           }

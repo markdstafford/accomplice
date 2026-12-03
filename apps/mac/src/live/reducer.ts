@@ -1,14 +1,24 @@
+import { ViewProjectionMismatch } from '@accomplice/sdk';
 import type {
   ItemRef,
   StreamEvent,
   ViewMarker,
   ViewRow,
   ViewSnapshot,
+  ViewDirectory,
 } from '@accomplice/contract';
 
 interface Projection {
   readonly items: readonly ViewRow[];
   readonly count: number | null;
+  readonly directory?: ViewDirectory | undefined;
+  readonly opened?: ReadonlySet<string>;
+  readonly transitions?: readonly Extract<
+    StreamEvent,
+    { type: 'view-transition' }
+  >[];
+  readonly positions?: ReadonlyMap<string, number>;
+  readonly invalidations?: ReadonlyMap<string, number>;
 }
 
 type CaughtUp = Extract<StreamEvent, { type: 'caught-up' }>;
@@ -33,7 +43,11 @@ export interface ViewState {
 export const itemKey = ({ kind, id }: ItemRef) => JSON.stringify([kind, id]);
 
 export function installViewSnapshot(snapshot: ViewSnapshot): ViewState {
-  const projection = { items: snapshot.items, count: snapshot.count };
+  const projection = {
+    items: snapshot.items,
+    count: snapshot.count,
+    ...(snapshot.directory ? { directory: snapshot.directory } : {}),
+  };
   return {
     viewId: snapshot.viewId,
     marker: snapshot.marker,
@@ -47,9 +61,10 @@ export function installViewSnapshot(snapshot: ViewSnapshot): ViewState {
 
 /** Resume at the acknowledged marker, discarding partial ordinary updates, not purges. */
 export function resetViewBatch(state: ViewState): ViewState {
+  const { transitions, ...baseline } = state.committed;
   return {
     ...state,
-    working: state.committed,
+    working: transitions ? baseline : state.committed,
     ordinaryPosition: -1,
     seen: new Map(),
   };
@@ -102,12 +117,45 @@ function withdraw(state: ViewState, event: Withdrawal): ViewState {
   const maskCount =
     committed.length !== state.committed.items.length ||
     working.length !== state.working.items.length;
+  const purge = (projection: Projection, items: readonly ViewRow[]) => {
+    const opened = new Set(projection.opened);
+    const invalidations = new Map(projection.invalidations);
+    const positions = new Map(projection.positions);
+    for (const key of keys) {
+      opened.delete(key);
+      invalidations.delete(key);
+      positions.delete(key);
+    }
+    const transitions = projection.transitions?.filter(
+      (t) =>
+        !keys.has(itemKey(t.itemRef)) &&
+        !t.related.some((r) => keys.has(itemKey(r))),
+    );
+    if (
+      !projection.directory &&
+      !projection.opened &&
+      !projection.invalidations &&
+      !projection.positions &&
+      !projection.transitions
+    )
+      return maskCount ? { items, count: null } : projection;
+    return {
+      ...projection,
+      items,
+      count: null,
+      directory: undefined,
+      opened,
+      invalidations,
+      positions,
+      ...(transitions ? { transitions } : {}),
+    };
+  };
   return {
     ...state,
     withdrawnAt,
     seen,
-    committed: maskCount ? { items: committed, count: null } : state.committed,
-    working: maskCount ? { items: working, count: null } : state.working,
+    committed: purge(state.committed, committed),
+    working: purge(state.working, working),
   };
 }
 
@@ -144,10 +192,28 @@ export function applyViewEvent(
   const index = key
     ? state.working.items.findIndex((row) => itemKey(row.itemRef) === key)
     : -1;
-  if (index < 0 && event.type !== 'entered' && event.type !== 'count')
+  if (
+    index < 0 &&
+    ![
+      'entered',
+      'count',
+      'view-entered',
+      'view-directory',
+      'preview-invalidated',
+      'view-moved',
+      'view-left',
+      'view-row',
+      'view-transition',
+    ].includes(event.type)
+  )
     return state;
-  if (event.type === 'entered' && itemKey(event.row.itemRef) !== key)
-    throw new Error('Stream row reference mismatch');
+  if (
+    (event.type === 'entered' ||
+      event.type === 'view-entered' ||
+      event.type === 'view-row') &&
+    itemKey(event.row.itemRef) !== key
+  )
+    throw new ViewProjectionMismatch('Stream row reference mismatch');
 
   const seen = new Map(
     event.position === state.ordinaryPosition ? state.seen : undefined,
@@ -169,6 +235,61 @@ function applyOrdinary(
   event: Ordinary,
   index: number,
 ): Projection {
+  if (event.type === 'view-transition')
+    return { ...working, transitions: [...(working.transitions ?? []), event] };
+  if (event.type === 'view-directory')
+    return { ...working, directory: event.directory };
+  if (event.type === 'preview-invalidated')
+    return {
+      ...working,
+      invalidations: new Map(working.invalidations).set(
+        itemKey(event.itemRef),
+        event.position,
+      ),
+    };
+  if (event.type === 'view-left') {
+    const key = itemKey(event.itemRef);
+    const opened = new Set(working.opened);
+    if (event.reason === 'opened') opened.add(key);
+    else opened.delete(key);
+    return {
+      ...working,
+      opened,
+      items: working.items.filter((row) => itemKey(row.itemRef) !== key),
+    };
+  }
+  if (event.type === 'view-row') {
+    return index === -1
+      ? working
+      : {
+          ...working,
+          items: working.items.map((row, i) => (i === index ? event.row : row)),
+        };
+  }
+  if (event.type === 'view-entered' || event.type === 'view-moved') {
+    const key = itemKey(event.itemRef);
+    const row =
+      event.type === 'view-entered' ? event.row : working.items[index];
+    if (!row)
+      throw new ViewProjectionMismatch('Moved occurrence was not present');
+    const items = working.items.filter((r) => itemKey(r.itemRef) !== key);
+    const anchor = event.after && itemKey(event.after);
+    const after =
+      anchor === null
+        ? -1
+        : items.findIndex((r) => itemKey(r.itemRef) === anchor);
+    if (anchor !== null && after < 0)
+      throw new ViewProjectionMismatch('Anchor was not present');
+    items.splice(after + 1, 0, row);
+    const opened = new Set(working.opened);
+    opened.delete(key);
+    return {
+      ...working,
+      items,
+      opened,
+      positions: new Map(working.positions).set(key, event.position),
+    };
+  }
   if (event.type === 'count') return { ...working, count: event.count };
   const items = [...working.items];
   const previous = index === -1 ? undefined : items.splice(index, 1)[0];

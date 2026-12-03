@@ -67,6 +67,7 @@ export function recordOperation(
   const logPosition = tx.recordChange({
     kind: event[kind],
     subjectKind: 'conversation-operation',
+    viewHints: [],
     subjectId: id,
     data: {},
   });

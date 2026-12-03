@@ -1858,7 +1858,7 @@ test.each([1280, 680])(
   30_000,
 );
 
-test.each([1280, 900, 680])(
+test.each([1280, 900, 680, 360])(
   'both preview alignment edges at %ipx',
   async (width) => {
     const page = await browser.newPage({ viewport: { width, height: 800 } });
@@ -1918,6 +1918,95 @@ test.each([1280, 900, 680])(
     }
   },
 );
+
+test('live view preview pins and settings use the shared layout and overlay', async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 800 },
+    reducedMotion: 'reduce',
+  });
+  page.setDefaultTimeout(4_000);
+  try {
+    await page.goto(url);
+    await page.addScriptTag({ path: axe });
+    for (const density of ['compact', 'regular']) {
+      await page.getByLabel('Density').selectOption(density);
+      for (const theme of previews) {
+        const specimen = previewFor(page, theme).locator(
+          '[data-specimen="live-view"]',
+        );
+        expect(
+          await specimen
+            .locator('dt')
+            .first()
+            .evaluate((label) => label.getBoundingClientRect().width),
+        ).toBe(72);
+        const done = specimen.getByRole('button', { name: 'Done' });
+        await done.hover();
+        const portal = portalFor(page, theme);
+        const tooltip = portal.getByRole('tooltip');
+        await tooltip.waitFor();
+        await audit(page, theme + ' live preview tooltip', tooltip);
+        await page.keyboard.press('Escape');
+        await tooltip.waitFor({ state: 'hidden' });
+        await specimen
+          .getByRole('button', { name: 'Sample view settings' })
+          .click();
+        const menu = portal.getByRole('dialog', {
+          name: 'View settings',
+        });
+        await menu.waitFor();
+        expect((await menu.boundingBox())?.width).toBeCloseTo(360, 0);
+        await audit(page, theme + ' view settings', menu);
+        await page.keyboard.press('Escape');
+        await menu.waitFor({ state: 'hidden' });
+        const feedback = specimen.locator('.ac-ui-feedback-overlay');
+        expect(await feedback.count()).toBe(2);
+        expect(
+          await feedback.getByText('Paper lanterns', { exact: true }).count(),
+        ).toBe(1);
+        expect(await feedback.getByRole('status').textContent()).toContain(
+          'Could not mute.',
+        );
+        await expect
+          .poll(() =>
+            feedback.evaluateAll((markers) =>
+              Math.max(
+                ...markers.map((marker) => {
+                  const slot = document
+                    .getElementById(marker.getAttribute('data-feedback-slot')!)!
+                    .getBoundingClientRect();
+                  const bounds = marker.getBoundingClientRect();
+                  const action = marker
+                    .querySelector('button')!
+                    .getBoundingClientRect();
+                  return Math.max(
+                    slot.top - bounds.top,
+                    bounds.bottom - slot.bottom,
+                    slot.top - action.top,
+                    action.bottom - slot.bottom,
+                  );
+                }),
+              ),
+            ),
+          )
+          .toBeLessThanOrEqual(0.5);
+        await specimen
+          .getByRole('button', { name: 'Show live-view toast' })
+          .click();
+        const toast = portal
+          .locator('.ac-ui-toast')
+          .filter({ hasText: 'Muted: Winter planting' });
+        await toast.waitFor();
+        await audit(page, theme + ' live view toast', toast);
+        // The toast itself must accept input, even though its viewport is transparent to it.
+        await toast.getByRole('button', { name: /Undo/ }).click();
+        await toast.waitFor({ state: 'hidden' });
+      }
+    }
+  } finally {
+    await page.close();
+  }
+}, 30_000);
 
 test('shell specimens exercise listbox focus, both separators, stacked panes and decorative loading', async () => {
   const page = await browser.newPage({

@@ -1,3 +1,4 @@
+import type { ViewsHttp } from './views-http.js';
 import { topicHandlers, type TopicsHttp } from './topics-http.js';
 import {
   attentionActionHandlers,
@@ -69,6 +70,7 @@ export interface AppDependencies {
   logger?: FastifyServerOptions['logger'];
   scratch?: boolean;
   live?: LiveTransport;
+  views?: ViewsHttp;
   ai?: AiHttp;
   conversations?: ConversationHttp;
   attention?: AttentionHttp;
@@ -396,6 +398,28 @@ export function buildApp(deps: AppDependencies) {
         return actions.run(
           action,
           () => sources().mutate(action, 'forget', params.id),
+          conflict,
+        );
+      },
+      listViews(_, reply) {
+        if (!deps.live) throw new StorageUnavailable();
+        return deps.live.listViews(reply);
+      },
+      getItemPreview({ params, query }, reply) {
+        if (!deps.views) throw new StorageUnavailable();
+        return deps.views.preview(query.view, params.id, reply);
+      },
+      patchView({ params, body, identity }) {
+        if (!deps.views) throw new StorageUnavailable();
+        const action = actionIdentity(
+          identity,
+          routes.patchView.operationId,
+          params,
+          body,
+        );
+        return actions.run(
+          action,
+          () => deps.views!.patch(action, params.viewId, body),
           conflict,
         );
       },

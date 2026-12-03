@@ -26,6 +26,7 @@ import {
   readLogHead,
   readLogRange,
 } from '@accomplice/store';
+import { viewChange, viewIds } from '@accomplice/views';
 import { sql } from 'drizzle-orm';
 import { mutateScratch, registerScratch } from './dev/scratch/actions.js';
 import { fork, type ChildProcess } from 'node:child_process';
@@ -701,7 +702,21 @@ test('emitted service and SDK resume a partial replay and withdraw refs outside 
     viewFixture: true,
   };
   let service = launch(port, dataDirectory, 'development', undefined, fixtures);
+  const waitForViews = () =>
+    waitFor(async (signal) => {
+      const response = await service.request(
+        '/v1/views',
+        'GET',
+        undefined,
+        undefined,
+        signal,
+      );
+      if (response.status === 503) return;
+      expect(response.status).toBe(200);
+      return response;
+    }, forState('the built-in projection to settle'));
   await waitForHealth(service.request, 'ready');
+  await waitForViews();
   const one = { kind: 'scratch', id: 'one' };
   const two = { kind: 'scratch', id: 'two' };
   for (const { id } of [one, two])
@@ -756,13 +771,6 @@ test('emitted service and SDK resume a partial replay and withdraw refs outside 
     early: true,
     itemRefs: [two],
   };
-  const headMarker = encodeMarker(committed.databaseId, committed.head);
-  const caughtUp = {
-    type: 'caught-up',
-    position: committed.head,
-    marker: headMarker,
-  };
-
   const replay = (view: string, marker: ViewMarker, interrupt = false) =>
     collect(service.client, view, marker, {
       onState(state) {
@@ -793,7 +801,33 @@ test('emitted service and SDK resume a partial replay and withdraw refs outside 
     secret: service.bearer,
   });
   await waitForHealth(service.request, 'ready');
-  expect(readReplayRange()).toEqual(committed);
+  await waitForViews();
+  const restarted = readReplayRange();
+  expect(restarted.databaseId).toBe(committed.databaseId);
+  expect(restarted.rows.slice(0, committed.rows.length)).toEqual(
+    committed.rows,
+  );
+  // Startup rebuilds the built-ins even when empty. The checkpoint advances
+  // to the wake entry without producing a scratch or proof event.
+  expect(restarted.head).toBe(committed.head + 1);
+  expect(restarted.rows.slice(committed.rows.length)).toMatchObject([
+    {
+      position: restarted.head,
+      kind: viewChange,
+      subjectKind: 'conversation',
+      subjectId: viewIds[0],
+      viewHints: [viewIds[0]],
+      withdrawal: false,
+      requiresResnapshot: false,
+      data: { view: viewIds[0], event: 'settled', after: 'start' },
+    },
+  ]);
+  const headMarker = encodeMarker(restarted.databaseId, restarted.head);
+  const caughtUp = {
+    type: 'caught-up',
+    position: restarted.head,
+    marker: headMarker,
+  };
   const resumed = replay('scratch', partial.handle.marker!);
   const offView = replay('proof', proof.marker);
   try {

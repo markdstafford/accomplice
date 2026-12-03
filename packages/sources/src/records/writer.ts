@@ -494,6 +494,7 @@ export class CommonRecords {
     tx.recordChange({
       kind: `source-${kind}.${change}`,
       subjectKind: `source-${kind}`,
+      viewHints: [],
       subjectId: id,
       data: {},
     });
@@ -1606,6 +1607,7 @@ export class CommonRecords {
       tx.recordChange({
         kind: 'source-evidence.changed',
         subjectKind: 'source-evidence',
+        viewHints: [],
         subjectId: id,
         data: {},
       });

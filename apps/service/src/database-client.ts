@@ -1,3 +1,4 @@
+import type { ViewPatch } from '@accomplice/contract';
 import type { TopicResponse } from './topics-http.js';
 import type { TopicRequest } from './topics-writer.js';
 import type { ConversationSelector } from '@accomplice/contract';
@@ -252,6 +253,26 @@ export class DatabaseWorker
       ConfigRecord[]
     >;
   }
+  async preview(viewId: string, itemId: string) {
+    return (await this.#call({ op: 'view_preview', viewId, itemId })) as {
+      head: number;
+      reply: ContractReply;
+    };
+  }
+
+  async patchView(
+    identity: MutationRequest['identity'],
+    viewId: string,
+    patch: ViewPatch,
+  ) {
+    return (await this.#call({
+      op: 'view_patch',
+      identity,
+      viewId,
+      patch,
+    })) as ContractReply;
+  }
+
   async mutate(mutation: MutationRequest): Promise<ContractReply> {
     return (await this.#call({ op: 'mutate', mutation })) as ContractReply;
   }

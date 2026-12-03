@@ -398,7 +398,7 @@ under [live views](live-stream.md). Do not substitute workspace conversations.
   warning-to-Sources focus handoff, create an edit and a withdrawal, then stop/recover the
   service and exercise sleep/wake. Record each environment and any unrun checks.
 
-### Settings page
+### Live views and Settings browser fixture
 
 The Settings browser test builds an invented fixture into memory and intercepts its assets in Chromium;
 it needs the same Chromium installation as the design lab, but no loopback listener. The native menu,
@@ -411,7 +411,10 @@ pnpm nx run @accomplice/mac:test -- src/app.test.tsx src/settings src/topics
 
 For a manual walkthrough, run Vite from `apps/mac` with `pnpm exec vite` and open
 `/src/settings/browser.test-support.html` on its dev URL. This page uses only invented data; it
-does not connect to a service. It accepts `scheme`, `density`, and `font` query parameters.
+does not connect to a service. It opens on To do, with conversation previews and a live
+Done, Mute and Undo loop. Use Browse all conversations to see Catch up and All, or App
+settings to inspect the Settings fixture. It accepts `scheme`, `density`, and `font` query
+parameters.
 Without `holdSaves=1`, fixture saves settle automatically.
 
 ## Offline attention agreement

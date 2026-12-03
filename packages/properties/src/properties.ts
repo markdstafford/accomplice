@@ -13,6 +13,7 @@ import {
   Definitions,
   externalRef,
   propertyJobType,
+  propertyKey,
   referenceTargets,
   validateValue,
   type ItemRef,
@@ -823,7 +824,9 @@ export class Properties {
       if (
         old.base.state.state === 'empty' &&
         !old.base.suppressed &&
-        this.#slotAccessible(db, addr, old.base, 'base')
+        slotAccessible(db, addr, old.base, 'base', (item) =>
+          this.#visibility(item),
+        )
       )
         return;
       const details = { setAt: this.#time() };
@@ -896,7 +899,15 @@ export class Properties {
         const slot = updated[name];
         if (
           slot?.suppressed &&
-          this.#slotAccessible(db, addr, slot, name, true, true)
+          slotAccessible(
+            db,
+            addr,
+            slot,
+            name,
+            (item) => this.#visibility(item),
+            true,
+            true,
+          )
         )
           updated[name] = { ...slot, suppressed: false };
       }
@@ -998,43 +1009,6 @@ export class Properties {
     for (const ref of this.#requiredRefs(addr, value))
       inputs.require(db, ref, trustedWrite);
   }
-  #slotAccessible(
-    db: ReadDatabase,
-    addr: Address,
-    slot: Slot,
-    name: SlotName,
-    ignoreSuppression = false,
-    ignoreSourceGate = false,
-  ): boolean {
-    if (
-      (slot.suppressed && !ignoreSuppression) ||
-      !slot.details ||
-      !slot.support.length ||
-      slot.state.state === 'pending'
-    )
-      return false;
-    const directRefs = new Set(
-      slot.support
-        .filter((edge) => edge.role === 'direct')
-        .map((edge) => edge.materialRef),
-    );
-    const authored = name === 'correction' || addr.def.origin === 'user';
-    const required = this.#requiredRefs(addr, slot.state);
-    if (
-      !authored &&
-      addr.def.origin === 'source' &&
-      'recordRef' in slot.details
-    )
-      required.push(slot.details.recordRef);
-    return (
-      required.every((ref) => directRefs.has(ref)) &&
-      slot.support.every(
-        (edge) =>
-          edge.role !== 'withdrawn-hint' &&
-          isAccessible(db, edge, !authored, ignoreSourceGate),
-      )
-    );
-  }
   #read(
     db: ReadDatabase,
     addr: Address,
@@ -1057,35 +1031,15 @@ export class Properties {
     }
     const ignoreSourceGate =
       internalProjection || this.#lastKnownKinds.has(addr.item.itemKind);
-    try {
-      captureExternal(db, this.#visibility(addr.item), ignoreSourceGate);
-    } catch (error) {
-      if (error instanceof PropertyAccessError) return withdrawn();
-      throw error;
-    }
-    const name = canReadSlotMaterial(db, addr, baseOnly, ignoreSourceGate);
-    if (!name) return withdrawn();
-    const snapshot = load(db, addr, name);
-    const slot = snapshot[name]!;
-    if (slot.state.state === 'pending')
-      return { ...slot.state, stale: false, provenance: null };
-    if (
-      propertyClock(db, addr.key).currentVersion !== snapshot.version ||
-      !this.#slotAccessible(db, addr, slot, name, false, ignoreSourceGate)
-    )
-      return withdrawn();
-    return {
-      ...slot.state,
-      stale: slot.stale,
-      provenance: {
-        origin: name === 'correction' ? 'user' : addr.def.origin,
-        details: slot.details!,
-        computedAt: slot.computedAt,
-        valueVersion: snapshot.version,
-        support: slot.support,
-      },
-    };
+    return readSlotValue(
+      db,
+      addr,
+      (item) => this.#visibility(item),
+      baseOnly,
+      ignoreSourceGate,
+    );
   }
+
   #readInput(
     db: ReadDatabase,
     item: ItemRef,
@@ -1163,6 +1117,7 @@ export class Properties {
       subjectKind: itemKind,
       subjectId: itemId,
       data: { name },
+      viewHints: [],
       withdrawal,
       // A partial withdrawal can leave the row visible. Force a safe
       // resnapshot instead of dropping that continuing row until an enter.
@@ -1298,7 +1253,15 @@ export class Properties {
           !slot ||
           slot.state.state === 'pending' ||
           (!slots.has(name) &&
-            this.#slotAccessible(db, addr, slot, name, false, true))
+            slotAccessible(
+              db,
+              addr,
+              slot,
+              name,
+              (item) => this.#visibility(item),
+              false,
+              true,
+            ))
         )
           continue;
         if (name === 'correction' || addr.def.origin === 'user') {
@@ -1333,4 +1296,95 @@ export class Properties {
     this.options.onMaterialLost?.(tx, work, deletion);
     for (const ref of work) this.options.onMaterialChanged?.(tx, ref);
   }
+}
+
+function slotAccessible(
+  db: ReadDatabase,
+  addr: Address,
+  slot: Slot,
+  name: SlotName,
+  visibility: (item: ItemRef) => string,
+  ignoreSuppression = false,
+  ignoreSourceGate = false,
+): boolean {
+  if (
+    (slot.suppressed && !ignoreSuppression) ||
+    !slot.details ||
+    !slot.support.length ||
+    slot.state.state === 'pending'
+  )
+    return false;
+  const directRefs = new Set(
+    slot.support
+      .filter((edge) => edge.role === 'direct')
+      .map((edge) => edge.materialRef),
+  );
+  const authored = name === 'correction' || addr.def.origin === 'user';
+  const required = [
+    visibility(addr.item),
+    ...referenceTargets(addr.def, slot.state).map(visibility),
+  ];
+  if (!authored && addr.def.origin === 'source' && 'recordRef' in slot.details)
+    required.push(slot.details.recordRef);
+  return (
+    required.every((ref) => directRefs.has(ref)) &&
+    slot.support.every(
+      (edge) =>
+        edge.role !== 'withdrawn-hint' &&
+        isAccessible(db, edge, !authored, ignoreSourceGate),
+    )
+  );
+}
+
+function readSlotValue(
+  db: ReadDatabase,
+  addr: Address,
+  visibility: (item: ItemRef) => string,
+  baseOnly: boolean,
+  ignoreSourceGate: boolean,
+): PropertyValue {
+  try {
+    captureExternal(db, visibility(addr.item), ignoreSourceGate);
+  } catch (error) {
+    if (error instanceof PropertyAccessError) return withdrawn();
+    throw error;
+  }
+  const name = canReadSlotMaterial(db, addr, baseOnly, ignoreSourceGate);
+  if (!name) return withdrawn();
+  const snapshot = load(db, addr, name);
+  const slot = snapshot[name]!;
+  if (slot.state.state === 'pending')
+    return { ...slot.state, stale: false, provenance: null };
+  if (
+    propertyClock(db, addr.key).currentVersion !== snapshot.version ||
+    !slotAccessible(db, addr, slot, name, visibility, false, ignoreSourceGate)
+  )
+    return withdrawn();
+  return {
+    ...slot.state,
+    stale: slot.stale,
+    provenance: {
+      origin: name === 'correction' ? 'user' : addr.def.origin,
+      details: slot.details!,
+      computedAt: slot.computedAt,
+      valueVersion: snapshot.version,
+      support: slot.support,
+    },
+  };
+}
+/** Read a persisted property without starting a writer or any computers. */
+export function readStoredProperty(
+  db: ReadDatabase,
+  item: ItemRef,
+  def: Address['def'],
+  visibility: (item: ItemRef) => string,
+  lastKnown: boolean,
+): PropertyValue {
+  return readSlotValue(
+    db,
+    { item, def, key: propertyKey(item, def.name) },
+    visibility,
+    false,
+    lastKnown,
+  );
 }

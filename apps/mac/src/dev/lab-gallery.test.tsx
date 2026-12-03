@@ -58,6 +58,30 @@ test('gallery layers dismiss inner-first inside the Mac host', async () => {
   await vi.waitFor(() => expect(document.activeElement).toBe(opener));
   expect(dialog.isConnected).toBe(false);
   expect(document.querySelector('.ui-lab-host')).not.toBeNull();
+
+  const live = '[data-specimen="live-view"]';
+  const labels = [...document.querySelectorAll(live + ' nav')].map((node) =>
+    node.getAttribute('aria-label'),
+  );
+  expect(labels).toEqual([
+    'Conversation views, light specimen',
+    'Conversation views, dark specimen',
+  ]);
+  const specimen = document.querySelector('[data-preview="light"] ' + live)!;
+  const settings = [...specimen.querySelectorAll('button')].find(
+    (button) => button.textContent === 'Sample view settings',
+  )!;
+  await act(async () => settings.click());
+  const popover = document.querySelector(
+    '[data-overlay-scope="light"] .ac-ui-popover[data-width="view-settings"]',
+  )!;
+  expect(specimen.contains(popover)).toBe(false);
+  expect(
+    document.getElementById(popover.getAttribute('aria-labelledby')!)
+      ?.textContent,
+  ).toBe('View settings');
+  await escape();
+  await vi.waitFor(() => expect(popover.isConnected).toBe(false));
   await escape();
   expect(document.querySelector('.ui-lab-host')).toBeNull();
   expect(document.activeElement).toBe(launchTarget);

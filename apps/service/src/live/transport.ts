@@ -62,6 +62,32 @@ export class LiveTransport {
     for (const close of this.#streams) close();
   }
 
+  async listViews(reply: FastifyReply): Promise<void> {
+    try {
+      await this.permit.run(() => {
+        if (this.#closed) throw new PublicationUnavailable();
+        if (!checkAdmission(reply)) return;
+        const check = budget(this.workNow(), this.workNow);
+        const directory = this.reader.readCommitted((db) =>
+          this.providers.directory(db, check),
+        );
+        if (!directory) throw new PublicationUnavailable();
+        const data = JSON.stringify(
+          routes.listViews.responses[200].schema.parse(directory),
+        );
+        check();
+        sendHeaders(reply, 'application/json; charset=utf-8');
+        reply.raw.end(data);
+      });
+    } catch (error) {
+      if (
+        error instanceof UnsafeProjection ||
+        error instanceof WorkBudgetExceeded
+      )
+        throw new PublicationUnavailable();
+      throw error;
+    }
+  }
   async snapshot(viewId: string, reply: FastifyReply): Promise<void> {
     try {
       const admission = await this.permit.run(() => {
@@ -71,6 +97,8 @@ export class LiveTransport {
         const check = budget(start, this.workNow);
         const data = this.reader.readCommitted((db) => {
           const { databaseId, head } = readLogHead(db);
+          if (!this.providers.isReady(db, new Set([viewId])))
+            throw new UnsafeProjection();
           const scope = this.providers.read(db, check);
           const items = scope.snapshot(viewId).filter(({ itemRef }) => {
             check();
@@ -81,6 +109,9 @@ export class LiveTransport {
             items,
             count: items.length,
             marker: encodeMarker(databaseId, head),
+            ...(this.providers.hasDirectory(viewId)
+              ? { directory: this.providers.directory(db, check) }
+              : {}),
           });
           return JSON.stringify(snapshot);
         });

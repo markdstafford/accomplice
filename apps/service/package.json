@@ -4,8 +4,8 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "@accomplice/attention": "workspace:*",
     "@accomplice/ai": "workspace:*",
+    "@accomplice/attention": "workspace:*",
     "@accomplice/contract": "workspace:*",
     "@accomplice/conversations": "workspace:*",
     "@accomplice/embeddings": "workspace:*",
@@ -17,6 +17,7 @@
     "@accomplice/sources": "workspace:*",
     "@accomplice/store": "workspace:*",
     "@accomplice/topics": "workspace:*",
+    "@accomplice/views": "workspace:*",
     "better-sqlite3": "12.10.0",
     "drizzle-orm": "0.45.2",
     "fastify": "5.8.5",

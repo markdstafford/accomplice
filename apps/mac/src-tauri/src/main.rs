@@ -73,6 +73,60 @@ async fn open_slack_setup() -> Result<(), &'static str> {
     .map_err(|_| "browser-unavailable")?
 }
 
+// Accept only canonical Slack message permalinks, never a general shell URL.
+fn is_slack_permalink(url: &str) -> bool {
+    let Some((channel, message)) = url
+        .strip_prefix("https://app.slack.com/archives/")
+        .and_then(|rest| rest.split_once("/p"))
+    else {
+        return false;
+    };
+    (1..=32).contains(&channel.len())
+        && channel
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        && (7..=24).contains(&message.len())
+        && message.bytes().all(|b| b.is_ascii_digit())
+}
+
+#[tauri::command]
+async fn open_source(window: tauri::Window, url: String) -> Result<(), &'static str> {
+    if window.label() != "main" {
+        return Err("not-main-window");
+    }
+    if !is_slack_permalink(&url) {
+        return Err("invalid-source-url");
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        std::process::Command::new("/usr/bin/open")
+            .arg(url)
+            .status()
+            .ok()
+            .filter(|status| status.success())
+            .map(|_| ())
+            .ok_or("browser-unavailable")
+    })
+    .await
+    .map_err(|_| "browser-unavailable")?
+}
+
+#[cfg(test)]
+#[test]
+fn opens_only_canonical_slack_message_links() {
+    assert!(is_slack_permalink(
+        "https://app.slack.com/archives/C999/p1234567890123456"
+    ));
+    for invalid in [
+        "http://app.slack.com/archives/C999/p1234567890123456",
+        "https://app.slack.com.example.com/archives/C999/p1234567890123456",
+        "https://app.slack.com/archives/C999/p1234567890123456?thread=x",
+        "https://app.slack.com/archives/C999/p%311234567890123456",
+        "https://app.slack.com/archives/../p1234567890123456",
+    ] {
+        assert!(!is_slack_permalink(invalid));
+    }
+}
+
 // Generate the context once: on macOS this macro also embeds the Info.plist
 // symbol. Tests use the same capability manifest with the mock runtime.
 fn app_context<R: tauri::Runtime>() -> tauri::Context<R> {
@@ -101,6 +155,7 @@ fn main() {
             connection::open_login_items,
             connection::copy_start_command,
             open_slack_setup,
+            open_source,
             update_shortcut_hints
         ])
         .menu(|app| {

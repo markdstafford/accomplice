@@ -1,4 +1,5 @@
 import { launch, launchId, summary } from './topics.test-support.js';
+import { createLiveViewsFixture } from './live-views.test-support.js';
 import {
   aiTasks,
   appearanceKeys,
@@ -19,6 +20,7 @@ export function createSettingsFixture(
   query = new URLSearchParams(),
   waitForSave: (key: string) => Promise<boolean> = async () => true,
 ) {
+  const viewFixture = createLiveViewsFixture();
   const config = new Map<string, ConfigRecordResponse>();
   function set(key: string, value: ConfigRecordResponse['value']) {
     const record = {
@@ -62,6 +64,7 @@ export function createSettingsFixture(
     }),
     startService: async () => {},
     openSlackSetup: async () => {},
+    openSource: async () => {},
     listen: async (name, callback) => {
       if (name !== 'service-power')
         menus.set(name, () => (callback as (data: null) => void)(null));
@@ -72,12 +75,15 @@ export function createSettingsFixture(
   };
 
   const fetchFixture: typeof fetch = async (input, init) => {
-    const path = new URL(String(input)).pathname;
+    const url = new URL(String(input));
+    const path = url.pathname;
     const json = Response.json.bind(Response);
     const failure = (code: string, status: number) =>
       json({ error: { code, message: 'Invented failure' } }, { status });
     if (path === '/health')
       return json({ status: 'ready', database: 'ok', version: 'test' });
+    const viewReply = viewFixture(url, init);
+    if (viewReply) return viewReply;
     if (path === '/v1/views/personal-topics/snapshot')
       return json({
         viewId: 'personal-topics',

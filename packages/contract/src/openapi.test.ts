@@ -33,6 +33,16 @@ test('released projection excludes all scratch features but keeps generic view s
       'text/event-stream'
     ],
   ).toBeDefined();
+  const genericStream = baseline.components.schemas.stream_200!;
+  expect(JSON.stringify(genericStream)).not.toContain('view-entered');
+  expect(
+    JSON.stringify(baseline.components.schemas.stream_200_builtIn),
+  ).toContain('view-entered');
+  expect(
+    baseline.paths['/v1/stream']!.get!['x-built-in-view-response'],
+  ).toEqual({
+    schema: { $ref: '#/components/schemas/stream_200_builtIn' },
+  });
   expect(
     full.paths['/v1/secrets/{name}']!.delete!.responses['204']!.content,
   ).toBeUndefined();

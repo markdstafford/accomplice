@@ -401,6 +401,10 @@
   max-block-size: var(--radix-popover-content-available-height);
   overflow: auto;
 }
+.ac-ui-popover[data-width='view-settings'] {
+  inline-size: min(360px, var(--radix-popover-content-available-width));
+  max-inline-size: var(--radix-popover-content-available-width);
+}
 .ac-ui-tooltip {
   display: flex;
   align-items: center;
@@ -478,6 +482,9 @@
 }
 .ac-ui-option:is([aria-checked='true'], [data-state='checked']) {
   font-weight: var(--font-weight-ui-semibold);
+}
+.ac-ui-option[data-current='true']:not([data-highlighted]) {
+  background: var(--color-accent-tint);
 }
 
 .ac-ui-section-label {
@@ -682,6 +689,8 @@
 }
 .ac-ui-toast {
   max-inline-size: 100%;
+  /* Empty viewport space passes clicks through; the toast and its action do not. */
+  pointer-events: auto;
 }
 
 [data-reduced-motion='true'] :is(.ac-ui-busy, .ac-ui-skeleton-line) {

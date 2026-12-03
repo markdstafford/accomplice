@@ -47,6 +47,7 @@ interface AppOptions {
   fetch?: typeof globalThis.fetch;
   native?: NativeClient;
   cache?: QueryClient;
+  initialViewId?: string;
 }
 
 const sections = [
@@ -63,11 +64,16 @@ const sharesMotion = (section: Section | undefined) =>
 
 type SettingsInvoker = HTMLElement | 'warning' | 'settings' | null;
 
-export function App({ fetch, native = nativeClient, cache }: AppOptions) {
+export function App({
+  fetch,
+  native = nativeClient,
+  cache,
+  initialViewId = 'local-todo',
+}: AppOptions) {
   const [queries] = useState(() => cache ?? createClientCache());
   const { view, connection, preference, appearance, shortcuts } =
     useMemo(() => {
-      const view = new LiveView('scratch', queries);
+      const view = new LiveView(initialViewId, queries);
       const appearance = new AppearancePreference(
         undefined,
         (serial, response) => shortcuts.accept(serial, response),
@@ -80,7 +86,7 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
         shortcuts,
         preference: new MotionPreference(queries, undefined, appearance.read),
       };
-    }, [queries, native, fetch]);
+    }, [queries, native, fetch, initialViewId]);
   const state = useSyncExternalStore(
     connection.state.subscribe,
     connection.state.get,
@@ -352,6 +358,9 @@ export function App({ fetch, native = nativeClient, cache }: AppOptions) {
           <MacShell
             connection={state}
             view={rendered}
+            selectView={connection.selectView}
+            viewIdentity={view.viewId}
+            openSource={native.openSource}
             motion={effectiveMotion(value, reduced)}
             motionPreferenceKey={JSON.stringify([
               value.style,

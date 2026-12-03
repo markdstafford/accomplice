@@ -116,3 +116,16 @@ export {
   ShortcutRow,
   ShortcutControls,
 } from './components/shortcuts.tsx';
+
+export {
+  ActionFailure,
+  FeedbackSlot,
+  FeedbackSurface,
+  firstFeedbackSlot,
+  PreviewHeader,
+  PreviewProperties,
+  ViewChips,
+  ViewSettingsPanel,
+  ViewSettingRow,
+  viewIcons,
+} from './components/live-view.tsx';

@@ -10,6 +10,7 @@ export {
   type ClientOptions,
   type RestClient,
 } from './rest.js';
+export { itemReadIsCurrent, ViewProjectionMismatch } from './stream.js';
 export type {
   OpenViewStreamOptions,
   ViewStreamHandle,

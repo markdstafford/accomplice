@@ -35,7 +35,7 @@ import {
   UndoMarker,
 } from '../index.ts';
 import type { KeyHint, Tone } from '../index.ts';
-import { ShellSpecimen } from './shell-specimen.tsx';
+import { LiveViewSpecimen, ShellSpecimen } from './shell-specimen.tsx';
 
 const variants = ['primary', 'secondary', 'ghost', 'danger'] as const;
 const actionStates = [
@@ -659,9 +659,11 @@ function Feedback({ showToast }: { showToast: () => void }) {
 
 export function ComponentGallery({
   showToast,
+  showLiveToast,
   scheme,
 }: {
   showToast: () => void;
+  showLiveToast: () => void;
   scheme: 'light' | 'dark';
 }) {
   return (
@@ -712,6 +714,9 @@ export function ComponentGallery({
         </ShortcutGroup>
       </Specimen>
       <SectionLabel>Window shell</SectionLabel>
+      <Specimen id="live-view" label="Live view · preview and settings">
+        <LiveViewSpecimen scheme={scheme} showToast={showLiveToast} />
+      </Specimen>
       {(
         [
           'in-place',

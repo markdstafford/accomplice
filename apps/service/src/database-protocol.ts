@@ -1,3 +1,4 @@
+import type { ViewPatch } from '@accomplice/contract';
 import type { AttentionCommand } from '@accomplice/attention';
 import type { TopicResponse } from './topics-http.js';
 import type { TopicRequest } from './topics-writer.js';
@@ -198,6 +199,13 @@ export type Operation =
   | { op: 'source_commit'; write: SourceWrite }
   | { op: 'probe' }
   | { op: 'list'; namespace: string }
+  | { op: 'view_preview'; viewId: string; itemId: string }
+  | {
+      op: 'view_patch';
+      identity: ActionIdentity;
+      viewId: string;
+      patch: ViewPatch;
+    }
   | { op: 'mutate'; mutation: MutationRequest }
   | { op: 'locate_secret'; name: string }
   | { op: 'prepare_secret'; action: ActionIdentity; needsSlot: boolean }

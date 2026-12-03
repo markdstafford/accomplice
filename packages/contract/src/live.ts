@@ -1,16 +1,25 @@
 import { z } from 'zod';
+import { viewActionContext, viewDirectory, viewProperty } from './views.js';
 import { identifier } from './service.js';
 
 export const marker = z.string().min(1).max(256).brand<'ViewMarker'>();
 export const itemRef = z.object({ kind: identifier, id: identifier });
 export const fields = z.record(z.string(), z.json());
-export const viewRow = z.object({ itemRef, fields });
+export const viewRow = z.object({
+  itemRef,
+  fields,
+  occurrenceId: identifier.optional(),
+  unread: z.boolean().optional(),
+  properties: z.array(viewProperty).optional(),
+  action: viewActionContext.optional(),
+});
 export const viewIdParams = z.strictObject({ viewId: identifier });
 export const viewSnapshot = z.object({
   viewId: identifier,
   items: z.array(viewRow),
   count: z.int().nonnegative(),
   marker,
+  directory: viewDirectory.optional(),
 });
 export const streamQuery = z.strictObject({
   views: z
@@ -35,7 +44,7 @@ export const snapshotRequiredReason = z.enum([
 ]);
 const frame = z.object({ position: z.int().nonnegative() });
 const placement = { index: z.int().nonnegative() };
-export const streamEvent = z.discriminatedUnion('type', [
+const genericFrames = [
   frame.extend({
     type: z.literal('withdrawn'),
     itemRefs: z.array(itemRef).min(1),
@@ -68,6 +77,46 @@ export const streamEvent = z.discriminatedUnion('type', [
     reason: snapshotRequiredReason,
   }),
   frame.extend({ type: z.literal('heartbeat') }),
+] as const;
+
+// A caller opts into additional frame variants by subscribing to a built-in.
+export const legacyStreamEvent = z.discriminatedUnion('type', genericFrames);
+export const streamEvent = z.discriminatedUnion('type', [
+  ...genericFrames,
+  frame.extend({
+    type: z.literal('view-entered'),
+    viewId: identifier,
+    itemRef,
+    row: viewRow,
+    after: itemRef.nullable(),
+  }),
+  frame.extend({
+    type: z.literal('view-moved'),
+    viewId: identifier,
+    itemRef,
+    after: itemRef.nullable(),
+  }),
+  frame.extend({
+    type: z.literal('view-left'),
+    viewId: identifier,
+    itemRef,
+    reason: z.enum(['opened', 'ordinary']),
+  }),
+  frame.extend({
+    type: z.literal('view-row'),
+    viewId: identifier,
+    itemRef,
+    row: viewRow,
+  }),
+  frame.extend({
+    type: z.literal('view-transition'),
+    viewId: identifier,
+    itemRef,
+    transition: z.enum(['merge', 'split']),
+    related: z.array(itemRef).min(1),
+  }),
+  frame.extend({ type: z.literal('view-directory'), directory: viewDirectory }),
+  frame.extend({ type: z.literal('preview-invalidated'), itemRef }),
 ]);
 
 export type ViewMarker = z.infer<typeof marker>;

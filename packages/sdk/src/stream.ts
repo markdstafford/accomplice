@@ -42,6 +42,46 @@ export interface ViewStreamHandle {
   close(): void;
 }
 
+/** The consumer cannot reconcile a valid frame against its staged placement. */
+export class ViewProjectionMismatch extends Error {}
+
+/** Compare an item read to an invalidation without exposing marker internals to UI code. */
+export function itemReadIsCurrent(
+  read: ViewMarker,
+  checkpoint: ViewMarker,
+  invalidatedAt?: number,
+) {
+  const decode = (
+    marker: ViewMarker,
+  ): readonly [string, number] | undefined => {
+    try {
+      if (!/^[A-Za-z0-9_-]+$/.test(marker)) return;
+      const value: unknown = JSON.parse(
+        atob(marker.replace(/-/g, '+').replace(/_/g, '/')),
+      );
+      if (
+        Array.isArray(value) &&
+        value.length === 3 &&
+        value[0] === 1 &&
+        typeof value[1] === 'string' &&
+        Number.isSafeInteger(value[2]) &&
+        value[2] >= 0
+      )
+        return [value[1], value[2]];
+    } catch {
+      // Unrecognized marker versions must be recovered with a fresh read.
+    }
+  };
+  const baseline = decode(checkpoint);
+  const item = decode(read);
+  return (
+    !!baseline &&
+    !!item &&
+    baseline[0] === item[0] &&
+    (invalidatedAt === undefined || item[1] >= invalidatedAt)
+  );
+}
+
 class ApplicationError extends Error {
   constructor(readonly failure: unknown) {
     super('Stream callback failed');
@@ -216,7 +256,18 @@ export function openViewStream(
           await backoff();
         } catch (error) {
           if (signal.aborted) return;
-          if (error instanceof ApplicationError) throw error.failure;
+          if (error instanceof ApplicationError) {
+            if (!(error.failure instanceof ViewProjectionMismatch))
+              throw error.failure;
+            checkpoint = undefined;
+            await state({
+              status: 'snapshot-required',
+              heldBack: true,
+              reason: 'not-replayable',
+            });
+            await backoff();
+            continue;
+          }
           await connecting();
           if (!isTemporary(error)) throw error;
           await backoff();

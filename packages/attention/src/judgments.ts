@@ -1,3 +1,4 @@
+import { materialSnapshotAccessible } from '@accomplice/properties';
 import * as z from 'zod';
 import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import {
@@ -1780,4 +1781,28 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     });
     this.options.onOutcome?.(published);
   }
+}
+
+export function readViewAttention(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  itemId: string,
+) {
+  const row = db
+    .select()
+    .from(projections)
+    .where(rowScope(projections, binding, itemId))
+    .get();
+  if (!row || !materialSnapshotAccessible(db, row.support, { lastKnown: true }))
+    return;
+  const current =
+    row.routeGeneration ===
+    (getRefresh(db, binding.viewer)?.routeGeneration ?? 0);
+  return {
+    detail: row.detail,
+    // Choice coverage is still effective during a route change, but cannot
+    // make the old policy judgment usable for view operations.
+    current,
+    oldestAskSince: row.oldestAskSince,
+  };
 }

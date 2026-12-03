@@ -1,3 +1,11 @@
+import {
+  viewDefinition,
+  viewDirectory,
+  viewPatch,
+  previewParams,
+  previewQuery,
+  previewBody,
+} from './views.js';
 import * as attention from './attention.js';
 import * as topics from './topics.js';
 import {
@@ -203,6 +211,31 @@ export const routes = {
     params: secretParams,
     responses: { 204: { schema: z.undefined(), mediaType: '' } },
     errors: ['reserved_secret'],
+  }),
+  listViews: endpoint({
+    operationId: 'listViews',
+    method: 'GET',
+    path: '/v1/views',
+    responses: { 200: json(viewDirectory) },
+  }),
+  patchView: endpoint({
+    operationId: 'patchView',
+    method: 'PATCH',
+    path: '/v1/views/:viewId',
+    params: viewIdParams,
+    action: 'receipt',
+    body: viewPatch,
+    responses: { 200: json(viewDefinition) },
+    errors: ['not_found'],
+  }),
+  getItemPreview: endpoint({
+    operationId: 'getItemPreview',
+    method: 'GET',
+    path: '/v1/items/:id/preview',
+    params: previewParams,
+    query: previewQuery,
+    responses: { 200: json(previewBody) },
+    errors: ['not_found'],
   }),
   getViewSnapshot: endpoint({
     operationId: 'getViewSnapshot',

@@ -1,3 +1,15 @@
+import { attentionLive } from './attention-live.js';
+import { LiveProviders } from './live/providers.js';
+import { renderBatch } from './live/replay.js';
+import { readLogHead } from '@accomplice/store';
+import { attachConversationViews } from './view-writer.js';
+import {
+  viewIds,
+  viewMembers,
+  viewOwner,
+  viewSettled,
+  viewChange,
+} from '@accomplice/views';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -148,6 +160,7 @@ function fixture(
   existingPeople?: Map<string, string>,
   trackModels = false,
   withJudgments: boolean | 'scripted' = false,
+  liveViews = false,
 ) {
   if (!vi.isFakeTimers()) {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -467,6 +480,7 @@ function fixture(
       return blocked('fixture-shared-ended');
     },
   });
+  if (liveViews) attachConversationViews(db, jobs, formation, records);
   formation.initialize();
   properties.seal();
   jobs.start();
@@ -1508,12 +1522,52 @@ test('merge and split transfer identities by introduction; first discovery after
 });
 
 test('formal manager DM leaves To do only after admitted clearance; no policy model is configured', async () => {
-  const w = fixture(':memory:', undefined, false, true);
+  const w = fixture(':memory:', undefined, false, true, true);
   w.place('DM', 'dm');
+  await timers(20);
+  const checkpoint = w.db.read(readLogHead);
   const root = w.post('DM', 1_000, 'Request: Pick the rollout size', 'UBOSS');
+  const acceptedHead = checkpoint.head;
+  const acceptedAt = Date.now();
   await timers();
   const address = w.address(root);
+  const members = () =>
+    w.db.read((db) => viewMembers(db, viewIds[0]!)).map(({ itemId }) => itemId);
   const initial = w.detail(address);
+  expect(members()).toEqual([rowItemId(address)]);
+  const enter = w.db.changeLog
+    .readAfter(acceptedHead, 1000)
+    .find(
+      (change) =>
+        change.kind === viewChange &&
+        change.subjectId === rowItemId(address) &&
+        change.data.event === 'enter' &&
+        change.data.view === viewIds[0],
+    );
+  const evidence = w.db.changeLog
+    .readAfter(acceptedHead, 1000)
+    .find(
+      (change) =>
+        change.subjectId === rowItemId(address) &&
+        change.kind === 'attention.ask.changed',
+    );
+  expect(evidence).toBeDefined();
+  expect(enter?.committedAt).toBeLessThanOrEqual(
+    (evidence?.committedAt ?? acceptedAt) + 5000,
+  );
+  const batch = w.db.read((db) =>
+    renderBatch(
+      db,
+      new LiveProviders([attentionLive]),
+      new Set([viewIds[0]!]),
+      { databaseId: checkpoint.databaseId, position: checkpoint.head },
+      true,
+      1000,
+      () => {},
+    ),
+  );
+  expect(batch.reason).toBeUndefined();
+  expect(batch.data).toContain('"type":"view-entered"');
   expect(initial).toMatchObject({
     state: 'set',
     attention: 'input',
@@ -1577,10 +1631,175 @@ test('formal manager DM leaves To do only after admitted clearance; no policy mo
     topAsk: null,
   });
   expect(w.todo()).toEqual({ items: [] });
+  expect(members()).toEqual([]);
   // Loss is observed before the scheduler has advanced.
   w.access('DM', false, 2);
+  expect(w.db.read((db) => viewSettled(db, viewOwner))).toBe(false);
   expect(w.todo()).toEqual({ items: [] });
   expect(w.detail(address)).toBeUndefined();
+});
+
+test('Catch up distinguishes opening from Done, and Undo follows qualifying activity', async () => {
+  const w = fixture(':memory:', undefined, true, true, true);
+  w.place('DM', 'dm');
+  await timers();
+  const root = w.post('DM', 1_000, 'Status update');
+  await timers();
+  const address = w.address(root);
+  const itemId = rowItemId(address);
+  const params = { id: itemId };
+  const body = () => ({ scopeVersion: w.extended(address).scopeVersion });
+  const [todo, catchUp, all] = viewIds as [string, string, string];
+  const members = (view: string) =>
+    w.db.read((db) => viewMembers(db, view).map((row) => row.itemId));
+  const react = (emoji: string) =>
+    w.db.transaction((tx) =>
+      w.records.reaction(
+        tx,
+        identity('DM/' + timestamp(epoch + 1_000)),
+        emoji,
+        asker,
+        timestamp(Date.now() + 100),
+        Date.now(),
+        true,
+        Date.now(),
+        viewer,
+      ),
+    );
+  const done = () =>
+    attentionActionResult.parse(
+      w.action({ route: 'markItemDone', params, body: body() })?.body,
+    ).actionId;
+  const undo = (actionId: string) =>
+    w.action({
+      route: 'undoAttentionChoice',
+      params: { actionId },
+      body: {},
+    });
+  expect(members(todo)).toEqual([]);
+  expect(members(catchUp)).toEqual([itemId]);
+  const atOpen = w.head();
+  expect(
+    w.action({
+      route: 'openItem',
+      params,
+      body: { ...body(), reason: 'opened' },
+    })?.status,
+  ).toBe(200);
+  await timers();
+  expect(members(catchUp)).toEqual([]);
+  expect(w.db.changeLog.readAfter(atOpen, 1000)).toContainEqual(
+    expect.objectContaining({
+      kind: viewChange,
+      subjectId: itemId,
+      data: expect.objectContaining({ view: catchUp, event: 'opened' }),
+    }),
+  );
+  react('thumbsup');
+  await timers();
+  expect(members(catchUp)).toEqual([itemId]);
+
+  const atDone = w.head();
+  const first = done();
+  await timers();
+  expect(members(catchUp)).toEqual([]);
+  expect(w.db.changeLog.readAfter(atDone, 1000)).toContainEqual(
+    expect.objectContaining({
+      kind: viewChange,
+      subjectId: itemId,
+      data: expect.objectContaining({ view: catchUp, event: 'leave' }),
+    }),
+  );
+  expect(undo(first)?.status).toBe(200);
+  await timers();
+  expect(members(all)).toEqual([itemId]);
+  expect(members(catchUp)).toEqual([]);
+
+  const second = done();
+  await timers();
+  react('eyes');
+  await timers();
+  expect(members(catchUp)).toEqual([]);
+  expect(undo(second)?.status).toBe(200);
+  await timers();
+  expect(members(catchUp)).toEqual([itemId]);
+});
+
+test('a visible consolidation and split publish one transition each with committed counts', async () => {
+  const w = fixture(':memory:', undefined, true, true, true);
+  w.place('LEFT');
+  w.place('RIGHT');
+  const left = w.post('LEFT', 1000, 'Left discussion');
+  const right = w.post('RIGHT', 2000, 'Right discussion');
+  await timers();
+  const viewId = viewIds[2]!;
+  const providers = new LiveProviders([attentionLive]);
+  const checkpoint = () => w.db.read(readLogHead);
+  const replay = (after: ReturnType<typeof checkpoint>) => {
+    const batch = w.db.read((db) =>
+      renderBatch(
+        db,
+        providers,
+        new Set([viewId]),
+        { databaseId: after.databaseId, position: after.head },
+        false,
+        1000,
+        () => {},
+      ),
+    );
+    expect(
+      batch.reason,
+      JSON.stringify(
+        w.db.changeLog
+          .readAfter(after.head, 1000)
+          .map(
+            ({
+              position,
+              kind,
+              subjectId,
+              data,
+              withdrawal,
+              requiresResnapshot,
+            }) => ({
+              position,
+              kind,
+              subjectId,
+              data,
+              withdrawal,
+              requiresResnapshot,
+            }),
+          ),
+      ),
+    ).toBeUndefined();
+    return batch.data
+      .trim()
+      .split('\n\n')
+      .map((line) => JSON.parse(line.slice(6)));
+  };
+  const before = checkpoint();
+  expect(w.db.read((db) => viewMembers(db, viewId))).toHaveLength(2);
+  w.merge(left, right);
+  await timers();
+  const merged = replay(before);
+  expect(merged.filter((event) => event.type === 'view-transition')).toEqual([
+    expect.objectContaining({
+      transition: 'merge',
+      related: [expect.objectContaining({ kind: 'conversation' })],
+    }),
+  ]);
+  expect(w.db.read((db) => viewMembers(db, viewId))).toHaveLength(1);
+  const combined = checkpoint();
+  w.split(left, right);
+  await timers();
+  expect(
+    replay(combined).filter((event) => event.type === 'view-transition'),
+  ).toEqual([
+    expect.objectContaining({
+      transition: 'split',
+      related: [expect.objectContaining({ kind: 'conversation' })],
+    }),
+  ]);
+  expect(w.db.read((db) => viewMembers(db, viewId))).toHaveLength(2);
 });
 
 test('important-channel edits and their formal jobs commit or roll back together', async () => {

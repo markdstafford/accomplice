@@ -7,6 +7,14 @@ interface RowCommit {
   generation: number;
   update: boolean;
   rows: readonly { key: string; rank: number | undefined }[];
+  feedbackSlots?: number;
+  transitions?:
+    | readonly {
+        kind: 'merge' | 'split';
+        key: string;
+        related: readonly string[];
+      }[]
+    | undefined;
   withdrawals?: ReadonlyMap<string, number>;
 }
 interface Slot {
@@ -178,7 +186,10 @@ export function useRowEffects({
       // A withdrawal can be followed by a new, authorized arrival in the same render.
       if (!slots.has(key) || prior.slots.has(key)) purged.add(key);
     }
-    if (!commit.update && !purged.size) {
+    const closingFeedback =
+      purged.size === 0 &&
+      (commit.feedbackSlots ?? 0) < (prior.commit.feedbackSlots ?? 0);
+    if (!commit.update && !purged.size && !closingFeedback) {
       clear(running);
       return;
     }
@@ -196,7 +207,11 @@ export function useRowEffects({
       if (purged.has(key)) continue;
       const before = prior.slots.get(key);
       const after = slots.get(key);
-      const moved = before && after && previousOrder.get(key) !== after.index;
+      const moved =
+        before &&
+        after &&
+        (previousOrder.get(key) !== after.index ||
+          (closingFeedback && before.y !== after.y));
       const change = !before
         ? 'enter'
         : !after
@@ -223,16 +238,29 @@ export function useRowEffects({
           ? currentTranslation(row)
           : undefined;
       clear(running, key);
-      if (!commit.update) continue;
+      if (!commit.update && !closingFeedback) continue;
 
+      const transition = commit.transitions?.find((t) =>
+        t.related.includes(key),
+      );
+      const origin =
+        transition?.kind === 'split'
+          ? prior.slots.get(transition.key)
+          : undefined;
+      const destination =
+        transition?.kind === 'merge' ? slots.get(transition.key) : undefined;
       const changed = !before || !after || before.rank !== after.rank;
       const tracks: Running[] = [];
       for (const track of rowMotionTracks(
         effective,
         change,
         changed,
-        (before?.x ?? 0) - (after?.x ?? 0) + (inFlight?.x ?? 0),
-        (before?.y ?? 0) - (after?.y ?? 0) + (inFlight?.y ?? 0),
+        (before?.x ?? origin?.x ?? 0) -
+          (after?.x ?? destination?.x ?? 0) +
+          (inFlight?.x ?? 0),
+        (before?.y ?? origin?.y ?? 0) -
+          (after?.y ?? destination?.y ?? 0) +
+          (inFlight?.y ?? 0),
       )) {
         const kind =
           track.target === 'row'

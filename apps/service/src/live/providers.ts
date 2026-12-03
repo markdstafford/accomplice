@@ -1,9 +1,28 @@
-import type { ItemRef, StreamEvent, ViewRow } from '@accomplice/contract';
+import type {
+  ItemRef,
+  StreamEvent,
+  ViewRow,
+  ViewDirectory,
+} from '@accomplice/contract';
 import type { ChangeRow, ReadDatabase } from '@accomplice/store';
 
 type OrdinaryEvent = Extract<
   StreamEvent,
-  { type: 'entered' | 'left' | 'moved' | 'property' | 'count' }
+  {
+    type:
+      | 'entered'
+      | 'left'
+      | 'moved'
+      | 'property'
+      | 'count'
+      | 'view-entered'
+      | 'view-left'
+      | 'view-moved'
+      | 'view-row'
+      | 'view-directory'
+      | 'preview-invalidated'
+      | 'view-transition';
+  }
 >;
 export type CheckBudget = () => void;
 
@@ -16,11 +35,16 @@ export interface VisibilityProjection {
   denied(): Iterable<ItemRef>;
   /** Only return refs which could have been published. Undefined is unsafe. */
   withdrawal(row: ChangeRow): ItemRef | undefined;
+  structure?(
+    row: ChangeRow,
+  ): { refs: readonly ItemRef[]; retired: readonly ItemRef[] } | undefined;
   project(row: ChangeRow, views: ReadonlySet<string>): readonly OrdinaryEvent[];
 }
 
 export interface LiveProvider {
   kind: string;
+  ready?(db: ReadDatabase): boolean;
+  directory?(db: ReadDatabase, check: CheckBudget): ViewDirectory;
   views: readonly string[];
   read(
     db: ReadDatabase,
@@ -53,6 +77,17 @@ export class LiveProviders {
     return this.#views.has(view);
   }
 
+  hasDirectory(viewId: string) {
+    return !!this.#views.get(viewId)?.directory;
+  }
+  directory(db: ReadDatabase, check: CheckBudget) {
+    return this.#kinds.get('conversation')?.directory?.(db, check);
+  }
+  isReady(db: ReadDatabase, views: ReadonlySet<string>) {
+    return [...views].every(
+      (view) => this.#views.get(view)?.ready?.(db) ?? true,
+    );
+  }
   read(db: ReadDatabase, check: CheckBudget) {
     const cache = new Map<LiveProvider, ReturnType<LiveProvider['read']>>();
     const read = (provider: LiveProvider) => {
@@ -89,6 +124,10 @@ export class LiveProviders {
         if (!ref || ref.kind !== row.subjectKind || ref.id !== row.subjectId)
           throw new UnsafeProjection();
         return ref;
+      },
+      structure: (row: ChangeRow) => {
+        const provider = kinds.get(row.subjectKind);
+        return provider && read(provider).visibility.structure?.(row);
       },
       project: (row: ChangeRow, views: ReadonlySet<string>) => {
         const provider = this.#kinds.get(row.subjectKind);

@@ -81,3 +81,52 @@
   client at `['motion', session.id]` for confirmed values and revisions; its
   controller owns deliberate reads, writes and pending intents. Disposal removes
   session keys explicitly. Do not persist these entries or put bearers in their keys.
+
+## Built-in conversation views
+
+- To do, Catch up, and All share the existing conversation provider. The
+  snapshot carries a directory from the same read as its rows and marker.
+  A directory frame supplies owned settings and authoritative counts together;
+  width-only changes need no row frame. Do not use a directory HTTP response
+  to patch an unrelated stream checkpoint.
+- A subscription that names a built-in opts into the extended frame union.
+  Generic subscriptions still emit the generic frame schema. OpenAPI publishes
+  the extended shape in `x-built-in-view-response`; the released baseline
+  check compares the generic shape for existing subscriptions.
+- The writer marks inputs dirty in the transaction that changed them. It
+  drains coalesced refs using the latest committed values and publishes an
+  edit script in predecessor order. Changes to access fence immediately.
+  `views.fenced` applies only to subscriptions that include a built-in view;
+  it does not set the global `requiresResnapshot` flag or replace a Topics
+  withdrawal. Reconciliation appends a content-free `views.changed: settled`
+  wake even after an empty restart rebuild. It advances the shared log head
+  without an ordinary frame for Scratch or other unrelated views.
+  A visible topology change can replace exact property-withdrawal positions
+  only after the provider rechecks every transfer witness and its destination.
+  Any separate access withdrawal wins; ambiguous replay requires a snapshot.
+- `GET /v1/items/:id/preview?view=…` admits an authorized item even off
+  membership. The worker returns a preview and read head; the HTTP process
+  compares the head under the publication permit before synchronous admission.
+  A changed head triggers a bounded retry. The Mac fences async responses by
+  session, view, selection, and committed invalidation or withdrawal. Marker
+  comparisons stay in the SDK. Off-view state is discarded when switching views.
+- A Catch up leave marked `opened` may keep a single selected local row, with
+  its unread dot cleared. It is excluded from counts. Holds and withdrawals
+  remove the lingering row, item feedback and any pending preview presentation.
+  The Undo marker lifetime is independent of the local choice stack.
+
+### Verification
+
+The focused service suites include the emitted worker's restart and width receipt,
+formal manager DM intake with policy generation unavailable, Catch up's two Undo
+outcomes, and viewer-scoped replay. The Mac fake-stream suite exercises dwell from
+service settings, lingering, and late preview withdrawal. The shared lab's browser
+suite needs permission to bind IPv4 loopback; this managed sandbox returned
+`listen EPERM`. The Mac browser fixture does not bind loopback, but Chromium
+launch in the managed sandbox fails at macOS Mach-port registration. Run its
+1280px and 680px light/dark cases on a desktop runner to verify offsets, selection
+versus focus, preview stacking and pin width, feedback placement, and open-overlay
+axe checks. The native Rust app tests and the canonical Slack link test
+passed; two native HTTP transport tests could not bind loopback. Browser geometry
+and accessibility, the native menu, actual WebView key delivery, and packaged-app
+behavior still need verification on a desktop runner.

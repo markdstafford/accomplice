@@ -150,6 +150,11 @@ export class ConnectionController {
     this.#asleep = false;
   }
 
+  selectView = (viewId: string) => {
+    if (!this.view.select(viewId)) return;
+    this.#connect();
+  };
+
   retry = () => {
     if (
       this.#closed ||

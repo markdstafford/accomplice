@@ -11,6 +11,7 @@
     "allow-open-login-items",
     "allow-copy-start-command",
     "allow-open-slack-setup",
+    "allow-open-source",
     "allow-update-shortcut-hints",
     "core:event:allow-listen",
     "core:event:allow-unlisten",

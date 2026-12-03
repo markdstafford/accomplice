@@ -130,6 +130,7 @@ function DialogBody({
 }
 
 export function Popover({
+  width,
   trigger,
   title,
   description,
@@ -139,6 +140,7 @@ export function Popover({
   contentRef,
   onCloseAutoFocus,
 }: OverlayProps & {
+  width?: 'view-settings';
   trigger: ReactElement;
   contentRef?: Ref<HTMLDivElement>;
   onCloseAutoFocus?: (event: Event) => void;
@@ -196,6 +198,7 @@ export function Popover({
             {...(onCloseAutoFocus ? { onCloseAutoFocus } : {})}
             onKeyDownCapture={letTabLeave}
             className="ac-ui-overlay ac-ui-popover"
+            data-width={width}
             sideOffset={8}
             collisionPadding={8}
           >

@@ -1,3 +1,4 @@
+import { ViewsHttp } from './views-http.js';
 import {
   backgroundWorkAllowed,
   InvalidBackgroundIntent,
@@ -292,6 +293,7 @@ export async function boot(
             worker,
             app.log,
           );
+          deps.views = new ViewsHttp(reader, permit, worker);
           deps.attention = new AttentionHttp(reader, permit, worker);
           deps.topics = new TopicsHttp(reader, permit, worker, accessSecret);
           deps.live = live = new LiveTransport(

@@ -1,5 +1,7 @@
+import { topologyChange, viewFence, viewIds } from '@accomplice/views';
 import {
   routes,
+  legacyStreamEvent,
   type ItemRef,
   type SnapshotRequiredReason,
   type StreamEvent,
@@ -27,8 +29,11 @@ export type Batch = {
   frames: number;
 };
 
-export function encodeEvent(event: StreamEvent): string {
-  const frame = routes.stream.responses[200].schema.parse(event);
+export function encodeEvent(event: StreamEvent, builtIn = false): string {
+  const schema = builtIn
+    ? routes.stream.responses[200].schema
+    : legacyStreamEvent;
+  const frame = schema.parse(event);
   return `data: ${JSON.stringify(frame)}\n\n`;
 }
 
@@ -54,12 +59,13 @@ export function renderBatch(
 ): Batch {
   const { databaseId, head, oldestRetained } = readLogHead(db);
   const after = checkpoint?.position ?? head;
+  const builtIn = viewIds.some((id) => views.has(id));
   const topicsOnly = views.size === 1 && views.has('personal-topics');
   if (checkpoint && checkpoint.databaseId !== databaseId)
     return rejection(head, 'unknown-database');
   if (after < oldestRetained - 1) return rejection(head, 'too-old');
   if (after > head) return rejection(head, 'ahead-of-head');
-  if (!topicsOnly && logRequiresResnapshot(db, after, head))
+  if (!topicsOnly && !builtIn && logRequiresResnapshot(db, after, head))
     return rejection(head, 'not-replayable');
   if (initial && head - after > replayLimit)
     return rejection(head, 'gap-too-large');
@@ -83,12 +89,63 @@ export function renderBatch(
     if (topicsOnly && rows.some((row) => row.requiresResnapshot))
       throw new UnsafeProjection();
     const scope = providers.read(db, check);
+    // A structural change can invalidate old property material without
+    // withdrawing access. Only skip exact withdrawal positions certified
+    // in that transaction, while their transfer witnesses are still readable.
+    const retired = new Set<string>();
+    const structural = new Map<string, Set<string>>();
+    if (builtIn) {
+      for (const row of rows) {
+        check();
+        // This fence invalidates built-in placements and counts only.
+        // Other subscriptions can still replay their own precise withdrawals.
+        if (
+          row.kind === viewFence ||
+          (row.requiresResnapshot && !row.withdrawal)
+        )
+          throw new UnsafeProjection();
+        if (row.kind !== topologyChange) continue;
+        const proof = scope.structure(row);
+        const positions = row.data.structuralPositions;
+        if (!proof || !Array.isArray(positions)) throw new UnsafeProjection();
+        for (const ref of proof.retired) retired.add(refKey(ref));
+        for (const ref of proof.refs) {
+          const key = refKey(ref);
+          const seen = structural.get(key) ?? new Set<string>();
+          for (const position of positions) {
+            check();
+            if (typeof position === 'string') seen.add(position);
+          }
+          structural.set(key, seen);
+        }
+      }
+    }
+    const structurallyReplaced = (row: (typeof rows)[number]) =>
+      row.withdrawal &&
+      row.subjectKind === 'conversation' &&
+      !!structural
+        .get(refKey({ kind: row.subjectKind, id: row.subjectId }))
+        ?.has('p-' + row.position);
+    if (
+      builtIn &&
+      rows.some((row) => row.requiresResnapshot && !structurallyReplaced(row))
+    )
+      throw new UnsafeProjection();
+    if (!providers.isReady(db, views)) {
+      if (
+        initial ||
+        rows.some((row) => row.withdrawal && !structurallyReplaced(row))
+      )
+        throw new UnsafeProjection();
+      return { head: after, data: '', frames: 0 };
+    }
     const logged: { ref: ItemRef; position: number }[] = [];
     const deniedUntilEnter = new Map<string, number>();
     for (const row of rows) {
       check();
       if (
         !row.withdrawal ||
+        structurallyReplaced(row) ||
         (row.subjectKind === 'topic' && !views.has('personal-topics'))
       )
         continue;
@@ -96,18 +153,21 @@ export function renderBatch(
       logged.push({ ref, position: row.position });
       deniedUntilEnter.set(refKey(ref), row.position);
     }
+    const withdrawnRefs = new Set(deniedUntilEnter.keys());
 
     const ordinary: string[] = [];
     const prefix: string[] = [];
     let bytes = 0;
     const append = (event: StreamEvent, to: string[]) => {
       check();
-      const data = encodeEvent(event);
+      const data = encodeEvent(event, builtIn);
       bytes += Buffer.byteLength(data);
       if (bytes > hardBytes) throw new WorkBudgetExceeded();
       to.push(data);
     };
     let firstOrdinary = Infinity;
+    let directory:
+      Extract<StreamEvent, { type: 'view-directory' }>['directory'] | undefined;
     for (const row of rows) {
       check();
       if (row.withdrawal) continue;
@@ -118,19 +178,47 @@ export function renderBatch(
           ('viewId' in event && !views.has(event.viewId))
         )
           throw new UnsafeProjection();
+        if (
+          event.type === 'view-transition' &&
+          [event.itemRef, ...event.related].some((ref) =>
+            withdrawnRefs.has(refKey(ref)),
+          )
+        )
+          throw new UnsafeProjection();
         if ('itemRef' in event) {
           const key = refKey(event.itemRef);
           const withdrawnAt = deniedUntilEnter.get(key);
           if (withdrawnAt !== undefined) {
-            if (event.type !== 'entered' || event.position < withdrawnAt)
+            if (
+              (event.type !== 'entered' && event.type !== 'view-entered') ||
+              event.position < withdrawnAt
+            )
               continue;
             deniedUntilEnter.delete(key);
           }
-          if (event.type === 'entered' && refKey(event.row.itemRef) !== key)
+          if (
+            (event.type === 'entered' ||
+              event.type === 'view-entered' ||
+              event.type === 'view-row') &&
+            refKey(event.row.itemRef) !== key
+          )
             throw new UnsafeProjection();
-          if (!scope.visible(event.itemRef)) continue;
+          const mergeLeave = event.type === 'view-left' && retired.has(key);
+          if (!mergeLeave && !scope.visible(event.itemRef)) {
+            if (
+              event.type === 'view-entered' ||
+              event.type === 'view-moved' ||
+              event.type === 'view-row' ||
+              event.type === 'view-left'
+            )
+              throw new UnsafeProjection();
+            continue;
+          }
+          if ('after' in event && event.after && !scope.visible(event.after))
+            throw new UnsafeProjection();
         }
-        append(event, ordinary);
+        if (event.type === 'view-directory') directory = event.directory;
+        else append(event, ordinary);
         firstOrdinary = Math.min(firstOrdinary, event.position);
       }
     }
@@ -161,6 +249,14 @@ export function renderBatch(
         );
       }
     }
+    if (
+      !directory &&
+      prefix.length &&
+      [...views].some((view) => providers.hasDirectory(view))
+    )
+      directory = providers.directory(db, check);
+    if (directory)
+      append({ type: 'view-directory', directory, position: head }, ordinary);
     append(
       {
         type: 'caught-up',

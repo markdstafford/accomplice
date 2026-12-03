@@ -26,6 +26,9 @@ type Listener = (head: number) => void;
 
 export class ChangeLog {
   readonly #schemas = new Map<string, z.ZodType<Record<string, unknown>>>();
+  readonly #writers = new Set<
+    (tx: DatabaseTransaction, change: Omit<ChangeRow, 'committedAt'>) => void
+  >();
   readonly #listeners = new Set<Listener>();
 
   constructor(private readonly database: ApplicationDatabase) {}
@@ -58,6 +61,24 @@ export class ChangeLog {
       requiresResnapshot: value.requiresResnapshot ?? false,
       data: schema.parse(value.data),
     };
+  }
+
+  /** Let dependent projections schedule work in the transaction that changes their inputs. */
+  onRecord(
+    listener: (
+      tx: DatabaseTransaction,
+      change: Omit<ChangeRow, 'committedAt'>,
+    ) => void,
+  ): void {
+    this.#writers.add(listener);
+  }
+
+  /** @internal The change has a reserved position but is not committed. */
+  recorded(
+    tx: DatabaseTransaction,
+    change: Omit<ChangeRow, 'committedAt'>,
+  ): void {
+    for (const write of this.#writers) write(tx, change);
   }
 
   head(): number {

@@ -75,7 +75,7 @@ async function open(page: Page, scheme: string, density: string, font: string) {
       font +
       '&holdSaves=1',
   );
-  await page.getByRole('heading', { name: 'Scratch view' }).waitFor();
+  await page.getByRole('heading', { name: 'To do', exact: true }).waitFor();
 }
 
 const section = (page: Page, label: string) =>
@@ -173,6 +173,191 @@ function measurements(page: Page) {
     return rows;
   };
 }
+
+test.each(
+  ['light', 'dark'].flatMap((scheme) =>
+    [1280, 680].map((width) => ({ scheme, width })),
+  ),
+)(
+  'live To do geometry, preview and row actions at $width, $scheme',
+  async ({ scheme, width }) => {
+    const page = await browser.newPage({
+      viewport: { width, height: 800 },
+      reducedMotion: 'reduce',
+    });
+    page.setDefaultTimeout(5_000);
+    try {
+      await open(page, scheme, 'compact', 'inter');
+      await page.waitForFunction(
+        (expected) =>
+          document
+            .querySelector('.ac-ui-theme-scope')
+            ?.getAttribute('data-ui-theme') === expected,
+        scheme,
+      );
+      await page.addScriptTag({ path: axe });
+      const list = page.getByRole('listbox', { name: 'Conversations' });
+      const first = list.getByRole('option', {
+        name: /Approve launch checklist/,
+      });
+      const second = list.getByRole('option', {
+        name: /Review deployment notes/,
+      });
+      const preview = page.getByRole('region', {
+        name: 'Preview',
+        exact: true,
+      });
+      const views = page.getByRole('navigation', {
+        name: 'Views',
+        exact: true,
+      });
+      const title = page.getByRole('heading', { name: 'To do', exact: true });
+      const x = async (locator: Locator) => (await locator.boundingBox())!.x;
+      const near = (actual: number, expected: number) =>
+        expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1);
+
+      await first.waitFor();
+      const listX = await x(list);
+      const rowX = await x(first);
+      const textEdge = (await x(first.locator('.ac-ui-row-gutter'))) - listX;
+      const fillEdge = rowX - listX;
+      near(textEdge, 16);
+      near(fillEdge, 8);
+      // The row title follows the reserved unread gutter; neither read nor
+      // unread status changes the title's x coordinate.
+      const gutter = await first.locator('.ac-ui-row-gutter').boundingBox();
+      near(
+        (await x(first.locator('strong'))) - listX,
+        textEdge + gutter!.width,
+      );
+      near(await x(first.locator('strong')), await x(second.locator('strong')));
+      expect(
+        await first
+          .getByText('Waiting for your sign-off', { exact: true })
+          .count(),
+      ).toBe(1);
+      expect(await second.locator('.ac-ui-row-text > span').count()).toBe(0);
+      expect(await first.getByText('input', { exact: true }).count()).toBe(1);
+      expect(await first.getByText('QA', { exact: true }).count()).toBe(1);
+      expect(await first.getByText('high', { exact: true }).count()).toBe(1);
+      expect(await first.locator('time').textContent()).toBeTruthy();
+      if (width === 680) await button(page, 'Views').click();
+      const nav = views.getByRole('button', { name: 'To do', exact: true });
+      near((await x(nav)) - (await x(views)), fillEdge);
+      near(
+        (await x(nav.locator('.ac-ui-nav-label'))) - (await x(views)),
+        textEdge,
+      );
+      if (width === 1280) near((await x(title)) - listX, textEdge);
+      else {
+        // Compact title starts after the native/toolbar controls, independently
+        // of the list and of the left column when it opens as an overlay.
+        const titleInset = await title.evaluate((el) => {
+          const parent = el.closest('.ac-ui-shell-title')!;
+          return (
+            el.getBoundingClientRect().left -
+            parent.getBoundingClientRect().left -
+            parseFloat(getComputedStyle(parent).paddingInlineStart)
+          );
+        });
+        near(titleInset, 0);
+        await button(page, 'Views').click();
+      }
+
+      await list.focus();
+      await page.keyboard.press('ArrowDown');
+      await preview
+        .getByRole('heading', { name: 'Approve launch checklist' })
+        .waitFor();
+      await preview.getByText('The draft is ready for review.').waitFor();
+      near((await preview.locator('dt').first().boundingBox())!.width, 72);
+      const listBox = (await list.boundingBox())!;
+      const previewBox = (await preview.boundingBox())!;
+      if (width === 680)
+        expect(previewBox.y).toBeGreaterThanOrEqual(
+          listBox.y + listBox.height - 1,
+        );
+      else {
+        near(previewBox.y, (await first.boundingBox())!.y);
+        expect(previewBox.x).toBeGreaterThan(listBox.x);
+      }
+
+      const ring = () =>
+        first.evaluate((row) => {
+          const css = getComputedStyle(row);
+          return {
+            shadow: css.boxShadow,
+            outline: css.outlineStyle,
+            offset: parseFloat(css.outlineOffset),
+          };
+        });
+      const focused = await ring();
+      expect(focused.shadow).toContain('inset');
+      expect(focused.outline).toBe('solid');
+      expect(focused.offset).toBeGreaterThan(0);
+      expect(await list.getAttribute('aria-activedescendant')).toBe(
+        await first.getAttribute('id'),
+      );
+      await preview.focus();
+      const inactive = await ring();
+      expect(inactive.shadow).toBe(focused.shadow);
+      expect(inactive.outline).toBe('none');
+      await audit(page);
+
+      await list.focus();
+      await page.keyboard.press('Shift+F10');
+      const context = page.getByRole('menu', { name: 'Conversation actions' });
+      await context.waitFor();
+      await context.getByRole('menuitem', { name: /Mark done|Done/ }).waitFor();
+      await audit(page, context);
+      await page.keyboard.press('Escape');
+      await context.waitFor({ state: 'hidden' });
+
+      const done = preview.getByRole('button', { name: 'Done', exact: true });
+      await done.hover();
+      const tip = page.getByRole('tooltip', { name: /Done/ });
+      await tip.waitFor();
+      await audit(page, tip);
+      await page.keyboard.press('Escape');
+      await tip.waitFor({ state: 'hidden' });
+      const slot = (await first.boundingBox())!;
+      await done.click();
+      await first.waitFor({ state: 'hidden' });
+      await page.waitForFunction(
+        () =>
+          document.querySelector('.ac-ui-row[aria-selected="true"] strong')
+            ?.textContent === 'Review deployment notes',
+      );
+      const feedback = page.locator('.ac-ui-feedback-overlay');
+      await feedback
+        .getByText('Approve launch checklist', { exact: true })
+        .waitFor();
+      expect(await feedback.count()).toBe(1);
+      await expect
+        .poll(async () => {
+          const marker = (await feedback.boundingBox())!;
+          return Math.max(
+            Math.abs(marker.x - slot.x),
+            Math.abs(marker.y - slot.y),
+          );
+        })
+        .toBeLessThanOrEqual(1);
+      const [marker, following] = await Promise.all([
+        feedback.boundingBox(),
+        second.boundingBox(),
+      ]);
+      expect(marker!.y + marker!.height).toBeLessThanOrEqual(
+        following!.y + 0.5,
+      );
+      await feedback.getByRole('button', { name: /Undo/ }).click();
+      await first.waitFor();
+      await feedback.waitFor({ state: 'hidden' });
+    } finally {
+      await page.close();
+    }
+  },
+  30_000,
+);
 
 async function checkDetailList(page: Page, label: string, expected: string[]) {
   const items = await page
@@ -283,7 +468,7 @@ test.each(
     try {
       await open(page, scheme, density, font);
       const appOffset = await toolbarTitleOffset(
-        page.getByRole('heading', { name: 'Scratch view' }),
+        page.getByRole('heading', { name: 'To do', exact: true }),
       );
       const invoker = button(page, 'App settings');
       await invoker.focus();
@@ -325,7 +510,7 @@ test.each(
         ),
       ).toBe(true);
       expect(
-        await page.getByRole('listbox', { name: 'Scratch items' }).count(),
+        await page.getByRole('listbox', { name: 'Conversations' }).count(),
       ).toBe(0);
       await page
         .getByRole('region', { name: 'Sources' })
@@ -555,7 +740,7 @@ test('discovers shortcuts from the list, edits without an optimistic change, and
     expect(Number.isFinite(changed)).toBe(true);
     expect(Math.abs(changed - unchanged)).toBeLessThanOrEqual(1);
   }
-  const list = page.getByRole('listbox', { name: 'Scratch items' });
+  const list = page.getByRole('listbox', { name: 'Conversations' });
   const sheet = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
   const search = sheet.getByRole('textbox', { name: 'Search shortcuts' });
   const next = button(page, 'Edit Next item');
@@ -785,7 +970,7 @@ test.each([1280, 480])(
       await page.getByRole('dialog').waitFor({ state: 'hidden' });
       expect(await field(page, 'Status').textContent()).toContain('Active');
       await section(page, 'Back to app').click();
-      await page.getByRole('heading', { name: 'Scratch view' }).waitFor();
+      await page.getByRole('heading', { name: 'To do', exact: true }).waitFor();
       expect(
         await invoker.evaluate((node) => document.activeElement === node),
       ).toBe(true);

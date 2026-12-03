@@ -1,6 +1,16 @@
 import { useId, useRef, useState } from 'react';
 import {
+  ActionFailure,
+  Badge,
   Button,
+  Chip,
+  KeyCap,
+  PreviewHeader,
+  PreviewProperties,
+  ViewChips,
+  ViewSettingsPanel,
+  ViewSettingRow,
+  viewIcons,
   CenterPane,
   EdgeZone,
   Icon,
@@ -19,11 +29,16 @@ import {
   ShellIndicator,
   ShellStatus,
   ShellToolbar,
+  FeedbackSlot,
+  FeedbackSurface,
   shellGeometry,
   shellIcons,
   Skeleton,
   Splitter,
   StatePane,
+  SelectValue,
+  Tag,
+  UndoMarker,
   ViewsColumn,
   ViewsRegion,
 } from '../index.ts';
@@ -299,6 +314,127 @@ export function ShellSpecimen({
           )}
         </ShellContent>
       </ShellFrame>
+    </div>
+  );
+}
+
+export function LiveViewSpecimen({
+  scheme,
+  showToast,
+}: {
+  scheme: 'light' | 'dark';
+  showToast: () => void;
+}) {
+  const [current, setCurrent] = useState('To do');
+  const [marked, setMarked] = useState(true);
+  const [failed, setFailed] = useState(true);
+  const slot = useId();
+  const failureSlot = useId();
+  const shortcut = { kind: 'combination', keys: ['⌘', 'Z'] } as const;
+  return (
+    <div>
+      <ViewChips label={`Conversation views, ${scheme} specimen`}>
+        {['To do', 'Catch up', 'All'].map((name, index) => (
+          <Chip
+            key={name}
+            active={current === name}
+            onActivate={() => setCurrent(name)}
+          >
+            {name}
+            {index < 2 && <KeyCap>{String(index + 1)}</KeyCap>}
+          </Chip>
+        ))}
+      </ViewChips>
+      <FeedbackSurface
+        visibleSlots={[slot, failureSlot]}
+        feedback={[
+          ...(marked
+            ? [
+                {
+                  id: slot,
+                  affectedSlots: [slot],
+                  content: (
+                    <UndoMarker
+                      action="Done"
+                      title="Paper lanterns"
+                      nextHint={shortcut}
+                      onUndo={() => setMarked(false)}
+                    />
+                  ),
+                },
+              ]
+            : []),
+          ...(failed
+            ? [
+                {
+                  id: failureSlot,
+                  affectedSlots: [failureSlot],
+                  content: (
+                    <ActionFailure
+                      action="mute"
+                      retry={() => setFailed(false)}
+                    />
+                  ),
+                },
+              ]
+            : []),
+        ]}
+      >
+        <RowList
+          role="listbox"
+          aria-label={`Live view rows, ${scheme} specimen`}
+        >
+          <ListOption
+            title="Night garden"
+            unread
+            state="Reviewing options"
+            time="Dec 2"
+            selected
+            properties={
+              <>
+                <Badge tone="accent">input</Badge>
+                <Tag>Garden</Tag>
+                <SelectValue tone="accent">High</SelectValue>
+              </>
+            }
+          />
+          {marked && <FeedbackSlot id={slot} />}
+          <ListOption title="Winter planting" time="Dec 1" selected={false} />
+          {failed && <FeedbackSlot id={failureSlot} />}
+        </RowList>
+      </FeedbackSurface>
+      <Button onClick={showToast}>Show live-view toast</Button>
+      <PreviewHeader
+        actions={
+          <>
+            <IconButton icon={viewIcons.done} label="Done" />
+            <IconButton icon={viewIcons.mute} label="Mute" />
+            <IconButton icon={viewIcons.openInSource} label="Open in source" />
+          </>
+        }
+      >
+        Night garden
+      </PreviewHeader>
+      <PreviewProperties
+        pins={[
+          { label: 'Top ask', value: 'Choose a light for the garden path' },
+          { label: 'State', value: 'Reviewing options' },
+        ]}
+      />
+      <Popover
+        width="view-settings"
+        title="View settings"
+        trigger={<Button>Sample view settings</Button>}
+      >
+        <ViewSettingsPanel>
+          <ViewSettingRow label="Name">{current}</ViewSettingRow>
+          <ViewSettingRow label="Properties">Title, State</ViewSettingRow>
+          <ViewSettingRow label="Filter">Set by attention</ViewSettingRow>
+          <ViewSettingRow label="Built in">
+            <Button disabled>Delete view</Button>
+          </ViewSettingRow>
+        </ViewSettingsPanel>
+      </Popover>
     </div>
   );
 }

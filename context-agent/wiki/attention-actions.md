@@ -1,0 +1,19 @@
+# Attention actions
+
+- Migration 0025 adds scoped personal history, effective projections and a durable flag to common
+  receipts. Retention deletes ordinary receipts only. An Attention retry replays the original result
+  rather than validating the old scope version again; original support must still be readable when
+  the worker returns it and when HTTP admits it.
+- Choice coverage is distinct from the action's immutable membership. A continuation copies active coverage and
+  contingent predecessors, never a terminal choice; an explicit replacement records its predecessor
+  link per member. Undo removes only the target's active coverage and reverses only its own
+  supersession. Reopening does not reverse supersession.
+- The policy matrix already evaluates ask rules per admitted semantic ask. Breakthrough recombines
+  applicable occurrences using the eligible ask subset and preserves full-row importance. The
+  shipped unstructured item rules run only on an empty ask set, so neither can be carried into
+  a breakthrough. The ordinary fenced policy job supplies the ask occurrences.
+- Reply obligations contain only an ID and binding. The writer verifies the current authorized
+  placement and authorship before recording. The source occurrence time drives last open, while
+  the writer time and current projection drive the recorded snapshot.
+- Fresh commands prepare committed placement even during a history import. Ordinary reads keep
+  the import-aware projection path, and receipt replay never prepares or revalidates a scope.

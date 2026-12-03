@@ -1,5 +1,9 @@
 import { topicHandlers, type TopicsHttp } from './topics-http.js';
-import type { AttentionHttp } from './attention-http.js';
+import {
+  attentionActionHandlers,
+  type AttentionHttp,
+} from './attention-http.js';
+import { openDwellThresholdMs } from '@accomplice/attention';
 import type { ConversationHttp } from './conversation-http.js';
 import {
   participantHandlers,
@@ -235,9 +239,16 @@ export function buildApp(deps: AppDependencies) {
         if (!deps.conversations) throw new StorageUnavailable();
         await deps.conversations.read(params.address, reply, query.properties);
       },
-      async getItemAttention({ params }, reply) {
+      async getItemAttention({ params, query }, reply) {
         if (!deps.attention) throw new StorageUnavailable();
-        await deps.attention.read({ kind: 'detail', itemId: params.id }, reply);
+        await deps.attention.read(
+          {
+            kind: 'detail',
+            itemId: params.id,
+            extended: query.includeChoiceState === 'true',
+          },
+          reply,
+        );
       },
       async getAttentionPolicy(_request, reply) {
         if (!deps.attention) throw new StorageUnavailable();
@@ -247,6 +258,17 @@ export function buildApp(deps: AppDependencies) {
         if (!deps.attention) throw new StorageUnavailable();
         await deps.attention.read({ kind: 'todo' }, reply);
       },
+      getSettings() {
+        return { status: 200, body: { openDwellThresholdMs } };
+      },
+      ...attentionActionHandlers(
+        () => {
+          if (!deps.attention) throw new StorageUnavailable();
+          return deps.attention;
+        },
+        actions,
+        conflict,
+      ),
       ...topicHandlers(
         () => {
           if (!deps.topics) throw new StorageUnavailable();

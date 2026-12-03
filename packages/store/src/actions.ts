@@ -65,6 +65,7 @@ export function executeAction(
   effect: (tx: DatabaseTransaction) => Reply,
   validate: (reply: Reply) => unknown,
   scopes: ReceiptScopes = durable,
+  retain = false,
 ): Reply | undefined {
   return db.transaction((tx) => {
     const previous = lookupAction(tx.db, action, scopes.active);
@@ -81,6 +82,7 @@ export function executeAction(
         .values({
           scope: scopes.record,
           ...action,
+          durable: retain,
           recordedAtMs: now(),
           responseStatus: reply.status,
           responseBodyJson: body === undefined ? null : JSON.stringify(body),
@@ -101,7 +103,7 @@ export function pruneActionReceipts(
   return (
     tx.db.run(sql`
     DELETE FROM action_requests WHERE (scope, identity) IN (
-      SELECT scope, identity FROM action_requests WHERE recorded_at_ms < ${cutoff}
+      SELECT scope, identity FROM action_requests WHERE durable = 0 AND recorded_at_ms < ${cutoff}
       ORDER BY recorded_at_ms LIMIT ${limit}
     )
   `).changes === limit

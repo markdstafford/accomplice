@@ -5,8 +5,20 @@ import { join } from 'node:path';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { afterEach, expect, test, vi } from 'vitest';
-import { Attention, AttentionJudgments } from '@accomplice/attention';
-import { conversationAsks } from '@accomplice/contract';
+import {
+  Attention,
+  AttentionJudgments,
+  attentionActionReadable,
+  readAttentionHistory,
+  type AttentionCommand,
+} from '@accomplice/attention';
+import {
+  attentionActionResult,
+  conversationAsks,
+  extendedItemAttention,
+  routes,
+  validateReply,
+} from '@accomplice/contract';
 import {
   Conversations,
   componentOf,
@@ -33,11 +45,14 @@ import {
 } from '@accomplice/sources';
 import {
   ApplicationDatabase,
+  executeAction,
+  pruneActionReceipts,
   ConfigurationStore,
   NamespaceRegistry,
   SecretMetadata,
 } from '@accomplice/store';
 import { AiWriter } from './ai-writer.js';
+import { actionIdentity, errorReply } from './actions.js';
 import { type AskTurn, type PolicyTurn } from './grouping.test-support.js';
 
 const epoch = 1_800_000_000_000;
@@ -374,6 +389,10 @@ function fixture(
       },
     });
     formation.observeProjection(judgments);
+    records.onProjectionChange((tx, change) => {
+      if (change.kind === 'message' && change.change === 'new')
+        judgments?.actions.acceptMessage(tx, change.id);
+    });
   }
   if (!existingPeople)
     db.transaction((tx) => {
@@ -577,6 +596,21 @@ function fixture(
     );
     return formation.merge([a, b], [{ left: a, right: b, bundles: [proof] }]);
   };
+  const joinWith = (left: string, right: string, witness: string) => {
+    const [a, b, p] = [left, right, witness].map((id) =>
+      db.read((r) => componentOf(r, id))!,
+    );
+    const proof = db.transaction((tx) => [
+      properties.captureMaterial(tx, 'source-message:' + witness),
+    ]);
+    return formation.merge(
+      [a!, b!, p!],
+      [
+        { left: p!, right: a!, bundles: [proof] },
+        { left: p!, right: b!, bundles: [proof] },
+      ],
+    );
+  };
   const split = (from: string, move: string) => {
     const component = db.read((read) => componentOf(read, from))!;
     const proof = db.transaction((tx) => [
@@ -636,11 +670,49 @@ function fixture(
     address,
     read,
     merge,
+    joinWith,
     split,
     head,
     askJobs,
     detail: (address: string) =>
       db.transaction((tx) => judgments?.read(tx, rowItemId(address))),
+    extended: (address: string) =>
+      extendedItemAttention.parse(
+        db.transaction((tx) => judgments?.read(tx, rowItemId(address), true)),
+      ),
+    action: (
+      command: AttentionCommand,
+      key = randomUUID() as string,
+      fault = false,
+    ) => {
+      const action = actionIdentity(
+        key,
+        command.route,
+        command.params,
+        command.body,
+      );
+      return executeAction(
+        db,
+        action,
+        Date.now,
+        (tx) => {
+          const result = judgments!.actions.execute(tx, command);
+          if (fault)
+            db.beforeCommit(tx, () => {
+              throw new Error('choice commit failed');
+            });
+          return result.ok
+            ? { status: 200, body: result.value }
+            : errorReply(result.code);
+        },
+        (reply) => validateReply(routes[command.route], reply),
+        undefined,
+        true,
+      );
+    },
+    history: (address: string) =>
+      db.read((snapshot) => readAttentionHistory(snapshot, rowItemId(address))),
+
     important: (identifier: string, enabled: boolean, rollback = false) =>
       db.transaction((tx) => {
         const binding = currentConversationBinding(tx.db)!;
@@ -1877,4 +1949,331 @@ test('a live reply judgment runs while bulk history and model work are in the ba
     FROM jobs WHERE type='fixture.shared' AND state='running'`)?.count,
     ),
   ).toBeGreaterThan(0);
+});
+
+test('choice snapshots, dwell, rollback, durable replay and undo leave an open on a watch item', async () => {
+  const w = fixture(':memory:', undefined, false, true);
+  w.place('DM', 'dm');
+  const root = w.post('DM', 1_000, 'Status update');
+  const address = w.address(root);
+  await timers();
+  const before = w.extended(address);
+  expect(before).toMatchObject({
+    attention: 'watch',
+    lastOpenedAt: null,
+    activeChoice: null,
+  });
+  const params = { id: rowItemId(address) };
+  const done = {
+    route: 'markItemDone',
+    params,
+    body: { scopeVersion: before.scopeVersion },
+  } as const;
+  const head = w.head();
+  expect(() => w.action(done, 'done', true)).toThrow('choice commit failed');
+  expect(w.head()).toBe(head);
+  expect(w.extended(address)).toEqual(before);
+  expect(w.history(address)).toEqual([]);
+  expect(
+    w.action({
+      route: 'openItem',
+      params,
+      body: {
+        scopeVersion: before.scopeVersion,
+        reason: 'dwell',
+        dwellMs: 499,
+      },
+    })?.status,
+  ).toBe(400);
+  const choice = attentionActionResult.parse(w.action(done, 'done')?.body);
+  expect(choice.items).toMatchObject([
+    {
+      attention: 'none',
+      importance: before.state === 'pending' ? null : before.importance,
+      suppressed: true,
+      lastOpenedAt: Date.now(),
+    },
+  ]);
+  const committed = w.head();
+  w.db.transaction((tx) => pruneActionReceipts(tx, Date.now() + 1, 100));
+  expect(w.action(done, 'done')?.body).toEqual(choice);
+  expect(
+    w.action({ ...done, body: { ...done.body, via: 'preview' } }, 'done'),
+  ).toBeUndefined();
+  expect(w.head()).toBe(committed);
+  const mute = attentionActionResult.parse(
+    w.action({ ...done, route: 'muteItem' })?.body,
+  );
+  const undo = (actionId: string) =>
+    w.action({ route: 'undoAttentionChoice', params: { actionId }, body: {} });
+  expect(undo(choice.actionId)?.status).toBe(409);
+  expect(
+    attentionActionResult.parse(undo(mute.actionId)?.body).items,
+  ).toMatchObject([{ activeChoice: { kind: 'done' }, suppressed: true }]);
+  expect(
+    attentionActionResult.parse(undo(choice.actionId)?.body).items,
+  ).toMatchObject([
+    {
+      activeChoice: null,
+      attention: 'watch',
+      lastOpenedAt: choice.items[0]!.lastOpenedAt,
+    },
+  ]);
+  expect(w.history(address).map(({ kind, method }) => [kind, method])).toEqual([
+    ['done', 'direct'],
+    ['open', 'companion'],
+    ['mute', 'direct'],
+    ['open', 'companion'],
+    ['undo', 'direct'],
+    ['undo', 'direct'],
+  ]);
+  expect(w.history(address)[0]?.parts[0]?.detail).toEqual(choice.items[0]);
+  await timers(1);
+  expect(
+    w.action({
+      route: 'openItem',
+      params,
+      body: {
+        scopeVersion: before.scopeVersion,
+        reason: 'dwell',
+        dwellMs: 500,
+      },
+    })?.status,
+  ).toBe(200);
+  w.access('DM', false, 2);
+  expect(w.db.read((db) => attentionActionReadable(db, choice.actionId))).toBe(
+    false,
+  );
+  expect(w.history(address)).toEqual([]);
+});
+
+test('choice boundary accepts ordinary growth, ignores delayed detection and reopens restored done', async () => {
+  const w = fixture(':memory:', undefined, false, true);
+  w.place('DM', 'dm');
+  const root = w.post('DM', 1_000, 'Status update', 'UBOSS');
+  const address = w.address(root);
+  await timers();
+  const before = w.extended(address);
+  const at = () => Date.now() - epoch;
+  const early = w.post('DM', at(), 'Request: Earlier decision', 'UBOSS', 1_000);
+  const params = { id: rowItemId(address) };
+  const body = { scopeVersion: before.scopeVersion };
+  const done = attentionActionResult.parse(
+    w.action({ route: 'markItemDone', params, body })?.body,
+  );
+  expect(w.history(address)[0]?.parts[0]?.members).toEqual(
+    expect.arrayContaining([root, early]),
+  );
+  const mute = attentionActionResult.parse(
+    w.action({ route: 'muteItem', params, body })?.body,
+  );
+  await timers();
+  expect(w.extended(address)).toMatchObject({
+    suppressed: true,
+    breakthrough: null,
+    topAsk: { text: 'Earlier decision' },
+  });
+  expect(w.todo()?.items).toEqual([]);
+  w.post('DM', at(), 'Request: New decision', 'UBOSS', 1_000);
+  await timers();
+  expect(w.extended(address)).toMatchObject({
+    suppressed: false,
+    breakthrough: 'muted · asked you',
+    attention: 'input',
+    topAsk: { text: 'New decision' },
+    why: { importanceMatches: expect.any(Array) },
+  });
+  expect(w.todo()?.items).toMatchObject([
+    { topAsk: { text: 'New decision' }, oldestAskSince: expect.any(Number) },
+  ]);
+  const undo = attentionActionResult.parse(
+    w.action({
+      route: 'undoAttentionChoice',
+      params: { actionId: mute.actionId },
+      body: {},
+    })?.body,
+  );
+  expect(undo.items).toMatchObject([
+    {
+      activeChoice: null,
+      suppressed: false,
+      attention: 'input',
+      lastOpenedAt: mute.items[0]!.lastOpenedAt,
+    },
+  ]);
+  expect(
+    w.db.read((db) =>
+      db.all(
+        sql`select action_id, status from attention_choices order by sequence`,
+      ),
+    ),
+  ).toEqual([
+    { action_id: done.actionId, status: 'reopened' },
+    { action_id: mute.actionId, status: 'undone' },
+  ]);
+  expect(w.history(address).at(-1)?.parts[0]?.detail).toEqual(undo.items[0]);
+});
+
+test('coverage selects the newest complete choice, leaves partial rows unsuppressed and follows a split', async () => {
+  const w = fixture(':memory:', undefined, false, true);
+  for (const place of ['CA', 'CB', 'CC']) w.place(place);
+  const a = w.post('CA', 1_000, 'A');
+  const b = w.post('CB', 2_000, 'B');
+  const c = w.post('CC', 3_000, 'C');
+  const aRow = w.address(a);
+  const mark = (root: string, route: 'markItemDone' | 'muteItem') => {
+    const address = w.address(root);
+    return attentionActionResult.parse(
+      w.action({
+        route,
+        params: { id: rowItemId(address) },
+        body: { scopeVersion: w.extended(address).scopeVersion },
+      })?.body,
+    );
+  };
+  const done = mark(a, 'markItemDone');
+  await timers(1);
+  const mute = mark(b, 'muteItem');
+  const grown = w.post('CA', 1_500, 'A update', asker, 1_000);
+  expect(w.extended(aRow).activeChoice?.actionId).toBe(done.actionId);
+  w.merge(a, b);
+  const merged = w.address(a);
+  expect(w.extended(merged)).toMatchObject({
+    activeChoice: { actionId: mute.actionId },
+    lastOpenedAt: mute.items[0]!.lastOpenedAt,
+  });
+  expect(
+    w.action({
+      route: 'openItem',
+      params: { id: rowItemId(aRow) },
+      body: { scopeVersion: done.items[0]!.scopeVersion, reason: 'opened' },
+    })?.status,
+  ).toBe(409);
+  w.merge(a, c);
+  expect(w.extended(w.address(a))).toMatchObject({
+    activeChoice: null,
+    suppressed: false,
+    partsMarkedEarlier: 'parts marked done or muted earlier',
+  });
+  w.split(a, c);
+  expect(w.extended(w.address(a))).toMatchObject({
+    activeChoice: { actionId: mute.actionId },
+  });
+  expect(w.extended(w.address(c))).toMatchObject({
+    activeChoice: null,
+    lastOpenedAt: null,
+  });
+  expect(w.address(grown)).toBe(w.address(a));
+});
+
+test('a private join cannot widen choices, replay or last open when access is lost again', async () => {
+  const w = fixture(':memory:', undefined, false, true);
+  w.place('A');
+  w.place('B');
+  w.place('PRIVATE', true);
+  const a = w.post('A', 1_000, 'A');
+  const b = w.post('B', 2_000, 'B');
+  const witness = w.post('PRIVATE', 3_000, 'Private bridge');
+  const addressA = w.address(a);
+  const addressB = w.address(b);
+  const firstToken = w.extended(addressA).scopeVersion;
+  w.joinWith(a, b, witness);
+  const joined = w.address(a);
+  const joinedVersion = w.extended(joined).scopeVersion;
+  w.access('PRIVATE', false, 2);
+  expect(w.address(a)).toBe(addressA);
+  expect(w.address(b)).toBe(addressB);
+  const aDetail = w.extended(addressA);
+  expect(aDetail.scopeVersion).not.toBe(firstToken);
+  expect(aDetail).toMatchObject({
+    activeChoice: null,
+    partsMarkedEarlier: null,
+    lastOpenedAt: null,
+  });
+
+  const mute = attentionActionResult.parse(
+    w.action({
+      route: 'muteItem',
+      params: { id: rowItemId(addressA) },
+      body: { scopeVersion: aDetail.scopeVersion },
+    })?.body,
+  );
+  expect(w.extended(addressB)).toMatchObject({
+    activeChoice: null,
+    partsMarkedEarlier: null,
+    lastOpenedAt: null,
+  });
+  w.access('PRIVATE', true, 3);
+  expect(w.extended(w.address(a))).toMatchObject({
+    activeChoice: null,
+    partsMarkedEarlier: 'parts marked done or muted earlier',
+    lastOpenedAt: mute.items[0]!.lastOpenedAt,
+  });
+  expect(w.extended(w.address(a)).scopeVersion).not.toBe(joinedVersion);
+  const joinedAction = attentionActionResult.parse(
+    w.action({
+      route: 'openItem',
+      params: { id: rowItemId(w.address(a)) },
+      body: {
+        scopeVersion: w.extended(w.address(a)).scopeVersion,
+        reason: 'opened',
+      },
+    })?.body,
+  );
+  w.access('PRIVATE', false, 4);
+  expect(
+    w.db.read((db) => attentionActionReadable(db, joinedAction.actionId)),
+  ).toBe(false);
+  expect(w.extended(addressA)).toMatchObject({
+    activeChoice: { actionId: mute.actionId },
+    suppressed: true,
+    partsMarkedEarlier: null,
+  });
+  // This row was not covered by the separately scoped mute. The explicit
+  // combined open still overlaps it, but its historical why is inaccessible.
+  expect(w.extended(addressB)).toMatchObject({
+    activeChoice: null,
+    partsMarkedEarlier: null,
+    lastOpenedAt: joinedAction.items[0]!.lastOpenedAt,
+  });
+});
+
+test('undo after a split returns every affected part, or none when a later replacement wins one', async () => {
+  const w = fixture(':memory:', undefined, false, true);
+  w.place('LEFT');
+  w.place('RIGHT');
+  const a = w.post('LEFT', 1_000, 'Left');
+  const b = w.post('RIGHT', 2_000, 'Right');
+  const mark = (root: string, route: 'markItemDone' | 'muteItem') => {
+    const address = w.address(root);
+    return attentionActionResult.parse(
+      w.action({
+        route,
+        params: { id: rowItemId(address) },
+        body: { scopeVersion: w.extended(address).scopeVersion },
+      })?.body,
+    );
+  };
+  const undo = (actionId: string) =>
+    w.action({ route: 'undoAttentionChoice', params: { actionId }, body: {} });
+  w.merge(a, b);
+  const choice = mark(a, 'muteItem');
+  w.split(a, b);
+  const parts = [w.address(a), w.address(b)].map(rowItemId).sort();
+  expect(w.extended(w.address(a)).suppressed).toBe(true);
+  expect(w.extended(w.address(b)).suppressed).toBe(true);
+  const bDone = mark(b, 'markItemDone');
+  const head = w.head();
+  expect(undo(choice.actionId)?.status).toBe(409);
+  expect(w.head()).toBe(head);
+  expect(w.extended(w.address(a)).activeChoice?.actionId).toBe(choice.actionId);
+  expect(w.extended(w.address(b)).activeChoice?.actionId).toBe(bDone.actionId);
+  expect(undo(bDone.actionId)?.status).toBe(200);
+  const restored = attentionActionResult.parse(undo(choice.actionId)?.body);
+  expect(restored.items.map(({ itemId }) => itemId)).toEqual(parts);
+  expect(
+    restored.items.every(
+      ({ suppressed, lastOpenedAt }) => !suppressed && lastOpenedAt !== null,
+    ),
+  ).toBe(true);
 });

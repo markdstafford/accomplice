@@ -210,3 +210,49 @@ test('the maintenance usage migration retains job usage and rejects inconsistent
   expect(() => insert(null, 'maintenance')).not.toThrow();
   expect(sortedUsage()).toHaveLength(2);
 });
+
+test('upgrading Attention keeps judgments and ordinary receipts without fabricating actions', () => {
+  const migrations = new URL('../migrations/', import.meta.url);
+  const journal = JSON.parse(
+    readFileSync(new URL('meta/_journal.json', migrations), 'utf8'),
+  ) as {
+    entries: { idx: number; tag: string }[];
+  };
+  journal.entries = journal.entries.filter(({ idx }) => idx <= 24);
+  mkdirSync(join(dir, 'meta'));
+  writeFileSync(join(dir, 'meta/_journal.json'), JSON.stringify(journal));
+  for (const { tag } of journal.entries)
+    copyFileSync(new URL(tag + '.sql', migrations), join(dir, tag + '.sql'));
+  db.migrate(dir);
+  db.transaction(({ db: tx }) => {
+    tx.run(sql`INSERT INTO action_requests (scope,identity,route,request_hash,response_status,recorded_at_ms)
+      VALUES ('installation','before','putConfig','digest',204,10)`);
+    tx.run(sql`INSERT INTO attention_judgments
+      (viewer_id,item_id,topology,accepted_trigger,revision,policy_version,route_generation,state,
+       attention,importance,headline,why,manifest,computed_at)
+      VALUES ('viewer','row',1,0,1,1,0,'set','watch','medium','Prior','{}','{}',10)`);
+  });
+  db.migrate();
+  expect(
+    db.read((r) =>
+      r.all(sql`SELECT attention,importance FROM attention_judgments`),
+    ),
+  ).toEqual([{ attention: 'watch', importance: 'medium' }]);
+  expect(
+    db.read((r) => r.all(sql`SELECT identity,durable FROM action_requests`)),
+  ).toEqual([{ identity: 'before', durable: 0 }]);
+  expect(db.read((r) => r.all(sql`SELECT * FROM attention_actions`))).toEqual(
+    [],
+  );
+  expect(db.read((r) => r.all(sql`SELECT * FROM attention_effective`))).toEqual(
+    [],
+  );
+  expect(() =>
+    db.transaction(({ db: tx }) =>
+      tx.run(sql`
+    INSERT INTO attention_actions(viewer_id,action_id,item_id,source_binding,kind,method,occurred_at,recorded_at,sequence,snapshots)
+    VALUES ('viewer','invalid','row','binding','undo','direct',10,10,1,'[]')
+  `),
+    ),
+  ).toThrow();
+});

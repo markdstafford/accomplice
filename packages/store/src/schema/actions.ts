@@ -17,6 +17,7 @@ export const actionRequests = sqliteTable(
     requestHash: text('request_hash').notNull(),
     responseStatus: integer('response_status').notNull(),
     responseBodyJson: text('response_body_json'),
+    durable: integer({ mode: 'boolean' }).notNull().default(false),
     recordedAtMs: integer('recorded_at_ms').notNull(),
   },
   (t) => [

@@ -119,6 +119,17 @@ const withdrawn = (): PropertyValue => ({
 });
 
 /** Per-writer composition. The owning concept owns identities, data reads and access reports. */
+/** Permission-only check for committed readers as well as writer projections. */
+export function materialSnapshotAccessible(
+  db: ReadDatabase,
+  entries: readonly MaterialEvidence[],
+  options: { lastKnown?: boolean } = {},
+) {
+  return entries.every((entry) =>
+    isAccessible(db, entry, true, options.lastKnown),
+  );
+}
+
 export class Properties {
   readonly #definitions = new Definitions();
   readonly #computers: Computers;
@@ -539,9 +550,7 @@ export class Properties {
     entries: readonly MaterialEvidence[],
     options: { lastKnown?: boolean } = {},
   ) {
-    return entries.every((entry) =>
-      isAccessible(db, entry, true, options.lastKnown),
-    );
+    return materialSnapshotAccessible(db, entries, options);
   }
 
   materialSnapshotCurrent(

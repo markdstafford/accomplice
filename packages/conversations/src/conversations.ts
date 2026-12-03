@@ -67,6 +67,7 @@ import {
   project,
   type Row,
   type VisibleRowTransfer,
+  type VisibleGrowth,
 } from './visibility/replay.js';
 import { GeneratedJobs, type GeneratedOptions } from './generated/jobs.js';
 import { generatedProjection } from './generated/projection.js';
@@ -116,6 +117,7 @@ export interface ConversationProjectionObserver {
       deferRefresh?: boolean;
       transfers?: readonly VisibleRowTransfer[];
       acceptedMessages?: readonly AcceptedConversationMessage[];
+      growth?: readonly VisibleGrowth[];
     },
   ): void;
   admitNewMessages(
@@ -146,8 +148,14 @@ export class Conversations {
   }
 
   prepareProjection(tx: DatabaseTransaction, viewer: string) {
-    if (!this.#maintenance.state(tx.db)?.seeded || importing(tx.db))
-      return false;
+    if (importing(tx.db)) return false;
+    return this.prepareActionScope(tx, viewer);
+  }
+
+  /** A fresh action must see all placement already committed, even while
+   * background refresh defers projection during a history import. */
+  prepareActionScope(tx: DatabaseTransaction, viewer: string) {
+    if (!this.#maintenance.state(tx.db)?.seeded) return false;
     this.#project(tx, viewer);
     return true;
   }
@@ -305,6 +313,7 @@ export class Conversations {
       const retired = new Set<string>();
       const reshaped = new Set<string>();
       const transfers: VisibleRowTransfer[] = [];
+      const growth: VisibleGrowth[] = [];
       const source = readSlackSource(tx.db);
       if (source && this.#maintenance.state(tx.db)?.seeded) {
         const viewer = source.identity.slackUserId;
@@ -336,7 +345,8 @@ export class Conversations {
           project(
             tx,
             viewer,
-            (after, removed, imported, moves, rowTransfers) => {
+            (after, removed, imported, moves, rowTransfers, rowGrowth) => {
+              growth.push(...rowGrowth);
               transfers.push(...rowTransfers);
               for (const id of moves) reshaped.add(id);
               for (const row of after) {
@@ -378,6 +388,7 @@ export class Conversations {
           permissions,
           placeMetadataOnly,
           transfers,
+          growth,
           acceptedMessages: [...state.acceptedMessages.values()],
         });
     });
@@ -646,7 +657,7 @@ export class Conversations {
     return project(
       tx,
       viewer,
-      (changed, retired, imported, reshaped, transfers) => {
+      (changed, retired, imported, reshaped, transfers, growth) => {
         const touched = new Set([
           ...changed.map(({ id }) => id),
           ...generated.forMessages(tx.db, viewer, imported),
@@ -662,6 +673,7 @@ export class Conversations {
             permissions: new Set(),
             deferRefresh: true,
             transfers,
+            growth,
           });
       },
     );

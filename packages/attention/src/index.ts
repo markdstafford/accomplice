@@ -19,3 +19,12 @@ export {
   type EvaluationCall,
 } from './evaluation-model.js';
 export type { ItemSignals, SignalTopic } from './signals/types.js';
+export {
+  openDwellThresholdMs,
+  type AttentionCommand,
+} from './actions/commands.js';
+export {
+  attentionActionReadable,
+  readAttentionHistory,
+} from './actions/record.js';
+export { attentionProjectionReadable } from './actions/scopes.js';

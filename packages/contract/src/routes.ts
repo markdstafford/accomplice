@@ -47,6 +47,11 @@ import {
 
 export type ErrorCode = ErrorResponse['error']['code'];
 export const errors = {
+  attention_scope_changed: [409, 'This item changed; refresh it and try again'],
+  attention_undo_conflict: [
+    409,
+    'This choice is no longer current; refresh the item',
+  ],
   topic_conflict: [409, 'Topic or conversation changed; reload and try again'],
   forbidden: [403, 'Request forbidden'],
   unauthorized: [401, 'Unauthorized'],
@@ -469,9 +474,59 @@ export const routes = {
     method: 'GET',
     path: '/v1/items/:id/attention',
     params: attention.attentionParams,
-    query: attention.attentionQuery,
-    responses: { 200: json(attention.itemAttention) },
+    query: attention.attentionDetailQuery,
+    responses: {
+      200: json(
+        z.union([attention.itemAttention, attention.extendedItemAttention]),
+      ),
+    },
     errors: ['not_found'],
+  }),
+  markItemDone: endpoint({
+    operationId: 'markItemDone',
+    method: 'POST',
+    path: '/v1/items/:id/done',
+    action: 'receipt',
+    params: attention.attentionParams,
+    body: attention.attentionChoiceBody,
+    responses: { 200: json(attention.attentionActionResult) },
+    errors: ['not_found', 'attention_scope_changed'],
+  }),
+  muteItem: endpoint({
+    operationId: 'muteItem',
+    method: 'POST',
+    path: '/v1/items/:id/mute',
+    action: 'receipt',
+    params: attention.attentionParams,
+    body: attention.attentionChoiceBody,
+    responses: { 200: json(attention.attentionActionResult) },
+    errors: ['not_found', 'attention_scope_changed'],
+  }),
+  undoAttentionChoice: endpoint({
+    operationId: 'undoAttentionChoice',
+    method: 'POST',
+    path: '/v1/actions/:actionId/undo',
+    action: 'receipt',
+    params: attention.attentionUndoParams,
+    body: attention.attentionUndoBody,
+    responses: { 200: json(attention.attentionActionResult) },
+    errors: ['not_found', 'attention_undo_conflict'],
+  }),
+  openItem: endpoint({
+    operationId: 'openItem',
+    method: 'POST',
+    path: '/v1/items/:id/open',
+    action: 'receipt',
+    params: attention.attentionParams,
+    body: attention.attentionOpenBody,
+    responses: { 200: json(attention.attentionActionResult) },
+    errors: ['not_found', 'attention_scope_changed'],
+  }),
+  getSettings: endpoint({
+    operationId: 'getSettings',
+    method: 'GET',
+    path: '/v1/settings',
+    responses: { 200: json(attention.serviceSettings) },
   }),
   getAttentionPolicy: endpoint({
     operationId: 'getAttentionPolicy',
@@ -721,7 +776,11 @@ export function validateReply(
         ? ai.aiEmbeddingsStatusQuery.parse(query ?? {}).detail === 'progress'
           ? ai.aiEmbeddingsProgress
           : ai.aiEmbeddingsStatus
-        : response.schema;
+        : status === 200 && route.operationId === 'getItemAttention'
+          ? attention.attentionDetailQuery.parse(query ?? {}).includeChoiceState
+            ? attention.extendedItemAttention
+            : attention.itemAttention
+          : response.schema;
     const parsed = schema.safeParse(body);
     if (parsed.success) return parsed.data;
   }

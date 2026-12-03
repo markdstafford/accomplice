@@ -201,7 +201,10 @@ export function assemble(
               kind: participants.get(item.asker.itemId) ?? null,
               own: item.asker.itemId === profile.self,
             },
-            introduction: ask.introductions.get(item.id) ?? null,
+            introduction: (() => {
+              const intro = ask.introductions.get(item.id);
+              return intro ? { kind: intro.kind, id: intro.id } : null;
+            })(),
           })),
     topics: topicSupport ? topics.values : null,
     topicsComplete: topicSupport ? topics.complete : false,

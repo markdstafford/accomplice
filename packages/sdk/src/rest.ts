@@ -1,5 +1,9 @@
 import {
   appearanceKeys,
+  itemAttention,
+  extendedItemAttention,
+  type ExtendedItemAttention,
+  type ItemAttention,
   aiEmbeddingsStatus,
   aiEmbeddingsProgress,
   type AiEmbeddingsStatus,
@@ -106,7 +110,8 @@ type RequestOptions<K extends OperationId> = {
     ? { identity?: string }
     : object);
 
-type ReadWithoutInput = 'health' | 'listSources' | 'startSlackSetup';
+type ReadWithoutInput =
+  'health' | 'listSources' | 'startSlackSetup' | 'getSettings';
 type ConversationRequest = Omit<RequestOptions<'getConversation'>, 'query'>;
 export type RestClient = {
   getAiEmbeddingsStatus(input?: {
@@ -151,8 +156,15 @@ export type RestClient = {
     | ConversationNotFound
   >;
   getItemAttention(
-    input: Omit<RequestOptions<'getItemAttention'>, 'query'>,
-  ): Promise<RouteOutput<'getItemAttention'>>;
+    input: Omit<RequestOptions<'getItemAttention'>, 'query'> & {
+      query?: { includeChoiceState?: undefined };
+    },
+  ): Promise<ItemAttention>;
+  getItemAttention(
+    input: RequestOptions<'getItemAttention'> & {
+      query: { includeChoiceState: 'true' };
+    },
+  ): Promise<ExtendedItemAttention>;
   getAttentionPolicy(input?: {
     signal?: AbortSignal;
   }): Promise<RouteOutput<'getAttentionPolicy'>>;
@@ -351,7 +363,12 @@ export function createTransport(options: ClientOptions) {
                       (prepared.url.searchParams.get('properties') ??
                         undefined) as ConversationSelector,
                     )
-                  : definition.responses[response.status]?.schema;
+                  : id === 'getItemAttention' && response.status === 200
+                    ? prepared.url.searchParams.get('includeChoiceState') ===
+                      'true'
+                      ? extendedItemAttention
+                      : itemAttention
+                    : definition.responses[response.status]?.schema;
               const validated = schema?.safeParse(body);
               if (validated?.success) return validated.data;
               throw apiError(definition, response.status, body);

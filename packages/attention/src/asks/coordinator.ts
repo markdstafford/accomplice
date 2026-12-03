@@ -924,6 +924,9 @@ export class Attention {
               {
                 kind: ask.introductionKind,
                 id: ask.introductionId,
+                firstArrival: ask.firstArrival,
+                restored: ask.restored,
+                edited: ask.introductionEdited,
               },
             ] as const,
         ),

@@ -160,3 +160,66 @@ export type AttentionMatch = z.infer<typeof attentionMatch>;
 export type AttentionWhy = z.infer<typeof attentionWhy>;
 export type ItemAttention = z.infer<typeof itemAttention>;
 export type AttentionTodo = z.infer<typeof attentionTodo>;
+
+const scopeVersion = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
+const actionId = z.uuid();
+export const attentionChoiceKind = z.enum(['done', 'mute']);
+const choice = z.strictObject({ kind: attentionChoiceKind, actionId });
+const reason = z.strictObject({
+  ...choice.shape,
+  effect: z.enum(['suppressed', 'breakthrough']),
+});
+const choiceState = {
+  scopeVersion,
+  activeChoice: choice.nullable(),
+  suppressed: z.boolean(),
+  breakthrough: z.literal('muted · asked you').nullable(),
+  partsMarkedEarlier: z
+    .literal('parts marked done or muted earlier')
+    .nullable(),
+  lastOpenedAt: z.int().nonnegative().nullable(),
+};
+export const extendedItemAttention = z.discriminatedUnion('state', [
+  z.strictObject({
+    ...summary,
+    ...choiceState,
+    state: z.literal('pending'),
+    checking: z.literal(false),
+    attention: z.literal('none').nullable(),
+    why: z.strictObject({ choice: reason }).nullable(),
+  }),
+  z.strictObject({
+    ...computed,
+    ...choiceState,
+    why: attentionWhy.extend({
+      choice: reason.nullable(),
+      importanceMatches: z.array(attentionMatch).nullable(),
+    }),
+  }),
+]);
+export const attentionDetailQuery = z.strictObject({
+  includeChoiceState: z.literal('true').optional(),
+});
+const via = z.enum(['keyboard', 'preview', 'row_menu']).optional();
+export const attentionChoiceBody = z.strictObject({ scopeVersion, via });
+export const attentionUndoBody = z.strictObject({ via });
+export const attentionUndoParams = z.strictObject({ actionId });
+export const attentionOpenBody = z.discriminatedUnion('reason', [
+  z.strictObject({ scopeVersion, reason: z.literal('opened') }),
+  z.strictObject({
+    scopeVersion,
+    reason: z.literal('dwell'),
+    dwellMs: z.int().nonnegative(),
+  }),
+]);
+export const attentionActionResult = z.strictObject({
+  actionId,
+  items: z.array(extendedItemAttention).min(1),
+});
+export const serviceSettings = z.strictObject({
+  openDwellThresholdMs: z.int().nonnegative(),
+});
+
+export type ExtendedItemAttention = z.infer<typeof extendedItemAttention>;
+export type AttentionActionResult = z.infer<typeof attentionActionResult>;
+export type AttentionChoiceKind = z.infer<typeof attentionChoiceKind>;

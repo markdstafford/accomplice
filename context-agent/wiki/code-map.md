@@ -679,3 +679,22 @@ job and foreground replay reconcile generated work from that suffix. The separat
   and caches local recipe decisions by semantic input and route version. The local script and
   service's read-only evaluation transport are not part of service startup. See
   [attention policy decisions](../decisions/attention-judgment-policy.md).
+
+## Personal Attention choices and action record
+
+- `packages/attention/src/actions/commands.ts` validates the exact current viewer scope, records
+  explicit requests and deferred own source replies, and finishes snapshots in the writer.
+  `record.ts` gates historical values and receipt publication on their evidence; `last-opened.ts`
+  reads the maximum occurrence time over action-time membership, not over expanded choice coverage.
+- `choices/coverage.ts` persists per-message continuation and scoped predecessor transitions;
+  `choices/merge.ts` resolves full versus partial coverage by writer order. `choices/new-asks.ts`
+  uses admitted ask introductions and Conversation intake order, not model detection time.
+- `packages/conversations/src/visibility/replay.ts` reports authorized structural continuation
+  through the projection observer. `actions/scopes.ts` keeps a separate monotonic command
+  generation that does not advance for ordinary growth.
+- `judgments.ts` owns the writer projection (including a reverse evidence index), and
+  `effective.ts` applies choices after the normal judgment. Properties, detail and To do use
+  this projection. Migration 0025 leaves prior computed judgments intact and adds no actions on upgrade.
+- `apps/service/src/attention-http.ts` admits projected and replayed values under the publication
+  permit. The worker uses the installation receipt namespace with retained per-action identities;
+  the SDK's unflagged attention method decodes the original strict shape.

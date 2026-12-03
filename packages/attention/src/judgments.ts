@@ -1,5 +1,5 @@
 import * as z from 'zod';
-import { and, asc, eq, inArray } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
 import {
   attentionRulesRecipe,
   blockedRoute,
@@ -10,14 +10,15 @@ import {
 } from '@accomplice/ai';
 import {
   attentionImportance,
+  extendedItemAttention,
   attentionValue,
   attentionWhy,
   type AttentionTodo,
   type ConversationAsks,
   type ItemAttention,
+  type ExtendedItemAttention,
 } from '@accomplice/contract';
 import {
-  captureConversationPermission,
   currentConversationBinding,
   currentConversationHistoryImport,
   currentConversationMessage,
@@ -47,7 +48,29 @@ import type {
   ReadDatabase,
 } from '@accomplice/store';
 import type { Attention } from './asks/coordinator.js';
-import { effective } from './effective.js';
+import { effective, legacyAttention, legacyWhy } from './effective.js';
+import { AttentionActions } from './actions/commands.js';
+import { lastOpenedAt } from './actions/last-opened.js';
+import {
+  captureScope,
+  rowKey,
+  rowScope,
+  scopeVersion,
+  updateScope,
+  type Scope,
+} from './actions/scopes.js';
+import {
+  attentionEffective as projections,
+  attentionEffectiveSupport as effectiveSupport,
+  type Snapshot,
+} from './actions/schema.js';
+import {
+  growCoverage,
+  reopenChoice,
+  resolveChoice,
+} from './choices/coverage.js';
+import { newAskIds } from './choices/new-asks.js';
+import { capture, unique } from './asks/inputs.js';
 import { todoMember } from './todo.js';
 import { defaultPolicy, defaultPolicyKey } from './policy/default-policy.js';
 import { combine } from './policy/combine.js';
@@ -181,6 +204,7 @@ export interface JudgmentOptions extends SignalsPort {
     place: string,
   ): readonly string[];
   prepare(tx: DatabaseTransaction, viewer: string): boolean;
+  prepareAction?(tx: DatabaseTransaction, viewer: string): boolean;
   generate(
     job: JobContext,
     prompt: string,
@@ -195,7 +219,20 @@ export interface JudgmentOptions extends SignalsPort {
   >;
 }
 
+function projectedValue(
+  detail: ExtendedItemAttention | ItemAttention | undefined,
+  name: 'attention' | 'importance' | 'lastOpenedAt',
+) {
+  if (!detail) return null;
+  if (name === 'lastOpenedAt')
+    return 'lastOpenedAt' in detail ? detail.lastOpenedAt : null;
+  if (name === 'attention')
+    return 'attention' in detail ? detail.attention : null;
+  return detail.state === 'pending' ? null : detail.importance;
+}
+
 export class AttentionJudgments implements ConversationProjectionObserver {
+  readonly actions: AttentionActions;
   readonly #queued = new WeakMap<DatabaseTransaction, Set<string>>();
   readonly #requested = new WeakMap<DatabaseTransaction, Set<string>>();
   constructor(
@@ -206,6 +243,13 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     private readonly options: JudgmentOptions,
   ) {
     database.changeLog.registerKind(event, {});
+    this.actions = new AttentionActions(properties, {
+      now: options.now,
+      prepare: options.prepareAction ?? options.prepare,
+      changed: (tx, itemId) => this.#change(tx, itemId),
+      observed: (tx, outcome) => this.#observe(tx, outcome),
+      project: (tx, binding, scope) => this.#sync(tx, binding, scope, true),
+    });
     for (const [name, choices] of [
       ['attention', [...attentionValue.options]],
       ['importance', [...attentionImportance.options]],
@@ -226,7 +270,13 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         (db, { itemId }) => {
           const binding = currentConversationBinding(db);
           const row = binding && this.#permitted(db, binding, itemId);
-          if (!binding || !row?.[name] || !row.manifest)
+          const projection =
+            binding && this.#effectiveStored(db, binding, itemId);
+          const value = projection
+            ? projectedValue(projection.detail, name)
+            : row?.[name];
+          const support = projection?.support ?? row?.manifest?.support;
+          if (!binding || !value || !support)
             return {
               state: 'pending',
               pendingReason: 'never-computed',
@@ -235,21 +285,23 @@ export class AttentionJudgments implements ConversationProjectionObserver {
             };
           return {
             state: 'set',
-            value: row[name],
+            value,
             stale:
-              row.state === 'stale' ||
-              row.policyVersion !== defaultPolicy.version ||
-              row.routeGeneration !==
-                (getRefresh(db, binding.viewer)?.routeGeneration ?? 0),
+              projection?.detail.state === 'stale' ||
+              row?.state === 'stale' ||
+              (!!row &&
+                (row.policyVersion !== defaultPolicy.version ||
+                  row.routeGeneration !==
+                    (getRefresh(db, binding.viewer)?.routeGeneration ?? 0))),
             provenance: {
               origin: 'rule',
               details: {
                 ruleId: defaultPolicyKey,
-                ruleVersion: row.policyVersion,
+                ruleVersion: row?.policyVersion ?? defaultPolicy.version,
               },
-              computedAt: row.computedAt,
-              valueVersion: row.revision,
-              support: row.manifest.support.map((entry) => ({
+              computedAt: row?.computedAt ?? null,
+              valueVersion: projection?.revision ?? row?.revision ?? 0,
+              support: support.map((entry) => ({
                 ...entry,
                 role: 'direct',
                 contentVersion: null,
@@ -259,6 +311,40 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         },
       );
     }
+    properties.defineProperty({
+      itemKind: 'conversation',
+      name: 'lastOpenedAt',
+      kind: 'date',
+      origin: 'rule',
+      scope: 'personal',
+    });
+    properties.registerPersonalRead(
+      'conversation',
+      'lastOpenedAt',
+      (db, { itemId }) => {
+        const binding = currentConversationBinding(db);
+        const row = binding && this.#effectiveStored(db, binding, itemId);
+        const at = row?.detail.lastOpenedAt;
+        if (!row || at == null)
+          return { state: 'empty', stale: false, provenance: null };
+        return {
+          state: 'set',
+          value: at,
+          stale: false,
+          provenance: {
+            origin: 'rule',
+            details: { ruleId: 'attention-last-opened', ruleVersion: 1 },
+            computedAt: at,
+            valueVersion: row.revision,
+            support: row.support.map((entry) => ({
+              ...entry,
+              role: 'direct',
+              contentVersion: null,
+            })),
+          },
+        };
+      },
+    );
     for (const name of ['asks', 'asksChecking']) {
       properties.onValueChanged('conversation', name, (tx, { itemId }) => {
         const binding = currentConversationBinding(tx.db);
@@ -446,6 +532,17 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         .run();
       this.#change(tx, itemId);
     } else if (value.state === 'set') this.#change(tx, itemId);
+    const scope = captureScope(tx, this.properties, binding, itemId);
+    if (scope) {
+      if (
+        !row?.manifest &&
+        value.state === 'set' &&
+        !value.checking &&
+        resolveChoice(tx.db, binding, scope.ids).winner
+      )
+        this.#judge(tx, address, 0, this.options.now(), reply, reply);
+      else this.#sync(tx, binding, scope);
+    }
   }
 
   #observe(tx: DatabaseTransaction, status: string, duration?: number) {
@@ -455,7 +552,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
   }
 
   #change(tx: DatabaseTransaction, itemId: string, withdrawal = false) {
-    tx.recordChange({
+    return tx.recordChange({
       kind: event,
       subjectKind: 'conversation',
       subjectId: itemId,
@@ -554,33 +651,65 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     return row;
   }
 
-  #read(tx: DatabaseTransaction, binding: ConversationBinding, itemId: string) {
-    const row = currentConversationRow(tx.db, binding, itemId.slice(2));
-    if (!row) return;
-    try {
-      captureConversationPermission(tx, this.properties, binding, row);
-    } catch (error) {
-      if (error instanceof PropertyAccessError) return;
-      throw error;
-    }
-    const admitted = this.asks.project(tx, itemId.slice(2)).asks;
-    const ranked = outstanding(admitted);
-    const topAsk = ranked[0] ?? null;
-    const oldestAskSince = ranked.reduce<number | null>(
-      (oldest, ask) => Math.min(oldest ?? ask.since, ask.since),
-      null,
-    );
+  #effectiveStored(
+    db: ReadDatabase,
+    binding: ConversationBinding,
+    itemId: string,
+  ) {
+    const row = db
+      .select()
+      .from(projections)
+      .where(rowScope(projections, binding, itemId))
+      .get();
+    return row &&
+      (row.routeGeneration ===
+        (getRefresh(db, binding.viewer)?.routeGeneration ?? 0) ||
+        (row.detail.checking && this.#permitted(db, binding, itemId))) &&
+      this.properties.materialSnapshotAccessible(db, row.support, {
+        lastKnown: true,
+      })
+      ? row
+      : undefined;
+  }
+
+  #sync(
+    tx: DatabaseTransaction,
+    binding: ConversationBinding,
+    scope: Scope,
+    invalidated = false,
+  ): Snapshot {
+    const start = this.options.now();
+    const { itemId, ids } = scope;
+    updateScope(tx, binding, itemId, ids, new Set(), false, true);
+    const address = itemId.slice(2);
+    const read = this.asks.judgmentInput(tx, binding, address);
+    const admitted = read.admitted;
+    const full = outstanding(admitted).map((ask) => {
+      if (!ask.mergeOrigin) return ask;
+      const intro = read.introductions.get(ask.id);
+      const visible =
+        intro?.kind === 'message' &&
+        currentConversationMessage(tx.db, binding, intro.id);
+      // The ledger remembers continuity. It does not grant permission to
+      // expose a historical join after the viewer loses its proof.
+      return visible && visible.address === address && visible.origin
+        ? ask
+        : { ...ask, mergeOrigin: false };
+    });
+    const prior = tx.db
+      .select()
+      .from(projections)
+      .where(rowScope(projections, binding, itemId))
+      .get();
     const stored = this.#permitted(tx.db, binding, itemId);
     const generation = getRefresh(tx.db, binding.viewer)?.routeGeneration ?? 0;
-    const detail: ItemAttention =
+    const base: ItemAttention =
       stored?.attention && stored.importance && stored.headline && stored.why
         ? {
             itemId,
-            topAsk,
-            ...effective({
-              attention: stored.attention,
-              importance: stored.importance,
-            }),
+            topAsk: full[0] ?? null,
+            attention: stored.attention,
+            importance: stored.importance,
             state:
               stored.state === 'stale' ||
               stored.policyVersion !== defaultPolicy.version ||
@@ -594,33 +723,292 @@ export class AttentionJudgments implements ConversationProjectionObserver {
               checking: admitted.checking,
             },
           }
-        : { itemId, topAsk, state: 'pending', checking: false };
-    return { detail, oldestAskSince };
+        : {
+            itemId,
+            topAsk: full[0] ?? null,
+            state: 'pending',
+            checking: false,
+          };
+    let { winner, partial, candidates } = resolveChoice(tx.db, binding, ids);
+    let eligible = new Set<string>();
+    // Reopening is a writer transition, not an action. No predecessor is
+    // restored; each affected scope is committed before returning judgment.
+    while (winner) {
+      const choiceId = winner.actionId;
+      const footprint = candidates
+        .filter((entry) => entry.actionId === choiceId)
+        .map(({ messageId }) => messageId);
+      eligible = newAskIds(
+        tx.db,
+        read.introductions,
+        winner,
+        new Set(footprint),
+      );
+      if (!eligible.size || winner.kind === 'mute') break;
+      reopenChoice(tx, binding, choiceId, this.#change(tx, itemId), footprint);
+      this.#observe(tx, 'choice-reopened');
+      ({ winner, partial, candidates } = resolveChoice(tx.db, binding, ids));
+      eligible = new Set();
+    }
+    const token = scopeVersion(tx.db, binding, scope);
+    const safePrior =
+      prior?.detail.breakthrough &&
+      prior.detail.activeChoice?.actionId === winner?.actionId &&
+      prior.detail.scopeVersion === token &&
+      this.properties.materialSnapshotAccessible(tx.db, prior.support, {
+        lastKnown: true,
+      })
+        ? prior
+        : undefined;
+    if (safePrior && admitted.state === 'pending')
+      eligible = new Set(safePrior.eligibleAskIds);
+    const breakthrough = winner?.kind === 'mute' && eligible.size > 0;
+    const eligibleAskIds = [...eligible].sort();
+    const held =
+      breakthrough &&
+      !!safePrior &&
+      (admitted.checking || admitted.state === 'pending') &&
+      digest(eligibleAskIds) === digest(safePrior.eligibleAskIds);
+    const ranked = breakthrough
+      ? full.filter(({ id }) => eligible.has(id))
+      : full;
+    let filtered = null;
+    const support = [
+      ...scope.support,
+      ...(stored?.manifest?.support ?? []),
+      ...(capture(tx.db, read.material) ?? []),
+    ];
+    if (held && safePrior.detail.state !== 'pending') {
+      const why = legacyWhy(safePrior.detail.why);
+      filtered = {
+        attention: safePrior.detail.attention,
+        headline: safePrior.detail.headline,
+        topAsk: safePrior.detail.topAsk,
+        why: { ...why, checking: admitted.checking },
+      };
+      support.push(...safePrior.support);
+    } else if (breakthrough) {
+      const current = this.#capture(tx, address);
+      const { identity: route, setup } = policyRoute(tx.db);
+      const signals = current && {
+        ...current.signals,
+        asks:
+          current.signals.asks?.filter(({ id }) => eligible.has(id)) ?? null,
+      };
+      if (current && signals?.asks) {
+        const model = getModel(tx.db, binding.viewer, itemId);
+        const usable =
+          !setup &&
+          model &&
+          model.topology === current.topology &&
+          model.policyVersion === defaultPolicy.version &&
+          model.recipeVersion === recipeVersion &&
+          model.routeIdentity === route &&
+          model.routeGeneration === generation &&
+          this.properties.materialSnapshotAccessible(
+            tx.db,
+            model.manifest.support,
+            { lastKnown: true },
+          );
+        const carried = usable
+          ? modelMatches(decisionsSchema.parse(model.decisions), model, signals)
+          : [];
+        const combined = combine(defaultPolicy, [
+          ...evaluateFormal(defaultPolicy, signals),
+          ...carried,
+        ]);
+        const fullRecipe = fingerprint(
+          defaultPolicy,
+          generation + ':' + route,
+          recipeInput(defaultPolicy, current.signals),
+        );
+        filtered = {
+          attention: combined.attention,
+          headline: combined.headline,
+          topAsk: ranked[0] ?? null,
+          why: attentionWhy.parse({
+            matches: combined.matches,
+            corrections: null,
+            checking: admitted.checking,
+            model: recipeInput(defaultPolicy, signals).rules.map(({ id }) => ({
+              ruleId: id,
+              state: setup
+                ? 'waiting for AI setup'
+                : usable && !model.stale && model.fingerprint === fullRecipe
+                  ? 'ready'
+                  : 'checking',
+            })),
+          }),
+        };
+        support.push(
+          ...current.support,
+          ...(carried.length && usable ? model.manifest.support : []),
+        );
+      } else {
+        // Failing to assemble a permitted basis must never reuse full-row input.
+        filtered = {
+          attention: 'none' as const,
+          headline: 'muted · asked you',
+          topAsk: ranked[0] ?? null,
+          why: {
+            matches: [],
+            corrections: null,
+            checking: admitted.checking,
+            model: [],
+          },
+        };
+      }
+    }
+    const detail = extendedItemAttention.parse(
+      effective(
+        base,
+        token,
+        lastOpenedAt(tx.db, binding, ids),
+        winner ? { kind: winner.kind, actionId: winner.actionId } : null,
+        partial,
+        filtered,
+        breakthrough,
+      ),
+    );
+    const proof = unique(support);
+    const oldestAskSince = held
+      ? safePrior.oldestAskSince
+      : (detail.suppressed ? [] : ranked).reduce<number | null>(
+          (oldest, { since }) => Math.min(oldest ?? since, since),
+          null,
+        );
+    const changed =
+      digest(prior?.detail ?? null) !== digest(detail) ||
+      prior?.oldestAskSince !== oldestAskSince;
+    const next = {
+      ...rowKey(binding, itemId),
+      detail,
+      support: proof,
+      oldestAskSince,
+      routeGeneration: generation,
+      eligibleAskIds,
+      revision: (prior?.revision ?? 0) + Number(changed),
+      attention: detail.attention ?? null,
+    };
+    const proofChanged = digest(prior?.support ?? []) !== digest(proof);
+    if (
+      changed ||
+      proofChanged ||
+      prior?.routeGeneration !== generation ||
+      digest(prior?.eligibleAskIds ?? []) !== digest(eligibleAskIds)
+    )
+      tx.db
+        .insert(projections)
+        .values(next)
+        .onConflictDoUpdate({
+          target: [
+            projections.viewerId,
+            projections.sourceId,
+            projections.itemId,
+          ],
+          set: next,
+        })
+        .run();
+    if (proofChanged) {
+      tx.db
+        .delete(effectiveSupport)
+        .where(rowScope(effectiveSupport, binding, itemId))
+        .run();
+      for (const { materialRef } of proof)
+        tx.db
+          .insert(effectiveSupport)
+          .values({ ...rowKey(binding, itemId), materialRef })
+          .run();
+    }
+    if (changed) {
+      const previous = prior?.detail;
+      for (const name of ['attention', 'importance', 'lastOpenedAt'] as const) {
+        if (projectedValue(previous, name) !== projectedValue(detail, name))
+          tx.recordChange({
+            kind: 'property.changed',
+            subjectKind: 'conversation',
+            subjectId: itemId,
+            data: { name },
+            viewHints: [],
+          });
+      }
+      if (!invalidated) this.#change(tx, itemId);
+      if (!!prior?.detail.breakthrough !== breakthrough)
+        this.#observe(
+          tx,
+          breakthrough ? 'breakthrough-started' : 'breakthrough-ended',
+        );
+      if (winner || prior?.detail.activeChoice)
+        this.#observe(tx, 'choice-projected', this.options.now() - start);
+    }
+    return { itemId, members: ids, detail, support: proof };
   }
 
-  read(tx: DatabaseTransaction, itemId: string) {
+  #read(tx: DatabaseTransaction, binding: ConversationBinding, itemId: string) {
+    const scope = captureScope(tx, this.properties, binding, itemId);
+    if (!scope) return;
+    const prior = this.#effectiveStored(tx.db, binding, itemId);
+    if (
+      prior &&
+      prior.detail.scopeVersion === scopeVersion(tx.db, binding, scope)
+    )
+      return prior;
+    updateScope(tx, binding, itemId, scope.ids, new Set());
+    this.#sync(tx, binding, scope);
+    return this.#effectiveStored(tx.db, binding, itemId);
+  }
+
+  read(tx: DatabaseTransaction, itemId: string, extended = false) {
     const binding = currentConversationBinding(tx.db);
-    return binding && this.#read(tx, binding, itemId)?.detail;
+    const detail = binding && this.#read(tx, binding, itemId)?.detail;
+    return detail && (extended ? detail : legacyAttention(detail));
   }
 
   todo(tx: DatabaseTransaction): AttentionTodo {
     const binding = currentConversationBinding(tx.db);
     if (!binding) return { items: [] };
-    const items = tx.db
+    const projected = tx.db
+      .select({ itemId: projections.itemId })
+      .from(projections)
+      .where(
+        and(
+          eq(projections.viewerId, binding.viewer),
+          eq(projections.sourceId, binding.sourceId),
+          eq(projections.attention, 'input'),
+        ),
+      )
+      .all();
+    // Upgrade: computed rows predating the effective projection are still
+    // candidates until they are first projected. A projected row never
+    // competes with its raw input rating.
+    const legacy = tx.db
       .select({ itemId: judgments.itemId })
       .from(judgments)
+      .leftJoin(
+        projections,
+        and(
+          eq(projections.viewerId, binding.viewer),
+          eq(projections.sourceId, binding.sourceId),
+          eq(projections.itemId, judgments.itemId),
+        ),
+      )
       .where(
         and(
           eq(judgments.viewerId, binding.viewer),
           eq(judgments.attention, 'input'),
+          isNull(projections.itemId),
         ),
       )
-      .orderBy(judgments.itemId)
-      .all()
+      .all();
+    const items = [...projected, ...legacy]
+      .sort((a, b) =>
+        a.itemId === b.itemId ? 0 : a.itemId < b.itemId ? -1 : 1,
+      )
       .flatMap(({ itemId }) => {
         const current = this.#read(tx, binding, itemId);
         const item =
-          current && todoMember(current.detail, current.oldestAskSince);
+          current &&
+          todoMember(legacyAttention(current.detail), current.oldestAskSince);
         return item ? [item] : [];
       });
     return { items };
@@ -697,17 +1085,54 @@ export class AttentionJudgments implements ConversationProjectionObserver {
   ) {
     const binding = currentConversationBinding(tx.db);
     if (!binding) return;
-    for (const address of changes.retired)
-      this.#withdraw(tx, binding.viewer, rowItemId(address), true);
+    const byRow = new Map<string, Set<string>>();
+    for (const { address, messageId, parents } of changes.growth ?? []) {
+      const message = currentConversationMessage(tx.db, binding, messageId);
+      if (message && !message.deleted) {
+        growCoverage(tx, binding, messageId, parents);
+        const members = byRow.get(address) ?? new Set<string>();
+        members.add(messageId);
+        byRow.set(address, members);
+      }
+    }
+    for (const address of changes.retired) {
+      const itemId = rowItemId(address);
+      updateScope(tx, binding, itemId, [], new Set(), true);
+      this.#withdraw(tx, binding.viewer, itemId, true);
+      tx.db
+        .delete(projections)
+        .where(rowScope(projections, binding, itemId))
+        .run();
+    }
     for (const address of changes.reshaped)
       this.#withdraw(tx, binding.viewer, rowItemId(address), false);
-    for (const address of changes.changed)
-      if (!changes.retired.has(address))
-        this.#queue(
-          tx,
-          address,
-          !changes.deferRefresh && !changes.placeMetadataOnly?.has(address),
-        );
+    for (const address of changes.changed) {
+      if (changes.retired.has(address)) continue;
+      const itemId = rowItemId(address);
+      const scope = captureScope(tx, this.properties, binding, itemId);
+      updateScope(
+        tx,
+        binding,
+        itemId,
+        scope?.ids ?? [],
+        byRow.get(address) ?? new Set(),
+        changes.reshaped.has(address),
+      );
+      if (scope) {
+        this.actions.recordReplies(tx, binding, scope);
+        this.#sync(tx, binding, scope);
+      } else {
+        tx.db
+          .delete(projections)
+          .where(rowScope(projections, binding, itemId))
+          .run();
+      }
+      this.#queue(
+        tx,
+        address,
+        !changes.deferRefresh && !changes.placeMetadataOnly?.has(address),
+      );
+    }
   }
 
   admitNewMessages() {}
@@ -806,6 +1231,10 @@ export class AttentionJudgments implements ConversationProjectionObserver {
             .where(judgmentScope(binding.viewer, itemId))
             .run();
           this.#change(tx, itemId);
+          this.database.beforeCommit(tx, () => {
+            const scope = captureScope(tx, this.properties, binding, itemId);
+            if (scope) this.#sync(tx, binding, scope);
+          });
         }
       }
       this.#queue(tx, itemId.slice(2), false);
@@ -820,12 +1249,35 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         .where(inArray(edges.materialRef, refs.slice(start, start + 100)))
         .all();
       const binding = currentConversationBinding(tx.db);
+      const affected = new Set<string>();
       for (const { viewer, itemId } of owners) {
         this.#withdraw(tx, viewer, itemId, false);
-        // One lost input, such as a participant's profile, can support every
-        // row. Recomputing them is background work, not the user's live reply:
-        // in the live class they run ahead of everything else until done.
-        if (binding?.viewer === viewer) this.#queue(tx, itemId.slice(2), false);
+        if (binding?.viewer === viewer) {
+          affected.add(itemId);
+          this.#queue(tx, itemId.slice(2), false);
+        }
+      }
+      if (binding) {
+        for (const { itemId } of tx.db
+          .selectDistinct({ itemId: effectiveSupport.itemId })
+          .from(effectiveSupport)
+          .where(
+            and(
+              eq(effectiveSupport.viewerId, binding.viewer),
+              eq(effectiveSupport.sourceId, binding.sourceId),
+              inArray(
+                effectiveSupport.materialRef,
+                refs.slice(start, start + 100),
+              ),
+            ),
+          )
+          .all())
+          affected.add(itemId);
+        for (const itemId of affected)
+          this.database.beforeCommit(tx, () => {
+            const scope = captureScope(tx, this.properties, binding, itemId);
+            if (scope) this.#sync(tx, binding, scope);
+          });
       }
     }
   }
@@ -1057,17 +1509,9 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       })
       .run();
     this.#basis(tx, viewer, itemId, 'judgment', support);
+    const scope = captureScope(tx, this.properties, current.binding, itemId);
+    if (scope) this.#sync(tx, current.binding, scope);
     if (changed) {
-      for (const name of ['attention', 'importance'] as const)
-        if (prior?.[name] !== combined[name])
-          tx.recordChange({
-            kind: 'property.changed',
-            subjectKind: 'conversation',
-            subjectId: itemId,
-            data: { name },
-            viewHints: [],
-          });
-      this.#change(tx, itemId);
       this.#observe(
         tx,
         setup ? 'formal-setup' : 'formal-published',

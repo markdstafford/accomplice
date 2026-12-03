@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { attentionActionResult } from './attention.js';
 import { aiEmbeddingConflict } from './ai/index.js';
 import { errors, routes, type RouteDefinition } from './routes.js';
 import { scratchFields, scratchRank, scratchTitle } from './scratch.js';
@@ -130,12 +131,19 @@ export function projectOpenApi(
         description:
           operationId === 'getAiEmbeddingsStatus' && status === '200'
             ? 'Omit detail for the legacy status. Select detail=progress for rate and detailed low disk status.'
-            : 'Operation reply',
+            : operationId === 'getItemAttention' && status === '200'
+              ? 'Omit includeChoiceState for the legacy judgment. Select includeChoiceState=true for choice state, scope version and last open.'
+              : 'Operation reply',
       };
       if (mediaType)
         responses[status].content = {
           [mediaType]: {
-            schema: component(`${operationId}_${status}`, schema),
+            schema: component(
+              schema === attentionActionResult
+                ? 'attentionActionResult'
+                : `${operationId}_${status}`,
+              schema,
+            ),
           },
         };
     }

@@ -1,5 +1,7 @@
 import { useId, useRef, useState } from 'react';
 import {
+  ActionFailure,
+  Badge,
   Button,
   Chip,
   KeyCap,
@@ -27,11 +29,16 @@ import {
   ShellIndicator,
   ShellStatus,
   ShellToolbar,
+  FeedbackSlot,
+  FeedbackSurface,
   shellGeometry,
   shellIcons,
   Skeleton,
   Splitter,
   StatePane,
+  SelectValue,
+  Tag,
+  UndoMarker,
   ViewsColumn,
   ViewsRegion,
 } from '../index.ts';
@@ -311,11 +318,22 @@ export function ShellSpecimen({
   );
 }
 
-export function LiveViewSpecimen() {
+export function LiveViewSpecimen({
+  scheme,
+  showToast,
+}: {
+  scheme: 'light' | 'dark';
+  showToast: () => void;
+}) {
   const [current, setCurrent] = useState('To do');
+  const [marked, setMarked] = useState(true);
+  const [failed, setFailed] = useState(true);
+  const slot = useId();
+  const failureSlot = useId();
+  const shortcut = { kind: 'combination', keys: ['⌘', 'Z'] } as const;
   return (
     <div>
-      <ViewChips>
+      <ViewChips label={`Conversation views, ${scheme} specimen`}>
         {['To do', 'Catch up', 'All'].map((name, index) => (
           <Chip
             key={name}
@@ -327,6 +345,65 @@ export function LiveViewSpecimen() {
           </Chip>
         ))}
       </ViewChips>
+      <FeedbackSurface
+        visibleSlots={[slot, failureSlot]}
+        feedback={[
+          ...(marked
+            ? [
+                {
+                  id: slot,
+                  affectedSlots: [slot],
+                  content: (
+                    <UndoMarker
+                      action="Done"
+                      title="Paper lanterns"
+                      nextHint={shortcut}
+                      onUndo={() => setMarked(false)}
+                    />
+                  ),
+                },
+              ]
+            : []),
+          ...(failed
+            ? [
+                {
+                  id: failureSlot,
+                  affectedSlots: [failureSlot],
+                  content: (
+                    <ActionFailure
+                      action="mute"
+                      retry={() => setFailed(false)}
+                    />
+                  ),
+                },
+              ]
+            : []),
+        ]}
+      >
+        <RowList
+          role="listbox"
+          aria-label={`Live view rows, ${scheme} specimen`}
+        >
+          <ListOption
+            title="Night garden"
+            unread
+            state="Reviewing options"
+            time="Dec 2"
+            selected
+            properties={
+              <>
+                <Badge tone="accent">input</Badge>
+                <Tag>Garden</Tag>
+                <SelectValue tone="accent">High</SelectValue>
+              </>
+            }
+          />
+          {marked && <FeedbackSlot id={slot} />}
+          <ListOption title="Winter planting" time="Dec 1" selected={false} />
+          {failed && <FeedbackSlot id={failureSlot} />}
+        </RowList>
+      </FeedbackSurface>
+      <Button onClick={showToast}>Show live-view toast</Button>
       <PreviewHeader
         actions={
           <>

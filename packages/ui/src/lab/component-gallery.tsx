@@ -659,9 +659,11 @@ function Feedback({ showToast }: { showToast: () => void }) {
 
 export function ComponentGallery({
   showToast,
+  showLiveToast,
   scheme,
 }: {
   showToast: () => void;
+  showLiveToast: () => void;
   scheme: 'light' | 'dark';
 }) {
   return (
@@ -713,7 +715,7 @@ export function ComponentGallery({
       </Specimen>
       <SectionLabel>Window shell</SectionLabel>
       <Specimen id="live-view" label="Live view · preview and settings">
-        <LiveViewSpecimen />
+        <LiveViewSpecimen scheme={scheme} showToast={showLiveToast} />
       </Specimen>
       {(
         [

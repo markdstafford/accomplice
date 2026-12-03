@@ -2,7 +2,7 @@
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, test, vi } from 'vitest';
-import { caught, origin, row, secret, snapshot } from './app.test-support.js';
+import { caught, origin, secret } from './app.test-support.js';
 
 vi.mock('react-dom/client', async (original) => {
   const client = await original<typeof import('react-dom/client')>();
@@ -60,10 +60,25 @@ test('the normal entry sends SDK health, snapshot and stream requests through th
         }
         sent.add(args!.rid);
         if (path === '/v1/stream')
-          return body(`data: ${JSON.stringify(caught(1))}\n\n`);
-        if (path === '/v1/views/scratch/snapshot') {
-          return body(JSON.stringify(snapshot([row('a', 1, 'Synthetic row')])));
+          return body(`data: ${JSON.stringify(caught(1, 'initial'))}\n\n`);
+        if (path === '/v1/views/local-todo/snapshot') {
+          return body(
+            JSON.stringify({
+              viewId: 'local-todo',
+              count: 1,
+              marker: 'initial',
+              items: [
+                {
+                  itemRef: { kind: 'conversation', id: 'synthetic' },
+                  occurrenceId: 'synthetic',
+                  fields: { title: 'Synthetic row' },
+                },
+              ],
+            }),
+          );
         }
+        if (path === '/v1/settings')
+          return body(JSON.stringify({ openDwellThresholdMs: 500 }));
         if (path === '/v1/config/ui')
           return body(JSON.stringify({ namespace: 'ui', records: [] }));
         if (path === '/health')
@@ -105,13 +120,29 @@ test('the normal entry sends SDK health, snapshot and stream requests through th
         'Synthetic row',
       );
     });
-    expect([...urls.values()].map((url) => new URL(url).pathname)).toEqual(
-      expect.arrayContaining([
-        '/health',
-        '/v1/views/scratch/snapshot',
-        '/v1/stream',
-      ]),
-    );
+    const requests = [...urls.values()].map((url) => new URL(url));
+    expect(
+      requests
+        .map(({ pathname }) => pathname)
+        .filter((path) =>
+          [
+            '/health',
+            '/v1/views/local-todo/snapshot',
+            '/v1/stream',
+            '/v1/settings',
+          ].includes(path),
+        ),
+    ).toEqual([
+      '/health',
+      '/v1/views/local-todo/snapshot',
+      '/v1/stream',
+      '/v1/settings',
+    ]);
+    const stream = requests.find(({ pathname }) => pathname === '/v1/stream')!;
+    expect(Object.fromEntries(stream.searchParams)).toEqual({
+      views: 'local-todo',
+      after: 'initial',
+    });
     expect(browserFetch).not.toHaveBeenCalled();
   } finally {
     await act(async () => {

@@ -201,8 +201,15 @@ At 1280×800, compact:
   outside the listbox and effect layers are hidden from assistive technology. Marker expiry uses the shared
   displacement motion and never changes the committed counts.
 - The lab's Live view controls specimen uses synthetic chips, preview pins,
-  action tooltips, and view settings. The shared feedback component also has a
-  two-slot synthetic render test; it does not add bulk actions to the app.
+  action tooltips, view settings, and populated rows with an Undo marker and a
+  retryable failure. Its off-screen action toast uses the lab's measured,
+  theme-scoped toast viewport. Use the theme's overlay scope, not the preview
+  element, to locate portalled tooltips and menus in browser tests.
+  The shared feedback component also has a two-slot synthetic render test; it
+  does not add bulk actions to the app.
+- A listbox option can announce its context menu with `aria-haspopup`, but
+  does not take `aria-expanded`. Button triggers still expose their expanded
+  state.
 
 ### Window sizes
 

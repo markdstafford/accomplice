@@ -9,9 +9,15 @@ export const viewIcons = {
   more: Ellipsis,
 };
 
-export function ViewChips({ children }: { children: ReactNode }) {
+export function ViewChips({
+  children,
+  label = 'Conversation views',
+}: {
+  children: ReactNode;
+  label?: string;
+}) {
   return (
-    <nav aria-label="Conversation views" className="ac-ui-view-chips">
+    <nav aria-label={label} className="ac-ui-view-chips">
       {children}
     </nav>
   );
@@ -191,11 +197,14 @@ function FeedbackOverlay({
     }
     position();
     viewport.addEventListener('scroll', position, { passive: true });
-    const observer = new ResizeObserver(position);
-    observer.observe(frame);
+    const observer =
+      typeof ResizeObserver === 'undefined'
+        ? undefined
+        : new ResizeObserver(position);
+    observer?.observe(frame);
     return () => {
       viewport.removeEventListener('scroll', position);
-      observer.disconnect();
+      observer?.disconnect();
       placement?.cancel();
     };
   });

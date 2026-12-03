@@ -2,13 +2,17 @@ import { useCallback, useLayoutEffect, useState } from 'react';
 import type { RefObject } from 'react';
 import { Toast } from '../index.ts';
 
+export type PreviewToastKind = 'saved' | 'live-view';
+
 export function PreviewToast({
   id,
+  kind,
   preview,
   scroller,
   dismiss,
 }: {
   id: number;
+  kind: PreviewToastKind;
   preview: HTMLElement;
   scroller: RefObject<HTMLDivElement | null>;
   dismiss: (id: number) => void;
@@ -72,7 +76,20 @@ export function PreviewToast({
   }, [preview, scroller, close, toast, viewport]);
   return (
     <Toast
-      message="Sample saved. No project data changed."
+      message={
+        kind === 'live-view'
+          ? 'Muted: Winter planting'
+          : 'Sample saved. No project data changed.'
+      }
+      action={
+        kind === 'live-view'
+          ? {
+              label: 'Undo',
+              run: close,
+              hint: { kind: 'combination', keys: ['⌘', 'Z'] },
+            }
+          : undefined
+      }
       onDismiss={close}
       viewportRef={setViewport}
       toastRef={setToast}

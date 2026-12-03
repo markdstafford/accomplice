@@ -410,6 +410,8 @@ export function ScratchList({
               <ContextMenu
                 label="Conversation actions"
                 trigger={option}
+                // Options can announce a menu but do not support aria-expanded.
+                announceExpanded={false}
                 items={actions.menu(row, 'row_menu')}
                 returnFocus={() => list.current?.focus({ preventScroll: true })}
               />

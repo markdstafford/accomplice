@@ -739,3 +739,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   layout, settings rows and feedback placement. Its lab samples are in
   `lab/shell-specimen.tsx`. The library takes content and commands as props;
   it never loads service data.
+- `apps/mac/src/settings/browser.test-support.html` mounts the normal Mac app
+  with synthetic Settings and view feeds. `live-views.test-support.ts` serves
+  snapshots, previews, choice receipts and SSE edits in memory.
+  `browser.int.test.ts` checks geometry and open overlay accessibility with a
+  real Chromium build; the fake service also runs in the Mac unit suite.

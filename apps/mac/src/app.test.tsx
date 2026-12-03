@@ -2755,6 +2755,49 @@ test('appearance applies confirmed settings to the mounted shell and survives se
   ).toHaveLength(1);
 });
 
+test('the browser fixture serves To do, preview pins, and live Done, Mute and Undo through the real client', async () => {
+  const { native, fetch } = createSettingsFixture();
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick();
+  expect(heading().textContent).toBe('To do');
+  expect(options()).toHaveLength(3);
+  expect(count()?.textContent).toBe('2 unread | 3 total');
+  act(() => list().focus());
+  await press('ArrowDown');
+  expect(preview()?.textContent).toContain('The draft is ready for review.');
+  expect(
+    [...preview()!.querySelectorAll('dt')].map((el) => el.textContent),
+  ).toEqual(['State', 'Priority']);
+  await act(async () =>
+    preview()?.querySelector<HTMLButtonElement>('[aria-label="Done"]')!.click(),
+  );
+  expect(host.textContent).toContain('Done: Approve launch checklist');
+  expect(selection()).toContain('Review deployment notes');
+  expect(options()).toHaveLength(2);
+  const undo = () =>
+    act(async () =>
+      list().dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'z',
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      ),
+    );
+  await undo();
+  expect(options()).toHaveLength(3);
+  expect(selection()).toContain('Approve launch checklist');
+  await act(async () =>
+    preview()?.querySelector<HTMLButtonElement>('[aria-label="Mute"]')!.click(),
+  );
+  expect(options()).toHaveLength(2);
+  expect(host.textContent).toContain('Muted: Approve launch checklist');
+  await undo();
+  expect(options()).toHaveLength(3);
+});
+
 test('the Settings browser fixture connects through the real client and loads each editable section', async () => {
   const failedOnce = new Set<string>();
   const { native, fetch, openNativeSettings } = createSettingsFixture(

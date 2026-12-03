@@ -220,8 +220,9 @@ export function ContextMenu({
   label,
   trigger,
   returnFocus,
+  announceExpanded = true,
   ...contents
-}: MenuProps & { returnFocus?: () => void }) {
+}: MenuProps & { returnFocus?: () => void; announceExpanded?: boolean }) {
   const target = useOverlayTarget();
   const origin = useRef<HTMLElement>(null);
   const [open, setOpen] = useState(false);
@@ -250,7 +251,7 @@ export function ContextMenu({
       <Context.Trigger
         asChild
         aria-haspopup="menu"
-        aria-expanded={open}
+        aria-expanded={announceExpanded ? open : undefined}
         ref={(element) => {
           origin.current = element;
         }}

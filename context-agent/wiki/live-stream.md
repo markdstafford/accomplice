@@ -117,7 +117,11 @@ formal manager DM intake with policy generation unavailable, Catch up's two Undo
 outcomes, and viewer-scoped replay. The Mac fake-stream suite exercises dwell from
 service settings, lingering, and late preview withdrawal. The shared lab's browser
 suite needs permission to bind IPv4 loopback; this managed sandbox returned
-`listen EPERM`. The native Rust app tests and the canonical Slack link test
+`listen EPERM`. The Mac browser fixture does not bind loopback, but Chromium
+launch in the managed sandbox fails at macOS Mach-port registration. Run its
+1280px and 680px light/dark cases on a desktop runner to verify offsets, selection
+versus focus, preview stacking and pin width, feedback placement, and open-overlay
+axe checks. The native Rust app tests and the canonical Slack link test
 passed; two native HTTP transport tests could not bind loopback. Browser geometry
 and accessibility, the native menu, actual WebView key delivery, and packaged-app
 behavior still need verification on a desktop runner.

@@ -1924,6 +1924,7 @@ test('live view preview pins and settings use the shared layout and overlay', as
     viewport: { width: 1280, height: 800 },
     reducedMotion: 'reduce',
   });
+  page.setDefaultTimeout(4_000);
   try {
     await page.goto(url);
     await page.addScriptTag({ path: axe });
@@ -1941,20 +1942,41 @@ test('live view preview pins and settings use the shared layout and overlay', as
         ).toBe(72);
         const done = specimen.getByRole('button', { name: 'Done' });
         await done.hover();
-        const tooltip = previewFor(page, theme).getByRole('tooltip');
+        const portal = portalFor(page, theme);
+        const tooltip = portal.getByRole('tooltip');
         await tooltip.waitFor();
         await audit(page, theme + ' live preview tooltip', tooltip);
         await page.keyboard.press('Escape');
+        await tooltip.waitFor({ state: 'hidden' });
         await specimen
           .getByRole('button', { name: 'Sample view settings' })
           .click();
-        const menu = previewFor(page, theme).getByRole('dialog', {
+        const menu = portal.getByRole('dialog', {
           name: 'View settings',
         });
         await menu.waitFor();
         expect((await menu.boundingBox())?.width).toBeCloseTo(360, 0);
         await audit(page, theme + ' view settings', menu);
         await page.keyboard.press('Escape');
+        await menu.waitFor({ state: 'hidden' });
+        const feedback = specimen.locator('.ac-ui-feedback-overlay');
+        expect(await feedback.count()).toBe(2);
+        expect(
+          await feedback.getByText('Paper lanterns', { exact: true }).count(),
+        ).toBe(1);
+        expect(await feedback.getByRole('status').textContent()).toContain(
+          'Could not mute.',
+        );
+        await specimen
+          .getByRole('button', { name: 'Show live-view toast' })
+          .click();
+        const toast = portal
+          .locator('.ac-ui-toast')
+          .filter({ hasText: 'Muted: Winter planting' });
+        await toast.waitFor();
+        await audit(page, theme + ' live view toast', toast);
+        await toast.getByRole('button', { name: /Undo/ }).click();
+        await toast.waitFor({ state: 'hidden' });
       }
     }
   } finally {

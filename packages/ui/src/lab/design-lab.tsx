@@ -21,7 +21,7 @@ import type {
   RowMotionStyle,
 } from '../index.ts';
 import { ComponentGallery } from './component-gallery.tsx';
-import { PreviewToast } from './preview-toast.tsx';
+import { PreviewToast, type PreviewToastKind } from './preview-toast.tsx';
 import {
   changeMotion,
   initialMotion,
@@ -129,7 +129,7 @@ function Preview({
   density,
   target,
   scroller,
-  toastId,
+  toast,
   showToast,
   dismissToast,
   motion,
@@ -139,8 +139,8 @@ function Preview({
   density: Density;
   target: HTMLElement | null;
   scroller: RefObject<HTMLDivElement | null>;
-  toastId: number | undefined;
-  showToast: () => void;
+  toast: { id: number; kind: PreviewToastKind } | undefined;
+  showToast: (kind: PreviewToastKind) => void;
   dismissToast: (id: number) => void;
   motion: ReactNode;
 }) {
@@ -179,12 +179,17 @@ function Preview({
       {motion}
       <div ref={setContent} data-preview-content>
         <OverlayScope target={target}>
-          <ComponentGallery showToast={showToast} scheme={scheme} />
+          <ComponentGallery
+            showToast={() => showToast('saved')}
+            showLiveToast={() => showToast('live-view')}
+            scheme={scheme}
+          />
           <SettingsSpecimen scheme={scheme} accent={accent} density={density} />
-          {toastId !== undefined && content && (
+          {toast && content && (
             <PreviewToast
-              key={toastId}
-              id={toastId}
+              key={toast.id}
+              id={toast.id}
+              kind={toast.kind}
               preview={content}
               scroller={scroller}
               dismiss={dismissToast}
@@ -378,7 +383,11 @@ export function DesignLab({
   const [lightTarget, setLightTarget] = useState<HTMLDivElement | null>(null);
   const [darkTarget, setDarkTarget] = useState<HTMLDivElement | null>(null);
   const toastSequence = useRef(0);
-  const [toast, setToast] = useState<{ scheme: Scheme; id: number }>();
+  const [toast, setToast] = useState<{
+    scheme: Scheme;
+    id: number;
+    kind: PreviewToastKind;
+  }>();
   const dismissToast = useCallback((id: number) => {
     setToast((current) => (current?.id === id ? undefined : current));
   }, []);
@@ -498,9 +507,9 @@ export function DesignLab({
               density={density}
               target={scheme === 'light' ? lightTarget : darkTarget}
               scroller={scroller}
-              toastId={toast?.scheme === scheme ? toast.id : undefined}
-              showToast={() =>
-                setToast({ scheme, id: ++toastSequence.current })
+              toast={toast?.scheme === scheme ? toast : undefined}
+              showToast={(kind) =>
+                setToast({ scheme, id: ++toastSequence.current, kind })
               }
               dismissToast={dismissToast}
               motion={

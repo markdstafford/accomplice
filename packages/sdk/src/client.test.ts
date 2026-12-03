@@ -391,3 +391,59 @@ test('source catalog reads need no request body or action key', async () => {
   expect(await client.listSources()).toEqual({ sources: [] });
   expect(await client.startSlackSetup()).toMatchObject({ manifest: 'fixture' });
 });
+
+test('selected embedding progress accepts exact legacy status or a 400 fallback, but not malformed progress', async () => {
+  const legacy = {
+    download: {
+      state: 'retrying',
+      bytesReceived: 0,
+      totalBytes: 10,
+      reason: 'storage',
+    },
+    serving: null,
+    rebuild: null,
+    pendingReason: 'no-serving-space',
+  };
+  const progress = {
+    ...legacy,
+    download: {
+      ...legacy.download,
+      bytesPerSecond: null,
+      reason: 'insufficient-space',
+    },
+  };
+  const fetched = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(json(progress))
+    .mockResolvedValueOnce(json(legacy))
+    .mockResolvedValueOnce(error('invalid_request', 400))
+    .mockResolvedValueOnce(json(legacy))
+    .mockResolvedValueOnce(error('unauthorized', 401))
+    .mockResolvedValueOnce(
+      json({
+        ...progress,
+        download: { ...progress.download, bytesPerSecond: -1 },
+      }),
+    )
+    .mockResolvedValueOnce(json(progress));
+  const client = createClient({
+    baseUrl: base,
+    secret: 'synthetic',
+    fetch: fetched,
+  });
+  const read = () =>
+    client.getAiEmbeddingsStatus({ query: { detail: 'progress' } });
+  expect(await read()).toEqual(progress);
+  expect(await read()).toEqual(legacy);
+  expect(await read()).toEqual(legacy);
+  expect(new URL(String(fetched.mock.calls[2]?.[0])).search).toBe(
+    '?detail=progress',
+  );
+  expect(new URL(String(fetched.mock.calls[3]?.[0])).search).toBe('');
+  await expect(read()).rejects.toMatchObject({ status: 401 });
+  await expect(read()).rejects.toBeInstanceOf(InvalidReplyError);
+  await expect(client.getAiEmbeddingsStatus()).rejects.toBeInstanceOf(
+    InvalidReplyError,
+  );
+  expect(fetched).toHaveBeenCalledTimes(7);
+});

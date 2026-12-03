@@ -12,7 +12,7 @@ import {
   type DatabaseTransaction,
 } from '@accomplice/store';
 import { z } from 'zod';
-import { registerJobFixture, type JobFixture } from './job-fixture.js';
+import type { JobFixture } from './job-fixture.js';
 
 export function composeJobs(
   database: ApplicationDatabase,
@@ -69,11 +69,5 @@ export function composeJobs(
     },
   });
   jobs.registerRecovery((tx) => jobs.scheduleRetention(tx, now(), true));
-  if (
-    fixture === 'seed-pending' ||
-    fixture === 'seed-running' ||
-    fixture === 'resume'
-  )
-    registerJobFixture(database, jobs, fixture);
   return jobs;
 }

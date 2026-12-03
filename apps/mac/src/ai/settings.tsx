@@ -116,7 +116,11 @@ export function AiSettings({
   const embeddingStatus = useQuery(
     {
       queryKey: ['ai', session?.id, 'embeddings-status'],
-      queryFn: ({ signal }) => client!.getAiEmbeddingsStatus({ signal }),
+      queryFn: ({ signal }) =>
+        client!.getAiEmbeddingsStatus({
+          signal,
+          query: { detail: 'progress' },
+        }),
       enabled: healthy && !!client && section === 'Routing',
       refetchInterval: section === 'Routing' && healthy ? 5000 : false,
       refetchIntervalInBackground: true,

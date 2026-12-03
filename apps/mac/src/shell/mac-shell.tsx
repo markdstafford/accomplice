@@ -56,6 +56,8 @@ export function MacShell({
   warningPanel,
   openSettings,
   openSources,
+  openBackground,
+  openLoginItems,
   retry,
   shortcuts,
   commands,
@@ -75,6 +77,8 @@ export function MacShell({
   warningPanel: RefObject<HTMLDivElement | null>;
   openSettings: () => void;
   openSources: () => void;
+  openBackground?: () => void;
+  openLoginItems?: () => void;
   retry: () => void;
   shortcuts: ShortcutOverrides;
   commands: RefObject<Commands>;
@@ -82,7 +86,8 @@ export function MacShell({
   const width = useShellWidth();
   const stacked = width <= geometry.stackAt;
   const state = contentState(connection, view);
-  const serviceDown = state.kind === 'error' && state.serviceDown;
+  const serviceDown =
+    state.kind === 'notice' || (state.kind === 'error' && state.serviceDown);
   const showWarning = !settingsActive && !serviceDown && !!warning;
   const [warningOpen, setWarningOpen] = useState(false);
   const shellAvailable = !settingsActive && !(showWarning && warningOpen);
@@ -308,6 +313,10 @@ export function MacShell({
               stacked={stacked}
               previewWidth={previewWidth}
               previewHidden={!previewShown}
+              {...(openBackground &&
+                connection.background &&
+                connection.background !== 'development' && { openBackground })}
+              {...(openLoginItems && { openLoginItems })}
               retry={(event) => {
                 if (document.activeElement === event.currentTarget)
                   focusedRetry.current = event.currentTarget;

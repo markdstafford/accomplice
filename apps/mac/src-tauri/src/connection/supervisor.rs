@@ -35,9 +35,9 @@ impl Starts {
         }
     }
 
-    pub fn kickstart(&self, uid: libc::uid_t) -> StartResult {
+    pub fn run(&self, do_start: impl FnOnce() -> StartResult) -> StartResult {
         let attempt = self.begin();
-        let result = *attempt.get_or_init(|| start(&SystemLaunchctl, uid));
+        let result = *attempt.get_or_init(do_start);
         self.finish(&attempt);
         result
     }
@@ -47,6 +47,7 @@ impl Starts {
 struct Reply {
     success: bool,
     stderr: Vec<u8>,
+    stdout: Vec<u8>,
 }
 
 trait Launchctl {
@@ -76,6 +77,22 @@ fn start(launchctl: &impl Launchctl, uid: libc::uid_t) -> StartResult {
     Err(NativeError::SupervisorUnavailable)
 }
 
+pub(super) fn start_dev(uid: libc::uid_t) -> StartResult {
+    start(&SystemLaunchctl, uid)
+}
+#[cfg(target_os = "macos")]
+pub(super) fn launchctl(
+    args: &[&str],
+    deadline: Instant,
+) -> Result<(bool, Vec<u8>, Vec<u8>), NativeError> {
+    let Reply {
+        success,
+        stdout,
+        stderr,
+    } = SystemLaunchctl.call(args, deadline)?;
+    Ok((success, stdout, stderr))
+}
+
 struct SystemLaunchctl;
 
 impl Launchctl for SystemLaunchctl {
@@ -87,20 +104,21 @@ impl Launchctl for SystemLaunchctl {
             .args(args)
             .env("LC_ALL", "C")
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|_| NativeError::SupervisorUnavailable)?;
-        let stderr = child.stderr.take().expect("launchctl stderr is piped");
-        let reader = thread::spawn(move || {
-            let mut bytes = Vec::new();
-            stderr.take(4097).read_to_end(&mut bytes)?;
-            Ok::<_, std::io::Error>(if bytes.len() <= 4096 {
-                bytes
-            } else {
-                Vec::new()
+        fn collect(
+            output: impl Read + Send + 'static,
+        ) -> thread::JoinHandle<std::io::Result<Vec<u8>>> {
+            thread::spawn(move || {
+                let mut bytes = Vec::new();
+                output.take(4 * 1024 * 1024).read_to_end(&mut bytes)?;
+                Ok(bytes)
             })
-        });
+        }
+        let stdout = collect(child.stdout.take().expect("launchctl stdout is piped"));
+        let stderr = collect(child.stderr.take().expect("launchctl stderr is piped"));
         let result = loop {
             let remaining = deadline.saturating_duration_since(Instant::now());
             if remaining.is_zero() {
@@ -117,12 +135,18 @@ impl Launchctl for SystemLaunchctl {
             let _ = child.kill();
             let _ = child.wait();
         }
-        let stderr = reader.join();
+        fn collected(
+            reader: thread::JoinHandle<std::io::Result<Vec<u8>>>,
+        ) -> Result<Vec<u8>, NativeError> {
+            reader
+                .join()
+                .map_err(|_| NativeError::SupervisorUnavailable)?
+                .map_err(|_| NativeError::SupervisorUnavailable)
+        }
         Ok(Reply {
             success: result?,
-            stderr: stderr
-                .map_err(|_| NativeError::SupervisorUnavailable)?
-                .map_err(|_| NativeError::SupervisorUnavailable)?,
+            stderr: collected(stderr)?,
+            stdout: collected(stdout)?,
         })
     }
 }
@@ -147,6 +171,7 @@ mod tests {
         Ok(Reply {
             success,
             stderr: stderr.as_bytes().to_vec(),
+            stdout: Vec::new(),
         })
     }
 

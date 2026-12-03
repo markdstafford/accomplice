@@ -11,7 +11,22 @@ type Events = {
   'open-shortcuts': null;
 };
 
+export type BackgroundStatus =
+  | 'development'
+  | 'needs-registration'
+  | 'enabled'
+  | 'approval-required'
+  | 'maintenance-hold'
+  | 'removal-pending'
+  | 'removed'
+  | 'setup-pending';
+
 export interface NativeClient {
+  backgroundStatus?(): Promise<BackgroundStatus>;
+  removeBackgroundService?(): Promise<void>;
+  setupBackgroundService?(): Promise<void>;
+  openLoginItems?(): Promise<void>;
+  copyStartCommand?(): Promise<void>;
   connectionInfo(): Promise<ConnectionInfo>;
   startService(): Promise<void>;
   openSlackSetup?(): Promise<void>;
@@ -48,6 +63,21 @@ function tauri(): Tauri {
 let hintQueue = Promise.resolve();
 
 export const nativeClient: NativeClient = {
+  async backgroundStatus() {
+    return tauri().core.invoke('background_status');
+  },
+  async removeBackgroundService() {
+    await tauri().core.invoke('remove_background_service');
+  },
+  async setupBackgroundService() {
+    await tauri().core.invoke('setup_background_service');
+  },
+  async openLoginItems() {
+    await tauri().core.invoke('open_login_items');
+  },
+  async copyStartCommand() {
+    await tauri().core.invoke('copy_start_command');
+  },
   async connectionInfo() {
     return tauri().core.invoke('connection_info');
   },

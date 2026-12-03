@@ -101,7 +101,7 @@ fn read_installed_port(value: &plist::Value) -> Result<u16, NativeError> {
 }
 
 // Match the installer's os.userInfo().homedir, not an overridden HOME.
-fn account_home(uid: libc::uid_t) -> Result<PathBuf, NativeError> {
+pub(super) fn account_home(uid: libc::uid_t) -> Result<PathBuf, NativeError> {
     let mut result = ptr::null_mut();
     let mut record = MaybeUninit::<libc::passwd>::uninit();
     let mut buffer = [0u8; 16_384];

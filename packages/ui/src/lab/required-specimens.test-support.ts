@@ -87,6 +87,7 @@ export const requiredSpecimens = [
   'undo-next',
   'state-empty',
   'state-error',
+  'state-error-two-actions',
   'skeleton-row',
   'skeleton-preview',
   'keys-key',

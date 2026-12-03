@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.accomplice.service.installed</string>
+  <key>AssociatedBundleIdentifiers</key>
+  <array><string>com.accomplice.mac</string></array>
+  <key>BundleProgram</key>
+  <string>Contents/Resources/service/bin/node</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>node</string>
+    <string>--input-type=module</string>
+    <string>--no-global-search-paths</string>
+    <string>--eval</string>
+    <string>import { dirname, resolve } from 'node:path'; import { pathToFileURL } from 'node:url'; await import(pathToFileURL(resolve(dirname(process.execPath), '../app/dist/installed.js')).href);</string>
+  </array>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>NODE_OPTIONS</key><string></string>
+    <key>NODE_PATH</key><string></string>
+    <key>ACCOMPLICE_LOG_LEVEL</key><string>info</string>
+  </dict>
+  <key>LimitLoadToSessionType</key>
+  <string>Aqua</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict><key>SuccessfulExit</key><false/></dict>
+  <key>Umask</key>
+  <integer>63</integer>
+</dict>
+</plist>

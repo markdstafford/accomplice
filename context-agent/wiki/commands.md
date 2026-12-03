@@ -32,12 +32,23 @@ runs boundary checks even if Nx did not select the tool. Main CI runs the full c
 set. Common CI runs migration generation before affected selection, even for higher-layer
 schema changes. The macOS job shares the comparison. On pull requests it runs the store and
 service backend tests (including `plutil -lint` and service integration) only when Nx selects
-`@accomplice/service`; on main it always runs them. It skips Rust setup unless Nx selects the
-Mac project. `.github/workflows/ci.yml` is an Nx shared input, so a workflow edit selects
-every project and runs every check. The initial push with no previous main
-commit runs Rust checks directly.
+`@accomplice/service`; on main it always runs them. Rust setup runs when Nx selects native
+Mac checks or the packaged smoke is selected. A workflow edit is an Nx shared input and
+selects every project. The initial push with no previous main commit runs Rust checks directly.
 
-The macOS job runs on `vars.MACOS_RUNNER`, or `macos-latest` when that repository
+Packaging does not run on pushes to main, which would repeat the PR's run. It runs
+nightly (10:00 UTC) and on manual dispatch, where CI checks everything as on a bootstrap
+push, to catch drift such as a new runner image. On PRs its own changed-file filter
+(`tools/mac/package-selected.mjs`) selects packaging tools, the native Mac project,
+native sources and dependency manifests, raw migrations, the toolchain and lockfiles,
+or the workflow itself; ordinary product-only changes skip it. Hosted Rust checks
+and packaging share Cargo registry and target caches. The package lane also caches
+the Cargo Tauri CLI binary by pinned version and architecture. Budget roughly 2–4
+added minutes for a warm packaging run and 5–10 more on a cold Tauri CLI cache
+miss; these are estimates pending a hosted run. Unrelated PRs pay only for the
+changed-file check, not the build or disk-image smoke.
+
+The macOS job runs on `vars.MACOS_RUNNER`, or `macos-15` (arm64) when that repository
 variable is unset. GitHub's macOS arm64 runners were short on 2026-12-01: three jobs were
 cancelled unassigned after 15 minutes and others ran 2.3 times slower. To use a registered
 Mac, start its runner (`~/actions-runner/run.sh`) and run
@@ -220,6 +231,14 @@ native release and verify ⌘⇧D does nothing. `@accomplice/mac:test` checks th
 web assets in both build modes; this does not replace the native smoke checks. Test the real font
 files in the WebView.
 
+
+## Installed Mac distribution
+
+Use `pnpm nx run service:bundle` for the unsigned arm64 service stage and
+`pnpm nx run mac:package` for the installed app's disk image. These are separate
+from the unsigned development bundle below. See
+[installed Mac](installed-mac.md) for the current macOS compatibility gate, signing,
+maintenance, and removal instructions.
 
 ## Native (macOS only)
 

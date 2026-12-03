@@ -1,0 +1,615 @@
+use std::{
+    ffi::OsString,
+    thread,
+    time::{Duration, Instant},
+};
+
+use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+use objc2_foundation::NSString;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    intent::{Account, Control, Intent},
+    keychain,
+    supervisor::launchctl,
+    NativeError,
+};
+use crate::local_service_settings::{DEFAULT_PORT, DEV_AGENT_LABEL, LOOPBACK};
+
+const LABEL: &str = "com.accomplice.service.installed";
+const PLIST: &str = "com.accomplice.service.installed.plist";
+const LAUNCHCTL_BUDGET: Duration = Duration::from_secs(3);
+const STOP_BUDGET: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Lifecycle {
+    Development,
+    NeedsRegistration,
+    Enabled,
+    ApprovalRequired,
+    MaintenanceHold,
+    RemovalPending,
+    Removed,
+    SetupPending,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Registration {
+    Absent,
+    Enabled,
+    RequiresApproval,
+    NotFound,
+}
+
+struct Agent {
+    uid: libc::uid_t,
+}
+
+impl Agent {
+    fn call_sm<T>(action: impl FnOnce(&AnyObject) -> T) -> Result<T, NativeError> {
+        objc2::rc::autoreleasepool(|_| {
+            // Availability is enforced by the app's macOS deployment target.
+            // The plist is a constant in the same signed app.
+            let name = NSString::from_str(PLIST);
+            let service: Option<Retained<AnyObject>> =
+                unsafe { msg_send![class!(SMAppService), agentServiceWithPlistName: &*name] };
+            let service = service.ok_or(NativeError::RegistrationFailed)?;
+            Ok(action(&service))
+        })
+    }
+
+    fn registration(&self) -> Result<Registration, NativeError> {
+        let status: isize = Self::call_sm(|service| unsafe { msg_send![service, status] })?;
+        match status {
+            0 => Ok(Registration::Absent),
+            1 => Ok(Registration::Enabled),
+            2 => Ok(Registration::RequiresApproval),
+            3 => Ok(Registration::NotFound),
+            _ => Err(NativeError::RegistrationFailed),
+        }
+    }
+
+    fn change_registration(&self, register: bool) -> Result<(), NativeError> {
+        let ok: bool = Self::call_sm(|service| unsafe {
+            if register {
+                msg_send![service, registerAndReturnError: std::ptr::null_mut::<*mut AnyObject>()]
+            } else {
+                msg_send![service, unregisterAndReturnError: std::ptr::null_mut::<*mut AnyObject>()]
+            }
+        })?;
+        if ok {
+            Ok(())
+        } else {
+            Err(NativeError::RegistrationFailed)
+        }
+    }
+
+    fn domain(&self) -> String {
+        format!("gui/{}", self.uid)
+    }
+
+    fn target(&self, label: &str) -> String {
+        format!("{}/{label}", self.domain())
+    }
+
+    fn register_if_absent(&self) -> Result<(), NativeError> {
+        if self.registration()? == Registration::Absent {
+            let requested = self.change_registration(true);
+            if !matches!(
+                self.registration()?,
+                Registration::Enabled | Registration::RequiresApproval
+            ) {
+                return requested.and(Err(NativeError::RegistrationFailed));
+            }
+        }
+        Ok(())
+    }
+
+    fn own_domain(&self) -> Result<(), NativeError> {
+        let (ok, _, _) = launchctl(
+            &["print", &self.domain()],
+            Instant::now() + LAUNCHCTL_BUDGET,
+        )?;
+        if ok {
+            Ok(())
+        } else {
+            Err(NativeError::InvalidAccount)
+        }
+    }
+
+    fn job(&self, label: &str, deadline: Instant) -> Result<Job, NativeError> {
+        let (ok, out, error) = launchctl(&["print", &self.target(label)], deadline)?;
+        if ok {
+            inspect_job(&out)
+        } else {
+            let missing = format!("Could not find service \"{label}\" in domain");
+            if String::from_utf8_lossy(&error)
+                .lines()
+                .any(|line| line.starts_with(&missing))
+                && launchctl(&["print", &self.domain()], deadline)?.0
+            {
+                Ok(Job::Unloaded)
+            } else {
+                Err(NativeError::SupervisorUnavailable)
+            }
+        }
+    }
+
+    fn no_dev_agent(&self) -> Result<(), NativeError> {
+        if self.job(DEV_AGENT_LABEL, Instant::now() + LAUNCHCTL_BUDGET)? != Job::Unloaded {
+            return Err(NativeError::DevAgentPresent);
+        }
+        Ok(())
+    }
+
+    fn start(&self) -> Result<(), NativeError> {
+        match self.registration()? {
+            Registration::Enabled => {
+                let (ok, _, _) = launchctl(
+                    &["kickstart", &self.target(LABEL)],
+                    Instant::now() + LAUNCHCTL_BUDGET,
+                )?;
+                if ok {
+                    Ok(())
+                } else {
+                    Err(NativeError::SupervisorUnavailable)
+                }
+            }
+            Registration::RequiresApproval => Err(NativeError::ApprovalRequired),
+            _ => Err(NativeError::RegistrationFailed),
+        }
+    }
+
+    fn stop_for_replacement(&self) -> Result<(), NativeError> {
+        let deadline = Instant::now() + STOP_BUDGET;
+        if self.job(LABEL, deadline)? == Job::Running {
+            // A nonzero kill is possible if the job exits between print and kill.
+            // Verified stop, not the signal command's exit status, decides success.
+            let _ = launchctl(&["kill", "SIGTERM", &self.target(LABEL)], deadline)?;
+        }
+        self.wait_for_job(deadline, |job| matches!(job, Job::Stopped | Job::Unloaded))
+    }
+
+    fn wait_for_job(
+        &self,
+        deadline: Instant,
+        done: impl Fn(Job) -> bool,
+    ) -> Result<(), NativeError> {
+        loop {
+            if done(self.job(LABEL, deadline.min(Instant::now() + LAUNCHCTL_BUDGET))?) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(NativeError::SupervisorDeadline);
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+#[link(name = "ServiceManagement", kind = "framework")]
+extern "C" {}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Job {
+    Unloaded,
+    Stopped,
+    Running,
+    Transitioning,
+}
+
+fn inspect_job(out: &[u8]) -> Result<Job, NativeError> {
+    let text = String::from_utf8_lossy(out);
+    // Only top-level fields, not nested dictionaries or environment strings.
+    let field = |key: &str| {
+        text.lines()
+            .filter_map(|line| {
+                let line = line.strip_prefix('\t')?;
+                line.strip_prefix(key)
+            })
+            .next()
+    };
+    if field("pid = ").is_some() {
+        return Ok(Job::Running);
+    }
+    match field("state = ") {
+        Some("not running" | "waiting") => Ok(Job::Stopped),
+        Some(_) => Ok(Job::Transitioning),
+        None => Err(NativeError::SupervisorUnavailable),
+    }
+}
+
+fn view(intent: Intent) -> Option<Lifecycle> {
+    match intent {
+        Intent::Enabled => None,
+        Intent::MaintenanceHold => Some(Lifecycle::MaintenanceHold),
+        Intent::RemovalPending => Some(Lifecycle::RemovalPending),
+        Intent::Removed => Some(Lifecycle::Removed),
+        Intent::SetupPending => Some(Lifecycle::SetupPending),
+    }
+}
+
+pub fn status() -> Result<Lifecycle, NativeError> {
+    let account = Account::current()?;
+    if let Some(off) = view(account.read()?) {
+        return Ok(off);
+    }
+    let agent = Agent { uid: account.uid };
+    // Check before an HTTP probe can mistake a ready dev agent for this job.
+    agent.no_dev_agent()?;
+    match agent.registration()? {
+        Registration::RequiresApproval => Ok(Lifecycle::ApprovalRequired),
+        Registration::NotFound => Err(NativeError::RegistrationFailed),
+        Registration::Absent => Ok(Lifecycle::NeedsRegistration),
+        Registration::Enabled => Ok(Lifecycle::Enabled),
+    }
+}
+
+fn require_enabled(control: &Control<'_>) -> Result<(), NativeError> {
+    if control.read()? == Intent::Enabled {
+        Ok(())
+    } else {
+        Err(NativeError::BackgroundServiceOff)
+    }
+}
+
+pub fn start() -> Result<(), NativeError> {
+    let account = Account::current()?;
+    let control = account.lock()?;
+    require_enabled(&control)?;
+    let agent = Agent { uid: account.uid };
+    agent.no_dev_agent()?;
+    agent.register_if_absent()?;
+    agent.start()
+}
+
+pub fn remove() -> Result<(), NativeError> {
+    let account = Account::current()?;
+    let control = account.lock()?;
+    let agent = Agent { uid: account.uid };
+    agent.own_domain()?;
+    remove_control(
+        &control,
+        || agent.registration(),
+        || agent.change_registration(false),
+        || agent.wait_for_job(Instant::now() + STOP_BUDGET, |job| job == Job::Unloaded),
+    )
+}
+
+fn remove_control(
+    control: &Control<'_>,
+    registration: impl Fn() -> Result<Registration, NativeError>,
+    unregister: impl FnOnce() -> Result<(), NativeError>,
+    verify_unloaded: impl FnOnce() -> Result<(), NativeError>,
+) -> Result<(), NativeError> {
+    if control.read()? == Intent::MaintenanceHold {
+        return Err(NativeError::BackgroundServiceOff);
+    }
+    control.write(Intent::RemovalPending)?;
+    match registration()? {
+        Registration::Absent => {}
+        Registration::Enabled | Registration::RequiresApproval => unregister()?,
+        Registration::NotFound => return Err(NativeError::RegistrationFailed),
+    }
+    verify_unloaded()?;
+    if registration()? != Registration::Absent {
+        return Err(NativeError::RegistrationFailed);
+    }
+    control.write(Intent::Removed)
+}
+
+pub fn setup() -> Result<(), NativeError> {
+    let account = Account::current()?;
+    let control = account.lock()?;
+    let agent = Agent { uid: account.uid };
+    agent.own_domain()?;
+    setup_control(
+        &control,
+        || {
+            agent.no_dev_agent()?;
+            agent.register_if_absent()?;
+            agent.registration()
+        },
+        || agent.start(),
+    )
+}
+
+fn setup_control(
+    control: &Control<'_>,
+    reconcile: impl FnOnce() -> Result<Registration, NativeError>,
+    start: impl FnOnce() -> Result<(), NativeError>,
+) -> Result<(), NativeError> {
+    if !matches!(control.read()?, Intent::Removed | Intent::SetupPending) {
+        return Err(NativeError::BackgroundServiceOff);
+    }
+    control.write(Intent::SetupPending)?;
+    let registration = reconcile()?;
+    if !matches!(
+        registration,
+        Registration::Enabled | Registration::RequiresApproval
+    ) {
+        return Err(NativeError::RegistrationFailed);
+    }
+    control.write(Intent::Enabled)?;
+    if registration == Registration::Enabled {
+        start()?;
+    }
+    Ok(())
+}
+
+pub fn origin() -> String {
+    format!("http://{LOOPBACK}:{DEFAULT_PORT}")
+}
+
+pub fn cli(args: &[OsString]) -> Option<Result<(), NativeError>> {
+    if args.first().and_then(|arg| arg.to_str()) != Some("background-service") {
+        return None;
+    }
+    if !cfg!(feature = "installed") || args.len() != 2 {
+        return Some(Err(NativeError::InvalidMaintenanceCommand));
+    }
+    Some(match args[1].to_str() {
+        Some("stop-for-replacement") => maintain(false),
+        Some("start-after-replacement") => maintain(true),
+        _ => Err(NativeError::InvalidMaintenanceCommand),
+    })
+}
+
+fn maintain(resume: bool) -> Result<(), NativeError> {
+    let account = Account::current()?;
+    let control = account.lock()?;
+    let agent = Agent { uid: account.uid };
+    agent.own_domain()?;
+    maintenance_control(
+        &control,
+        resume,
+        agent.registration()?,
+        || {
+            if resume {
+                agent.no_dev_agent()?;
+            }
+            Ok(())
+        },
+        || {
+            if resume {
+                agent.start()
+            } else {
+                agent.stop_for_replacement()
+            }
+        },
+    )?;
+    if resume {
+        // Let status reads and other operations proceed while this command
+        // waits for readiness. No subsequent supervisor mutation is made.
+        drop(control);
+        tauri::async_runtime::block_on(wait_for_ready(&account))?;
+    }
+    Ok(())
+}
+
+fn maintenance_control(
+    control: &Control<'_>,
+    resume: bool,
+    registration: Registration,
+    preflight: impl FnOnce() -> Result<(), NativeError>,
+    issue: impl FnOnce() -> Result<(), NativeError>,
+) -> Result<(), NativeError> {
+    let intent = control.read()?;
+    if registration != Registration::Enabled {
+        return Err(NativeError::RegistrationFailed);
+    }
+    let next = match (resume, intent) {
+        (false, Intent::Enabled | Intent::MaintenanceHold) => Intent::MaintenanceHold,
+        (true, Intent::MaintenanceHold) => Intent::Enabled,
+        _ => return Err(NativeError::BackgroundServiceOff),
+    };
+    preflight()?;
+    control.write(next)?;
+    issue()
+}
+
+async fn wait_for_ready(account: &Account) -> Result<(), NativeError> {
+    #[derive(Deserialize)]
+    struct Health {
+        status: String,
+        database: String,
+    }
+    let client = tauri_plugin_http::reqwest::Client::builder()
+        .no_proxy()
+        .redirect(tauri_plugin_http::reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(1))
+        .build()
+        .map_err(|_| NativeError::Internal)?;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let url = format!("{}/health", origin());
+    loop {
+        if account.read()? != Intent::Enabled {
+            return Err(NativeError::BackgroundServiceOff);
+        }
+        if let Some(secret) = keychain::local_access_secret()? {
+            if let Ok(response) = client.get(&url).bearer_auth(secret).send().await {
+                if response.status().is_success() {
+                    if let Ok(body) = response.text().await {
+                        if let Ok(health) = serde_json::from_str::<Health>(&body) {
+                            if health.status == "ready"
+                                && health.database == "ok"
+                                && account.read()? == Intent::Enabled
+                            {
+                                return Ok(());
+                            }
+                        }
+                    }
+                } else if response.status() == 401 || response.status() == 403 {
+                    return Err(NativeError::InvalidCredential);
+                }
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(NativeError::ReadinessDeadline);
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn verifies_launchd_transition_and_ignores_nested_pid_fields() {
+        assert_eq!(
+            inspect_job(b"\tstate = running\n\tpid = 24601\n"),
+            Ok(Job::Running)
+        );
+        assert_eq!(
+            inspect_job(b"\tstate = not running\n\t\tpid = 24601\n"),
+            Ok(Job::Stopped)
+        );
+        assert_eq!(
+            inspect_job(b"\tstate = spawn scheduled\n"),
+            Ok(Job::Transitioning)
+        );
+        assert_eq!(inspect_job(b""), Err(NativeError::SupervisorUnavailable));
+    }
+
+    fn account_test(run: impl FnOnce(&Account, &Control<'_>)) {
+        let name = format!(
+            "accomplice-lifecycle-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let folder = std::env::temp_dir().join(name);
+        let account = Account::fixture(folder.clone());
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(folder);
+        let control = account.lock().unwrap();
+        run(&account, &control);
+    }
+
+    #[test]
+    fn off_intent_precedes_removal_and_success_requires_unload_and_absence() {
+        account_test(|account, control| {
+            let status = std::cell::Cell::new(Registration::Enabled);
+            assert_eq!(
+                remove_control(
+                    control,
+                    || Ok(status.get()),
+                    || {
+                        assert_eq!(account.read(), Ok(Intent::RemovalPending));
+                        status.set(Registration::Absent);
+                        Ok(())
+                    },
+                    || Err(NativeError::SupervisorDeadline)
+                ),
+                Err(NativeError::SupervisorDeadline)
+            );
+            assert_eq!(account.read(), Ok(Intent::RemovalPending));
+            assert!(require_enabled(control).is_err());
+            remove_control(
+                control,
+                || Ok(status.get()),
+                || panic!("already unregistered"),
+                || Ok(()),
+            )
+            .unwrap();
+            assert_eq!(account.read(), Ok(Intent::Removed));
+        });
+    }
+
+    #[test]
+    fn failed_setup_remains_off_until_explicit_retry_and_approval_waits() {
+        account_test(|account, control| {
+            control.write(Intent::Removed).unwrap();
+            assert_eq!(
+                setup_control(
+                    control,
+                    || {
+                        assert_eq!(account.read(), Ok(Intent::SetupPending));
+                        Err(NativeError::RegistrationFailed)
+                    },
+                    || panic!("registration failed")
+                ),
+                Err(NativeError::RegistrationFailed)
+            );
+            assert_eq!(account.read(), Ok(Intent::SetupPending));
+            assert!(require_enabled(control).is_err());
+            setup_control(
+                control,
+                || Ok(Registration::RequiresApproval),
+                || panic!("approval required"),
+            )
+            .unwrap();
+            assert_eq!(account.read(), Ok(Intent::Enabled));
+        });
+    }
+
+    #[test]
+    fn maintenance_keeps_a_failed_stop_held_and_cannot_clear_an_opt_out() {
+        account_test(|account, control| {
+            assert_eq!(
+                maintenance_control(
+                    control,
+                    false,
+                    Registration::Enabled,
+                    || Ok(()),
+                    || {
+                        assert_eq!(account.read(), Ok(Intent::MaintenanceHold));
+                        Err(NativeError::SupervisorDeadline)
+                    }
+                ),
+                Err(NativeError::SupervisorDeadline)
+            );
+            assert!(require_enabled(control).is_err());
+            assert_eq!(
+                maintenance_control(
+                    control,
+                    true,
+                    Registration::Absent,
+                    || Ok(()),
+                    || panic!("missing registration")
+                ),
+                Err(NativeError::RegistrationFailed)
+            );
+            assert_eq!(account.read(), Ok(Intent::MaintenanceHold));
+            maintenance_control(
+                control,
+                true,
+                Registration::Enabled,
+                || Ok(()),
+                || {
+                    assert_eq!(account.read(), Ok(Intent::Enabled));
+                    Ok(())
+                },
+            )
+            .unwrap();
+            for intent in [
+                Intent::RemovalPending,
+                Intent::Removed,
+                Intent::SetupPending,
+            ] {
+                control.write(intent).unwrap();
+                for resume in [false, true] {
+                    assert_eq!(
+                        maintenance_control(
+                            control,
+                            resume,
+                            Registration::Enabled,
+                            || panic!("off intent"),
+                            || panic!("off intent")
+                        ),
+                        Err(NativeError::BackgroundServiceOff)
+                    );
+                    assert_eq!(account.read(), Ok(intent));
+                }
+            }
+        });
+    }
+}

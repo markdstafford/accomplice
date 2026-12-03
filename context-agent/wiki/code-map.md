@@ -26,10 +26,10 @@
 | `packages/attention` | `@accomplice/attention` | `scope:service`, `layer:concept`, `concept:attention` | Personal conversation asks, attention and importance policy, why, and To do. |
 | `packages/views` | `@accomplice/views` | `scope:service`, `layer:concept`, `concept:views` | View definitions and results. |
 | `tools/boundary-check` | `boundary-check` | `type:tool` | Non-shipping lint policy conformance tests. |
-| `tools/service` | `service` | `type:tool` | Forwards the development launch-agent Nx targets. |
+| `tools/service` | `service` | `type:tool` | Development launch-agent targets and unsigned arm64 service bundle. |
 | `tools/embeddings` | `embeddings` | `type:tool` | Uncached Experiment 9 local gate. |
 | `tools/conversations` | `conversations` | `type:tool` | Uncached offline grouping comparison and opt-in stopped-service dispatch. |
-| `tools/mac` | `mac` | `type:tool` | Short aliases for the scoped Mac dev and bundle targets. |
+| `tools/mac` | `mac` | `type:tool` | Mac dev and bundle aliases, installed packaging and CI smoke. |
 
 Nx discovers the two apps as applications. Nx 24.1.0 also adds `npm:private` to nodes backed
 by private workspace manifests. This is inferred package metadata, not a configured boundary tag.
@@ -58,6 +58,22 @@ by private workspace manifests. This is inferred package metadata, not a configu
   crash/restart producers and downstream jobs. `properties-crash.int.test.ts`
   uses the emitted worker in a child process and waits for post-commit readiness before SIGKILL;
   it does not use HTTP or add operations to the writer protocol.
+- Installed Mac: `tools/mac/bundle-service.mjs` stages the runtime closure for
+  `service:bundle`, with the sibling sqlite-vec loadable and llama release metadata
+  required by the relocated loaders. `tools/mac/native-payload.mjs` audits symlinks, Mach-O minimums
+  and loader bindings. `tools/mac/package.mjs` builds and signs the Tauri `installed`
+  feature for `mac:package` and verifies the finished DMG. CI runs
+  `tools/mac/ci-package.sh` and `smoke-service.mjs` against the relocated app. See
+  [installed Mac](installed-mac.md) for the explicit native minimum gate and owner checks.
+- `tools/mac/package-selected.mjs` scopes the packaged smoke to packaging inputs on PRs.
+  CI always selects it on main and uses a temporary Keychain and job-owned mount directory.
+- `apps/mac/src-tauri/LaunchAgents/com.accomplice.service.installed.plist` starts
+  `Contents/Resources/service/bin/node` and the fixed `app/dist/installed.js` entry.
+  `connection/installed.rs` owns SMAppService registration, removal, setup and
+  maintenance CLI; `connection/intent.rs` owns the account control lock and v1 record.
+  `apps/service/src/background-intent.ts` checks the same record at installed boot only;
+  development ignores the intent but shares the account lock. `apps/mac/src/connection/controller.ts` handles the native lifecycle
+  before HTTP, and `settings/background-service.tsx` provides the offline controls.
 - `apps/service/src/launch-agent/` renders and registers the development job. The separate GUI
   test runs only when enabled in a disposable login account.
 - `tools/local-service-settings.json` is the source for the generated TypeScript and Rust

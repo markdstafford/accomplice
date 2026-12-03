@@ -3078,10 +3078,20 @@
     "/v1/ai/embeddings/status": {
       "get": {
         "operationId": "getAiEmbeddingsStatus",
-        "parameters": [],
+        "parameters": [
+          {
+            "name": "detail",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "const": "progress"
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Operation reply",
+            "description": "Omit detail for the legacy status. Select detail=progress for rate and detailed low disk status.",
             "content": {
               "application/json": {
                 "schema": {
@@ -16188,50 +16198,182 @@
         ]
       },
       "getAiEmbeddingsStatus_200": {
-        "type": "object",
-        "properties": {
-          "download": {
+        "anyOf": [
+          {
             "type": "object",
             "properties": {
-              "state": {
-                "type": "string",
-                "enum": [
-                  "not-started",
-                  "downloading",
-                  "verifying",
-                  "verified",
-                  "retrying",
-                  "failed"
-                ]
-              },
-              "bytesReceived": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              },
-              "totalBytes": {
-                "anyOf": [
-                  {
+              "download": {
+                "type": "object",
+                "properties": {
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "not-started",
+                      "downloading",
+                      "verifying",
+                      "verified",
+                      "retrying",
+                      "failed"
+                    ]
+                  },
+                  "bytesReceived": {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "totalBytes": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "reason": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "enum": [
+                          "transport",
+                          "checksum-mismatch",
+                          "runtime-unavailable",
+                          "dimension-mismatch",
+                          "storage"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "state",
+                  "bytesReceived",
+                  "totalBytes",
+                  "reason"
+                ],
+                "additionalProperties": false
+              },
+              "serving": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "spaceId": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                      },
+                      "profileId": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                      },
+                      "model": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "available": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "spaceId",
+                      "profileId",
+                      "model",
+                      "available"
+                    ],
+                    "additionalProperties": false
                   },
                   {
                     "type": "null"
                   }
                 ]
               },
-              "reason": {
+              "pendingReason": {
                 "anyOf": [
                   {
                     "type": "string",
                     "enum": [
-                      "transport",
-                      "checksum-mismatch",
-                      "runtime-unavailable",
-                      "dimension-mismatch",
-                      "storage"
+                      "no-serving-space",
+                      "serving-profile-unavailable"
                     ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "rebuild": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "spaceId": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                      },
+                      "profileId": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                      },
+                      "model": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "phase": {
+                        "type": "string",
+                        "enum": [
+                          "enumerating",
+                          "reconciling",
+                          "catching-up"
+                        ]
+                      },
+                      "covered": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "remaining": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "throughPosition": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "spaceId",
+                      "profileId",
+                      "model",
+                      "phase",
+                      "covered",
+                      "remaining",
+                      "throughPosition"
+                    ],
+                    "additionalProperties": false
                   },
                   {
                     "type": "null"
@@ -16240,94 +16382,36 @@
               }
             },
             "required": [
-              "state",
-              "bytesReceived",
-              "totalBytes",
-              "reason"
+              "download",
+              "serving",
+              "pendingReason",
+              "rebuild"
             ],
             "additionalProperties": false
           },
-          "serving": {
-            "anyOf": [
-              {
+          {
+            "type": "object",
+            "properties": {
+              "download": {
                 "type": "object",
                 "properties": {
-                  "spaceId": {
-                    "type": "string",
-                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
-                  },
-                  "profileId": {
-                    "type": "string",
-                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
-                  },
-                  "model": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 256
-                  },
-                  "available": {
-                    "type": "boolean"
-                  }
-                },
-                "required": [
-                  "spaceId",
-                  "profileId",
-                  "model",
-                  "available"
-                ],
-                "additionalProperties": false
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "pendingReason": {
-            "anyOf": [
-              {
-                "type": "string",
-                "enum": [
-                  "no-serving-space",
-                  "serving-profile-unavailable"
-                ]
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "rebuild": {
-            "anyOf": [
-              {
-                "type": "object",
-                "properties": {
-                  "spaceId": {
-                    "type": "string",
-                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
-                  },
-                  "profileId": {
-                    "type": "string",
-                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
-                  },
-                  "model": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 256
-                  },
-                  "phase": {
+                  "state": {
                     "type": "string",
                     "enum": [
-                      "enumerating",
-                      "reconciling",
-                      "catching-up"
+                      "not-started",
+                      "downloading",
+                      "verifying",
+                      "verified",
+                      "retrying",
+                      "failed"
                     ]
                   },
-                  "covered": {
+                  "bytesReceived": {
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
                   },
-                  "remaining": {
+                  "totalBytes": {
                     "anyOf": [
                       {
                         "type": "integer",
@@ -16339,12 +16423,36 @@
                       }
                     ]
                   },
-                  "throughPosition": {
+                  "reason": {
                     "anyOf": [
                       {
-                        "type": "integer",
-                        "minimum": 0,
-                        "maximum": 9007199254740991
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "enum": [
+                              "transport",
+                              "checksum-mismatch",
+                              "runtime-unavailable",
+                              "dimension-mismatch",
+                              "storage"
+                            ]
+                          },
+                          {
+                            "type": "string",
+                            "const": "insufficient-space"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "bytesPerSecond": {
+                    "anyOf": [
+                      {
+                        "type": "number",
+                        "minimum": 0
                       },
                       {
                         "type": "null"
@@ -16353,29 +16461,145 @@
                   }
                 },
                 "required": [
-                  "spaceId",
-                  "profileId",
-                  "model",
-                  "phase",
-                  "covered",
-                  "remaining",
-                  "throughPosition"
+                  "state",
+                  "bytesReceived",
+                  "totalBytes",
+                  "reason",
+                  "bytesPerSecond"
                 ],
                 "additionalProperties": false
               },
-              {
-                "type": "null"
+              "serving": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "spaceId": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                      },
+                      "profileId": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                      },
+                      "model": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "available": {
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "spaceId",
+                      "profileId",
+                      "model",
+                      "available"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "pendingReason": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "no-serving-space",
+                      "serving-profile-unavailable"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "rebuild": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "spaceId": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                      },
+                      "profileId": {
+                        "type": "string",
+                        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+                      },
+                      "model": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 256
+                      },
+                      "phase": {
+                        "type": "string",
+                        "enum": [
+                          "enumerating",
+                          "reconciling",
+                          "catching-up"
+                        ]
+                      },
+                      "covered": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "remaining": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "throughPosition": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "spaceId",
+                      "profileId",
+                      "model",
+                      "phase",
+                      "covered",
+                      "remaining",
+                      "throughPosition"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
-            ]
+            },
+            "required": [
+              "download",
+              "serving",
+              "pendingReason",
+              "rebuild"
+            ],
+            "additionalProperties": false
           }
-        },
-        "required": [
-          "download",
-          "serving",
-          "pendingReason",
-          "rebuild"
-        ],
-        "additionalProperties": false
+        ]
       },
       "getAiEmbeddingsStatus_403_error": {
         "type": "object",

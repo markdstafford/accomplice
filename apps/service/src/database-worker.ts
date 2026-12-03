@@ -20,7 +20,6 @@ import {
   ConversationUnavailable,
   conversationOutputBudget,
 } from '@accomplice/conversations';
-import { syntheticParticipantDirectory } from './participant-fixture.js';
 import { Participants } from '@accomplice/participants';
 import { performParticipantAction } from './participant-http.js';
 import { errorReply } from './actions.js';
@@ -46,7 +45,6 @@ import {
 } from '@accomplice/sources';
 import { AiDispatchWriter, AiJobs } from './ai-jobs.js';
 import { AiWorkerPort } from './ai-worker-port.js';
-import { registerAiFixture } from './ai-fixture.js';
 import { AiWriter } from './ai-writer.js';
 import { SourceWriter } from './sources/writer.js';
 import { activateSecret, performAction } from './actions.js';
@@ -68,7 +66,6 @@ import type {
   Response,
 } from './database-protocol.js';
 import { composeNamespaces } from './namespaces.js';
-import { registerPropertyFixture } from './job-fixture.js';
 
 const port = parentPort;
 if (!port) throw new Error('Database worker requires a parent');
@@ -77,7 +74,7 @@ function send(message: Response): void {
   port!.postMessage(message);
 }
 
-function start({
+async function start({
   filename,
   composition,
   jobFixture,
@@ -92,7 +89,7 @@ function start({
   syntheticParticipantDirectory: directoryFixture,
   conversationFixture,
   conversationFixtureClock: enableFixtureClock,
-}: DatabaseStartup): void {
+}: DatabaseStartup): Promise<void> {
   let database: ApplicationDatabase | undefined;
   let stage: 'registry' | 'database' | 'migration' | 'recovery' = 'registry';
   try {
@@ -129,6 +126,15 @@ function start({
       receiptRetentionMs,
       (tx, limit) => metadata.pruneRetiredBoots(tx, limit),
     );
+    const jobFixtures = jobFixture
+      ? await import('./job-fixture.js')
+      : undefined;
+    if (
+      jobFixture === 'seed-pending' ||
+      jobFixture === 'seed-running' ||
+      jobFixture === 'resume'
+    )
+      jobFixtures!.registerJobFixture(db, jobs, jobFixture);
     const aiPort = new AiWorkerPort(send);
     let policyJudgments: AttentionJudgments | undefined;
     const readiness = (tx: DatabaseTransaction) =>
@@ -176,7 +182,7 @@ function start({
       },
     });
     if (jobFixture === 'seed-properties' || jobFixture === 'resume-properties')
-      registerPropertyFixture(jobs, properties, jobFixture);
+      jobFixtures!.registerPropertyFixture(jobs, properties, jobFixture);
     const config = new ConfigurationStore(db, registry);
     const shutdown = new AbortController();
     const records = new CommonRecords(db, properties, jobs);
@@ -679,7 +685,9 @@ function start({
       );
     const fixture =
       directoryFixture && composition === 'development'
-        ? syntheticParticipantDirectory()
+        ? (
+            await import('./participant-fixture.js')
+          ).syntheticParticipantDirectory()
         : undefined;
     const directory =
       session &&
@@ -764,7 +772,11 @@ function start({
       readiness,
     );
     if (jobFixture === 'seed-ai' || jobFixture === 'resume-ai')
-      registerAiFixture(jobs, calls, jobFixture === 'seed-ai');
+      (await import('./ai-fixture.js')).registerAiFixture(
+        jobs,
+        calls,
+        jobFixture === 'seed-ai',
+      );
     if (
       composition === 'development' &&
       conversationFixture === 'pause-seed-after-first-place'
@@ -1230,4 +1242,4 @@ function isSqliteFailure(error: unknown): boolean {
   );
 }
 
-start(workerData as DatabaseStartup);
+await start(workerData as DatabaseStartup);

@@ -1,3 +1,7 @@
+import {
+  aiEmbeddingsProgress,
+  projectAiEmbeddingsStatus,
+} from '@accomplice/contract';
 import { randomUUID } from 'node:crypto';
 import {
   checkProvider,
@@ -145,7 +149,14 @@ export function aiHandlers(
     listAiRoutes: () => get().read({ kind: 'routes' }),
     listAiReadiness: () => get().read({ kind: 'readiness' }),
     listAiEmbeddingSpaces: () => get().read({ kind: 'spaces' }),
-    getAiEmbeddingsStatus: () => get().read({ kind: 'embeddings-status' }),
+    async getAiEmbeddingsStatus({ query }: Input<'getAiEmbeddingsStatus'>) {
+      const reply = await get().read({ kind: 'embeddings-status' });
+      if (reply.status !== 200 || query.detail === 'progress') return reply;
+      return {
+        status: 200,
+        body: projectAiEmbeddingsStatus(aiEmbeddingsProgress.parse(reply.body)),
+      };
+    },
     getAiUsage: ({ query }: Input<'getAiUsage'>) =>
       get().read({ kind: 'usage', ...query }),
     listAiProfileRevisions: ({

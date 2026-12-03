@@ -501,3 +501,51 @@ test('a caught-up without a healthy service is still withheld until health recov
   await tick(500);
   expect(phase()).toBe('ready');
 });
+
+test.each([
+  'maintenance-hold',
+  'approval-required',
+  'removal-pending',
+  'removed',
+  'setup-pending',
+] as const)(
+  '%s does not read secrets, start the agent, or consume a readiness deadline',
+  async (phaseName) => {
+    const service = new Fixture();
+    service.native.backgroundStatus = vi.fn(async () => phaseName);
+    const { controller, phase } = setup(service);
+    await tick();
+    expect(phase()).toBe(phaseName);
+    controller.focus();
+    controller.retry();
+    await tick(attemptMs * 2);
+    expect(phase()).toBe(phaseName);
+    expect(service.start).not.toHaveBeenCalled();
+    expect(service.info).not.toHaveBeenCalled();
+    expect(service.calls).toHaveLength(0);
+  },
+);
+
+test('observing a hold cancels readiness and releasing it reconnects without relaunch', async () => {
+  const service = new Fixture();
+  let status: 'maintenance-hold' | 'enabled' = 'enabled';
+  service.native.backgroundStatus = async () => status;
+  const pending = deferred<ConnectionInfo>();
+  service.info.mockReturnValueOnce(pending.promise);
+  const { controller, phase } = setup(service);
+  await tick(300);
+  expect(phase()).toBe('waiting-for-keychain');
+  status = 'maintenance-hold';
+  controller.focus();
+  await tick(attemptMs);
+  expect(phase()).toBe('maintenance-hold');
+  pending.resolve({ baseUrl: origin, secret });
+  await tick();
+  expect(service.calls).toHaveLength(0);
+  expect(service.start).not.toHaveBeenCalled();
+  status = 'enabled';
+  await tick(2_000);
+  service.streams[0]!.send(caught(1));
+  await tick();
+  expect(phase()).toBe('ready');
+});

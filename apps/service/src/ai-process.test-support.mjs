@@ -12,7 +12,7 @@ import { ManagedSecrets } from '../dist/managed-secrets.js';
 import { readSettings } from '../dist/settings.js';
 
 process.once('message', async (init) => {
-  const { directory, bearer, fixture, trackedKeys } = init;
+  const { directory, bearer, fixture, trackedKeys, transfer } = init;
   const safe = (value) =>
     !trackedKeys.some((key) => JSON.stringify(value).includes(key));
   // Say why before exiting; the parent prints stderr when its test fails.
@@ -34,6 +34,7 @@ process.once('message', async (init) => {
     {
       filename,
       composition: 'development',
+      ...(transfer && { downloadLocalModel: true }),
       ...(fixture && { jobFixture: fixture }),
     },
     () => exit('database worker exited'),

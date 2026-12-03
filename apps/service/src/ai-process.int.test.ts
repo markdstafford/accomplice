@@ -42,21 +42,25 @@ afterEach(async () => {
 async function launch(
   fixture?: 'seed-ai' | 'resume-ai',
   guardPublisher = false,
+  transfer = false,
 ) {
   const child = fork(
     new URL('./ai-process.test-support.mjs', import.meta.url),
     {
       cwd: directory,
       execPath: process.execPath,
-      execArgv: guardPublisher
-        ? [
-            '--import',
-            new URL(
-              './publisher-network-guard.test-support.mjs',
-              import.meta.url,
-            ).href,
-          ]
-        : [],
+      execArgv:
+        guardPublisher || transfer
+          ? [
+              '--import',
+              new URL(
+                transfer
+                  ? './publisher-barrier.test-support.mjs'
+                  : './publisher-network-guard.test-support.mjs',
+                import.meta.url,
+              ).href,
+            ]
+          : [],
       env: { ...process.env, FORCE_COLOR: undefined },
       stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
     },
@@ -125,7 +129,9 @@ async function launch(
         });
     });
   }
-  expect(await send({ directory, bearer, fixture, trackedKeys })).toEqual({
+  expect(
+    await send({ directory, bearer, fixture, trackedKeys, transfer }),
+  ).toEqual({
     ready: true,
   });
   const client = createClient({
@@ -216,8 +222,66 @@ test('emitted embedding status uses common guards without contacting the publish
       })
     ).status,
   ).toBe(403);
+  const progress = await server.client.getAiEmbeddingsStatus({
+    query: { detail: 'progress' },
+  });
+  expect(progress.download).toHaveProperty('bytesPerSecond', null);
+  const legacy = await server.client.getAiEmbeddingsStatus({});
+  expect(legacy.download).not.toHaveProperty('bytesPerSecond');
+  expect(
+    (await server.raw({ url: '/v1/ai/embeddings/status?detail=unknown' }))
+      .status,
+  ).toBe(400);
+  expect(
+    (
+      await server.raw({
+        url: '/v1/ai/embeddings/status?detail=progress&detail=progress',
+      })
+    ).status,
+  ).toBe(400);
+  expect(
+    (
+      await server.raw({
+        url: '/v1/ai/embeddings/status?detail=progress',
+        headers: { authorization: '' },
+      })
+    ).status,
+  ).toBe(401);
   await server.stop();
   expect(existsSync(join(directory, 'models'))).toBe(false);
+}, 30_000);
+
+test('the emitted worker preserves authenticated core reads while writing a held model transfer', async () => {
+  const server = await launch(undefined, false, true);
+  await vi.waitFor(
+    async () => {
+      const snapshot = await server.client.getAiEmbeddingsStatus({
+        query: { detail: 'progress' },
+      });
+      expect(snapshot.download).toMatchObject({
+        state: 'downloading',
+        bytesReceived: 3,
+        reason: null,
+      });
+      expect(snapshot.serving).toBeNull();
+      expect(snapshot.pendingReason).toBe('no-serving-space');
+    },
+    { timeout: 3000 },
+  );
+  expect(await server.client.health()).toMatchObject({
+    status: 'ready',
+    database: 'ok',
+  });
+  expect(
+    (await server.raw({ url: '/health', headers: { authorization: '' } }))
+      .status,
+  ).toBe(401);
+  const routes = await server.client.listAiRoutes({});
+  expect(routes.items.find((item) => item.task === 'embedding')?.status).toBe(
+    'pending-download',
+  );
+  expect(routes.items.some((item) => item.task !== 'embedding')).toBe(true);
+  await server.stop();
 }, 30_000);
 
 const job = () =>

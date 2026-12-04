@@ -16,6 +16,8 @@ import {
   type ReceiptScopes,
 } from '@accomplice/store';
 import { actionIdentity, errorReply, type InFlightActions } from './actions.js';
+import type { FastifyReply } from 'fastify';
+import type { ProfileHttp } from './profile-http.js';
 import type { Operation } from './database-protocol.js';
 import type { ErrorCode } from '@accomplice/contract';
 
@@ -91,6 +93,7 @@ export function participantHandlers(
   actions: InFlightActions,
   conflict: (code: ErrorCode) => void,
   now: () => number,
+  profile: () => ProfileHttp,
 ) {
   const token = (id: string) => {
     const signature = createHmac('sha256', secret)
@@ -131,13 +134,40 @@ export function participantHandlers(
     );
   };
   return {
-    async listParticipants({
-      query,
-    }: {
-      query: RouteInput<'listParticipants', 'query'>;
-    }) {
+    async listParticipants(
+      {
+        query,
+      }: {
+        query: RouteInput<'listParticipants', 'query'>;
+      },
+      reply: FastifyReply,
+    ) {
       const after = parseCursor(query.after);
       if (after === null) return errorReply('invalid_request');
+      if (query.picker === 'profile') {
+        const result = await profile().publish(
+          {
+            route: 'listParticipants',
+            after,
+            limit: Number(query.limit ?? 50),
+            search: query.search,
+          },
+          reply,
+          (body) => {
+            const page = body as {
+              participants: unknown[];
+              nextCursor: string | null;
+            };
+            return {
+              ...page,
+              nextCursor:
+                page.nextCursor === null ? null : token(page.nextCursor),
+            };
+          },
+        );
+        return reply.sent ? undefined : result;
+      }
+      if (query.search !== undefined) return errorReply('invalid_request');
       const result = await database().participantRequest({
         op: 'participant_list',
         after,

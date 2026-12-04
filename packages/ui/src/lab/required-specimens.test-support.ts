@@ -96,6 +96,8 @@ export const requiredSpecimens = [
   'keys-alternatives',
   'keys-binding',
   'shortcut-rows',
+  'settings',
+  'first-run',
   'live-view',
   'shell-in-place',
   'shell-overlay',

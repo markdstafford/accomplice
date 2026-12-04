@@ -4,7 +4,9 @@ import {
   InvalidBackgroundIntent,
 } from './background-intent.js';
 import { attentionLive } from './attention-live.js';
+import { ProfileHttp } from './profile-http.js';
 import { TopicsHttp } from './topics-http.js';
+import { profileLive } from './profile-live.js';
 import { topicsLive } from './topics-live.js';
 import { AttentionHttp } from './attention-http.js';
 import { ConversationHttp } from './conversation-http.js';
@@ -186,6 +188,7 @@ export async function boot(
       const permit = new PublicationPermit();
       const providers = new LiveProviders([
         topicsLive,
+        profileLive,
         attentionLive,
         ...(scratch ? [scratchProvider] : []),
         ...(injected.liveProviders ?? []),
@@ -295,6 +298,7 @@ export async function boot(
           );
           deps.views = new ViewsHttp(reader, permit, worker);
           deps.attention = new AttentionHttp(reader, permit, worker);
+          deps.profile = new ProfileHttp(reader, permit, worker);
           deps.topics = new TopicsHttp(reader, permit, worker, accessSecret);
           deps.live = live = new LiveTransport(
             reader,

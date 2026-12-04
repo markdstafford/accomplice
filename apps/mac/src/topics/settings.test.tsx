@@ -157,6 +157,7 @@ function fixture(initial: TopicDetail[] = [launch, docs], mapped = true) {
   let stream: ReadableStreamDefaultController<Uint8Array>;
   let firstList: Response | Promise<Response> | undefined;
   let firstWrite: Response | Promise<Response> | undefined;
+  let firstMapping: Response | undefined;
   let heldRead: Promise<Response> | undefined;
   let unavailable = false;
   let mappedTopic = mapped ? launchId : undefined;
@@ -250,6 +251,11 @@ function fixture(initial: TopicDetail[] = [launch, docs], mapped = true) {
       const item = topics.get(id ?? '');
       if (!item) throw new Error('Unexpected route ' + path);
       if (suffix === '/mappings' && method === 'POST') {
+        if (firstMapping) {
+          const result = firstMapping;
+          firstMapping = undefined;
+          return result;
+        }
         mappedTopic = item.id;
         topics.set(item.id, { ...item, revision: item.revision + 1 });
         return Response.json(
@@ -328,7 +334,7 @@ function fixture(initial: TopicDetail[] = [launch, docs], mapped = true) {
   return {
     calls,
     writes: () => calls.filter(({ method }) => method !== 'GET'),
-    mount: () =>
+    mount: (setup = false) =>
       act(async () =>
         root.render(
           <SettingsPage
@@ -338,7 +344,21 @@ function fixture(initial: TopicDetail[] = [launch, docs], mapped = true) {
             select={() => {}}
             back={() => {}}
           >
-            <TopicsSettings client={client} />
+            <TopicsSettings
+              client={client}
+              setup={setup}
+              starters={
+                setup
+                  ? [
+                      {
+                        placeId: docsId,
+                        sourceId: 'test-source',
+                        name: 'Invented channel',
+                      },
+                    ]
+                  : []
+              }
+            />
           </SettingsPage>,
         ),
       ),
@@ -347,6 +367,12 @@ function fixture(initial: TopicDetail[] = [launch, docs], mapped = true) {
     },
     firstWrite: (reply: Promise<Response> | Response) => {
       firstWrite = reply;
+    },
+    failFirstMapping: () => {
+      firstMapping = Response.json(
+        { error: { code: 'internal_error', message: 'Invented' } },
+        { status: 500 },
+      );
     },
     invalidate: (reply: Promise<Response> | undefined) => {
       unavailable = true;
@@ -360,6 +386,36 @@ function fixture(initial: TopicDetail[] = [launch, docs], mapped = true) {
     },
   };
 }
+
+test('first-run topic creation commits Owner explicitly and retries only a failed mapping', async () => {
+  const fx = fixture([], false);
+  fx.failFirstMapping();
+  await fx.mount(true);
+  await click('New topic');
+  expect(combo('Relationship').textContent).toBe('Owner');
+  expect(combo('Suggested channel mapping').textContent).toBe('No mapping');
+  expect(fx.writes()).toHaveLength(0);
+  await value('Name', 'New rollout');
+  await value('Description', 'Decisions for rollout');
+  await choose('Suggested channel mapping', 'Invented channel');
+  expect(button('Create topic').getAttribute('data-variant')).toBe('secondary');
+  await click('Create topic');
+  expect(host.textContent).toContain(
+    'Topic saved. Could not save the channel mapping.',
+  );
+  const [create, mapping] = fx.writes();
+  expect(create?.body).toMatchObject({
+    name: 'New rollout',
+    description: 'Decisions for rollout',
+    status: 'active',
+    relationship: ['owner'],
+  });
+  expect(mapping?.path).toBe('/v1/topics/' + launchId + '/mappings');
+  await click('Retry save');
+  expect(fx.writes()).toHaveLength(3);
+  expect(fx.writes()[2]).toEqual(mapping);
+  expect(host.textContent).toContain('Invented channel');
+});
 
 test('distinct delayed, empty and error lists, and name-only creation', async () => {
   const fx = fixture([]);
@@ -379,10 +435,10 @@ test('distinct delayed, empty and error lists, and name-only creation', async ()
   await click('Retry');
   expect(host.textContent).toContain('No personal topics yet.');
   await click('New topic');
-  expect(button('Create').disabled).toBe(true);
+  expect(button('Create topic').disabled).toBe(true);
   expect(button('Owner').getAttribute('aria-checked')).toBe('false');
   await value('Name', 'New launch');
-  await click('Create');
+  await click('Create topic');
   expect(fx.writes()[0]?.body).toMatchObject({
     name: 'New launch',
     status: 'active',

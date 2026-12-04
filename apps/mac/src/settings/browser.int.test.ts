@@ -77,8 +77,176 @@ async function open(
     ...extra,
   });
   await page.goto(origin + '/' + entry + '?' + query);
-  await page.getByRole('heading', { name: 'To do', exact: true }).waitFor();
+  await page
+    .getByRole('heading', {
+      name: extra.firstRun ? 'Get started › Welcome' : 'To do',
+      exact: true,
+    })
+    .waitFor();
 }
+
+const firstRunNav = (page: Page) =>
+  page.getByRole('navigation', { name: 'Get started steps' });
+const intro = (page: Page, title: string) =>
+  page.getByRole('heading', { name: 'Get started › ' + title, exact: true });
+async function keyboardClick(target: Locator) {
+  await target.focus();
+  await target.press('Enter');
+}
+
+test.each([1280, 900, 680, 360])(
+  'first run and Profile are keyboard accessible without horizontal scroll at %s px',
+  async (width) => {
+    for (const scheme of ['light', 'dark'])
+      for (const density of ['regular', 'compact']) {
+        const page = await browser.newPage({
+          viewport: { width, height: 800 },
+          reducedMotion: 'reduce',
+        });
+        try {
+          await open(page, scheme, density, 'inter', { firstRun: '1' });
+          await page.addScriptTag({ path: axe });
+          const checkLayout = async (title: string) => {
+            const heading = intro(page, title);
+            await heading.waitFor();
+            expect(
+              await heading.evaluate((node) => document.activeElement === node),
+            ).toBe(true);
+            const layout = await page
+              .locator('.ac-ui-settings-scroll')
+              .evaluate((node) => ({
+                overflow: node.scrollWidth - node.clientWidth,
+                edge:
+                  node
+                    .querySelector('.ac-ui-settings-content')!
+                    .getBoundingClientRect().left -
+                  node.getBoundingClientRect().left,
+              }));
+            expect(layout.overflow, title).toBeLessThanOrEqual(1);
+            expect(Math.abs(layout.edge - 16), title).toBeLessThanOrEqual(1);
+            await audit(page);
+          };
+          await checkLayout('Welcome');
+          expect(
+            await firstRunNav(page).getByText('Connect Slack').count(),
+          ).toBe(0);
+          await keyboardClick(button(page, 'Get started'));
+          await checkLayout('Choose a source');
+          await page.getByRole('radio', { name: 'Slack' }).press('Space');
+          await keyboardClick(button(page, 'Continue'));
+          await checkLayout('Connect Slack');
+          expect(
+            await firstRunNav(page).locator('.ac-ui-tag').allTextContents(),
+          ).toEqual(['Slack', 'Slack']);
+          await keyboardClick(button(page, 'I already have both tokens'));
+          await page
+            .getByLabel('User OAuth Token', { exact: true })
+            .fill('xoxp-invented');
+          await page
+            .getByLabel('App-level token', { exact: true })
+            .fill('xapp-invented');
+          await keyboardClick(button(page, 'Check and save'));
+          await keyboardClick(button(page, 'Continue'));
+          await checkLayout('Important channels');
+          await page
+            .getByText('Suggestions will appear as history loads.', {
+              exact: true,
+            })
+            .waitFor();
+          await page
+            .getByRole('textbox', { name: 'Search Slack channels' })
+            .fill('platform');
+          await keyboardClick(button(page, 'Skip'));
+          await checkLayout('Set up AI');
+          expect(await page.getByRole('tab', { name: 'Usage' }).count()).toBe(
+            0,
+          );
+          for (const step of ['Manager', 'VIPs', 'Topics you own']) {
+            await keyboardClick(button(page, 'Skip'));
+            await checkLayout(step);
+          }
+          await keyboardClick(button(page, 'Finish'));
+          await page
+            .getByRole('heading', { name: 'To do', exact: true })
+            .waitFor();
+          await keyboardClick(button(page, 'App settings'));
+          await page
+            .getByRole('heading', { name: 'Settings › Profile', exact: true })
+            .waitFor();
+          await audit(page);
+        } finally {
+          await page.close();
+        }
+      }
+  },
+  180_000,
+);
+
+test('in-place AI validation, suggestion selection and skip retain independent first-run state', async () => {
+  const page = await browser.newPage({ viewport: { width: 900, height: 800 } });
+  try {
+    await open(page, 'light', 'regular', 'inter', { firstRun: '1' });
+    await button(page, 'Get started').click();
+    await page.getByRole('radio', { name: 'Slack' }).click();
+    await button(page, 'Continue').click();
+    await button(page, 'I already have both tokens').click();
+    await page
+      .getByLabel('User OAuth Token', { exact: true })
+      .fill('xoxp-invented');
+    await page
+      .getByLabel('App-level token', { exact: true })
+      .fill('xapp-invented');
+    await button(page, 'Check and save').click();
+    await button(page, 'Continue').click();
+    await button(page, 'Skip').click();
+    await intro(page, 'Set up AI').waitFor();
+    expect(await button(page, 'Continue').count()).toBe(0);
+    await firstRunNav(page)
+      .getByRole('button', { name: 'Manager', exact: true })
+      .click();
+    await page.getByText('No manager selected.', { exact: true }).waitFor();
+    await choose(page, 'Select manager', 'Morgan Example');
+    await page.getByText('Morgan Example', { exact: false }).first().waitFor();
+    await firstRunNav(page)
+      .getByRole('button', { name: 'Set up AI', exact: true })
+      .click();
+    await tab(page, 'Endpoints and credentials').click();
+    await button(page, 'Anthropic').click();
+    for (const succeed of [false, true]) {
+      await button(page, 'Test saved endpoint').click();
+      await page.waitForFunction(() => 'finishSave' in window);
+      await page.evaluate(
+        (success) =>
+          (
+            window as unknown as { finishSave(value: boolean): void }
+          ).finishSave(success),
+        succeed,
+      );
+      if (succeed) {
+        await page.getByText('Authentication: verified').waitFor();
+      } else {
+        await page
+          .getByText(
+            'Could not save AI settings. Check the configuration and try again.',
+            { exact: true },
+          )
+          .waitFor();
+        expect(await button(page, 'Continue').count()).toBe(0);
+      }
+      await intro(page, 'Set up AI').waitFor();
+    }
+    await button(page, 'Continue').click();
+    await intro(page, 'Manager').waitFor();
+    expect(
+      await page.getByRole('navigation', { name: 'Settings sections' }).count(),
+    ).toBe(0);
+    expect(
+      await page.getByText('Morgan Example', { exact: false }).count(),
+    ).toBeGreaterThan(0);
+  } finally {
+    await page.close();
+  }
+}, 40_000);
 
 const section = (page: Page, label: string) =>
   page
@@ -655,10 +823,10 @@ test.each(
       await page.keyboard.press('Enter');
       expect(
         await page
-          .getByRole('heading', { name: 'Settings › Sources' })
+          .getByRole('heading', { name: 'Settings › Profile' })
           .evaluate((node) => node === document.activeElement),
       ).toBe(true);
-      const title = page.getByRole('heading', { name: 'Settings › Sources' });
+      const title = page.getByRole('heading', { name: 'Settings › Profile' });
       const settingsOffset = await toolbarTitleOffset(title);
       expect(Math.abs(settingsOffset)).toBeLessThanOrEqual(1);
       expect(Math.abs(settingsOffset - appOffset)).toBeLessThanOrEqual(1);
@@ -674,11 +842,11 @@ test.each(
           );
         expect(navLabels.map(({ name }) => name)).toEqual([
           'Back to app',
+          'Profile',
           'Sources',
           'AI',
-          'Appearance',
           'Keyboard',
-          'Topics',
+          'Appearance',
         ]);
         for (const { left } of navLabels)
           expect(Math.abs(left - 16)).toBeLessThanOrEqual(1);
@@ -692,6 +860,7 @@ test.each(
       expect(
         await page.getByRole('listbox', { name: 'Conversations' }).count(),
       ).toBe(0);
+      await section(page, 'Sources').click();
       await page
         .getByRole('region', { name: 'Sources' })
         .getByText('No sources connected yet.', { exact: true })
@@ -699,6 +868,9 @@ test.each(
       await button(page, 'Slack').click();
       await button(page, 'Mark app creation done').click();
       await button(page, 'Mark installation done').click();
+      // The tokens stay hidden until the service confirms the checklist write.
+      for (const name of ['User OAuth Token', 'App-level token'])
+        await page.getByLabel(name, { exact: true }).waitFor();
       await measure('Sources', ['User OAuth Token', 'App-level token']);
       await page
         .getByLabel('User OAuth Token', { exact: true })
@@ -1118,13 +1290,13 @@ test.each([1280, 480])(
         page.evaluate(() =>
           (window as unknown as { topicReads: () => number }).topicReads(),
         );
-      expect(await count()).toBe(0);
-      await section(page, 'Topics').click();
-      const settings = page.getByRole('heading', { name: 'Settings › Topics' });
+      const settings = page.getByRole('heading', {
+        name: 'Settings › Profile',
+      });
       expect(
         await settings.evaluate((node) => document.activeElement === node),
       ).toBe(true);
-      expect(await section(page, 'Topics').getAttribute('aria-current')).toBe(
+      expect(await section(page, 'Profile').getAttribute('aria-current')).toBe(
         'page',
       );
       await button(page, 'Launch').click();

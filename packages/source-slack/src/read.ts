@@ -63,6 +63,7 @@ export const slackPlace = z
     is_group: z.boolean().optional(),
     is_private: z.boolean().optional(),
     is_im: z.boolean().optional(),
+    user: slackId.optional(),
     is_mpim: z.boolean().optional(),
     is_member: z.boolean().optional(),
     is_archived: z.boolean().optional(),

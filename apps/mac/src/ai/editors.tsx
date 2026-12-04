@@ -24,11 +24,13 @@ export type EditProps = {
   client: RestClient;
   disabled: boolean;
   change: (run: Change) => Promise<void>;
+  primary?: boolean;
 };
 export function ProfileEditor({
   profile,
   endpoints,
   disabled,
+  primary,
   change,
   client,
   cache,
@@ -279,7 +281,9 @@ export function ProfileEditor({
               />
             </>
           )}
-          <Button type="submit">Save profile</Button>
+          <Button type="submit" variant={primary ? 'primary' : 'secondary'}>
+            Save profile
+          </Button>
           <p role="status">{error}</p>
         </fieldset>
       </form>
@@ -339,6 +343,7 @@ export function EndpointEditor({
   credentials,
   client,
   disabled,
+  primary,
   change,
 }: EditProps & {
   endpoint?: Endpoint | undefined;
@@ -451,12 +456,18 @@ export function EndpointEditor({
               />
             </>
           )}
-          <Button type="submit">Save endpoint</Button>
+          <Button
+            type="submit"
+            variant={primary && !endpoint ? 'primary' : 'secondary'}
+          >
+            Save endpoint
+          </Button>
         </fieldset>
       </form>
       {endpoint && (
         <Button
           type="button"
+          variant={primary ? 'primary' : 'secondary'}
           disabled={disabled || testing}
           onClick={() => {
             setTesting(true);
@@ -505,10 +516,16 @@ export function CredentialEditor({
   credential,
   client,
   refresh,
+  primary,
+  reportBusy,
+  reportFailure,
 }: {
   credential?: Credential;
   client: RestClient;
   refresh: () => Promise<void>;
+  primary?: boolean;
+  reportBusy?: ((busy: boolean) => void) | undefined;
+  reportFailure?: ((failed: boolean) => void) | undefined;
 }) {
   const secretInput = useRef<HTMLInputElement>(null);
   const nameInput = useRef<HTMLInputElement>(null);
@@ -533,6 +550,7 @@ export function CredentialEditor({
     const version = replay?.version ?? credential?.version;
     pending.current = true;
     setBusy(true);
+    reportBusy?.(true);
     setMessage('');
     try {
       if (credential)
@@ -544,12 +562,14 @@ export function CredentialEditor({
       else
         await client.createAiCredential({ identity, body: { name, secret } });
       setReplay(undefined);
+      reportFailure?.(false);
       if (!credential && nameInput.current) nameInput.current.value = '';
       setMessage(
         'Credential saved. Select it on the endpoint and test the connection.',
       );
       await refresh();
     } catch (error) {
+      reportFailure?.(true);
       if (
         error instanceof TransportError ||
         error instanceof InvalidReplyError ||
@@ -583,6 +603,7 @@ export function CredentialEditor({
     } finally {
       pending.current = false;
       setBusy(false);
+      reportBusy?.(false);
     }
   }
   return (
@@ -616,7 +637,7 @@ export function CredentialEditor({
           required={!credential || !!replay?.hasKey}
           disabled={busy || (!!replay && !replay.hasKey)}
         />
-        <Button type="submit">
+        <Button type="submit" variant={primary ? 'primary' : 'secondary'}>
           {replay ? 'Replay credential save' : 'Save credential'}
         </Button>
         {replay && (

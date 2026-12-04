@@ -751,6 +751,31 @@ export class Topics implements ConversationProjectionObserver {
     return { values, material: [...material], revision, complete };
   }
 
+  profileTopics(db: ReadDatabase) {
+    const out = {
+      owner: [],
+      contributor: [],
+      following: [],
+    } as import('@accomplice/contract').Profile['topicsByRelationship'];
+    let after = '';
+    for (;;) {
+      const page = this.catalog.list(db, this.viewer, after, 100);
+      for (const row of page) {
+        const summary = this.catalog.summary(db, row);
+        for (const label of summary.relationship)
+          out[label].push({
+            topicId: row.topicId,
+            name: row.name,
+            status: row.status,
+            description: row.description,
+            origin: 'user',
+          });
+      }
+      if (page.length < 100) return out;
+      after = page.at(-1)!.topicId;
+    }
+  }
+
   list(tx: DatabaseTransaction, after: string, limit: number) {
     return this.catalog
       .list(tx.db, this.viewer, after, limit)

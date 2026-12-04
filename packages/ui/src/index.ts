@@ -114,7 +114,10 @@ export {
   ChecklistStep,
   CodeExcerpt,
 } from './components/settings.tsx';
-export type { FieldFeedback } from './components/settings.tsx';
+export type {
+  FieldFeedback,
+  SetupSectionState,
+} from './components/settings.tsx';
 export { ThemeScope, accentNames } from './tokens/theme-scope.tsx';
 export { Confirmation } from './components/overlays.tsx';
 

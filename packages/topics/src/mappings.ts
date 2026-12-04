@@ -237,7 +237,12 @@ export function readTarget(
   return { label: f.assertion.value.name, native: refOf(f), refs: factRefs(f) };
 }
 
-export function picker(db: ReadDatabase, after: string, limit: number) {
+export function picker(
+  db: ReadDatabase,
+  after: string,
+  limit: number,
+  search?: string,
+) {
   const live = binding(db);
   if (!live) return [];
   return db
@@ -249,6 +254,9 @@ export function picker(db: ReadDatabase, after: string, limit: number) {
         eq(sourcePlaces.removed, false),
         inArray(sourcePlaces.type, ['channel', 'private-channel']),
         gt(sourcePlaces.id, after),
+        search
+          ? sql`instr(lower(coalesce(${sourcePlaces.name}, '')), lower(${search.replace(/^#/, '')})) > 0`
+          : undefined,
         sql`EXISTS (SELECT 1 FROM source_place_access a WHERE a.source_id = ${sourcePlaces.sourceId}
         AND a.place = ${sourcePlaces.identifier} AND a.viewer = ${live.viewer} AND a.visible = 1)`,
       ),

@@ -1262,6 +1262,10 @@ export class CommonRecords {
         id: before?.id ?? randomUUID(),
         materialVersion: before?.materialVersion ?? 0,
         name: next.removed ? null : provided(next.name, before?.name, null),
+        dmPeer:
+          next.type === 'dm' && !next.removed
+            ? provided(next.dmPeer, before?.dmPeer, null)
+            : null,
         archived: next.archived ?? before?.archived ?? false,
         removed: next.removed ?? before?.removed ?? false,
       };

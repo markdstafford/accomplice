@@ -20,3 +20,5 @@ export * from './topics.js';
 export * from './attention.js';
 
 export * from './views.js';
+export * from './onboarding.js';
+export * from './profile.js';

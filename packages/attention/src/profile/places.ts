@@ -14,6 +14,15 @@ export const importantPlace = (
   placeId: string,
 ) => !!db.select().from(places).where(key(viewer, placeId)).get();
 
+export function listImportantPlaceIds(db: ReadDatabase, viewer: string) {
+  return db
+    .select({ id: places.placeId })
+    .from(places)
+    .where(eq(places.viewerId, viewer))
+    .orderBy(places.placeId)
+    .all()
+    .map(({ id }) => id);
+}
 export function writeImportantPlace(
   tx: DatabaseTransaction,
   binding: ConversationBinding,

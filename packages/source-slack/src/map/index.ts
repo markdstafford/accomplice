@@ -70,6 +70,7 @@ export function mapPlace(
     sourceVersion: version(ctx),
     type,
     name: raw.name ?? undefined,
+    ...(type === 'dm' && raw.user !== undefined ? { dmPeer: raw.user } : {}),
     ...(raw.is_archived === undefined ? {} : { archived: raw.is_archived }),
   };
 }

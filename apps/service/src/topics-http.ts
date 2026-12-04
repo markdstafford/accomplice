@@ -59,13 +59,18 @@ export class TopicsHttp {
     conflict: (code: ErrorCode) => void,
     now: () => number,
   ) {
-    const scope = canonical([route, input.params]);
+    const query = input.query as
+      { after?: string; limit?: string; search?: string } | undefined;
+    const scope = canonical(
+      query?.search
+        ? [route, input.params, query.search]
+        : [route, input.params],
+    );
     const definition = routes[route];
     const action =
       definition.action === 'receipt'
         ? actionIdentity(input.identity, route, input.params, input.body)
         : undefined;
-    const query = input.query as { after?: string; limit?: string } | undefined;
     const after = this.#after(scope, query?.after);
     if (after === null) return errorReply('invalid_request');
     const request = (
@@ -76,6 +81,7 @@ export class TopicsHttp {
             params: input.params,
             after,
             limit: Number(query?.limit ?? 50),
+            search: query?.search,
           }
     ) as TopicRequest;
     // Never serialize a decision or a receipt's projection after a later

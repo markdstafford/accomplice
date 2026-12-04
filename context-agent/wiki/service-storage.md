@@ -76,6 +76,18 @@
   removes a durable Keychain binding. A restored database without its slots
   needs credentials re-entered.
 
+## First-run and profile storage
+
+Migration `0028_onboarding_and_profile` adds the installation setup and Slack checklist
+singletons, the profile-discovery scope table, its durable backlog flag, and supporting indexes.
+It also keeps Slack's typed DM peer on the source place, tapering to admitted author evidence
+for older places without that field. It does not copy settings or bootstrap any profile choice.
+
+Setup reads and writes use the installation key, even without a Conversations viewer.
+Profile choices and their exact replays require current authorization inside the writer.
+The profile and picker REST replies use the publication permit; the live profile view carries
+only invalidations. See [first-run wiring](onboarding-profile.md).
+
 ## Live view storage
 
 Migration 0026 stores three owner-scoped definitions in `views`, distinct row

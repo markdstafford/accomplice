@@ -626,6 +626,19 @@ settings to inspect the Settings fixture. It accepts `scheme`, `density`, and `f
 parameters.
 Without `holdSaves=1`, fixture saves settle automatically.
 
+## First run and Profile
+
+```sh
+pnpm nx run @accomplice/service:test:integration -- src/onboarding.int.test.ts src/conversation-asks.int.test.ts
+pnpm nx run @accomplice/mac:test:unit -- src/app.test.tsx src/topics/settings.test.tsx
+pnpm nx run @accomplice/mac:test:integration -- src/settings/browser.int.test.ts -t 'first run and Profile|in-place AI validation'
+```
+
+The emitted-writer tests use synthetic Slack records and an in-process fake provider.
+The browser fixture uses invented data and exercises keyboard, Axe, themes, densities,
+widths, and reduced motion. Its Chromium launch requires access to macOS Mach services
+for browser subprocesses; an EPERM at launch runs no browser assertions.
+
 ## Offline attention agreement
 
 `pnpm nx run attention:evaluate` uses the local review and answer files under `data/lab/`.

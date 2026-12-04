@@ -103,6 +103,13 @@ test('maps four types, directory identity evidence and place activity', () => {
     expect(place.type).toBe(type);
     expect(place.link).toBe('https://workshop.slack.com/archives/C1');
   }
+  expect(mapPlace(ctx, { id: 'D1', is_im: true, user: 'U1' })).toHaveProperty(
+    'dmPeer',
+    'U1',
+  );
+  expect(
+    mapPlace(ctx, { id: 'G1', is_mpim: true, user: 'U1' }),
+  ).not.toHaveProperty('dmPeer');
   expect(
     mapPlace(ctx, { id: 'C2', is_channel: true, is_member: false }),
   ).toBeNull();

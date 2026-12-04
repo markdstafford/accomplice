@@ -44,8 +44,8 @@ packages only. Our own compiled files are trimmed by suffix alone, so a source f
 called `coverage.ts` or `fixtures.ts`.
 The packaging tools must not discard a command's stderr: `ci-package.sh`, `signCode` and the
 smoke test each failed silently on first run (a 66-character certificate CN; a
-`--requirements` value without the `=` that marks inline text; the missing manifest). Run
-`bash tools/mac/ci-package.sh` on a Mac before review; no Linux check exercises it.
+`--requirements` value without the `=` that marks inline text; the missing manifest). The
+Linux fixtures cover selection, staging and policy but not real signing or mounting.
 
 ### Verification
 
@@ -60,13 +60,44 @@ smoke test each failed silently on first run (a 66-character certificate CN; a
 - This sandbox cannot produce disk images (`Device not configured` even with a
   synthetic input) or bind IPv4 loopback (`EPERM`). Do not retry packaging here
   or use checks on the staged app as evidence of a mounted signed image.
-- Run `bash tools/mac/ci-package.sh` on the native arm64 macOS 14+ runner with working
-  Metal, disk-image mounts and IPv4 loopback. The workflow pins `macos-15` unless
+- Run the workflow's packaging group on the native arm64 runner with working Metal,
+  disk-image mounts and IPv4 loopback. The workflow pins `macos-15` unless
   `MACOS_RUNNER` overrides it. For the implementation PR, the selected
   **macOS native checks** job must pass before merge; its disposable signing,
   mounted-image signature verification, and authenticated service smoke are the
   packaging evidence. No successful CI smoke has been recorded here. A pass on 15
   does not establish runtime support on Sonoma; check the oldest supported OS separately.
+
+### Reviewer-only host probe (#79)
+
+Do not run this in the owner's normal Mac account or where another verification is using
+the same account. Prepare a disposable arm64 Mac account with no owner credentials or signing
+identities, a writable private scratch directory, and the pinned Node. In one session of
+up to 60 minutes, run:
+
+```sh
+node tools/mac/probe-host-packaging.mjs --disposable-account "$ABSOLUTE_PRIVATE_SCRATCH"
+```
+
+The probe uses a new certificate, keychain, fixture image and mount. It records changes to the
+login and default keychains, search list and trust settings. It stops if creating the keychain
+changes protected state. It sends hard kill only after confirming both probe-owned resources
+are live and protected state is unchanged. The final JSON records leftovers before any
+teardown. It does not enable host packaging.
+
+Record a leftover, state change or safe-execution blocker on #79 and stop the experiment.
+Only after recording it, confirm the reported mount belongs to the reported fixture image
+with `hdiutil info`, detach that exact mount and delete the exact probe keychain if it remains:
+
+```sh
+/usr/bin/hdiutil detach "$PROBE_MOUNT"
+/usr/bin/security delete-keychain "$PROBE_KEYCHAIN"
+```
+
+Use the paths from that invocation's evidence. Never detach another image or recursively
+delete a live mount. Cleanup performed after the worker dies is not proof. If hard kill
+unexpectedly leaves no resources, record the supporting mechanism before attempting the
+remaining cases in the approved spec. Do not activate an unreviewed signing path.
 
 ## Owner signing and installation
 
@@ -87,8 +118,9 @@ A dedicated trusted build Keychain can be selected with `ACCOMPLICE_SIGN_KEYCHAI
 A configured invalid or ambiguous identity fails the build. With no identity, the output is
 `tools/mac/dist/package/Accomplice-unsigned-for-distribution.dmg`, ad hoc only.
 The owner-signed image is `tools/mac/dist/package/Accomplice.dmg`.
-`bash tools/mac/ci-package.sh` uses a one-run identity in a disposable Keychain instead.
-It restores the user keychain search list and detaches job-owned mounts on exit.
+The CI-only signing step uses a one-run identity in a disposable Keychain instead.
+It rewrites and restores the runner's search list and detaches job-owned mounts on catchable
+exit. A private `HOME` does not isolate that search-list change on a developer Mac.
 The image smoke uses only the app's Node, relocates the app, and uses synthetic account paths
 and credentials. It checks the loader without model weights and never installs an agent.
 

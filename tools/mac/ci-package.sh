@@ -2,7 +2,12 @@
 set -euo pipefail
 umask 077
 test "$(uname -m)" = arm64
+if [[ "${GITHUB_ACTIONS:-}" != true || "${GITHUB_WORKFLOW_REF:-}" != "${GITHUB_REPOSITORY:-}/.github/workflows/ci.yml@"* ]]; then
+  echo 'Disposable CI signing is only for the CI workflow, not a developer Mac.' >&2
+  exit 1
+fi
 scratch=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/accomplice-ci.XXXXXX")
+diagnostics=$(mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/accomplice-ci-diagnostics.XXXXXX")
 keychain="$scratch/package.keychain-db"
 mounts="$scratch/mounts"
 mkdir "$mounts"
@@ -11,13 +16,14 @@ restore_search_list=false
 cleanup() {
   local status=$?
   local mount
+  local safe_to_remove=true
   # mountedImage has normal cleanup; this is the fallback if the job is
   # interrupted or a detach fails. Never touch mounts outside this job.
   for mount in "$mounts"/accomplice-image-*; do
     [[ -d "$mount" ]] || continue
     if ! rmdir "$mount" 2>/dev/null; then
-      /usr/bin/hdiutil detach "$mount" >/dev/null 2>&1 ||
-        /usr/bin/hdiutil detach -force "$mount" >/dev/null 2>&1 ||
+      /usr/bin/hdiutil detach "$mount" >/dev/null ||
+        /usr/bin/hdiutil detach -force "$mount" >/dev/null ||
         { echo 'Could not detach the package test image.' >&2; status=1; }
     fi
   done
@@ -25,12 +31,20 @@ cleanup() {
     /usr/bin/security list-keychains -d user -s ${original_keychains[@]+"${original_keychains[@]}"} ||
       { echo 'Could not restore the user keychain search list.' >&2; status=1; }
   fi
-  /usr/bin/security delete-keychain "$keychain" >/dev/null 2>&1 || true
+  if [[ -e "$keychain" ]]; then
+    /usr/bin/security delete-keychain "$keychain" >/dev/null ||
+      { status=1; safe_to_remove=false; }
+  fi
   # Do not recurse into a mount left behind by a failed detach.
   for mount in "$mounts"/accomplice-image-*; do
-    [[ ! -d "$mount" ]] || rmdir "$mount" || exit 1
+    [[ ! -d "$mount" ]] || rmdir "$mount" || { status=1; safe_to_remove=false; }
   done
-  rm -rf "$scratch"
+  if [[ "$safe_to_remove" == true ]]; then
+    rm -rf "$scratch" || status=1
+  fi
+  # On failure, leave the failing command's output after the cleanup messages.
+  if [[ -s "$diagnostics" ]]; then cat "$diagnostics" >&2; fi
+  rm -f "$diagnostics"
   exit "$status"
 }
 trap cleanup EXIT
@@ -78,6 +92,11 @@ restore_search_list=true
 # requirement pins its leaf; this does not add permanent trust settings.
 export ACCOMPLICE_SIGN_KEYCHAIN="$keychain" ACCOMPLICE_SIGN_IDENTITY="$name"
 export ACCOMPLICE_IMAGE_TEMP="$mounts"
-pnpm nx run mac:package
-pnpm nx run service:bundle
-node tools/mac/smoke-service.mjs image tools/mac/dist/package/Accomplice.dmg
+check() {
+  "$@" >"$diagnostics" 2>&1 || return "$?"
+  cat "$diagnostics"
+  : > "$diagnostics"
+}
+check pnpm nx run mac:package --output-style=static
+check pnpm nx run service:bundle --output-style=static
+check node tools/mac/smoke-service.mjs image tools/mac/dist/package/Accomplice.dmg

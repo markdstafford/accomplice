@@ -1,0 +1,22 @@
+---
+date: 2026-12-03
+status: accepted
+superseded_by: null
+---
+# Verification group entry points
+
+**Decision:** Use one group registry with distinct working-tree, candidate, and GitHub CI
+comparison adapters; keep disposable package signing CI-only.
+
+**Rationale:**
+- A common dispatcher preserves CI coverage and names the failing group without requiring a commit.
+- Each detached candidate entry pins its own merge base; phase-local homes can disappear before check.
+- A private home is not a Keychain boundary. Catchable cleanup does not prove safety after hard kill.
+
+**Constraints:** Preserve Nx selection, pinned tools, real CI packaging, and the serial integration suite.
+Use checkout-local setup state; never upload a self-hosted owner's caches. Browser and integration
+tests run uncached. Disable Nx plugin isolation along with the daemon so Nx does not need a Unix
+socket in long or sandboxed checkout paths. Use static Nx task output, not paths to hidden logs.
+
+**Rejected:** Duplicated workflow commands; a single opaque candidate check; reusing CI signing on
+the host; treating a skipped or blocked check as passing.

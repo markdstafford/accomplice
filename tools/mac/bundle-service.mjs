@@ -11,6 +11,7 @@ import {
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { audit, capture, minimumMacOS, run } from './native-payload.mjs';
+import { copyWorkspaceDist, isOwnRuntimeFile } from './workspace-payload.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const output = join(root, 'tools/service/dist/service');
@@ -79,16 +80,6 @@ function dependency(from, name) {
 
 const devFiles =
   /^(?:\.github|tests?|__tests__|__fixtures__|fixtures|examples|test-support|coverage|\.bin)(?:[.-]|$)/i;
-// Our own compiled output. Its file names are ours to choose, so only the
-// suffix rules apply: a source file called coverage.ts or fixtures.ts ships.
-function isOwnRuntimeFile(path) {
-  const name = path.split('/').at(-1);
-  return (
-    name !== 'node_modules' &&
-    !/\.(?:map|d\.ts|gguf|metar)$/.test(name) &&
-    !/\.test-support\./.test(name)
-  );
-}
 // Third-party packages also carry tests, examples and coverage reports.
 function isRuntimeFile(path) {
   return isOwnRuntimeFile(path) && !devFiles.test(path.split('/').at(-1));
@@ -129,15 +120,7 @@ function stage() {
     mkdirSync(to, { recursive: true });
     cpSync(manifest, join(to, 'package.json'));
     if (workspace) {
-      clone(
-        join(from, 'dist'),
-        join(to, 'dist'),
-        (file) =>
-          isOwnRuntimeFile(file) &&
-          !/\/(?:development|(?:ai|job|participant)-fixture)\.(?:js|json)$/.test(
-            file,
-          ),
-      );
+      copyWorkspaceDist(join(from, 'dist'), join(to, 'dist'));
       // A package can read assets that sit beside dist, such as the Slack
       // app manifest. It declares them in "files"; ship those too.
       for (const entry of pkg.files ?? [])

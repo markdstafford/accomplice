@@ -1,5 +1,155 @@
 # Workspace commands
 
+## Verify a change
+
+Run `pnpm verify` from the checkout with the pinned Node and pnpm on `PATH`.
+It compares the working tree to the merge base of `HEAD` and `origin/main`
+(local `main` only if `origin/main` is absent). Refresh it first with
+`git fetch origin main` if you need the current upstream comparison. Verification does not fetch
+in working-tree mode. It reports staged, unstaged and nonignored new paths and checks
+the files on disk. Do not edit or stage files during the run.
+
+```sh
+pnpm verify --list
+pnpm verify
+pnpm verify --only integration
+pnpm verify --only integration --all
+pnpm verify --all
+```
+
+`--all` needs no comparison ref. It forces all groups (or the group named by
+`--only`) but does not bypass a prerequisite. A selected group that could not run makes the
+exit nonzero. A failed check stops later checks and leaves its diagnostics at the end.
+The workspace sets pnpm's reporter to silent to omit its lifecycle footer. For package
+maintenance output, use `pnpm --reporter=append-only install --frozen-lockfile`.
+
+Host packaging is disabled: a selected `packaging` reports that it is not yet proven safe
+on this host and CI covers it. The other runnable groups still run. Do not use
+`ci-package.sh` to bypass this gate. The CI workflow signs and mounts a real disk image.
+
+PR CI uses the last-successful Nx base where available, with a PR merge-base fallback.
+Packaging uses the separate merge base of the PR base and the checked-out merge commit.
+Outside PRs the common groups run full; Mac service checks always run, Rust is affected
+or full on bootstrap, and packaging runs on schedule/dispatch but not main pushes.
+To replay explicit CI selection on a clean checkout of the logged check SHA:
+
+```sh
+GITHUB_EVENT_NAME=pull_request VERIFY_MODE=affected \
+  VERIFY_HEAD="$HEAD_SHA" VERIFY_NX_BASE="$NX_BASE_SHA" VERIFY_PACKAGE_BASE="$PR_PACKAGE_BASE_SHA" \
+  node tools/verify/ci.mjs replay integration
+```
+
+Use the same comparison values from the workflow; replay never signs or mounts.
+Use `VERIFY_MODE=bootstrap` without a base only when CI reported bootstrap. For candidate
+setup, the bootstrap fetches only public Accomplice `main`, records the tip and merge base
+without creating refs, and does not fetch again in check. Fix connectivity or checkout history
+if it cannot resolve the comparison; do not edit source to work around that failure.
+
+### Minimal Mac environment
+
+Put the pinned tool directories on `PATH` or put paths in
+`~/.config/accomplice/verify.conf` in the real macOS account home. The bootstrap reads this
+file using the account record, not the child `HOME`. Use one `KEY=/absolute/path` per line
+(no quotes or shell expansion; blank lines and lines beginning with `#` are allowed):
+
+| Key | Points to |
+| --- | --- |
+| `NODE_BIN` | Directory containing the pinned `node`. |
+| `PNPM_BIN` | Directory containing the pinned `pnpm`. |
+| `FNM_DIR` | FNM provider root; bootstrap reads `node-versions/v<pin>/installation/bin`. |
+| `RUSTUP_HOME` | Rustup provider root, read-only; the exact installed toolchain can be used directly. |
+| `CARGO_HOME` | Cargo provider root, read-only; bootstrap looks in its `bin` for `rustup`. |
+
+Use `/bin/bash tools/verify/bootstrap.sh` for the same local CLI when the shell must locate
+Node first. Runtime homes and temporary files are private. The ignored `/.verify/` directory
+holds dependencies' store, browser and Rust caches, and the candidate comparison records.
+Setup and check may use unrelated caller homes and temp paths. Delete `.verify/` only
+between verification runs if you want a fresh setup. The two browser target/configuration
+pairs and both common and native service integration run without Nx test-cache reuse.
+
+### Provisional Autocatalyst declaration
+
+**Unmeasured; not ready to apply.** 900 and 3600 seconds are hard-cap placeholders,
+not measured timeouts. `packaging` is pending outside the declaration.
+
+```json
+[
+  {
+    "name": "static-unit",
+    "platform": "darwin",
+    "setup": {
+      "command": "/bin/bash tools/verify/bootstrap.sh setup static-unit --candidate",
+      "timeoutSeconds": 900
+    },
+    "command": "/bin/bash tools/verify/bootstrap.sh run static-unit --candidate",
+    "timeoutSeconds": 3600
+  },
+  {
+    "name": "browser",
+    "platform": "darwin",
+    "setup": {
+      "command": "/bin/bash tools/verify/bootstrap.sh setup browser --candidate",
+      "timeoutSeconds": 900
+    },
+    "command": "/bin/bash tools/verify/bootstrap.sh run browser --candidate",
+    "timeoutSeconds": 3600
+  },
+  {
+    "name": "integration",
+    "platform": "darwin",
+    "setup": {
+      "command": "/bin/bash tools/verify/bootstrap.sh setup integration --candidate",
+      "timeoutSeconds": 900
+    },
+    "command": "/bin/bash tools/verify/bootstrap.sh run integration --candidate",
+    "timeoutSeconds": 3600
+  },
+  {
+    "name": "native-mac",
+    "platform": "darwin",
+    "setup": {
+      "command": "/bin/bash tools/verify/bootstrap.sh setup native-mac --candidate",
+      "timeoutSeconds": 900
+    },
+    "command": "/bin/bash tools/verify/bootstrap.sh run native-mac --candidate",
+    "timeoutSeconds": 3600
+  }
+]
+```
+
+### Measure on the owner's Mac (reviewer)
+
+Prepare four commits in a disposable checkout, with no real account data:
+
+- **BASELINE:** the clean implementation candidate with no synthetic changes. Local mode uses
+  this as the fixture main ref; ref-free candidate entries still fetch actual public main.
+- **BROKEN:** based on BASELINE; add a failing assertion with the literal message
+  `VERIFY_MEASURE_INTEGRATION_FAILURE` in an existing emitted service integration test.
+- **PACKAGING:** based on BASELINE; add only a comment in `tools/mac/package.mjs`.
+- **REPRESENTATIVE:** based on BASELINE; add harmless code comments in an existing service
+  module, Mac TypeScript module, and UI module. Do not touch native sources, manifests,
+  packaging scripts, or common inputs. This exercises browser, service, and native work.
+
+With the pins on `PATH` and the Mac SDK available:
+
+```sh
+node tools/verify/measure.mjs "$FIXTURE_REPO" "$BASELINE" "$BROKEN" "$PACKAGING" \
+  "$REPRESENTATIVE" "$ABSOLUTE_RESULTS_JSON"
+```
+
+The harness creates fresh checkouts, tests a ref-free `--all` invocation and overlaps two
+representative checkouts. Each candidate group gets a fresh detached checkout and separate
+setup and check shells. It writes evidence even when a scenario misses its expectation;
+return the JSON during review. Use synthetic inputs only and inspect it before sharing.
+Replace placeholders with measured times plus headroom only within the 900/3600-second caps.
+If setup overruns, move slow preparation to check, then remeasure. Report unresolved caps
+and any remaining overage of the 30-minute four-entry target on #79. The owner applies the
+declaration after merge; do not apply it from this checkout.
+
+The build sandbox rejects pnpm's store operation lock and IPv4 loopback binds. A sandbox
+run can prove reporting and focused fixtures, but is not evidence of a passing declaration
+or successful signing. Record real Mac evidence here after review.
+
 ## Common (Linux and macOS)
 
 Install the exact Node version in `.node-version` and the exact pnpm release in

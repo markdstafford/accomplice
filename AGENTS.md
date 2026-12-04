@@ -45,6 +45,8 @@ the client, the stack) belongs in ADRs and the technical overview, not in `conce
 8. Never define a one-off style in client code. Colors, type, spacing, and motion come from the design
    system; if it lacks something, add it there, in the design lab, and in `design-system.md` together.
    ADR-014 says how a genuine exception is recorded.
+9. Run `pnpm verify` before reporting work done. Fix failures, list groups that could not run and
+   why, and never report an unrun check as passed.
 
 ## Agent decision format (`context-agent/decisions/<topic>.md`)
 

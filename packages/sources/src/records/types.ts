@@ -70,6 +70,7 @@ export const accountInput = base.extend({
 });
 export const placeInput = base.extend({
   type: placeType,
+  dmPeer: nativeId.nullable().optional(),
   archived: z.boolean().optional(),
   removed: z.boolean().optional(),
   name: label.nullable().optional(),

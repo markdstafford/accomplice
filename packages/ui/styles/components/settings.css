@@ -30,6 +30,28 @@
   padding: var(--spacing-ui-2);
   overflow: auto;
 }
+.ac-ui-settings:has(.ac-ui-settings-nav[data-setup='true'])
+  .ac-ui-shell-toolbar-content {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.ac-ui-settings-nav[data-setup='true'] .ac-ui-nav[aria-current] {
+  font-weight: var(--font-weight-ui-medium);
+}
+.ac-ui-settings-nav[data-setup='true']
+  .ac-ui-nav[aria-current]
+  ~ .ac-ui-nav:not(:hover) {
+  color: var(--color-text-muted);
+}
+.ac-ui-setup-mark,
+.ac-ui-setup-status {
+  color: var(--color-text-muted);
+}
+.ac-ui-setup-mark[data-status='completed'] {
+  color: var(--color-ok-text);
+}
+.ac-ui-settings-nav[data-setup='true'] .ac-ui-nav-label {
+  flex-wrap: wrap;
+}
 .ac-ui-settings-nav > button {
   justify-content: flex-start;
 }

@@ -34,6 +34,7 @@ import {
   row,
   snapshot,
 } from './app.test-support.js';
+import { fakeFirstRun } from './onboarding/first-run.test-support.js';
 import { createClientCache } from './live/cache.js';
 import { attemptMs } from './connection/controller.js';
 import { sourceWarning } from './shell/source-health.js';
@@ -1594,10 +1595,116 @@ const copyPair = () => {
   user!.value = 'xoxp-invented-ui-user';
   app!.value = 'xapp-invented-ui-app';
 };
+const firstRunStep = (startsWith: string) =>
+  [
+    ...document.querySelectorAll<HTMLButtonElement>(
+      'nav[aria-label="Get started steps"] button',
+    ),
+  ].find((node) =>
+    node.textContent?.replace(/^[○✓]/, '').startsWith(startsWith),
+  )!;
+const introHeading = () =>
+  document.querySelector('.ac-ui-settings h1')?.textContent;
+
+test('first run inserts Slack only on selection, resumes the saved checklist, and finishes from Topics', async () => {
+  const server = new Fixture();
+  server.onboarding = fakeFirstRun();
+  server.sources = (url) =>
+    url.pathname.endsWith('/setup') ? json(slackGuide) : json({ sources: [] });
+  await mount(server);
+  expect(introHeading()).toBe('Get started › Welcome');
+  expect(firstRunStep('Connect Slack')).toBeUndefined();
+  expect(firstRunStep('Important channels')).toBeUndefined();
+  expect(document.querySelector('[hidden][inert] .ac-ui-shell')).not.toBeNull();
+  await click('Get started');
+  expect(introHeading()).toBe('Get started › Choose a source');
+  await click('Slack');
+  expect(button('Slack').getAttribute('aria-checked')).toBe('true');
+  await click('Continue');
+  await tick(25);
+  expect(
+    [
+      ...document.querySelectorAll(
+        'nav[aria-label="Get started steps"] .ac-ui-tag',
+      ),
+    ].map((element) => element.textContent),
+  ).toEqual(['Slack', 'Slack']);
+  expect(introHeading()).toBe('Get started › Connect Slack');
+  await click('Mark app creation done');
+  await click('Mark installation done');
+  const last = await server.checklist().json();
+  expect(last).toMatchObject({
+    currentStep: 'enter-tokens',
+    appCreated: true,
+    appInstalled: true,
+  });
+  await act(async () => root?.unmount());
+  await mount(server);
+  await tick(25);
+  expect(introHeading()).toBe('Get started › Connect Slack');
+  expect(button('Check and save').closest('[hidden]')).toBeNull();
+  expect(
+    [
+      ...document.querySelectorAll<HTMLInputElement>('input[type="password"]'),
+    ].every((field) => !field.value),
+  ).toBe(true);
+
+  await act(async () => firstRunStep('Topics you own').click());
+  await click('Finish');
+  expect(host.textContent).toContain(
+    'Still to do: Connect Slack, Important channels, Set up AI, Manager, VIPs.',
+  );
+  expect(firstRunStep('Done')).toBeUndefined();
+  await click('Go to Connect Slack');
+  for (const step of [
+    'Important channels',
+    'Set up AI',
+    'Manager',
+    'VIPs',
+    'Topics you own',
+  ]) {
+    await click('Skip');
+    expect(introHeading()).toBe('Get started › ' + step);
+  }
+  await click('Finish');
+  expect(
+    document.querySelector('nav[aria-label="Get started steps"]'),
+  ).toBeNull();
+  expect(
+    server.calls.some(
+      ({ url }) => url.pathname === '/v1/views/local-todo/snapshot',
+    ),
+  ).toBe(true);
+}, 15_000);
+
+test('an unfinished launch with no pending steps still offers Finish; revisiting does not make it mandatory', async () => {
+  const server = new Fixture();
+  const fake = fakeFirstRun(true);
+  let finished = false;
+  server.onboarding = async (url, init) => {
+    if (url.pathname.endsWith('/owned-topics')) finished = true;
+    const saved = await fake(url, init).json();
+    return json({ ...saved, finishedAt: finished ? 1 : null });
+  };
+  await mount(server);
+  expect(introHeading()).toBe('Get started › Topics you own');
+  await click('Finish');
+  await act(async () => server.menu?.());
+  expect(introHeading()).toBe('Settings › Profile');
+  await click('Get started');
+  expect(introHeading()).toBe('Get started › Topics you own');
+  await press('Escape', document.activeElement as HTMLElement);
+  expect(introHeading()).toBe('Get started › Topics you own');
+  await click('Back to app');
+  expect(settingsPage()).toBeNull();
+});
+
 async function showSources(service: Fixture) {
   await act(async () => {
     service.menu?.();
   });
+  expect(document.activeElement?.textContent).toBe('Settings › Profile');
+  await click('Sources');
   expect(document.activeElement?.textContent).toBe('Settings › Sources');
 }
 
@@ -1832,11 +1939,15 @@ test('refreshes independent coverage, rate delay and revocation, confirms discon
   };
   await tick(5000);
   expect(dialog.textContent).toContain('Live since');
-  expect(dialog.textContent).toContain('Loading: 4 of 5 channels');
+  expect(dialog.textContent).toContain(
+    'Older history is still loading: 4 of 5 channels',
+  );
   expect(dialog.textContent).toContain('Oldest covered point');
   await click('Recheck');
   expect(dialog.textContent).toContain('Next check:');
-  expect(dialog.textContent).toContain('Loading: 4 of 5 channels');
+  expect(dialog.textContent).toContain(
+    'Older history is still loading: 4 of 5 channels',
+  );
   expect(button('Replace credentials')).toBeUndefined();
   expect(button('Recheck').disabled).toBe(true);
   source.health.rateLimitDelay = null;
@@ -1910,7 +2021,9 @@ test('shows scoped Slack history, separates rate waits, and does not claim live 
   await mount(service);
   await showSources(service);
   const dialog = settingsPage();
-  expect(dialog.textContent).toContain('Loading: 0 places');
+  expect(dialog.textContent).toContain(
+    'Older history is still loading: 0 places',
+  );
   expect(dialog.textContent).toContain(
     'Slack limited how often history can be read.',
   );
@@ -2107,7 +2220,7 @@ test('nonmodal overlay yields its focus to Tab or a clicked control, and handles
     appSettings.focus();
     appSettings.click();
   });
-  expect(settingsPage()?.textContent).toContain('Settings › Sources');
+  expect(settingsPage()?.textContent).toContain('Settings › Profile');
   expect(column()).toBeNull();
   expect(toolbarButton('App settings')).toBeNull();
   await click('Back to app');
@@ -2653,6 +2766,8 @@ test.each(['toolbar', 'native'])(
     await act(async () =>
       from === 'toolbar' ? invoker.click() : service.menu?.(),
     );
+    expect(document.activeElement?.textContent).toBe('Settings › Profile');
+    await click('Sources');
     expect(initial.init.signal?.aborted).toBe(true);
     expect(sourceReads(service)).toHaveLength(2);
     expect(document.activeElement?.textContent).toBe('Settings › Sources');
@@ -3052,6 +3167,7 @@ test('the Settings browser fixture connects through the real client and loads ea
   ]);
 
   await act(async () => openNativeSettings());
+  await click('Sources');
   await click('Slack');
   await click('Mark app creation done');
   await click('Mark installation done');
@@ -3316,7 +3432,7 @@ test('native commands stay clickable when unassigned and hints change only after
       }),
     ),
   );
-  expect(document.activeElement?.textContent).toBe('Settings › Sources');
+  expect(document.activeElement?.textContent).toBe('Settings › Profile');
 });
 
 test('Topics keeps explanations during Slack reconnect and handles Escape inside Settings first', async () => {
@@ -3339,11 +3455,8 @@ test('Topics keeps explanations during Slack reconnect and handles Escape inside
   await tick();
   const invoker = toolbarButton('App settings');
   await act(async () => invoker.click());
-  expect(document.activeElement?.textContent).toBe('Settings › Sources');
-  expect(fixture.topicReads()).toBe(0);
-  await click('Topics');
-  expect(document.activeElement?.textContent).toBe('Settings › Topics');
-  expect(button('Topics').getAttribute('aria-current')).toBe('page');
+  expect(document.activeElement?.textContent).toBe('Settings › Profile');
+  expect(button('Profile').getAttribute('aria-current')).toBe('page');
   await click('Launch');
   const explanation = 'Model judgment · Tenant rollout decision';
   const mapping = 'Mapped Slack channel';

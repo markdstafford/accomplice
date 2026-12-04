@@ -829,6 +829,183 @@ export class Participants {
       .sort()
       .map((ref) => this.properties.captureMaterial(tx, ref));
   }
+  /** Current Slack-backed candidates; include ledger removals only for admitted anchors. */
+  profilePeople(db: ReadDatabase) {
+    const state = currentState(db);
+    const binding = state.binding;
+    if (!bindingAllowed(db, binding) || !binding) return [];
+    const observed = directoryObservations(db, binding, [
+      ...state.accounts.values(),
+    ]);
+    return [...state.byView].flatMap(([id, accounts]) => {
+      const slackAccounts = accounts.filter(
+        ({ sourceId }) => sourceId === binding.id,
+      );
+      if (!slackAccounts.length) return [];
+      const view = visibleView(db, id);
+      const entry = view && this.#entry(db, view, state);
+      if (!entry) return [];
+      const choices = resolveChoices(state.eligible.get(id) ?? []).labels;
+      return [
+        {
+          id,
+          name: entry.name,
+          kind: entry.kind,
+          self: entry.self,
+          aliases: slackAccounts.map(({ identifier }) => identifier),
+          labels: entry.judgments?.labels ?? [],
+          managerChosen: choices.get('manager')?.operation === 'label-add',
+          vipRemoved: choices.get('vip')?.operation === 'label-remove',
+          importedVip: slackAccounts.some(({ id }) =>
+            observed.get(id)?.some(({ label }) => label === 'vip'),
+          ),
+        },
+      ];
+    });
+  }
+
+  profilePersonError(db: ReadDatabase, id: string) {
+    const state = currentState(db, [id]);
+    const view = visibleView(db, id);
+    const accounts = state.byView.get(id) ?? [];
+    if (
+      !state.binding ||
+      !accounts.some((account) => account.sourceId === state.binding?.id)
+    )
+      return 'not_found' as const;
+    const identity = view && this.#identity(db, view, accounts, state.binding);
+    if (!identity) return 'not_found' as const;
+    if (identity.self || identity.kind !== 'person')
+      return 'invalid_request' as const;
+    return undefined;
+  }
+
+  setProfileLabel(
+    tx: DatabaseTransaction,
+    id: string,
+    label: 'manager' | 'vip',
+    present: boolean,
+    at: number,
+  ) {
+    const state = currentState(tx.db);
+    const binding = state.binding!;
+    const anchors = (state.byView.get(id) ?? [])
+      .filter(({ sourceId }) => sourceId === binding.id)
+      .map(({ id }) => id);
+    const changed = new Set<string>();
+    const operation = present ? 'label-add' : 'label-remove';
+    if (label === 'manager') {
+      // Replace manager choices even if an earlier choice is temporarily dormant
+      // or needs assignment. Leave all source evidence and other labels intact.
+      const active = new Map<string, Choice>();
+      for (const choice of state.choices) {
+        if (!('label' in choice) || choice.label !== 'manager') continue;
+        const key = JSON.stringify([...choice.anchors].sort());
+        active.set(key, choice);
+      }
+      for (const choice of active.values()) {
+        if (choice.operation !== 'label-add') continue;
+        const destinations = destination(choice, state.map);
+        if (destinations?.length === 1 && destinations[0] === id) continue;
+        const bound = tx.db
+          .select({ id: sourceAccounts.id })
+          .from(sourceAccounts)
+          .where(
+            and(
+              eq(sourceAccounts.sourceId, binding.id),
+              inArray(sourceAccounts.id, choice.anchors),
+            ),
+          )
+          .all()
+          .map(({ id }) => id);
+        if (bound.length !== choice.anchors.length) continue;
+        appendChoice(tx, { operation: 'label-remove', label }, bound, at);
+        for (const dest of destinations ?? []) changed.add(dest);
+      }
+    }
+    if (
+      resolveChoices(state.eligible.get(id) ?? []).labels.get(label)
+        ?.operation !== operation
+    ) {
+      appendChoice(tx, { operation, label }, anchors, at);
+      changed.add(id);
+    }
+    if (changed.size) this.#refresh(tx, [...changed]);
+    return changed.size > 0;
+  }
+
+  #userManager(db: ReadDatabase, binding: NonNullable<Binding>) {
+    const ids = db
+      .select({ id: participantViewAccounts.viewId })
+      .from(participantChoices)
+      .leftJoin(
+        participantAssignments,
+        and(
+          eq(participantAssignments.choiceId, participantChoices.id),
+          eq(participantAssignments.current, true),
+        ),
+      )
+      .leftJoin(
+        participantChoiceAccounts,
+        and(
+          eq(participantChoiceAccounts.choiceId, participantChoices.id),
+          isNull(participantAssignments.id),
+        ),
+      )
+      .leftJoin(
+        participantAssignmentAccounts,
+        eq(
+          participantAssignmentAccounts.assignmentId,
+          participantAssignments.id,
+        ),
+      )
+      .innerJoin(
+        participantViewAccounts,
+        eq(
+          participantViewAccounts.accountId,
+          sql`coalesce(${participantAssignmentAccounts.accountId}, ${participantChoiceAccounts.accountId})`,
+        ),
+      )
+      .innerJoin(
+        sourceAccounts,
+        eq(sourceAccounts.id, participantViewAccounts.accountId),
+      )
+      .where(
+        and(
+          eq(participantChoices.viewer, localViewer),
+          eq(participantChoices.operation, 'label-add'),
+          eq(participantChoices.label, 'manager'),
+          eq(participantViewAccounts.viewer, localViewer),
+          eq(sourceAccounts.sourceId, binding.id),
+        ),
+      )
+      .groupBy(participantViewAccounts.viewId)
+      .all()
+      .map(({ id }) => id);
+    if (!ids.length) return;
+    const state = currentState(db, ids);
+    return ids
+      .flatMap((id) => {
+        const choice = resolveChoices(state.eligible.get(id) ?? []).labels.get(
+          'manager',
+        );
+        const account = state.byView
+          .get(id)
+          ?.find(
+            ({ sourceId, identifier, kind }) =>
+              sourceId === binding.id &&
+              identifier !== binding.identity.slackUserId &&
+              kind === 'person',
+          );
+        return choice?.operation === 'label-add' &&
+          account &&
+          visibleView(db, id)
+          ? [{ account, order: choice.order }]
+          : [];
+      })
+      .sort((a, b) => b.order - a.order)[0]?.account;
+  }
+
   /** Authorized profile for personal conversation judgments. */
   askProfile(db: ReadDatabase, sourceId: string, viewer: string) {
     const binding = readSlackSource(db);
@@ -847,24 +1024,26 @@ export class Participants {
       };
     const selfAccount = { sourceId, identifier: viewer };
     const self = this.visibleAuthor(db, selfAccount, viewer);
-    const evidence = selfManagerEvidence(db, binding, true);
-    const manager = evidence?.identifier
-      ? this.visibleAuthor(
-          db,
-          { sourceId, identifier: evidence.identifier },
-          viewer,
-        )
+    const chosen = this.#userManager(db, binding);
+    const evidence = chosen
+      ? undefined
+      : selfManagerEvidence(db, binding, true);
+    const identifier = chosen?.identifier ?? evidence?.identifier;
+    const manager = identifier
+      ? this.visibleAuthor(db, { sourceId, identifier }, viewer)
       : undefined;
+    const selfMaterial = [bindingMaterial, ...(self?.material ?? [])];
+    const managerMaterial = manager
+      ? [...manager.material, ...(evidence?.material ?? [])]
+      : [];
     return {
       accounts: [selfAccount],
       self: self?.id ?? null,
       manager: manager?.id ?? null,
-      managerAccount: evidence?.identifier ?? null,
-      material: [
-        bindingMaterial,
-        ...(self?.material ?? []),
-        ...(manager ? [...manager.material, ...evidence!.material] : []),
-      ],
+      managerAccount: manager ? (identifier ?? null) : null,
+      material: [...selfMaterial, ...managerMaterial],
+      selfMaterial,
+      managerMaterial,
     };
   }
 
@@ -1537,45 +1716,71 @@ export class Participants {
     });
   }
   list(after: string, limit: number) {
-    return this.database.readCommitted((db) => {
-      const state = currentState(db);
-      const entries: ParticipantDetail[] = [];
-      let cursor = after;
-      for (;;) {
-        const page = db
-          .select()
-          .from(participantViews)
-          .where(
-            and(
-              eq(participantViews.viewer, localViewer),
-              isNull(participantViews.retiredAt),
-              gt(participantViews.id, cursor),
-            ),
-          )
-          .orderBy(participantViews.id)
-          .limit(limit + 1)
-          .all();
-        for (const view of page) {
-          const entry = this.#entry(db, view, state);
-          if (entry) entries.push(entry);
-          if (entries.length > limit) break;
-        }
-        if (entries.length > limit || page.length <= limit) break;
-        cursor = page.at(-1)!.id;
+    return this.database.readCommitted((db) =>
+      this.listVisible(db, after, limit),
+    );
+  }
+  listVisible(
+    db: ReadDatabase,
+    after: string,
+    limit: number,
+    picker?: { search?: string | undefined },
+  ) {
+    const state = currentState(db);
+    const entries: ParticipantDetail[] = [];
+    const term = picker?.search?.toLocaleLowerCase() ?? '';
+    let cursor = after;
+    for (;;) {
+      const page = db
+        .select()
+        .from(participantViews)
+        .where(
+          and(
+            eq(participantViews.viewer, localViewer),
+            isNull(participantViews.retiredAt),
+            gt(participantViews.id, cursor),
+          ),
+        )
+        .orderBy(participantViews.id)
+        .limit(limit + 1)
+        .all();
+      for (const view of page) {
+        const entry = this.#entry(db, view, state);
+        if (
+          entry &&
+          (!picker ||
+            (entry.kind === 'person' &&
+              !entry.self &&
+              entry.accounts.some(
+                ({ sourceId }) => sourceId === state.binding?.id,
+              ) &&
+              (!term ||
+                [
+                  entry.name,
+                  ...entry.accounts.flatMap(({ name, handle }) => [
+                    name,
+                    handle,
+                  ]),
+                ].some((text) => text?.toLocaleLowerCase().includes(term)))))
+        )
+          entries.push(entry);
+        if (entries.length > limit) break;
       }
-      const more = entries.length > limit;
-      const participants = entries.slice(0, limit).map((entry) => ({
-        id: entry.id,
-        membershipRevision: entry.membershipRevision,
-        name: entry.name,
-        kind: entry.kind,
-        self: entry.self,
-        inactive: entry.inactive,
-        accounts: entry.accounts,
-        judgments: entry.judgments,
-      }));
-      return { participants, next: more ? participants.at(-1)!.id : null };
-    });
+      if (entries.length > limit || page.length <= limit) break;
+      cursor = page.at(-1)!.id;
+    }
+    const more = entries.length > limit;
+    const participants = entries.slice(0, limit).map((entry) => ({
+      id: entry.id,
+      membershipRevision: entry.membershipRevision,
+      name: entry.name,
+      kind: entry.kind,
+      self: entry.self,
+      inactive: entry.inactive,
+      accounts: entry.accounts,
+      judgments: entry.judgments,
+    }));
+    return { participants, next: more ? participants.at(-1)!.id : null };
   }
   lookupAuthor(db: ReadDatabase, accountId: string) {
     const link = db

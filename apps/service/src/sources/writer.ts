@@ -28,6 +28,7 @@ import {
   type SecretMetadata,
 } from '@accomplice/store';
 import { eq } from 'drizzle-orm';
+import { resetSlackChecklist } from '../onboarding.js';
 import { errorReply } from '../actions.js';
 import {
   sourceConflict,
@@ -115,6 +116,13 @@ export class SourceWriter {
         ? { validationRetryAt: deadline }
         : {}),
     };
+  }
+
+  liveCurrent(db: ReadDatabase, now: number): boolean {
+    const source = this.#state(db, now)?.source;
+    return (
+      source?.status === 'connected' && source.health.live.status === 'current'
+    );
   }
 
   state(now: number): SourceState | null {
@@ -239,6 +247,7 @@ export class SourceWriter {
       )
         return errorReply('source_state_conflict');
       deleteSlackSetup(tx, record.id);
+      resetSlackChecklist(tx);
       return { status: 204 };
     }
     if (

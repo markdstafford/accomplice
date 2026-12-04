@@ -1,3 +1,5 @@
+import { profileHandlers, type ProfileHttp } from './profile-http.js';
+import type { SetupRequest } from './onboarding.js';
 import type { ViewsHttp } from './views-http.js';
 import { topicHandlers, type TopicsHttp } from './topics-http.js';
 import {
@@ -75,6 +77,7 @@ export interface AppDependencies {
   conversations?: ConversationHttp;
   attention?: AttentionHttp;
   topics?: TopicsHttp;
+  profile?: ProfileHttp;
 }
 
 export { unavailableDuringBoot };
@@ -234,6 +237,11 @@ export function buildApp(deps: AppDependencies) {
     return deps.sources;
   }
 
+  function setup(request: SetupRequest) {
+    if (!deps.database.setupRequest) throw new StorageUnavailable();
+    return deps.database.setupRequest(request);
+  }
+
   registerRoutes(
     app,
     {
@@ -271,6 +279,15 @@ export function buildApp(deps: AppDependencies) {
         actions,
         conflict,
       ),
+      ...profileHandlers(
+        () => {
+          if (!deps.profile) throw new StorageUnavailable();
+          return deps.profile;
+        },
+        actions,
+        conflict,
+        deps.now,
+      ),
       ...topicHandlers(
         () => {
           if (!deps.topics) throw new StorageUnavailable();
@@ -293,6 +310,10 @@ export function buildApp(deps: AppDependencies) {
         actions,
         conflict,
         deps.now,
+        () => {
+          if (!deps.profile) throw new StorageUnavailable();
+          return deps.profile;
+        },
       ),
       ...aiHandlers(
         () => {
@@ -345,6 +366,33 @@ export function buildApp(deps: AppDependencies) {
       },
       deleteSecret({ params, identity }) {
         return mutateSecret(identity, 'deleteSecret', params);
+      },
+      getOnboarding: () => setup({ route: 'getOnboarding', now: deps.now() }),
+      actOnboardingStep({ identity, params, body }) {
+        const route = 'actOnboardingStep';
+        const action = actionIdentity(identity, route, params, body);
+        return actions.run(
+          action,
+          () =>
+            setup({
+              route,
+              identity: action,
+              step: params.step,
+              body,
+              now: deps.now(),
+            }),
+          conflict,
+        );
+      },
+      getSlackSetupProgress: () => setup({ route: 'getSlackSetupProgress' }),
+      putSlackSetupProgress({ identity, body }) {
+        const route = 'putSlackSetupProgress';
+        const action = actionIdentity(identity, route, undefined, body);
+        return actions.run(
+          action,
+          () => setup({ route, identity: action, body, now: deps.now() }),
+          conflict,
+        );
       },
       listSources: () => sources().list(),
       startSlackSetup: () => ({ status: 200, body: slackSetup() }),

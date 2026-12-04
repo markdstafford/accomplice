@@ -32,6 +32,7 @@ import { Topics, assignmentTuning } from '@accomplice/topics';
 import { topicRequest } from './topics-writer.js';
 import {
   Lifecycle,
+  activityRowsForActor,
   outcomeEvidenceTask,
   lifecycleDefaults,
 } from '@accomplice/lifecycle';
@@ -68,6 +69,9 @@ import { AiDispatchWriter, AiJobs } from './ai-jobs.js';
 import { AiWorkerPort } from './ai-worker-port.js';
 import { AiWriter } from './ai-writer.js';
 import { SourceWriter } from './sources/writer.js';
+import { profileInvalidation } from './profile-live.js';
+import { ProfileWriter } from './profile-writer.js';
+import { SetupWriter } from './onboarding.js';
 import { activateSecret, performAction } from './actions.js';
 import { registerScratch } from './dev/scratch/actions.js';
 import { WriterGateTimeout, writerPermit } from './live/permit.js';
@@ -208,6 +212,21 @@ async function start({
     const config = new ConfigurationStore(db, registry);
     const shutdown = new AbortController();
     const records = new CommonRecords(db, properties, jobs);
+    const invalidateProfile = profileInvalidation(db);
+    records.onProjectionChange((tx, change) => {
+      if (
+        change.kind === 'place-access' ||
+        change.kind === 'account-access' ||
+        (change.kind === 'place' && change.change === 'deleted') ||
+        (change.kind === 'evidence' &&
+          [
+            'participant-vip',
+            'participant-manager',
+            'participant-manager-field',
+          ].includes(change.fact.factKey))
+      )
+        invalidateProfile(tx);
+    });
     const participants = new Participants(db, properties, jobs, records);
     const formation = (conversations = new Conversations(
       db,
@@ -472,11 +491,21 @@ async function start({
           'progress',
           'summary',
         ],
-        placeRows: (snapshot, binding, identifier) =>
-          formation.rowsForPlace(snapshot, binding.viewer, {
-            sourceId: binding.sourceId,
-            identifier,
-          }),
+        placeRows: (snapshot, binding, identifier, page) =>
+          formation.rowsForPlace(
+            snapshot,
+            binding.viewer,
+            { sourceId: binding.sourceId, identifier },
+            page,
+          ),
+        authorRows: (snapshot, binding, identifier, page) =>
+          formation.rowsForAuthor(
+            snapshot,
+            binding.viewer,
+            { sourceId: binding.sourceId, identifier },
+            page,
+          ),
+        activityRows: activityRowsForActor,
         topics: (tx, _binding, address) => topics.attentionInputs(tx, address),
         requester: (snapshot, id) => participants.visiblePerson(snapshot, id),
         activities(tx, binding, address) {
@@ -603,12 +632,13 @@ async function start({
         const source = readSlackSource(tx.db);
         if (source?.status !== 'connected') return;
         for (const ref of participants.relationshipAccounts(tx.db, itemId))
-          for (const address of formation.rowsForAuthor(
-            tx.db,
-            source.identity.slackUserId,
-            ref,
-          ))
-            judgments.inputsChanged(tx, address);
+          if (ref.sourceId === source.id)
+            judgments.profileScopeChanged(
+              tx,
+              { sourceId: source.id, viewer: source.identity.slackUserId },
+              'author',
+              ref.identifier,
+            );
         judgments.materialChanged(tx, 'participant-view:' + itemId);
       },
     );
@@ -675,6 +705,7 @@ async function start({
       },
     });
     participants.onVisibleAuthorsChanged((tx, refs) => {
+      invalidateProfile(tx);
       formation.authorsChanged(tx, refs);
       topics.peopleChanged(tx);
       const binding = readSlackSource(tx.db);
@@ -704,6 +735,7 @@ async function start({
         Date.now,
         (event) => send({ type: 'slack_history_event', event }),
         (tx) => {
+          invalidateProfile(tx);
           participants.bindingChanged(tx, false);
           const source = readSlackSource(tx.db);
           if (source) conversations.bindingChanged(tx, source.id);
@@ -761,8 +793,10 @@ async function start({
         slackLive.overlap,
       );
     if (intake && history) {
-      intake.onPermissionLost = (tx, sourceId) =>
+      intake.onPermissionLost = (tx, sourceId) => {
+        invalidateProfile(tx);
         conversations.bindingChanged(tx, sourceId);
+      };
       history.session.onCredentialIssue = (tx, record, issue) =>
         intake.credentialIssue(tx, record, issue);
       history.initialDiscovery = (tx, record) =>
@@ -777,6 +811,7 @@ async function start({
       visible: boolean,
       restart: boolean,
     ) => {
+      invalidateProfile(tx);
       viewWriter.sourceChanged(tx);
       participants.bindingChanged(tx, visible);
       const source = readSlackSource(tx.db);
@@ -789,6 +824,63 @@ async function start({
       history && ((tx, record) => history.seed(tx, record)),
       intake && ((tx, record, kind) => intake.changed(tx, record, kind)),
       bindingChange,
+    );
+    const profile = new ProfileWriter(
+      db,
+      metadata.installationReceipts,
+      participants,
+      topics,
+      judgments,
+      invalidateProfile,
+      (tx, sourceId, viewer, previous) => {
+        const current = participants.askProfile(tx.db, sourceId, viewer);
+        if (
+          previous.manager === current.manager &&
+          previous.managerAccount === current.managerAccount
+        )
+          return;
+        for (const identifier of new Set([
+          previous.managerAccount,
+          current.managerAccount,
+        ])) {
+          if (!identifier) continue;
+          judgments.profileScopeChanged(
+            tx,
+            { sourceId, viewer },
+            'manager-author',
+            identifier,
+          );
+          judgments.profileScopeChanged(
+            tx,
+            { sourceId, viewer },
+            'activity',
+            identifier,
+          );
+        }
+        for (const id of new Set([previous.manager, current.manager]))
+          if (id)
+            judgments.profileScopeChanged(
+              tx,
+              { sourceId, viewer },
+              'requester',
+              id,
+            );
+      },
+      (outcome, durationMs) =>
+        send({
+          type: 'job_event',
+          event: {
+            event: 'worker',
+            type: 'profile.suggestions',
+            outcome,
+            durationMs,
+          },
+        }),
+    );
+    const setup = new SetupWriter(
+      db,
+      metadata.installationReceipts,
+      (snapshot, now) => sources.liveCurrent(snapshot, now),
     );
     properties.seal();
     const ai = new AiWriter(
@@ -911,6 +1003,14 @@ async function start({
                 const now = Date.now();
                 for (const account of command.accounts ?? [])
                   records.account(tx, account, now);
+                for (const access of command.accountAccess ?? [])
+                  records.accountAccess(
+                    tx,
+                    access.id,
+                    'local',
+                    access.visible,
+                    { kind: 'snapshot', sequence: access.sequence },
+                  );
                 for (const access of command.access ?? [])
                   records.access(tx, access, now);
                 for (const place of command.places ?? [])
@@ -1209,6 +1309,12 @@ async function start({
           case 'ai_observe_credential':
             ai.observeCredential(operation.observation);
             value = true;
+            break;
+          case 'profile_request':
+            value = profile.handle(operation.request);
+            break;
+          case 'setup_request':
+            value = setup.perform(operation.request);
             break;
           case 'slack_state':
             value = sources.state(operation.now);

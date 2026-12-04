@@ -16,7 +16,7 @@ import {
   type RouteOutput,
 } from '@accomplice/contract';
 import { ApiError, InvalidReplyError, TransportError } from '@accomplice/sdk';
-import { useId, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import type { Session } from '../live/use-live-view.js';
 import {
   ProfileEditor,
@@ -29,13 +29,13 @@ import { taskLabels, reasonLabels, stateLabels, labelModel } from './labels.js';
 import { Usage } from './usage.js';
 import { EmbeddingStatus } from './embedding-status.js';
 
-const sections = [
+const allSections = [
   'Routing',
   'Profiles',
   'Endpoints and credentials',
   'Usage',
 ] as const;
-type Section = (typeof sections)[number];
+type Section = (typeof allSections)[number];
 type Route = RouteOutput<'updateAiRoute'>;
 type RouteEdit = {
   task: Route['task'];
@@ -55,11 +55,22 @@ export function AiSettings({
   session,
   healthy,
   cache,
+  setupOnly = false,
+  primaryEditor = false,
+  reportReady,
+  reportBusy,
+  reportFailure,
 }: {
   session: Session | undefined;
   healthy: boolean;
   cache: QueryClient;
+  setupOnly?: boolean;
+  primaryEditor?: boolean;
+  reportReady?: (ready: boolean) => void;
+  reportBusy?: (busy: boolean) => void;
+  reportFailure?: ((failed: boolean) => void) | undefined;
 }) {
+  const sections = setupOnly ? allSections.slice(0, -1) : allSections;
   const client = session?.client;
   const [section, setSection] = useState<Section>('Routing');
   const [editor, setEditor] = useState<Editor>();
@@ -67,6 +78,11 @@ export function AiSettings({
   const [busy, setBusy] = useState(false);
   const pending = useRef(false);
   const [message, setMessage] = useState('');
+  const [writeFailed, setWriteFailed] = useState(false);
+  function attemptFailed(failed: boolean) {
+    setWriteFailed(failed);
+    reportFailure?.(failed);
+  }
   const [notes, setNotes] = useState<
     Partial<Record<Route['task'], FieldFeedback>>
   >({});
@@ -135,6 +151,7 @@ export function AiSettings({
     const initiator = document.activeElement;
     pending.current = true;
     setBusy(true);
+    reportBusy?.(true);
     setMessage('');
     if (route) note(route, { kind: 'pending' });
     try {
@@ -149,6 +166,7 @@ export function AiSettings({
           throw new InvalidReplyError();
       }
       await refresh();
+      attemptFailed(false);
       if (route) note(route, { kind: 'saved', at: Date.now() });
       else setMessage('AI settings saved.');
     } catch (error) {
@@ -170,12 +188,14 @@ export function AiSettings({
       ) {
         await refresh();
         resetForms((n) => n + 1);
+        attemptFailed(true);
         if (route) note(route, { kind: 'failed' });
         setMessage(
           'Settings changed. Review the current values before trying again.',
         );
       } else {
         if (route) note(route, { kind: 'failed' });
+        attemptFailed(true);
         const uncertain =
           error instanceof TransportError ||
           error instanceof InvalidReplyError ||
@@ -191,6 +211,7 @@ export function AiSettings({
     } finally {
       pending.current = false;
       setBusy(false);
+      reportBusy?.(false);
     }
   }
   function keyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
@@ -210,6 +231,18 @@ export function AiSettings({
     triggers.current[next]?.focus();
   }
   const data = healthy && !query.isError ? query.data : undefined;
+  const languageReady =
+    !!data &&
+    aiTasks
+      .filter((task) => task !== 'embedding')
+      .every((task) =>
+        data.routes.some(
+          (route) => route.task === task && route.status === 'ready',
+        ),
+      );
+  useEffect(() => {
+    reportReady?.(languageReady);
+  }, [languageReady, reportReady]);
   function editReason(route: Route, profile: Profile) {
     if (
       endpointReasons.has(route.reason) &&
@@ -260,6 +293,19 @@ export function AiSettings({
                 ? 'Loading AI settings…'
                 : message}
       </p>
+      {setupOnly && writeFailed && (
+        <Button
+          variant="ghost"
+          onClick={() => {
+            attemptFailed(false);
+            setMessage('');
+            setNotes({});
+            resetForms((n) => n + 1);
+          }}
+        >
+          Discard attempted AI change
+        </Button>
+      )}
       {healthy && query.isError && (
         <Button type="button" onClick={() => void query.refetch()}>
           Retry AI settings
@@ -432,6 +478,7 @@ export function AiSettings({
                   key={editor.id + ':' + formGeneration}
                   profile={data.profiles.find((row) => row.id === editor.id)}
                   endpoints={data.endpoints}
+                  primary={primaryEditor}
                   disabled={busy}
                   client={client}
                   cache={cache}
@@ -483,6 +530,7 @@ export function AiSettings({
                   key={editor.id + ':' + formGeneration}
                   endpoint={data.endpoints.find((row) => row.id === editor.id)}
                   credentials={data.credentials}
+                  primary={primaryEditor}
                   disabled={busy}
                   change={change}
                   client={client}
@@ -493,11 +541,19 @@ export function AiSettings({
                 <CredentialEditor
                   key={credential.id + ':' + formGeneration}
                   credential={credential}
+                  reportBusy={reportBusy}
+                  reportFailure={setupOnly ? attemptFailed : undefined}
                   client={client}
                   refresh={refresh}
                 />
               ))}
-              <CredentialEditor client={client} refresh={refresh} />
+              <CredentialEditor
+                client={client}
+                refresh={refresh}
+                reportBusy={reportBusy}
+                reportFailure={setupOnly ? attemptFailed : undefined}
+                primary={primaryEditor && !editor && !data.credentials.length}
+              />
             </>
           )}
           {section === 'Usage' && (

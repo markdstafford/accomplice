@@ -279,6 +279,33 @@ export class Attention {
     }
   }
 
+  profileRowChanged(tx: DatabaseTransaction, address: string) {
+    this.#refresh(tx, address, true);
+  }
+
+  requesterRows(
+    db: ReadDatabase,
+    viewer: string,
+    requester: string,
+    page: { after: string; limit: number },
+  ) {
+    return db
+      .select({ id: asks.rowItemId })
+      .from(asks)
+      .where(
+        and(
+          eq(asks.viewerId, viewer),
+          eq(asks.asker, requester),
+          sql`${asks.rowItemId} > ${rowItemId(page.after)}`,
+        ),
+      )
+      .groupBy(asks.rowItemId)
+      .orderBy(asks.rowItemId)
+      .limit(page.limit)
+      .all()
+      .map(({ id }) => id.slice(2));
+  }
+
   profileChanged(tx: DatabaseTransaction, viewer: string) {
     this.#ensureProfile(tx, viewer);
     const key = profileClock(viewer);
@@ -1066,7 +1093,11 @@ export class Attention {
     const copyIsCurrent = (db: ReadDatabase) =>
       this.properties.materialSnapshotCurrent(db, evidence);
     const inputsUnchanged = (db: ReadDatabase) => {
-      if (copyIsCurrent(db)) return true;
+      if (
+        copyIsCurrent(db) &&
+        this.options.profile(db, binding).manager === input.profileManager
+      )
+        return true;
       // Check the current row proof separately. Broad message and account
       // versions can change without changing anything read by this recipe.
       if (!this.properties.materialSnapshotCurrent(db, input.rowBasis.slice(1)))

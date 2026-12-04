@@ -61,6 +61,7 @@ export const ordinaryError = z.strictObject({
     'idempotency_in_progress',
     'slack_source_exists',
     'source_state_conflict',
+    'setup_conflict',
     'scratch_item_exists',
     'scratch_capacity',
   ]),

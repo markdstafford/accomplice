@@ -28,6 +28,7 @@ import {
   motionActions,
   MotionSpecimen,
 } from './motion-specimen.tsx';
+import { FirstRunSpecimen } from './first-run-specimen.tsx';
 import { SettingsSpecimen } from './settings-specimen.tsx';
 import { GroupedViewsSpecimen } from './grouped-views-specimen.tsx';
 import { ShellSpecimen } from './shell-specimen.tsx';
@@ -134,6 +135,7 @@ function Preview({
   showToast,
   dismissToast,
   motion,
+  reducedMotion,
 }: {
   scheme: Scheme;
   accent: Accent;
@@ -144,6 +146,7 @@ function Preview({
   showToast: (kind: PreviewToastKind) => void;
   dismissToast: (id: number) => void;
   motion: ReactNode;
+  reducedMotion: boolean;
 }) {
   const heading = useId();
   const scope = useRef<HTMLElement>(null);
@@ -187,6 +190,12 @@ function Preview({
           />
           <GroupedViewsSpecimen scheme={scheme} />
           <SettingsSpecimen scheme={scheme} accent={accent} density={density} />
+          <FirstRunSpecimen
+            scheme={scheme}
+            accent={accent}
+            density={density}
+            reducedMotion={reducedMotion}
+          />
           {toast && content && (
             <PreviewToast
               key={toast.id}
@@ -514,6 +523,7 @@ export function DesignLab({
                 setToast({ scheme, id: ++toastSequence.current, kind })
               }
               dismissToast={dismissToast}
+              reducedMotion={reduced}
               motion={
                 <MotionSpecimen
                   commit={motion}

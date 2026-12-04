@@ -34,6 +34,24 @@
 Nx discovers the two apps as applications. Nx 24.1.0 also adds `npm:private` to nodes backed
 by private workspace manifests. This is inferred package metadata, not a configured boundary tag.
 
+## First run and the attention profile
+
+- `apps/service/src/schema/onboarding.ts` declares the installation-only setup and checklist
+  tables; `onboarding.ts` owns reconciliation, receipts, and the finish guard. Sources resets
+  the checklist in `sources/writer.ts` only on successful Forget.
+- `packages/contract/src/{onboarding,profile}.ts` and the REST catalog define both wire
+  surfaces. `apps/service/src/profile-writer.ts` composes Participants, Topics, and important
+  places; `profile-suggestions.ts` ranks the permitted backfill window; `profile-http.ts`
+  fences profile and people-picker publications. `profile-live.ts` sends only invalidations.
+- Attention's `storage/schema.ts` and `judgments.ts` own durable profile scope discovery,
+  backlog priority and bounded refresh; `packages/lifecycle/src/profile-rows.ts` looks up
+  the activity-actor path. Participants' `projector.ts` resolves user Managers and dormant VIP
+  choices through the existing ledger.
+- `apps/mac/src/onboarding/first-run.tsx` owns setup navigation, with the existing Sources and
+  AI Settings modules mounted in place. `profile/{editors,profile-live}.ts(x)` owns shared
+  manager, VIP, and channel editors and their access epoch. `topics/settings.tsx` is reused
+  inside Profile and Topics you own. See [first-run wiring](onboarding-profile.md).
+
 ## Workspace wiring
 
 - `nx.json` defines the common targets and named inputs. Project files opt into those targets and

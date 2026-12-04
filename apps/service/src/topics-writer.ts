@@ -37,6 +37,7 @@ export type TopicRequest =
         params: RouteInput<K, 'params'>;
         after: string;
         limit: number;
+        search?: string | undefined;
       };
     }[ReadRoute]
   | {
@@ -255,7 +256,7 @@ function read(
     }
     case 'listTopicMappingOptions': {
       const result = page(
-        topics.picker(tx.db, after, limit + 1),
+        topics.picker(tx.db, after, limit + 1, req.search),
         limit,
         ({ target }) => target.id,
       );

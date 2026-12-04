@@ -186,6 +186,7 @@ function fixture(
   let betweenCaptureAndDispatch: (() => void) | undefined;
   let needsSetup = false;
   let judgments: AttentionJudgments | undefined;
+  let onJudgment: ((outcome: string) => void) | undefined;
   const properties = new Properties(db, jobs, {
     onMaterialLost: (tx, refs, deletion) => {
       attention.materialLost(tx, refs, deletion);
@@ -337,6 +338,7 @@ function fixture(
   if (withJudgments) {
     judgments = new AttentionJudgments(db, properties, jobs, attention, {
       now: Date.now,
+      onOutcome: (outcome) => onJudgment?.(outcome),
       prepare: (tx, who) => formation.prepareProjection(tx, who),
       author,
       profile: () => ({
@@ -370,8 +372,8 @@ function fixture(
         return { values, support };
       },
       topics: () => ({ values: [], revision: 1, material: [] }),
-      placeRows: (db, binding, identifier) =>
-        formation.rowsForPlace(db, binding.viewer, identity(identifier)),
+      placeRows: (db, binding, identifier, page) =>
+        formation.rowsForPlace(db, binding.viewer, identity(identifier), page),
       async generate(_job, prompt, schema) {
         if (withJudgments !== 'scripted')
           throw new Error('Model must stay blocked');
@@ -672,6 +674,9 @@ function fixture(
           name,
         ),
       ),
+    onJudgment: (observer: ((outcome: string) => void) | undefined) => {
+      onJudgment = observer;
+    },
     policyResults: () =>
       db.read((db) =>
         db.all(
@@ -1895,7 +1900,9 @@ test('important-channel edits and their formal jobs commit or roll back together
   const initial = w.detail(address);
   const obligations = () =>
     w.db.read((db) =>
-      db.all(sql`SELECT id, state FROM jobs WHERE type='attention.judge'`),
+      db.all(
+        sql`SELECT id, state FROM jobs WHERE type='attention.judge.drain'`,
+      ),
     );
   const before = obligations();
   expect(initial).toMatchObject({
@@ -1930,6 +1937,59 @@ test('important-channel edits and their formal jobs commit or roll back together
     importance: 'low',
     attention: 'none',
   });
+});
+
+test('profile discovery deduplicates addresses and drains the high tier before remaining rows', async () => {
+  const w = fixture(':memory:', undefined, false, true);
+  w.place('CSCOPE');
+  w.place('COTHER');
+  const places = Array.from({ length: 10 }, (_, i) => 'CPROFILE' + i);
+  for (const place of places) w.place(place);
+  await timers(20);
+  const low = places.map((place, i) =>
+    w.post(place, 1000 + i * 1000, 'Status ' + i),
+  );
+  const high = w.post('CSCOPE', 12_000, 'Manager status', 'UBOSS');
+  w.post('COTHER', 13_000, 'Outside the profile impact');
+  await timers();
+  const addresses = low.map((id) => w.address(id)).sort();
+  const highAddress = w.address(high);
+  expect(w.detail(highAddress)).toMatchObject({ importance: 'high' });
+  const before = w.db.read(
+    (db) => db.get<{ id: number }>(sql`SELECT max(id) AS id FROM jobs`)!.id,
+  );
+  const batches: number[] = [];
+  expect(w.important('CSCOPE', true)).toBe(true);
+  for (const place of places) expect(w.important(place, true)).toBe(true);
+  expect(w.important('CSCOPE', false)).toBe(true);
+  expect(w.important('CSCOPE', true)).toBe(true);
+  w.onJudgment((outcome) => {
+    if (outcome !== 'backlog-drained') return;
+    batches.push(
+      w.db.read(
+        (db) =>
+          db.get<{ n: number }>(sql`
+      SELECT count(*) AS n FROM jobs WHERE id > ${before} AND type = 'attention.judge.background'
+      AND state IN ('pending', 'running')
+    `)!.n,
+      ),
+    );
+  });
+  try {
+    await timers();
+    const scheduled = w.db
+      .read((db) =>
+        db.all<{ address: string }>(sql`
+      SELECT json_extract(payload, '$.address') AS address FROM jobs
+      WHERE id > ${before} AND type = 'attention.judge.background' ORDER BY id
+    `),
+      )
+      .map(({ address }) => address);
+    expect(scheduled).toEqual([highAddress, ...addresses]);
+    expect(batches).toEqual([8, 3]);
+  } finally {
+    w.onJudgment(undefined);
+  }
 });
 
 test('private evidence withdrawal beats the check hold and recomputes the surviving row', async () => {

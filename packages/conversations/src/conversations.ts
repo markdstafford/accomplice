@@ -926,12 +926,22 @@ export class Conversations {
   }
 
   /** Writer-side scope resolution for consumers capturing an atomic user action. */
-  rowsForPlace(db: ReadDatabase, viewer: string, ref: RecordIdentity) {
-    return this.#generated?.forPlace(db, viewer, ref) ?? [];
+  rowsForPlace(
+    db: ReadDatabase,
+    viewer: string,
+    ref: RecordIdentity,
+    page?: { after: string; limit: number },
+  ) {
+    return this.#generated?.forPlace(db, viewer, ref, page) ?? [];
   }
 
-  rowsForAuthor(db: ReadDatabase, viewer: string, ref: RecordIdentity) {
-    return this.#generated?.forAuthor(db, viewer, ref) ?? [];
+  rowsForAuthor(
+    db: ReadDatabase,
+    viewer: string,
+    ref: RecordIdentity,
+    page?: { after: string; limit: number },
+  ) {
+    return this.#generated?.forAuthor(db, viewer, ref, page) ?? [];
   }
 
   currentScope(tx: DatabaseTransaction, address: string, viewer: string) {

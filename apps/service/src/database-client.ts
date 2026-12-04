@@ -58,6 +58,9 @@ import type {
   SourceDatabase,
 } from './database-protocol.js';
 
+import type { ProfileRequest, ProfileResponse } from './profile-writer.js';
+import type { SetupRequest } from './onboarding.js';
+
 type Result = Extract<Response, { type: 'result' }>['value'];
 
 export class StorageUnavailable extends Error {}
@@ -226,6 +229,18 @@ export class DatabaseWorker
       this.#calls.delete(request.id);
       if (!this.#failed) this.#post({ callId: request.id, callResult: result });
     })().catch(() => {});
+  }
+  async profileRequest(request: ProfileRequest) {
+    return (await this.#call({
+      op: 'profile_request',
+      request,
+    })) as ProfileResponse;
+  }
+  async setupRequest(request: SetupRequest) {
+    return (await this.#call({
+      op: 'setup_request',
+      request,
+    })) as ContractReply;
   }
   async aiInspect(request: DispatchIdentity) {
     return (await this.#call({ op: 'ai_inspect', request })) as CallObservation;

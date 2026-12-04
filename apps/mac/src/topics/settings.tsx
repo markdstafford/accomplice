@@ -18,12 +18,14 @@ import {
   topicLabel,
   topicStatus,
   topicWeight,
+  type ProfileSuggestions,
   type RouteInput,
   type RouteOutput,
   type TopicDetail,
   type TopicLabel,
 } from '@accomplice/contract';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { ReportGate } from '../profile/editors.js';
 import { metadata, useInvalidations, useRead, type Client } from './data.js';
 
 type Patch = Omit<RouteInput<'updateTopic', 'body'>, 'revision'>;
@@ -45,7 +47,17 @@ const isConflict = (error: unknown) =>
   error instanceof ApiError && error.code === 'topic_conflict';
 const identity = () => globalThis.crypto.randomUUID();
 
-export function TopicsSettings({ client }: { client: Client }) {
+export function TopicsSettings({
+  client,
+  starters = [],
+  setup = false,
+  report,
+}: {
+  client: Client;
+  starters?: ProfileSuggestions['topicStarters'] | undefined;
+  setup?: boolean;
+  report?: ReportGate | undefined;
+}) {
   const live = useInvalidations(client);
   const [selection, setSelection] = useState<string | undefined>();
   const [saved, setSaved] = useState<ReturnType<typeof metadata>>();
@@ -83,11 +95,13 @@ export function TopicsSettings({ client }: { client: Client }) {
   }, [list]);
   const selected = selection && selection !== 'new' ? selection : undefined;
   const select = (id?: string) => {
+    report?.(id === 'new' ? 'draft' : undefined);
     focus.current = true;
     setSaved(undefined);
     setSelection(id);
   };
   const accept = (detail: TopicDetail) => {
+    report?.(undefined);
     focus.current = true;
     setSaved(metadata(detail));
     setSelection(detail.id);
@@ -114,6 +128,9 @@ export function TopicsSettings({ client }: { client: Client }) {
           client={client}
           ready={live.live}
           epoch={live.epoch}
+          starters={starters}
+          setup={setup}
+          report={report}
           back={() => select()}
           accept={accept}
         />
@@ -126,6 +143,7 @@ export function TopicsSettings({ client }: { client: Client }) {
           summaries={summaries}
           epoch={live.epoch}
           live={live.live}
+          report={report}
           back={() => select()}
           accept={accept}
         />
@@ -242,12 +260,18 @@ function NewTopic({
   client,
   ready,
   epoch,
+  starters,
+  setup,
+  report,
   back,
   accept,
 }: {
   client: Client;
   ready: boolean;
   epoch: number;
+  starters: ProfileSuggestions['topicStarters'];
+  setup: boolean;
+  report?: ReportGate | undefined;
   back: () => void;
   accept: (topic: TopicDetail) => void;
 }) {
@@ -256,17 +280,22 @@ function NewTopic({
     name: '',
     description: '',
     status: 'active',
-    relationship: [],
+    relationship: setup ? ['owner'] : [],
     peopleIds: [],
   });
   const [feedback, say] = useState<FieldFeedback | null>(null);
+  const [starter, setStarter] = useState<string>();
+  const [created, markCreated] = useState<TopicDetail>();
+  const mappingIntent = useRef<
+    { id: string; body: RouteInput<'addTopicMapping', 'body'> } | undefined
+  >(undefined);
   const saving = useRef(false);
   const action = useRef<{ payload: string; id: string } | undefined>(undefined);
   const people = usePeople(client, epoch, ready);
   useEffect(() => {
     heading.current?.focus();
   }, []);
-  const save = async () => {
+  const save = async (savedTopic = created) => {
     if (saving.current || !ready || !draft.name.trim()) return;
     const visible = people.value.phase === 'ready' ? people.value.data : [];
     const body = {
@@ -279,17 +308,60 @@ function NewTopic({
       action.current = { payload, id: identity() };
     saving.current = true;
     say({ kind: 'pending' });
+    report?.('pending');
+    let topic = savedTopic;
     try {
-      accept(await client.createTopic({ body, identity: action.current.id }));
-    } catch {
-      say({ kind: 'failed', retry: () => void save() });
+      if (!topic) {
+        topic = await client.createTopic({ body, identity: action.current.id });
+        markCreated(topic);
+      }
+      const place = starters.find(({ placeId }) => placeId === starter);
+      if (starter) {
+        if (!place) throw new Error('Selected channel is no longer available');
+        if (!mappingIntent.current) {
+          const latest = await client.getTopic({
+            params: { topicId: topic.id },
+            query: {},
+          });
+          mappingIntent.current = {
+            id: identity(),
+            body: {
+              revision: latest.revision,
+              target: {
+                kind: 'place',
+                id: place.placeId,
+                sourceId: place.sourceId,
+              },
+            },
+          };
+        }
+        const mapping = await client.addTopicMapping({
+          params: { topicId: topic.id },
+          identity: mappingIntent.current.id,
+          body: mappingIntent.current.body,
+        });
+        topic = { ...topic, revision: mapping.revision };
+      }
+      accept(topic);
+    } catch (error) {
+      if (isConflict(error)) mappingIntent.current = undefined;
+      report?.('failed');
+      say({
+        kind: 'failed',
+        detail: topic
+          ? 'Topic saved. Could not save the channel mapping.'
+          : 'Could not save',
+        retry: () => void save(topic),
+      });
     } finally {
       saving.current = false;
     }
   };
   const pending = feedback?.kind === 'pending';
   const participants = people.value.phase === 'ready' ? people.value.data : [];
+  const locked = pending || !!created;
   const change = (patch: Partial<typeof draft>) => {
+    report?.('draft');
     say(null);
     set((old) => ({ ...old, ...patch }));
   };
@@ -308,7 +380,7 @@ function NewTopic({
           label="Name"
           value={draft.name}
           required
-          disabled={pending}
+          disabled={locked}
           maxLength={128}
           onChange={(event) => change({ name: event.currentTarget.value })}
         />
@@ -316,7 +388,7 @@ function NewTopic({
           label="Description"
           value={draft.description ?? ''}
           multiline
-          disabled={pending}
+          disabled={locked}
           maxLength={4000}
           onChange={(event) =>
             change({ description: event.currentTarget.value })
@@ -326,7 +398,7 @@ function NewTopic({
           label="Status"
           value={draft.status}
           options={choices(topicStatus.options)}
-          disabled={pending}
+          disabled={locked}
           onValueChange={(status) =>
             change({ status: topicStatus.parse(status) })
           }
@@ -336,19 +408,47 @@ function NewTopic({
           selected={participants.filter(({ id }) =>
             draft.peopleIds?.includes(id),
           )}
-          disabled={pending}
+          disabled={locked}
           onChange={(peopleIds) => change({ peopleIds })}
         />
-        <Relationship
-          value={draft.relationship ?? []}
+        {setup ? (
+          <ChoiceField
+            label="Relationship"
+            options={choices(topicLabel.options)}
+            value={draft.relationship?.[0]}
+            disabled={pending || !!created}
+            onValueChange={(value) =>
+              change({ relationship: [topicLabel.parse(value)] })
+            }
+          />
+        ) : (
+          <Relationship
+            value={draft.relationship ?? []}
+            disabled={pending || !!created}
+            onChange={(relationship) => change({ relationship })}
+          />
+        )}
+        <ChoiceField
+          label="Suggested channel mapping"
+          options={[
+            { value: 'none', label: 'No mapping' },
+            ...starters.map(({ placeId: value, name: label }) => ({
+              value,
+              label,
+            })),
+          ]}
+          value={starter ?? 'none'}
           disabled={pending}
-          onChange={(relationship) => change({ relationship })}
+          onValueChange={(id) => {
+            mappingIntent.current = undefined;
+            setStarter(id === 'none' ? undefined : id);
+          }}
         />
         <ChoiceField
           label="Weight"
           options={topicOptions}
           value={draft.weightOverride ?? computed}
-          disabled={pending}
+          disabled={locked}
           onValueChange={(value) =>
             change({
               weightOverride:
@@ -358,12 +458,13 @@ function NewTopic({
         />
         <Button
           type="submit"
+          variant={setup ? 'secondary' : 'primary'}
           disabled={pending || !ready || !draft.name.trim()}
         >
-          Create
+          {created ? 'Save channel mapping' : 'Create topic'}
         </Button>
         <Button onClick={back} disabled={pending} variant="ghost">
-          Cancel
+          {created ? 'Keep topic without mapping' : 'Discard draft'}
         </Button>
         <FieldNote feedback={feedback} />
       </form>
@@ -416,6 +517,7 @@ function TopicEditor({
   summaries,
   epoch,
   live,
+  report,
   back,
   accept,
 }: {
@@ -425,6 +527,7 @@ function TopicEditor({
   summaries: readonly Summary[];
   epoch: number;
   live: boolean;
+  report?: ReportGate | undefined;
   back: () => void;
   accept: (detail: TopicDetail) => void;
 }) {
@@ -485,16 +588,19 @@ function TopicEditor({
     if (running.current || !live) return;
     running.current = true;
     setPending(write.field);
+    report?.('pending');
     if (confirmation) setConfirmationError(undefined);
     else setFeedback({ field: write.field, note: { kind: 'pending' } });
     try {
       await write.run();
+      report?.(undefined);
       if (!confirmation)
         setFeedback({
           field: write.field,
           note: { kind: 'saved', at: Date.now() },
         });
     } catch (error) {
+      report?.('failed');
       if (confirmation) {
         setConfirmationError(messageFor(error));
         setConfirmationIntent(isConflict(error) ? undefined : write);

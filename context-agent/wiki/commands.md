@@ -96,13 +96,14 @@ from the configured Cargo registry and then passed
 `cargo fetch --locked --offline --target aarch64-apple-darwin` with the private Cargo home.
 The sandbox denies pnpm's real store operation lock.
 
-### Autocatalyst declaration — remeasure before applying
+### Autocatalyst declaration
 
-The previous private-cache matrix took about 18 minutes for the four entries under typical
-conditions, but one local cold install took 23 min 24 s. The timeouts below leave room
-for that install in check. They are provisional for the new phase split, not evidence
-that cold runs now fit the 30-minute target. Remeasure `--short`, including checkout time,
-before applying. `packaging` is still pending outside the declaration.
+The four entries took 13.6 minutes on the owner's Mac on 2026-12-04 (one `--short` run;
+see the measurements under "Verification budgets (#76)"). Each check timeout below is
+about four times that entry's measured time, so a check that slows badly fails instead
+of drifting. One cold pnpm install once took 23 min 24 s under #79; an install that slow
+now fails the entry, which is intended. Remeasure with `--short` after a change to the
+groups and adjust the timeouts. `packaging` is still pending outside the declaration.
 
 ```json
 [
@@ -114,7 +115,7 @@ before applying. `packaging` is still pending outside the declaration.
       "timeoutSeconds": 120
     },
     "command": "/bin/bash tools/verify/bootstrap.sh run static-unit --candidate",
-    "timeoutSeconds": 1800
+    "timeoutSeconds": 900
   },
   {
     "name": "browser",
@@ -124,7 +125,7 @@ before applying. `packaging` is still pending outside the declaration.
       "timeoutSeconds": 120
     },
     "command": "/bin/bash tools/verify/bootstrap.sh run browser --candidate",
-    "timeoutSeconds": 1800
+    "timeoutSeconds": 900
   },
   {
     "name": "integration",
@@ -134,7 +135,7 @@ before applying. `packaging` is still pending outside the declaration.
       "timeoutSeconds": 120
     },
     "command": "/bin/bash tools/verify/bootstrap.sh run integration --candidate",
-    "timeoutSeconds": 2400
+    "timeoutSeconds": 1800
   },
   {
     "name": "native-mac",
@@ -144,7 +145,7 @@ before applying. `packaging` is still pending outside the declaration.
       "timeoutSeconds": 120
     },
     "command": "/bin/bash tools/verify/bootstrap.sh run native-mac --candidate",
-    "timeoutSeconds": 2400
+    "timeoutSeconds": 1200
   }
 ]
 ```
@@ -244,17 +245,19 @@ pnpm nx affected -t test -c integration --base="$BASE" --head="$HEAD" --parallel
 
 ### Verification budgets (#76)
 
-These are budgets, not measured results. The PR target is **10 minutes wall time**
-without packaging; compare the critical path, not the sum of the parallel jobs. The
-Mac target is **10 minutes total** across the four serial candidate entries, including
-their checkouts and private dependency preparation.
+The hosted columns hold budgets, not measured results. The PR target is **10 minutes
+wall time** without packaging; compare the critical path, not the sum of the parallel
+jobs. The Mac target is **10 minutes total** across the four serial candidate entries,
+including their checkouts and private dependency preparation. The Mac column is based on
+the measurement below. The Mac does not meet its target yet: the declaration takes 13.6
+minutes, and the integration group alone takes 6.9.
 
 | Check | PR CI | Main push | Nightly / dispatch | Owner Mac |
 | --- | --- | --- | --- | --- |
 | Comparison and required-status checks | 2 min cap each; together aim for ≤1 min of the critical path | Same | Same | Candidate comparison is budgeted with each group |
-| Static + browser | Independent Linux job; 5 min budget, 10 min cap | Static checks only | Both full | Static-unit 2 min; browser 2 min |
-| Common integration | 4 parallel Linux shards; 6 min per shard, 12 min cap | Skip | 4 shards over every project | 5 min for the serial affected integration group |
-| Native Mac | Independent; 8 min budget, 16 min cap without packaging | Skip | Full service integration and Rust | 1 min for a representative web + service change (native service smoke only); time Rust separately when native inputs change |
+| Static + browser | Independent Linux job; 5 min budget, 10 min cap | Static checks only | Both full | Static-unit 2 min; browser 2.5 min |
+| Common integration | 4 parallel Linux shards; 6 min per shard, 12 min cap | Skip | 4 shards over every project | 7 min for the serial affected integration group (over; the 10-minute target needs about 3.5) |
+| Native Mac | Independent; 8 min budget, 16 min cap without packaging | Skip | Full service integration and Rust | 1.5 min for a representative web + service change (native service smoke only); 2 min when native inputs change and Rust runs with warm crates |
 | Signed package | Only packaging inputs | Skip | Sign, mount and smoke a real DMG | Disabled |
 
 With packaging the macOS job has a 45-minute cap, including the unchanged 25-minute
@@ -280,8 +283,7 @@ three runs of the representative change and one docs-only and one client-only ru
 For docs-only/client-only measurements, the two short modes use the same four entries
 and check the expected skips. Base those fixtures on an upstream commit that already
 contains the verifier changes so the comparison does not also include the CI/tooling edit. Compare five consecutive
-non-packaging hosted PR runs before claiming the PR budget. Do not replace timeouts
-from the previous declaration until these measurements have headroom.
+non-packaging hosted PR runs before claiming the PR budget.
 
 The 12-place emitted import logs its uninterrupted duration and counts model jobs.
 The count must be zero without AI setup on every run. Nightly arm64 Mac also enforces
@@ -307,10 +309,30 @@ uninterrupted import time.
   An early split-suite pass under load found one history reconnect timeout at its
   original deadline; the focused rerun passed without increasing it. The setup-loss
   test now expects zero parked jobs and still proves formal fallback and restoration.
-- Cold candidate timings, simultaneous real declarations, docs-only and client-only
-  wall times, and the five-run hosted PR streak are still unmeasured. Leave the
-  candidate timeouts provisional. Do not replace private caches with shared writable
-  paths; see the [cache proposal](../decisions/verification-group-entry-points.md).
+- Owner's Mac, one `measure.mjs --short` run of the four candidate entries on this
+  build during review (2026-12-04, idle machine, all four passed): **13.6 min** for the
+  declaration, down from 18.6.
+
+  | Entry | Check time | Largest parts |
+  | --- | --- | --- |
+  | static-unit | 2.0 min | unit tests 47 s; verifier and parity fixtures 22 s; install 15 s; build, lint and typecheck 15 s |
+  | browser | 2.4 min | design lab and UI tests 92 s; Mac Settings fixtures 32 s; install 14 s; Chromium 8 s |
+  | integration | 6.9 min | integration tests 388 s; build 15 s; install 13 s |
+  | native-mac | 1.9 min | Rust checks 47 s; service smoke 28 s; SQLite and plist units 21 s; install 14 s |
+
+  Setup took under 2 s per entry and checkout about 5 s. The comparison for this run
+  included the workflow edit, so Rust ran; without it native-mac is about 1.1 min and the
+  declaration about 12.8 min.
+- The Mac misses the 10-minute target because of the integration group. Its files run
+  one at a time, so splitting the sources file helped the hosted shards and not the Mac.
+  Reaching the target needs integration under about 3.5 minutes, which means running
+  files in parallel on the Mac (reversing the serial rule in
+  [integration test phases](../decisions/integration-test-phases.md)) or cutting the
+  suite's own time. That is the owner's decision and is not part of #76.
+- The other two measured runs the issue asks for, simultaneous real declarations,
+  docs-only and client-only wall times, and the five-run hosted PR streak are still
+  unmeasured. Do not replace private caches with shared writable paths; see the
+  [cache proposal](../decisions/verification-group-entry-points.md).
 
 The macOS job runs on `vars.MACOS_RUNNER`, or `macos-15` (arm64) when that repository
 variable is unset. GitHub's macOS arm64 runners were short on 2026-12-01: three jobs were

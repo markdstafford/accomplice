@@ -3661,6 +3661,7 @@ async function legacyConversationSeed(
     // Let the current CommonRecords writer populate its clocks and grants,
     // then restore the real pre-formation table shapes before startup.
     const writerColumns = [
+      ['source_places', 'dm_peer', 'text'],
       ['source_messages', 'qualifying_edit', 'text'],
       ['source_messages', 'qualifying_post', 'integer DEFAULT 1 NOT NULL'],
       ['source_messages', 'original_missing', 'integer DEFAULT 0 NOT NULL'],

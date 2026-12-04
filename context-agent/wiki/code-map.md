@@ -387,6 +387,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `apps/service/src/sources/sources.int.test.ts` drives the formation walkthroughs over
   the emitted detail route. The development-only writer fixture supplies CommonRecords
   and finished-outcome inputs; `grouping.test-support.ts` scripts language and vector responses.
+  `legacyConversationSeed` uses the current CommonRecords writer on a pre-0013 database:
+  add any newer columns it reads (including 0028's `source_places.dm_peer`) to
+  `writerColumns` so the fixture adds them for seeding and drops them before startup.
 
 ## Local, gitignored working areas
 

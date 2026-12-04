@@ -5,6 +5,7 @@ import {
   appendFileSync,
   chmodSync,
   closeSync,
+  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -18,7 +19,7 @@ import {
 } from 'node:fs';
 import { constants } from 'node:fs';
 import { createServer } from 'node:net';
-import { delimiter, dirname, isAbsolute, join } from 'node:path';
+import { basename, delimiter, dirname, isAbsolute, join } from 'node:path';
 import { atomicJSON, Blocked, CheckFailed } from './comparison.mjs';
 
 function privateDirectory(path) {
@@ -61,6 +62,81 @@ export function replay(file) {
 const connectivity =
   /\b(?:EAI_AGAIN|ENOTFOUND|ECONNREFUSED|ENETUNREACH|ETIMEDOUT|ECONNRESET|ERR_PNPM_META_FETCH_FAIL|ERR_PNPM_FETCH_50[234])\b|operation not permitted|could not resolve host|failed to connect|connection timed out|temporary failure in name resolution|dns error|network is unreachable/i;
 
+function readableDirectory(path, key) {
+  if (!isAbsolute(path)) throw new Blocked(key + ' must be an absolute path');
+  try {
+    const resolved = realpathSync(path);
+    if (!lstatSync(resolved).isDirectory()) throw new Error('not a directory');
+    accessSync(resolved, constants.R_OK | constants.X_OK);
+    return resolved;
+  } catch {
+    throw new Blocked(
+      key + ' in verify.conf must point to a readable directory',
+    );
+  }
+}
+
+// Copy only crates.io archives and sparse index files, not Cargo's mutable
+// unpacked source, config, credentials, caches for other registries, or locks.
+function seedCargoRegistry(source, destination, lockfile) {
+  const locked = new Map();
+  for (const entry of lockfile.split(/^\[\[package\]\]$/m)) {
+    if (
+      !/^source = "registry\+https:\/\/github\.com\/rust-lang\/crates\.io-index"$/m.test(
+        entry,
+      )
+    )
+      continue;
+    const name = /^name = "([\w-]+)"$/m.exec(entry)?.[1];
+    const version = /^version = "([\w.+-]+)"$/m.exec(entry)?.[1];
+    const checksum = /^checksum = "([a-f0-9]{64})"$/m.exec(entry)?.[1];
+    if (name && version && checksum)
+      locked.set(name + '-' + version + '.crate', checksum);
+  }
+  let archives = 0;
+  function walk(from, to, archive) {
+    try {
+      const type = lstatSync(from);
+      if (type.isDirectory()) {
+        mkdirSync(to, { recursive: true, mode: 0o700 });
+        for (const name of readdirSync(from))
+          walk(join(from, name), join(to, name), archive);
+      } else if (type.isFile()) {
+        if (!archive) {
+          if (!existsSync(to))
+            copyFileSync(from, to, constants.COPYFILE_FICLONE);
+          return;
+        }
+        const checksum = locked.get(basename(from));
+        if (!checksum || existsSync(to)) return;
+        const data = readFileSync(from);
+        if (createHash('sha256').update(data).digest('hex') !== checksum)
+          return;
+        writeFileSync(to, data, { flag: 'wx', mode: 0o600 });
+        archives++;
+      }
+    } catch (error) {
+      // A concurrent provider may evict a cache entry. Treat it as a miss.
+      if (error.code !== 'ENOENT') throw error;
+    }
+  }
+  for (const kind of ['cache', 'index']) {
+    const directory = join(source, kind);
+    if (!existsSync(directory) || !lstatSync(directory).isDirectory()) continue;
+    for (const name of readdirSync(directory)) {
+      if (!/^index\.crates\.io-[a-f0-9]+$/.test(name)) continue;
+      const from = join(directory, name);
+      if (!existsSync(from) || !lstatSync(from).isDirectory()) continue;
+      const to = join(destination, kind, name);
+      if (kind === 'cache') walk(from, to, true);
+      else
+        for (const entry of ['.cache', 'config.json'])
+          walk(join(from, entry), join(to, entry), false);
+    }
+  }
+  return archives;
+}
+
 export function runtime(root, { ci = false } = {}) {
   const state = privateDirectory(join(root, '.verify'));
   const phase = mkdtempSync(join(state, 'phase-'));
@@ -94,7 +170,7 @@ export function runtime(root, { ci = false } = {}) {
     if (
       /^(?:npm|pnpm)_config_/i.test(key) ||
       /^NX_(?:BASE|HEAD)$/.test(key) ||
-      /^(?:RUSTUP_TOOLCHAIN|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_TARGET_DIR|PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD|NPM_CONFIG_USERCONFIG|BASH_ENV|ENV)$/.test(
+      /^(?:RUSTUP_TOOLCHAIN|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_TARGET_DIR|CARGO_NET_OFFLINE|VERIFY_PNPM_STORE|VERIFY_CARGO_CACHE|VERIFY_RUSTUP_PROVIDER|PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD|NPM_CONFIG_USERCONFIG|BASH_ENV|ENV)$/.test(
         key,
       )
     ) {
@@ -103,6 +179,7 @@ export function runtime(root, { ci = false } = {}) {
   }
   env.npm_config_cache = join(state, 'npm-cache');
   const nodeBin = dirname(realpathSync(process.execPath));
+  const evidence = { versions: {}, caches: {} };
   let serial = 0;
   let pnpm;
 
@@ -200,12 +277,17 @@ export function runtime(root, { ci = false } = {}) {
       );
     env.PATH = [nodeBin, dirname(pnpm), env.PATH].join(delimiter);
     console.log('Tools: node=' + nodePin + '; pnpm=' + pnpmPin);
+    Object.assign(evidence.versions, { node: nodePin, pnpm: pnpmPin });
     return { nodePin, pnpmPin };
   }
 
   const nxFile = join(root, 'node_modules/nx/dist/bin/nx.js');
   function dependencies() {
     const { nodePin, pnpmPin } = tools();
+    const sharedStore =
+      !ci && process.env.VERIFY_PNPM_STORE
+        ? readableDirectory(process.env.VERIFY_PNPM_STORE, 'PNPM_STORE')
+        : undefined;
     const hash = createHash('sha256');
     const manifests = [
       'package.json',
@@ -229,7 +311,7 @@ export function runtime(root, { ci = false } = {}) {
       process.arch,
       nodePin,
       pnpmPin,
-      hash.digest('hex'),
+      hash.update(sharedStore ?? '').digest('hex'),
     ].join(':');
     const marker = join(state, 'dependencies.json');
     let prior;
@@ -239,7 +321,10 @@ export function runtime(root, { ci = false } = {}) {
       /* install again */
     }
     if (prior !== key || !existsSync(nxFile)) {
-      let store = privateDirectory(join(state, 'store'));
+      let store = sharedStore ?? privateDirectory(join(state, 'store'));
+      evidence.caches.pnpm = sharedStore
+        ? 'shared store (prefer offline)'
+        : 'private store';
       // actions/setup-node caches this store on ephemeral hosted runners only.
       if (ci && process.env.RUNNER_ENVIRONMENT === 'github-hosted') {
         const hosted = spawnSync(pnpm, ['store', 'path'], {
@@ -252,7 +337,13 @@ export function runtime(root, { ci = false } = {}) {
           );
         }
         store = hosted.stdout.trim();
+        evidence.caches.pnpm = 'GitHub-hosted store';
       }
+      console.log(
+        'pnpm dependencies: ' +
+          evidence.caches.pnpm +
+          '; pnpm reports reused and downloaded packages below',
+      );
       command(
         'Install frozen workspace dependencies',
         pnpm,
@@ -262,10 +353,24 @@ export function runtime(root, { ci = false } = {}) {
           '--frozen-lockfile',
           '--store-dir',
           store,
+          ...(sharedStore
+            ? [
+                '--prefer-offline',
+                '--config.verifyStoreIntegrity=true',
+                '--config.strictStorePkgContentCheck=true',
+                '--config.packageImportMethod=copy',
+                '--config.sideEffectsCache=false',
+              ]
+            : []),
         ],
         { setup: true },
       );
       atomicJSON(marker, key);
+    } else {
+      evidence.caches.pnpm = 'checkout-local prepared dependencies';
+      console.log(
+        'pnpm dependencies: reuse checkout-local prepared dependencies',
+      );
     }
     env.PATH = join(root, 'node_modules/.bin') + delimiter + env.PATH;
   }
@@ -292,6 +397,7 @@ export function runtime(root, { ci = false } = {}) {
       ),
     ).version;
     console.log('Tools: playwright=' + version);
+    evidence.versions.playwright = version;
     const args = [
       '--filter',
       '@accomplice/ui',
@@ -308,20 +414,21 @@ export function runtime(root, { ci = false } = {}) {
   }
 
   const rustCwd = join(root, 'apps/mac/src-tauri');
+  const triple =
+    process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin';
   function rust() {
     const channel = /^channel\s*=\s*"(\d+\.\d+\.\d+)"\s*$/m.exec(
       readFileSync(join(rustCwd, 'rust-toolchain.toml'), 'utf8'),
     )?.[1];
-    if (!channel || !readFileSync(join(rustCwd, 'Cargo.lock')).length) {
+    const lockfile = readFileSync(join(rustCwd, 'Cargo.lock'), 'utf8');
+    if (!channel || !lockfile.length) {
       throw new Blocked('missing exact Rust channel or Cargo.lock');
     }
-    const triple =
-      process.arch === 'arm64' ? 'aarch64-apple-darwin' : 'x86_64-apple-darwin';
     const rustup = findTools('rustup', env.PATH)[0];
     const provider =
       process.env.VERIFY_RUSTUP_PROVIDER ||
       process.env.RUSTUP_HOME ||
-      (ci ? join(process.env.HOME, '.rustup') : undefined);
+      (ci && process.env.HOME ? join(process.env.HOME, '.rustup') : undefined);
     const bins = [
       ...new Set([
         ...env.PATH.split(delimiter),
@@ -333,14 +440,25 @@ export function runtime(root, { ci = false } = {}) {
       ]),
     ];
     function hasRust(bin) {
-      const components = ['cargo', 'cargo-fmt', 'cargo-clippy', 'rustc'];
+      const components = [
+        'cargo',
+        'cargo-fmt',
+        'cargo-clippy',
+        'rustc',
+        'rustfmt',
+        'clippy-driver',
+      ];
       if (!components.every((name) => executable(join(bin, name))))
         return false;
       // Reject rustup proxy directories: these resolve through a mutable
       // provider and may read/write its state when invoking Cargo subcommands.
       if (
-        new Set(components.map((name) => realpathSync(join(bin, name))))
-          .size !== components.length
+        new Set(
+          components.map((name) => {
+            const info = lstatSync(realpathSync(join(bin, name)));
+            return info.dev + ':' + info.ino;
+          }),
+        ).size !== components.length
       )
         return false;
       return (
@@ -354,6 +472,12 @@ export function runtime(root, { ci = false } = {}) {
     }
     let bin = bins.find(hasRust);
     if (!bin) {
+      if (!ci)
+        throw new Blocked(
+          'pinned Rust ' +
+            channel +
+            ' with rustfmt and clippy is required; set RUSTUP_HOME and CARGO_HOME in ~/.config/accomplice/verify.conf (see commands.md), or put the direct pinned toolchain bin on PATH',
+        );
       if (!rustup)
         throw new Blocked(
           'rustup or a complete pinned Rust ' +
@@ -373,6 +497,7 @@ export function runtime(root, { ci = false } = {}) {
           'rustfmt',
           '--component',
           'clippy',
+          '--no-self-update',
         ],
         { cwd: rustCwd, setup: true },
       );
@@ -382,7 +507,51 @@ export function runtime(root, { ci = false } = {}) {
     }
     env.PATH = bin + delimiter + env.PATH;
     console.log('Tools: rust=' + channel);
+    evidence.versions.rust = channel;
+    if (!ci && process.env.VERIFY_CARGO_CACHE) {
+      const registry = readableDirectory(
+        process.env.VERIFY_CARGO_CACHE,
+        'CARGO_HOME/registry',
+      );
+      const archives = seedCargoRegistry(
+        registry,
+        join(env.CARGO_HOME, 'registry'),
+        lockfile,
+      );
+      evidence.caches.cargo =
+        'read-only crates.io seed (' +
+        archives +
+        ' new verified archives); missing crates can download in check';
+    } else evidence.caches.cargo = 'checkout-local registry';
+    console.log('Cargo dependencies: ' + evidence.caches.cargo);
     return bin;
+  }
+
+  function cargoDependencies(bin) {
+    if (ci || !process.env.VERIFY_CARGO_CACHE) return;
+    const cargo = join(bin, 'cargo');
+    const args = ['fetch', '--locked', '--target', triple];
+    try {
+      command('Resolve locked crates offline', cargo, [...args, '--offline'], {
+        cwd: rustCwd,
+      });
+      console.log('Cargo dependencies: all locked crates available locally');
+      evidence.caches.cargo += '; offline hit';
+    } catch (error) {
+      if (
+        !(error instanceof CheckFailed) ||
+        !/no matching package named|attempting to make an HTTP request, but --offline|can.t checkout.*offline/i.test(
+          readFileSync(error.diagnostics, 'utf8'),
+        )
+      )
+        throw error;
+      command('Fetch missing locked crates from the network', cargo, args, {
+        cwd: rustCwd,
+        setup: true,
+      });
+      evidence.caches.cargo += '; network fallback';
+    }
+    env.CARGO_NET_OFFLINE = 'true';
   }
 
   return {
@@ -395,6 +564,8 @@ export function runtime(root, { ci = false } = {}) {
     dependencies,
     chromium,
     rust,
+    cargoDependencies,
+    evidence,
     rustCwd,
     pnpmCommand,
     version,

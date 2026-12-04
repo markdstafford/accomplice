@@ -218,6 +218,7 @@ function macPrerequisites(rt, arm64 = false) {
 
 async function nativeMac({ rt, select, plan, setup }) {
   macPrerequisites(rt);
+  const rustBin = plan.rust ? rt.rust() : undefined;
   select.dependencies();
   const blockers = [];
   async function part(fn) {
@@ -252,17 +253,15 @@ async function nativeMac({ rt, select, plan, setup }) {
         ]);
     });
   }
-  if (plan.rust)
-    await part(() => {
-      rt.rust();
-      if (!setup)
-        rt.nx(
-          'Build web assets and run locked Rust checks',
-          plan.nativeFull
-            ? ['run', mac + ':rust-check']
-            : ['affected', ...select.affected(), '-t', 'rust-check'],
-        );
-    });
+  if (plan.rust && !setup) {
+    rt.cargoDependencies(rustBin);
+    rt.nx(
+      'Build web assets and run locked Rust checks',
+      plan.nativeFull
+        ? ['run', mac + ':rust-check']
+        : ['affected', ...select.affected(), '-t', 'rust-check'],
+    );
+  }
   if (blockers.length) throw new Blocked(blockers.join('; '));
 }
 

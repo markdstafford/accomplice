@@ -1,5 +1,11 @@
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir, release, tmpdir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -46,48 +52,53 @@ function redact(text, locations) {
     );
 }
 
-export function parseEvidence(output) {
-  const clean = output.replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, '');
-  const comparisons = [
-    ...clean.matchAll(
-      /^Comparison: ([^;]+); tip=([\w-]+); base=([\w-]+); head=([\w-]+); package-base=([\w-]+)$/gm,
-    ),
-  ].map(([, source, tip, base, head, packageBase]) => ({
-    source,
-    tip,
-    base,
-    head,
-    packageBase,
-  }));
-  const versions = Object.fromEntries(
-    [...clean.matchAll(/^Tools: (.*)$/gm)].flatMap(([, info]) =>
-      info.split('; ').map((entry) => entry.split('=')),
-    ),
-  );
-  const statuses = Object.fromEntries(
-    [
-      ...clean.matchAll(
-        /^(static-unit|browser|integration|native-mac|packaging): (passed|failed|could not run|not selected|prepared)(?: — (.*))?$/gm,
-      ),
-    ].map(([, name, status, reason]) => [
-      name,
-      { status, ...(reason ? { reason } : {}) },
-    ]),
-  );
-  const selection = Object.fromEntries(
-    [...clean.matchAll(/^Selection: ([\w-]+)=(selected|not selected)$/gm)].map(
-      ([, name, decision]) => [name, decision === 'selected'],
-    ),
-  );
-  // A prereq can block selection itself, so selected vs requested is not
-  // necessarily known for each group when a setup or comparison fails.
+export function parseEvidence(report, requested, setup = false) {
+  const empty = {
+    comparisons: [],
+    versions: {},
+    caches: {},
+    statuses: {},
+    selection: {},
+    requested,
+  };
+  const reports = report?.groups;
+  if (
+    report?.version !== 1 ||
+    !reports ||
+    Object.keys(reports).length !== requested.length ||
+    !requested.every((name) => {
+      const { status, selected, reason } = reports[name] ?? {};
+      return (
+        [
+          setup ? 'prepared' : 'passed',
+          'failed',
+          'could not run',
+          'not selected',
+        ].includes(status) &&
+        (reason === undefined || typeof reason === 'string') &&
+        (selected === undefined || typeof selected === 'boolean') &&
+        (status === 'not selected'
+          ? selected === false
+          : ['passed', 'prepared'].includes(status)
+            ? selected === true
+            : selected !== false)
+      );
+    })
+  )
+    return empty;
   return {
-    comparisons,
-    versions,
-    statuses,
-    requested: Object.keys(statuses),
+    comparisons: report.comparisons ?? [],
+    versions: report.versions ?? {},
+    caches: report.caches ?? {},
+    statuses: Object.fromEntries(
+      requested.map((name) => {
+        const { status, reason } = reports[name];
+        return [name, { status, ...(reason ? { reason } : {}) }];
+      }),
+    ),
+    requested,
     selection: Object.fromEntries(
-      Object.keys(statuses).map((name) => [name, selection[name] ?? null]),
+      requested.map((name) => [name, reports[name].selected ?? null]),
     ),
   };
 }
@@ -223,17 +234,27 @@ export async function measure(
     broken,
     packaging,
     representative,
+    mode = 'short',
     path = process.env.PATH,
   },
-  { runCommand = launch, clone = checkout } = {},
+  { runCommand = launch, clone = checkout, progress = () => {} } = {},
 ) {
+  if (!['short', 'full'].includes(mode))
+    throw new Error('unknown measurement mode: ' + mode);
   source = resolve(source);
-  const inputs = Object.fromEntries(
-    Object.entries({ baseline, broken, packaging, representative }).map(
-      ([name, ref]) => [name, commit(source, ref)],
-    ),
+  progress(
+    mode === 'short'
+      ? 'Measuring one candidate declaration (about 20 minutes).'
+      : 'Measuring the full matrix (about 1 hour 40 minutes).',
   );
-  const work = mkdtempSync(join(tmpdir(), 'accomplice-verify-measure-'));
+  const inputs = Object.fromEntries(
+    Object.entries(
+      mode === 'full'
+        ? { baseline, broken, packaging, representative }
+        : { representative },
+    ).map(([name, ref]) => [name, commit(source, ref)]),
+  );
+  const work = mkdtempSync(resolve(tmpdir(), 'accomplice-verify-measure-'));
   const locations = [
     work,
     source,
@@ -241,16 +262,42 @@ export async function measure(
     process.env.HOME,
     process.env.TMPDIR,
   ];
-  async function run(dir, name, candidate, file, args, timeoutSeconds) {
+  async function run(
+    dir,
+    name,
+    candidate,
+    file,
+    args,
+    timeoutSeconds,
+    requested,
+  ) {
     const env = environment(
       join(work, basename(dir) + '-' + name + '-environment'),
       path,
       candidate,
     );
-    const raw = await runCommand(file, args, { cwd: dir, env, timeoutSeconds });
+    const summary = join(work, basename(dir) + '-' + name + '-summary.json');
+    const raw = await runCommand(file, [...args, '--evidence-out', summary], {
+      cwd: dir,
+      env,
+      timeoutSeconds,
+    });
     const stdout = redact(raw.stdout, locations);
     const stderr = redact(raw.stderr, locations);
-    return { ...raw, stdout, stderr, ...parseEvidence(stdout + '\n' + stderr) };
+    let report;
+    try {
+      report = JSON.parse(readFileSync(summary, 'utf8'));
+    } catch (error) {
+      if (error.code !== 'ENOENT' && !(error instanceof SyntaxError))
+        throw error;
+    }
+    const evidence = parseEvidence(report, requested, name === 'setup');
+    // Redact data values, not serialized JSON (backslashes in a path could
+    // invalidate the document). Diagnostics are intentionally separate.
+    for (const value of Object.values(evidence.statuses)) {
+      if (value.reason) value.reason = redact(value.reason, locations);
+    }
+    return { ...raw, stdout, stderr, ...evidence };
   }
 
   function create(dir, head, base) {
@@ -260,6 +307,8 @@ export async function measure(
   }
 
   async function local(scenario, head, { full = false, suffix = '' } = {}) {
+    const label = 'local ' + scenario + suffix;
+    progress('Starting ' + label + '.');
     const dir = join(work, 'local-' + scenario + suffix);
     const checkoutMs = create(dir, head, full ? undefined : inputs.baseline);
     const check = await run(
@@ -269,12 +318,15 @@ export async function measure(
       'pnpm',
       ['verify', ...(full ? ['--all'] : [])],
       3600,
+      names,
     );
+    progress('Finished ' + label + ' (exit ' + check.code + ').');
     return {
       scenario,
       mode: 'local',
       head,
-      cache: 'fresh checkout and private empty environment',
+      cache:
+        'fresh checkout and private empty environment; see phase cache sources',
       checkoutMs,
       check,
       expected: evaluate(scenario, 'local', check),
@@ -282,9 +334,11 @@ export async function measure(
   }
 
   async function candidate(scenario, head, entries) {
+    progress('Starting candidate ' + scenario + '.');
     const start = performance.now();
     const results = [];
     for (const name of entries) {
+      progress('  Candidate ' + scenario + ': ' + name + ' setup.');
       const dir = join(work, 'candidate-' + scenario + '-' + name);
       const checkoutMs = create(dir, head);
       const setup = await run(
@@ -294,18 +348,34 @@ export async function measure(
         '/bin/bash',
         ['tools/verify/bootstrap.sh', 'setup', name, '--candidate'],
         900,
+        [name],
       );
-      const check =
-        setup.code === 0 && !setup.timedOut
-          ? await run(
-              dir,
-              'check',
-              true,
-              '/bin/bash',
-              ['tools/verify/bootstrap.sh', 'run', name, '--candidate'],
-              3600,
-            )
-          : null;
+      let check = null;
+      if (
+        setup.code === 0 &&
+        !setup.timedOut &&
+        ['prepared', 'not selected'].includes(setup.statuses[name]?.status)
+      ) {
+        progress('  Candidate ' + scenario + ': ' + name + ' check.');
+        check = await run(
+          dir,
+          'check',
+          true,
+          '/bin/bash',
+          ['tools/verify/bootstrap.sh', 'run', name, '--candidate'],
+          3600,
+          [name],
+        );
+      }
+      progress(
+        '  Finished ' +
+          name +
+          ' (setup exit ' +
+          setup.code +
+          '; check ' +
+          (check ? 'exit ' + check.code : 'not run') +
+          ').',
+      );
       results.push({ name, checkoutMs, setup, check });
     }
 
@@ -318,14 +388,16 @@ export async function measure(
       statuses,
       code: checks.some((check) => check.code !== 0) ? 1 : 0,
       timedOut: checks.some((check) => check.timedOut),
-      stdout: checks.map((check) => check.stdout).join('\n'),
-      stderr: checks.map((check) => check.stderr).join('\n'),
+      stdout:
+        results.find(({ name }) => name === 'integration')?.check?.stdout ?? '',
+      stderr:
+        results.find(({ name }) => name === 'integration')?.check?.stderr ?? '',
     };
     return {
       scenario,
       mode: 'candidate',
       head,
-      cache: 'cold per entry; check reuses checkout-local setup only',
+      cache: 'fresh checkout per entry; see phase cache sources',
       declarationMs: elapsed(start),
       entries: results,
       expected:
@@ -345,32 +417,36 @@ export async function measure(
   const entries = names.slice(0, -1);
   try {
     const runs = [];
-    for (const [scenario, head] of [
-      ['baseline', inputs.baseline],
-      ['broken-integration', inputs.broken],
-      ['packaging-only', inputs.packaging],
-    ]) {
-      runs.push(await local(scenario, head));
-      runs.push(
-        await candidate(
-          scenario,
-          head,
-          scenario === 'packaging-only' ? ['packaging'] : entries,
-        ),
-      );
+    if (mode === 'full') {
+      for (const [scenario, head] of [
+        ['baseline', inputs.baseline],
+        ['broken-integration', inputs.broken],
+        ['packaging-only', inputs.packaging],
+      ]) {
+        runs.push(await local(scenario, head));
+        runs.push(
+          await candidate(
+            scenario,
+            head,
+            scenario === 'packaging-only' ? ['packaging'] : entries,
+          ),
+        );
+      }
+      runs.push(await local('full', inputs.baseline, { full: true }));
     }
-    runs.push(await local('full', inputs.baseline, { full: true }));
     runs.push(
       await candidate('representative', inputs.representative, entries),
     );
-    runs.push(
-      ...(await Promise.all([
-        local('overlap', inputs.representative, { suffix: '-1' }),
-        local('overlap', inputs.representative, { suffix: '-2' }),
-      ])),
-    );
+    if (mode === 'full')
+      runs.push(
+        ...(await Promise.all([
+          local('overlap', inputs.representative, { suffix: '-1' }),
+          local('overlap', inputs.representative, { suffix: '-2' }),
+        ])),
+      );
     return {
       version: 1,
+      mode,
       platform: process.platform,
       architecture: process.arch,
       osRelease: release(),
@@ -388,27 +464,28 @@ export async function measure(
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const [
-      source,
-      baseline,
-      broken,
-      packaging,
-      representative,
-      output,
-      ...extra
-    ] = process.argv.slice(2);
-    if (!output || extra.length) {
+    const [flag, source, ...args] = process.argv.slice(2);
+    const mode =
+      flag === '--short' ? 'short' : flag === '--full' ? 'full' : undefined;
+    if (!mode || !source || args.length !== (mode === 'short' ? 2 : 5)) {
       throw new Error(
-        'usage: node tools/verify/measure.mjs CHECKOUT BASELINE BROKEN PACKAGING REPRESENTATIVE RESULTS.json',
+        'usage: node tools/verify/measure.mjs --short CHECKOUT REPRESENTATIVE RESULTS.json\n' +
+          '   or: node tools/verify/measure.mjs --full CHECKOUT BASELINE BROKEN PACKAGING REPRESENTATIVE RESULTS.json',
       );
     }
-    const report = await measure({
-      source,
-      baseline,
-      broken,
-      packaging,
-      representative,
-    });
+    const [representative, output] = args.slice(-2);
+    const [baseline, broken, packaging] = mode === 'full' ? args : [];
+    const report = await measure(
+      {
+        source,
+        baseline,
+        broken,
+        packaging,
+        representative,
+        mode,
+      },
+      { progress: console.error },
+    );
     writeFileSync(resolve(output), JSON.stringify(report, null, 2) + '\n', {
       flag: 'wx',
       mode: 0o600,

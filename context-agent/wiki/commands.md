@@ -63,8 +63,9 @@ file using the account record, not the child `HOME`. Use one `KEY=/absolute/path
 | `NODE_BIN` | Directory containing the pinned `node`. |
 | `PNPM_BIN` | Directory containing the pinned `pnpm`. |
 | `FNM_DIR` | FNM provider root; bootstrap reads `node-versions/v<pin>/installation/bin`. |
-| `RUSTUP_HOME` | Rustup provider root, read-only; the exact installed toolchain can be used directly. |
-| `CARGO_HOME` | Cargo provider root, read-only; bootstrap looks in its `bin` for `rustup`. |
+| `RUSTUP_HOME` | Read-only Rustup provider root. Defaults to `.rustup` in the real account home if not set. |
+| `CARGO_HOME` | Optional read-only Cargo provider root. Verification copies only crates.io sparse index files and archives that match `Cargo.lock` from its `registry` directory. |
+| `PNPM_STORE` | Optional existing **writable** pnpm content-addressable store (the absolute path from `pnpm store path`). Use a dedicated verification store if other work should not share its cache. |
 
 Use `/bin/bash tools/verify/bootstrap.sh` for the same local CLI when the shell must locate
 Node first. Runtime homes and temporary files are private. The ignored `/.verify/` directory
@@ -73,10 +74,34 @@ Setup and check may use unrelated caller homes and temp paths. Delete `.verify/`
 between verification runs if you want a fresh setup. The two browser target/configuration
 pairs and both common and native service integration run without Nx test-cache reuse.
 
-### Provisional Autocatalyst declaration
+Install the exact Rust channel from `apps/mac/src-tauri/rust-toolchain.toml` with rustfmt and
+clippy before host verification. Rustup proxies on `PATH` alone do not prove that the
+toolchain is installed. The verifier uses direct binaries from the provider or from `PATH`;
+it never runs a host toolchain download. CI provisions missing pinned tools separately.
 
-**Unmeasured; not ready to apply.** 900 and 3600 seconds are hard-cap placeholders,
-not measured timeouts. `packaging` is pending outside the declaration.
+With `PNPM_STORE` set, pnpm checks the frozen lockfile and verifies store integrity, prefers
+cached content, and downloads only cache misses. Its store owns its concurrent access and
+locking. Each checkout copies packages into its own `node_modules` and does not share a
+side-effects cache. Cargo only reads the configured provider, verifies archive hashes before
+copying them, and runs with its own Cargo home. Its check first tries the locked dependencies
+offline, then fetches cache misses. Without either cache setting that tool uses private
+checkout-local storage. Setup reports the source, and the pnpm reused/downloaded counts
+or Cargo fetch output show which work needed the network.
+
+Fixture tests cover two concurrent checkouts with the same pnpm store argument and separate
+installs, and prove Cargo seed isolation and rejection of bad archive hashes. The build sandbox
+seeded 273 locked archives from the configured Cargo registry and then passed
+`cargo fetch --locked --offline --target aarch64-apple-darwin` with the private Cargo home.
+The sandbox denies pnpm's real store operation lock; the reviewer's overlap timings predate shared
+caches. Rerun the real overlap with `PNPM_STORE` configured before applying the declaration.
+Do not run a store prune during verification.
+
+### Measured Autocatalyst declaration
+
+The four entries fit the phase caps and the 30-minute target in the review measurements
+below. Timeouts include headroom. `packaging` is pending outside the declaration. Do not
+apply before the owner confirms shared-store overlap and the updated native prerequisite
+behavior, and hosted CI is green.
 
 ```json
 [
@@ -85,47 +110,76 @@ not measured timeouts. `packaging` is pending outside the declaration.
     "platform": "darwin",
     "setup": {
       "command": "/bin/bash tools/verify/bootstrap.sh setup static-unit --candidate",
-      "timeoutSeconds": 900
+      "timeoutSeconds": 120
     },
     "command": "/bin/bash tools/verify/bootstrap.sh run static-unit --candidate",
-    "timeoutSeconds": 3600
+    "timeoutSeconds": 240
   },
   {
     "name": "browser",
     "platform": "darwin",
     "setup": {
       "command": "/bin/bash tools/verify/bootstrap.sh setup browser --candidate",
-      "timeoutSeconds": 900
+      "timeoutSeconds": 180
     },
     "command": "/bin/bash tools/verify/bootstrap.sh run browser --candidate",
-    "timeoutSeconds": 3600
+    "timeoutSeconds": 240
   },
   {
     "name": "integration",
     "platform": "darwin",
     "setup": {
       "command": "/bin/bash tools/verify/bootstrap.sh setup integration --candidate",
-      "timeoutSeconds": 900
+      "timeoutSeconds": 120
     },
     "command": "/bin/bash tools/verify/bootstrap.sh run integration --candidate",
-    "timeoutSeconds": 3600
+    "timeoutSeconds": 600
   },
   {
     "name": "native-mac",
     "platform": "darwin",
     "setup": {
       "command": "/bin/bash tools/verify/bootstrap.sh setup native-mac --candidate",
-      "timeoutSeconds": 900
+      "timeoutSeconds": 120
     },
     "command": "/bin/bash tools/verify/bootstrap.sh run native-mac --candidate",
-    "timeoutSeconds": 3600
+    "timeoutSeconds": 720
   }
 ]
 ```
 
+### Owner's Mac review evidence
+
+Arm64; Node 26.13.1, pnpm 12.23.0, Rust 1.100.1. Candidate `6733fc0`,
+public main `88b5699`, merge base `94324a0`. Fresh, ref-free candidate checkouts
+used cold private caches. The full matrix took 1 hour 40 minutes.
+
+| Entry | Setup | Check | Samples |
+| --- | --- | --- | --- |
+| static-unit | 12–18 s | 1.7 min | 3 |
+| browser | 24–30 s | 1.8 min | 3 |
+| integration | 12–18 s | 6.0–6.2 min | 3 |
+| native-mac | 20 s | 7.0 min | 1 |
+
+Sequential declaration: about 18 minutes, including checkout overhead. The sole successful
+native sample was separate from the matrix, using configured `FNM_DIR`, `RUSTUP_HOME` and
+`CARGO_HOME` and system-only `PATH`. The matrix's native launches without that config
+did not pass; they attempted a private toolchain install and failed. Host verification now
+uses an installed provider or reports the missing prerequisite without downloading Rust.
+
+Local baseline: 0.8 min, exit 0. Packaging-only: 1.1 min, nonzero with the named host
+packaging blocker. Broken integration: nonzero with `integration: failed` and the injected
+marker. Its private pnpm download took 23 min 24 s, above the setup cap if repeated in
+candidate mode; the optional shared store is intended to avoid this on a warm host. Both
+overlapping local runs passed the four non-packaging groups in 15.4 and 15.5 min.
+Ref-free `--all` passed static-unit, browser and integration in 15.5 min; native failed
+during tool preparation and host packaging remained disabled. Fixture output polluted
+the old harness verdicts; none of those fixture lines count as check evidence.
+
 ### Measure on the owner's Mac (reviewer)
 
-Prepare four commits in a disposable checkout, with no real account data:
+Prepare four commits in a disposable checkout, with no real account data. Each revision
+must include the current verifier so it can write a final evidence record:
 
 - **BASELINE:** the clean implementation candidate with no synthetic changes. Local mode uses
   this as the fixture main ref; ref-free candidate entries still fetch actual public main.
@@ -139,22 +193,25 @@ Prepare four commits in a disposable checkout, with no real account data:
 With the pins on `PATH` and the Mac SDK available:
 
 ```sh
-node tools/verify/measure.mjs "$FIXTURE_REPO" "$BASELINE" "$BROKEN" "$PACKAGING" \
+node tools/verify/measure.mjs --short "$FIXTURE_REPO" "$REPRESENTATIVE" "$ABSOLUTE_RESULTS_JSON"
+node tools/verify/measure.mjs --full "$FIXTURE_REPO" "$BASELINE" "$BROKEN" "$PACKAGING" \
   "$REPRESENTATIVE" "$ABSOLUTE_RESULTS_JSON"
 ```
 
-The harness creates fresh checkouts, tests a ref-free `--all` invocation and overlaps two
+Use `--short` to remeasure the four candidate entries once (about 20 minutes).
+`--full` runs the entire matrix, including ref-free `--all` and two overlapping
 representative checkouts. Each candidate group gets a fresh detached checkout and separate
-setup and check shells. It writes evidence even when a scenario misses its expectation;
+setup and check shells. Progress prints per scenario and phase. The harness reads the dispatcher’s
+final status record, not fixture logs. It writes evidence even when a scenario misses its expectation;
 return the JSON during review. Use synthetic inputs only and inspect it before sharing.
-Replace placeholders with measured times plus headroom only within the 900/3600-second caps.
+Adjust measured timeouts plus headroom only within the 900/3600-second caps.
 If setup overruns, move slow preparation to check, then remeasure. Report unresolved caps
 and any remaining overage of the 30-minute four-entry target on #79. The owner applies the
 declaration after merge; do not apply it from this checkout.
 
 The build sandbox rejects pnpm's store operation lock and IPv4 loopback binds. A sandbox
 run can prove reporting and focused fixtures, but is not evidence of a passing declaration
-or successful signing. Record real Mac evidence here after review.
+or successful signing.
 
 ## Common (Linux and macOS)
 

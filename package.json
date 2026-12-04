@@ -15,7 +15,7 @@
     "test": "nx run-many -t test",
     "format": "nx format:write --all",
     "format:check": "nx format:check --all",
-    "verify": "node tools/verify/verify.mjs"
+    "verify": "/bin/bash tools/verify/bootstrap.sh"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

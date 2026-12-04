@@ -519,21 +519,32 @@ test('real pinned pnpm preserves original stderr and the exit code after stopped
   f.write(
     'exercise.mjs',
     [
-      'import { verify } from ' + verifyModule,
+      'import { parseArgs, verify } from ' + verifyModule,
       'import { runtime } from ' + runtimeModule,
-      'process.exitCode = await verify({ full: true }, { cwd: process.cwd(), makeRuntime(cwd) {',
+      'process.exitCode = await verify(parseArgs(process.argv.slice(2)), { cwd: process.cwd(), makeRuntime(cwd) {',
       '  const rt = runtime(cwd);',
       '  return { ...rt, dependencies() {}, nx(name) {',
-      '    rt.node(name, ["-e", "console.error(\\\"original command stderr\\\"); process.exit(7)"]);',
+      '    rt.node(name, ["-e", "console.log(\\\"integration: passed\\\"); console.error(\\\"original command stderr\\\"); process.exit(7)"]);',
       '  } };',
       '} });',
     ].join('\n'),
   );
   for (const reporter of [[], ['--reporter=silent']]) {
-    const { status, output } = f.pnpm(...reporter, 'verify');
+    const summary = join(temporary(t), 'dispatcher.json');
+    const { status, output } = f.pnpm(
+      ...reporter,
+      'verify',
+      '--all',
+      '--evidence-out',
+      summary,
+    );
     assert.equal(status, 7, output);
     assert.match(output, /static-unit: failed — Format/);
     assert.match(output, /integration: could not run — verification stopped/);
+    assert.match(output, /integration: passed/);
+    const { groups } = JSON.parse(readFileSync(summary, 'utf8'));
+    assert.equal(groups['static-unit'].status, 'failed');
+    assert.equal(groups.integration.status, 'could not run');
     if (reporter.length) {
       assert.match(output, /original command stderr\n$/);
     } else {

@@ -9,6 +9,8 @@ node_bin=
 fnm_provider=
 rust_provider=
 cargo_provider=
+pnpm_store=
+account_home=
 
 if [[ "$(/usr/bin/uname -s)" == Darwin ]]; then
   account_home=$(/usr/bin/dscacheutil -q user -a uid "$(/usr/bin/id -u)" |
@@ -30,6 +32,7 @@ if [[ "$(/usr/bin/uname -s)" == Darwin ]]; then
           FNM_DIR) fnm_provider=$value ;;
           RUSTUP_HOME) rust_provider=$value ;;
           CARGO_HOME) cargo_provider=$value ;;
+          PNPM_STORE) pnpm_store=$value ;;
           *) echo "verify bootstrap: unknown key in verify.conf: $key" >&2; exit 1 ;;
         esac
       done < "$config"
@@ -37,8 +40,13 @@ if [[ "$(/usr/bin/uname -s)" == Darwin ]]; then
   fi
 fi
 
-export PATH="${node_bin:+$node_bin:}${pnpm_bin:+$pnpm_bin:}${fnm_provider:+$fnm_provider/node-versions/v$node_pin/installation/bin:}${cargo_provider:+$cargo_provider/bin:}$original_path"
+if [[ "$account_home" == /* && "$account_home" != *$'\n'* ]]; then
+  rust_provider=${rust_provider:-"${RUSTUP_HOME:-$account_home/.rustup}"}
+fi
+export PATH="${node_bin:+$node_bin:}${pnpm_bin:+$pnpm_bin:}${fnm_provider:+$fnm_provider/node-versions/v$node_pin/installation/bin:}$original_path"
 export VERIFY_RUSTUP_PROVIDER="$rust_provider"
+export VERIFY_CARGO_CACHE="${cargo_provider:+$cargo_provider/registry}"
+export VERIFY_PNPM_STORE="$pnpm_store"
 # --list is metadata only. A runnable check requires pinned Node.
 fallback=
 while IFS= read -r node; do
@@ -51,9 +59,9 @@ done < <(type -a -p node || true)
 if [[ -n "$fallback" && "$#" == 1 && "$1" == --list ]]; then
   exec "$fallback" tools/verify/verify.mjs "$@"
 fi
-if [[ "$#" == 3 && ( "$1" == setup || "$1" == run ) ]]; then
+if [[ "$#" -ge 3 && ( "$1" == setup || "$1" == run ) ]]; then
   echo "$2: could not run — verify bootstrap requires Node $node_pin on PATH or in NODE_BIN/FNM_DIR" >&2
 else
-  echo "verify bootstrap: Node $node_pin is required before verification can select groups" >&2
+  echo "verify bootstrap: could not run — Node $node_pin is required on PATH or in NODE_BIN/FNM_DIR" >&2
 fi
 exit 1

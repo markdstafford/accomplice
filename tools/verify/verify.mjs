@@ -1,6 +1,6 @@
 import { fileURLToPath } from 'node:url';
-import { unlinkSync } from 'node:fs';
-import { join } from 'node:path';
+import { unlinkSync, writeFileSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import {
   Blocked,
   CheckFailed,
@@ -17,6 +17,13 @@ export const root = fileURLToPath(new URL('../..', import.meta.url));
 
 export function parseArgs(args) {
   if (args.length === 1 && args[0] === '--list') return { list: true };
+  // Internal to the measurement harness. Keep the destination out of the
+  // environment and the checked-out tree; subchecks get neither it nor args.
+  if (args.at(-2) === '--evidence-out' && isAbsolute(args.at(-1))) {
+    const options = parseArgs(args.slice(0, -2));
+    if (!options.list && !options.evidenceOut)
+      return { ...options, evidenceOut: args.at(-1) };
+  }
   if (
     args.length === 3 &&
     ['setup', 'run'].includes(args[0]) &&
@@ -41,8 +48,6 @@ export function parseArgs(args) {
 }
 
 export function result(name, status, reason) {
-  // Also consumed by the measurement harness, which never infers a pass
-  // from the process exit code or from successful setup.
   console.log(name + ': ' + status + (reason ? ' — ' + reason : ''));
 }
 
@@ -56,12 +61,17 @@ export async function verify(
   }
   const requested = options.only ? [options.only] : [...groups.keys()];
   let rt;
+  let comparison;
+  const summary = {};
+  function finish(name, status, reason) {
+    summary[name] = { ...summary[name], status, ...(reason ? { reason } : {}) };
+    result(name, status, reason);
+  }
   let failing;
   let exit = 0;
   let completed = 0;
   try {
     rt = makeRuntime(cwd, { ci: Boolean(options.ci) });
-    let comparison;
     if (options.candidate) {
       if (options.phase === 'setup') {
         try {
@@ -87,7 +97,7 @@ export async function verify(
     const select = selection(cwd, comparison, rt);
     for (const name of requested) {
       if (failing) {
-        result(
+        finish(
           name,
           'could not run',
           'verification stopped after ' + failing.group + ' failed',
@@ -97,6 +107,7 @@ export async function verify(
       try {
         console.log('Group: ' + name);
         const plan = select.group(name);
+        summary[name] = { selected: plan.selected };
         console.log(
           'Selection: ' +
             name +
@@ -119,19 +130,19 @@ export async function verify(
         }
         if (options.candidate && setup)
           recordCandidate(rt.state, name, comparison);
-        result(
+        finish(
           name,
           !plan.selected ? 'not selected' : setup ? 'prepared' : 'passed',
         );
       } catch (error) {
         if (error instanceof CheckFailed) {
-          result(name, 'failed', error.message);
+          finish(name, 'failed', error.message);
           failing = { group: name, error };
           exit = error.code;
         } else if (error instanceof Blocked) {
           if (error.message === hostPackagingBlocker)
             console.log(name + ': ' + error.message);
-          result(name, 'could not run', error.message);
+          finish(name, 'could not run', error.message);
           exit = 1;
         } else throw error;
       }
@@ -139,14 +150,35 @@ export async function verify(
     }
   } catch (error) {
     for (const name of requested.slice(completed)) {
-      result(name, 'could not run', error.message);
+      finish(name, 'could not run', error.message);
     }
     exit = 1;
   } finally {
     try {
-      if (failing) replay(failing.error.diagnostics);
+      if (options.evidenceOut) {
+        const { source, tip, base, head, packageBase } = comparison ?? {};
+        const evidence = {
+          version: 1,
+          comparisons: comparison
+            ? [{ source, tip, base, head, packageBase }]
+            : [],
+          versions: rt?.evidence?.versions ?? {},
+          caches: rt?.evidence?.caches ?? {},
+          groups: summary,
+        };
+        // The harness waits for process exit before reading. A partial write
+        // cannot parse, and an existing file must never be overwritten.
+        writeFileSync(options.evidenceOut, JSON.stringify(evidence) + '\n', {
+          flag: 'wx',
+          mode: 0o600,
+        });
+      }
     } finally {
-      rt?.close();
+      try {
+        if (failing) replay(failing.error.diagnostics);
+      } finally {
+        rt?.close();
+      }
     }
   }
   return exit;

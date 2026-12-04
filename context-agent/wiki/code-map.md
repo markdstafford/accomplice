@@ -8,13 +8,16 @@
 - `tools/verify/verify.mjs` dispatches the stable registry in `groups.mjs`. The same group
   functions serve the public CLI, detached candidate setup/check, and the private CI entry
   point. `comparison.mjs` handles Git comparisons and candidate records; `runtime.mjs` isolates
-  tools, installs and logs. `bootstrap.sh` locates tools in a minimal shell on a Mac.
+  tools, installs and logs. `bootstrap.sh` reads optional path settings for local and
+  candidate runs. Host Rust uses direct pinned binaries; only CI can provision a toolchain.
 - `ci-comparison.mjs` publishes GitHub's comparison; `ci.mjs` checks the workflow context
   before reaching CI signing. `parity.test.mjs` checks workflow dispatch and allowed
   orchestration. The packaging selector is still `tools/mac/package-selected.mjs`.
 - `baselines.mjs` seeds private migration and prior OpenAPI files. The store migration generator
   accepts a seeded absolute output directory via `ACCOMPLICE_MIGRATIONS_OUT`.
-- `measure.mjs` collects disposable-checkout evidence. The Mac host signing probe and its
+- `measure.mjs` collects disposable-checkout evidence in short or full mode. Statuses and
+  selections come from the dispatcher's separate final JSON, never from subcheck logs.
+  The Mac host signing probe and its
   worker live under `tools/mac/`; neither is invoked by the verifier. `workspace-payload.mjs`
   separates workspace staging from third-party folder exclusions; the built-payload fixture
   checks the emitted Attention coverage module. See [commands](commands.md#verify-a-change).

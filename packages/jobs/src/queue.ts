@@ -8,7 +8,7 @@ import {
   type DatabaseTransaction,
   type ReadDatabase,
 } from '@accomplice/store';
-import { attemptRows, jobRows } from './schema/jobs.js';
+import { attemptRows, jobRows, jobWakeRows } from './schema/jobs.js';
 import { priorityClasses, type Tuning } from './tuning.js';
 import {
   continuationPayload,
@@ -182,6 +182,19 @@ export class Queue {
       .get();
   }
 
+  #waitingHandler(tx: DatabaseTransaction, key: string): Row | undefined {
+    return tx.db
+      .select()
+      .from(jobRows)
+      .where(
+        and(
+          eq(jobRows.key, key),
+          sql`${jobRows.executionMode} = 'handler' AND ${jobRows.state} IN ('pending', 'blocked')`,
+        ),
+      )
+      .get();
+  }
+
   #update(
     tx: DatabaseTransaction,
     id: number,
@@ -200,6 +213,7 @@ export class Queue {
     event: JobEvent['event'],
     row: Row,
     outcome: string,
+    reason?: string,
   ): void {
     const { id: jobId, type, key, currentAttemptId } = row;
     const identifiers =
@@ -215,6 +229,7 @@ export class Queue {
           ? { attemptId: currentAttemptId }
           : {}),
         outcome,
+        ...(reason ? { reason } : {}),
       }),
     );
   }
@@ -259,7 +274,7 @@ export class Queue {
       key,
       this.#parse(definition, JSON.parse(payload)),
     );
-    const existing = this.pending(tx, key);
+    const existing = this.#waitingHandler(tx, key);
     if (
       (existing && existing.type !== type) ||
       // Only arbitrary policies can collide with another running or blocked type.
@@ -278,6 +293,15 @@ export class Queue {
           .get())
     )
       throw new TypeError('Job key belongs to another type');
+    if (
+      existing?.payload === payload &&
+      (existing.state === 'blocked' ||
+        (scheduledAt === existing.runAfter && scheduledAt !== undefined))
+    ) {
+      if (priority > existing.basePriority)
+        this.#update(tx, existing.id, { basePriority: priority }, now);
+      return existing.id;
+    }
     const timing = definition.timing?.(tx.db) ?? definition;
     if (
       ![timing.debounceMs, timing.maxWaitMs].every(
@@ -292,7 +316,7 @@ export class Queue {
       scheduledAt ?? Math.min(now + timing.debounceMs, maxWaitUntil);
     if (![now, maxWaitUntil, runAfter].every(Number.isSafeInteger))
       throw new RangeError('Invalid job time');
-    this.database.afterCommit(tx, this.wake);
+    if (existing?.state !== 'blocked') this.database.afterCommit(tx, this.wake);
     if (existing) {
       this.#update(
         tx,
@@ -379,7 +403,11 @@ export class Queue {
   }
 
   /** Fence one replaceable handler obligation, even if it owns a live lease. */
-  retireHandler(tx: DatabaseTransaction, key: string, id: number): void {
+  retireHandler(
+    tx: DatabaseTransaction,
+    owner: string | { type: string },
+    id: number,
+  ): void {
     this.database.requireTransaction(tx);
     const row = tx.db
       .select()
@@ -387,7 +415,9 @@ export class Queue {
       .where(
         and(
           eq(jobRows.id, id),
-          eq(jobRows.key, key),
+          typeof owner === 'string'
+            ? eq(jobRows.key, owner)
+            : eq(jobRows.type, owner.type),
           eq(jobRows.executionMode, 'handler'),
           or(
             eq(jobRows.state, 'pending'),
@@ -499,11 +529,22 @@ export class Queue {
     tx.db.run(
       sql`UPDATE meta SET job_unblock_seq = job_unblock_seq + 1 WHERE id = 1`,
     );
+    tx.db
+      .insert(jobWakeRows)
+      .values({ reason, seq: previous + 1, readyAt })
+      .onConflictDoUpdate({
+        target: jobWakeRows.reason,
+        set: { seq: previous + 1, readyAt },
+      })
+      .run();
     const rows = tx.db
       .select()
       .from(jobRows)
       .where(
-        and(eq(jobRows.state, 'blocked'), eq(jobRows.blockedReason, reason)),
+        and(
+          sql`${jobRows.state} = 'blocked'`,
+          eq(jobRows.blockedReason, reason),
+        ),
       )
       .orderBy(jobRows.id)
       .all();
@@ -512,12 +553,11 @@ export class Queue {
         tx,
         row,
         now,
-        readyAt,
+        Math.max(readyAt, row.runAfter),
         delayMs ? readyAt : 0,
         row.attempts,
         row.lastError,
       );
-    this.database.afterCommit(tx, this.wake);
   }
 
   recover(): void {
@@ -569,7 +609,34 @@ export class Queue {
         .from(jobRows)
         .where(eq(jobRows.state, 'running'))
         .all();
-      for (const row of running) this.#expire(tx, row, now);
+      for (const row of running) {
+        const waiting = this.#waitingHandler(tx, row.key);
+        const type = this.type(row.type);
+        // A pre-0029 queue could claim a newer handler beside an older
+        // parked one. Recover the newer execution (and its pin) in place.
+        if (
+          row.executionMode === 'handler' &&
+          type.onLeaseExpired === 'reclaim' &&
+          type.retry.kind === 'safe' &&
+          row.attempts < type.retry.maxAttempts &&
+          waiting?.type === row.type &&
+          waiting.state === 'blocked' &&
+          waiting.lastTriggerSeq < row.lastTriggerSeq
+        ) {
+          this.#terminal(tx, waiting, now, 'done', 'coalesced');
+          this.#expire(
+            tx,
+            {
+              ...row,
+              basePriority: Math.max(row.basePriority, waiting.basePriority),
+              notBefore: Math.max(row.notBefore, waiting.notBefore),
+            },
+            now,
+          );
+          continue;
+        }
+        this.#expire(tx, row, now);
+      }
     });
     for (const recovery of this.#recovery)
       this.database.transaction((tx) => recovery(tx));
@@ -735,7 +802,8 @@ export class Queue {
     retry = false,
   ): void {
     const floor = Math.max(row.notBefore, hold);
-    const successor = this.pending(tx, row.key);
+    const waiting = this.#waitingHandler(tx, row.key);
+    const successor = waiting?.id !== row.id ? waiting : undefined;
     if (row.executionMode === 'reconcile') {
       this.#update(
         tx,
@@ -793,6 +861,7 @@ export class Queue {
         {
           ...cleared,
           state: 'pending',
+          basePriority: row.basePriority,
           runAfter,
           notBefore: floor,
           attempts,
@@ -879,26 +948,67 @@ export class Queue {
       if (!row) return;
       const budget = row.attempts - (row.executionMode === 'handler' ? 1 : 0);
       if (!failed && result?.kind === 'blocked' && opaque.test(result.reason)) {
+        const wake = tx.db
+          .select()
+          .from(jobWakeRows)
+          .where(eq(jobWakeRows.reason, result.reason))
+          .get();
+        if (wake && wake.seq > claim.unblockSeq) {
+          this.#finish(tx, row, now, 'block-recheck');
+          this.#requeue(tx, row, now, wake.readyAt, wake.readyAt, budget, null);
+          this.#signal(tx, 'block', row, 'recheck', result.reason);
+          return;
+        }
         this.#finish(tx, row, now, 'blocked');
-        if (
-          this.#unblockSequence(tx) !== claim.unblockSeq ||
-          (row.executionMode === 'handler' && this.pending(tx, row.key))
-        )
-          this.#requeue(tx, row, now, now, 0, budget, null);
-        else
+        const successor =
+          row.executionMode === 'handler' && this.pending(tx, row.key);
+        const parked = {
+          ...cleared,
+          state: 'blocked' as const,
+          blockedReason: result.reason,
+          lastError: null,
+        };
+        if (successor && successor.type === row.type) {
+          // Owners may reference the newer row by ID. Keep its input and ID,
+          // but don't give it a turn until the dependency actually changes.
+          this.#update(
+            tx,
+            successor.id,
+            {
+              ...parked,
+              basePriority: Math.max(successor.basePriority, row.basePriority),
+              notBefore: Math.max(successor.notBefore, row.notBefore),
+            },
+            now,
+          );
           this.#update(
             tx,
             row.id,
             {
               ...cleared,
-              state: 'blocked',
-              blockedReason: result.reason,
+              state: 'done',
               attempts: budget,
-              lastError: null,
+              lastError: 'coalesced',
             },
             now,
           );
-        this.#signal(tx, 'block', row, 'blocked');
+        } else if (successor) {
+          this.#update(
+            tx,
+            row.id,
+            {
+              ...cleared,
+              state: 'dead',
+              attempts: budget,
+              lastError: 'job-key-conflict',
+            },
+            now,
+          );
+          this.#signal(tx, 'quarantine', row, 'job-key-conflict');
+        } else {
+          this.#update(tx, row.id, { ...parked, attempts: budget }, now);
+        }
+        this.#signal(tx, 'block', row, 'parked', result.reason);
       } else if (
         !failed &&
         result?.kind === 'deferred' &&

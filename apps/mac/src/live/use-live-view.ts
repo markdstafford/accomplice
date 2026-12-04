@@ -12,7 +12,7 @@ import {
   type ViewStreamHandle,
   type ViewStreamState,
 } from '@accomplice/sdk';
-import { bounded } from '../connection/async.js';
+import { retryContentRead } from '../connection/async.js';
 import { State } from '../connection/state.js';
 import {
   applyViewEvent,
@@ -44,7 +44,6 @@ export type ViewPresentation =
     });
 
 interface Lifecycle {
-  changed(): void;
   lost(): void;
   resnapshot(reason: SnapshotRequiredReason): void;
   failed(error: unknown): void;
@@ -150,7 +149,7 @@ export class LiveView {
     let reconciled = false;
     try {
       const snapshot = () =>
-        bounded(signal, 5_000, (signal) =>
+        retryContentRead(signal, (signal) =>
           session.client.getViewSnapshot({
             params: { viewId: this.viewId },
             signal,
@@ -198,7 +197,6 @@ export class LiveView {
             if (!reconciled) throw new Error('Live stream not caught up');
             live = true;
             this.#publish(false);
-            lifecycle.changed();
           }
         },
         onEvent: (event: StreamEvent) => {
@@ -253,8 +251,9 @@ export class LiveView {
       this.pause();
       if (snapshotMissing) {
         this.presentation.set({ status: 'absent' });
-        lifecycle.changed();
       } else if (!cancelled) {
+        // A terminal denial cannot leave the old checkpoint eligible for reuse.
+        this.#remove();
         lifecycle.failed(error);
       }
     }

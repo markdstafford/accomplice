@@ -1,4 +1,35 @@
+import { ApiError, TransportError } from '@accomplice/sdk';
+
 export class Deadline extends Error {}
+
+export const transientRead = (error: unknown) =>
+  error instanceof Deadline ||
+  error instanceof TransportError ||
+  (error instanceof ApiError &&
+    (error.code === 'starting' || error.code === 'storage_unavailable'));
+
+export async function retryContentRead<T>(
+  signal: AbortSignal,
+  run: (signal: AbortSignal) => Promise<T>,
+  retries = Infinity,
+): Promise<T> {
+  for (let retry = 0; ; retry++) {
+    const attempt = new AbortController();
+    try {
+      return await bounded(
+        AbortSignal.any([signal, attempt.signal]),
+        5_000,
+        run,
+      );
+    } catch (error) {
+      // A parallel Settings read may still have siblings in flight.
+      attempt.abort();
+      if (signal.aborted || retry >= retries || !transientRead(error))
+        throw error;
+      await delay(Math.min(100 * 2 ** retry, 2_000), signal);
+    }
+  }
+}
 
 export function wait<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   return new Promise((resolve, reject) => {

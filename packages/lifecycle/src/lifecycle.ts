@@ -365,10 +365,10 @@ export class Lifecycle implements ConversationProjectionObserver {
     }
   }
 
-  #enqueue(tx: DatabaseTransaction, address: string) {
-    this.jobs.retireUnclaimed(tx, work(refresh, address).key, true);
+  #enqueue(tx: DatabaseTransaction, address: string, revision?: number) {
     this.jobs.enqueue(tx, {
       ...work(refresh, address),
+      ...(revision !== undefined && { payload: { address, revision } }),
       priority: this.options.priority(),
     });
   }
@@ -396,7 +396,7 @@ export class Lifecycle implements ConversationProjectionObserver {
     if (!this.#activity(tx, live, address)) return;
     this.#fidelity(tx, live, address);
     this.#evaluate(tx, address);
-    if (changed) this.#enqueue(tx, address);
+    if (changed) this.#enqueue(tx, address, version + 1);
   }
 
   visibleActivities(tx: DatabaseTransaction, live: Binding, address: string) {

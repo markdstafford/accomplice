@@ -163,7 +163,8 @@ or the native window title. Settings reuses the toolbar with just its section ti
   separate 2px outboard outline. A focused list without an active descendant gets
   its own outline.
 - `ShellStatus` announces a wait separately from any skeletons. `Skeleton decorative`
-  contributes no live region or controls. `CenterPane` centers the shared empty and
+  contributes no live region or controls. Use “Catching up…” for view holdback after
+  authenticated health succeeds; reserve “Reconnecting…” for the transport itself. `CenterPane` centers the shared empty and
   error states. `StatePane` lays out the primary action and optional ghost secondary
   action, in that keyboard order, using the same spacing as its title and detail.
   The red service indicator and the amber source-warning popover share

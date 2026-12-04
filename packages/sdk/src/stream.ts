@@ -187,15 +187,17 @@ export function openViewStream(
   async function follow(): Promise<void> {
     const attempt = new AbortController();
     const attemptSignal = AbortSignal.any([signal, attempt.signal]);
-    const body = await transport.open(views, checkpoint, attemptSignal);
-    const reader = body.getReader();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const start = () => {
       timer = setTimeout(() => attempt.abort(new TransportError()), watchdogMs);
     };
     let live = false;
     start();
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     try {
+      reader = (
+        await transport.open(views, checkpoint, attemptSignal)
+      ).getReader();
       clearTimeout(timer);
       await state({ status: 'reconciling', heldBack: true });
       start();
@@ -225,8 +227,8 @@ export function openViewStream(
     } finally {
       clearTimeout(timer);
       attempt.abort();
-      void reader.cancel().catch(() => undefined);
-      reader.releaseLock();
+      void reader?.cancel().catch(() => undefined);
+      reader?.releaseLock();
     }
   }
 
@@ -238,10 +240,17 @@ export function openViewStream(
           if (checkpoint === undefined) {
             if (ids.length !== 1)
               throw new TypeError('Snapshot recovery requires a single view');
-            const replacementSnapshot = await rest.getViewSnapshot({
-              params: { viewId: ids[0]! },
-              signal,
-            });
+            const read = new AbortController();
+            const timer = setTimeout(
+              () => read.abort(new TransportError()),
+              5_000,
+            );
+            const replacementSnapshot = await rest
+              .getViewSnapshot({
+                params: { viewId: ids[0]! },
+                signal: AbortSignal.any([signal, read.signal]),
+              })
+              .finally(() => clearTimeout(timer));
             if (replacementSnapshot.viewId !== ids[0])
               throw new InvalidReplyError();
             await state({
@@ -268,8 +277,8 @@ export function openViewStream(
             await backoff();
             continue;
           }
-          await connecting();
           if (!isTemporary(error)) throw error;
+          await connecting();
           await backoff();
         }
       }

@@ -605,10 +605,24 @@ test('announces Keychain waiting without Retry and offers a fresh attempt after 
   expect(status?.textContent).toBe('Accomplice is ready.');
 });
 
+test('refused snapshots and delayed onboarding do not hide Settings', async () => {
+  const service = new Fixture();
+  const onboarding = deferred<Response>();
+  service.readView = () => failure(503, 'storage_unavailable');
+  service.onboarding = () => onboarding.promise;
+  await mount(service);
+  await tick(attemptMs + 1);
+  expect(host.textContent).toContain('Catching up…');
+  expect(host.textContent).not.toContain('Accomplice service is unavailable.');
+  await act(async () => toolbarButton('App settings').click());
+  await act(async () => button('AI').click());
+  expect(settingsPage().textContent).toContain('Settings › AI');
+});
+
 test('holds back markup and effects on initial load, sleep and resume, using the acknowledged marker', async () => {
   const service = new Fixture();
   await mount(service);
-  expect(host.textContent).toContain('Reconnecting');
+  expect(host.textContent).toContain('Catching up');
   expect(host.textContent).not.toContain('First');
   expect(options()).toHaveLength(0);
   expect(count()).toBeNull();
@@ -2436,7 +2450,7 @@ test('announces loading immediately, gates decorative skeletons at 200ms, and ca
   await mount(service);
   const originalHeading = heading();
   expect(host.querySelector('[role="status"]')?.textContent).toBe(
-    'Reconnecting…',
+    'Catching up…',
   );
   await tick(199);
   expect(skeletons()).toHaveLength(0);
@@ -2484,7 +2498,7 @@ test('keeps skeletons mounted when Keychain approval creates the session during 
   );
   expect(service.streams).toHaveLength(1);
   expect(host.querySelector('[role="status"]')?.textContent).toBe(
-    'Reconnecting…',
+    'Catching up…',
   );
   expect(skeletons()).toHaveLength(6);
   expect(skeletons().every((node, index) => node === before[index])).toBe(true);

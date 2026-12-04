@@ -1,3 +1,4 @@
+import { retryContentRead } from '../connection/async.js';
 import {
   Button,
   IconButton,
@@ -54,7 +55,12 @@ export function useOnboarding(
     {
       queryKey: ['onboarding', session?.id],
       enabled: healthy && !!session,
-      queryFn: ({ signal }) => session!.client.getOnboarding({ signal }),
+      queryFn: ({ signal }) =>
+        retryContentRead(
+          signal,
+          (signal) => session!.client.getOnboarding({ signal }),
+          2,
+        ),
       refetchInterval: ({ state }) =>
         revisit || state.data?.finishedAt == null ? 5000 : false,
       retry: false,

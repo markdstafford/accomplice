@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, asc, eq, isNull, lte, ne, sql } from 'drizzle-orm';
-import { defer, type JobContext, type Jobs } from '@accomplice/jobs';
+import { blocked, defer, type JobContext, type Jobs } from '@accomplice/jobs';
 import {
   compareTime,
   monotonicMilliseconds,
@@ -48,6 +48,7 @@ import {
 } from './state.js';
 
 const jobType = 'slack.live-access';
+const sessionHold = (id: string) => 'slack-live-session:' + id;
 const expiryType = 'slack.receipt-expiry';
 const maxStaged = 2_000;
 const maxBytes = 16 * 1024 * 1024;
@@ -260,7 +261,16 @@ export class SlackIntake {
       return;
     }
     if (!prior) return;
-    if (kind === 'check' && !record.health.accessIssue) return;
+    if (kind === 'check' && !record.health.accessIssue) {
+      this.recovery.sessionReady(tx, record.id);
+      if (
+        this.session.binding(tx.db) &&
+        prior.opening !== null &&
+        this.#fresh(prior)
+      )
+        this.jobs.unblock(tx, sessionHold(record.id));
+      return;
+    }
     const state = {
       ...prior,
       binding: key ?? '',
@@ -385,6 +395,9 @@ export class SlackIntake {
         ),
       )
       .run();
+    const accessJob = state.accessJob;
+    if (accessJob !== null)
+      this.jobs.retireHandler(tx, { type: jobType }, accessJob);
     const next = this.#set(tx, state, {
       gapRunId,
       binding: state.binding,
@@ -432,6 +445,8 @@ export class SlackIntake {
         next.confirmed,
         next.confirmedMono,
       );
+    this.jobs.unblock(tx, sessionHold(record.id));
+    this.recovery.sessionReady(tx, record.id);
     if (!next.held && state.confirmed === null) {
       const history = tx.db
         .select()
@@ -538,6 +553,7 @@ export class SlackIntake {
           confirmedMono: point.mono,
         })
       ) {
+        const wasFresh = this.#fresh(state);
         state = this.#set(tx, state, {
           confirmed: point.wall,
           confirmedMono: point.mono,
@@ -550,6 +566,7 @@ export class SlackIntake {
             state.confirmed,
             state.confirmedMono,
           );
+        if (!wasFresh) this.jobs.unblock(tx, sessionHold(record.id));
       }
       if (
         state.held ||
@@ -705,7 +722,7 @@ export class SlackIntake {
       .run();
   }
   #queueAccess(tx: DatabaseTransaction, state: LiveState) {
-    if (state.opening === null) return;
+    if (state.opening === null || !this.#fresh(state)) return;
     if (state.accessJob !== null) {
       const status = this.jobs.status(tx.db, state.accessJob);
       if (status && !['done', 'dead'].includes(status)) return;
@@ -963,13 +980,24 @@ export class SlackIntake {
         .get(),
     }));
     const { state, binding, scan } = load;
+    if (!state) {
+      ctx.commitIfCurrent(
+        {
+          accessIntact: () => true,
+          notSuperseded: (db) => !!valid(db),
+          inputsUnchanged: () => true,
+        },
+        () => {},
+      );
+      return;
+    }
     if (
-      !state ||
       !binding ||
       binding.record.id !== sourceId ||
+      !this.#fresh(state) ||
       !ctx.read((db) => this.bindingFor(db, binding.record) === state.binding)
     )
-      return;
+      return blocked(sessionHold(sourceId));
     const record = binding.record;
     const now = this.session.now();
     const same = (db: ReadDatabase) => {
@@ -984,7 +1012,7 @@ export class SlackIntake {
       );
     };
     const commit = (write: (tx: DatabaseTransaction) => void) => {
-      const result = ctx.commitIfCurrent(
+      ctx.commitIfCurrent(
         {
           accessIntact: same,
           notSuperseded: () => true,
@@ -992,9 +1020,6 @@ export class SlackIntake {
         },
         write,
       );
-      return result === 'rejected-access'
-        ? defer(this.session.now() + 500)
-        : undefined;
     };
     const next = (tx: DatabaseTransaction, row = state) => {
       const idle = this.#set(tx, row, { accessJob: null });
@@ -1082,6 +1107,7 @@ export class SlackIntake {
       complete: boolean,
     ) => {
       let working = getLive(tx.db, sourceId)!;
+      const drained = new Set<string>();
       for (const row of rows) {
         if (row.binding === working.binding) {
           const event = liveEvent.parse(row.payload);
@@ -1126,8 +1152,10 @@ export class SlackIntake {
             ),
           )
           .run();
+        if (row.gapRunId) drained.add(row.gapRunId);
         if (working.membershipFence !== state.membershipFence) break;
       }
+      for (const id of drained) this.recovery.drained(tx, sourceId, id);
       this.#status(tx, working, now);
       return working;
     };
@@ -1239,7 +1267,26 @@ export class SlackIntake {
     );
     if (result.kind === 'wait')
       return defer(Math.max(result.until, this.session.now() + 100));
-    if (result.kind === 'blocked') return defer(this.session.now() + 1000);
+    if (result.kind === 'blocked') {
+      const latest = ctx.read(valid);
+      if (
+        latest &&
+        (!this.#fresh(latest) || !ctx.read((db) => this.session.binding(db)))
+      )
+        return blocked(sessionHold(sourceId));
+      ctx.commitIfCurrent(
+        {
+          accessIntact: () => true,
+          notSuperseded: (db) => !!valid(db),
+          inputsUnchanged: () => true,
+        },
+        (tx) => {
+          const current = valid(tx.db);
+          if (current) next(tx, current);
+        },
+      );
+      return;
+    }
     const { outcome, sequence } = result;
     if (
       outcome.kind !== 'page' ||

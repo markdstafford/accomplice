@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, eq, gt, gte, isNull, lte, ne, or, sql } from 'drizzle-orm';
-import { defer, type JobContext, type Jobs } from '@accomplice/jobs';
+import { blocked, defer, type JobContext, type Jobs } from '@accomplice/jobs';
 import {
   canReadPlace,
   compareTime,
   placeAccessEvidence,
   readHealth,
+  slackAccessOpen,
   writeSourceHealth,
   slackCatchUpRuns as runs,
   slackCatchUpSteps as steps,
@@ -32,6 +33,8 @@ import { getLive, limits, recordLimit } from '../live/state.js';
 const day = 86_400_000;
 const batch = 100;
 const type = 'slack.catch-up';
+const sessionHold = (id: string) => 'slack-catch-up-session:' + id;
+const drainHold = (id: string) => 'slack-gap-drain:' + id;
 type Run = typeof runs.$inferSelect;
 type Step = typeof steps.$inferSelect;
 const runFor = (db: ReadDatabase, id: string) =>
@@ -74,6 +77,37 @@ export class SlackRecovery {
       onLeaseExpired: 'reclaim',
       handler: (ctx, job) => this.#page(ctx, job),
     });
+    records.onProjectionChange((tx, change) => {
+      if (change.kind === 'source-gate' && !change.held)
+        this.sessionReady(tx, change.sourceId);
+    });
+  }
+
+  sessionReady(tx: DatabaseTransaction, sourceId: string) {
+    if (
+      getLive(tx.db, sourceId)?.opening != null &&
+      this.session.binding(tx.db)?.record.id === sourceId &&
+      slackAccessOpen(tx.db, sourceId, this.session.now())
+    )
+      this.jobs.unblock(tx, sessionHold(sourceId));
+  }
+
+  #needsDrain(db: ReadDatabase, sourceId: string, runId: string) {
+    return !!db
+      .select({ id: slackPendingEvents.eventId })
+      .from(slackPendingEvents)
+      .where(
+        and(
+          eq(slackPendingEvents.sourceId, sourceId),
+          eq(slackPendingEvents.gapRunId, runId),
+        ),
+      )
+      .get();
+  }
+
+  drained(tx: DatabaseTransaction, sourceId: string, runId: string) {
+    if (!this.#needsDrain(tx.db, sourceId, runId))
+      this.jobs.unblock(tx, drainHold(runId));
   }
   #new(
     tx: DatabaseTransaction,
@@ -107,7 +141,7 @@ export class SlackRecovery {
     return id;
   }
   obsolete(tx: DatabaseTransaction, sourceId: string) {
-    tx.db
+    const obsolete = tx.db
       .update(runs)
       .set({ state: 'obsolete' })
       .where(
@@ -117,7 +151,17 @@ export class SlackRecovery {
           or(eq(runs.kind, 'gap'), eq(runs.kind, 'setup-bridge')),
         ),
       )
-      .run();
+      .returning({ id: runs.id })
+      .all();
+    for (const { id } of obsolete) {
+      const step = get(tx.db, id);
+      if (step?.jobId != null)
+        this.jobs.retireHandler(
+          tx,
+          `${type}:${step.id}:${step.generation}`,
+          step.jobId,
+        );
+    }
   }
   prepare(
     tx: DatabaseTransaction,
@@ -371,14 +415,25 @@ export class SlackRecovery {
       binding: this.session.binding(db),
     }));
     const { step, run, binding } = loaded;
-    if (!run || !step || run.state !== 'active') return;
+    if (!run || !step || run.state !== 'active') {
+      ctx.commitIfCurrent(
+        {
+          accessIntact: () => true,
+          notSuperseded: (db) =>
+            !!current(db) && runFor(db, job.run)?.state === 'active',
+          inputsUnchanged: () => true,
+        },
+        () => {},
+      );
+      return;
+    }
     const now = this.session.now();
     if (!binding || !ctx.read((db) => this.#valid(db, run, binding)))
-      return defer(now + 1000);
+      return blocked(sessionHold(run.sourceId));
     if ((run.kind === 'gap' || run.kind === 'setup-bridge') && now < run.scanTo)
       return defer(run.scanTo);
     const commit = (work: (tx: DatabaseTransaction) => void) => {
-      const result = ctx.commitIfCurrent(
+      ctx.commitIfCurrent(
         {
           accessIntact: (db) => this.#valid(db, run, binding),
           notSuperseded: (db) => !!current(db),
@@ -386,9 +441,6 @@ export class SlackRecovery {
         },
         work,
       );
-      return result === 'rejected-access'
-        ? defer(this.session.now() + 500)
-        : undefined;
     };
     const viewer = binding.record.identity.slackUserId;
     const place = { sourceId: run.sourceId, identifier: step.place };
@@ -408,22 +460,11 @@ export class SlackRecovery {
     if (step.kind === 'seed')
       return commit((tx) => this.#seed(tx, run, step, viewer));
     if (step.kind === 'finish') {
-      const needsDrain =
+      if (
         run.kind === 'gap' &&
-        ctx.read(
-          (db) =>
-            db
-              .select({ id: slackPendingEvents.eventId })
-              .from(slackPendingEvents)
-              .where(
-                and(
-                  eq(slackPendingEvents.sourceId, run.sourceId),
-                  eq(slackPendingEvents.gapRunId, run.id),
-                ),
-              )
-              .get() !== undefined,
-        );
-      if (needsDrain) return defer(now + 500);
+        ctx.read((db) => this.#needsDrain(db, run.sourceId, run.id))
+      )
+        return blocked(drainHold(run.id));
       return commit((tx) => this.#finish(tx, run, step));
     }
 
@@ -533,7 +574,32 @@ export class SlackRecovery {
       request,
       (db) => !!current(db) && this.#valid(db, run, binding) && visible(db),
     );
-    if (result.kind === 'blocked') return defer(this.session.now() + 500);
+    if (result.kind === 'blocked') {
+      const ready = ctx.read((db) => {
+        const latest = this.session.binding(db);
+        return latest && this.#valid(db, run, latest);
+      });
+      if (
+        !ready &&
+        ctx.read(
+          (db) => !!current(db) && runFor(db, job.run)?.state === 'active',
+        )
+      )
+        return blocked(sessionHold(run.sourceId));
+      ctx.commitIfCurrent(
+        {
+          accessIntact: () => true,
+          notSuperseded: (db) =>
+            !!current(db) && runFor(db, job.run)?.state === 'active',
+          inputsUnchanged: () => true,
+        },
+        (tx) => {
+          const latest = current(tx.db);
+          if (latest) this.#schedule(tx, latest, true);
+        },
+      );
+      return;
+    }
     if (result.kind === 'wait')
       return defer(Math.max(result.until, this.session.now() + 100));
     const { outcome, sequence } = result;

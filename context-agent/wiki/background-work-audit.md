@@ -26,6 +26,17 @@ See [jobs](jobs.md), [model work](../standards/model-work.md), and the
   attention types register through loops, generic property computers derive names,
   and AI and Slack helper dispositions pass through callers.
 
+## Build coverage for #83
+
+The queue migration and scoped wake changes are described in [jobs](jobs.md). The
+grouping reopen path now keeps dirty unit work and wakes it without scanning the
+whole source. The synthetic 12-place emitted-worker fixture probes Browse, health,
+onboarding, view directory, and AI read/save mid-import. Separate fake-provider
+coverage holds configured lifecycle and asks work across multiple former recurrence
+windows and checks one inference on reopen. The test inventory above is not yet
+a registration-enforced CI coverage matrix. Large snapshots still serialize whole
+views; the CPU budget and access/projection refusal remain in force.
+
 ## Issue comment of 2026-12-04: fresh database with a model configured
 
 The triage could not reach GitHub, so these findings were copied in from the #83

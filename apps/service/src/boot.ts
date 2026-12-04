@@ -35,6 +35,7 @@ import { join } from 'node:path';
 import {
   KeychainSecretStore,
   openCommittedReader,
+  readLogHead,
   type CommittedReader,
   MemorySecretStore,
   type SecretStore,
@@ -89,6 +90,7 @@ export async function boot(
     !!injected.slackSocket ||
     (!injected.slackValidator && !injected.slackFetch);
   let managedSecrets: ManagedSecrets | undefined;
+  let ai: AiHttp | undefined;
   let releaseLocks: (() => void) | undefined;
   let logFd: number | undefined;
   let stopping = false;
@@ -289,7 +291,14 @@ export async function boot(
         }
         if (!stopping) {
           stage = 'reader';
-          reader = openCommittedReader(filename);
+          const committed = openCommittedReader(filename);
+          reader = committed;
+          const owner = worker;
+          // Read a committed metadata row without waiting behind writer RPC.
+          // A closed/failed owner still makes the service unavailable.
+          deps.probeDatabase = () =>
+            owner.running && Boolean(committed.readCommitted(readLogHead));
+
           deps.conversations = new ConversationHttp(
             reader,
             permit,
@@ -320,13 +329,19 @@ export async function boot(
               ),
           );
           managedSecrets.start();
-          deps.ai = new AiHttp(
+          deps.ai = ai = new AiHttp(
             worker,
             managedSecrets,
             reader,
             injected.aiFetch,
+            permit,
           );
-          worker.attachBroker(broker(worker, managedSecrets, injected.aiFetch));
+          const aiHttp = deps.ai;
+          worker.attachBroker(
+            broker(worker, managedSecrets, injected.aiFetch, (credential) =>
+              aiHttp.credentialUnavailable(credential),
+            ),
+          );
           void deps.ai.reconcile().catch(() => {
             if (!stopping)
               app?.log.warn(
@@ -385,6 +400,7 @@ export async function boot(
   } finally {
     // Order is intentional: drain requests before closing the writer, then unlock.
     sources?.beginDrain();
+    ai?.close();
     managedSecrets?.beginDrain();
     for (const cleanup of [
       ['http', () => app?.close()],

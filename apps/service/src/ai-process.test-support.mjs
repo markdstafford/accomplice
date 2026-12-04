@@ -167,7 +167,11 @@ process.once('message', async (init) => {
     () => {},
   );
   const ai = new AiHttp(worker, secrets, reader, provider);
-  worker.attachBroker(broker(worker, secrets, provider));
+  worker.attachBroker(
+    broker(worker, secrets, provider, (credential) =>
+      ai.credentialUnavailable(credential),
+    ),
+  );
   worker.startEmbeddings();
   const settings = readSettings({});
   const app = buildApp({
@@ -193,6 +197,7 @@ process.once('message', async (init) => {
     try {
       if (command.op === 'stop') {
         await app.close();
+        ai.close();
         await secrets.close();
         await worker.close();
         reader.close();

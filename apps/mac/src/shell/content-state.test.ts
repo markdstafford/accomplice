@@ -9,7 +9,7 @@ test.each([
   ['waiting-for-keychain', 'Waiting for Keychain access…'],
   ['starting', 'Starting Accomplice…'],
   ['reconnecting', 'Reconnecting…'],
-  ['ready', 'Reconnecting…'],
+  ['ready', 'Catching up…'],
 ] satisfies [ConnectionState['phase'], string][])(
   '%s announces the correct loading reason during holdback',
   (phase, message) => {

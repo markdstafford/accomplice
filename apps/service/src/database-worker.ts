@@ -574,7 +574,7 @@ async function start({
       projectAsks: (tx, address) => asks.project(tx, address),
       seed(tx) {
         lifecycle.seed(tx);
-        asks.seed(tx);
+        asks.projectionReady(tx);
       },
       wakeSource(tx, sourceId) {
         lifecycle.wakeSource(tx, sourceId);

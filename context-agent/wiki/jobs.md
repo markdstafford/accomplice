@@ -62,10 +62,11 @@ validation, interrupted-lease recovery, and idempotent recovery hooks.
   original payload (or preserves a newer pending successor). Only retention and synthetic
   fixture types use the composition allowlist for `noDomainGuards`.
 - Use `blocked(reason)` for a setup dependency and `jobs.unblock(tx, reason)` in the setup
-  producer; use a stable safe reason such as `needs-setup:route:summary`. If setup commits during
-  a claim, the durable unblock sequence makes that handler retry the readiness check instead of
-  parking indefinitely. Use `defer(until)` for a safe postponement. It preserves a due-time floor
-  through subsequent triggers. Neither disposition spends an attempt.
+  producer; use a stable safe reason such as `needs-setup:route:summary`. The global sequence is a
+  claim watermark; `job_wakes` tracks each reason separately, including a wake racing finalization.
+  A parked handler absorbs new inputs and is not made eligible by an enqueue or unrelated wake.
+  Use `defer(until)` only for a real clock boundary. It preserves a due-time floor through subsequent
+  triggers. Neither disposition spends an attempt. See [parking fences](../decisions/parking-wake-fences.md).
 - For the #9 and #12 backfills, keep the authoritative checkpoint in the database, keyed by the
   obligation. Read it at the start of every handler. In one `commitIfCurrent` callback, persist
   the completed batch, update its checkpoint, and return `continueWith(payload)` if work remains.
@@ -90,8 +91,8 @@ a fallback, not an upgrade strategy: unknown types and invalid payloads are kept
 any open attempt closes with a fixed code, before handlers or recovery hooks run. Quarantine
 doesn't log invalid names or payloads and doesn't block readiness.
 
-Job events travel over worker IPC to the private service log. They use outcome codes and safe
-identifiers, never payloads or provider errors. Expired attempts cannot publish; a handler that
+Job events travel over worker IPC to the private service log. Block events include a safe dependency
+reason and say `parked` or `recheck`. Never include payloads, secrets, or provider error text. Expired attempts cannot publish; a handler that
 won't unwind within the grace period fails the worker so supervision can restart it.
 Transient SQLite busy errors in the runtime pump and completion/timeout bookkeeping get
 three retries (10, 20, 40 ms) before supervision takes over. This does not replay a handler
@@ -102,7 +103,7 @@ or consume a job attempt for a failed claim. See [writer contention](../decision
 | Mechanism | Implementation |
 | --- | --- |
 | Record jobs with the change | `packages/store/src/database.ts` owns the writer scope; `packages/jobs/src/queue.ts` enqueues in that scope. |
-| One job per obligation | `packages/jobs/src/schema/jobs.ts` enforces pending/running key uniqueness; `queue.ts` merges triggers and `worker.ts` holds the local key gate. |
+| One job per obligation | `packages/jobs/src/schema/jobs.ts` enforces waiting/running key uniqueness; `queue.ts` merges triggers and `worker.ts` holds the local key gate. |
 | Debounce and maximum wait | `packages/jobs/src/queue.ts` persists each pending window and its deadline. |
 | Priority | `packages/jobs/src/worker.ts` ranks eligible work; `tuning.ts` defines class bands. |
 | Leases and attempts | `packages/jobs/src/queue.ts` claims, renews, and recovers attempts; `worker.ts` drives timers and cancellation. |

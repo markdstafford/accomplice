@@ -39,9 +39,7 @@ interface Attempt {
   abort: AbortController;
   deadline: ReturnType<typeof setTimeout> | undefined;
   deadlineAt: number;
-  resnapshots: Set<SnapshotRequiredReason>;
   checking: boolean;
-  healthy: boolean;
   requestedStart: boolean;
   reread: boolean;
   retriedAuthorization: boolean;
@@ -76,7 +74,7 @@ const blocked = (
   status === 'removed' ||
   status === 'setup-pending';
 const keychainStatusMs = 250;
-const absentProbeMs = 2_000;
+const heldHealthProbeMs = 2_000;
 const authorizationRejected = (error: unknown) =>
   error instanceof ApiError && error.code === 'unauthorized';
 const noAnswer = (error: unknown) =>
@@ -101,6 +99,8 @@ export class ConnectionController {
   #attempt: Attempt | undefined;
   #pendingInfo: Promise<ConnectionInfo> | undefined;
   #idle: AbortController | undefined;
+  #healthCheck: AbortController | undefined;
+  readonly #resnapshots = new Set<SnapshotRequiredReason>();
   #origin: string | undefined;
   #secret: string | null = null;
   #session: Session | undefined;
@@ -152,7 +152,11 @@ export class ConnectionController {
 
   selectView = (viewId: string) => {
     if (!this.view.select(viewId)) return;
-    this.#connect();
+    if (this.state.get().healthy && this.#session && this.#idle) {
+      this.#resnapshots.clear();
+      this.#publish('ready', true);
+      this.#followView(this.#session, this.#idle.signal);
+    } else this.#connect();
   };
 
   retry = () => {
@@ -237,6 +241,7 @@ export class ConnectionController {
   #connect() {
     if (this.#closed || this.#asleep) return;
     this.view.pause();
+    this.#resnapshots.clear();
     if (!this.fetch) {
       this.#end('unavailable', 'This build has no native service transport.');
       return;
@@ -289,15 +294,13 @@ export class ConnectionController {
     }
     this.#idle?.abort();
     this.#idle = undefined;
+    this.#healthCheck?.abort();
+    this.#healthCheck = undefined;
   }
 
-  #end(
-    phase: 'unavailable' | 'not-installed',
-    guidance?: string,
-    failure?: 'view',
-  ) {
+  #end(phase: 'unavailable' | 'not-installed', guidance?: string) {
     this.#cancel();
-    this.#publish(phase, false, guidance, failure);
+    this.#publish(phase, false, guidance);
     this.view.pause();
   }
 
@@ -350,9 +353,7 @@ export class ConnectionController {
       abort: new AbortController(),
       deadline: undefined,
       deadlineAt: 0,
-      resnapshots: new Set(),
       checking: false,
-      healthy: false,
       requestedStart: false,
       reread: false,
       retriedAuthorization: false,
@@ -438,8 +439,7 @@ export class ConnectionController {
       .finally(() => {
         attempt.checking = false;
         // A stream can fail while a health or snapshot continuation is finishing.
-        if (this.#current(attempt) && !attempt.healthy)
-          this.#pump(attempt, { delay: true });
+        if (this.#current(attempt)) this.#pump(attempt, { delay: true });
       });
   }
 
@@ -487,15 +487,8 @@ export class ConnectionController {
             )
               return;
             if (attempt.reread) continue;
-            attempt.healthy = true;
-            this.#publish('reconnecting', true);
-            this.view.follow(this.#session, signal, {
-              changed: () => this.#tryReady(),
-              lost: () => this.#lost(),
-              resnapshot: (reason) => this.#resnapshot(reason),
-              failed: (error) => this.#viewFailed(error),
-            });
-            this.#tryReady();
+            this.#ready(attempt);
+            this.#followView(this.#session, this.#idle!.signal);
             return;
           }
         } catch (error) {
@@ -540,10 +533,7 @@ export class ConnectionController {
     return delay(ms, attempt.abort.signal);
   }
 
-  #tryReady() {
-    const attempt = this.#attempt;
-    const view = this.view.presentation.get();
-    if (!attempt?.healthy || view.status === 'held') return;
+  #ready(attempt: Attempt) {
     clearTimeout(attempt.deadline);
     this.#attempt = undefined;
     this.#readyOnce = true;
@@ -556,18 +546,23 @@ export class ConnectionController {
       ),
     });
     this.#publish('ready', true);
-    if (view.status === 'absent' && this.#session)
-      this.#watchAbsent(this.#session);
+    this.#watchContent();
+  }
+
+  #followView(session: Session, signal: AbortSignal) {
+    this.view.follow(session, signal, {
+      lost: () => this.#checkHealth(),
+      resnapshot: (reason) => this.#resnapshot(reason),
+      failed: (error) => this.#viewFailed(error),
+    });
   }
 
   #lost(error?: unknown) {
     if (this.#closed || this.#asleep || !this.#session) return;
+    if (authorizationRejected(error)) this.view.clear();
+    else this.view.pause();
     const attempt = this.#attempt ?? this.#begin('reconnecting', true);
-    attempt.healthy = false;
     attempt.reread ||= authorizationRejected(error);
-    this.#publish('reconnecting');
-    // SDK announces holdback before reporting a terminal stream failure. Give
-    // that completion a turn to stop this attempt before any new health call.
     this.#pump(attempt, {
       delay: error !== undefined && !attempt.reread,
       defer: true,
@@ -575,42 +570,64 @@ export class ConnectionController {
   }
 
   #viewFailed(error: unknown) {
-    if (authorizationRejected(error) || noAnswer(error) || notReady(error))
-      this.#lost(error);
-    else this.#end('unavailable', undefined, 'view');
+    if (authorizationRejected(error)) this.#lost(error);
+    else {
+      this.view.clear();
+      this.#publish('ready', true, undefined, 'view');
+    }
   }
 
   #resnapshot(value: SnapshotRequiredReason) {
-    const attempt = this.#attempt;
     const reason = snapshotRequiredReason.safeParse(value);
-    if (!attempt || !reason.success || attempt.resnapshots.has(reason.data))
-      return;
-    attempt.resnapshots.add(reason.data);
+    if (!reason.success || this.#resnapshots.has(reason.data)) return;
+    this.#resnapshots.add(reason.data);
     this.log({ code: 'resnapshot', reason: reason.data });
   }
 
-  #watchAbsent(session: Session) {
+  #watchContent() {
     const idle = new AbortController();
     this.#idle = idle;
     void (async () => {
       while (!idle.signal.aborted) {
-        await delay(absentProbeMs, idle.signal);
-        if (!this.visible()) continue;
-        const health = await bounded(idle.signal, callMs, (signal) =>
-          session.client.health({ signal }),
-        );
-        if (health.status !== 'ready' || health.database !== 'ok') {
-          this.view.pause();
-          this.#lost();
-          return;
-        }
+        await delay(heldHealthProbeMs, idle.signal);
+        if (this.visible() && this.view.presentation.get().status !== 'live')
+          this.#checkHealth();
       }
-    })().catch((error: unknown) => {
-      if (idle.signal.aborted || this.#session !== session) return;
-      this.view.pause();
-      if (authorizationRejected(error) || noAnswer(error) || notReady(error))
-        this.#lost(error);
-      else this.#fail(error);
+    })().catch(() => {
+      // Session disposal cancels the wait.
     });
+  }
+
+  #checkHealth() {
+    const session = this.#session;
+    if (!session || this.#healthCheck || !this.state.get().healthy) return;
+    const check = new AbortController();
+    this.#healthCheck = check;
+    const current = () => !check.signal.aborted && this.#session === session;
+    void bounded(check.signal, callMs, (signal) =>
+      session.client.health({ signal }),
+    )
+      .then(
+        (health) => {
+          if (
+            current() &&
+            (health.status !== 'ready' || health.database !== 'ok')
+          )
+            this.#lost();
+        },
+        (error: unknown) => {
+          if (!current()) return;
+          if (
+            authorizationRejected(error) ||
+            noAnswer(error) ||
+            notReady(error)
+          )
+            this.#lost(error);
+          else this.#fail(error);
+        },
+      )
+      .finally(() => {
+        if (this.#healthCheck === check) this.#healthCheck = undefined;
+      });
   }
 }

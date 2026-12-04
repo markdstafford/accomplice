@@ -1,4 +1,4 @@
-import { Jobs } from '@accomplice/jobs';
+import { blocked, Jobs } from '@accomplice/jobs';
 import { Properties, readMaterialEvidence } from '@accomplice/properties';
 import {
   CommonRecords,
@@ -2397,11 +2397,57 @@ test('live author and place-access changes only schedule discovery for affected 
     baseline = after();
     flip(author.sourceId);
     await groupingIdle(f);
-    expect(jobsAfter(baseline).map(({ type }) => type)).toEqual([
-      'conversations.grouping.discover',
-      'conversations.grouping.discover',
-    ]);
+    expect(jobsAfter(baseline)).toEqual([]);
     expect(compared).toBe(0);
+  } finally {
+    await f.jobs.stop();
+  }
+});
+
+test('an unchanged grouping pair waits for its own route and dispatches once', async () => {
+  const reason = 'needs-setup:route:grouping-judge';
+  let ready = false;
+  let calls = 0;
+  const decide = scripted((_prompt, ids) => {
+    calls++;
+    return same(ids);
+  });
+  const judge: GroupingJudge = async (...args) =>
+    ready ? decide(...args) : blocked(reason);
+  const f = groupingFixture(judge);
+  f.channel('A');
+  f.channel('B');
+  f.write(message('A', '1.000000'));
+  f.write(citing('B', '2.000000', 'A/1.000000'));
+  const pair = () =>
+    f.db.read((db) =>
+      db.all<{ id: number; state: string; claims: number }>(sql`
+    SELECT j.id, j.state, count(a.id) AS claims FROM jobs j
+    LEFT JOIN job_attempts a ON a.job_id = j.id
+    WHERE j.type = 'conversations.grouping.judge' AND json_extract(j.payload, '$.kind') = 'pair'
+    GROUP BY j.id ORDER BY j.id
+  `),
+    );
+  f.jobs.start();
+  try {
+    await vi.waitFor(() =>
+      expect(pair()).toEqual([
+        { id: expect.any(Number), state: 'blocked', claims: 1 },
+      ]),
+    );
+    const parked = pair();
+    f.db.transaction((tx) => {
+      f.jobs.unblock(tx, 'needs-setup:route:summary');
+      f.conversations.authorsChanged(tx, [identity('author')]);
+    });
+    await groupingIdle(f);
+    expect(pair()).toEqual(parked);
+    expect(calls).toBe(0);
+    ready = true;
+    f.db.transaction((tx) => f.jobs.unblock(tx, reason));
+    await groupingIdle(f);
+    expect(pair()[0]).toEqual({ id: parked[0]!.id, state: 'done', claims: 2 });
+    expect(calls).toBe(1);
   } finally {
     await f.jobs.stop();
   }

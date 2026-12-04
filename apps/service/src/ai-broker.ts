@@ -44,6 +44,10 @@ export function broker(
   database: DispatchDatabase,
   secrets: Pick<ManagedSecrets, 'readAi'>,
   fetchPort?: AiFetch,
+  credentialUnavailable?: (credential: {
+    id: string;
+    version: number;
+  }) => Promise<void>,
 ): CallPort {
   return async (request, signal) => {
     // Read and reserve using a credential generation, never a stored Keychain slot.
@@ -59,8 +63,17 @@ export function broker(
       key = credential ? await secrets.readAi(credential.secretRef) : null;
     } catch (error) {
       if (!(error instanceof StorageUnavailable)) throw error;
-      // Unknown presence is not a missing secret. Defer before reserving a call.
-      return { status: 'credential-unavailable' };
+      // Unknown presence is not a missing secret. Record readiness before
+      // parking, and use one revalidation loop for every affected job.
+      const generation = credential && {
+        id: credential.id,
+        version: credential.version,
+      };
+      if (generation) await credentialUnavailable?.(generation);
+      return {
+        status: 'credential-unavailable',
+        ...(generation && { credential: generation }),
+      };
     }
     if (signal.aborted) return { status: 'stopped' };
     const observed = {

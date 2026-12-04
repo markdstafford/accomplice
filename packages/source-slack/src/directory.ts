@@ -133,8 +133,9 @@ export class SlackDirectory {
       }
       return;
     }
-    const sourceId = binding.record.id,
-      caption = this.caption(tx.db),
+    const sourceId = binding.record.id;
+    this.jobs.unblock(tx, 'slack-participant-auth');
+    const caption = this.caption(tx.db),
       key = digest(binding);
     const old = readCycle(tx.db, sourceId),
       now = this.session.now();
@@ -161,7 +162,8 @@ export class SlackDirectory {
       };
       this.#save(tx, next);
       this.#enqueue(tx, next);
-    } else this.#enqueue(tx, old, old.phase === 'idle' ? old.nextDue : now);
+    } else if (!this.jobs.hasObligation(tx, job + ':' + sourceId))
+      this.#enqueue(tx, old, old.phase === 'idle' ? old.nextDue : now);
   }
   #enqueue(tx: DatabaseTransaction, cycle: Cycle, at = this.session.now()) {
     this.jobs.enqueueAt(
@@ -354,10 +356,11 @@ export class SlackDirectory {
 
   async #run(ctx: JobContext, input: { sourceId: string; generation: number }) {
     const binding = ctx.read((db) => this.session.binding(db));
-    if (!binding || binding.record.id !== input.sourceId) return;
+    if (!binding) return blocked('slack-participant-auth');
     const current = ctx.read((db) => readCycle(db, input.sourceId));
     if (
       !current ||
+      binding.record.id !== input.sourceId ||
       current.generation !== input.generation ||
       current.binding !== digest(binding) ||
       current.caption !== ctx.read(this.caption)

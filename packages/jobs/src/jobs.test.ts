@@ -1,5 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ApplicationDatabase } from '@accomplice/store';
@@ -866,19 +873,78 @@ test('targeted unblock is atomic, coalesces newer payloads, and does not miss a 
   racing.release();
   await h.clock.to();
   expect(h.rows().map(({ state, attempts }) => [state, attempts])).toEqual([
-    ['done', 0],
+    ['done', 1],
     ['done', 1],
     ['done', 1],
     ['blocked', 0],
-    ['done', 1],
   ]);
-  expect(h.rows().at(-1)).toMatchObject({
+  expect(h.rows()[0]).toMatchObject({
     payload: '{"version":9}',
     base_priority: 8,
   });
   expect(
     h.history().filter(({ outcome }) => outcome === 'blocked'),
-  ).toHaveLength(4);
+  ).toHaveLength(3);
+  expect(h.events).toContainEqual(
+    expect.objectContaining({
+      event: 'block',
+      outcome: 'recheck',
+      reason,
+    }),
+  );
+});
+
+test('a racing successor and unrelated wake park once until the matching transition', async () => {
+  const h = harness();
+  const beforePark = gate();
+  const started: number[] = [];
+  let ready = false;
+  const reason = 'fixture:source-held';
+  h.define(
+    async (ctx, { version }) => {
+      started.push(version);
+      if (version === 1) await beforePark.promise;
+      if (!ready) return blocked(reason);
+      done(ctx);
+    },
+    { retry: { kind: 'never' } },
+  );
+  h.jobs.start();
+  const first = h.queue(1);
+  await h.clock.to();
+  const latest = h.queue(2);
+  expect(latest).not.toBe(first);
+  h.db.transaction((tx) => h.jobs.unblock(tx, 'fixture:unrelated'));
+  beforePark.release();
+  await h.clock.to();
+  expect(started).toEqual([1]);
+  expect(h.rows()[1]).toMatchObject({
+    state: 'blocked',
+    blocked_reason: reason,
+  });
+  expect(h.events).toContainEqual(
+    expect.objectContaining({
+      event: 'block',
+      outcome: 'parked',
+      reason,
+    }),
+  );
+  const frozen = h.rows();
+  expect(h.queue(2)).toBe(latest);
+  expect(h.rows()).toEqual(frozen);
+  expect(h.queue(3)).toBe(latest);
+  await h.clock.to(50_000);
+  expect(started).toEqual([1]);
+  ready = true;
+  h.db.transaction((tx) => {
+    h.jobs.unblock(tx, reason, 500);
+    h.jobs.unblock(tx, reason, 500);
+  });
+  await h.clock.to(50_499);
+  expect(started).toEqual([1]);
+  await h.clock.to(50_500);
+  expect(started).toEqual([1, 3]);
+  expect(h.rows().map(({ state }) => state)).toEqual(['done', 'done']);
 });
 
 test.each([false, true])(
@@ -1248,6 +1314,64 @@ test('100 durable backfill units yield and a newer trigger resumes from the save
   expect(
     h.history().filter(({ outcome }) => outcome === 'committed-current'),
   ).toHaveLength(101);
+});
+
+test('the installed queue upgrade preserves the newest obligation and attempt history', () => {
+  const db = new ApplicationDatabase(':memory:');
+  databases.push(db);
+  const previous = mkdtempSync(join(tmpdir(), 'previous-job-schema-'));
+  try {
+    const source = new URL('../../store/migrations/', import.meta.url);
+    const journal = JSON.parse(
+      readFileSync(new URL('meta/_journal.json', source), 'utf8'),
+    ) as {
+      entries: { tag: string }[];
+    };
+    expect(journal.entries.pop()!.tag).toMatch(/^0029_/);
+    mkdirSync(join(previous, 'meta'));
+    writeFileSync(
+      join(previous, 'meta/_journal.json'),
+      JSON.stringify(journal),
+    );
+    for (const { tag } of journal.entries)
+      copyFileSync(new URL(tag + '.sql', source), join(previous, tag + '.sql'));
+    db.migrate(previous);
+    db.transaction(({ db }) => {
+      db.run(sql`INSERT INTO jobs(type, key, payload, state, execution_mode, priority_class,
+        base_priority, run_after, first_triggered_at, max_wait_until, last_trigger_seq,
+        not_before, created_at, updated_at, blocked_reason)
+        VALUES
+        ('fixture','fixture:one','{"version":1}','blocked','handler','normal',3,0,0,0,1,2500,0,0,'hold'),
+        ('fixture','fixture:one','{"version":2}','blocked','handler','normal',0,0,0,0,2,0,0,0,'hold'),
+        ('fixture','fixture:one','{"version":3}','pending','handler','normal',0,0,0,0,3,0,0,0,NULL),
+        ('fixture','fixture:one','{"version":4}','blocked','reconcile','normal',0,0,0,0,4,0,0,0,'hold')`);
+      db.run(sql`INSERT INTO job_attempts(id, job_id, started, finished, outcome)
+        VALUES('earlier-attempt', 1, 0, 1, 'blocked')`);
+    });
+    db.migrate();
+    expect(
+      db.read((read) =>
+        read.all(
+          sql`SELECT id, state, base_priority, not_before FROM jobs ORDER BY id`,
+        ),
+      ),
+    ).toEqual([
+      { id: 1, state: 'done', base_priority: 3, not_before: 2500 },
+      { id: 2, state: 'done', base_priority: 0, not_before: 0 },
+      { id: 3, state: 'pending', base_priority: 3, not_before: 2500 },
+      { id: 4, state: 'blocked', base_priority: 0, not_before: 0 },
+    ]);
+    expect(
+      db.read((read) =>
+        read.get(sql`SELECT job_id, outcome FROM job_attempts`),
+      ),
+    ).toEqual({
+      job_id: 1,
+      outcome: 'blocked',
+    });
+  } finally {
+    rmSync(previous, { force: true, recursive: true });
+  }
 });
 
 test('compatibility quarantines incompatible obligations but honors a transactional upgrade', async () => {

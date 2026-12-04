@@ -68,7 +68,7 @@ export type BeginCall = { request: DispatchIdentity; observed: Observed };
 type Unusable =
   | { status: 'withdrawn'; missing?: Missing }
   | { status: 'recheck' }
-  | { status: 'credential-unavailable' }
+  | { status: 'credential-unavailable'; credential?: Missing }
   | { status: 'restricted' }
   | { status: 'blocked'; reason: string }
   | { status: 'stopped' };
@@ -329,7 +329,7 @@ export class AiJobs {
         return { kind: 'blocked', reason: blockedReason } as const;
       const revision = resolved.revision;
       if (embeddingTarget && revision.id !== embeddingTarget.revisionId)
-        return { kind: 'deferred', until: Date.now() + 100 } as const;
+        return this.#refreshSelection(ctx, guards, payload);
       if (revision.target.kind !== 'remote')
         return { kind: 'blocked', reason: blockedReason } as const;
       const destination = 'ai:' + revision.target.endpointId;
@@ -411,8 +411,27 @@ export class AiJobs {
         rechecks++;
         continue;
       }
-      if (response.status === 'credential-unavailable')
-        return { kind: 'deferred', until: Date.now() + 1_000 } as const;
+      if (response.status === 'credential-unavailable') {
+        // An observation of an obsolete Keychain generation cannot park the
+        // current route, even when its overall readiness stayed 'ready'.
+        const changed = ctx.read((db) => {
+          const current = selectRevision(db, ctx.job, task, spaceId).revision;
+          if (!current) return false;
+          if (current.id !== revision.id) return true;
+          const target = dispatchTarget(db, current);
+          return (
+            response.credential &&
+            target.kind === 'remote' &&
+            (target.credential?.id !== response.credential.id ||
+              target.credential.version !== response.credential.version)
+          );
+        });
+        if (changed) {
+          rechecks++;
+          continue;
+        }
+        return { kind: 'blocked', reason: blockedReason } as const;
+      }
       if (response.status === 'blocked')
         return { kind: 'blocked', reason: response.reason } as const;
       if (response.status === 'stopped') throw new Error('AI claim stopped');
@@ -472,8 +491,13 @@ export class AiJobs {
         } as const;
       if (invalid++ >= repairs) throw new Error('AI output validation failed');
     }
-    // Do not spend a provider attempt on an unstable route.
-    return { kind: 'deferred', until: Date.now() + 100 } as const;
+    // Every recheck saw a changed capture; let a fresh execution reselect
+    // rather than deferring an old target or pin by the clock.
+    return this.#refreshSelection(ctx, guards, payload);
+  }
+  #refreshSelection(ctx: JobContext, guards: DomainGuards, payload: unknown) {
+    ctx.commitIfCurrent(guards, () => continueWith(payload));
+    return { kind: 'finished' } as const;
   }
   #finishRestricted(ctx: JobContext, guards: DomainGuards): boolean {
     try {

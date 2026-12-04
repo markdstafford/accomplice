@@ -34,10 +34,13 @@ const rowId = /^r-[A-Za-z0-9_-]{43}$/;
 const catalog = capabilities(liveCatalog);
 const item = (id: string): ItemRef => ({ kind: 'conversation', id });
 
-function viewDirectory(db: ReadDatabase, check: CheckBudget): ViewDirectory {
+function viewDirectory(
+  db: ReadDatabase,
+  check: CheckBudget,
+  ports = conversationViewReads(db),
+): ViewDirectory {
   if (!viewSettled(db, viewOwner)) throw new UnsafeProjection();
   const saved = savedViews(db, viewOwner);
-  const ports = conversationViewReads(db);
   return {
     views: viewIds.map((id) => {
       const view = saved.find((row) => row.id === id);
@@ -75,7 +78,7 @@ export const attentionLive: LiveProvider = {
       return savedDefinition(row);
     };
     let admitted: ViewDirectory | undefined;
-    const directory = () => (admitted ??= viewDirectory(db, check));
+    const directory = () => (admitted ??= viewDirectory(db, check, ports));
     const groups = new Map<string, ReturnType<typeof authorizedGroups>>();
     const groupRecords = (id: string) => {
       if (!groups.has(id))
@@ -133,6 +136,7 @@ export const attentionLive: LiveProvider = {
       return proof;
     }
     return {
+      directory,
       view: (viewId) => ({
         groups: () => groupRecords(viewId),
         snapshot: () => {

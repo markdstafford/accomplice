@@ -54,7 +54,10 @@ import {
 } from './recipe.js';
 
 const addressSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
-const payload = z.strictObject({ address: addressSchema });
+const payload = z.strictObject({
+  address: addressSchema,
+  revision: z.int().nonnegative().optional(),
+});
 const seedType = 'conversations.generated-seed';
 const seedKey = seedType + ':installation';
 const keys = (task: GeneratedTask, address: string) =>
@@ -208,11 +211,16 @@ export class GeneratedJobs {
     this.jobs.unblock(tx, heldReason(sourceId));
   }
 
-  #enqueue(tx: DatabaseTransaction, task: GeneratedTask, address: string) {
+  #enqueue(
+    tx: DatabaseTransaction,
+    task: GeneratedTask,
+    address: string,
+    revision?: number,
+  ) {
     this.jobs.enqueue(tx, {
       type: type(task),
       key: keys(task, address),
-      payload: { address },
+      payload: { address, ...(revision !== undefined && { revision }) },
       priority: this.options.priority(),
     });
   }
@@ -233,12 +241,10 @@ export class GeneratedJobs {
     const ref = rowMaterial(rowItemId(id));
     this.properties.bindSourceMaterial(tx, ref, sourceId);
     this.properties.materialAccessGained(tx, [ref]);
-    const version = this.properties.materialVersion(tx.db, ref) ?? 0;
-    this.properties.materialChanged(
-      tx,
-      ref,
-      advance ? version + 1 : Math.max(1, version),
-    );
+    const previous = this.properties.materialVersion(tx.db, ref) ?? 0;
+    const version = advance ? previous + 1 : Math.max(1, previous);
+    this.properties.materialChanged(tx, ref, version);
+    return version;
   }
 
   #seed(tx: DatabaseTransaction, id: string, sourceId: string) {
@@ -285,11 +291,8 @@ export class GeneratedJobs {
         .all())
         touched.add(id);
     for (const id of touched) {
-      this.#row(tx, id, sourceId, true);
-      for (const task of generatedTasks) {
-        this.jobs.retireUnclaimed(tx, keys(task, id), true);
-        this.#enqueue(tx, task, id);
-      }
+      const revision = this.#row(tx, id, sourceId, true);
+      for (const task of generatedTasks) this.#enqueue(tx, task, id, revision);
     }
   }
 

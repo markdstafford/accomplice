@@ -1,3 +1,4 @@
+import { z } from 'zod';
 import {
   captureProof,
   rowMaterial,
@@ -78,7 +79,7 @@ export function registerOutcomeJob(
 ) {
   jobs.defineJobType({
     type: refresh,
-    payload,
+    payload: payload.extend({ revision: z.int().nonnegative().optional() }),
     keyFor: ({ address }) => work(refresh, address).key,
     // Seed and live triggers share one key and one debounce window. Bulk
     // catch-up must not drain all of its calls before other background work.

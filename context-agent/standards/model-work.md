@@ -30,3 +30,9 @@ sleeps often, and the owner pays for every call. A model call has to buy a chang
 - Test every model feature for zero calls: an unchanged input, an unrelated record edit, and a gate
   hold then reopen each leave values, jobs, and the change-log head unchanged and make zero model
   calls. Real access loss during a hold still withdraws.
+
+- Park on a scoped dependency, not a polling interval. Repeated triggers coalesce into one
+  waiting handler and do not wake it. If a newer accepted ledger or recipe needs a higher
+  trigger sequence, include its non-content revision in the trigger payload. Wake the reason
+  in the same transaction that proves readiness. Keep provider and maintenance deadlines
+  separate. See [jobs](../wiki/jobs.md). (#83)

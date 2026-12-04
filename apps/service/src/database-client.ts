@@ -260,6 +260,10 @@ export class DatabaseWorker
   async aiObserveCredential(observation: BindingObservation) {
     await this.#call({ op: 'ai_observe_credential', observation });
   }
+  /** State of the owner, independent of how much work is in its mailbox. */
+  get running() {
+    return !this.#closing && !this.#failed;
+  }
   async probe() {
     return (await this.#call({ op: 'probe' })) === true;
   }

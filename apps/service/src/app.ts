@@ -66,6 +66,7 @@ export interface AppDependencies {
   secrets?: ManagedSecrets;
   accessSecret: Buffer;
   database: DatabaseFacade & Partial<ParticipantDatabase>;
+  probeDatabase?: () => boolean;
   now: () => number;
   lifecycle: { status: HealthResponse['status'] };
   version: string;
@@ -328,7 +329,9 @@ export function buildApp(deps: AppDependencies) {
         const status = deps.lifecycle.status;
         const ok =
           status === 'ready' &&
-          (await deps.database.probe().catch(() => false));
+          (await Promise.resolve()
+            .then(() => deps.probeDatabase?.() ?? deps.database.probe())
+            .catch(() => false));
         if (!ok && status === 'ready')
           app.log.warn({ stage: 'probe' }, 'database unavailable');
         return {

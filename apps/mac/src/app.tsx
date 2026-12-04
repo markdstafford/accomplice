@@ -1,3 +1,4 @@
+import { retryContentRead } from './connection/async.js';
 import {
   FirstRun,
   FirstRunLoading,
@@ -28,7 +29,11 @@ import {
 } from 'react';
 import { ConnectionController } from './connection/controller.js';
 import { nativeClient, type NativeClient } from './connection/native.js';
-import { QueryClientProvider, type QueryClient } from '@tanstack/react-query';
+import {
+  QueryClientProvider,
+  useQuery,
+  type QueryClient,
+} from '@tanstack/react-query';
 import { BackgroundServiceSettings } from './settings/background-service.js';
 import { AiSettings } from './ai/settings.js';
 import { appearanceKeys, type AppearanceValues } from '@accomplice/contract';
@@ -110,17 +115,34 @@ export function App({
   const access = useSyncExternalStore(view.access.subscribe, view.access.get);
   const triageActive = useRef(false);
   const rendered = useLiveView(view, state.phase === 'ready' && state.healthy);
+  const directory = useQuery(
+    {
+      queryKey: ['held-view-directory', state.session?.id, view.viewId],
+      enabled:
+        state.healthy &&
+        !!state.session &&
+        rendered.status === 'held' &&
+        view.viewId !== 'scratch' &&
+        !state.failure,
+      queryFn: ({ signal }) =>
+        retryContentRead(
+          signal,
+          (signal) => state.session!.client.listViews({ signal }),
+          2,
+        ),
+      gcTime: 0,
+      retry: false,
+    },
+    queries,
+  );
   const [section, setSection] = useState<Section>();
   const [revisit, setRevisit] = useState(false);
   const onboardingSession = state.healthy ? state.session : undefined;
   const setup = useOnboarding(queries, state.session, state.healthy, revisit);
-  const lastSetup = useRef(setup.data);
-  if (setup.data) lastSetup.current = setup.data;
-  const firstRun =
-    revisit ||
-    (onboardingSession
-      ? setup.data?.finishedAt == null
-      : !!lastSetup.current && lastSetup.current.finishedAt === null);
+
+  // Unknown onboarding is not an unfinished checklist. Keep the shell and
+  // Settings reachable until this session proves first run is needed.
+  const firstRun = revisit || (!section && setup.data?.finishedAt === null);
   const firstRunRef = useRef(firstRun);
   firstRunRef.current = firstRun;
   const permission = useRef({
@@ -455,6 +477,14 @@ export function App({
             access={access}
             triageActive={triageActive}
             view={rendered}
+            heldDirectory={
+              state.healthy &&
+              !state.failure &&
+              !directory.isFetching &&
+              !directory.isError
+                ? directory.data?.views
+                : undefined
+            }
             selectView={connection.selectView}
             viewIdentity={view.viewId}
             openSource={native.openSource}

@@ -55,6 +55,7 @@ export interface LiveProvider {
   ): {
     visibility: VisibilityProjection;
     view(viewId: string): ViewProjection;
+    directory?(): ViewDirectory;
   };
 }
 
@@ -110,6 +111,13 @@ export class LiveProviders {
     const kinds = this.#kinds;
     return {
       visible,
+      directory: (view: string) => {
+        const provider = this.#views.get(view);
+        return (
+          provider &&
+          (read(provider).directory?.() ?? provider.directory?.(db, check))
+        );
+      },
       snapshot: (view: string) =>
         read(this.#views.get(view)!).view(view).snapshot(),
       groups: (view: string) =>

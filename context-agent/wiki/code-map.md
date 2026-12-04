@@ -82,7 +82,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
   import test also reports time and enforces zero queued model work without setup.
 - Composition in `apps/service/src/database-worker.ts` uses AI's `modelConfigured` for
   model job admission (not dispatch). Configuring a missing route restarts a durable seed
-  cursor. Formal lifecycle/attention work and the authorization fences still run without AI.
+  cursor. Boot reads the stored setup before AI recovery, so Jobs recovery keeps pending
+  model seed cursors. Formal lifecycle/attention work and the authorization fences still run without AI.
   A building embedding space replays its durable input log when usable; a serving space keeps
   its per-input obligations because it has no rebuild cursor.
 - `apps/service/src/main.ts` and `development.ts` select fixed compositions and call `boot.ts`.

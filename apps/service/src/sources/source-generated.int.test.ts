@@ -14,13 +14,18 @@ import {
   liveAgain,
 } from './sources.test-support.js';
 import { createClient } from '@accomplice/sdk';
+import { ApplicationDatabase } from '@accomplice/store';
 import { slackTime } from '@accomplice/source-slack';
 import {
   conversationResponse,
   conversationGeneratedResponse,
 } from '@accomplice/contract';
+import { sql } from 'drizzle-orm';
 import { expect, test } from 'vitest';
-import { type PolicyTurn } from '../grouping.test-support.js';
+import {
+  installGroupingRoute,
+  type PolicyTurn,
+} from '../grouping.test-support.js';
 import { waitFor } from '../wait-for.test-support.js';
 
 function generatedDone(filename: string) {
@@ -69,6 +74,52 @@ async function configureGeneratedFixture(
     },
   });
 }
+
+test('restarting with AI already configured preserves pending model seed cursors', async () => {
+  const f = await fixture();
+  const offline = (edit: (db: ApplicationDatabase) => void) => {
+    const db = new ApplicationDatabase(f.filename);
+    try {
+      edit(db);
+    } finally {
+      db.close();
+    }
+  };
+  // The scripted fast profile is routed to properties, outcome, and asks.
+  offline((db) => db.transaction((tx) => installGroupingRoute(tx)));
+  const first = await f.restart();
+  await first.stop();
+
+  const seedTypes = sql`('attention.asks.seed', 'conversations.generated-seed', 'lifecycle.seed')`;
+  const payload = JSON.stringify({ after: 'A'.repeat(43) });
+  const runAfter = Date.now() + 60_000;
+  // Model a checkpoint left between pages. Keep it in the future so the
+  // assertion observes startup recovery, not the next page's completion.
+  offline((db) =>
+    db.transaction(({ db }) =>
+      db.run(sql`UPDATE jobs SET state = 'pending', payload = ${payload},
+        run_after = ${runAfter}, max_wait_until = ${runAfter}
+        WHERE type IN ${seedTypes}`),
+    ),
+  );
+  const seeds = () =>
+    query<{ type: string }>(
+      f.filename,
+      `SELECT id, type, state, payload, run_after, last_trigger_seq FROM jobs
+        WHERE type IN ('attention.asks.seed', 'conversations.generated-seed', 'lifecycle.seed')
+        ORDER BY type, id`,
+    );
+  const before = seeds();
+  expect(before.map(({ type }) => type)).toEqual([
+    'attention.asks.seed',
+    'conversations.generated-seed',
+    'lifecycle.seed',
+  ]);
+
+  const restarted = await f.restart();
+  expect(seeds()).toEqual(before);
+  await restarted.stop();
+});
 
 test.each([false, true])(
   'emitted Slack and AI workers publish the opt-in row (split burst: %s)',

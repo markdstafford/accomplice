@@ -84,6 +84,7 @@ import {
   ConfigurationStore,
   SecretMetadata,
   type DatabaseTransaction,
+  type ReadDatabase,
 } from '@accomplice/store';
 import { Properties } from '@accomplice/properties';
 import type {
@@ -173,15 +174,17 @@ async function start({
       ...generatedTasks,
     ] as const;
     type ModelTask = (typeof modelTasks)[number];
-    let configured = new Set<ModelTask>();
+    const readConfigured = (reader: ReadDatabase) =>
+      new Set(modelTasks.filter((task) => modelConfigured(reader, task)));
+    // AiWriter reports readiness during boot too. Compare against the stored
+    // routes so ordinary Jobs recovery can keep any pending seed cursor.
+    let configured = db.readCommitted(readConfigured);
     const configuring = new WeakMap<DatabaseTransaction, Set<ModelTask>>();
     const canSchedule = (tx: DatabaseTransaction, task: ModelTask) =>
       (configuring.get(tx) ?? configured).has(task);
     const readiness = (tx: DatabaseTransaction) => {
       policyJudgments?.routeChanged(tx);
-      const next = new Set(
-        modelTasks.filter((task) => modelConfigured(tx.db, task)),
-      );
+      const next = readConfigured(tx.db);
       configuring.set(tx, next);
       const added = (task: ModelTask) =>
         next.has(task) && !configured.has(task);

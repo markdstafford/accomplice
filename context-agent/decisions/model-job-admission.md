@@ -16,8 +16,10 @@ setup or recovery of missing setup.
   transient provider holds retain their own obligations.
 
 **Constraints:** Transactional setup and catch-up admission; no new storage schema; existing
-dispatch and publication fences still own correctness. The worker caches only the last committed
-set of configured task keys for detecting setup transitions, not for dispatch decisions.
+dispatch and publication fences still own correctness. The worker reads the configured task keys
+from committed storage before AI readiness recovery, then updates them on commit. Boot with an
+already configured route does not reset its seed. Normal Jobs recovery preserves a pending
+cursor or queues the ordinary recovery seed if none is pending.
 
 **Rejected:** Drop blocked work for configured routes — that loses liveness during temporary
 provider or source unavailability.

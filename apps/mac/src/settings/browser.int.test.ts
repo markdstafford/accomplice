@@ -222,13 +222,17 @@ test('in-place AI validation, suggestion selection and skip retain independent f
           ).finishSave(success),
         succeed,
       );
-      await page
-        .getByText(
-          succeed ? 'Authentication: verified' : 'Could not save AI settings.',
-          { exact: false },
-        )
-        .first()
-        .waitFor();
+      if (succeed) {
+        await page.getByText('Authentication: verified').waitFor();
+      } else {
+        await page
+          .getByText(
+            'Could not save AI settings. Check the configuration and try again.',
+            { exact: true },
+          )
+          .waitFor();
+        expect(await button(page, 'Continue').count()).toBe(0);
+      }
       await intro(page, 'Set up AI').waitFor();
     }
     await button(page, 'Continue').click();
@@ -864,6 +868,9 @@ test.each(
       await button(page, 'Slack').click();
       await button(page, 'Mark app creation done').click();
       await button(page, 'Mark installation done').click();
+      // The tokens stay hidden until the service confirms the checklist write.
+      for (const name of ['User OAuth Token', 'App-level token'])
+        await page.getByLabel(name, { exact: true }).waitFor();
       await measure('Sources', ['User OAuth Token', 'App-level token']);
       await page
         .getByLabel('User OAuth Token', { exact: true })

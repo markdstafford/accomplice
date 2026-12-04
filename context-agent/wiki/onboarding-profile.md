@@ -23,3 +23,7 @@
 - First run and Settings share Sources/checklist, AI setup, and the profile editors. Important
   channels belongs to the Slack source. The Mac shell keeps live state mounted but inert under
   first run; a voluntary revisit never clears the database finish marker.
+- In the Mac browser fixture, wait for visible Slack token fields before measuring their edges:
+  marking installation done opens the fields only after the checklist write is confirmed. The
+  held AI endpoint-test failure returns a terminal error so one fixture release settles the test.
+  A `storage_unavailable` reply would trigger the SDK's receipt retry and pause on a second barrier.

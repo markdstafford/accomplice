@@ -554,7 +554,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   scrollport; CSS reserves the outline clearance for vertical focus scrolling.
   `src/lab/lab.browser.test.ts` checks an
   independent inventory, live keyboard states, open overlays, axe, and clipped toast placement
-  across both theme columns. The row-motion fixture tests overlap using browser hit testing,
+  across both theme columns. It scopes the Settings and first-run disclosures by their independent
+  specimen IDs and drives the first-run navigation, validation, and Retry controls in both
+  densities. The row-motion fixture tests overlap using browser hit testing,
   with later-final foreground processed first. `src/lab/font-bundle.test.ts` inspects built
   WOFF2 assets and the CSS that refers to them without starting a browser or listener.
 - `packages/ui/src/components/settings.tsx` owns the Settings layout, aligned choices, notes, checklist

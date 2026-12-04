@@ -1699,6 +1699,52 @@ test('an unfinished launch with no pending steps still offers Finish; revisiting
   expect(settingsPage()).toBeNull();
 });
 
+test.each(['first run', 'Settings'])(
+  '%s settles a failed saved-endpoint test and shows the result of a manual retry',
+  async (mode) => {
+    const firstRun = mode === 'first run';
+    const failed = deferred<boolean>();
+    const succeeded = deferred<boolean>();
+    const waitForSave = vi
+      .fn<(key: string) => Promise<boolean>>()
+      .mockReturnValueOnce(failed.promise)
+      .mockReturnValueOnce(succeeded.promise);
+    const { native, fetch, openNativeSettings } = createSettingsFixture(
+      new URLSearchParams(firstRun ? 'firstRun=1' : ''),
+      waitForSave,
+    );
+    root = createRoot(host);
+    await act(async () => root!.render(<App native={native} fetch={fetch} />));
+    await tick();
+    if (firstRun) {
+      await act(async () => firstRunStep('Set up AI').click());
+    } else {
+      await act(async () => openNativeSettings());
+      await click('AI');
+    }
+    await tick();
+    await click('Endpoints and credentials');
+    await click('Anthropic');
+    await click('Test saved endpoint');
+    expect(waitForSave).toHaveBeenCalledExactlyOnceWith('test-endpoint');
+    expect(host.textContent).toContain('Saving AI settings…');
+    await act(async () => failed.resolve(false));
+    expect(host.textContent).toContain(
+      'Could not save AI settings. Check the configuration and try again.',
+    );
+    expect(button('Continue')).toBeUndefined();
+    expect(button('Test saved endpoint').disabled).toBe(false);
+
+    await click('Test saved endpoint');
+    expect(waitForSave).toHaveBeenCalledTimes(2);
+    await act(async () => succeeded.resolve(true));
+    await tick();
+    expect(host.textContent).toContain('Authentication: verified');
+    expect(host.textContent).not.toContain('Could not save AI settings.');
+    if (firstRun) expect(button('Continue')).toBeDefined();
+  },
+);
+
 async function showSources(service: Fixture) {
   await act(async () => {
     service.menu?.();

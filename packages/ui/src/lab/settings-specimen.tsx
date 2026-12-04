@@ -55,7 +55,7 @@ export function SettingsSpecimen({
   const confirm = useRef<HTMLButtonElement>(null);
   const details = useRef<HTMLDetailsElement>(null);
   return (
-    <details ref={details} className="ui-lab-settings">
+    <details ref={details} className="ui-lab-settings" data-specimen="settings">
       <summary>Settings page specimen ({scheme})</summary>
       <ThemeScope
         mode={scheme}

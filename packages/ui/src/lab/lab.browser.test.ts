@@ -2173,6 +2173,94 @@ test('the full-size compact shell matches the pane-relative alignment reference'
   }
 });
 
+test.each(matrix)(
+  '%s / %s: first-run specimen exposes real navigation, validation and save states',
+  async (scheme, density) => {
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 1000 },
+    });
+    page.setDefaultTimeout(4_000);
+    try {
+      await page.goto(url);
+      await page.getByLabel('Density').selectOption(density);
+      const setup = specimen(previewFor(page, scheme), 'first-run');
+      await setup.locator('summary').press('Enter');
+      const nav = setup.getByRole('navigation', { name: 'Get started steps' });
+      const step = (name: string) =>
+        nav.getByRole('button', { name, exact: true });
+      const action = (name: string) =>
+        setup.getByRole('button', { name, exact: true });
+      const heading = (name: string) =>
+        setup.getByRole('heading', { name, exact: true });
+      expect(await nav.locator('.ac-ui-tag').count()).toBe(0);
+      expect(await step('Welcome').getAttribute('aria-current')).toBe('page');
+      await step('Welcome').press('ArrowDown');
+      await expectFocus(step('Choose a source'));
+      await expectOutline(step('Choose a source'));
+      await page.keyboard.press('Enter');
+      await expectFocus(heading('Get started › Choose a source'));
+
+      const slack = setup.getByRole('radio', { name: 'Slack' });
+      expect(await slack.getAttribute('aria-checked')).toBe('false');
+      await slack.press('Space');
+      expect(await slack.getAttribute('aria-checked')).toBe('true');
+      await action('Continue').press('Enter');
+      await expectFocus(heading('Get started › Connect Slack'));
+      expect(await nav.locator('.ac-ui-tag').allTextContents()).toEqual([
+        'Slack',
+        'Slack',
+      ]);
+      expect(await nav.getByRole('img', { name: 'Completed' }).count()).toBe(2);
+      expect(
+        await nav.getByRole('button', { name: /^VIPs\s*Skipped$/ }).count(),
+      ).toBe(1);
+      expect(
+        await setup.getByLabel('User OAuth Token').getAttribute('type'),
+      ).toBe('password');
+      await action('Continue').press('Enter');
+      await expectFocus(heading('Get started › Important channels'));
+      await setup
+        .getByRole('status')
+        .filter({ hasText: 'Suggestions will appear as history loads.' })
+        .waitFor();
+      await setup
+        .getByRole('textbox', { name: 'Search Slack channels' })
+        .fill('platform');
+      await action('Skip').press('Enter');
+      await expectFocus(heading('Get started › Set up AI'));
+      expect(await action('Continue').count()).toBe(0);
+      await action('Failed validation example').press('Enter');
+      await setup
+        .getByRole('status')
+        .filter({ hasText: 'Could not validate' })
+        .waitFor();
+      await action('Validate AI').press('Enter');
+      await setup
+        .getByText('All language routes ready', { exact: true })
+        .waitFor();
+      await action('Continue').press('Enter');
+      await expectFocus(heading('Get started › Manager'));
+
+      await step('Topics you own').press('Enter');
+      await action('Failed save example').press('Enter');
+      await setup
+        .getByRole('status')
+        .filter({ hasText: /^Could not save$/ })
+        .waitFor();
+      await action('Retry save').press('Enter');
+      await setup
+        .getByRole('status')
+        .filter({ hasText: /^Saved$/ })
+        .waitFor();
+      await action('Finish').press('Enter');
+      await expectFocus(heading('Settings › Profile'));
+    } finally {
+      await page.close();
+    }
+  },
+  15_000,
+);
+
 test('Settings specimen reserves field edges through save feedback and opens a scoped confirmation', async () => {
   const page = await browser.newPage({
     viewport: { width: 1280, height: 1000 },
@@ -2182,11 +2270,9 @@ test('Settings specimen reserves field edges through save feedback and opens a s
     await page.goto(url);
     await page.addScriptTag({ path: axe });
     for (const scheme of ['light', 'dark']) {
-      const specimen = page
-        .locator('[data-preview="' + scheme + '"]')
-        .locator('details.ui-lab-settings');
-      await specimen.locator('summary').click();
-      const field = specimen.getByRole('combobox', { name: 'Theme mode' });
+      const settings = specimen(previewFor(page, scheme), 'settings');
+      await settings.locator('summary').click();
+      const field = settings.getByRole('combobox', { name: 'Theme mode' });
       const edges = () =>
         field.evaluate((node) => {
           const root = node
@@ -2206,34 +2292,34 @@ test('Settings specimen reserves field edges through save feedback and opens a s
         ['Failed example', 'Could not save'],
         ['Retry save', 'Saving…'],
       ] as const) {
-        await specimen
+        await settings
           .getByRole('button', { name: action, exact: true })
           .click();
-        await specimen.getByText(label, { exact: true }).waitFor();
+        await settings.getByText(label, { exact: true }).waitFor();
         expect(await edges()).toEqual(original);
       }
-      await specimen.getByRole('button', { name: 'AI', exact: true }).click();
-      const profile = specimen
+      await settings.getByRole('button', { name: 'AI', exact: true }).click();
+      const profile = settings
         .getByRole('list', { name: 'Example profiles' })
         .getByRole('listitem');
       await profile
         .getByRole('button', { name: 'Fast example' })
         .press('Enter');
       expect(
-        await specimen
+        await settings
           .getByRole('textbox', { name: 'Example name' })
           .evaluate((node) => node === document.activeElement),
       ).toBe(true);
-      await specimen
+      await settings
         .getByRole('button', { name: 'Sources', exact: true })
         .click();
-      await specimen.getByRole('button', { name: 'Mark done locally' }).click();
-      const disconnect = specimen.getByRole('button', {
+      await settings.getByRole('button', { name: 'Mark done locally' }).click();
+      const disconnect = settings.getByRole('button', {
         name: 'Disconnect sample',
         exact: true,
       });
       await disconnect.click();
-      const dialog = specimen.getByRole('dialog', {
+      const dialog = settings.getByRole('dialog', {
         name: 'Disconnect sample?',
       });
       await dialog.waitFor();

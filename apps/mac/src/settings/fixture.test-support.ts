@@ -226,9 +226,14 @@ export function createSettingsFixture(
       };
       return json({ outcome: 'connected', source: fixtureSlack });
     }
-    if (firstRun && path === '/v1/ai/endpoints/anthropic-default/test') {
+    if (
+      path === '/v1/ai/endpoints/anthropic-default/test' &&
+      init?.method === 'POST'
+    ) {
+      // A single fixture release must settle the action. A storage_unavailable
+      // reply would make the SDK retry and park at another waitForSave.
       if (!(await waitForSave('test-endpoint')))
-        return failure('storage_unavailable', 503);
+        return failure('internal_error', 500);
       validated = true;
       return json({
         endpointId: 'anthropic-default',

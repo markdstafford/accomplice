@@ -47,7 +47,13 @@ beforeAll(async () => {
 
 afterAll(async () => browser?.close());
 
-async function open(page: Page, scheme: string, density: string, font: string) {
+async function open(
+  page: Page,
+  scheme: string,
+  density: string,
+  font: string,
+  extra: Record<string, string> = {},
+) {
   await page.route(origin + '/**', (route) => {
     const path = new URL(route.request().url()).pathname;
     const body = assets.get(path);
@@ -63,18 +69,14 @@ async function open(page: Page, scheme: string, density: string, font: string) {
             : 'text/javascript';
     return route.fulfill({ body, contentType });
   });
-  await page.goto(
-    origin +
-      '/' +
-      entry +
-      '?scheme=' +
-      scheme +
-      '&density=' +
-      density +
-      '&font=' +
-      font +
-      '&holdSaves=1',
-  );
+  const query = new URLSearchParams({
+    scheme,
+    density,
+    font,
+    holdSaves: '1',
+    ...extra,
+  });
+  await page.goto(origin + '/' + entry + '?' + query);
   await page.getByRole('heading', { name: 'To do', exact: true }).waitFor();
 }
 
@@ -117,6 +119,184 @@ async function audit(page: Page, surface?: Locator) {
   );
   expect(violations).toEqual([]);
 }
+
+async function expectInsetTriagePanel(panel: Locator) {
+  expect(
+    await panel.evaluate((node) => {
+      const outer = node
+        .closest('.ac-ui-shell-content')!
+        .getBoundingClientRect();
+      const inner = node.getBoundingClientRect();
+      const css = getComputedStyle(node);
+      const background = getComputedStyle(
+        node.closest('.ac-ui-theme-scope')!,
+      ).backgroundColor;
+      return {
+        inset: [
+          inner.top - outer.top,
+          outer.right - inner.right,
+          outer.bottom - inner.bottom,
+          inner.left - outer.left,
+        ],
+        radius: css.borderRadius,
+        separateSurface: css.backgroundColor !== background,
+      };
+    }),
+  ).toEqual({ inset: [8, 8, 8, 8], radius: '8px', separateSurface: true });
+}
+
+test.each(
+  ['light', 'dark'].flatMap((scheme) =>
+    ['compact', 'regular'].flatMap((density) =>
+      [1280, 900, 680, 360].map((width) => ({ scheme, density, width })),
+    ),
+  ),
+)(
+  'grouping, pin, and triage at $width, $scheme, $density',
+  async ({ scheme, density, width }) => {
+    const page = await browser.newPage({
+      viewport: { width, height: 800 },
+      reducedMotion: 'reduce',
+    });
+    page.setDefaultTimeout(5_000);
+    try {
+      await open(page, scheme, density, 'inter');
+      await page.addScriptTag({ path: axe });
+      await button(page, 'View settings').click();
+      await button(page, 'Group').click();
+      await choose(page, 'Group by', 'Topics');
+      const list = page.getByRole('listbox', { name: 'Conversations' });
+      const launch = list.getByRole('group', { name: /^Launch/ });
+      const docs = list.getByRole('group', { name: /^Docs/ });
+      const item = 'Approve launch checklist';
+      await launch.getByRole('option', { name: new RegExp(item) }).waitFor();
+      await docs.getByRole('option', { name: new RegExp(item) }).waitFor();
+      await button(page, 'Back to view settings').click();
+      await page.getByRole('switch', { name: 'Pin to sidebar' }).click();
+      await page.waitForFunction(
+        () =>
+          document
+            .querySelector('[role="switch"][aria-label="Pin to sidebar"]')
+            ?.getAttribute('aria-checked') === 'true',
+      );
+      await page.keyboard.press('Escape');
+      await page
+        .getByRole('dialog', { name: 'View settings' })
+        .waitFor({ state: 'hidden' });
+      await audit(page, list);
+      await list.press('ArrowDown');
+      await list
+        .getByRole('option', { name: new RegExp(item), selected: true })
+        .waitFor();
+      await button(page, 'Triage').click();
+      const triage = page.getByRole('region', { name: 'Triage item' });
+      await triage.getByRole('heading', { name: item }).waitFor();
+      expect(
+        await triage.evaluate((node) => node === document.activeElement),
+      ).toBe(true);
+      expect(await page.getByRole('tooltip').count()).toBe(0);
+      const progress = triage.getByText('1 of 3', { exact: true });
+      expect(await progress.isVisible()).toBe(true);
+      expect(
+        await progress.evaluate((node) => {
+          const text = document.createRange();
+          text.selectNodeContents(node);
+          const { x, y, width, height } = text.getBoundingClientRect();
+          return node.contains(
+            document.elementFromPoint(x + width / 2, y + height / 2),
+          );
+        }),
+      ).toBe(true);
+      await expectInsetTriagePanel(triage);
+      const circle = triage.getByRole('img', {
+        name: 'Item 1 of 3: Undecided',
+      });
+      const circleBox = (await circle.boundingBox())!;
+      expect([circleBox.width, circleBox.height]).toEqual([16, 16]);
+      expect(
+        await page.getByRole('button', { name: 'App settings' }).count(),
+      ).toBe(0);
+      expect(
+        await triage.evaluate((node) => node.scrollWidth - node.clientWidth),
+      ).toBeLessThanOrEqual(1);
+      await audit(page);
+      await page.keyboard.press('j');
+      await page.keyboard.press('j');
+      await page.keyboard.press('j');
+      const tally = page.getByRole('region', { name: 'Triage tally' });
+      await tally.getByRole('heading', { name: '3 left undecided' }).waitFor();
+      await expectInsetTriagePanel(tally);
+      expect(await tally.getByRole('button').count()).toBe(1);
+      await page.keyboard.press('Enter');
+      await list.waitFor();
+      expect(
+        await button(page, 'Triage').evaluate(
+          (node) => node === document.activeElement,
+        ),
+      ).toBe(true);
+      expect(
+        await list.locator('[aria-selected="true"]').textContent(),
+      ).toContain(item);
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+test.each(['slide', 'lift', 'crossfade'] as const)(
+  'triage plays %s and shifts the long rail in both directions',
+  async (motion) => {
+    const page = await browser.newPage({ reducedMotion: 'no-preference' });
+    page.setDefaultTimeout(5_000);
+    const errors: Error[] = [];
+    page.on('pageerror', (error) => errors.push(error));
+    try {
+      await open(page, 'light', 'compact', 'inter', {
+        motion,
+        longTriage: '1',
+      });
+      await button(page, 'Triage').click();
+      const triage = page.getByRole('region', { name: 'Triage item' });
+      const firstTitle = 'Approve launch checklist';
+      const item = (name: string) =>
+        triage.getByRole('heading', { name, exact: true });
+      await item(firstTitle).waitFor();
+      const rail = triage.getByRole('list', { name: 'Triage queue' });
+      expect(await rail.getByRole('listitem').count()).toBe(9);
+      // Decide the first item; it immediately leaves To do but keeps its rail tooltip.
+      await page.keyboard.press('e');
+      await item('Review deployment notes').waitFor();
+      const decided = rail.getByRole('img', { name: 'Item 1 of 12: Done' });
+      expect(await decided.getAttribute('tabindex')).toBe('0');
+      await decided.focus();
+      await page.getByRole('tooltip', { name: firstTitle }).waitFor();
+      await triage.focus();
+
+      for (const title of [
+        'Confirm support handoff',
+        'Extra review 1',
+        'Extra review 2',
+        'Extra review 3',
+      ]) {
+        await page.keyboard.press('j');
+        await item(title).waitFor();
+      }
+      await triage.getByText('+1', { exact: true }).waitFor();
+      expect(await rail.getByRole('listitem').count()).toBe(9);
+      await page.keyboard.press('k');
+      await item('Extra review 2').waitFor();
+      await triage
+        .getByText('+1', { exact: true })
+        .waitFor({ state: 'hidden' });
+      expect(
+        await triage.getByText('5 of 12', { exact: true }).isVisible(),
+      ).toBe(true);
+      expect(errors).toEqual([]);
+    } finally {
+      await page.close();
+    }
+  },
+);
 
 function measurements(page: Page) {
   const edges = new Map<string, [number, number]>();
@@ -238,7 +418,7 @@ test.each(
       ).toBe(1);
       expect(await second.locator('.ac-ui-row-text > span').count()).toBe(0);
       expect(await first.getByText('input', { exact: true }).count()).toBe(1);
-      expect(await first.getByText('QA', { exact: true }).count()).toBe(1);
+      expect(await first.getByText('Docs', { exact: true }).count()).toBe(1);
       expect(await first.getByText('high', { exact: true }).count()).toBe(1);
       expect(await first.locator('time').textContent()).toBeTruthy();
       if (width === 680) await button(page, 'Views').click();

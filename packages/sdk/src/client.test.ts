@@ -242,6 +242,61 @@ test.each([false, true])(
   },
 );
 
+test('decodes grouped snapshots and group edits without advancing the marker early', async () => {
+  const ref = { kind: 'conversation', id: 'synthetic' };
+  const group = { id: 'g-launch', label: 'Launch', count: 1, items: [ref] };
+  const viewId = 'local-all';
+  const record = {
+    ...snapshot,
+    viewId,
+    items: [{ itemRef: ref, fields: {} }],
+    count: 1,
+    groups: [group],
+    marker: start,
+  };
+  const frame = {
+    type: 'view-groups',
+    viewId,
+    position: 41,
+    order: [group.id],
+    replacements: [group],
+  } satisfies StreamEvent;
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(json(record))
+    .mockResolvedValueOnce(
+      sse({
+        start(wire) {
+          wire.enqueue(encode(frame));
+          wire.enqueue(encode(caught));
+        },
+      }),
+    );
+  const client = createClient({ baseUrl: base, secret: 'synthetic', fetch });
+  expect(await client.getViewSnapshot({ params: { viewId } })).toEqual(record);
+  const events: StreamEvent[] = [];
+  const ready = Promise.withResolvers<void>();
+  const handle = client.openViewStream({
+    views: [viewId],
+    marker: start,
+    onState: (state) => {
+      if (state.status === 'live') ready.resolve();
+    },
+    onEvent: (event) => {
+      expect(handle.marker).toBe(start);
+      events.push(event);
+    },
+  });
+  try {
+    await Promise.race([ready.promise, handle.completion]);
+    expect(events).toEqual([frame, caught]);
+    expect(handle.marker).toBe(end);
+  } finally {
+    handle.close();
+    await handle.completion;
+  }
+});
+
 test('watchdog counts only active wait; valid frames reset it and partial data does not', async () => {
   vi.useFakeTimers();
   try {

@@ -8,6 +8,8 @@ import {
   resetViewBatch,
 } from './reducer.js';
 
+import { displayRows, occurrenceKey, pickOccurrence } from './occurrences.js';
+
 const row = (id: string, unread = true): ViewRow => ({
   itemRef: { kind: 'conversation', id },
   occurrenceId: id,
@@ -34,6 +36,66 @@ const caught = {
   marker: marker.parse('current'),
   position: 8,
 };
+
+test('groups commit with final placements; duplicate occurrences never double count', () => {
+  const groups = [
+    {
+      id: 'g-launch',
+      label: 'Launch',
+      count: 2,
+      items: [a.itemRef, b.itemRef],
+    },
+    { id: 'g-docs', label: 'Docs', count: 1, items: [a.itemRef] },
+  ];
+  const state = installViewSnapshot({
+    viewId,
+    items: [a, b],
+    count: 2,
+    groups,
+    marker: marker.parse('prior'),
+  });
+  const left: StreamEvent = {
+    type: 'view-left',
+    viewId,
+    position: 6,
+    itemRef: a.itemRef,
+    reason: 'ordinary',
+  };
+  const edit: StreamEvent = {
+    type: 'view-groups',
+    viewId,
+    position: 7,
+    order: ['g-launch'],
+    replacements: [{ ...groups[0]!, count: 1, items: [b.itemRef] }],
+  };
+  const placed = applyViewEvent(state, left);
+  expect(() => commitViewBatch(placed, caught)).toThrow(
+    'Invalid group placement',
+  );
+  const staged = applyViewEvent(placed, edit);
+  expect(applyViewEvent(staged, edit)).toBe(staged);
+  expect(staged.committed.groups).toEqual(groups);
+  const committed = commitViewBatch(staged, caught);
+  expect(committed.committed.groups).toEqual(edit.replacements);
+  const flatten = (rows: ViewRow[], grouped: typeof groups) =>
+    displayRows(rows, grouped).map((row) => ({
+      key: occurrenceKey(row),
+      item: itemKey(row.itemRef),
+    }));
+  const before = flatten([a, b], groups);
+  const after = flatten([b], edit.replacements);
+  expect(pickOccurrence(before[0]!.key, before, after)).toBe(after[0]!.key);
+  expect(pickOccurrence(before[0]!.key, before, before, true)).toBe(
+    before[1]!.key,
+  );
+  const keptInDocs = flatten(
+    [a, b],
+    [{ ...groups[0]!, count: 1, items: [b.itemRef] }, groups[1]!],
+  );
+  expect(pickOccurrence(before[0]!.key, before, keptInDocs)).toBe(
+    keptInDocs[1]!.key,
+  );
+});
 
 test('anchored placements stage until acknowledged and opened rows are distinguished from ordinary departures', () => {
   const state = apply([

@@ -10,6 +10,8 @@ import {
   type ViewDefinition,
 } from '@accomplice/contract';
 
+import { canGroup } from './grouping.js';
+
 const base = {
   itemKind: 'conversation',
   origin: 'rule',
@@ -27,7 +29,7 @@ const adapters = [
     ...base,
     name: 'attention',
     kind: 'choice',
-    choices: attentionValue.options,
+    choices: [...attentionValue.options].reverse(),
   },
   {
     ...base,
@@ -81,6 +83,7 @@ export const capabilities = (catalog: Catalog) =>
     label: labels[property] ?? property,
     kind: def.kind,
     sortable: !!operationsFor(def).sort,
+    groupable: canGroup(def),
     ...(def.kind === 'choice' ? { choices: [...def.choices] } : {}),
   }));
 export const builtinKeys = ['todo', 'catch-up', 'all'] as const;

@@ -15,11 +15,14 @@ import {
 import { builtinDefinition, builtinKeys, type Catalog } from './catalog.js';
 import { definitionSchema } from './model.js';
 import { member, type ViewReadPort } from './membership.js';
+import { groupItems, nextLocalDay } from './grouping.js';
 import { order } from './order.js';
 import {
   dirtyViewRefs,
   membership,
   projectionState,
+  viewGroups,
+  viewGroupMembership,
   views,
 } from './schema/views.js';
 
@@ -29,8 +32,11 @@ export const viewIds = builtinKeys.map(
 );
 export const viewChange = 'views.changed';
 export const viewFence = 'views.fenced';
+export const viewGroupsChanged = 'views.groups-changed';
+export const viewAccessLost = 'views.access-lost';
 export const topologyChange = 'views.topology';
 const jobType = 'views.reconcile';
+const boundary = 'views.calendar';
 const start = 'start';
 
 export const savedViews = (db: ReadDatabase, ownerId: string) =>
@@ -54,6 +60,39 @@ export const viewMembers = (db: ReadDatabase, viewId: string) =>
     .where(eq(membership.viewId, viewId))
     .orderBy(asc(membership.ordinal))
     .all();
+export function groupedPlacements(db: ReadDatabase, viewId: string) {
+  const placements = db
+    .select({
+      groupId: viewGroupMembership.groupId,
+      itemKind: membership.itemKind,
+      itemId: membership.itemId,
+    })
+    .from(viewGroupMembership)
+    .innerJoin(
+      membership,
+      and(
+        eq(membership.viewId, viewGroupMembership.viewId),
+        eq(membership.itemKind, viewGroupMembership.itemKind),
+        eq(membership.itemId, viewGroupMembership.itemId),
+      ),
+    )
+    .where(eq(viewGroupMembership.viewId, viewId))
+    .orderBy(asc(membership.ordinal))
+    .all();
+  const byGroup = new Map<string, ItemRef[]>();
+  for (const { groupId, ...ref } of placements) {
+    const refs = byGroup.get(groupId) ?? [];
+    refs.push(ref);
+    byGroup.set(groupId, refs);
+  }
+  return db
+    .select()
+    .from(viewGroups)
+    .where(eq(viewGroups.viewId, viewId))
+    .orderBy(asc(viewGroups.ordinal))
+    .all()
+    .map(({ groupId: id }) => ({ id, items: byGroup.get(id) ?? [] }));
+}
 export const viewSettled = (db: ReadDatabase, ownerId: string) =>
   db
     .select({ id: projectionState.viewId })
@@ -121,6 +160,14 @@ interface Ports {
   catalog: Catalog;
   read(db: ReadDatabase): ViewReadPort;
   refs(db: ReadDatabase): Iterable<ItemRef>;
+  prepareGroups?(
+    tx: DatabaseTransaction,
+    property: string,
+    refs: readonly ItemRef[],
+    read: ViewReadPort,
+  ): boolean;
+  zone?(db: ReadDatabase): string;
+  now?(): number;
 }
 type Payload = { ref?: string | undefined };
 export class ViewProjectionWriter {
@@ -129,6 +176,10 @@ export class ViewProjectionWriter {
   readonly #accessRisks = new WeakMap<
     DatabaseTransaction,
     Map<string, number[]>
+  >();
+  readonly #referenceChanges = new WeakMap<
+    DatabaseTransaction,
+    Map<string, boolean>
   >();
   readonly #fenced = new WeakSet<DatabaseTransaction>();
   readonly #queued = new WeakMap<DatabaseTransaction, Map<string, boolean>>();
@@ -158,6 +209,11 @@ export class ViewProjectionWriter {
       view: 'id',
     });
     database.changeLog.registerKind(viewFence, {});
+    database.changeLog.registerKind(viewAccessLost, {});
+    database.changeLog.registerKind(viewGroupsChanged, {
+      view: 'id',
+      replacements: 'ids',
+    });
     database.changeLog.registerKind(topologyChange, {
       transition: ['merge', 'split'],
       view: 'id',
@@ -188,6 +244,26 @@ export class ViewProjectionWriter {
         );
       },
     });
+    jobs.defineJobType({
+      type: boundary,
+      payload: z.strictObject({}),
+      keyFor: () => boundary + ':' + viewOwner,
+      debounceMs: 0,
+      maxWaitMs: 0,
+      priorityClass: 'live',
+      retry: { kind: 'safe', maxAttempts: 4, baseDelayMs: 100 },
+      onLeaseExpired: 'reclaim',
+      handler: (ctx) => {
+        ctx.commitIfCurrent(
+          {
+            accessIntact: () => true,
+            notSuperseded: () => true,
+            inputsUnchanged: () => true,
+          },
+          (tx) => this.zoneChanged(tx),
+        );
+      },
+    });
     database.transaction((tx) => {
       for (const k of builtinKeys) {
         const { id, ownerId, ...json } = this.#schema.parse(
@@ -205,7 +281,73 @@ export class ViewProjectionWriter {
           .run();
       }
       this.#rebuild(tx, false);
+      this.#scheduleBoundary(tx);
     });
+  }
+  #dateViews(db: ReadDatabase) {
+    return savedViews(db, viewOwner).filter(
+      (row) =>
+        this.ports.catalog.get(savedDefinition(row).group ?? '')?.kind ===
+        'date',
+    );
+  }
+  #scheduleBoundary(tx: DatabaseTransaction, replace = true) {
+    if (!this.#dateViews(tx.db).length) return;
+    const now = this.ports.now?.() ?? Date.now();
+    const schedule = replace ? this.jobs.replaceDeadline : this.jobs.enqueueAt;
+    schedule.call(
+      this.jobs,
+      tx,
+      {
+        type: boundary,
+        key: boundary + ':' + viewOwner,
+        payload: {},
+        priority: this.jobs.tuning.maxBasePriority,
+      },
+      nextLocalDay(now, this.ports.zone?.(tx.db) ?? 'UTC'),
+    );
+  }
+  zoneChanged(tx: DatabaseTransaction) {
+    for (const row of this.#dateViews(tx.db))
+      this.#invalidateGroups(tx, row.id);
+    this.#scheduleBoundary(tx);
+  }
+  referenceChanged(tx: DatabaseTransaction, kind: string, access = false) {
+    let pending = this.#referenceChanges.get(tx);
+    if (!pending) {
+      pending = new Map();
+      this.#referenceChanges.set(tx, pending);
+      this.database.beforeCommit(tx, () => {
+        const affected: string[] = [];
+        for (const row of savedViews(tx.db, viewOwner)) {
+          const def = this.ports.catalog.get(savedDefinition(row).group ?? '');
+          if (def?.kind !== 'reference' || !pending!.has(def.targetKind))
+            continue;
+          this.#invalidateGroups(tx, row.id);
+          if (pending!.get(def.targetKind)) affected.push(row.id);
+        }
+        if (affected.length && !this.#fenced.has(tx))
+          this.#recordFence(tx, affected);
+      });
+    }
+    pending.set(kind, access || pending.get(kind) === true);
+  }
+  #recordFence(tx: DatabaseTransaction, affected: string[]) {
+    tx.recordChange({
+      kind: viewFence,
+      subjectKind: 'conversation',
+      subjectId: viewOwner,
+      viewHints: affected,
+      data: {},
+    });
+  }
+  #invalidateGroups(tx: DatabaseTransaction, viewId: string) {
+    tx.db
+      .update(projectionState)
+      .set({ input: sql`${projectionState.input} + 1` })
+      .where(eq(projectionState.viewId, viewId))
+      .run();
+    this.#enqueue(tx, {});
   }
   #enqueue(tx: DatabaseTransaction, payload: Payload) {
     this.jobs.enqueue(tx, {
@@ -223,14 +365,7 @@ export class ViewProjectionWriter {
         viewId === undefined ? undefined : eq(projectionState.viewId, viewId),
       )
       .run();
-    if (fence)
-      tx.recordChange({
-        kind: viewFence,
-        subjectKind: 'conversation',
-        subjectId: viewOwner,
-        viewHints: [...viewIds],
-        data: {},
-      });
+    if (fence) this.#recordFence(tx, [...viewIds]);
     this.#enqueue(tx, {});
   }
   sourceChanged(tx: DatabaseTransaction) {
@@ -303,6 +438,27 @@ export class ViewProjectionWriter {
           )
         )
           this.sourceChanged(tx);
+        const risks = this.#accessRisks.get(tx);
+        if (risks?.size) {
+          const port = this.ports.read(tx.db);
+          for (const [id, positions] of risks) {
+            if (
+              positions.length &&
+              positions.every((position) => structural?.has(position))
+            )
+              continue;
+            if (
+              port.accessUnavailable?.({ itemKind: 'conversation', itemId: id })
+            )
+              tx.recordChange({
+                kind: viewAccessLost,
+                subjectKind: 'conversation',
+                subjectId: id,
+                viewHints: [...viewIds],
+                data: {},
+              });
+          }
+        }
         for (const [ref, opened] of pending!) {
           tx.db
             .update(projectionState)
@@ -333,9 +489,12 @@ export class ViewProjectionWriter {
   patch(tx: DatabaseTransaction, viewId: string, patch: ViewPatch) {
     const row = savedViews(tx.db, viewOwner).find(({ id }) => id === viewId);
     if (!row) return { kind: 'missing' } as const;
+    const before = savedDefinition(row);
+    const { group, ...rest } = patch;
     const result = this.#schema.safeParse({
-      ...savedDefinition(row),
-      ...patch,
+      ...before,
+      ...rest,
+      ...(group !== undefined ? { group: group ?? undefined } : {}),
     });
     if (!result.success) return { kind: 'invalid' } as const;
     const { id, ownerId, ...json } = result.data;
@@ -343,6 +502,17 @@ export class ViewProjectionWriter {
     tx.db.update(views).set({ json }).where(eq(views.id, id)).run();
     if (patch.sort || patch.rowProperties || patch.pinnedPreviewProperties)
       this.#rebuild(tx, false, id);
+    if (
+      before.group !== result.data.group ||
+      (result.data.group &&
+        before.hideEmptyGroups !== result.data.hideEmptyGroups)
+    )
+      this.#invalidateGroups(tx, id);
+    if (before.group !== result.data.group) {
+      if (this.ports.catalog.get(result.data.group ?? '')?.kind === 'date')
+        this.#scheduleBoundary(tx, false);
+      if (!result.data.group) this.#logGroups(tx, id, []);
+    }
     this.#log(tx, id, id, 'settings');
     return { kind: 'saved', definition: result.data } as const;
   }
@@ -359,6 +529,15 @@ export class ViewProjectionWriter {
       subjectId: id,
       viewHints: [view],
       data: { view, event, after },
+    });
+  }
+  #logGroups(tx: DatabaseTransaction, view: string, replacements: string[]) {
+    tx.recordChange({
+      kind: viewGroupsChanged,
+      subjectKind: 'conversation',
+      subjectId: view,
+      viewHints: [view],
+      data: { view, replacements },
     });
   }
   #reconcile(tx: DatabaseTransaction, payload: Payload) {
@@ -385,6 +564,8 @@ export class ViewProjectionWriter {
         return item;
       },
     };
+    const now = this.ports.now?.() ?? Date.now();
+    const zone = this.ports.zone?.(tx.db) ?? 'UTC';
     for (const row of savedViews(tx.db, viewOwner)) {
       const state = tx.db
         .select()
@@ -392,13 +573,16 @@ export class ViewProjectionWriter {
         .where(eq(projectionState.viewId, row.id))
         .get()!;
       const rebuild = !state.ready;
-      if (!rebuild && !dirty.length) continue;
+      if (!rebuild && state.input === state.applied) continue;
       const ordinary =
         !rebuild && dirty.length === 1 ? dirty[0]!.itemId : undefined;
       const view: ViewDefinition = this.#schema.parse(savedDefinition(row));
       const before = viewMembers(tx.db, row.id);
+      const previousGroups = groupedPlacements(tx.db, row.id);
       let next: Member[];
-      if (ordinary) {
+      if (!rebuild && !dirty.length) {
+        next = before;
+      } else if (ordinary) {
         const target = { itemKind: 'conversation', itemId: ordinary };
         const admitted = member(view, target, cached, this.ports.catalog);
         next = before.filter(({ itemId }) => itemId !== ordinary);
@@ -524,6 +708,63 @@ export class ViewProjectionWriter {
             : changes;
         for (const { ref, kind, after } of script)
           this.#log(tx, row.id, ref.itemId, kind, after);
+      }
+      const groupReads =
+        view.group && this.ports.prepareGroups?.(tx, view.group, next, cached)
+          ? this.ports.read(tx.db)
+          : cached;
+      const groups = view.group
+        ? groupItems({
+            catalog: this.ports.catalog,
+            property: view.group,
+            itemKind: view.itemKind,
+            items: next.map((ref) => groupReads.read(ref)),
+            referenceName: (ref) => port.referenceName?.(ref),
+            now,
+            zone,
+            hideEmpty: view.hideEmptyGroups ?? true,
+          })
+        : [];
+      const placements = groups.map(({ id, items }) => ({ id, items }));
+      const changedGroups =
+        JSON.stringify(previousGroups) !== JSON.stringify(placements);
+      if (changedGroups) {
+        tx.db.delete(viewGroups).where(eq(viewGroups.viewId, row.id)).run();
+        for (const [ordinal, { id: groupId, items }] of groups.entries()) {
+          tx.db
+            .insert(viewGroups)
+            .values({ viewId: row.id, groupId, ordinal })
+            .run();
+          for (const ref of items)
+            tx.db
+              .insert(viewGroupMembership)
+              .values({
+                viewId: row.id,
+                groupId,
+                itemKind: ref.itemKind,
+                itemId: ref.itemId,
+              })
+              .run();
+        }
+      }
+      if (view.group) {
+        const prior = new Map(
+          previousGroups.map(({ id, items }) => [id, items]),
+        );
+        // Reference labels aren't persisted or reconstructible at old markers.
+        // A refresh makes the current names obligations even if the order stayed put.
+        const refreshNames =
+          this.ports.catalog.get(view.group)?.kind === 'reference';
+        const replacements = placements
+          .filter(
+            ({ id, items }) =>
+              rebuild ||
+              refreshNames ||
+              JSON.stringify(prior.get(id)) !== JSON.stringify(items),
+          )
+          .map(({ id }) => id);
+        // A grouped empty view still needs order [] when grouping is installed.
+        this.#logGroups(tx, row.id, replacements);
       }
       if (oldUnread !== newUnread || before.length !== next.length)
         this.#log(tx, row.id, row.id, 'count');

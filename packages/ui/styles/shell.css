@@ -345,6 +345,126 @@
   --ui-row-ring: inset 0 0 0 var(--ui-selection-width) var(--color-accent);
 }
 
+.ac-ui-row-group + .ac-ui-row-group {
+  margin-block-start: var(--spacing-ui-3);
+}
+.ac-ui-group-heading {
+  display: flex;
+  align-items: baseline;
+  gap: var(--spacing-ui-2);
+  margin: 0;
+  padding: var(--spacing-ui-2);
+  overflow-wrap: anywhere;
+  font-size: var(--text-ui-small);
+  font-weight: var(--font-weight-ui-semibold);
+  color: var(--color-text-muted);
+}
+.ac-ui-group-heading span {
+  font-weight: var(--font-weight-ui-normal);
+  font-variant-numeric: tabular-nums;
+}
+:is(.ac-ui-triage-panel, .ac-ui-triage-completion) {
+  flex: 1;
+  min-block-size: 0;
+  margin: var(--spacing-ui-2);
+  padding: var(--spacing-ui-4);
+  background: var(--color-bg-sunken);
+  border-radius: var(--radius-ui-panel);
+  overflow: auto;
+}
+.ac-ui-triage-panel {
+  --ac-triage-item-max: 720px;
+  --ac-triage-circle: var(--spacing-ui-4);
+  --ac-triage-step: calc(var(--ac-triage-circle) + var(--spacing-ui-2));
+  display: grid;
+  grid-template-columns: max-content minmax(0, var(--ac-triage-item-max));
+  gap: var(--spacing-ui-2);
+  justify-content: center;
+  align-content: start;
+}
+.ac-ui-triage-panel .ac-ui-preview-pane {
+  padding: 0;
+  overflow: visible;
+}
+.ac-ui-triage-progress {
+  text-align: end;
+  color: var(--color-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.ac-ui-triage-rail {
+  text-align: center;
+}
+.ac-ui-triage-rail-window {
+  overflow: clip;
+  overflow-clip-margin: var(--spacing-ui-1);
+}
+.ac-ui-triage-circles {
+  display: grid;
+  justify-items: center;
+  gap: var(--spacing-ui-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ac-ui-triage-overflow {
+  min-block-size: var(--ac-triage-step);
+  color: var(--color-text-muted);
+  font-size: var(--text-ui-caption);
+}
+.ac-ui-triage-circle {
+  display: grid;
+  place-items: center;
+  box-sizing: border-box;
+  inline-size: var(--ac-triage-circle);
+  block-size: var(--ac-triage-circle);
+  border: 1px solid var(--color-text-muted);
+  border-radius: var(--radius-ui-full);
+  color: var(--color-text-muted);
+}
+.ac-ui-triage-circle[aria-current='step'] {
+  outline: 1px solid var(--color-accent);
+  outline-offset: var(--ui-focus-width);
+}
+.ac-ui-triage-circle[data-outcome='done'],
+.ac-ui-triage-clear {
+  color: var(--color-ok-text);
+}
+.ac-ui-triage-circle > svg {
+  inline-size: 75%;
+  block-size: 75%;
+}
+.ac-ui-triage-item {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.ac-ui-triage-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--spacing-ui-2);
+  margin-block-start: var(--spacing-ui-3);
+}
+.ac-ui-triage-completion {
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--spacing-ui-2);
+  text-align: center;
+}
+.ac-ui-triage-completion :is(h2, h4, p) {
+  margin: 0;
+}
+.ac-ui-triage-completion :is(h2, h4) {
+  font-size: var(--text-ui-heading);
+  font-weight: var(--font-weight-ui-semibold);
+}
+.ac-ui-triage-completion p {
+  color: var(--color-text-muted);
+}
+.ac-ui-shell .ac-ui-shell-toolbar-content:has(.ac-ui-triage-tag) {
+  --ac-toolbar-title-start: 80px;
+  grid-template-columns: minmax(0, 1fr) max-content;
+}
+
 .ac-ui-view-chips,
 .ac-ui-preview-heading,
 .ac-ui-preview-heading > div,

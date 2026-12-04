@@ -17,6 +17,7 @@ export type {
 export type { ChangeEntry, ChangeRow } from './change-log.js';
 export {
   ConfigurationStore,
+  readConfiguration,
   NamespaceRegistry,
   secretRef,
 } from './configuration.js';

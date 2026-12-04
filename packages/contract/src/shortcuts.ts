@@ -106,7 +106,7 @@ export const shortcutCatalog = {
   triage: {
     label: 'Triage',
     group: 'Item actions',
-    scope: 'planned',
+    scope: 'shell',
     defaults: single('t'),
   },
   undo: {

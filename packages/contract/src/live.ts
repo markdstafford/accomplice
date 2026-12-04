@@ -13,6 +13,14 @@ export const viewRow = z.object({
   properties: z.array(viewProperty).optional(),
   action: viewActionContext.optional(),
 });
+export const viewGroup = z
+  .strictObject({
+    id: identifier,
+    label: z.string().min(1),
+    count: z.int().nonnegative(),
+    items: z.array(itemRef),
+  })
+  .refine(({ items, count }) => items.length === count);
 export const viewIdParams = z.strictObject({ viewId: identifier });
 export const viewSnapshot = z.object({
   viewId: identifier,
@@ -20,6 +28,7 @@ export const viewSnapshot = z.object({
   count: z.int().nonnegative(),
   marker,
   directory: viewDirectory.optional(),
+  groups: z.array(viewGroup).optional(),
 });
 export const streamQuery = z.strictObject({
   views: z
@@ -115,13 +124,24 @@ export const streamEvent = z.discriminatedUnion('type', [
     transition: z.enum(['merge', 'split']),
     related: z.array(itemRef).min(1),
   }),
+  frame.extend({
+    type: z.literal('view-groups'),
+    viewId: identifier,
+    order: z.array(identifier).nullable(),
+    replacements: z.array(viewGroup),
+  }),
   frame.extend({ type: z.literal('view-directory'), directory: viewDirectory }),
-  frame.extend({ type: z.literal('preview-invalidated'), itemRef }),
+  frame.extend({
+    type: z.literal('preview-invalidated'),
+    itemRef,
+    retired: z.literal(true).optional(),
+  }),
 ]);
 
 export type ViewMarker = z.infer<typeof marker>;
 export type ItemRef = z.infer<typeof itemRef>;
 export type ViewRow = z.infer<typeof viewRow>;
+export type ViewGroup = z.infer<typeof viewGroup>;
 export type ViewSnapshot = z.infer<typeof viewSnapshot>;
 export type StreamEvent = z.infer<typeof streamEvent>;
 export type SnapshotRequiredReason = z.infer<typeof snapshotRequiredReason>;

@@ -82,6 +82,21 @@ function toRecord(row: typeof configRecords.$inferSelect): ConfigRecord {
   };
 }
 
+export function readConfiguration(
+  db: ReadDatabase,
+  namespace: string,
+  key: string,
+): ConfigRecord | undefined {
+  const row = db
+    .select()
+    .from(configRecords)
+    .where(
+      and(eq(configRecords.namespace, namespace), eq(configRecords.key, key)),
+    )
+    .get();
+  return row && toRecord(row);
+}
+
 export class ConfigurationStore {
   constructor(
     private readonly database: ApplicationDatabase,
@@ -93,14 +108,7 @@ export class ConfigurationStore {
     namespace: string,
     key: string,
   ): ConfigRecord | undefined {
-    const row = db
-      .select()
-      .from(configRecords)
-      .where(
-        and(eq(configRecords.namespace, namespace), eq(configRecords.key, key)),
-      )
-      .get();
-    return row && toRecord(row);
+    return readConfiguration(db, namespace, key);
   }
 
   list(namespace: string): ConfigResult<ConfigRecord[]> {

@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type RefObject } from 'react';
 import type { RowMotionPlayback } from './motion-controls.tsx';
-import { rowMotionTracks } from './row-motion.ts';
+import { rowMotionEasing, rowMotionTracks } from './row-motion.ts';
 
 interface RowCommit {
   identity: string;
@@ -146,7 +146,9 @@ export function useRowEffects({
 
     const nodes = new Map(
       Array.from(
-        parent.querySelectorAll<HTMLElement>(':scope > [data-row-key]'),
+        parent.querySelectorAll<HTMLElement>(
+          ':scope > [data-row-key], :scope > .ac-ui-row-group > [data-row-key]',
+        ),
         (node) => [node.dataset.rowKey!, node],
       ),
     );
@@ -197,7 +199,7 @@ export function useRowEffects({
     for (const key of prior.slots.keys())
       if (!purged.has(key)) previousOrder.set(key, previousOrder.size);
 
-    let easeUiOut: string | undefined;
+    const resolveEasing = rowMotionEasing(parent);
     const effective: RowMotionPlayback =
       style === 'calm' || speed === undefined
         ? { style: 'calm' }
@@ -289,13 +291,7 @@ export function useRowEffects({
 
         const animation = node.animate(track.frames, {
           duration: track.duration,
-          easing:
-            track.easing === '--ease-ui-out'
-              ? (easeUiOut ??=
-                  getComputedStyle(parent)
-                    .getPropertyValue(track.easing)
-                    .trim() || 'ease-out')
-              : track.easing,
+          easing: resolveEasing(track.easing),
         });
         const entry: Running = {
           animation,

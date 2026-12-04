@@ -1,5 +1,6 @@
 import {
   marker,
+  viewPatch,
   type BuiltinViewKey,
   type ExtendedItemAttention,
   type ItemPreview,
@@ -7,33 +8,56 @@ import {
   type ViewDirectory,
   type ViewPreset,
   type ViewProperty,
+  type ViewPatch,
+  type ViewGroup,
   type ViewRow,
 } from '@accomplice/contract';
 
 const at = Date.UTC(2026, 11, 2, 19);
 const catalog: ViewPreset['catalog'] = [
-  { property: 'title', label: 'Title', kind: 'text', sortable: false },
-  { property: 'state', label: 'State', kind: 'text', sortable: false },
+  {
+    property: 'title',
+    label: 'Title',
+    kind: 'text',
+    sortable: false,
+    groupable: false,
+  },
+  {
+    property: 'state',
+    label: 'State',
+    kind: 'text',
+    sortable: false,
+    groupable: false,
+  },
   {
     property: 'attention',
     label: 'Attention',
     kind: 'choice',
     choices: ['none', 'watch', 'input'],
     sortable: true,
+    groupable: true,
   },
-  { property: 'labels', label: 'Labels', kind: 'labels', sortable: false },
+  {
+    property: 'labels',
+    label: 'Topics',
+    kind: 'labels',
+    sortable: false,
+    groupable: true,
+  },
   {
     property: 'priority',
     label: 'Priority',
     kind: 'choice',
     choices: ['low', 'high'],
     sortable: true,
+    groupable: true,
   },
   {
     property: 'lastActivityAt',
     label: 'Last activity',
     kind: 'date',
     sortable: true,
+    groupable: true,
   },
 ];
 const label = { todo: 'To do', 'catch-up': 'Catch up', all: 'All' } as const;
@@ -52,7 +76,7 @@ const samples = [
     title: 'Approve launch checklist',
     state: 'Waiting for your sign-off',
     unread: true,
-    tags: ['Launch', 'QA'],
+    tags: ['Launch', 'Docs'],
     priority: 'high',
   },
   {
@@ -76,7 +100,7 @@ const samples = [
     priority: 'low',
   },
 ] as const;
-const rows: ViewRow[] = samples.map((sample, index) => {
+const baseRows: ViewRow[] = samples.map((sample, index) => {
   const id = 'r-' + String(index + 1).repeat(43);
   return {
     itemRef: { kind: 'conversation', id },
@@ -97,8 +121,24 @@ const rows: ViewRow[] = samples.map((sample, index) => {
 });
 
 /** Invented, in-memory service data for the normal Mac shell, including its SSE mutations. */
-export function createLiveViewsFixture() {
+export function createLiveViewsFixture(extraTodoRows = 0) {
+  const rows = [
+    ...baseRows.map((row) => ({ ...row })),
+    ...Array.from({ length: extraTodoRows }, (_, i): ViewRow => {
+      const id = 'r-extra-' + (i + 1);
+      return {
+        ...baseRows[0]!,
+        itemRef: { kind: 'conversation', id },
+        occurrenceId: id,
+        fields: { title: 'Extra review ' + (i + 1) },
+      };
+    }),
+  ];
   let position = 1;
+  let arrivals: ViewRow[] = [];
+  const settings = new Map<BuiltinViewKey, ViewPatch>();
+  const denied = new Set<string>();
+  const watching = new Set([rows[3]!.itemRef.id]);
   const choices = new Map<
     string,
     { kind: 'done' | 'mute'; actionId: string }
@@ -109,17 +149,21 @@ export function createLiveViewsFixture() {
     send: (events: StreamEvent[]) => void;
   }>();
   const member = (key: BuiltinViewKey) =>
-    rows.filter(
-      ({ itemRef }, index) =>
+    [...arrivals, ...rows].filter((row) => {
+      const { itemRef } = row;
+      return (
+        !denied.has(itemRef.id) &&
         !choices.has(itemRef.id) &&
         (key === 'all' ||
           (key === 'todo'
-            ? index < 3
-            : index === 3 && !opened.has(itemRef.id))),
-    );
+            ? !watching.has(itemRef.id)
+            : watching.has(itemRef.id) && !opened.has(itemRef.id)))
+      );
+    });
   const directory = (): ViewDirectory => ({
     views: keys.map((key) => {
       const items = member(key);
+      const { group, ...patch } = settings.get(key) ?? {};
       return {
         key,
         catalog,
@@ -134,15 +178,67 @@ export function createLiveViewsFixture() {
           ownerId: 'local',
           itemKind: key === 'todo' ? 'eligible' : 'conversation',
           name: label[key],
-          sort: [{ property: 'lastActivityAt', direction: 'desc' }],
-          rowProperties: catalog.map(({ property }) => property),
-          pinnedPreviewProperties: ['state', 'priority'],
+          sort: patch.sort ?? [
+            { property: 'lastActivityAt', direction: 'desc' },
+          ],
+          rowProperties:
+            patch.rowProperties ?? catalog.map(({ property }) => property),
+          pinnedPreviewProperties: patch.pinnedPreviewProperties ?? [
+            'state',
+            'priority',
+          ],
           shipped: true,
-          pinned: false,
+          pinned: patch.pinned ?? false,
+          group: group ?? undefined,
+          hideEmptyGroups: patch.hideEmptyGroups,
+          previewWidth: patch.previewWidth,
         },
       };
     }),
   });
+  const groupsFor = (key: BuiltinViewKey): ViewGroup[] | undefined => {
+    const property = settings.get(key)?.group;
+    if (!property) return;
+    const buckets = new Map<string, ViewGroup>();
+    for (const row of member(key)) {
+      const p = row.properties?.find((p) => p.property === property);
+      const labels =
+        p?.state === 'set'
+          ? Array.isArray(p.value)
+            ? p.value
+            : [p.value]
+          : [p?.state === 'empty' ? 'Empty' : 'Not yet known'];
+      for (const value of labels) {
+        const label = String(value);
+        const group = buckets.get(label) ?? {
+          id: 'g-' + label.replaceAll(' ', '-'),
+          label,
+          count: 0,
+          items: [],
+        };
+        group.items.push(row.itemRef);
+        group.count++;
+        buckets.set(label, group);
+      }
+    }
+    return Array.from(buckets.values()).sort((a, b) =>
+      a.label === 'Launch'
+        ? -1
+        : b.label === 'Launch'
+          ? 1
+          : a.label.localeCompare(b.label),
+    );
+  };
+  const groupEdit = (key: BuiltinViewKey): StreamEvent => {
+    const groups = groupsFor(key);
+    return {
+      type: 'view-groups',
+      position,
+      viewId: 'local-' + key,
+      order: groups?.map(({ id }) => id) ?? null,
+      replacements: groups ?? [],
+    };
+  };
   const caught = (): StreamEvent => ({
     type: 'caught-up',
     marker: checkpoint(position),
@@ -164,7 +260,7 @@ export function createLiveViewsFixture() {
       partsMarkedEarlier: null,
       state: 'set',
       topAsk: null,
-      attention: activeChoice ? 'none' : row === rows[3] ? 'watch' : 'input',
+      attention: activeChoice ? 'none' : watching.has(id) ? 'watch' : 'input',
       importance: 'high',
       headline: 'Review requested',
       why: {
@@ -185,14 +281,30 @@ export function createLiveViewsFixture() {
     before: Map<BuiltinViewKey, ViewRow[]>,
     row: ViewRow,
     opening = false,
+    withdrawal = false,
   ) {
     position++;
     for (const { key, send } of subscribers) {
       const viewId = 'local-' + key;
       const previous = before.get(key)!;
       const current = member(key);
-      const events: StreamEvent[] = [];
-      if (previous.includes(row) && !current.includes(row))
+      const events: StreamEvent[] = withdrawal
+        ? [
+            {
+              type: 'withdrawn',
+              itemRefs: [row.itemRef],
+              early: true,
+              position,
+            },
+          ]
+        : [];
+      if (!withdrawal)
+        events.push({
+          type: 'preview-invalidated',
+          position,
+          itemRef: row.itemRef,
+        });
+      if (!withdrawal && previous.includes(row) && !current.includes(row))
         events.push({
           type: 'view-left',
           viewId,
@@ -217,6 +329,7 @@ export function createLiveViewsFixture() {
           row: readyRow(row),
           position,
         });
+      if (settings.get(key)?.group) events.push(groupEdit(key));
       events.push(
         { type: 'view-directory', directory: directory(), position },
         caught(),
@@ -231,11 +344,29 @@ export function createLiveViewsFixture() {
       { status: 404 },
     );
 
-  return (url: URL, init: RequestInit | undefined): Response | undefined => {
+  function handle(
+    url: URL,
+    init: RequestInit | undefined,
+  ): Response | undefined {
     const path = url.pathname;
     if (path === '/v1/settings')
       return Response.json({ openDwellThresholdMs: 1500 });
     if (path === '/v1/views') return Response.json(directory());
+    const patchKey = keyFor(path.slice('/v1/views/'.length));
+    if (patchKey && init?.method === 'PATCH') {
+      const patch = viewPatch.parse(JSON.parse(String(init.body)));
+      settings.set(patchKey, { ...settings.get(patchKey), ...patch });
+      position++;
+      for (const { key, send } of subscribers)
+        send([
+          ...(key === patchKey && 'group' in patch ? [groupEdit(key)] : []),
+          { type: 'view-directory', directory: directory(), position },
+          caught(),
+        ]);
+      return Response.json(
+        directory().views.find(({ key }) => key === patchKey)!.definition,
+      );
+    }
     const snapshot = /^\/v1\/views\/(local-[a-z-]+)\/snapshot$/.exec(path);
     if (snapshot) {
       const key = keyFor(snapshot[1]!);
@@ -247,6 +378,7 @@ export function createLiveViewsFixture() {
         count: items.length,
         marker: checkpoint(position),
         directory: directory(),
+        groups: groupsFor(key),
       });
     }
     const subscribed =
@@ -286,8 +418,10 @@ export function createLiveViewsFixture() {
     const item =
       /^\/v1\/items\/([^/]+)\/(preview|attention|done|mute|open)$/.exec(path);
     if (item) {
-      const row = rows.find((row) => row.itemRef.id === item[1]);
-      if (!row) return missing();
+      const row = [...arrivals, ...rows].find(
+        (row) => row.itemRef.id === item[1],
+      );
+      if (!row || denied.has(row.itemRef.id)) return missing();
       if (item[2] === 'attention') return Response.json(detail(row));
       if (item[2] === 'preview') {
         if (!keyFor(url.searchParams.get('view'))) return missing();
@@ -341,5 +475,37 @@ export function createLiveViewsFixture() {
         items: [detail(row)],
       });
     }
-  };
+  }
+  return Object.assign(handle, {
+    rename: (index: number, title: string) => {
+      const previous = before();
+      const row = rows[index]!;
+      row.fields = { ...row.fields, title };
+      publish(previous, row);
+    },
+    arrive: () => {
+      const prior = before();
+      const row = {
+        ...rows[0]!,
+        itemRef: { kind: 'conversation', id: 'r-' + '9'.repeat(43) },
+        occurrenceId: 'r-' + '9'.repeat(43),
+        fields: { title: 'New input arrived' },
+      };
+      arrivals = [row];
+      publish(prior, row);
+    },
+    withdraw: (index: number) => {
+      const row = rows[index]!;
+      const prior = before();
+      denied.add(row.itemRef.id);
+      publish(prior, row, false, true);
+    },
+    watch: (index: number) => {
+      const prior = before();
+      const row = rows[index]!;
+      watching.add(row.itemRef.id);
+      publish(prior, row);
+    },
+    opened: (index: number) => opened.has(rows[index]!.itemRef.id),
+  });
 }

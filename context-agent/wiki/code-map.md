@@ -506,7 +506,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   export. `components/shell.tsx` and `styles/shell.css` own shell sizing, pointer-captured
   separators, the toolbar and pane slots; `display.tsx` shares row presentation between button
   rows and listbox options. `motion-controls.tsx` shares the choice labels and controls.
-  `row-motion.ts` plans duration, easing, and keyframes; `row-effects.ts` measures committed slots
+  `row-motion.ts` plans duration and keyframes and resolves the scoped easing token for both
+  list and triage Web Animations. `row-effects.ts` measures committed slots
   and samples the previous transform before replacing an in-flight move. It owns Web Animations,
   stacking, and content-free effect lifetime. Shell CSS supplies the semantic
   fills and non-interactive layers. View, generation, layout, or playback changes reset without
@@ -724,19 +725,26 @@ job and foreground replay reconcile generated work from that suffix. The separat
   capabilities. `catalog.ts` names the owner-provided properties and declares
   To do, Catch up, and All. `membership.ts` gates by visibility and effective
   suppression before applying usable values; `order.ts` supplies deterministic
-  ordering and tie-breaks. None of these modules runs a model or fetches Slack.
+  ordering and tie-breaks. `grouping.ts` handles stable group IDs, published-value buckets,
+  authorized reference-name ordering, and local calendar boundaries. None of these modules
+  runs a model or fetches Slack.
 - `packages/views/src/projection.ts` seeds the saved definitions and owns the
   zero-debounce writer job, dirty refs, readiness fence and predecessor edit
-  script. `schema/views.ts` owns its tables (store migration 0026). The job
-  reads committed owner inputs inside its final transaction; placement and
-  identifier-only log entries commit together.
+  script. `schema/views.ts` owns distinct membership (migration 0026) and derived
+  group/occurrence placement (0027). The writer commits both placements and identifier-only
+  obligations against current owner inputs, and schedules one keyed calendar boundary for
+  date-grouped views. `grouping.test.ts` and `projection.test.ts` exercise grouping,
+  decision/arrival reconciliation, and daylight-saving, zone and restart behavior.
 - `apps/service/src/view-writer.ts` wires transactional ref invalidations and
-  authorized conversation transfers. `view-reads.ts` reads supported
+  authorized conversation transfers and coalesced reference invalidations.
+  `view-reads.ts` proves current group records and reads the saved zone and supported
   Properties, Attention and Lifecycle values and builds viewer-safe rows.
   Its catalog uses shared owner definitions, normalized without starting a
-  Properties writer or any computers.
+  Properties writer or any computers. A grouped conversation rule can materialize an unread
+  row's values from keyed current membership via `Conversations.materializeViewRules`;
+  the read-only publication path never computes or writes them.
   `attention-live.ts` is also the built-in view provider; it resolves directory,
-  row and transition payloads under the existing live permit. `views-http.ts`
+  row, group and transition payloads under the existing live permit. `views-http.ts`
   admits the worker's preview only if the read head still matches. The worker
   also saves settings through installation-scoped receipts.
 - `packages/contract/src/views.ts` owns saved settings, catalog, directory and
@@ -744,19 +752,27 @@ job and foreground replay reconcile generated work from that suffix. The separat
   frames. `packages/sdk/src/stream.ts` recovers when the reducer reports an unsafe
   anchor and checks preview read markers without exposing marker internals to UI.
 - `apps/mac/src/live/use-live-view.ts` follows a selected view; `reducer.ts`
-  stages and commits stream batches in the in-memory Query cache.
-  `scratch-list.tsx` is the shared Mac list controller for built-in and dev rows:
-  local selection, next/previous fallback, Catch up linger and focus.
-  `item-actions.tsx` owns preview reads, dwell, choice receipts and Undo feedback.
-  `view-settings.tsx` edits confirmed settings; `shell/mac-shell.tsx` owns the
-  transient per-view splitter gesture. `motion/row-motion.ts` passes committed
+  stages distinct edits, directory settings and group replacements and validates their
+  agreement at the marker in the in-memory Query cache. `occurrences.ts` expands grouped
+  placements and reconciles selection by occurrence and then distinct item. `scratch-list.tsx`
+  controls list selection, Catch up linger and focus, including the hidden list during triage.
+  `item-actions.tsx` owns shared preview reads, dwell, and choice intents; only list receipts
+  create Undo feedback. `triage-session.ts` owns fixed queue state, title capture and withdrawal;
+  `triage-mode.tsx` refreshes session-local titles from authorized rows and previews and owns
+  revalidation, item entry focus and dispatch. `view-settings.tsx`
+  saves Group, Hide empty groups and Pin. `shell/mac-shell.tsx` owns focus return, navigation
+  origin and splitters; `shell/views-column.tsx` uses the live directory for pin shortcuts.
+  `settings/time-zone.ts` observes the OS zone without rewriting an already configured zone. `motion/row-motion.ts` passes committed
   placements, structural transitions and withdrawals to shared row effects.
 - `packages/ui/src/components/live-view.tsx` owns chips, preview property
   layout, settings rows and feedback placement. Its lab samples are in
-  `lab/shell-specimen.tsx`. The library takes content and commands as props;
+  `lab/shell-specimen.tsx`. `components/triage.tsx` owns named listbox groups, the animated
+  rail, actions layout, and completion; `lab/grouped-views-specimen.tsx` uses the same components.
+  The library takes content and commands as props;
   it never loads service data.
 - `apps/mac/src/settings/browser.test-support.html` mounts the normal Mac app
   with synthetic Settings and view feeds. `live-views.test-support.ts` serves
   snapshots, previews, choice receipts and SSE edits in memory.
-  `browser.int.test.ts` checks geometry and open overlay accessibility with a
-  real Chromium build; the fake service also runs in the Mac unit suite.
+  `browser.int.test.ts` checks geometry and accessibility, including the grouped list before
+  triage entry, and runs a 12-item queue through all three non-calm styles in Chromium.
+  The fake service also runs in the Mac unit suite.

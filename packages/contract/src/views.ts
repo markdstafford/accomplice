@@ -45,6 +45,7 @@ export const viewDefinition = z.strictObject({
   filter: viewFilter.optional(),
   sort: z.array(sortKey).max(32),
   group: propertyName.optional(),
+  hideEmptyGroups: z.boolean().optional(),
   rowProperties: properties,
   pinnedPreviewProperties: properties,
   pinned: z.boolean(),
@@ -57,7 +58,10 @@ export const viewPatch = viewDefinition
     rowProperties: true,
     pinnedPreviewProperties: true,
     previewWidth: true,
+    hideEmptyGroups: true,
+    pinned: true,
   })
+  .extend({ group: propertyName.nullable() })
   .partial()
   .refine((value) => Object.values(value).some((v) => v !== undefined));
 export const viewPropertyCapability = z.strictObject({
@@ -74,6 +78,7 @@ export const viewPropertyCapability = z.strictObject({
     'structured',
   ]),
   sortable: z.boolean(),
+  groupable: z.boolean(),
   choices: z.array(z.string()).optional(),
 });
 export const viewCounts = z

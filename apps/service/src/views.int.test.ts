@@ -117,7 +117,7 @@ test('emitted worker seeds stable views and syncs width through one idempotent s
       for (const invalid of [
         {},
         { previewWidth: 1 },
-        { group: 'attention' },
+        { group: 'title' },
         { rowProperties: ['title', 'title'] },
         { filter: null },
         { sort: [{ property: 'title', direction: 'asc' }] },
@@ -161,7 +161,90 @@ test('emitted worker seeds stable views and syncs width through one idempotent s
       expect(changes.map((row) => row.data)).toEqual([
         { view: catchUp, event: 'settings', after: 'start' },
       ]);
-      beforeRestart = changes[0]!.position;
+      for (const id of viewIds) {
+        const saved = await app.inject({
+          method: 'PATCH',
+          url: '/v1/views/' + id,
+          headers: { ...auth, 'idempotency-key': randomUUID() },
+          payload: { pinned: true },
+        });
+        expect(saved.statusCode).toBe(200);
+        expect(saved.json().pinned).toBe(true);
+      }
+      const groupedAt = reader.readCommitted(readLogHead);
+      const grouped = await patch({
+        group: 'attention',
+        hideEmptyGroups: false,
+      });
+      expect(grouped.statusCode).toBe(200);
+      await ready();
+      const groupedSnapshot =
+        routes.getViewSnapshot.responses[200].schema.parse(
+          (await get('/v1/views/' + catchUp + '/snapshot')).json(),
+        );
+      expect(
+        groupedSnapshot.groups?.map(({ label, count }) => [label, count]),
+      ).toEqual([
+        ['input', 0],
+        ['watch', 0],
+        ['none', 0],
+      ]);
+      expect(
+        groupedSnapshot.directory?.views.every(
+          ({ definition }) => definition.pinned,
+        ),
+      ).toBe(true);
+      const resumed = reader.readCommitted((db) =>
+        renderBatch(
+          db,
+          providers,
+          new Set([catchUp]),
+          { databaseId: groupedAt.databaseId, position: groupedAt.head },
+          true,
+          1000,
+          () => {},
+        ),
+      );
+      expect(resumed.reason).toBeUndefined();
+      expect(
+        resumed.data
+          .trim()
+          .split('\n\n')
+          .map((line) =>
+            routes.stream.responses[200].schema.parse(
+              JSON.parse(line.slice(6)),
+            ),
+          )
+          .find((event) => event.type === 'view-groups'),
+      ).toMatchObject({
+        order: groupedSnapshot.groups?.map(({ id }) => id),
+        replacements: groupedSnapshot.groups,
+      });
+      const cleared = await patch({ group: null });
+      expect(cleared.statusCode).toBe(200);
+      expect(cleared.json()).toMatchObject({
+        pinned: true,
+        hideEmptyGroups: false,
+      });
+      expect(cleared.json().group).toBeUndefined();
+      await ready();
+      expect(
+        (await get('/v1/views/' + catchUp + '/snapshot')).json().groups,
+      ).toBeUndefined();
+      const zone = (value: string) =>
+        app.inject({
+          method: 'PUT',
+          url: '/v1/config/ui/timeZone',
+          headers: { ...auth, 'idempotency-key': randomUUID() },
+          payload: { value },
+        });
+      expect((await zone('Not/AZone')).json().error.code).toBe(
+        'invalid_config',
+      );
+      expect((await zone('America/Los_Angeles')).json().value).toBe(
+        'America/Los_Angeles',
+      );
+      beforeRestart = reader.readCommitted(readLogHead).head;
     } finally {
       await app.close();
       reader.close();

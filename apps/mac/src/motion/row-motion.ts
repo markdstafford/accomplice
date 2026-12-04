@@ -2,6 +2,7 @@ import { useRowEffects, type RowMotionPlayback } from '@accomplice/ui';
 import { useMemo, type RefObject } from 'react';
 import type { ViewPresentation } from '../live/use-live-view.js';
 import type { ViewRow } from '@accomplice/contract';
+import { occurrenceKey } from '../live/occurrences.js';
 import { itemKey } from '../live/reducer.js';
 
 export function useRowMotion(
@@ -12,34 +13,43 @@ export function useRowMotion(
   layout: string,
   preferenceKey: string,
   feedbackSlots: number,
-  lingering?: { row: ViewRow; index: number } | undefined,
+  occurrences?: readonly ViewRow[] | undefined,
 ) {
-  const lingeringRow = lingering?.row;
-  const lingeringIndex = lingering?.index;
   const commit = useMemo(() => {
     if (!view) return;
-    const rows = [...view.projection.items];
-    if (lingeringRow && lingeringIndex !== undefined)
-      rows.splice(lingeringIndex, 0, lingeringRow);
+    const rows = occurrences ?? view.projection.items;
+    const grouped = !!view.projection.groups;
+    const withdrawals = grouped
+      ? new Map(
+          rows.flatMap((row) => {
+            const position = view.withdrawnAt.get(itemKey(row.itemRef));
+            return position === undefined
+              ? []
+              : [[occurrenceKey(row), position] as const];
+          }),
+        )
+      : view.withdrawnAt;
     return {
       identity: view.viewId,
       generation: view.generation,
       update: view.update,
       feedbackSlots,
-      withdrawals: view.withdrawnAt,
-      transitions: view.projection.transitions?.map((event) => ({
-        kind: event.transition,
-        key: itemKey(event.itemRef),
-        related: event.related.map(itemKey),
-      })),
+      withdrawals,
+      transitions: grouped
+        ? undefined
+        : view.projection.transitions?.map((event) => ({
+            kind: event.transition,
+            key: itemKey(event.itemRef),
+            related: event.related.map(itemKey),
+          })),
       rows: rows.map((row) => ({
-        key: itemKey(row.itemRef),
+        key: occurrenceKey(row),
         rank:
           typeof row.fields.rank === 'number'
             ? row.fields.rank
             : view.projection.positions?.get(itemKey(row.itemRef)),
       })),
     };
-  }, [view, feedbackSlots, lingeringRow, lingeringIndex]);
+  }, [view, feedbackSlots, occurrences]);
   useRowEffects({ commit, playback, list, layer, layout, preferenceKey });
 }

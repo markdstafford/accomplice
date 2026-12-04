@@ -2798,6 +2798,239 @@ test('the browser fixture serves To do, preview pins, and live Done, Mute and Un
   expect(options()).toHaveLength(3);
 });
 
+test('grouped occurrences share one decision and select the next distinct row', async () => {
+  const { native, fetch, viewFixture } = createSettingsFixture();
+  viewFixture(new URL('http://localhost/v1/views/local-todo'), {
+    method: 'PATCH',
+    body: JSON.stringify({ group: 'labels' }),
+  });
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick();
+  expect(
+    options().filter((row) =>
+      row.textContent?.includes('Approve launch checklist'),
+    ),
+  ).toHaveLength(2);
+  expect(count()?.textContent).toBe('2 unread | 3 total');
+  act(() => list().focus());
+  await press('ArrowDown');
+  expect(selection()).toContain('Approve launch checklist');
+  await act(async () =>
+    preview()?.querySelector<HTMLButtonElement>('[aria-label="Done"]')!.click(),
+  );
+  expect(
+    options().some((row) =>
+      row.textContent?.includes('Approve launch checklist'),
+    ),
+  ).toBe(false);
+  expect(selection()).toContain('Review deployment notes');
+  expect(count()?.textContent).toBe('1 unread | 2 total');
+});
+
+test('triage keeps the original To do queue, replaces decisions, and returns to the reconciled list', async () => {
+  const { native, fetch, viewFixture } = createSettingsFixture();
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick();
+  act(() => list().focus());
+  await press('ArrowDown');
+  expect(selection()).toContain('Approve launch checklist');
+  const toggle = () =>
+    host.querySelector<HTMLButtonElement>('button[aria-label="Triage"]')!;
+  const triage = () => host.querySelector('section[aria-label="Triage item"]');
+  const key = (key: string) =>
+    press(key, document.activeElement as HTMLElement);
+  await key('t');
+  expect(toggle().getAttribute('aria-pressed')).toBe('true');
+  expect(document.activeElement).toBe(triage());
+  expect(triage()?.textContent).toContain('1 of 3');
+  expect(host.querySelector('button[aria-label="App settings"]')).toBeNull();
+  const renamed = 'Approve updated launch checklist';
+  await act(async () => viewFixture.rename(0, renamed));
+  await act(async () => viewFixture.arrive());
+  expect(triage()?.textContent).toContain('1 of 3');
+  await key('e');
+  expect(triage()?.textContent).toContain('2 of 3');
+  expect(triage()?.textContent).toContain('Review deployment notes');
+  const decided = triage()!.querySelector<HTMLElement>(
+    '[aria-label="Item 1 of 3: Done"]',
+  )!;
+  expect(decided.tabIndex).toBe(0);
+  await act(async () => decided.focus());
+  expect(
+    document.getElementById(decided.getAttribute('aria-describedby')!)
+      ?.textContent,
+  ).toBe(renamed);
+  await key('k');
+  expect(triage()?.textContent).toContain(renamed);
+  await key('m');
+  expect(triage()?.textContent).toContain('2 of 3');
+  await key('j');
+  expect(triage()?.textContent).toContain('3 of 3');
+  await key('j');
+  const tally = host.querySelector('section[aria-label="Triage tally"]');
+  expect(tally?.textContent).toContain('0 done · 1 muted · 2 not decided');
+  expect(tally?.querySelectorAll('button')).toHaveLength(1);
+  await key('Enter');
+  expect(document.activeElement).toBe(toggle());
+  expect(options()[0]?.textContent).toContain('New input arrived');
+  expect(selection()).toContain('Review deployment notes');
+  expect(host.textContent).not.toContain('Undo');
+});
+
+test('Undo after triage still restores an eligible list decision, never the triage decision', async () => {
+  const { native, fetch } = createSettingsFixture();
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick();
+  act(() => list().focus());
+  await press('ArrowDown');
+  await press('e');
+  expect(
+    options()
+      .map((option) => option.textContent)
+      .join(),
+  ).not.toContain('Approve launch checklist');
+  const toggle = host.querySelector<HTMLButtonElement>(
+    'button[aria-label="Triage"]',
+  )!;
+  await act(async () => toggle.click());
+  await press('m', toggle);
+  await press('Escape', toggle);
+  await act(async () => {
+    toggle.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'z',
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
+  const titles = options()
+    .map((option) => option.textContent)
+    .join();
+  expect(titles).toContain('Approve launch checklist');
+  expect(titles).not.toContain('Review deployment notes');
+});
+
+test('triage dispatch and its toolbar hint follow a confirmed rebinding', async () => {
+  const { native, fetch } = createSettingsFixture();
+  await fetch('http://127.0.0.1:43128/v1/config/ui/shortcuts', {
+    method: 'PUT',
+    body: JSON.stringify({
+      value: { triage: [[{ key: 'g', modifiers: [] }]] },
+    }),
+  });
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick();
+  const toggle = host.querySelector<HTMLButtonElement>(
+    'button[aria-label="Triage"]',
+  )!;
+  expect(toggle.getAttribute('aria-keyshortcuts')).toBe('G');
+  act(() => list().focus());
+  await press('t');
+  expect(toggle.getAttribute('aria-pressed')).toBe('false');
+  await press('g');
+  expect(toggle.getAttribute('aria-pressed')).toBe('true');
+});
+
+test('a withdrawn off-view decision leaves the triage rail and tally', async () => {
+  const { native, fetch, viewFixture } = createSettingsFixture();
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick();
+  const toggle = host.querySelector<HTMLButtonElement>(
+    'button[aria-label="Triage"]',
+  )!;
+  await act(async () => toggle.click());
+  await press('e', toggle);
+  expect(host.textContent).toContain('2 of 3');
+  await act(async () => viewFixture.withdraw(0));
+  expect(host.textContent).toContain('1 of 2');
+  await press('e', toggle);
+  await press('e', toggle);
+  expect(
+    host.querySelector('section[aria-label="Triage tally"]')?.textContent,
+  ).toContain('To do is clear2 done · 0 muted');
+  await press('Escape', document.activeElement as HTMLElement);
+  expect(document.activeElement).toBe(
+    host.querySelector('button[aria-label="Triage"]'),
+  );
+});
+
+test('Catch up triage ignores quick passes and keeps a post-dwell row reachable', async () => {
+  const { native, fetch, viewFixture } = createSettingsFixture();
+  viewFixture.watch(1);
+  root = createRoot(host);
+  await act(async () =>
+    root!.render(
+      <App initialViewId="local-catch-up" native={native} fetch={fetch} />,
+    ),
+  );
+  await tick();
+  const toggle = host.querySelector<HTMLButtonElement>(
+    'button[aria-label="Triage"]',
+  )!;
+  await act(async () => toggle.click());
+  expect(host.textContent).toContain('1 of 2');
+  await press('j', toggle);
+  expect(viewFixture.opened(1)).toBe(false);
+  await press('k', toggle);
+  await tick(1500);
+  expect(viewFixture.opened(1)).toBe(true);
+  await press('j', toggle);
+  expect(host.textContent).toContain('2 of 2');
+  expect(
+    host.querySelector('[aria-label="Item 1 of 2: Undecided"]'),
+  ).not.toBeNull();
+  await press('k', toggle);
+  expect(host.textContent).toContain('Review deployment notes');
+  await press('Escape', document.activeElement as HTMLElement);
+  expect(heading().textContent).toBe('Catch up');
+  expect(options()).toHaveLength(1);
+  expect(options()[0]?.textContent).toContain('Read rollout digest');
+});
+
+test('pinning a view updates the sidebar without removing collection chips', async () => {
+  const { native, fetch } = createSettingsFixture();
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick();
+  const sidebar = () => host.querySelector('nav[aria-label="Views"]')!;
+  await act(async () =>
+    [...sidebar().querySelectorAll('button')]
+      .find((button) =>
+        button.textContent?.includes('Browse all conversations'),
+      )!
+      .click(),
+  );
+  await tick();
+  const chips = () =>
+    host.querySelector('nav[aria-label="Conversation views"]')!;
+  const catchUpChip = () =>
+    [...chips().querySelectorAll('button')].find((button) =>
+      button.textContent?.startsWith('Catch up'),
+    )!;
+  await act(async () => catchUpChip().click());
+  await tick();
+  await act(async () =>
+    host
+      .querySelector<HTMLButtonElement>('button[aria-label="View settings"]')!
+      .click(),
+  );
+  const pin = () =>
+    document.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="Pin to sidebar"]',
+    )!;
+  await act(async () => pin().click());
+  expect(pin().getAttribute('aria-checked')).toBe('true');
+  expect(sidebar().textContent).toContain('PinnedCatch up1');
+  expect(catchUpChip()).toBeDefined();
+});
+
 test('the Settings browser fixture connects through the real client and loads each editable section', async () => {
   const failedOnce = new Set<string>();
   const { native, fetch, openNativeSettings } = createSettingsFixture(

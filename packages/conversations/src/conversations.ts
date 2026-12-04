@@ -71,7 +71,12 @@ import {
 } from './visibility/replay.js';
 import { GeneratedJobs, type GeneratedOptions } from './generated/jobs.js';
 import { generatedProjection } from './generated/projection.js';
-import { currentConversationHistoryImport as importing } from './visibility/read-port.js';
+import {
+  currentConversationBinding,
+  currentConversationHistoryImport as importing,
+  currentConversationMessages,
+  currentConversationRow,
+} from './visibility/read-port.js';
 
 export interface ConversationScope {
   readonly address: string;
@@ -697,28 +702,34 @@ export class Conversations {
     return row.members.map((id) => indexed.get(id)!);
   }
 
-  #resolve(
+  /**
+   * A grouped view needs committed rule values even before its preview has
+   * been opened. This projects one currently readable placement; it does not
+   * resolve historical addresses or trigger a scan of the conversation index.
+   */
+  materializeViewRules(tx: DatabaseTransaction, address: string): boolean {
+    const binding = currentConversationBinding(tx.db);
+    const placement =
+      binding && currentConversationRow(tx.db, binding, address);
+    if (!binding || !placement) return false;
+    const visible = currentConversationMessages(tx.db, binding, address);
+    if (!visible.some((message) => !message.deleted)) return false;
+    const row: Row = {
+      id: address,
+      born: placement.born,
+      members: visible.map(({ id }) => id),
+      explanations: placement.explanations,
+    };
+    this.#publishRules(tx, row, this.#messages(tx, row), binding.viewer);
+    return true;
+  }
+
+  #publishRules(
     tx: DatabaseTransaction,
-    address: string,
+    row: Row,
+    messages: StoredMessage[],
     viewer: string,
-    generated = false,
-    lifecycle = false,
-    asks = false,
   ) {
-    const rows = this.#current(tx, viewer);
-    const found = destinations(tx.db, address, viewer, rows);
-    if (!found.length) return { kind: 'not_found' } as const;
-    if (found.length > 1) {
-      const choices = found
-        .map((row) => summary(row.id, this.#messages(tx, row)))
-        .sort(
-          (a, b) =>
-            a.startedAt - b.startedAt || compareKey(a.address, b.address),
-        );
-      return { kind: 'choices', choices } as const;
-    }
-    const row = found[0]!;
-    const messages = this.#messages(tx, row);
     // Track the entire shared lineage's potential proof dependencies in the
     // private index, including proofs not currently eligible for the viewer.
     const ids = tx.db
@@ -760,13 +771,32 @@ export class Conversations {
             );
         }
       }
-    const properties = this.#projection.publish(
-      tx,
-      row,
-      messages,
-      viewer,
-      dependencies,
-    );
+    return this.#projection.publish(tx, row, messages, viewer, dependencies);
+  }
+
+  #resolve(
+    tx: DatabaseTransaction,
+    address: string,
+    viewer: string,
+    generated = false,
+    lifecycle = false,
+    asks = false,
+  ) {
+    const rows = this.#current(tx, viewer);
+    const found = destinations(tx.db, address, viewer, rows);
+    if (!found.length) return { kind: 'not_found' } as const;
+    if (found.length > 1) {
+      const choices = found
+        .map((row) => summary(row.id, this.#messages(tx, row)))
+        .sort(
+          (a, b) =>
+            a.startedAt - b.startedAt || compareKey(a.address, b.address),
+        );
+      return { kind: 'choices', choices } as const;
+    }
+    const row = found[0]!;
+    const messages = this.#messages(tx, row);
+    const properties = this.#publishRules(tx, row, messages, viewer);
     const links = visibleLinks(tx, row, rows, viewer, this.properties);
     const mergeExplanations = row.explanations.map((bundle) => ({
       support: bundle.flatMap((input) => {

@@ -1,5 +1,6 @@
 import { viewDefinition } from '@accomplice/contract';
 import { operationsFor, valueSchema } from '@accomplice/properties';
+import { canGroup } from './grouping.js';
 import type { Catalog } from './catalog.js';
 
 export const definitionSchema = (kinds: ReadonlyMap<string, Catalog>) =>
@@ -28,8 +29,7 @@ export const definitionSchema = (kinds: ReadonlyMap<string, Catalog>) =>
     }
     if (view.group) {
       const def = catalog.get(view.group);
-      if (!def || !operationsFor(def).group)
-        report(['group'], 'Property cannot group');
+      if (!def || !canGroup(def)) report(['group'], 'Property cannot group');
     }
     const conditions = view.filter?.conditions ?? [];
     checkUnique(

@@ -2,6 +2,13 @@ import { deriveTheme } from './tokens/derive.ts';
 import type { Palette } from './tokens/derive.ts';
 import { themeVariables } from './tokens/variables.ts';
 
+export {
+  RowGroup,
+  TriageViewTag,
+  TriagePanel,
+  TriageCompletion,
+  TriageActions,
+} from './components/triage.tsx';
 export { deriveTheme };
 export type { Palette, Theme } from './tokens/derive.ts';
 

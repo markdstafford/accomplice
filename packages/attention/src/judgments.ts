@@ -1576,7 +1576,8 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     }
     if (
       !settled &&
-      (setup || signals.asks !== null) &&
+      !setup &&
+      signals.asks !== null &&
       prior?.manifest?.semantic !== recipe
     )
       this.#modelQueue(

@@ -13,9 +13,9 @@ export const hostPackagingBlocker =
   'packaging is not yet proven safe on this host; CI covers it';
 
 export const groups = new Map([
-  ['static-unit', { ciJob: 'common', run: staticUnit }],
-  ['browser', { ciJob: 'common', run: browser }],
-  ['integration', { ciJob: 'common', run: integration }],
+  ['static-unit', { ciJob: 'static', run: staticUnit }],
+  ['browser', { ciJob: 'static', run: browser }],
+  ['integration', { ciJob: 'integration', run: integration }],
   ['native-mac', { ciJob: 'native', run: nativeMac }],
   ['packaging', { ciJob: 'native', run: packaging }],
 ]);
@@ -41,9 +41,25 @@ export function packageSelected(root, comparison) {
 }
 
 export function selection(root, comparison, rt) {
-  const commonFull =
-    comparison.full ||
-    (comparison.event && comparison.event !== 'pull_request');
+  const push = comparison.event === 'push';
+  const nightly = ['schedule', 'workflow_dispatch'].includes(comparison.event);
+  const commonFull = comparison.full || nightly;
+  let paths;
+  const changes = () =>
+    (paths ??= changedPaths(
+      root,
+      comparison.base,
+      comparison.head,
+      comparison.dirty,
+    ));
+  const docsOnly = () =>
+    !commonFull &&
+    changes().length > 0 &&
+    changes().every((path) =>
+      /^(?:(?:context-agent|context-human)\/.*|AGENTS|CLAUDE|README)\.md$/.test(
+        path,
+      ),
+    );
   const affected = () => [
     '--base=' + comparison.base,
     ...(comparison.dirty ? [] : ['--head=' + comparison.head]),
@@ -84,15 +100,22 @@ export function selection(root, comparison, rt) {
     return (commonTests ??= list(commonFull, 'test'));
   };
   function native() {
-    const nativeFull = Boolean(comparison.full);
-    const selectedService = Boolean(
+    if (push || docsOnly())
+      return { service: false, rust: false, nativeFull: false };
+    const nativeFull = Boolean(commonFull);
+    const rust =
       nativeFull ||
-      (comparison.event && comparison.event !== 'pull_request') ||
-      tests().has(service),
-    );
-    if (!nativeFull) dependencies();
-    const rust = nativeFull || list(false, 'rust-check').has(mac);
-    return { service: selectedService, rust, nativeFull };
+      changes().some((path) =>
+        /^(?:apps\/mac\/(?:src-tauri\/|project\.json$)|tools\/(?:build-mac-bundle\.mjs$|generate-local-service-settings\.mjs$|local-service-settings\.json$)|\.github\/workflows\/ci\.yml$|\.node-version$|\.npmrc$|nx\.json$|package\.json$|pnpm-(?:lock|workspace)\.yaml$)/.test(
+          path,
+        ),
+      );
+    return {
+      service: nativeFull || tests().has(service),
+      rust,
+      nativeFull,
+      nightly,
+    };
   }
 
   function group(name) {
@@ -102,6 +125,7 @@ export function selection(root, comparison, rt) {
       case 'static-unit':
         return { selected: true };
       case 'browser':
+        if (push || docsOnly()) return { selected: false };
         if (commonFull) return { selected: true, ui: true, mac: true };
         return {
           selected: tests().has(ui) || tests().has(mac),
@@ -109,6 +133,7 @@ export function selection(root, comparison, rt) {
           mac: tests().has(mac),
         };
       case 'integration':
+        if (push || docsOnly()) return { selected: false };
         if (commonFull) return { selected: true, service: true };
         return {
           selected: [...tests()].some((project) => project !== mac),
@@ -128,7 +153,6 @@ export function selection(root, comparison, rt) {
     dependencies,
     boundaryFallback: () => !commonFull && !tests().has(boundary),
     common: () => (commonFull ? ['run-many'] : ['affected', ...affected()]),
-    affected,
   };
 }
 
@@ -193,16 +217,23 @@ async function integration({ rt, select, plan, setup }) {
   if (plan.service) await rt.loopback();
   select.dependencies();
   if (!setup)
-    rt.nx('Common integration tests', [
-      ...select.common(),
-      '-t',
-      'test',
-      '-c',
-      'integration',
-      '--parallel=1',
-      '--skip-nx-cache',
-      '--exclude=' + mac,
-    ]);
+    rt.nx(
+      'Common integration tests' +
+        (plan.shard ? ' (shard ' + plan.shard + ')' : ''),
+      [
+        ...select.common(),
+        '-t',
+        'test',
+        '-c',
+        'integration',
+        '--parallel=1',
+        '--skip-nx-cache',
+        '--exclude=' + mac,
+      ],
+      plan.shard
+        ? { extraEnv: { ACCOMPLICE_VERIFY_SHARD: plan.shard } }
+        : undefined,
+    );
 }
 
 function macPrerequisites(rt, arm64 = false) {
@@ -242,23 +273,37 @@ async function nativeMac({ rt, select, plan, setup }) {
       ]);
     await part(async () => {
       await rt.loopback();
-      if (!setup)
-        rt.nx('Native service integration', [
+      if (setup) return;
+      // Linux exercises the whole common suite. On a Mac PR or candidate,
+      // exercise native startup and secret-store integration without rebuilding
+      // the service just built for the unit tests above.
+      if (!plan.nativeFull)
+        rt.nx('Native service smoke', [
           'run',
-          service + ':test:integration',
+          service + ':test-native-smoke',
           '--parallel=1',
-          '--skip-nx-cache',
         ]);
+      else
+        rt.nx(
+          'Full native service integration',
+          [
+            'run',
+            service + ':test:integration',
+            '--parallel=1',
+            '--skip-nx-cache',
+          ],
+          plan.nightly
+            ? { extraEnv: { ACCOMPLICE_VERIFY_IMPORT_BUDGET: '1' } }
+            : undefined,
+        );
     });
   }
   if (plan.rust && !setup) {
     rt.cargoDependencies(rustBin);
-    rt.nx(
-      'Build web assets and run locked Rust checks',
-      plan.nativeFull
-        ? ['run', mac + ':rust-check']
-        : ['affected', ...select.affected(), '-t', 'rust-check'],
-    );
+    rt.nx('Build web assets and run locked Rust checks', [
+      'run',
+      mac + ':rust-check',
+    ]);
   }
   if (blockers.length) throw new Blocked(blockers.join('; '));
 }

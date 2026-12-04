@@ -24,7 +24,7 @@
 - `slack.backfillDays` is the `backfillDays` key of namespace `slack`. New runs default to 30;
   changing the setting does not mutate an existing run. The history import does not set Live
   coverage or expose an originals route.
-- The emitted-service process-kill and worker integration in `apps/service/src/sources/sources.int.test.ts` uses synthetic
+- The emitted-service process-kill and worker integration in `apps/service/src/sources/source-history-import.int.test.ts` uses synthetic
   data only. Its faster pacing is private to the fixture. A gap can be durable while history
   still shows Loading, so the restart and gap tests poll the specific source for Complete or
   Limited before checking final coverage and SQLite rows. Allow separate settling time for the

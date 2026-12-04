@@ -181,7 +181,8 @@ export class Rebuilds {
       const building = activeSpaces(tx.db).find(
         (space) => space.id === spaceId && space.status === 'building',
       );
-      if (building) return this.#tail(tx, building, row, jobId);
+      if (building && selectEmbeddingRevision(tx.db, spaceId))
+        return this.#tail(tx, building, row, jobId);
     }
     return false;
   }

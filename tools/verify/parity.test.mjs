@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { parse } from 'yaml';
 import { groups } from './groups.mjs';
@@ -7,21 +8,32 @@ import { groups } from './groups.mjs';
 const workflow = () => parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
 const runPrefix = 'node tools/verify/ci.mjs run ';
 const orchestration = {
-  common: new Map([
+  comparison: new Map([
     ['node tools/verify/ci-comparison.mjs fallback', 'fallback'],
     ['node tools/verify/ci-comparison.mjs publish', 'comparison'],
   ]),
+  static: new Map(),
+  integration: new Map(),
   native: new Map([
     ['node tools/verify/ci.mjs native-plan', 'select'],
     ['node tools/verify/ci.mjs prepare packaging', undefined],
   ]),
 };
 const actions = {
-  common: [
+  comparison: [
+    'actions/checkout@v4',
+    'actions/setup-node@v4',
+    'nrwl/nx-set-shas@v4',
+  ],
+  static: [
     'actions/checkout@v4',
     'pnpm/action-setup@v4',
     'actions/setup-node@v4',
-    'nrwl/nx-set-shas@v4',
+  ],
+  integration: [
+    'actions/checkout@v4',
+    'pnpm/action-setup@v4',
+    'actions/setup-node@v4',
   ],
   native: [
     'actions/checkout@v4',
@@ -39,9 +51,44 @@ const cachePaths = [
 ];
 
 function checkWorkflow({ jobs }) {
-  assert.deepEqual(Object.keys(jobs).sort(), ['common', 'native']);
+  assert.deepEqual(Object.keys(jobs).sort(), [
+    'common',
+    'comparison',
+    'integration',
+    'native',
+    'static',
+  ]);
+  assert.equal(jobs.common.name, 'Common checks');
+  assert.deepEqual(jobs.common.needs, ['comparison', 'static', 'integration']);
+  assert.equal(jobs.common.if, 'always()');
+  assert.equal(jobs.common.steps.length, 1);
+  assert.deepEqual(jobs.integration.strategy, {
+    'fail-fast': false,
+    matrix: { shard: ['1/4', '2/4', '3/4', '4/4'] },
+  });
+  assert.equal(
+    jobs.integration.env.VERIFY_INTEGRATION_SHARD,
+    '${{ matrix.shard }}',
+  );
+  for (const name of ['static', 'integration', 'native']) {
+    assert.equal(jobs[name].needs, 'comparison');
+    assert.ok(jobs[name]['timeout-minutes']);
+    for (const [key, value] of Object.entries({
+      VERIFY_HEAD: 'head',
+      VERIFY_MODE: 'mode',
+      VERIFY_NX_BASE: 'base',
+      VERIFY_PACKAGE_BASE: 'package_base',
+    }))
+      assert.equal(
+        jobs[name].env[key],
+        '${{ needs.comparison.outputs.' + value + ' }}',
+      );
+  }
+  assert.equal(jobs.integration.if, "github.event_name != 'push'");
+  assert.equal(jobs.native.if, "github.event_name != 'push'");
   const seen = [];
-  for (const [job, definition] of Object.entries(jobs)) {
+  for (const job of Object.keys(orchestration)) {
+    const definition = jobs[job];
     assert.equal(definition.uses, undefined);
     const actionUses = [];
     const orchestrationSeen = [];
@@ -98,6 +145,38 @@ test('CI dispatches every registered group exactly once, on its intended runner'
   checkWorkflow(workflow());
 });
 
+test('Vitest discovers each emitted service file in exactly one CI shard', () => {
+  const files = (shard) => {
+    const run = spawnSync(
+      process.execPath,
+      [
+        '../../node_modules/vitest/vitest.mjs',
+        'list',
+        '--config',
+        '../../vitest.config.ts',
+        '--project=integration',
+        '--filesOnly',
+        '--json',
+      ],
+      {
+        cwd: 'apps/service',
+        env: { ...process.env, ACCOMPLICE_VERIFY_SHARD: shard },
+        encoding: 'utf8',
+      },
+    );
+    assert.equal(run.status, 0, run.stderr);
+    return JSON.parse(run.stdout).map(({ file }) => file);
+  };
+  const full = files('');
+  assert.ok(
+    full.some((file) => file.endsWith('source-history-import.int.test.ts')),
+  );
+  assert.deepEqual(
+    workflow().jobs.integration.strategy.matrix.shard.flatMap(files).sort(),
+    full.sort(),
+  );
+});
+
 test('the workflow check rejects missing, extra, duplicate, misplaced and inline validations', () => {
   const edit = [
     (c, n) => c.pop(),
@@ -105,12 +184,40 @@ test('the workflow check rejects missing, extra, duplicate, misplaced and inline
     (c, n) => c.push(c.at(-1)),
     (c, n) => n.push(c.pop()),
     (c, n) => c.push({ run: 'pnpm test' }),
-    (c, n) => (c.find((step) => step.id === 'fallback').run += '\npnpm test'),
+    (c, n, comparison) =>
+      (comparison.find((step) => step.id === 'fallback').run += '\npnpm test'),
     (c, n) => (n.find((step) => step.uses === 'actions/cache@v4').if = 'true'),
   ];
   for (const mutate of edit) {
     const config = workflow();
-    mutate(config.jobs.common.steps, config.jobs.native.steps);
+    mutate(
+      config.jobs.static.steps,
+      config.jobs.native.steps,
+      config.jobs.comparison.steps,
+    );
     assert.throws(() => checkWorkflow(config));
+  }
+});
+
+test('the required check cannot pass with a failed, cancelled, or accidentally skipped shard', () => {
+  const [gate] = workflow().jobs.common.steps;
+  for (const [event, comparison, staticResult, integration, pass] of [
+    ['pull_request', 'success', 'success', 'success', true],
+    ['pull_request', 'success', 'success', 'failure', false],
+    ['pull_request', 'success', 'success', 'cancelled', false],
+    ['pull_request', 'success', 'success', 'skipped', false],
+    ['push', 'success', 'success', 'skipped', true],
+    ['push', 'success', 'failure', 'skipped', false],
+    ['push', 'failure', 'skipped', 'skipped', false],
+  ]) {
+    const run = spawnSync('/bin/bash', ['-c', gate.run], {
+      env: {
+        GITHUB_EVENT_NAME: event,
+        COMPARISON: comparison,
+        STATIC: staticResult,
+        INTEGRATION: integration,
+      },
+    });
+    assert.equal(run.status === 0, pass);
   }
 });

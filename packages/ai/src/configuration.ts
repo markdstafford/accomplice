@@ -35,6 +35,7 @@ import {
 import { blockedRoute, deriveReadiness, localValidators } from './readiness.js';
 import { validateOperation } from './models.js';
 import { tasks, type Task } from './tasks.js';
+import { isPendingModel } from './defaults.js';
 
 export type AiReader = Pick<BetterSQLite3Database, 'select'>;
 export type AiWriter = Omit<BetterSQLite3Database, 'transaction'>;
@@ -331,6 +332,38 @@ export function readConfiguration(db: AiReader, read: Read): unknown {
     }
   }
 }
+/** Is the remote model configured? Temporary provider failures still queue
+ * work for the configured route. Dispatch always rechecks full readiness. */
+export function modelConfigured(
+  db: AiReader,
+  task: Exclude<Task, 'embedding'>,
+) {
+  const route = db
+    .select({
+      model: aiProfileRevisions.model,
+      loopback: aiEndpoints.allowInsecureLoopback,
+      keyPresent: aiCredentials.keyPresent,
+      credentialStatus: aiCredentials.status,
+    })
+    .from(aiRoutes)
+    .innerJoin(aiProfiles, eq(aiRoutes.profileId, aiProfiles.id))
+    .innerJoin(
+      aiProfileRevisions,
+      eq(aiProfiles.currentRevisionId, aiProfileRevisions.id),
+    )
+    .innerJoin(aiEndpoints, eq(aiProfileRevisions.endpointId, aiEndpoints.id))
+    .leftJoin(aiCredentials, eq(aiEndpoints.credentialId, aiCredentials.id))
+    .where(eq(aiRoutes.task, task))
+    .get();
+  return (
+    !!route &&
+    !isPendingModel(route.model) &&
+    (route.loopback ||
+      route.keyPresent === true ||
+      route.credentialStatus === 'invalid')
+  );
+}
+
 export function resolveTask(db: AiReader, task: Task) {
   const state = snapshot(db),
     route = routeFor(state, task);

@@ -121,6 +121,7 @@ type Guards = DomainGuards & {
 };
 export interface AttentionOptions extends InputsPort {
   now?: () => number;
+  modelConfigured?(tx: DatabaseTransaction): boolean;
   prepareProjection(tx: DatabaseTransaction, viewer: string): boolean;
   generate<T>(
     job: JobContext,
@@ -291,8 +292,10 @@ export class Attention {
     this.seed(tx);
   }
 
-  seed(tx: DatabaseTransaction) {
-    if (!this.jobs.hasObligation(tx, seedKey))
+  seed(tx: DatabaseTransaction, restart = false) {
+    if (this.options.modelConfigured?.(tx) === false) return;
+    if (restart) this.jobs.retireUnclaimed(tx, seedKey, true);
+    if (restart || !this.jobs.hasObligation(tx, seedKey))
       this.jobs.enqueue(tx, {
         type: seed,
         key: seedKey,
@@ -323,6 +326,7 @@ export class Attention {
   }
 
   #refresh(tx: DatabaseTransaction, address: string, force = false) {
+    if (this.options.modelConfigured?.(tx) === false) return;
     const request = work(generate, address);
     if (force) this.jobs.retireUnclaimed(tx, request.key, true);
     if (force || !this.jobs.hasObligation(tx, request.key))
@@ -593,12 +597,7 @@ export class Attention {
     if (deferRefresh && touched.size) {
       // Replay can surface a whole imported suffix at once. Start the cursor
       // over rather than fan out per-row work in the projection transaction.
-      this.jobs.retireUnclaimed(tx, seedKey, true);
-      this.jobs.enqueue(tx, {
-        type: seed,
-        key: seedKey,
-        payload: { after: '' },
-      });
+      this.seed(tx, true);
     }
 
     const triggers = new Map<

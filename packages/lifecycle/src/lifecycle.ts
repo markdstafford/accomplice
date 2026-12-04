@@ -60,6 +60,7 @@ export interface LifecycleOptions extends OutcomeGenerator {
   priority(): number;
   author: AuthorLookup;
   generatedOutcome?: boolean;
+  modelConfigured?(tx: DatabaseTransaction): boolean;
   prepareProjection(tx: DatabaseTransaction, viewer: string): boolean;
   reconsider(tx: DatabaseTransaction, messageId: string): void;
   fetchOriginal: ExactOriginals;
@@ -261,8 +262,8 @@ export class Lifecycle implements ConversationProjectionObserver {
     );
   }
 
-  seed(tx: DatabaseTransaction) {
-    if (!this.jobs.hasObligation(tx, seedKey))
+  seed(tx: DatabaseTransaction, restart = false) {
+    if (restart || !this.jobs.hasObligation(tx, seedKey))
       this.jobs.enqueue(tx, {
         type: seed,
         key: seedKey,
@@ -366,6 +367,7 @@ export class Lifecycle implements ConversationProjectionObserver {
   }
 
   #enqueue(tx: DatabaseTransaction, address: string) {
+    if (this.options.modelConfigured?.(tx) === false) return;
     this.jobs.retireUnclaimed(tx, work(refresh, address).key, true);
     this.jobs.enqueue(tx, {
       ...work(refresh, address),

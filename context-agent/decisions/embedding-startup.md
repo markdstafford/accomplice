@@ -9,7 +9,10 @@ superseded_by: null
 
 **Rationale:**
 - Core recovery needs to recognize durable embedding jobs without loading native code or inspecting model bytes.
-- Pre-start embedding claims park until the first embedding reconciliation turn. Core jobs and committed snapshots do not wait for a model.
+- Recovered pre-start claims park until the first embedding reconciliation turn. Do not
+  create new per-input jobs for unavailable building spaces; the input log and snapshot
+  drive their catch-up. A serving space keeps durable work when its model is temporarily
+  unavailable, because it no longer has a rebuild cursor.
 - Plan wakeup work in a read scope before taking the writer permit. An unrelated commit cannot advance coverage in an empty, unavailable build; replay it at the readiness wake under the same promotion fence.
 
 **Constraints:** Core migrations, including the pinned default revision, and job compatibility and lease recovery still precede readiness. Load sqlite-vec on its owning connection. Preserve the elapsed snapshot budget and fail closed on publication faults.

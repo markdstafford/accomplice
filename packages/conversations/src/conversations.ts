@@ -258,6 +258,10 @@ export class Conversations {
     records.onProjectionChange((tx, change) => this.#change(tx, change));
   }
 
+  seedGenerated(tx: DatabaseTransaction) {
+    this.#generated?.seed(tx, true);
+  }
+
   initialize(): void {
     this.#maintenance.initialize();
   }

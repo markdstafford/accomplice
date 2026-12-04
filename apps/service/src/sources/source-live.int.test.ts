@@ -1,0 +1,520 @@
+import { isDeepStrictEqual } from 'node:util';
+import Sqlite from 'better-sqlite3';
+import { slackTime } from '@accomplice/source-slack';
+import { expect, test, vi } from 'vitest';
+import { waitFor } from '../wait-for.test-support.js';
+import {
+  pair,
+  syntheticHistory,
+  fixture,
+  tokens,
+  connected,
+  cleanups,
+  query,
+  liveTestTimeoutMs,
+  settle,
+  until,
+  acked,
+  waitForHistory,
+} from './sources.test-support.js';
+
+test(
+  'live wire acks committed intake while history loads and scopes an unknown DM check',
+  async () => {
+    const f = await fixture(true);
+    const workspace = syntheticHistory();
+    f.slack.history.workspace = workspace;
+    let releaseHistory!: () => void;
+    let releaseMembers!: () => void;
+    const history = new Promise<void>((resolve) => {
+      releaseHistory = resolve;
+    });
+    const members = new Promise<void>((resolve) => {
+      releaseMembers = resolve;
+    });
+    let holdMembers = false;
+    cleanups.push(async () => {
+      releaseHistory();
+      releaseMembers();
+    });
+    const client = await f.restart({
+      live: true,
+      history: true,
+      conversations: true,
+      afterRead: async (request, _slot, signal) => {
+        if (
+          request.method === 'conversations.history' ||
+          (holdMembers && request.method === 'users.conversations')
+        ) {
+          const cancel = new Promise<void>((resolve) =>
+            signal.addEventListener('abort', () => resolve(), { once: true }),
+          );
+          await Promise.race([
+            cancel,
+            request.method === 'conversations.history' ? history : members,
+          ]);
+        }
+      },
+    });
+    const saved = connected((await client.request(tokens, 'POST', pair)).body);
+    await until('the live socket', () => client.wire.sockets.length === 1);
+    const socket = client.wire.sockets[0]!;
+    socket.hello();
+    const initial = await waitFor(async () => {
+      const health = (await client.list())[0]!.health;
+      if (
+        health.live.status === 'current' &&
+        health.history.status === 'loading' &&
+        health.history.total === 12
+      )
+        return health.live;
+    }, settle('live current while history loads'));
+    const ts = slackTime(Date.now());
+    const rootTs = slackTime(Date.now() - 30_000);
+    const message = {
+      type: 'message',
+      channel: 'C0',
+      ts,
+      thread_ts: rootTs,
+      text: 'Invented live message',
+    };
+    socket.deliver('env1', 'EvLive', message);
+    await acked(socket, 'env1');
+    const [placed] = query<{ id: string; time: number }>(
+      f.filename,
+      `
+      SELECT m.id, c.committed_at AS time FROM source_messages m
+        JOIN conversation_membership cm ON cm.message_id=m.id
+        JOIN conversation_history_members hm ON hm.message_id=m.id
+        JOIN conversation_history h ON h.sequence=hm.sequence
+        JOIN change_log c ON c.subject_id=h.id AND c.kind='conversation.membership.changed'
+        JOIN conversation_units u ON u.id=cm.unit_id AND u.kind='thread' AND u.structural_key=?
+      WHERE m.identifier=? AND hm.before_conversation IS NULL
+    `,
+      'C0/' + rootTs,
+      'C0/' + ts,
+    );
+    expect(placed).toBeDefined();
+    const address = await client.database.conversationFixture({
+      kind: 'address',
+      messageId: placed!.id,
+    });
+    expect(typeof address).toBe('string');
+    const path = '/v1/conversations/' + address;
+    expect(await client.request(path)).toMatchObject({
+      status: 200,
+      body: { kind: 'row', row: { address, visibleMessageIds: [placed!.id] } },
+    });
+    expect(Date.now() - placed!.time).toBeLessThan(1000);
+    expect(
+      await client.request(path, 'GET', undefined, '', false),
+    ).toMatchObject({ status: 401 });
+    expect(await client.request(path + '?viewer=UOTHER')).toMatchObject({
+      status: 400,
+    });
+    expect(await client.request('/v1/conversations/a%20b')).toMatchObject({
+      status: 400,
+    });
+    expect(await client.request('/v1/conversations/missing')).toEqual({
+      status: 404,
+      body: { kind: 'not_found' },
+    });
+    const log = () =>
+      query(
+        f.filename,
+        `SELECT c.kind FROM change_log c JOIN source_messages m ON c.subject_id=m.id WHERE m.identifier=? AND c.kind LIKE 'source-message.%'`,
+        'C0/' + ts,
+      );
+    expect(log()).toEqual([{ kind: 'source-message.new' }]);
+    socket.deliver('env2', 'EvLive', message);
+    await acked(socket, 'env2');
+    expect(log()).toHaveLength(1);
+
+    holdMembers = true;
+    workspace.places.unshift({ ...workspace.places[2]!, id: 'DNEW' });
+    const dm = { ...message, channel: 'DNEW', text: 'Invented direct message' };
+    socket.deliver('env3', 'EvNewDM', dm);
+    await until('the unknown DM check to be pending', async () => {
+      const health = (await client.list())[0]!.health;
+      return (
+        health.conversationCheckPending === true &&
+        isDeepStrictEqual(health.live, initial)
+      );
+    });
+    expect(socket.acks).not.toContain('env3');
+    expect(
+      query(
+        f.filename,
+        'SELECT id FROM source_messages WHERE place_id=?',
+        'DNEW',
+      ),
+    ).toHaveLength(0);
+    socket.deliver('env4', 'EvSecond', {
+      ...message,
+      ts: slackTime(Date.now()),
+    });
+    await acked(socket, 'env4');
+    releaseMembers();
+    await acked(socket, 'env3');
+    expect(
+      query(
+        f.filename,
+        'SELECT id FROM source_messages WHERE place_id=?',
+        'DNEW',
+      ),
+    ).toHaveLength(1);
+    expect((await client.list())[0]!.health).toMatchObject({ live: initial });
+    expect(
+      (await client.list())[0]!.health.conversationCheckPending,
+    ).toBeUndefined();
+
+    socket.refresh();
+    await until(
+      'the replacement socket',
+      () => client.wire.sockets.length === 2,
+    );
+    const replacement = client.wire.sockets[1]!;
+    expect(socket.readyState).toBe(1);
+    replacement.hello();
+    await until(
+      'the superseded socket to close',
+      () => socket.readyState === 3,
+    );
+    expect((await client.list())[0]!.health).toMatchObject({ live: initial });
+    expect(
+      query(
+        f.filename,
+        'SELECT source_id FROM slack_event_receipt WHERE event_id=?',
+        'EvLive',
+      ),
+    ).toEqual([{ source_id: saved.id }]);
+    releaseHistory();
+  },
+  liveTestTimeoutMs,
+);
+
+test.each([false, true])(
+  'restart checks access before recovering an hour (omit older search hit: %s)',
+  async (omitHit) => {
+    const f = await fixture(true);
+    const workspace = syntheticHistory();
+    workspace.places.splice(2);
+    const now = Date.now();
+    const interrupted = now - 60 * 60_000;
+    const edit = slackTime(interrupted + 60_000);
+    const deleted = slackTime(interrupted + 70_000);
+    const oldRoot = slackTime(interrupted - 60 * 86_400_000);
+    const newReply = slackTime(interrupted + 90_000);
+    const missed = slackTime(interrupted + 120_000);
+    workspace.messages.set('C0', [
+      { ts: deleted, text: 'Will be deleted' },
+      { ts: edit, text: 'Will be edited' },
+    ]);
+    workspace.messages.set('G1', [
+      { ts: edit, text: 'Previously visible private content' },
+    ]);
+    f.slack.history.workspace = workspace;
+    const first = await f.restart({ history: true, live: true });
+    const saved = connected((await first.request(tokens, 'POST', pair)).body);
+    await until('the first live socket', () => first.wire.sockets.length === 1);
+    first.wire.sockets[0]!.hello();
+    await until(
+      'the first import of both places',
+      () =>
+        query(
+          f.filename,
+          'SELECT text FROM source_messages WHERE place_id IN (?,?)',
+          'C0',
+          'G1',
+        ).length === 3,
+    );
+    const privateId = query<{ id: string }>(
+      f.filename,
+      'SELECT id FROM source_messages WHERE place_id=?',
+      'G1',
+    )[0]!.id;
+    const publicId = query<{ id: string }>(
+      f.filename,
+      'SELECT id FROM source_messages WHERE identifier=?',
+      'C0/' + edit,
+    )[0]!.id;
+    await first.stop();
+    // Simulate an hour of sleep from the persisted checkpoint, without changing the host clock.
+    const sqlite = new Sqlite(f.filename);
+    sqlite
+      .prepare('UPDATE slack_live_state SET confirmed_ms=?,gap_start_ms=NULL')
+      .run(interrupted);
+    sqlite.close();
+    workspace.places.splice(1, 1, { ...workspace.places[0]!, id: 'CGAIN' });
+    workspace.messages.set('C0', [
+      { ts: missed, text: 'Missed message' },
+      { ts: edit, text: 'Edited while asleep', edited: { ts: missed } },
+    ]);
+    workspace.messages.set('CGAIN', []);
+    workspace.threads.set('C0/' + oldRoot, [
+      { ts: oldRoot, text: 'Root from two months ago', reply_count: 2 },
+      {
+        ts: slackTime(interrupted - 59 * 86_400_000),
+        thread_ts: oldRoot,
+        text: 'Earlier reply',
+      },
+      { ts: newReply, thread_ts: oldRoot, text: 'Search-only reply' },
+    ]);
+    f.slack.history.search = omitHit
+      ? []
+      : [
+          {
+            channel: { id: 'C0' },
+            ts: newReply,
+            thread_ts: oldRoot,
+            text: 'Do not use this snippet',
+          },
+          { channel: { id: 'G1' }, ts: newReply, thread_ts: oldRoot },
+          { channel: { id: 'C0' }, ts: newReply, thread_ts: oldRoot },
+        ];
+    let allow!: () => void;
+    const membership = new Promise<void>((resolve) => {
+      allow = resolve;
+    });
+    const second = await f.restart({
+      history: true,
+      live: true,
+      afterRead: async (request, _slot, signal) => {
+        if (request.method !== 'users.conversations') return;
+        await Promise.race([
+          membership,
+          new Promise<void>((resolve) =>
+            signal.addEventListener('abort', () => resolve(), { once: true }),
+          ),
+        ]);
+      },
+    });
+    await until(
+      'the restarted live socket',
+      () => second.wire.sockets.length === 1,
+    );
+    const openAt = Date.now();
+    second.wire.sockets[0]!.hello();
+    await until('the access check to hold the gap', async () => {
+      const health = (await second.list())[0]!.health;
+      return (
+        health.live.status === 'behind' &&
+        health.live.reason === 'catching up' &&
+        health.accessCheckPending === true
+      );
+    });
+    expect(
+      await second.database.fetchSlackOriginals({
+        messageIds: [publicId, privateId],
+      }),
+    ).toMatchObject({
+      originals: [
+        { status: 'unavailable', id: publicId },
+        { status: 'unavailable', id: privateId },
+      ],
+    });
+    allow();
+    const live = await waitFor(async () => {
+      const row = (await second.list()).find(
+        (source) => source.id === saved.id,
+      )!;
+      if (row.health.live.status === 'current') return row.health;
+    }, settle('live to be current after recovery'));
+    expect(live.live).toMatchObject({ since: expect.any(Number) });
+    if (live.live.status === 'current')
+      expect(live.live.since - openAt).toBeLessThan(1000);
+    expect(live.accessCheckPending).toBeUndefined();
+    expect(live.coverageLimits).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          kind: 'older-thread-replies',
+          period: expect.objectContaining({ from: interrupted }),
+        }),
+        expect.objectContaining({ kind: 'gap-edits-deletions' }),
+      ]),
+    );
+    expect(
+      query(
+        f.filename,
+        'SELECT place,visible FROM source_place_access WHERE place IN (?,?) ORDER BY place',
+        'G1',
+        'CGAIN',
+      ),
+    ).toEqual([
+      { place: 'CGAIN', visible: 1 },
+      { place: 'G1', visible: 0 },
+    ]);
+    expect(
+      query(
+        f.filename,
+        'SELECT text,deleted FROM source_messages WHERE place_id=? AND timestamp=?',
+        'C0',
+        deleted,
+      ),
+    ).toEqual([{ text: null, deleted: 1 }]);
+    expect(
+      query(
+        f.filename,
+        'SELECT text FROM source_messages WHERE place_id=? AND timestamp IN (?,?) ORDER BY timestamp',
+        'C0',
+        edit,
+        missed,
+      ),
+    ).toEqual([{ text: 'Edited while asleep' }, { text: 'Missed message' }]);
+    expect(
+      query(
+        f.filename,
+        'SELECT text FROM source_messages WHERE place_id=? AND (timestamp=? OR parent_id=?) ORDER BY timestamp',
+        'C0',
+        oldRoot,
+        'C0/' + oldRoot,
+      ),
+    ).toEqual(
+      omitHit
+        ? []
+        : [
+            { text: 'Root from two months ago' },
+            { text: 'Earlier reply' },
+            { text: 'Search-only reply' },
+          ],
+    );
+    expect(
+      await second.database.fetchSlackOriginals({
+        messageIds: [publicId, privateId],
+      }),
+    ).toMatchObject({
+      originals: [
+        { status: 'recovered' },
+        { status: 'unavailable', id: privateId },
+      ],
+    });
+  },
+  liveTestTimeoutMs,
+);
+
+test(
+  'pre-commit rollback leaves no ack; post-commit lost ack retries only the receipt',
+  async () => {
+    const f = await fixture(true);
+    const workspace = syntheticHistory();
+    workspace.places.splice(1);
+    workspace.messages.set('C0', []);
+    f.slack.history.workspace = workspace;
+    const c = await f.restart({
+      live: true,
+      history: true,
+      liveFaults: true,
+      conversations: true,
+    });
+    const saved = connected((await c.request(tokens, 'POST', pair)).body);
+    const active = async (index: number) => {
+      await until(
+        `live socket ${index + 1}`,
+        () => c.wire.sockets.length > index,
+      );
+      const socket = c.wire.sockets[index]!;
+      socket.hello();
+      await until(
+        `live to be current on socket ${index + 1}`,
+        async () => (await c.list())[0]!.health.live.status === 'current',
+      );
+      return socket;
+    };
+    const first = await active(0);
+    await until('the first place access', () =>
+      isDeepStrictEqual(
+        query(f.filename, 'SELECT place FROM source_place_access'),
+        [{ place: 'C0' }],
+      ),
+    );
+    const ts = slackTime(Date.now());
+    const event = {
+      type: 'message',
+      channel: 'C0',
+      ts,
+      text: 'Atomic test message',
+    };
+    const effect = () =>
+      query(
+        f.filename,
+        'SELECT id FROM source_messages WHERE identifier=?',
+        'C0/' + ts,
+      );
+    const receipts = () =>
+      query(
+        f.filename,
+        'SELECT event_id FROM slack_event_receipt WHERE source_id=?',
+        saved.id,
+      );
+    await waitForHistory(c.list, saved.id);
+    const formation = () =>
+      query(
+        f.filename,
+        `
+      SELECT
+        (SELECT count(*) FROM conversation_membership) AS members,
+        (SELECT count(*) FROM conversation_history) AS history,
+        (SELECT count(*) FROM conversation_history_members) AS history_members,
+        (SELECT count(*) FROM change_log WHERE kind LIKE 'conversation.%') AS events,
+        (SELECT json_group_array(json_array(id, last_trigger_seq)) FROM
+          (SELECT id, last_trigger_seq FROM jobs WHERE type LIKE 'conversations.%' ORDER BY id)
+        ) AS triggers
+    `,
+      );
+    // Observe the rejected writer call before the coordinator commits the
+    // independent socket gap, which legitimately writes visibility and jobs.
+    let rolledBack: ReturnType<typeof formation> | undefined;
+    const live = c.database.slackLive.bind(c.database);
+    vi.spyOn(c.database, 'slackLive').mockImplementation(async (command) => {
+      try {
+        return await live(command);
+      } catch (error) {
+        if (command.kind === 'event' && command.event.eventId === 'EvCrash')
+          rolledBack = formation();
+        throw error;
+      }
+    });
+    try {
+      await c.database.setSlackTestFault('intake-commit', true);
+      const before = formation();
+      first.deliver('first', 'EvCrash', event);
+      await until(
+        'the failed intake to close its socket',
+        () => first.readyState === 3,
+      );
+      expect(first.acks).not.toContain('first');
+      expect(effect()).toHaveLength(0);
+      expect(receipts()).toEqual([]);
+      expect(rolledBack).toEqual(before);
+      await c.database.setSlackTestFault('intake-commit', false);
+      const second = await active(1);
+      second.loseNextAck = true;
+      expect(
+        second.retry('first', 'second', 'EvCrash', event, Date.now()),
+      ).toBe(true);
+      await until(
+        'the lost ack to close its socket',
+        () => second.readyState === 3,
+      );
+      expect(second.acks).not.toContain('second');
+      expect(effect()).toHaveLength(1);
+      expect(receipts()).toEqual([{ event_id: 'EvCrash' }]);
+      workspace.messages.set('C0', [{ ts, text: 'Atomic test message' }]);
+      const third = await active(2);
+      third.retry('second', 'third', 'EvCrash', event, Date.now());
+      await acked(third, 'third');
+      expect(effect()).toHaveLength(1);
+      expect(receipts()).toEqual([{ event_id: 'EvCrash' }]);
+      expect(
+        query(
+          f.filename,
+          `SELECT c.kind FROM change_log c JOIN source_messages m ON c.subject_id=m.id WHERE m.identifier=? AND c.kind='source-message.new'`,
+          'C0/' + ts,
+        ),
+      ).toHaveLength(1);
+    } finally {
+      await c.database.setSlackTestFault('intake-commit', false);
+    }
+  },
+  liveTestTimeoutMs,
+);

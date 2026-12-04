@@ -57,6 +57,42 @@ export function replay(file) {
     throw new Error('could not replay ' + file);
 }
 
+// The default Vitest reporter includes per-file times and suite totals.
+// Keep its original output; this is a convenience summary, not a test verdict.
+export function slowestTestFiles(output) {
+  return [
+    ...output
+      .replace(/\x1b\[[0-9;]*m/g, '')
+      .matchAll(
+        /^\s*[✓×❯]\s+\|(?:unit|integration)\|\s+([^\r\n]+?) \(\d+ tests?[^\r\n]*\)\s+(\d+(?:\.\d+)?)ms\s*$/gm,
+      ),
+  ]
+    .map(([, file, ms]) => ({ file, durationMs: Number(ms) }))
+    .sort((a, b) => b.durationMs - a.durationMs)
+    .slice(0, 10);
+}
+
+export function nxTaskTimes(profile) {
+  const targets = new Map();
+  for (const event of profile) {
+    const { ph, dur, args } = event;
+    const target = args?.target?.target;
+    if (
+      ph !== 'X' ||
+      typeof target !== 'string' ||
+      typeof args?.status !== 'string' ||
+      !Number.isFinite(dur) ||
+      dur < 0
+    )
+      continue;
+    const total = targets.get(target) ?? { target, durationMs: 0, cached: 0 };
+    if (args.status.includes('cache')) total.cached++;
+    else total.durationMs += Math.round(dur / 1000);
+    targets.set(target, total);
+  }
+  return [...targets.values()];
+}
+
 // Only recognize setup/tool connectivity failures. Never inspect test output
 // to reinterpret a launched check as a missing prerequisite.
 const connectivity =
@@ -169,7 +205,8 @@ export function runtime(root, { ci = false } = {}) {
   for (const key of Object.keys(env)) {
     if (
       /^(?:npm|pnpm)_config_/i.test(key) ||
-      /^NX_(?:BASE|HEAD)$/.test(key) ||
+      /^NX_(?:BASE|HEAD|PROFILE)$/.test(key) ||
+      /^ACCOMPLICE_VERIFY_(?:SHARD|NATIVE_SMOKE|IMPORT_BUDGET)$/.test(key) ||
       /^(?:RUSTUP_TOOLCHAIN|RUSTC|RUSTC_WRAPPER|RUSTC_WORKSPACE_WRAPPER|CARGO_TARGET_DIR|CARGO_NET_OFFLINE|VERIFY_PNPM_STORE|VERIFY_CARGO_CACHE|VERIFY_RUSTUP_PROVIDER|PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD|NPM_CONFIG_USERCONFIG|BASH_ENV|ENV)$/.test(
         key,
       )
@@ -179,7 +216,7 @@ export function runtime(root, { ci = false } = {}) {
   }
   env.npm_config_cache = join(state, 'npm-cache');
   const nodeBin = dirname(realpathSync(process.execPath));
-  const evidence = { versions: {}, caches: {} };
+  const evidence = { versions: {}, caches: {}, commands: [] };
   let serial = 0;
   let pnpm;
 
@@ -190,6 +227,7 @@ export function runtime(root, { ci = false } = {}) {
     { cwd = root, extraEnv, capture = false, setup = false } = {},
   ) {
     console.log('  ' + name);
+    const started = performance.now();
     const output = join(phase, 'output-' + ++serial);
     const fd = openSync(output, 'wx', 0o600);
     const stderr = capture ? openSync(output + '-stderr', 'wx', 0o600) : fd;
@@ -203,6 +241,21 @@ export function runtime(root, { ci = false } = {}) {
     } finally {
       closeSync(fd);
       if (capture) closeSync(stderr);
+      const durationMs = Math.round(performance.now() - started);
+      console.log('  Timing: ' + name + '=' + durationMs + ' ms');
+      const samples = capture
+        ? []
+        : slowestTestFiles(readFileSync(output, 'utf8'));
+      if (samples.length) {
+        console.log('  Slowest test files for ' + name + ':');
+        for (const { file, durationMs } of samples)
+          console.log('    ' + file + ' — ' + durationMs + ' ms');
+      }
+      evidence.commands.push({
+        name,
+        durationMs,
+        ...(samples.length ? { slowestFiles: samples } : {}),
+      });
     }
     if (result.error?.code === 'ENOENT' || result.error?.code === 'EACCES') {
       throw new Blocked(name + ': ' + result.error.message);
@@ -365,11 +418,35 @@ export function runtime(root, { ci = false } = {}) {
   }
   function nx(name, args, options) {
     const task = ['run', 'run-many', 'affected'].includes(args[0]);
-    return node(
-      name,
-      [nxFile, ...args, ...(task ? ['--output-style=static'] : [])],
-      options,
-    );
+    if (!task) return node(name, [nxFile, ...args], options);
+    const profile = join(phase, 'nx-profile-' + (serial + 1) + '.json');
+    try {
+      return node(name, [nxFile, ...args, '--output-style=static'], {
+        ...options,
+        extraEnv: { ...options?.extraEnv, NX_PROFILE: profile },
+      });
+    } finally {
+      if (existsSync(profile)) {
+        const record = evidence.commands.at(-1);
+        try {
+          record.nxTasks = nxTaskTimes(
+            JSON.parse(readFileSync(profile, 'utf8')),
+          );
+          for (const { target, durationMs, cached } of record.nxTasks)
+            console.log(
+              '    Nx ' +
+                target +
+                ': ' +
+                durationMs +
+                ' ms of task time (' +
+                cached +
+                ' cache hits; tasks may overlap)',
+            );
+        } catch {
+          console.log('    Nx task timing unavailable');
+        }
+      }
+    }
   }
   function pnpmCommand(name, args, options) {
     return command(name, pnpm, ['--reporter=append-only', ...args], options);

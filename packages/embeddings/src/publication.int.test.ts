@@ -60,8 +60,8 @@ test('recovered embedding work parks until start and does not chase unrelated ed
     await vi.advanceTimersByTimeAsync(100);
     expect(db.readCommitted((r) => embeddings.status(r)).rebuild).toMatchObject(
       {
-        phase: 'catching-up',
-        throughPosition: 0,
+        phase: 'enumerating',
+        throughPosition: null,
       },
     );
     db.transaction((tx) =>
@@ -109,9 +109,6 @@ test('an in-flight version invalidated after dispatch writes no entry or coverag
   db.transaction(({ db }) => {
     db.run(
       sql`CREATE TABLE sample (version INTEGER PRIMARY KEY, pos INTEGER NOT NULL)`,
-    );
-    db.run(
-      sql`UPDATE ai_target_checks SET status = 'valid', reason = NULL, validator_version = 'fixture' WHERE revision_id = 'local:2'`,
     );
   });
   const embeddings = new Embeddings(db, jobs, {
@@ -167,6 +164,19 @@ test('an in-flight version invalidated after dispatch writes no entry or coverag
   embeddings.start();
   jobs.start();
   try {
+    await vi.advanceTimersByTimeAsync(500);
+    expect(compute).not.toHaveBeenCalled();
+    expect(
+      db.readCommitted((r) =>
+        r.all(sql`SELECT id FROM jobs WHERE type = 'embed'`),
+      ),
+    ).toEqual([]);
+    db.transaction(({ db }) => {
+      db.run(
+        sql`UPDATE ai_target_checks SET status = 'valid', reason = NULL, validator_version = 'fixture' WHERE revision_id = 'local:2'`,
+      );
+    });
+    embeddings.wake();
     await vi.advanceTimersByTimeAsync(500);
     expect(compute).toHaveBeenCalledTimes(1);
     write(2);

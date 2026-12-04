@@ -19,6 +19,15 @@
         }
       ]
     },
+    "test-native-smoke": {
+      "executor": "nx:run-commands",
+      "cache": false,
+      "dependsOn": ["build"],
+      "options": {
+        "cwd": "apps/service",
+        "command": "vitest run --config ../../vitest.config.ts --project=integration --reporter=default --slowTestThreshold=1000 src/main.int.test.ts src/secret-process.int.test.ts"
+      }
+    },
     "test-gui": {
       "executor": "nx:run-commands",
       "cache": false,

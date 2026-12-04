@@ -3,10 +3,12 @@ import { configDefaults, defineConfig } from 'vitest/config';
 const integration = 'src/**/*.int.test.{ts,tsx}';
 const local = 'src/**/*.local.test.{ts,tsx}';
 const exclude = [...configDefaults.exclude, '**/__boundary_fixtures__/**'];
+const shard = process.env.ACCOMPLICE_VERIFY_SHARD;
 
 export default defineConfig(({ mode }) => ({
   test: {
     maxWorkers: 2,
+    ...(shard ? { shard } : {}),
     projects:
       mode === 'local-model'
         ? [

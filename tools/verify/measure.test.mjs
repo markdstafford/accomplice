@@ -7,6 +7,39 @@ import { fixture } from './fixtures.mjs';
 import { groups, hostPackagingBlocker } from './groups.mjs';
 import { evaluate, measure, parseEvidence } from './measure.mjs';
 
+test('docs-only and client-only evidence requires the expected skips', () => {
+  const outcome = (browser, integration) => ({
+    code: 0,
+    timedOut: false,
+    statuses: {
+      'static-unit': { status: 'passed' },
+      browser: { status: browser },
+      integration: { status: integration },
+      'native-mac': { status: 'not selected' },
+    },
+  });
+  assert.equal(
+    evaluate('docs-only', 'candidate', outcome('not selected', 'not selected')),
+    true,
+  );
+  assert.equal(
+    evaluate('client-only', 'candidate', outcome('passed', 'not selected')),
+    true,
+  );
+  assert.equal(
+    evaluate(
+      'client-only',
+      'candidate',
+      outcome('not selected', 'not selected'),
+    ),
+    false,
+  );
+  assert.equal(
+    evaluate('docs-only', 'candidate', outcome('not selected', 'passed')),
+    false,
+  );
+});
+
 test('fresh checkouts, minimal environments, independent setup and check, and overlap are measured', async (t) => {
   const f = fixture(t);
   f.write('broken');
@@ -241,6 +274,6 @@ test('short mode runs only one declaration, shows progress, and does not trust t
   assert.equal(run.expected, false);
   assert.equal(run.entries[0].setup.selection['static-unit'], null);
   assert.deepEqual(run.entries.at(-1).check.statuses, {});
-  assert.match(events[0], /about 20 minutes/);
+  assert.match(events[0], /representative candidate declaration/);
   assert.ok(events.some((message) => message.includes('native-mac check')));
 });

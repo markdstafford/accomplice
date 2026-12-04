@@ -18,7 +18,7 @@
   run to the next on unchanged code (192 s and 438 s on main on 2026-12-01). Before blaming
   a change for a macOS-only timeout, compare every test's time with a main run from the
   same hours. A deadline that guards against a hang needs that much room; measure speed
-  regressions locally against main instead, as `sources.int.test.ts` does for the 12-place
+  regressions locally against main instead, as `source-history-import.int.test.ts` does for the 12-place
   import with `largeImportSettleTimeoutMs`.
 - When a unit test times out only in CI, time it locally before touching its timeout. If
   every test and the import time in the file slowed by the same factor, the runner was

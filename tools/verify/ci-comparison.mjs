@@ -1,5 +1,6 @@
 import { appendFileSync } from 'node:fs';
 import { commit, mergeBase } from './comparison.mjs';
+import { packageSelected } from './groups.mjs';
 import { root } from './verify.mjs';
 
 const env = process.env;
@@ -29,19 +30,26 @@ try {
   } else if (process.argv[2] === 'publish') {
     const head = commit(root, 'HEAD');
     if (env.BOOTSTRAP === 'true' && event !== 'pull_request') {
-      output({ head, mode: 'bootstrap' });
+      output({
+        head,
+        mode: 'bootstrap',
+        packaging: packageSelected(root, { full: true, event }),
+      });
     } else {
       const base = commit(root, env.NX_BASE);
       if (commit(root, env.NX_HEAD) !== head)
         throw new Error('expected clean CI check commit at HEAD');
       mergeBase(root, base, head);
+      const packageBase =
+        event === 'pull_request'
+          ? mergeBase(root, commit(root, env.PR_BASE), head)
+          : undefined;
       output({
         head,
         base,
         mode: 'affected',
-        ...(event === 'pull_request'
-          ? { package_base: mergeBase(root, commit(root, env.PR_BASE), head) }
-          : {}),
+        ...(packageBase ? { package_base: packageBase } : {}),
+        packaging: packageSelected(root, { head, packageBase, event }),
       });
     }
   } else {

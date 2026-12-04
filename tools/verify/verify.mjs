@@ -63,13 +63,22 @@ export async function verify(
   let rt;
   let comparison;
   const summary = {};
-  function finish(name, status, reason) {
-    summary[name] = { ...summary[name], status, ...(reason ? { reason } : {}) };
+  function finish(name, status, reason, start) {
+    const durationMs =
+      start === undefined ? 0 : Math.round(performance.now() - start);
+    summary[name] = {
+      ...summary[name],
+      status,
+      durationMs,
+      ...(reason ? { reason } : {}),
+    };
+    console.log('Duration: ' + name + '=' + durationMs + ' ms');
     result(name, status, reason);
   }
   let failing;
   let exit = 0;
   let completed = 0;
+  let started;
   try {
     rt = makeRuntime(cwd, { ci: Boolean(options.ci) });
     if (options.candidate) {
@@ -97,6 +106,7 @@ export async function verify(
     const setup = options.phase === 'setup';
     const select = selection(cwd, comparison, rt);
     for (const name of requested) {
+      started = performance.now();
       if (failing) {
         finish(
           name,
@@ -116,11 +126,17 @@ export async function verify(
             name,
             'prepared',
             'dependency preparation and selection deferred to check',
+            started,
           );
           completed++;
           continue;
         }
-        const plan = select.group(name);
+        const plan = {
+          ...select.group(name),
+          ...(name === 'integration' && options.shard
+            ? { shard: options.shard }
+            : {}),
+        };
         summary[name] = { selected: plan.selected };
         console.log(
           'Selection: ' +
@@ -146,24 +162,31 @@ export async function verify(
         finish(
           name,
           !plan.selected ? 'not selected' : setup ? 'prepared' : 'passed',
+          undefined,
+          started,
         );
       } catch (error) {
         if (error instanceof CheckFailed) {
-          finish(name, 'failed', error.message);
+          finish(name, 'failed', error.message, started);
           failing = { group: name, error };
           exit = error.code;
         } else if (error instanceof Blocked) {
           if (error.message === hostPackagingBlocker)
             console.log(name + ': ' + error.message);
-          finish(name, 'could not run', error.message);
+          finish(name, 'could not run', error.message, started);
           exit = 1;
         } else throw error;
       }
       completed++;
     }
   } catch (error) {
-    for (const name of requested.slice(completed)) {
-      finish(name, 'could not run', error.message);
+    for (const [index, name] of requested.slice(completed).entries()) {
+      finish(
+        name,
+        'could not run',
+        error.message,
+        index === 0 ? started : undefined,
+      );
     }
     exit = 1;
   } finally {
@@ -177,6 +200,7 @@ export async function verify(
             : [],
           versions: rt?.evidence?.versions ?? {},
           caches: rt?.evidence?.caches ?? {},
+          commands: rt?.evidence?.commands ?? [],
           groups: summary,
         };
         // The harness waits for process exit before reading. A partial write

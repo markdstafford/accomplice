@@ -9,6 +9,6 @@
 
 ## Backfill timing check
 
-Run the existing 12-place emitted Slack history test in `apps/service/src/sources/sources.int.test.ts`. For the resumed phase, time from the restarted worker's ready signal to terminal history coverage. For the fresh phase, time from the verified connection response to terminal coverage. Keep both phases and their assertions.
+Run the existing 12-place emitted Slack history test in `apps/service/src/sources/source-history-import.int.test.ts`. For the resumed phase, time from the restarted worker's ready signal to terminal history coverage. For the fresh phase, time from the verified connection response to terminal coverage. Keep both phases and their assertions.
 
 On the 10-logical-core macOS runner, with one `yes >/dev/null` per core and Node's outbound HTTP(S) proxy pointed at `127.0.0.1:9` (loopback exempt), the resumed/fresh phases were **13.0–16.0 / 13.3–13.5 s** over two completed runs on main (`db4838e`), **31.7/35.7 s** before the incremental fix (`2a5cdba`), and **13.7/14.6 s** after it. These are observations, not test thresholds.

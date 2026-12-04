@@ -30,3 +30,14 @@ be mistaken for top-level results.
 
 **Rejected:** Duplicated workflow commands; a single opaque candidate check; reusing CI signing on
 the host; treating a skipped or blocked check as passing.
+
+**Open proposal for #76 (requires approval to change #79):** Keep each candidate's homes,
+node_modules, staging and Cargo target writable only by that checkout. If sharing across runs
+is approved, seed from immutable, read-only cached data copied into each checkout. Start with
+pnpm tarballs keyed by lockfile integrity and verify bytes on copy; run the frozen install in
+the destination. Treat a missing or bad digest as a cache miss. Sharing Cargo or Nx compiled
+outputs would additionally need exact platform/architecture/SDK/compiler/flags or Nx task input
+keys, output manifests with hashes, verification before use, and atomic publication. Do not
+let a candidate populate another candidate's trusted cache directly. Prove a corrupt entry
+falls back and two separate checkouts can verify concurrently before enabling this. No shared
+host cache is enabled by #76, and there is no change to the approved #79 human spec in this turn.

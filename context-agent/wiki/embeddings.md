@@ -5,8 +5,11 @@
   reports ready before allowing extension loading and reconciliation to start.
   Until then, status is a readable pending snapshot and embedding claims park
   without touching vector tables. The startup reconciliation releases those claims.
-  With no input providers and an unusable profile, an empty build in catch-up
-  leaves unrelated log rows for replay when readiness returns. See
+  Optional startup does not schedule a rebuild until its profile is usable
+  and sqlite-vec is loaded. A fresh build reports `enumerating` with no replay
+  position in the meantime. In `database-client.int.test.ts`, rejection of a
+  tiny invalid model file proves optional startup ran without making the
+  profile usable. See
   [optional embedding startup](../decisions/embedding-startup.md).
   The writer owns the model directory, native runtime, similarity reads and all
   per-space writes. The HTTP process still owns AI credentials and remote calls.

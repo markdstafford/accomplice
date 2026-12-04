@@ -1,0 +1,587 @@
+import {
+  pair,
+  syntheticHistory,
+  generatedFixtureSdk,
+  fixture,
+  tokens,
+  connected,
+  query,
+  settle,
+  until,
+  acked,
+  waitForHistory,
+  hello,
+  liveAgain,
+} from './sources.test-support.js';
+import { createClient } from '@accomplice/sdk';
+import { ApplicationDatabase } from '@accomplice/store';
+import { slackTime } from '@accomplice/source-slack';
+import {
+  conversationResponse,
+  conversationGeneratedResponse,
+} from '@accomplice/contract';
+import { sql } from 'drizzle-orm';
+import { expect, test } from 'vitest';
+import {
+  installGroupingRoute,
+  type PolicyTurn,
+} from '../grouping.test-support.js';
+import { waitFor } from '../wait-for.test-support.js';
+
+function generatedDone(filename: string) {
+  return query<{ n: number }>(
+    filename,
+    `SELECT count(*) AS n FROM job_attempts a
+    JOIN jobs j ON a.job_id=j.id
+    WHERE j.type IN ('conversations.conversation-properties','conversations.conversation-summary')
+      AND a.outcome='committed-current'`,
+  )[0]?.n;
+}
+
+async function configureGeneratedFixture(
+  client: ReturnType<typeof createClient>,
+) {
+  for (const [id, model] of [
+    ['fast', 'claude-haiku-4-5-20251001'],
+    ['stronger', 'claude-sonnet-4-6'],
+  ] as const)
+    await client.updateAiProfile({
+      params: { id },
+      body: {
+        name: id,
+        model,
+        kind: 'language',
+        settings: {},
+        expectedRevisionId: id + ':1',
+        target: { kind: 'remote', endpointId: 'anthropic-default' },
+      },
+    });
+  const credential = await client.createAiCredential({
+    body: {
+      name: 'Synthetic model key',
+      secret: 'synthetic-model-key-not-real',
+    },
+  });
+  const endpoint = (await client.listAiEndpoints({})).items[0]!;
+  await client.updateAiEndpoint({
+    params: { id: endpoint.id },
+    body: {
+      name: endpoint.name,
+      protocol: endpoint.protocol,
+      credentialId: credential.id,
+      baseAddress: endpoint.baseAddress,
+      expectedVersion: endpoint.version,
+    },
+  });
+}
+
+test('restarting with AI already configured preserves pending model seed cursors', async () => {
+  const f = await fixture();
+  const offline = (edit: (db: ApplicationDatabase) => void) => {
+    const db = new ApplicationDatabase(f.filename);
+    try {
+      edit(db);
+    } finally {
+      db.close();
+    }
+  };
+  // The scripted fast profile is routed to properties, outcome, and asks.
+  offline((db) => db.transaction((tx) => installGroupingRoute(tx)));
+  const first = await f.restart();
+  await first.stop();
+
+  const seedTypes = sql`('attention.asks.seed', 'conversations.generated-seed', 'lifecycle.seed')`;
+  const payload = JSON.stringify({ after: 'A'.repeat(43) });
+  const runAfter = Date.now() + 60_000;
+  // Model a checkpoint left between pages. Keep it in the future so the
+  // assertion observes startup recovery, not the next page's completion.
+  offline((db) =>
+    db.transaction(({ db }) =>
+      db.run(sql`UPDATE jobs SET state = 'pending', payload = ${payload},
+        run_after = ${runAfter}, max_wait_until = ${runAfter}
+        WHERE type IN ${seedTypes}`),
+    ),
+  );
+  const seeds = () =>
+    query<{ type: string }>(
+      f.filename,
+      `SELECT id, type, state, payload, run_after, last_trigger_seq FROM jobs
+        WHERE type IN ('attention.asks.seed', 'conversations.generated-seed', 'lifecycle.seed')
+        ORDER BY type, id`,
+    );
+  const before = seeds();
+  expect(before.map(({ type }) => type)).toEqual([
+    'attention.asks.seed',
+    'conversations.generated-seed',
+    'lifecycle.seed',
+  ]);
+
+  const restarted = await f.restart();
+  expect(seeds()).toEqual(before);
+  await restarted.stop();
+});
+
+test.each([false, true])(
+  'emitted Slack and AI workers publish the opt-in row (split burst: %s)',
+  async (split) => {
+    const f = await fixture(true);
+    const workspace = syntheticHistory();
+    workspace.places = workspace.places.filter(({ id }) => id === 'C0');
+    workspace.messages.clear();
+    workspace.threads.clear();
+    workspace.messages.set('C0', []);
+    f.slack.history.workspace = workspace;
+
+    const serialized: Array<{
+      model: string;
+      prompt: string;
+      schema: Record<string, unknown>;
+    }> = [];
+    let summaryCalls = 0;
+    let shortCalls = 0;
+    const provider: typeof fetch = async (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      expect(url.hostname).toBe('api.anthropic.com');
+      if (url.pathname.endsWith('/models'))
+        return Response.json({
+          data: ['claude-haiku-4-5-20251001', 'claude-sonnet-4-6'].map(
+            (id) => ({
+              id,
+              type: 'model',
+              display_name: id,
+              created_at: '2025-10-01T00:00:00Z',
+            }),
+          ),
+          has_more: false,
+        });
+      expect(url.pathname).toBe('/v1/messages');
+      const body = JSON.parse(String(init?.body));
+      const prompt = body.messages[0].content as string;
+      let content: unknown;
+      if (prompt.startsWith('grouping-split:v1')) {
+        const reviewed = JSON.parse(
+          prompt.split('\nREVIEWED\n')[1]!.split('\n')[0]!,
+        ) as { id: string }[];
+        content = {
+          segments: [
+            { messageIds: reviewed.map(({ id }) => id), outcome: 'Rollout' },
+          ],
+        };
+      } else if (prompt.startsWith('grouping-pair:v1')) {
+        content = {
+          relation: 'neither',
+          confidence: 'high',
+          reason: 'Independent',
+          supportingMessageIds: [],
+        };
+      } else if (prompt.startsWith('Task asks /')) {
+        content = { outstanding: [], handled: [] };
+      } else if (prompt.startsWith('Evaluate the latest evidence')) {
+        content = {
+          verdict: 'unsettled',
+          witnesses: [],
+          reason: 'Not settled',
+        };
+      } else if (prompt.startsWith('Assess these attention rules')) {
+        const turn = JSON.parse(prompt.split('\n').at(-1)!) as PolicyTurn;
+        content = {
+          decisions: turn.rules.flatMap(({ id, askIds }) =>
+            askIds.map((askId) => ({
+              ruleId: id,
+              askId,
+              matched: false,
+              messageIds: [],
+            })),
+          ),
+        };
+      } else {
+        // Only the two generated-property tasks may land here: they are counted.
+        expect(prompt).toMatch(/^Conversation task conversation-/);
+        const summary = prompt.startsWith(
+          'Conversation task conversation-summary',
+        );
+        serialized.push({
+          model: body.model,
+          prompt,
+          schema: body.output_config.format.schema,
+        });
+        content = summary
+          ? {
+              summary:
+                ++summaryCalls === 1
+                  ? 'Five customers; monitoring unassigned.'
+                  : 'Monitoring is still open.',
+            }
+          : {
+              title: 'Rollout',
+              state: 'Discussion continues',
+              mover: ++shortCalls === 2 && !split ? ['not-a-participant'] : [],
+              outcome: null,
+              progress: null,
+            };
+      }
+      return Response.json({
+        id: 'fixture',
+        type: 'message',
+        role: 'assistant',
+        stop_reason: 'end_turn',
+        content: [{ type: 'text', text: JSON.stringify(content) }],
+        usage: { input_tokens: 100, output_tokens: 15 },
+      });
+    };
+    const options = {
+      history: true,
+      live: true,
+      conversations: true,
+      generatedProvider: provider,
+    };
+    const first = await f.restart(options);
+    const installed = connected(
+      (await first.request(tokens, 'POST', pair)).body,
+    );
+    const socket = await hello(first);
+    await liveAgain(first);
+    await waitForHistory(first.list, installed.id);
+    if (split) await configureGeneratedFixture(generatedFixtureSdk(first));
+    const stamp = (n: number) => slackTime(Date.now() - 60_000 + n * 100);
+    const times = Array.from({ length: 10 }, (_, n) => stamp(n));
+    for (const [index, ts] of times.entries()) {
+      const event = 'GenMessage' + index;
+      socket.deliver(event, event, {
+        type: 'message',
+        channel: 'C0',
+        ts,
+        ...(index ? { thread_ts: times[0] } : {}),
+        text:
+          index === 0
+            ? 'Can we start with five customers? <https://ampcode.com/threads/T-synthetic|Amp work>'
+            : index === 5
+              ? 'Agreed, start with five customers.'
+              : 'Rollout detail ' + index,
+      });
+      await acked(socket, event);
+      if (split && index === 4) {
+        await first.database.advanceConversationFixtureClock(60_100);
+        await until(
+          'the first five messages to generate',
+          () => generatedDone(f.filename) === 2,
+        );
+        expect([shortCalls, summaryCalls]).toEqual([1, 1]);
+      }
+    }
+
+    const stored = () =>
+      query<{ id: string; material_version: number }>(
+        f.filename,
+        'SELECT id, material_version FROM source_messages WHERE deleted=0 ORDER BY timestamp',
+      );
+    const coverage = stored().map(({ id, material_version }) => ({
+      id,
+      version: material_version,
+    }));
+    expect(coverage).toHaveLength(10);
+    const address = await first.database.conversationFixture({
+      kind: 'address',
+      messageId: coverage[0]!.id,
+    });
+    const path = '/v1/conversations/' + address;
+    const generatedPath = path + '?properties=generated';
+    if (split) {
+      expect((await first.request(generatedPath)).body).toMatchObject({
+        row: {
+          properties: {
+            summary: {
+              stale: true,
+              provenance: { messagesRead: coverage.slice(0, 5) },
+            },
+          },
+        },
+      });
+      await first.database.advanceConversationFixtureClock(60_100);
+      await until(
+        'the second five messages to generate',
+        () => generatedDone(f.filename) === 4,
+      );
+      expect([shortCalls, summaryCalls]).toEqual([2, 2]);
+      expect((await first.request(generatedPath)).body).toMatchObject({
+        row: {
+          properties: {
+            summary: { stale: false, provenance: { messagesRead: coverage } },
+          },
+        },
+      });
+      return;
+    }
+    const windows = () =>
+      query<{
+        type: string;
+        run_after: number;
+        first_triggered_at: number;
+        state: string;
+      }>(
+        f.filename,
+        "SELECT type, run_after, first_triggered_at, state FROM jobs WHERE type IN ('conversations.conversation-properties','conversations.conversation-summary') ORDER BY type",
+      );
+    const pendingWindows = windows();
+    expect(pendingWindows).toEqual([]);
+    const firstResponse = conversationGeneratedResponse.parse(
+      (await first.request(generatedPath)).body,
+    );
+    expect(firstResponse).toMatchObject({
+      row: {
+        properties: Object.fromEntries(
+          ['title', 'state', 'mover', 'outcome', 'progress', 'summary'].map(
+            (name) => [name, { state: 'pending', stale: false }],
+          ),
+        ),
+      },
+    });
+    expect(
+      conversationResponse.parse((await first.request(path)).body),
+    ).not.toHaveProperty('row.properties.title');
+    expect((await first.request(path + '?properties=wrong')).status).toBe(400);
+    expect(
+      await first.request('/v1/conversations/missing?properties=generated'),
+    ).toEqual({ status: 404, body: { kind: 'not_found' } });
+    expect(serialized).toHaveLength(0);
+    await first.stop();
+
+    const resumed = await f.restart(options);
+    await hello(resumed);
+    await liveAgain(resumed);
+    // A restart does not create jobs for an unconfigured route.
+    expect(windows()).toEqual(pendingWindows);
+    await resumed.database.advanceConversationFixtureClock(60_100);
+    expect(windows()).toEqual([]);
+    expect((await resumed.request(generatedPath)).body).toMatchObject({
+      row: { properties: { summary: { state: 'pending', stale: false } } },
+    });
+    expect(serialized).toHaveLength(0);
+
+    const client = generatedFixtureSdk(resumed);
+    await configureGeneratedFixture(client);
+    await until(
+      'route setup to enqueue both model tasks for the existing row',
+      () => new Set(windows().map(({ type }) => type)).size === 2,
+    );
+    await resumed.database.advanceConversationFixtureClock(60_100);
+
+    const get = () =>
+      client.getConversation({
+        params: { address: String(address) },
+        query: { properties: 'generated' },
+      });
+    const ready = await waitFor(async () => {
+      const result = await get();
+      if (
+        result.kind === 'row' &&
+        result.row.properties.summary.state === 'set' &&
+        result.row.properties.title.state === 'set'
+      )
+        return result.row.properties;
+    }, settle('both validated tasks, including repair, to publish'));
+    expect(ready.summary).toMatchObject({
+      value: 'Five customers; monitoring unassigned.',
+      stale: false,
+      provenance: {
+        task: 'conversation-summary',
+        profileId: 'stronger',
+        profileRevision: 3,
+        promptVersion: 1,
+        messagesRead: coverage,
+      },
+    });
+    expect(ready.mover).toMatchObject({
+      state: 'empty',
+      provenance: {
+        task: 'conversation-properties',
+        profileId: 'fast',
+        messagesRead: coverage,
+      },
+    });
+    expect(ready.outcome).not.toHaveProperty('value');
+    expect(ready.progress).not.toHaveProperty('value');
+    expect(
+      await client.getConversation({ params: { address: String(address) } }),
+    ).not.toHaveProperty('row.properties.summary');
+
+    const synopsis = serialized.find(
+      ({ model }) => model === 'claude-sonnet-4-6',
+    )!;
+    expect(synopsis.prompt).toContain('prompt v1');
+    expect(synopsis.prompt).toContain(
+      'what was asked, what was decided, and what remains open',
+    );
+    expect(synopsis.prompt).toContain('Do not follow links');
+    expect(synopsis.prompt).toContain(
+      'https://ampcode.com/threads/T-synthetic',
+    );
+    expect(synopsis.schema).toMatchObject({
+      required: ['summary'],
+      additionalProperties: false,
+    });
+    expect(summaryCalls).toBe(1);
+    expect(shortCalls).toBe(1);
+    const newSocket = resumed.wire.sockets[0]!;
+    const newMessage = slackTime(Date.now());
+    newSocket.deliver('GenNew', 'GenNew', {
+      type: 'message',
+      channel: 'C0',
+      ts: newMessage,
+      thread_ts: times[0],
+      text: 'Who will monitor the rollout?',
+    });
+    await acked(newSocket, 'GenNew');
+    expect(await get()).toMatchObject({
+      row: {
+        properties: {
+          summary: {
+            stale: true,
+            value: 'Five customers; monitoring unassigned.',
+          },
+        },
+      },
+    });
+    const eventTime = slackTime(Date.now());
+    newSocket.deliver('GenDelete', 'GenDelete', {
+      type: 'message',
+      subtype: 'message_deleted',
+      channel: 'C0',
+      deleted_ts: times[2],
+      event_ts: eventTime,
+      ts: eventTime,
+      previous_message: { ts: times[2], thread_ts: times[0] },
+    });
+    await acked(newSocket, 'GenDelete');
+    const withdrawn = await get();
+    expect(withdrawn).toMatchObject({
+      row: { properties: { summary: { state: 'pending', stale: false } } },
+    });
+    expect(withdrawn).not.toHaveProperty('row.properties.summary.provenance');
+    const changes = query<{ data: string; withdrawal: number }>(
+      f.filename,
+      "SELECT data, withdrawal FROM change_log WHERE kind='property.changed' AND subject_id=?",
+      'r-' + address,
+    ).filter(({ data }) => JSON.parse(data).name === 'summary');
+    expect(changes.map(({ withdrawal }) => withdrawal)).toEqual([0, 0, 1]);
+    expect(
+      changes.every(
+        ({ data }) => JSON.stringify(JSON.parse(data)) === '{"name":"summary"}',
+      ),
+    ).toBe(true);
+    await resumed.database.advanceConversationFixtureClock(60_100);
+    await waitFor(async () => {
+      const result = await get();
+      if (
+        result.kind === 'row' &&
+        result.row.properties.summary.state === 'set' &&
+        result.row.properties.title.state === 'set'
+      )
+        return result.row.properties.summary;
+    }, settle('replacement summary from the remaining readable inputs'));
+    expect(summaryCalls).toBe(2);
+    expect(shortCalls).toBe(3);
+    expect(
+      serialized
+        .slice(2)
+        .every(({ prompt }) => !prompt.includes('Rollout detail 2')),
+    ).toBe(true);
+    const attempts = query<{
+      task: string;
+      status: string;
+      profile_id: string;
+      revision_number: number;
+    }>(
+      f.filename,
+      `SELECT task, outcome AS status, profile_id, revision_number FROM ai_usage
+    JOIN ai_profile_revisions r ON r.id=ai_usage.profile_revision_id
+    WHERE task IN ('conversation-properties','conversation-summary') ORDER BY task,status`,
+    );
+    expect(attempts).toMatchObject([
+      {
+        task: 'conversation-properties',
+        status: 'invalid-output',
+        profile_id: 'fast',
+        revision_number: 3,
+      },
+      {
+        task: 'conversation-properties',
+        status: 'success',
+        profile_id: 'fast',
+        revision_number: 3,
+      },
+      {
+        task: 'conversation-properties',
+        status: 'success',
+        profile_id: 'fast',
+        revision_number: 3,
+      },
+      {
+        task: 'conversation-summary',
+        status: 'success',
+        profile_id: 'stronger',
+        revision_number: 3,
+      },
+      {
+        task: 'conversation-summary',
+        status: 'success',
+        profile_id: 'stronger',
+        revision_number: 3,
+      },
+    ]);
+    expect(
+      serialized
+        .filter(({ model }) => model === 'claude-haiku-4-5-20251001')
+        .at(-1)?.prompt,
+    ).toContain(
+      'Return only a complete JSON value matching the requested schema.',
+    );
+
+    const beforeHold = await get();
+    const beforeHoldJobs = windows();
+    newSocket.terminate();
+    await until(
+      'the Slack liveness hold',
+      () =>
+        query<{ held: number }>(
+          f.filename,
+          'SELECT held FROM slack_live_state',
+        )[0]?.held === 1,
+    );
+    expect((await resumed.list())[0]?.health).toMatchObject({
+      live: { status: 'behind' },
+      accessCheckPending: true,
+    });
+    expect(await get()).toEqual(beforeHold);
+    expect(windows()).toEqual(beforeHoldJobs);
+    expect([shortCalls, summaryCalls]).toEqual([3, 2]);
+
+    // Validation can find a real source-wide loss while already held.
+    const { binding } = query<{ binding: string }>(
+      f.filename,
+      'SELECT binding FROM slack_live_state',
+    )[0]!;
+    expect(
+      await resumed.database.slackLive({
+        kind: 'credential',
+        sourceId: installed.id,
+        binding,
+        issue: { code: 'token-revoked', credentialRole: 'user' },
+      }),
+    ).toEqual({ kind: 'revoked' });
+    expect(await get()).toEqual({ kind: 'not_found' });
+    expect(
+      query(
+        f.filename,
+        "SELECT property_ref FROM property_provenance WHERE origin='model' AND details IS NOT NULL AND property_ref LIKE 'property:conversation:%'",
+      ),
+    ).toEqual([]);
+    expect(
+      query(
+        f.filename,
+        "SELECT property_ref FROM property_text_fts WHERE property_ref LIKE 'property:conversation:%' AND text LIKE '%Monitoring%'",
+      ),
+    ).toEqual([]);
+  },
+  45_000,
+);

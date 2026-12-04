@@ -17,24 +17,23 @@ env:
   NX_DAEMON: 'false'
 
 jobs:
-  common:
-    name: Common checks
+  comparison:
+    name: Verification comparison
     runs-on: ubuntu-latest
+    timeout-minutes: 2
     outputs:
       base: ${{ steps.comparison.outputs.base }}
       head: ${{ steps.comparison.outputs.head }}
       mode: ${{ steps.comparison.outputs.mode }}
       package_base: ${{ steps.comparison.outputs.package_base }}
+      packaging: ${{ steps.comparison.outputs.packaging }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
 
       - name: Find the fallback comparison
         id: fallback
@@ -57,37 +56,93 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: node tools/verify/ci-comparison.mjs publish
 
+  static:
+    name: Static, unit and browser
+    runs-on: ubuntu-latest
+    needs: comparison
+    timeout-minutes: 10
+    env:
+      VERIFY_HEAD: ${{ needs.comparison.outputs.head }}
+      VERIFY_MODE: ${{ needs.comparison.outputs.mode }}
+      VERIFY_NX_BASE: ${{ needs.comparison.outputs.base }}
+      VERIFY_PACKAGE_BASE: ${{ needs.comparison.outputs.package_base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
       - name: Static and unit checks
-        env:
-          VERIFY_HEAD: ${{ steps.comparison.outputs.head }}
-          VERIFY_MODE: ${{ steps.comparison.outputs.mode }}
-          VERIFY_NX_BASE: ${{ steps.comparison.outputs.base }}
-          VERIFY_PACKAGE_BASE: ${{ steps.comparison.outputs.package_base }}
         run: node tools/verify/ci.mjs run static-unit
       - name: Browser fixtures
-        env:
-          VERIFY_HEAD: ${{ steps.comparison.outputs.head }}
-          VERIFY_MODE: ${{ steps.comparison.outputs.mode }}
-          VERIFY_NX_BASE: ${{ steps.comparison.outputs.base }}
-          VERIFY_PACKAGE_BASE: ${{ steps.comparison.outputs.package_base }}
         run: node tools/verify/ci.mjs run browser
+
+  integration:
+    name: Integration (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    needs: comparison
+    if: github.event_name != 'push'
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ['1/4', '2/4', '3/4', '4/4']
+    env:
+      VERIFY_HEAD: ${{ needs.comparison.outputs.head }}
+      VERIFY_MODE: ${{ needs.comparison.outputs.mode }}
+      VERIFY_NX_BASE: ${{ needs.comparison.outputs.base }}
+      VERIFY_PACKAGE_BASE: ${{ needs.comparison.outputs.package_base }}
+      VERIFY_INTEGRATION_SHARD: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
       - name: Common integration
-        env:
-          VERIFY_HEAD: ${{ steps.comparison.outputs.head }}
-          VERIFY_MODE: ${{ steps.comparison.outputs.mode }}
-          VERIFY_NX_BASE: ${{ steps.comparison.outputs.base }}
-          VERIFY_PACKAGE_BASE: ${{ steps.comparison.outputs.package_base }}
         run: node tools/verify/ci.mjs run integration
+
+  # Preserve the required Common checks name and include every shard in it.
+  common:
+    name: Common checks
+    runs-on: ubuntu-latest
+    needs: [comparison, static, integration]
+    if: always()
+    timeout-minutes: 2
+    steps:
+      - name: Check required job results
+        env:
+          COMPARISON: ${{ needs.comparison.result }}
+          STATIC: ${{ needs.static.result }}
+          INTEGRATION: ${{ needs.integration.result }}
+        run: |
+          [[ "$COMPARISON" == success && "$STATIC" == success ]] || exit 1
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$INTEGRATION" == skipped ]]
+          else
+            [[ "$INTEGRATION" == success ]]
+          fi
 
   native:
     name: macOS native checks
     runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
-    needs: common
+    needs: comparison
+    if: github.event_name != 'push'
+    # The DMG step retains its separate 25-minute cap.
+    timeout-minutes: ${{ needs.comparison.outputs.packaging == 'true' && 45 || 16 }}
     env:
-      VERIFY_HEAD: ${{ needs.common.outputs.head }}
-      VERIFY_MODE: ${{ needs.common.outputs.mode }}
-      VERIFY_NX_BASE: ${{ needs.common.outputs.base }}
-      VERIFY_PACKAGE_BASE: ${{ needs.common.outputs.package_base }}
+      VERIFY_HEAD: ${{ needs.comparison.outputs.head }}
+      VERIFY_MODE: ${{ needs.comparison.outputs.mode }}
+      VERIFY_NX_BASE: ${{ needs.comparison.outputs.base }}
+      VERIFY_PACKAGE_BASE: ${{ needs.comparison.outputs.package_base }}
     steps:
       - uses: actions/checkout@v4
         with:

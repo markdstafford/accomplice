@@ -77,6 +77,7 @@ const dispatchBlock = (db: ReadDatabase, sourceId: string) =>
   slackAccessOpen(db, sourceId) ? undefined : heldReason(sourceId);
 
 export interface GeneratedOptions {
+  modelConfigured?(tx: DatabaseTransaction, task: GeneratedTask): boolean;
   generate<T>(
     job: JobContext,
     task: GeneratedTask,
@@ -198,8 +199,14 @@ export class GeneratedJobs {
     jobs.registerRecovery((tx) => this.seed(tx));
   }
 
-  seed(tx: DatabaseTransaction) {
-    if (!this.jobs.hasObligation(tx, seedKey))
+  seed(tx: DatabaseTransaction, restart = false) {
+    if (
+      !generatedTasks.some(
+        (task) => this.options.modelConfigured?.(tx, task) !== false,
+      )
+    )
+      return;
+    if (restart || !this.jobs.hasObligation(tx, seedKey))
       this.jobs.enqueue(tx, {
         type: seedType,
         key: seedKey,
@@ -217,6 +224,7 @@ export class GeneratedJobs {
     address: string,
     revision?: number,
   ) {
+    if (this.options.modelConfigured?.(tx, task) === false) return;
     this.jobs.enqueue(tx, {
       type: type(task),
       key: keys(task, address),

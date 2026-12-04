@@ -36,3 +36,17 @@ sleeps often, and the owner pays for every call. A model call has to buy a chang
   trigger sequence, include its non-content revision in the trigger payload. Wake the reason
   in the same transaction that proves readiness. Keep provider and maintenance deadlines
   separate. See [jobs](../wiki/jobs.md). (#83)
+
+## Admission and catch-up
+
+- Keep source write transactions cheap. Record the inputs, visibility and required fences
+  in the source transaction, not one model job per imported row.
+- When a bulk import or setup change needs a catch-up, enqueue one durable drain/seed job.
+  Page by a stable cursor across commits and yield after a bounded batch. Restart the cursor
+  on first setup so rows passed while there was no route are not stranded.
+- Do not create per-row model jobs that cannot run because setup is missing. Preserve
+  rule-based results and check authorization and readiness again at dispatch. A configured
+  route with a temporary hold is different from a missing route; do not discard durable
+  pending replies or serving-index work in that case.
+- A seed restart resets the cursor, not its readiness wait. If the seed is parked,
+  keep it parked until the matching dependency wakes it.

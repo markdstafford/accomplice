@@ -598,7 +598,7 @@ test('plain pnpm verify --list works before dependency installation', (t) => {
   assert.equal(existsSync(join(f.cwd, '.verify')), false);
 });
 
-test('candidate shells reuse the frozen install and comparison but not phase-local paths', async (t) => {
+test('candidate setup records comparison without installing; check uses its own home and private store', async (t) => {
   const f = fixture(t);
   const bin = temporary(t);
   f.write('.node-version', process.versions.node + '\n');
@@ -619,7 +619,7 @@ test('candidate shells reuse the frozen install and comparison but not phase-loc
       'else {',
       '  const fs = require("node:fs");',
       '  const prior = fs.readFileSync(".verify/install-home", "utf8");',
-      '  if (process.env.HOME === prior || fs.existsSync(prior)) throw new Error("setup home reused");',
+      '  if (process.env.HOME !== prior) throw new Error("install was not in check");',
       '  if (!process.argv.includes("--head=" + process.env.FIXTURE_HEAD)) throw new Error("candidate head not pinned");',
       '}',
     ].join('\n'),
@@ -631,7 +631,7 @@ test('candidate shells reuse the frozen install and comparison but not phase-loc
       '#!/bin/bash',
       'set -eu',
       'if [[ "$1" == --version ]]; then echo 12.23.0; exit 0; fi',
-      '[[ "$*" == *"install --frozen-lockfile --store-dir "* ]]',
+      '[[ "$*" == *"install --frozen-lockfile --store-dir $PWD/.verify/store" ]]',
       '[[ "$HOME" == "$PWD/.verify/phase-"*"/home" ]]',
       'printf %s "$HOME" > .verify/install-home',
       'echo installed >> .verify/install-log',
@@ -653,7 +653,17 @@ test('candidate shells reuse the frozen install and comparison but not phase-loc
       NX_HEAD: 'ignore-inherited-head',
       FIXTURE_HEAD: head,
     });
-  const makeRuntime = (cwd) => ({ ...runtime(cwd), loopback() {} });
+  let setupHome;
+  const makeRuntime = (cwd) => {
+    const rt = runtime(cwd);
+    if (setupHome) {
+      assert.notEqual(rt.env.HOME, setupHome);
+      assert.equal(existsSync(setupHome), false);
+    } else {
+      setupHome = rt.env.HOME;
+    }
+    return { ...rt, loopback() {} };
+  };
   try {
     setPhase(privateA);
     assert.equal(
@@ -667,6 +677,9 @@ test('candidate shells reuse the frozen install and comparison but not phase-loc
       ),
       0,
     );
+    assert.equal(existsSync(join(f.cwd, '.verify/install-log')), false);
+    assert.equal(existsSync(join(f.cwd, '.verify/store')), false);
+    assert.equal(existsSync(join(f.cwd, 'node_modules')), false);
     setPhase(privateB);
     assert.equal(
       await verify(

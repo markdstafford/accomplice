@@ -9,7 +9,9 @@
   functions serve the public CLI, detached candidate setup/check, and the private CI entry
   point. `comparison.mjs` handles Git comparisons and candidate records; `runtime.mjs` isolates
   tools, installs and logs. `bootstrap.sh` reads optional path settings for local and
-  candidate runs. Host Rust uses direct pinned binaries; only CI can provision a toolchain.
+  candidate runs. Candidate setup pins the comparison and validates Node/pnpm; check
+  installs into the private pnpm store before Nx selection. Host Rust uses direct pinned
+  binaries; only CI can provision a toolchain.
 - `ci-comparison.mjs` publishes GitHub's comparison; `ci.mjs` checks the workflow context
   before reaching CI signing. `parity.test.mjs` checks workflow dispatch and allowed
   orchestration. The packaging selector is still `tools/mac/package-selected.mjs`.

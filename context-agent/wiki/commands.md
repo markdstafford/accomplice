@@ -65,7 +65,6 @@ file using the account record, not the child `HOME`. Use one `KEY=/absolute/path
 | `FNM_DIR` | FNM provider root; bootstrap reads `node-versions/v<pin>/installation/bin`. |
 | `RUSTUP_HOME` | Read-only Rustup provider root. Defaults to `.rustup` in the real account home if not set. |
 | `CARGO_HOME` | Optional read-only Cargo provider root. Verification copies only crates.io sparse index files and archives that match `Cargo.lock` from its `registry` directory. |
-| `PNPM_STORE` | Optional existing **writable** pnpm content-addressable store (the absolute path from `pnpm store path`). Use a dedicated verification store if other work should not share its cache. |
 
 Use `/bin/bash tools/verify/bootstrap.sh` for the same local CLI when the shell must locate
 Node first. Runtime homes and temporary files are private. The ignored `/.verify/` directory
@@ -79,29 +78,27 @@ clippy before host verification. Rustup proxies on `PATH` alone do not prove tha
 toolchain is installed. The verifier uses direct binaries from the provider or from `PATH`;
 it never runs a host toolchain download. CI provisions missing pinned tools separately.
 
-With `PNPM_STORE` set, pnpm checks the frozen lockfile and verifies store integrity, prefers
-cached content, and downloads only cache misses. Its store owns its concurrent access and
-locking. Each checkout copies packages into its own `node_modules` and does not share a
-side-effects cache. Cargo only reads the configured provider, verifies archive hashes before
-copying them, and runs with its own Cargo home. Its check first tries the locked dependencies
-offline, then fetches cache misses. Without either cache setting that tool uses private
-checkout-local storage. Setup reports the source, and the pnpm reused/downloaded counts
-or Cargo fetch output show which work needed the network.
+For local and candidate checks, pnpm installs from the frozen lockfile into `.verify/store`,
+never an owner's or shared store. Remove the obsolete `PNPM_STORE` line if you configured it
+while reviewing an earlier revision. Candidate setup records the comparison and checks the
+Node and pnpm pins. The check phase handles the install, Nx selection, and any additional
+group prerequisites or preparation. An install can take longer than setup's 900-second cap.
 
-Fixture tests cover two concurrent checkouts with the same pnpm store argument and separate
-installs, and prove Cargo seed isolation and rejection of bad archive hashes. The build sandbox
-seeded 273 locked archives from the configured Cargo registry and then passed
+Cargo only reads the configured provider, verifies archive hashes before copying them,
+and runs with its own Cargo home. It first tries the locked dependencies offline, then
+fetches cache misses. Fixture tests cover overlapping installs into separate pnpm stores
+and rejection of bad Cargo archive hashes. The build sandbox seeded 273 locked archives
+from the configured Cargo registry and then passed
 `cargo fetch --locked --offline --target aarch64-apple-darwin` with the private Cargo home.
-The sandbox denies pnpm's real store operation lock; the reviewer's overlap timings predate shared
-caches. Rerun the real overlap with `PNPM_STORE` configured before applying the declaration.
-Do not run a store prune during verification.
+The sandbox denies pnpm's real store operation lock.
 
-### Measured Autocatalyst declaration
+### Autocatalyst declaration — remeasure before applying
 
-The four entries fit the phase caps and the 30-minute target in the review measurements
-below. Timeouts include headroom. `packaging` is pending outside the declaration. Do not
-apply before the owner confirms shared-store overlap and the updated native prerequisite
-behavior, and hosted CI is green.
+The previous private-cache matrix took about 18 minutes for the four entries under typical
+conditions, but one local cold install took 23 min 24 s. The timeouts below leave room
+for that install in check. They are provisional for the new phase split, not evidence
+that cold runs now fit the 30-minute target. Remeasure `--short`, including checkout time,
+before applying. `packaging` is still pending outside the declaration.
 
 ```json
 [
@@ -113,17 +110,17 @@ behavior, and hosted CI is green.
       "timeoutSeconds": 120
     },
     "command": "/bin/bash tools/verify/bootstrap.sh run static-unit --candidate",
-    "timeoutSeconds": 240
+    "timeoutSeconds": 1800
   },
   {
     "name": "browser",
     "platform": "darwin",
     "setup": {
       "command": "/bin/bash tools/verify/bootstrap.sh setup browser --candidate",
-      "timeoutSeconds": 180
+      "timeoutSeconds": 120
     },
     "command": "/bin/bash tools/verify/bootstrap.sh run browser --candidate",
-    "timeoutSeconds": 240
+    "timeoutSeconds": 1800
   },
   {
     "name": "integration",
@@ -133,7 +130,7 @@ behavior, and hosted CI is green.
       "timeoutSeconds": 120
     },
     "command": "/bin/bash tools/verify/bootstrap.sh run integration --candidate",
-    "timeoutSeconds": 600
+    "timeoutSeconds": 2400
   },
   {
     "name": "native-mac",
@@ -143,7 +140,7 @@ behavior, and hosted CI is green.
       "timeoutSeconds": 120
     },
     "command": "/bin/bash tools/verify/bootstrap.sh run native-mac --candidate",
-    "timeoutSeconds": 720
+    "timeoutSeconds": 2400
   }
 ]
 ```
@@ -170,7 +167,7 @@ uses an installed provider or reports the missing prerequisite without downloadi
 Local baseline: 0.8 min, exit 0. Packaging-only: 1.1 min, nonzero with the named host
 packaging blocker. Broken integration: nonzero with `integration: failed` and the injected
 marker. Its private pnpm download took 23 min 24 s, above the setup cap if repeated in
-candidate mode; the optional shared store is intended to avoid this on a warm host. Both
+candidate mode. Dependency preparation now runs in check, where the hard cap is 3600 s. Both
 overlapping local runs passed the four non-packaging groups in 15.4 and 15.5 min.
 Ref-free `--all` passed static-unit, browser and integration in 15.5 min; native failed
 during tool preparation and host packaging remained disabled. Fixture output polluted
@@ -204,10 +201,9 @@ representative checkouts. Each candidate group gets a fresh detached checkout an
 setup and check shells. Progress prints per scenario and phase. The harness reads the dispatcher’s
 final status record, not fixture logs. It writes evidence even when a scenario misses its expectation;
 return the JSON during review. Use synthetic inputs only and inspect it before sharing.
-Adjust measured timeouts plus headroom only within the 900/3600-second caps.
-If setup overruns, move slow preparation to check, then remeasure. Report unresolved caps
-and any remaining overage of the 30-minute four-entry target on #79. The owner applies the
-declaration after merge; do not apply it from this checkout.
+Remeasure the new phase split and adjust the timeouts plus headroom within the 900/3600-second
+caps. Report unresolved caps and any remaining overage of the 30-minute four-entry target on #79.
+The owner applies the declaration after merge and green hosted CI; do not apply it from this checkout.
 
 The build sandbox rejects pnpm's store operation lock and IPv4 loopback binds. A sandbox
 run can prove reporting and focused fixtures, but is not evidence of a passing declaration

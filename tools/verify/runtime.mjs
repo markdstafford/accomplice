@@ -284,10 +284,6 @@ export function runtime(root, { ci = false } = {}) {
   const nxFile = join(root, 'node_modules/nx/dist/bin/nx.js');
   function dependencies() {
     const { nodePin, pnpmPin } = tools();
-    const sharedStore =
-      !ci && process.env.VERIFY_PNPM_STORE
-        ? readableDirectory(process.env.VERIFY_PNPM_STORE, 'PNPM_STORE')
-        : undefined;
     const hash = createHash('sha256');
     const manifests = [
       'package.json',
@@ -311,7 +307,7 @@ export function runtime(root, { ci = false } = {}) {
       process.arch,
       nodePin,
       pnpmPin,
-      hash.update(sharedStore ?? '').digest('hex'),
+      hash.digest('hex'),
     ].join(':');
     const marker = join(state, 'dependencies.json');
     let prior;
@@ -321,10 +317,8 @@ export function runtime(root, { ci = false } = {}) {
       /* install again */
     }
     if (prior !== key || !existsSync(nxFile)) {
-      let store = sharedStore ?? privateDirectory(join(state, 'store'));
-      evidence.caches.pnpm = sharedStore
-        ? 'shared store (prefer offline)'
-        : 'private store';
+      let store = privateDirectory(join(state, 'store'));
+      evidence.caches.pnpm = 'private store';
       // actions/setup-node caches this store on ephemeral hosted runners only.
       if (ci && process.env.RUNNER_ENVIRONMENT === 'github-hosted') {
         const hosted = spawnSync(pnpm, ['store', 'path'], {
@@ -353,15 +347,6 @@ export function runtime(root, { ci = false } = {}) {
           '--frozen-lockfile',
           '--store-dir',
           store,
-          ...(sharedStore
-            ? [
-                '--prefer-offline',
-                '--config.verifyStoreIntegrity=true',
-                '--config.strictStorePkgContentCheck=true',
-                '--config.packageImportMethod=copy',
-                '--config.sideEffectsCache=false',
-              ]
-            : []),
         ],
         { setup: true },
       );
@@ -561,6 +546,7 @@ export function runtime(root, { ci = false } = {}) {
     command,
     node,
     nx,
+    tools,
     dependencies,
     chromium,
     rust,

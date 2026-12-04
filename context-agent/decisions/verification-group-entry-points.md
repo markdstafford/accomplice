@@ -21,9 +21,10 @@ Disable pnpm's automatic pre-script install so a cold `pnpm verify --list` stays
 Keep pnpm's normal reporter and package-manager policy: a workspace-wide silent reporter hides
 errors before the verifier starts and in unrelated commands. The direct bootstrap preserves an
 exact diagnostic tail; plain pnpm adds its own exit notice after the verifier's output.
-An explicitly configured shared pnpm store is only a package cache; imports are copied and
-side-effects caching stays off. Seed Cargo's private registry from checksum-matching archives
-and the crates.io index, never another Cargo home's credentials, locks or unpacked source.
+Keep local and candidate pnpm stores private. Candidate setup pins comparison and tools;
+move cold installs and any dependent selection to check, which has the longer phase cap.
+Seed Cargo's private registry from checksum-matching archives and the crates.io index,
+never another Cargo home's credentials, locks or unpacked source.
 The measurement harness uses a separate dispatcher JSON record so nested check logs cannot
 be mistaken for top-level results.
 

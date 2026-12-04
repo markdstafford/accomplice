@@ -170,9 +170,7 @@ function staticUnit({ root, comparison, rt, select, setup }) {
 async function browser({ rt, select, plan, setup }) {
   await rt.loopback();
   select.dependencies();
-  // Installation is idempotent with PLAYWRIGHT_BROWSERS_PATH in .verify.
-  // The setup phase can do the download; a fresh check shell does not need
-  // the setup shell's HOME or environment to find the installed binary.
+  // Keep Chromium provisioning in the check phase in the private .verify cache.
   rt.chromium();
   if (setup) return;
   if (plan.ui)

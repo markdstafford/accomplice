@@ -9,7 +9,6 @@ node_bin=
 fnm_provider=
 rust_provider=
 cargo_provider=
-pnpm_store=
 account_home=
 
 if [[ "$(/usr/bin/uname -s)" == Darwin ]]; then
@@ -32,7 +31,6 @@ if [[ "$(/usr/bin/uname -s)" == Darwin ]]; then
           FNM_DIR) fnm_provider=$value ;;
           RUSTUP_HOME) rust_provider=$value ;;
           CARGO_HOME) cargo_provider=$value ;;
-          PNPM_STORE) pnpm_store=$value ;;
           *) echo "verify bootstrap: unknown key in verify.conf: $key" >&2; exit 1 ;;
         esac
       done < "$config"
@@ -46,7 +44,6 @@ fi
 export PATH="${node_bin:+$node_bin:}${pnpm_bin:+$pnpm_bin:}${fnm_provider:+$fnm_provider/node-versions/v$node_pin/installation/bin:}$original_path"
 export VERIFY_RUSTUP_PROVIDER="$rust_provider"
 export VERIFY_CARGO_CACHE="${cargo_provider:+$cargo_provider/registry}"
-export VERIFY_PNPM_STORE="$pnpm_store"
 # --list is metadata only. A runnable check requires pinned Node.
 fallback=
 while IFS= read -r node; do

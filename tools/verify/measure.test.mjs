@@ -107,7 +107,7 @@ test('fresh checkouts, minimal environments, independent setup and check, and ov
               name,
               {
                 status: phase === 'setup' ? 'prepared' : 'passed',
-                selected: true,
+                ...(phase === 'setup' ? {} : { selected: true }),
               },
             ];
           }),
@@ -217,7 +217,7 @@ test('short mode runs only one declaration, shows progress, and does not trust t
               groups: {
                 [name]: {
                   status: phase === 'setup' ? 'prepared' : 'passed',
-                  selected: true,
+                  ...(phase === 'setup' ? {} : { selected: true }),
                 },
               },
             }),
@@ -239,6 +239,7 @@ test('short mode runs only one declaration, shows progress, and does not trust t
   assert.equal(report.runs.length, 1);
   const [run] = report.runs;
   assert.equal(run.expected, false);
+  assert.equal(run.entries[0].setup.selection['static-unit'], null);
   assert.deepEqual(run.entries.at(-1).check.statuses, {});
   assert.match(events[0], /about 20 minutes/);
   assert.ok(events.some((message) => message.includes('native-mac check')));

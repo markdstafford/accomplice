@@ -94,6 +94,7 @@ export async function verify(
       comparison = localComparison(cwd, options.full);
     }
     reportComparison(comparison);
+    const setup = options.phase === 'setup';
     const select = selection(cwd, comparison, rt);
     for (const name of requested) {
       if (failing) {
@@ -106,6 +107,19 @@ export async function verify(
       }
       try {
         console.log('Group: ' + name);
+        if (options.candidate && setup && name !== 'packaging') {
+          // Nx selection needs installed dependencies. Keep the potentially
+          // slow private-store install (and selection-dependent work) in check.
+          rt.tools();
+          recordCandidate(rt.state, name, comparison);
+          finish(
+            name,
+            'prepared',
+            'dependency preparation and selection deferred to check',
+          );
+          completed++;
+          continue;
+        }
         const plan = select.group(name);
         summary[name] = { selected: plan.selected };
         console.log(
@@ -114,7 +128,6 @@ export async function verify(
             '=' +
             (plan.selected ? 'selected' : 'not selected'),
         );
-        const setup = options.phase === 'setup';
         if (plan.selected) {
           if (name === 'packaging' && !options.ci)
             throw new Blocked(hostPackagingBlocker);

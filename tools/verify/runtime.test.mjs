@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, readFileSync, symlinkSync } from 'node:fs';
+import {
+  chmodSync,
+  existsSync,
+  readFileSync,
+  readdirSync,
+  symlinkSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { Blocked } from './comparison.mjs';
@@ -225,21 +231,16 @@ test('CI can still provision pinned Rust without asking Rustup to self-update', 
   );
 });
 
-test('concurrent checkouts pass the same opt-in pnpm store to isolated frozen installs', async (t) => {
-  const store = resolve(temporary(t));
+test('concurrent checkouts install into separate private stores, not an inherited provider store', async (t) => {
+  const provider = resolve(temporary(t));
+  write(provider, 'sentinel', 'leave the provider untouched');
+  const barrier = resolve(temporary(t));
   const bin = temporary(t);
-  const signal = (name) => JSON.stringify(join(store, name));
-  const flags = [
-    '--prefer-offline',
-    '--config.verifyStoreIntegrity=true',
-    '--config.strictStorePkgContentCheck=true',
-    '--config.packageImportMethod=copy',
-    '--config.sideEffectsCache=false',
-  ];
+  const signal = (name) => JSON.stringify(join(barrier, name));
   executable(bin, 'pnpm', [
     'if [[ "$1" == --version ]]; then echo 12.23.0; exit; fi',
-    '[[ "$*" == *"install --frozen-lockfile --store-dir ' + store + '"* ]]',
-    ...flags.map((flag) => '[[ "$*" == *"' + flag + '"* ]]'),
+    '[[ "$*" == *"install --frozen-lockfile --store-dir $PWD/.verify/store" ]]',
+    '[[ -z "${VERIFY_PNPM_STORE:-}" && -z "${pnpm_config_store_dir:-}" ]]',
     '[[ "$HOME" == "$PWD/.verify/phase-"*"/home" ]]',
     'touch ' + signal('') + '/"$ENTRY"',
     'for ((i=0; i<200; i++)); do',
@@ -253,6 +254,7 @@ test('concurrent checkouts pass the same opt-in pnpm store to isolated frozen in
     '[[ -e ' + signal('first') + ' && -e ' + signal('second') + ' ]]',
     'mkdir -p node_modules/nx/dist/bin',
     'printf %s "$ENTRY" > node_modules/nx/dist/bin/nx.js',
+    'printf %s "$ENTRY" > .verify/store/install-proof',
   ]);
   function start(entry) {
     const f = fixture(t);
@@ -283,7 +285,8 @@ test('concurrent checkouts pass the same opt-in pnpm store to isolated frozen in
           cwd: f.cwd,
           env: {
             ...process.env,
-            VERIFY_PNPM_STORE: store,
+            VERIFY_PNPM_STORE: provider,
+            pnpm_config_store_dir: provider,
             PATH: bin + ':/usr/bin:/bin',
             ENTRY: entry,
           },
@@ -298,12 +301,15 @@ test('concurrent checkouts pass the same opt-in pnpm store to isolated frozen in
       child.on('close', (status) => {
         if (status !== 0) return reject(new Error(output));
         try {
-          assert.match(output, /shared store \(prefer offline\)/);
+          assert.match(output, /pnpm dependencies: private store/);
           assert.equal(
             readFileSync(join(f.cwd, 'node_modules/nx/dist/bin/nx.js'), 'utf8'),
             entry,
           );
-          assert.ok(!existsSync(join(f.cwd, '.verify/store')));
+          assert.equal(
+            readFileSync(join(f.cwd, '.verify/store/install-proof'), 'utf8'),
+            entry,
+          );
           done();
         } catch (error) {
           reject(error);
@@ -312,4 +318,9 @@ test('concurrent checkouts pass the same opt-in pnpm store to isolated frozen in
     });
   }
   await Promise.all([start('first'), start('second')]);
+  assert.deepEqual(readdirSync(provider), ['sentinel']);
+  assert.equal(
+    readFileSync(join(provider, 'sentinel'), 'utf8'),
+    'leave the provider untouched',
+  );
 });

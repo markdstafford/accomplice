@@ -79,7 +79,7 @@ export function parseEvidence(report, requested, setup = false) {
         (selected === undefined || typeof selected === 'boolean') &&
         (status === 'not selected'
           ? selected === false
-          : ['passed', 'prepared'].includes(status)
+          : status === 'passed'
             ? selected === true
             : selected !== false)
       );

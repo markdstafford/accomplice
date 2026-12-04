@@ -24,6 +24,7 @@ jobs:
       base: ${{ steps.comparison.outputs.base }}
       head: ${{ steps.comparison.outputs.head }}
       mode: ${{ steps.comparison.outputs.mode }}
+      package_base: ${{ steps.comparison.outputs.package_base }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,48 +35,14 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm --filter @accomplice/ui exec playwright-core install --with-deps --only-shell chromium
-      - run: pnpm format:check
-      - name: Check packaging selection and signing policy
-        run: node --test tools/mac/*.test.mjs
-      - run: node tools/generate-local-service-settings.mjs --check
-      - name: Verify workspace migration baseline
-        shell: bash
-        run: |
-          pnpm nx run @accomplice/store:generate-migrations
-          drift=$(git status --porcelain --untracked-files=all -- packages/store/migrations)
-          if [[ -n "$drift" ]]; then
-            printf '%s\n' "$drift"
-            echo 'Drizzle migration baseline is out of date.'
-            exit 1
-          fi
 
       - name: Find the fallback comparison
         id: fallback
-        shell: bash
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            git rev-parse --verify "$PR_BASE^{commit}"
-            git rev-parse --verify "$PR_HEAD^{commit}"
-            base=$(git merge-base "$PR_BASE" "$PR_HEAD")
-          elif [[ "$GITHUB_EVENT_NAME" != push ]]; then
-            echo 'Nightly or manual run; checking everything.'
-            echo 'bootstrap=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          elif [[ "$PUSH_BEFORE" =~ ^0+$ ]]; then
-            echo 'No previous main commit; this is a bootstrap push.'
-            echo 'bootstrap=true' >> "$GITHUB_OUTPUT"
-            exit 0
-          else
-            base=$(git rev-parse --verify "$PUSH_BEFORE^{commit}")
-          fi
-          echo "Fallback base: $base"
-          echo "base=$base" >> "$GITHUB_OUTPUT"
+        run: node tools/verify/ci-comparison.mjs fallback
 
       - uses: nrwl/nx-set-shas@v4
         if: steps.fallback.outputs.bootstrap != 'true'
@@ -85,83 +52,42 @@ jobs:
 
       - name: Verify and publish the comparison
         id: comparison
-        shell: bash
         env:
           BOOTSTRAP: ${{ steps.fallback.outputs.bootstrap }}
-        run: |
-          checked_out=$(git rev-parse HEAD)
-          if [[ "$BOOTSTRAP" == true ]]; then
-            echo 'mode=bootstrap' >> "$GITHUB_OUTPUT"
-            echo "head=$checked_out" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          base=$(git rev-parse --verify "$NX_BASE^{commit}")
-          head=$(git rev-parse --verify "$NX_HEAD^{commit}")
-          test "$head" = "$checked_out"
-          git merge-base "$base" "$head" >/dev/null
-          echo "Nx comparison: $base..$head"
-          {
-            echo 'mode=affected'
-            echo "base=$base"
-            echo "head=$head"
-          } >> "$GITHUB_OUTPUT"
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: node tools/verify/ci-comparison.mjs publish
 
-      - name: Verify OpenAPI drift and released compatibility
-        shell: bash
+      - name: Static and unit checks
         env:
-          CONTRACT_BASE: ${{ steps.comparison.outputs.base }}
-        run: |
-          pnpm nx run @accomplice/contract:build
-          prior="$RUNNER_TEMP/accomplice-v1-baseline.json"
-          baseline=packages/contract/openapi/baseline/v1.json
-          if [[ -n "$CONTRACT_BASE" ]] && git cat-file -e "$CONTRACT_BASE:$baseline" 2>/dev/null; then
-            git show "$CONTRACT_BASE:$baseline" > "$prior"
-            test -f "$baseline"
-          fi
-          node packages/contract/scripts/openapi.mjs --check "$prior"
-
-      - name: Common checks on pull requests
-        if: github.event_name == 'pull_request'
+          VERIFY_HEAD: ${{ steps.comparison.outputs.head }}
+          VERIFY_MODE: ${{ steps.comparison.outputs.mode }}
+          VERIFY_NX_BASE: ${{ steps.comparison.outputs.base }}
+          VERIFY_PACKAGE_BASE: ${{ steps.comparison.outputs.package_base }}
+        run: node tools/verify/ci.mjs run static-unit
+      - name: Browser fixtures
         env:
-          NX_BASE: ${{ steps.comparison.outputs.base }}
-          NX_HEAD: ${{ steps.comparison.outputs.head }}
-        shell: bash
-        run: |
-          pnpm nx affected -t build lint typecheck
-          pnpm nx affected -t test -c unit --parallel=1
-          projects=$(pnpm nx show projects --affected --json)
-          boundary_selected=$(node tools/project-selected.mjs boundary-check <<< "$projects")
-          if [[ "$boundary_selected" != true ]]; then
-            pnpm nx run boundary-check:test:unit
-          fi
-
-      - name: Common checks on main
-        if: github.event_name != 'pull_request'
-        run: |
-          pnpm nx run-many -t build lint typecheck
-          pnpm nx run-many -t test -c unit --parallel=1
-
-      - name: Integration tests on pull requests
-        if: github.event_name == 'pull_request'
+          VERIFY_HEAD: ${{ steps.comparison.outputs.head }}
+          VERIFY_MODE: ${{ steps.comparison.outputs.mode }}
+          VERIFY_NX_BASE: ${{ steps.comparison.outputs.base }}
+          VERIFY_PACKAGE_BASE: ${{ steps.comparison.outputs.package_base }}
+        run: node tools/verify/ci.mjs run browser
+      - name: Common integration
         env:
-          NX_BASE: ${{ steps.comparison.outputs.base }}
-          NX_HEAD: ${{ steps.comparison.outputs.head }}
-        run: pnpm nx affected -t test -c integration --parallel=1 --skip-nx-cache
-
-      - name: Integration tests on main
-        if: github.event_name != 'pull_request'
-        run: pnpm nx run-many -t test -c integration --parallel=1 --skip-nx-cache
+          VERIFY_HEAD: ${{ steps.comparison.outputs.head }}
+          VERIFY_MODE: ${{ steps.comparison.outputs.mode }}
+          VERIFY_NX_BASE: ${{ steps.comparison.outputs.base }}
+          VERIFY_PACKAGE_BASE: ${{ steps.comparison.outputs.package_base }}
+        run: node tools/verify/ci.mjs run integration
 
   native:
     name: macOS native checks
-    # Set the repository variable MACOS_RUNNER to "self-hosted" to use a
-    # registered Mac; delete it to return to GitHub's runners.
     runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
     needs: common
     env:
-      NX_BASE: ${{ needs.common.outputs.base }}
-      NX_HEAD: ${{ needs.common.outputs.head }}
-      NX_COMPARISON_MODE: ${{ needs.common.outputs.mode }}
+      VERIFY_HEAD: ${{ needs.common.outputs.head }}
+      VERIFY_MODE: ${{ needs.common.outputs.mode }}
+      VERIFY_NX_BASE: ${{ needs.common.outputs.base }}
+      VERIFY_PACKAGE_BASE: ${{ needs.common.outputs.package_base }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -170,81 +96,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
-          # A self-hosted Mac shares its pnpm store with the owner's other
-          # projects. Never upload that store to this public repository's cache.
+          # Never upload the owner's store to this public repository's cache.
           cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
           cache-dependency-path: pnpm-lock.yaml
-      - run: pnpm install --frozen-lockfile
-      - name: Select native checks
+      - name: Select native preparation and caches
         id: select
-        shell: bash
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          test "$(git rev-parse HEAD)" = "$(git rev-parse --verify "$NX_HEAD^{commit}")"
-          case "$NX_COMPARISON_MODE" in
-            bootstrap)
-              echo 'Running all native checks on bootstrap.'
-              service=true
-              selected=true
-              ;;
-            affected)
-              git rev-parse --verify "$NX_BASE^{commit}"
-              echo "Nx comparison: $NX_BASE..$NX_HEAD"
-              projects=$(pnpm nx show projects --affected --json)
-              service=$(node tools/project-selected.mjs @accomplice/service <<< "$projects")
-              selected=$(node tools/project-selected.mjs @accomplice/mac <<< "$projects")
-              # Main always proves the service on macOS; pull requests only
-              # when the service or something it depends on changed.
-              if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
-                service=true
-              fi
-              echo "Service checks: $service. Rust checks: $selected."
-              ;;
-            *) echo 'Missing native comparison mode.' >&2; exit 1 ;;
-          esac
-          package=true
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            # A workflow retry can use an older Nx last-successful base. Scope
-            # packaging to this PR's changed files instead.
-            package_base=$(git merge-base "$PR_BASE" "$NX_HEAD")
-            package=$(node tools/mac/package-selected.mjs "$package_base" "$NX_HEAD")
-          elif [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            # Main pushes repeat the PR's run; the nightly build covers drift.
-            package=false
-          fi
-          echo "Packaged smoke: $package."
-          echo "service=$service" >> "$GITHUB_OUTPUT"
-          echo "run=$selected" >> "$GITHUB_OUTPUT"
-          echo "package=$package" >> "$GITHUB_OUTPUT"
-
-      - name: Check native SQLite and launch plist
-        if: steps.select.outputs.service == 'true'
-        run: pnpm nx run-many -t test -c unit -p @accomplice/store @accomplice/service --parallel=1
-      - name: Check service integration on macOS
-        if: steps.select.outputs.service == 'true'
-        run: pnpm nx run @accomplice/service:test:integration --parallel=1 --skip-nx-cache
-
-      - name: Install the pinned Rust toolchain
-        if: steps.select.outputs.run == 'true' || steps.select.outputs.package == 'true'
-        working-directory: apps/mac/src-tauri
-        shell: bash
-        run: |
-          test -s Cargo.lock || { echo 'Missing apps/mac/src-tauri/Cargo.lock' >&2; exit 1; }
-          channel=$(awk -F '"' '$1 == "channel = " { print $2 }' rust-toolchain.toml)
-          test -n "$channel"
-          rustup toolchain install "$channel" --profile minimal --component rustfmt --component clippy
+        run: node tools/verify/ci.mjs native-plan
 
       - uses: actions/cache@v4
-        # Same for the owner's cargo registry on a self-hosted Mac.
-        if: (steps.select.outputs.run == 'true' || steps.select.outputs.package == 'true') && runner.environment == 'github-hosted'
+        if: (steps.select.outputs.rust == 'true' || steps.select.outputs.packaging == 'true') && runner.environment == 'github-hosted'
         with:
-          path: ~/.cargo/registry
+          path: .verify/cargo/registry
           key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/mac/src-tauri/Cargo.lock') }}
 
       - name: Cache Cargo target
         uses: actions/cache@v4
-        if: (steps.select.outputs.run == 'true' || steps.select.outputs.package == 'true') && runner.environment == 'github-hosted'
+        if: (steps.select.outputs.rust == 'true' || steps.select.outputs.packaging == 'true') && runner.environment == 'github-hosted'
         env:
           TARGET_KEY: cargo-target-macos15-${{ runner.arch }}-${{ hashFiles('apps/mac/src-tauri/Cargo.lock', 'apps/mac/src-tauri/rust-toolchain.toml', 'apps/mac/src-tauri/tauri.installed.conf.json') }}
         with:
@@ -252,53 +119,20 @@ jobs:
           key: ${{ env.TARGET_KEY }}-${{ github.sha }}
           restore-keys: ${{ env.TARGET_KEY }}-
 
-      - name: Build web assets and run selected Rust checks
-        if: steps.select.outputs.run == 'true'
-        shell: bash
-        run: |
-          if [[ "$NX_COMPARISON_MODE" == bootstrap ]]; then
-            pnpm nx run @accomplice/mac:rust-check
-          else
-            pnpm nx affected -t rust-check
-          fi
-
-      - name: Verify the unsigned payload against the approved macOS baseline
-        if: steps.select.outputs.package == 'true'
-        run: pnpm nx run service:bundle
-
-      - name: Read the packaging CLI version
-        id: tauri
-        if: steps.select.outputs.package == 'true'
-        shell: bash
-        run: echo "version=$(node tools/build-mac-bundle.mjs --cli-version)" >> "$GITHUB_OUTPUT"
+      - name: Run selected macOS service and Rust checks
+        run: node tools/verify/ci.mjs run native-mac
 
       - name: Cache the Tauri packaging CLI binary
         uses: actions/cache@v4
-        if: steps.select.outputs.package == 'true' && runner.environment == 'github-hosted'
+        if: steps.select.outputs.packaging == 'true' && runner.environment == 'github-hosted'
         with:
           path: ${{ runner.temp }}/accomplice-tauri-cli/bin/cargo-tauri
-          key: cargo-tauri-macos15-${{ runner.arch }}-${{ steps.tauri.outputs.version }}
+          key: cargo-tauri-macos15-${{ runner.arch }}-${{ steps.select.outputs.tauri }}
 
-      - name: Use the pinned Tauri packaging CLI
-        if: steps.select.outputs.package == 'true'
-        env:
-          TAURI_CLI_VERSION: ${{ steps.tauri.outputs.version }}
-        working-directory: apps/mac/src-tauri
-        shell: bash
-        run: |
-          cli="$RUNNER_TEMP/accomplice-tauri-cli"
-          expected="tauri-cli $TAURI_CLI_VERSION"
-          if [[ $(cargo tauri --version 2>/dev/null) == "$expected" ]]; then
-            exit 0
-          fi
-          if [[ ! -x "$cli/bin/cargo-tauri" || $("$cli/bin/cargo-tauri" --version) != "$expected" ]]; then
-            cargo install tauri-cli --locked --version "$TAURI_CLI_VERSION" --root "$cli" --force
-          fi
-          test "$("$cli/bin/cargo-tauri" --version)" = "$expected"
-          echo "$cli/bin" >> "$GITHUB_PATH"
+      - name: Prepare pinned packaging tools and audit the unsigned payload
+        if: steps.select.outputs.packaging == 'true'
+        run: node tools/verify/ci.mjs prepare packaging
 
       - name: Check packaged arm64 app and service with disposable signing
-        if: steps.select.outputs.package == 'true'
         timeout-minutes: 25
-        shell: bash
-        run: bash tools/mac/ci-package.sh
+        run: node tools/verify/ci.mjs run packaging

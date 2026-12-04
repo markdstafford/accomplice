@@ -14,7 +14,8 @@
     "typecheck": "nx run-many -t typecheck",
     "test": "nx run-many -t test",
     "format": "nx format:write --all",
-    "format:check": "nx format:check --all"
+    "format:check": "nx format:check --all",
+    "verify": "/bin/bash tools/verify/bootstrap.sh"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
@@ -28,6 +29,7 @@
     "prettier": "3.10.1",
     "typescript": "6.0.3",
     "typescript-eslint": "8.74.0",
-    "vitest": "5.1.2"
+    "vitest": "5.1.2",
+    "yaml": "2.9.0"
   }
 }

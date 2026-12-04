@@ -1,4 +1,5 @@
 import { execFileSync, spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 
 const installedBuild = process.argv[2] === '--installed';
 const tauriCli = '2.13.0';
@@ -13,15 +14,29 @@ if (process.platform !== 'darwin') {
 }
 
 // The CLI runs from the web project, outside rust-toolchain.toml's scope.
-const [toolchain] = execFileSync('rustup', ['show', 'active-toolchain'], {
-  cwd: 'src-tauri',
-  encoding: 'utf8',
-})
-  .trim()
-  .split(/\s+/);
-const cargoArgs = [`+${toolchain}`, 'tauri'];
+const cargo = process.env.ACCOMPLICE_PINNED_CARGO || 'cargo';
+const cargoArgs = [];
+if (process.env.ACCOMPLICE_PINNED_CARGO) {
+  // Verification uses direct toolchain binaries and a private Cargo home.
+  const expected = /^channel\s*=\s*"(\d+\.\d+\.\d+)"\s*$/m.exec(
+    readFileSync('src-tauri/rust-toolchain.toml', 'utf8'),
+  )?.[1];
+  const version = execFileSync(cargo, ['--version'], { encoding: 'utf8' });
+  if (!expected || !version.startsWith('cargo ' + expected + ' ')) {
+    throw new Error('Pinned Cargo does not match rust-toolchain.toml');
+  }
+} else {
+  const [toolchain] = execFileSync('rustup', ['show', 'active-toolchain'], {
+    cwd: 'src-tauri',
+    encoding: 'utf8',
+  })
+    .trim()
+    .split(/\s+/);
+  cargoArgs.push('+' + toolchain);
+}
+cargoArgs.push('tauri');
 
-const installed = execFileSync('cargo', [...cargoArgs, '--version'], {
+const installed = execFileSync(cargo, [...cargoArgs, '--version'], {
   encoding: 'utf8',
 }).trim();
 
@@ -32,7 +47,7 @@ if (installed !== `tauri-cli ${tauriCli}`) {
 }
 
 const build = spawnSync(
-  'cargo',
+  cargo,
   [
     ...cargoArgs,
     'build',

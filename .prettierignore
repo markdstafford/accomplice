@@ -21,3 +21,5 @@ pnpm-lock.yaml
 packages/store/migrations/
 packages/contract/openapi/
 packages/ui/styles/theme.generated.css
+
+/.verify/

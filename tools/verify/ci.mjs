@@ -5,6 +5,13 @@ import { groups, selection, tauriVersion } from './groups.mjs';
 import { replay, runtime } from './runtime.mjs';
 import { result, root, verify } from './verify.mjs';
 
+const integrationShard = (name, env) => {
+  const shard = env.VERIFY_INTEGRATION_SHARD;
+  if (shard && (name !== 'integration' || !/^[1-4]\/4$/.test(shard)))
+    throw new Error('expected integration shard 1/4 through 4/4');
+  return shard || undefined;
+};
+
 function ciContext(env) {
   const {
     GITHUB_ACTIONS,
@@ -48,13 +55,15 @@ async function main([action, name, ...rest]) {
       'expected CI run <group>, prepare packaging, native-plan, or replay <group>',
     );
   }
-  if (action === 'replay') return verify({ only: name, explicit: true });
+  const shard = integrationShard(name, process.env);
+  if (action === 'replay') return verify({ only: name, explicit: true, shard });
   const ci = ciContext(process.env);
   if (action !== 'native-plan')
     return verify({
       only: name,
       explicit: true,
       ci,
+      shard,
       phase: action === 'prepare' ? 'setup' : 'run',
     });
 

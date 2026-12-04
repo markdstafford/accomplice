@@ -187,6 +187,11 @@ export class Embeddings {
       handler: (ctx, payload) => {
         if (!this.#started) return blocked(starting);
         ctx.commitIfCurrent(maintenance, (tx) => {
+          if (
+            !this.#storage.vectorEnabled ||
+            !selectEmbeddingRevision(tx.db, payload.spaceId)
+          )
+            return;
           const before = activeSpaces(tx.db).find(
             (s) => s.status === 'serving',
           )?.id;
@@ -307,8 +312,13 @@ export class Embeddings {
       viewHints: [],
       data: action === 'upsert' ? { mode } : {},
     });
-    for (const space of activeSpaces(tx.db))
+    for (const space of activeSpaces(tx.db)) {
+      // Building spaces have a durable input log. Let the rebuild enumerate
+      // or replay it when a model is usable rather than parking every input.
+      // A serving space has no rebuild cursor; keep its normal obligations.
+      if (space.status === 'building' && !this.#usable.has(space.id)) continue;
       this.jobs.enqueue(tx, jobFor(space.id, ref));
+    }
     return position;
   }
 
@@ -503,8 +513,6 @@ export class Embeddings {
     const usable = new Set<string>();
     const unblocks: string[] = [];
     const work: Enqueue[] = [];
-    const hasProviders =
-      this.inputs.forKind('unit') || this.inputs.forKind('topic');
     // No other connection can write between planning and opening the transaction.
     // In particular, an unrelated log append need not acquire the writer permit.
     this.database.readCommitted((db) => {
@@ -515,16 +523,13 @@ export class Embeddings {
         if (ready) usable.add(space.id);
         const recovered = ready && !this.#usable.has(space.id);
         if (recovered) unblocks.push(blockedSpace(space.id));
-        if (space.status !== 'building') continue;
+        if (space.status !== 'building' || !ready) continue;
         const row = this.#rebuilds.get(db, space.id);
         if (
           recover ||
           recovered ||
           !row ||
-          // An empty, unavailable build can replay unrelated rows once it
-          // becomes usable. That wake still checks the full promotion fence.
-          ((ready || hasProviders || row.phase !== 'catching-up') &&
-            row.processed < readLogHead(db).head)
+          row.processed < readLogHead(db).head
         )
           work.push(rebuildFor(space.id));
       }

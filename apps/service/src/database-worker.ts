@@ -27,7 +27,11 @@ import {
   routes,
   validateReply,
 } from '@accomplice/contract';
-import { asksRecipe, attentionRulesRecipe } from '@accomplice/ai';
+import {
+  asksRecipe,
+  attentionRulesRecipe,
+  modelConfigured,
+} from '@accomplice/ai';
 import { Topics, assignmentTuning } from '@accomplice/topics';
 import { topicRequest } from './topics-writer.js';
 import {
@@ -84,6 +88,7 @@ import {
   ConfigurationStore,
   SecretMetadata,
   type DatabaseTransaction,
+  type ReadDatabase,
 } from '@accomplice/store';
 import { Properties } from '@accomplice/properties';
 import type {
@@ -163,8 +168,37 @@ async function start({
       jobFixtures!.registerJobFixture(db, jobs, jobFixture);
     const aiPort = new AiWorkerPort(send);
     let policyJudgments: AttentionJudgments | undefined;
-    const readiness = (tx: DatabaseTransaction) =>
+    const generatedTasks = [
+      'conversation-properties',
+      'conversation-summary',
+    ] as const;
+    const modelTasks = [
+      outcomeEvidenceTask,
+      asksRecipe.routingKey,
+      ...generatedTasks,
+    ] as const;
+    type ModelTask = (typeof modelTasks)[number];
+    const readConfigured = (reader: ReadDatabase) =>
+      new Set(modelTasks.filter((task) => modelConfigured(reader, task)));
+    // AiWriter reports readiness during boot too. Compare against the stored
+    // routes so ordinary Jobs recovery can keep any pending seed cursor.
+    let configured = db.readCommitted(readConfigured);
+    const configuring = new WeakMap<DatabaseTransaction, Set<ModelTask>>();
+    const canSchedule = (tx: DatabaseTransaction, task: ModelTask) =>
+      (configuring.get(tx) ?? configured).has(task);
+    const readiness = (tx: DatabaseTransaction) => {
       policyJudgments?.routeChanged(tx);
+      const next = readConfigured(tx.db);
+      configuring.set(tx, next);
+      const added = (task: ModelTask) =>
+        next.has(task) && !configured.has(task);
+      if (added(outcomeEvidenceTask)) lifecycle.seed(tx, true);
+      if (added(asksRecipe.routingKey)) asks.seed(tx, true);
+      if (generatedTasks.some(added)) formation.seedGenerated(tx);
+      db.afterCommit(tx, () => {
+        configured = next;
+      });
+    };
     const dispatch = new AiDispatchWriter(db, jobs, readiness);
     const calls = new AiJobs(db, jobs, aiPort.call, dispatch, readiness);
     let conversations: Conversations | undefined;
@@ -282,6 +316,7 @@ async function start({
       },
       {
         priority: () => jobs.tuning.minBasePriority,
+        modelConfigured: canSchedule,
         async generate(job, task, prompt, schema, guards, payload) {
           const result = await calls.generateStructured(
             job,
@@ -318,6 +353,7 @@ async function start({
       author: (snapshot, author, viewer) =>
         participants.visibleAuthor(snapshot, author, viewer),
       generatedOutcome: true,
+      modelConfigured: (tx) => canSchedule(tx, outcomeEvidenceTask),
       prepareProjection: (tx, viewer) =>
         formation.prepareProjection(tx, viewer),
       reconsider: (tx, messageId) => {
@@ -370,6 +406,7 @@ async function start({
     });
     const asks = (attention = new Attention(db, properties, jobs, {
       now: fixtureClock?.clock.now ?? Date.now,
+      modelConfigured: (tx) => canSchedule(tx, asksRecipe.routingKey),
       prepareProjection: (tx, viewer) =>
         formation.prepareProjection(tx, viewer),
       author: (snapshot, account, viewer) =>

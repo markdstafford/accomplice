@@ -30,3 +30,15 @@ sleeps often, and the owner pays for every call. A model call has to buy a chang
 - Test every model feature for zero calls: an unchanged input, an unrelated record edit, and a gate
   hold then reopen each leave values, jobs, and the change-log head unchanged and make zero model
   calls. Real access loss during a hold still withdraws.
+
+## Admission and catch-up
+
+- Keep source write transactions cheap. Record the inputs, visibility and required fences
+  in the source transaction, not one model job per imported row.
+- When a bulk import or setup change needs a catch-up, enqueue one durable drain/seed job.
+  Page by a stable cursor across commits and yield after a bounded batch. Restart the cursor
+  on first setup so rows passed while there was no route are not stranded.
+- Do not create per-row model jobs that cannot run because setup is missing. Preserve
+  rule-based results and check authorization and readiness again at dispatch. A configured
+  route with a temporary hold is different from a missing route; do not discard durable
+  pending replies or serving-index work in that case.

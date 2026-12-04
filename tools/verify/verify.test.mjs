@@ -24,7 +24,7 @@ import {
 } from './comparison.mjs';
 import { fixture, temporary, write } from './fixtures.mjs';
 import { groups, packageSelected, selection } from './groups.mjs';
-import { runtime } from './runtime.mjs';
+import { nxTaskTimes, runtime, slowestTestFiles } from './runtime.mjs';
 import { parseArgs, root, verify } from './verify.mjs';
 
 test('local comparison uses origin/main and includes committed and all dirty path kinds', (t) => {
@@ -728,4 +728,90 @@ test('missing pins and setup connectivity are not launched test failures', (t) =
   } finally {
     rt.close();
   }
+});
+
+test('docs-only changes skip dependency preparation in optional groups; client-only changes skip native and common integration', (t) => {
+  const f = fixture(t);
+  f.main();
+  f.write('context-agent/wiki/commands.md');
+  const docs = selection(f.cwd, localComparison(f.cwd, false), {
+    dependencies: () => assert.fail('docs-only should not need Nx selection'),
+  });
+  assert.equal(docs.group('static-unit').selected, true);
+  for (const group of ['browser', 'integration', 'native-mac', 'packaging'])
+    assert.equal(docs.group(group).selected, false);
+  f.write('apps/mac/src/components.tsx');
+  const select = selection(f.cwd, localComparison(f.cwd, false), {
+    dependencies() {},
+    nx: () => '["@accomplice/mac"]',
+  });
+  assert.equal(select.group('browser').selected, true);
+  for (const group of ['integration', 'native-mac', 'packaging'])
+    assert.equal(select.group(group).selected, false);
+  f.write('apps/mac/src-tauri/src/lib.rs');
+  assert.equal(
+    selection(f.cwd, localComparison(f.cwd, false), {
+      dependencies() {},
+      nx: () => '["@accomplice/mac"]',
+    }).group('native-mac').rust,
+    true,
+  );
+});
+
+test('main pushes select static checks only; scheduled runs cover all projects', (t) => {
+  const f = fixture(t);
+  const rt = { dependencies: () => assert.fail('no Nx selection needed') };
+  for (const event of ['push', 'schedule', 'workflow_dispatch']) {
+    const compare = ciComparison(f.cwd, ciEnv(f.head, f.head, event));
+    const selected = selection(f.cwd, compare, rt);
+    assert.equal(selected.group('static-unit').selected, true);
+    for (const name of ['browser', 'integration', 'native-mac', 'packaging'])
+      assert.equal(selected.group(name).selected, event !== 'push');
+    if (event !== 'push') assert.deepEqual(selected.common(), ['run-many']);
+  }
+});
+
+test('timing summary reports the ten slowest Vitest file durations', () => {
+  const raw = [
+    'Run duration: 3m',
+    ...Array.from(
+      { length: 12 },
+      (_, i) =>
+        ' ✓ |integration| src/file-' +
+        i +
+        '.int.test.ts (2 tests) ' +
+        (120 + i) +
+        'ms',
+    ),
+    '   ✓ some test (ignored) 2000ms',
+    ' ↓ |integration| src/skipped.int.test.ts (1 test | 1 skipped)',
+  ].join('\n');
+  assert.deepEqual(
+    slowestTestFiles(raw),
+    Array.from({ length: 10 }, (_, i) => ({
+      file: 'src/file-' + (11 - i) + '.int.test.ts',
+      durationMs: 131 - i,
+    })),
+  );
+});
+
+test('Nx timings separate prerequisite builds from tests and do not bill cache hits as work', () => {
+  const task = (target, status, dur) => ({
+    ph: 'X',
+    dur,
+    args: { target: { target }, status },
+  });
+  assert.deepEqual(
+    nxTaskTimes([
+      { ph: 'M' },
+      task('build', 'success', 2_500_000),
+      task('build', 'local-cache', 40_000),
+      task('test', 'success', 6_500_000),
+      task('build', 'success', 500_000),
+    ]),
+    [
+      { target: 'build', durationMs: 3000, cached: 1 },
+      { target: 'test', durationMs: 6500, cached: 0 },
+    ],
+  );
 });

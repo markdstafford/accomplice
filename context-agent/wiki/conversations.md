@@ -58,7 +58,7 @@ source content. Job failure and retry diagnostics use the existing worker logger
 
 ## Integration fixtures
 
-`apps/service/src/sources/sources.int.test.ts` drives the emitted app and its
+`apps/service/src/sources/source-formation.int.test.ts` drives the emitted app and its
 sole writer with fake Slack. The seed test starts from migration 0012 and uses a
 development-only temporary trigger to stop after the first committed place.
 Restart removes that connection-local trigger without changing the saved cursor.
@@ -183,7 +183,7 @@ maintenance attempt ID and no job ID. Interrupted reservations become
 `indeterminate`; they are never dispatched again.
 
 `conversations.test.ts`, `candidates/signals.test.ts`, and `judge/prompt.test.ts`
-cover writer behavior and rules. `sources/sources.int.test.ts` exercises the
+cover writer behavior and rules. `sources/source-grouping*.int.test.ts` exercises the
 emitted writer, scripted route and authorized detail read. The outcome
 walkthroughs use the development-only `conversation_fixture` port to feed
 synthetic CommonRecords and simulate a finished-outcome notification. The

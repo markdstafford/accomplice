@@ -1,8 +1,5 @@
-import {
-  openCommittedReader,
-  readLogHead,
-  type ConfigRecord,
-} from '@accomplice/store';
+import { openCommittedReader, type ConfigRecord } from '@accomplice/store';
+import { defaultEmbeddingModel } from '@accomplice/ai';
 import {
   appearanceKeys,
   defaultMotionPreference,
@@ -13,7 +10,7 @@ import {
 } from '@accomplice/contract';
 import { actionIdentity, type MutationRequest } from './actions.js';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Sqlite from 'better-sqlite3';
@@ -89,20 +86,23 @@ test('the ready service reads committed views before embeddings start', async ()
         ],
       });
     };
+    const rebuildJob = () =>
+      reader.readCommitted((db) =>
+        db.get(sql`SELECT id FROM jobs WHERE type = 'embed.rebuild'`),
+      );
+    const pending = {
+      status: 200,
+      body: { rebuild: { phase: 'enumerating', throughPosition: null } },
+    };
     try {
       expect((await command('/health')).json()).toMatchObject({
         status: 'ready',
         database: 'ok',
       });
-      expect(
-        reader.readCommitted((db) =>
-          db.get(sql`SELECT id FROM jobs WHERE type = 'embed.rebuild'`),
-        ),
-      ).toBeUndefined();
-      expect(await worker.aiRead({ kind: 'embeddings-status' })).toMatchObject({
-        status: 200,
-        body: { rebuild: { phase: 'enumerating', throughPosition: null } },
-      });
+      expect(rebuildJob()).toBeUndefined();
+      expect(await worker.aiRead({ kind: 'embeddings-status' })).toMatchObject(
+        pending,
+      );
       expect(
         await worker.mutate({
           identity: {
@@ -120,19 +120,29 @@ test('the ready service reads committed views before embeddings start', async ()
       ).toMatchObject({ status: 201 });
       await snapshot();
 
-      const { head } = reader.readCommitted(readLogHead);
+      // Rejection proves optional startup ran without making a model usable.
+      const models = join(root, 'models');
+      mkdirSync(models);
+      writeFileSync(
+        join(models, defaultEmbeddingModel.sha256 + '.gguf'),
+        'invalid fixture',
+      );
       worker.startEmbeddings();
-      await vi.waitFor(
+      const status = await vi.waitFor(
         async () => {
-          expect(
-            await worker.aiRead({ kind: 'embeddings-status' }),
-          ).toMatchObject({
+          const reply = await worker.aiRead({ kind: 'embeddings-status' });
+          expect(reply).toMatchObject({
             status: 200,
-            body: { rebuild: { phase: 'catching-up', throughPosition: head } },
+            body: {
+              download: { state: 'retrying', reason: 'checksum-mismatch' },
+            },
           });
+          return reply;
         },
         { timeout: 3000 },
       );
+      expect(status).toMatchObject(pending);
+      expect(rebuildJob()).toBeUndefined();
       await snapshot();
     } finally {
       await app.close();

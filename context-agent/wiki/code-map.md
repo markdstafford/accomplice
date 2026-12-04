@@ -13,8 +13,15 @@
   installs into the private pnpm store before Nx selection. Host Rust uses direct pinned
   binaries; only CI can provision a toolchain.
 - `ci-comparison.mjs` publishes GitHub's comparison; `ci.mjs` checks the workflow context
-  before reaching CI signing. `parity.test.mjs` checks workflow dispatch and allowed
-  orchestration. The packaging selector is still `tools/mac/package-selected.mjs`.
+  before reaching CI signing. Linux runs static/browser and a four-way Vitest integration
+  matrix in parallel with the Mac job. The required Common checks status depends on every
+  Linux shard. The Mac uses the uncached service `test-native-smoke` target and reserves
+  its full service rerun for nightly/manual/explicit full verification. `parity.test.mjs`
+  checks dispatch, the matrix and the status gate. The packaging selector stays in
+  `tools/mac/package-selected.mjs`, independent of Nx.
+- `runtime.mjs` records subcommand times and build/test task totals from Nx profiles, and the ten slowest Vitest files from the
+  default reporter. `verify.mjs` records wall time for each requested group, including skips
+  and setup blockers. The measurement harness preserves those records.
 - `baselines.mjs` seeds private migration and prior OpenAPI files. The store migration generator
   accepts a seeded absolute output directory via `ACCOMPLICE_MIGRATIONS_OUT`.
 - `measure.mjs` collects disposable-checkout evidence in short or full mode. Statuses and
@@ -79,12 +86,24 @@ by private workspace manifests. This is inferred package metadata, not a configu
   override web/native commands or test prerequisites where necessary.
 - `vitest.config.ts` splits ordinary and `*.int.test.*` discovery into the `unit` and serial
   `integration` projects. Nx's `test:unit` and `test:integration` configurations select one phase;
-  the default `test` target still runs both. The separate `local-model` mode keeps
+  the default `test` target still runs both. In CI, only the integration dispatcher sets
+  `ACCOMPLICE_VERIFY_SHARD`; Vitest splits discovered files, so new tests automatically run. The separate `local-model` mode keeps
   `*.local.test.*` opt-in. `apps/service/src/wait-for.test-support.ts` owns
   bounded fixture polling and `network.test-support.ts` specializes it for service health.
   The shutdown probe in `main.int.test.ts` succeeds only on TCP refusal after SIGTERM,
   while still holding the migration lock. It retries a reset, broken pipe, or socket close:
   shutdown tears down the probe's pooled connection first. Startup polling does not accept resets.
+- `apps/service/src/sources/source-*.int.test.ts` splits emitted Slack setup, import,
+  live/gap, directory, formation, generated/lifecycle, attention, and topic behavior by area.
+  `sources.test-support.ts` owns per-test processes, protocol fixtures and copies of a closed
+  empty migrated database. The legacy migration and fresh import cases opt out. The large
+  import test also reports time and enforces zero queued model work without setup.
+- Composition in `apps/service/src/database-worker.ts` uses AI's `modelConfigured` for
+  model job admission (not dispatch). Configuring a missing route restarts a durable seed
+  cursor. Boot reads the stored setup before AI recovery, so Jobs recovery keeps pending
+  model seed cursors. Formal lifecycle/attention work and the authorization fences still run without AI.
+  A building embedding space replays its durable input log when usable; a serving space keeps
+  its per-input obligations because it has no rebuild cursor.
 - `apps/service/src/main.ts` and `development.ts` select fixed compositions and call `boot.ts`.
   `settings.ts` owns launch settings and private paths; `lock.ts` holds the account and data locks.
   `access.ts` bootstraps and checks the bearer; `app.ts` owns guards, readiness and versioned routes.
@@ -105,7 +124,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `tools/mac/ci-package.sh` and `smoke-service.mjs` against the relocated app. See
   [installed Mac](installed-mac.md) for the explicit native minimum gate and owner checks.
 - `tools/mac/package-selected.mjs` scopes the packaged smoke to packaging inputs on PRs.
-  CI always selects it on main and uses a temporary Keychain and job-owned mount directory.
+  Nightly and dispatch always select it; main pushes skip it. CI uses a temporary
+  Keychain and job-owned mount directory.
 - `apps/mac/src-tauri/LaunchAgents/com.accomplice.service.installed.plist` starts
   `Contents/Resources/service/bin/node` and the fixed `app/dist/installed.js` entry.
   `connection/installed.rs` owns SMAppService registration, removal, setup and
@@ -334,7 +354,7 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   packages/source-slack/test/fake-slack/socket.ts.
 - Writer-level mapping and receipt maintenance proofs live in
   `apps/service/src/sources/live-mapping.test.ts` and `live-retention.test.ts`.
-  `sources.int.test.ts` drives the emitted worker through access holds,
+  `source-live*.int.test.ts` drives the emitted worker through access holds,
   paging failures, absence inference, staged promotion, and restart.
 
 ## Participants
@@ -351,7 +371,7 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   when an affected view needs publication. Migration 0011 adds the queue and sample tables.
 - `packages/source-slack/src/directory.ts` owns the durable manager/profile cycle, the
   distinction between partial directory summaries and dedicated profile clears, and the
-  private VIP-reader port. `apps/service/src/sources/sources.int.test.ts` drives restart,
+  private VIP-reader port. `apps/service/src/sources/source-directory.int.test.ts` drives restart,
   reconnect, and caption changes against the emitted writer and can hold a broker reply
   across a settings commit. `packages/sources/src/records/writer.ts` provides normalized
   evidence versions, stream clocks, and synchronous projection change hooks.
@@ -405,7 +425,7 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `packages/conversations/scripts/eval-grouping.ts` and `grouping/evaluation.ts` normalize
   and score the archive. `apps/service/src/grouping-maintenance.ts` handles the locked
   provider path. See [grouping operation and tests](conversations.md#grouping-by-outcome).
-- `apps/service/src/sources/sources.int.test.ts` drives the formation walkthroughs over
+- `apps/service/src/sources/source-formation.int.test.ts` and `source-grouping*.int.test.ts` drive the formation walkthroughs over
   the emitted detail route. The development-only writer fixture supplies CommonRecords
   and finished-outcome inputs; `grouping.test-support.ts` scripts language and vector responses.
   `legacyConversationSeed` uses the current CommonRecords writer on a pre-0013 database:
@@ -596,7 +616,7 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `conversation-clock.ts` advances emitted-worker job timing, not Slack liveness.
 - `packages/conversations/src/generated/recipe.test.ts` tests wire bounds and
   validation. `conversations.test.ts` covers fake-clock coalescing, staleness, access
-  and search. `apps/service/src/sources/sources.int.test.ts` checks the emitted
+  and search. `apps/service/src/sources/source-generated.int.test.ts` checks the emitted
   Slack-to-broker-to-API path. See the [operating notes](conversations.md#generated-properties).
 
 Initial Slack message pages mark their transaction in `CommonRecords`. Placement
@@ -647,7 +667,7 @@ job and foreground replay reconcile generated work from that suffix. The separat
   ordered asks selectors. The worker reads the slot and admitted ledger entries in one
   transaction; `conversation-http.ts` rechecks the publication permit before sending.
   The writer tests in `apps/service/src/conversation-asks.int.test.ts` use a controlled Jobs clock.
-  The emitted Slack-to-broker walkthrough lives in `apps/service/src/sources/sources.int.test.ts`.
+  The emitted Slack-to-broker walkthrough lives in `apps/service/src/sources/source-asks.int.test.ts`.
   See [fences and scheduling](../decisions/conversation-asks-fences.md).
 
 ## Personal topics
@@ -685,7 +705,7 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - Focused tests: the Topics package unit suite (including the source/embedding inputs and
   basis reducer), Contract's `topics.test.ts`, Mac's `topics/settings.test.tsx` and
   `app.test.tsx`, and Service's `live/replay.test.ts` and emitted topic walkthroughs in
-  `sources/sources.int.test.ts`. The walkthroughs distinguish a liveness-only replay from an
+  `sources/source-topic*.int.test.ts`. The walkthroughs distinguish a liveness-only replay from an
   authoritative source change and use provider barriers for late delete and split results.
   Run each with its project's normal Nx test target.
 

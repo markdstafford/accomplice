@@ -189,29 +189,25 @@ function db<T>(read: (db: Sqlite.Database) => T, readonly = true): T {
 }
 test('emitted embedding status uses common guards without contacting the publisher', async () => {
   const server = await launch(undefined, true);
-  await vi.waitFor(
-    async () => {
-      const status = await server.client.getAiEmbeddingsStatus({});
-      expect(status).toMatchObject({
-        download: {
-          state: 'not-started',
-          bytesReceived: 0,
-          totalBytes: null,
-          reason: null,
-        },
-        serving: null,
-        pendingReason: 'no-serving-space',
-        rebuild: {
-          spaceId: 'space:default-f16',
-          profileId: 'local',
-          model: defaultLocal.model,
-          phase: 'catching-up',
-        },
-      });
-      expect(JSON.stringify(status)).not.toContain(directory);
+  const status = await server.client.getAiEmbeddingsStatus({});
+  expect(status).toMatchObject({
+    download: {
+      state: 'not-started',
+      bytesReceived: 0,
+      totalBytes: null,
+      reason: null,
     },
-    { timeout: 3000 },
-  );
+    serving: null,
+    pendingReason: 'no-serving-space',
+    rebuild: {
+      spaceId: 'space:default-f16',
+      profileId: 'local',
+      model: defaultLocal.model,
+      phase: 'enumerating',
+      throughPosition: null,
+    },
+  });
+  expect(JSON.stringify(status)).not.toContain(directory);
   expect((await server.raw({ headers: { authorization: '' } })).status).toBe(
     401,
   );

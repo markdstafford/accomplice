@@ -57,6 +57,7 @@ export function parseEvidence(report, requested, setup = false) {
     comparisons: [],
     versions: {},
     caches: {},
+    commands: [],
     statuses: {},
     selection: {},
     requested,
@@ -90,10 +91,18 @@ export function parseEvidence(report, requested, setup = false) {
     comparisons: report.comparisons ?? [],
     versions: report.versions ?? {},
     caches: report.caches ?? {},
+    commands: Array.isArray(report.commands) ? report.commands : [],
     statuses: Object.fromEntries(
       requested.map((name) => {
-        const { status, reason } = reports[name];
-        return [name, { status, ...(reason ? { reason } : {}) }];
+        const { status, reason, durationMs } = reports[name];
+        return [
+          name,
+          {
+            status,
+            ...(reason ? { reason } : {}),
+            ...(Number.isFinite(durationMs) ? { durationMs } : {}),
+          },
+        ];
       }),
     ),
     requested,
@@ -222,6 +231,17 @@ export function evaluate(scenario, mode, run, hostPackaging = false) {
         run.code === 0 &&
         names.slice(0, -1).every((name) => status(name) === 'passed')
       );
+    case 'docs-only':
+    case 'client-only':
+      return (
+        exited &&
+        run.code === 0 &&
+        status('static-unit') === 'passed' &&
+        status('browser') ===
+          (scenario === 'client-only' ? 'passed' : 'not selected') &&
+        status('integration') === 'not selected' &&
+        status('native-mac') === 'not selected'
+      );
     default:
       return false;
   }
@@ -235,16 +255,25 @@ export async function measure(
     packaging,
     representative,
     mode = 'short',
+    shortScenario = 'representative',
     path = process.env.PATH,
   },
   { runCommand = launch, clone = checkout, progress = () => {} } = {},
 ) {
   if (!['short', 'full'].includes(mode))
     throw new Error('unknown measurement mode: ' + mode);
+  if (
+    !['representative', 'docs-only', 'client-only'].includes(shortScenario) ||
+    (mode === 'full' && shortScenario !== 'representative')
+  ) {
+    throw new Error(
+      'expected a representative, docs-only or client-only short scenario',
+    );
+  }
   source = resolve(source);
   progress(
     mode === 'short'
-      ? 'Measuring one candidate declaration (about 20 minutes).'
+      ? 'Measuring one ' + shortScenario + ' candidate declaration.'
       : 'Measuring the full matrix (about 1 hour 40 minutes).',
   );
   const inputs = Object.fromEntries(
@@ -297,6 +326,16 @@ export async function measure(
     for (const value of Object.values(evidence.statuses)) {
       if (value.reason) value.reason = redact(value.reason, locations);
     }
+    const safeValue = (value) => {
+      if (typeof value === 'string') return redact(value, locations);
+      if (Array.isArray(value)) return value.map(safeValue);
+      if (value && typeof value === 'object')
+        return Object.fromEntries(
+          Object.entries(value).map(([key, entry]) => [key, safeValue(entry)]),
+        );
+      return value;
+    };
+    evidence.commands = safeValue(evidence.commands);
     return { ...raw, stdout, stderr, ...evidence };
   }
 
@@ -434,9 +473,7 @@ export async function measure(
       }
       runs.push(await local('full', inputs.baseline, { full: true }));
     }
-    runs.push(
-      await candidate('representative', inputs.representative, entries),
-    );
+    runs.push(await candidate(shortScenario, inputs.representative, entries));
     if (mode === 'full')
       runs.push(
         ...(await Promise.all([
@@ -464,12 +501,16 @@ export async function measure(
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
-    const [flag, source, ...args] = process.argv.slice(2);
+    const [flag, ...argv] = process.argv.slice(2);
+    const shortScenario = argv[0]?.startsWith('--expect=')
+      ? argv.shift().slice('--expect='.length)
+      : 'representative';
+    const [source, ...args] = argv;
     const mode =
       flag === '--short' ? 'short' : flag === '--full' ? 'full' : undefined;
     if (!mode || !source || args.length !== (mode === 'short' ? 2 : 5)) {
       throw new Error(
-        'usage: node tools/verify/measure.mjs --short CHECKOUT REPRESENTATIVE RESULTS.json\n' +
+        'usage: node tools/verify/measure.mjs --short [--expect=docs-only|client-only] CHECKOUT REF RESULTS.json\n' +
           '   or: node tools/verify/measure.mjs --full CHECKOUT BASELINE BROKEN PACKAGING REPRESENTATIVE RESULTS.json',
       );
     }
@@ -483,6 +524,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
         packaging,
         representative,
         mode,
+        shortScenario,
       },
       { progress: console.error },
     );

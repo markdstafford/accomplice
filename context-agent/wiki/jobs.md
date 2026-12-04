@@ -26,8 +26,8 @@ validation, interrupted-lease recovery, and idempotent recovery hooks.
   reverse index) and enqueue one debounced job that drains it when intake is quiet.
   A priority class alone does not help: free slots let a background job run beside
   import, and both need the writer. `conversations.grouping.refresh` is the pattern.
-  The 12-place import test in `sources.int.test.ts` is the budget: on hosted CI main
-  takes about 37 s of its 60 s. If a feature slows it, fix the feature, not the deadline.
+  The 12-place import test in `source-history-import.int.test.ts` logs uninterrupted time
+  and rejects model jobs that cannot run. See the budget in [commands](commands.md#verification-budgets-76).
 
 - **Keep per-row catch-up out of the way.** Background jobs with the same base priority run in
   due-time order, and nothing ranks below the default. So N jobs queued in one transaction

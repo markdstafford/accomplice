@@ -9,22 +9,22 @@ specced_by: autocatalyst
 
 ## Parent feature
 
-[Scaffold the Nx monorepo](feature-nx-monorepo-scaffold.md) defines the pinned pnpm workspace, Nx affected-project checks, and the split between common and macOS CI checks. The [self-signed Mac install](feature-self-signed-mac-install.md) defines the signed disk-image and packaged-service checks this enhancement must preserve.
+[Scaffold the Nx monorepo](feature-nx-monorepo-scaffold.md) defines the pinned pnpm workspace, Nx affected-project checks, and the split between common and macOS CI checks. The [self-signed Mac install](feature-self-signed-mac-install.md) defines the signed disk-image and packaged-service checks this enhancement preserves.
 
 ## What
 
-A contributor can run `pnpm verify` from a clean checkout on a Mac to run the checks that apply to a pull request against `main`. The command can also run the full check set, list the check groups, or run one group by name. CI and Autocatalyst use the same checks. A failure names the group and leaves the failing command's output at the end so a contributor or repair agent can act without rerunning the entire suite.
+Contributors and agents can run `pnpm verify` before reporting a change ready, including before committing it. The command selects the same checks as CI for the same change, lists the check groups, and lets callers rerun one group. CI and Autocatalyst share check entry points. The command distinguishes a failed check from one that could not run. Selected packaging remains a real signed-package check in CI even when it cannot safely run on a developer or Autocatalyst host.
 
 ## Why
 
-Recent Autocatalyst PRs reached review without running checks that later failed in CI. The build sandbox cannot bind loopback, so it could not prove service integration or browser behavior; it also did not exercise Mac packaging. Running verification on the host Mac catches those failures before build review and before a PR update. Sharing the entry points with CI keeps that evidence useful as checks change.
+Recent Autocatalyst PRs reached review without running checks that later failed in CI. The build sandbox cannot bind loopback, so it could not prove service integration or browser behavior, and it did not exercise Mac packaging. The four non-packaging groups can catch most of those failures on the host Mac before build review or a PR update. They should not wait for proof that packaging can safely share that Mac.
 
 ## User stories
 
-- A contributor can verify a branch before pushing and tell which groups ran, which were not selected, and why a failure occurred.
-- A contributor can rerun a named group or force the complete check set, including a signed package and its smoke tests.
-- Autocatalyst can run the same groups in fresh checkouts and route a named failure and its output to repair.
-- A reviewer can confirm that verification covers what CI covers and that packaging does not disturb the Mac's login keychain or leave a disk image mounted.
+- A contributor can verify staged, unstaged, and new files without committing or stashing them, and see which changes were included.
+- An implementer can run verification in the build sandbox, fix failures it can reproduce, and report which checks need an unrestricted host.
+- Autocatalyst can run named groups in fresh candidate checkouts and return a failed group's output to repair.
+- A reviewer can measure the declaration on the owner's Mac and tell whether packaging ran, could not run safely on the host, or was not selected.
 
 ## Design changes
 
@@ -34,21 +34,22 @@ No app screens or product settings change. The new interface is the root CLI:
 
 | Command | Behavior |
 | --- | --- |
-| `pnpm verify` | Apply PR selection to the committed checkout against `main`. Run unconditional checks even when no Nx projects are affected. |
-| `pnpm verify --all` | Run the full common and native check set, plus the signed package and its smoke tests. No `main` ref is needed. |
-| `pnpm verify --list` | Print `static-unit`, `browser`, `integration`, `native-mac`, and `packaging`, in execution order, without fetching, installing dependencies, or running checks. |
-| `pnpm verify --only integration` | Run just this group's selected checks. Report an explicit skip if none apply. Combine `--only` with `--all` to force a group. |
+| `pnpm verify` | Verify the current working tree against the merge base with `main`. Include committed branch changes, staged and unstaged changes, and nonignored untracked files. Print whether the tree is dirty and list the local paths included. |
+| `pnpm verify --all` | Select all five groups, including packaging, without needing a `main` ref. This run cannot pass if host packaging is not enabled. |
+| `pnpm verify --list` | Print `static-unit`, `browser`, `integration`, `native-mac`, and `packaging`, in execution order. Do not fetch, install, or run checks. The packaging name is always present. |
+| `pnpm verify --only integration` | Select just that group and apply its affected rules. Combine with `--all` to force it. Other groups do not affect the result. |
 
-Require a clean committed checkout. Reject tracked changes and nonignored untracked files rather than silently verifying a different tree. Invalid arguments, an unknown group, a missing comparison, and missing prerequisites fail with corrective instructions. The full host run targets the same Apple silicon build prerequisites as Mac packaging CI. An unsupported host must not turn selected Mac work into a successful skip.
+Report each requested group as **passed**, **failed**, **could not run** with a reason, or **not selected**. A selected group that could not run makes the overall result nonzero, including when it is the only group requested. A known unavailable group does not prevent other runnable groups from running. After the first actual check failure, stop and mark pending groups as not run because verification stopped; end the output with the failing check's own diagnostics. A selected but disabled host packaging group reports `packaging: packaging is not yet proven safe on this host; CI covers it` and returns nonzero overall.
 
 ```mermaid
 flowchart LR
-    A[Contributor starts verify] --> B{List or run?}
-    B -->|List| C[Print stable group names]
-    B -->|Run| D[Resolve checkout and select checks]
-    D --> E[Report selection and run each selected group]
-    E -->|First failure| F[Name the group and end with its diagnostic]
-    E -->|All selected checks pass| G[Exit zero and distinguish passes from skips]
+    A[Start verify] --> B{List or run?}
+    B -->|List| C[Print all five names]
+    B -->|Run| D[Report tree and select groups]
+    D --> E[Preflight and run selected checks]
+    E -->|Check fails| F[Name failure and end with its output]
+    E -->|No check fails| G[Report passes, unselected groups, and blockers]
+    G --> H[Exit nonzero if any selected group was blocked]
 ```
 
 ## Technical changes
@@ -57,144 +58,153 @@ flowchart LR
 
 *(Populated during tech specs stage — list files that will change and why)*
 
-- `package.json`, `tools/verify/`, and `.gitignore` — add the root script, group registry, comparison and setup helpers, verification tests, and a checkout-local ignore rule for preparation state.
-- `.github/workflows/ci.yml` — call the same named groups while preserving triggers, runners, comparison inputs, and hosted-only cache policy.
-- `packages/store/generate-migrations.mjs` and `packages/store/drizzle.config.ts` — let verification generate into an isolated copy of the migration baseline without changing normal migration generation.
-- `tools/mac/ci-package.sh`, `tools/mac/package.mjs`, `tools/mac/smoke-service.mjs`, and related helpers and tests — isolate disposable signing and mounts, preserve diagnostics, and test the repository's own compiled payload.
-- `AGENTS.md`, `context-agent/standards/`, and `context-agent/wiki/{commands,code-map,installed-mac}.md` — document the command, measured declaration, host prerequisites, and script rules. Record durable tooling decisions in `context-agent/decisions/`.
+- `package.json`, `tools/verify/`, and `.gitignore` — root CLI, registry, comparison and setup helpers, measurement harness, fixture tests, and ignored checkout-local preparation state.
+- `.github/workflows/ci.yml` — shared entry points with existing CI runners, event policy, comparison inputs, and cache restrictions.
+- `packages/store/generate-migrations.mjs` and `packages/store/drizzle.config.ts` — support verification output in an isolated copy of the working migration baseline.
+- `tools/mac/package-selected.mjs`, packaging scripts and tests — reuse the path predicate, preserve CI packaging coverage and stderr, and add a regression against compiled workspace output. Add a small reviewer probe separate from CI signing and from normal host verification.
+- `AGENTS.md`, `context-agent/standards/`, `context-agent/wiki/{commands,code-map,installed-mac}.md`, and `context-agent/decisions/` — verification rules, declaration and evidence, module map, and durable tooling decisions.
 
 ### Changes
 
 *(Added by tech specs stage — frame as delta on the parent feature's tech spec)*
 
-#### Scope and architecture
+#### Scope and delivery
 
-Keep the existing pins and Nx targets under [ADR-001](../adrs/adr-001-language-and-runtime.md) and [ADR-002](../adrs/adr-002-monorepo-tooling.md). A small Node runner under `tools/verify/` owns check selection and execution. The root script, CI, and a shell bootstrap for host verification all dispatch to it. Setup actions provide tools and artifacts; they do not own check logic. There are no app API, schema, or settings changes.
+A Node runner owns the group registry, selection, and execution. The root script, CI workflow, and Autocatalyst shell bootstrap dispatch to it. Keep the pins and Nx model in [ADR-001](../adrs/adr-001-language-and-runtime.md) and [ADR-002](../adrs/adr-002-monorepo-tooling.md). There are no app API, schema, or settings changes.
 
-Do not shorten or split the service integration suite (#76), change test coverage or test deadlines, fix flakes or test port allocation, add release signing, or apply the declaration to the Autocatalyst project. If #76 lands first, map the then-current integration command into the same group without changing what it covers. The owner applies the declaration after merge.
+The planned delivery is the dispatcher, four runnable non-packaging groups, CI switch including real CI packaging, candidate comparison, bootstrap, and a measured four-entry declaration. Host packaging is a bounded experiment, not on that delivery path. Do not shrink or split the integration suite (#76), change coverage or test deadlines, fix flaky tests or port allocation, add release signing, build a VM or external supervisor, or apply the declaration to the Autocatalyst project. If #76 lands first, map its commands without changing coverage. The owner applies the final declaration after merge.
 
 #### Comparison and selection
 
-- **Local PR mode:** resolve `HEAD` and take the merge base with the fetched `origin/main` ref, falling back to local `main` only if the remote-tracking ref is absent. Print the source ref and resolved SHAs. Tell contributors to refresh `origin/main` before checking. A checkout equal to `main` has an empty affected set; it still runs unconditional checks. Use `--all` for the full baseline.
-- **CI:** retain `nx-set-shas`, its last-successful comparison where available, merge-base fallback, and checked-out-head validation. Pass that resolved comparison to the runner. On PRs, compute the packaging base separately from the PR base and checked-out merge head, as CI does today. Preserve current event policies: full common targets outside PRs; macOS service checks on main; Rust affected or full on bootstrap; packaging off for main pushes and on for nightly and dispatch. Workflow timeouts and caches remain job concerns, not alternate check implementations.
-- **Autocatalyst:** the disposable checkout has a detached candidate and reachable objects but no remote or `main` ref. In candidate mode, fetch only `refs/heads/main` from the canonical public Accomplice HTTPS URL, with credentials and prompts disabled. Fetch the objects into the disposable repository and obtain the fetched tip from `FETCH_HEAD`; do not create or update branches, tags, or remote-tracking refs. Take `git merge-base <fetched-tip> HEAD` and use that base for both Nx and packaging. Do not require the fetched tip itself to be an ancestor, and do not infer the base from the candidate's parents. For example, if upstream advances from `B` to `M` while a separate candidate still contains `B`, use `B..HEAD` rather than failing because `M` is not in the candidate. Never include files from the newer `main` in the tree being tested.
+- **Local working-tree mode:** take the merge base of `HEAD` and `origin/main`, using local `main` only if the remote-tracking ref is absent. Print the source ref and resolved SHAs; document refreshing `origin/main` for a current comparison. Use Nx working-tree affected selection with the explicit base and no head override, including clearing inherited `NX_HEAD` in this mode. Apply the existing packaging predicate to the union of changed paths: the committed diff from base to `HEAD`, index and unstaged diffs, and nonignored untracked files. Read Git paths with NUL delimiters and include both sides of renames for packaging. Print dirty paths with their Git status. Test files as they stand on disk; never stage, commit, stash, or clean them. Contributors should not edit files during verification. A clean checkout equal to `main` still runs unconditional checks.
+- **CI:** require a clean tree with `HEAD` equal to the resolved check commit. Retain `nx-set-shas`, its last-successful comparison where available, and the merge-base fallback. Keep the separate PR packaging range based on the PR base and checked-out merge head. Outside PRs, common checks stay full; Mac service checks still run on main, Rust stays affected or full on bootstrap, and packaging stays off for main pushes and on for nightly and dispatch. Keep runner, timeout, and cache policy.
+- **Autocatalyst:** `--candidate` requires a clean, detached committed checkout. In setup, fetch only `refs/heads/main` from the canonical public Accomplice HTTPS URL without credentials or prompts. Read the fetched tip from `FETCH_HEAD`; write no branches, tags, or remote-tracking refs. Use its merge base with the candidate for both Nx and packaging. A newer upstream tip need not be an ancestor. Entries resolve independently; log each fetched tip, merge base, and candidate SHA. Reuse the entry's recorded comparison in its check without refetching. Normal upstream advancement that leaves the merge base unchanged must not change selection or cause a failure. Unreachable upstream, unusable history, or no common ancestor produces a named setup error directing the operator to fix connectivity or history and rerun, not an instruction to edit code.
 
-Each Autocatalyst entry resolves the comparison once in setup, then uses that exact comparison in its check. Entries do not share state with each other. Log the fetched tip, merge base, and candidate head, so any real change in the base across entries is visible. Ordinary upstream advancement with the same merge base must not change selection or send work to repair. An unreachable upstream, incomplete history that prevents a valid base, or no common ancestor fails as a named comparison setup error. Identify it as a repository or host prerequisite problem, not a failed test; direct the operator to check connectivity or history and rerun verification, not to edit code. Do not change Autocatalyst's failure routing in this issue.
-
-Use the same Nx and package selectors for all callers. For identical SHAs and policy, selections must match. Ordinary local and candidate runs use PR merge-base semantics, not GitHub's last-successful-run metadata, which is not supplied to them. Document how to reproduce CI's explicit head, Nx base, and package base in a local run. Validate comparison inputs as commits and verify that the supplied head is the checkout. `--all` bypasses affected and changed-file selection. An invalid comparison never silently becomes `--all` or a pass.
+CI and candidate mode reject staged, unstaged, and nonignored untracked changes; ignored setup artifacts are allowed. For identical clean trees, bases, and policy, selections must match. Local and candidate mode do not have GitHub's last-successful-run metadata. Document how to reproduce CI's explicit head, Nx base, and package base. An invalid comparison never becomes a pass. `--all` bypasses changed-file selection, not prerequisites or the host packaging gate.
 
 #### Check groups
 
 | Group | Checks and selection |
 | --- | --- |
-| `static-unit` | Always run format, `node --test tools/mac/*.test.mjs`, generated local-service settings, migration baseline, OpenAPI drift and the existing prior-baseline compatibility check, and the CI parity test. Run build, lint, typecheck, and unit targets with CI's affected or full selection. Keep `--parallel=1` for units and run `boundary-check:test:unit` explicitly when PR selection did not include it. The Mac TypeScript unit target is part of this group. |
-| `browser` | Move the existing `@accomplice/ui:test:unit` target (including the design lab browser test) and `@accomplice/mac:test:integration` target (including the Settings/browser fixture) here, intact. Use the same affected/full eligibility each had in its original phase. Omit these exact target/configuration pairs from the corresponding common loops; keep the other UI and Mac test configurations where they were. Install pinned Chromium when a browser target is selected; Linux CI retains Playwright's system-dependency setup. Run the browser work rather than treating an Nx cache hit as fresh browser evidence. |
-| `integration` | Run the remaining common integration targets with the existing `--parallel=1 --skip-nx-cache` options and original affected/full selection. This includes the emitted service suite when selected. |
-| `native-mac` | Keep the native lane's selected store/service unit and service integration reruns, including the plist and SQLite checks. Keep `@accomplice/mac:rust-check` and its existing prerequisites and selection. The common groups already run `@accomplice/mac:test` in its unit and integration configurations; do not substitute Rust for either one. |
-| `packaging` | Use `tools/mac/package-selected.mjs` against the PR package range, or force it under full packaging policy. Keep the unsigned payload audit, pinned Rust and Tauri setup, disposable certificate and signed disk image, strict signature and payload verification, and the existing packaged smoke checks. A packaging-script-only diff selects this group even if Nx selects no Mac project. |
+| `static-unit` | Always run format, `node --test tools/mac/*.test.mjs`, generated local-service settings, migration baseline, OpenAPI drift and prior-baseline compatibility, and CI parity. Run build, lint, typecheck, and units according to Nx selection, with `--parallel=1` for units. Run `boundary-check:test:unit` explicitly when PR selection did not include it. Mac TypeScript unit tests remain here. |
+| `browser` | Move `@accomplice/ui:test:unit` (including design lab) and `@accomplice/mac:test:integration` (including Settings/browser fixtures) here intact. Exclude those exact pairs from other common groups. Install pinned Chromium for selected browser work; Linux CI retains Playwright system-dependency setup. Run browser work rather than counting a cache hit as fresh evidence. |
+| `integration` | Run remaining common integration targets, including the emitted service suite when selected, with existing affected/full policies and `--parallel=1 --skip-nx-cache`. |
+| `native-mac` | Keep native store/service unit and service integration reruns and `@accomplice/mac:rust-check`, with existing prerequisites and selection. The common groups still exercise both configurations of `@accomplice/mac:test`. |
+| `packaging` | Always register it. Select it with the existing path predicate or full packaging policy. CI runs the current unsigned payload audit, pinned Rust and Tauri setup, disposable signing, disk-image build, strict signature and payload checks, and packaged smoke on existing runners. A packaging-only diff selects the group independently of Nx. Local and candidate execution follow the host gate below. |
 
-Generate migrations with the existing generator and seed metadata but with output in a per-run copy. Compare paths and contents and report additions, changes, and removals. Preserve the generator's fail-closed checks, including errors where Drizzle exits zero. Put the prior OpenAPI baseline in a fresh temp directory. Treat an absent baseline at a valid commit differently from a Git read error. Neither check modifies tracked files. When splitting Nx invocations, test the union of project/target/configuration tuples against the previous CI behavior so nothing is duplicated or lost within the common lane.
+Generate migrations with the existing generator and seed metadata into a private copy of the working migration directory. Compare paths and contents, preserving the generator's fail-closed checks. Put the prior OpenAPI baseline in a fresh temp directory and distinguish an absent baseline at a valid commit from a Git read error. Neither check modifies the files under test. Test the union of common project/target/configuration tuples against the previous CI behavior.
 
-The workflow calls the three common groups on Linux and the two Mac groups in the native job through the same dispatcher. A test parses the workflow and checks that group invocations match the registry in both directions, including job placement and duplicates. Checks belong in the registry, not in extra inline `run` steps; allow only identified orchestration, provisioning, and cache steps outside the dispatcher. The parity check runs unconditionally in `static-unit`.
+The workflow calls the three common groups on Linux and the two native groups on the existing Mac runners through the dispatcher. Keep the existing CI packaging path and signing behavior within the workflow's CI context; a public CLI flag or generic `CI=true` must not route a local or candidate run to that path. A workflow parity test checks registry membership in both directions, group placement and duplicates, and rejects new inline validations outside the dispatcher. Allow only identified orchestration, provisioning, and cache steps outside it.
 
-#### Bootstrap, diagnostics, and concurrent runs
+#### Bootstrap, prerequisite checks, and output
 
-- The public `pnpm verify` spelling requires an invokable pnpm on `PATH`. Provide `/bin/bash tools/verify/bootstrap.sh` for declarations that must find pinned tools before pnpm can start. Resolve Node and pnpm against `.node-version` and `packageManager`, and Rust/Cargo against the Tauri toolchain and lock. Packaging still checks the official arm64 Node binary digest and the pinned Tauri CLI version. Do not fall back to an unpinned tool.
-- Use `PATH` and one optional paths-only file, `.config/accomplice/verify.conf` in the macOS account's real home as resolved from the account record, not the child `HOME`. Document absolute-path keys for Node/pnpm bin directories, `FNM_DIR`, `RUSTUP_HOME`, and `CARGO_HOME`. Parse the file as data; never source it. Do not point runtime `HOME` at the user's account or write to tool-provider directories. Missing-tool errors name the pin or missing path and point to setup instructions. CI provisioning can provide pinned binaries on `PATH`.
-- Make setup group-specific and idempotent. Select packaging before installing package-only tools. Run a frozen install when dependencies are not already prepared for the checkout. Setup and check run in separate shells in the same checkout. The current executor supplies identical private `HOME`, `TMPDIR`, and `XDG_CACHE_HOME` to both phases (see Autocatalyst's `apps/control-plane/src/native-verification.ts`); correctness must not depend on that. Persist comparison and durable preparation state in a private, Git-ignored `/.verify/` directory inside the checkout, alongside checkout-local artifacts such as `node_modules`. Write the comparison record atomically. Include the group, candidate head, fetched tip, and merge base, and validate it before running checks. Reject missing, malformed, or mismatched comparison state in a declared check rather than comparing against a different tip. Store no phase-only temp paths or credentials in the record. Tools prepared for reuse across phases go in checkout-local paths; re-resolve binaries and rebuild any phase-only environment in each shell. A direct root run prepares itself. `--list` and an unselected packaging group install no packaging tools.
-- Allocate private homes, temp trees, and writable caches per run or entry. Keep Nx daemon off, use checkout-local Nx state and build outputs, isolate writable pnpm, Playwright, and Cargo state, and do not upload owner state from self-hosted CI. Use the suites' existing ephemeral loopback listeners and private fixtures. Prove overlap with another clone and use shared state only if its concurrency safety is demonstrated. If an existing test allocates a conflicting port, report it as a blocker; don't change or skip the test in this issue.
-- Print the group and subcheck before execution, plus explicit skip reasons and resolved SHAs. Stop at the first failure and return nonzero. Inherit stderr, or capture and replay it without truncation when cleanup or a wrapper would bury the original diagnostic. Put cleanup messages and summaries before the failing command's final diagnostic. Test this at the outer `pnpm verify` boundary, including pnpm lifecycle output. Do not suppress child stderr to hide wrapper noise. Report named setup errors when no test has started.
+- The public `pnpm verify` spelling requires pnpm on `PATH`. Provide `/bin/bash tools/verify/bootstrap.sh` for declared commands that need to locate tools first. Use pins from `.node-version`, `packageManager`, and the Tauri toolchain and lock; keep the arm64 Node digest and pinned Tauri CLI checks for packaging. Do not fall back to unpinned tools.
+- Use `PATH` and one optional paths-only `.config/accomplice/verify.conf` in the real macOS account home, resolved from the account record, not the child `HOME`. Document keys for Node/pnpm bin directories, `FNM_DIR`, `RUSTUP_HOME`, and `CARGO_HOME`. Validate absolute paths; never source the file. Do not write to tool-provider homes or use the user's actual home as runtime `HOME`.
+- Setup and check run in separate shells within each checkout. They must work with different private home, temp, and cache paths. Atomically store the comparison record and reusable artifacts in private, Git-ignored `/.verify/` or checkout-local dependency paths. Validate the record's group, candidate head, fetched tip, and merge base. Missing, malformed, or mismatched records fail; do not silently re-resolve them in check. Resolve tool paths in each shell, and store no credentials or phase-only paths. Use frozen installs. `--list` needs no setup; unselected or blocked host packaging installs no package-only tools.
+- Use private writable homes, temp paths, and caches, with Nx daemon off and checkout-local build outputs. Do not upload owner state from self-hosted CI. Use existing ephemeral loopback listeners. A port conflict from an existing fixture is a blocker to report, not a test to change or omit.
+- Before launching a selected check that needs loopback, try an ephemeral IPv4 loopback bind and release it. Treat missing tools, unsupported platform, or confirmed setup connectivity denial as prerequisites, not test assertions. Run what remains runnable. If a shared prerequisite prevents even selection, say so and name the requested groups affected; do not claim they were unaffected. Do not reclassify a launched test's failure as a sandbox limitation from its output alone.
+- Print group and subcheck names and retain stderr. If cleanup or a summary would bury the failing command's diagnostic, capture and replay it at the end without truncation. Test combined output and nonzero exit status through pinned pnpm, including lifecycle output.
 
-#### Packaging safety gate
+#### Host packaging safety gate
 
-The current `ci-package.sh` saves and rewrites the user keychain search list. Restoring it afterward is not safe under cancellation or concurrent use, and a private `HOME` alone is not an OS keychain boundary. Do not expose this path to `verify` on the owner's logged-in account. First prove a disposable signing and mount lifecycle on an arm64 Mac with the required build and Metal capabilities. Test whether an explicitly addressed disposable keychain can be created and used without modifying the login keychain, default keychain, trust settings, or search list. Use only the per-run identity, never the owner's key. Enable the check only with a proven signing context and cleanup mechanism.
+CI keeps packaging on its existing runners with its current selection, disposable signing, and smoke coverage. The existing `ci-package.sh` saves and rewrites the runner's user keychain search list. Do not expose that path to a developer or Autocatalyst host. A private `HOME` is not a keychain boundary, and later restoration does not make search-list mutation safe during cancellation or overlap. Selected host packaging fails with the named blocker unless an independent host path has passed the safety gate. This does not delay the other four groups or CI packaging.
 
-Use unique keychain and mount paths and track resources owned by the invocation. Clean up after success, failure, and interruption. Never detach another run's image or recursively delete a live mount. A shell trap is not proof against `SIGKILL` or Autocatalyst's process-group timeout. Prove cleanup in those cases with a lifecycle owner outside the killed worker group or an isolated disposable macOS environment whose teardown removes the resources. Check the owner's keychain and search list during the run as well as before and after it. If the proof fails, stop and report the failing case, signal, and leftover or state change on #79. Do not land a partial green verifier, replace real signing with ad hoc signing, skip the mount or packaged smoke, or require the owner to clean up after interruption.
+**Expected result: hard kill leaves resources behind.** A worker can clean up on normal and catchable exits, but cannot handle `SIGKILL`. No supported mechanism is known here that removes an explicitly addressed keychain and detaches a mounted image after its worker group is killed. A next-run sweep, a shell trap, manual teardown, or cleanup by the probe does not satisfy the requirement to leave nothing behind on that run. Do not build a sweep, VM, or supervisor. Plan to ship four entries with host packaging disabled; treat a passing proof as an exception, not a required delivery outcome.
 
-#### Declaration and evidence
+**Implementer: limit initial work to one small probe task, up to four hours.** Supply `tools/mac/probe-host-packaging.mjs`, a minimal test-only worker, and a documented reviewer command. The worker attempts explicitly addressed disposable signing with a per-run certificate, unique keychain and mount paths, and a small signed fixture image. Do not wire the worker into `pnpm verify` or build a full package for this experiment. Test resource ownership, cleanup on catchable exits, stderr, and evidence collection with stubbed macOS commands in the sandbox. The probe is not a production cleanup process.
 
-In `context-agent/wiki/commands.md`, publish the copyable Autocatalyst declaration as a JSON array with one entry per group in registry order. Each entry has `name`, `platform: "darwin"`, `setup: { command, timeoutSeconds }`, `command`, and `timeoutSeconds`. Use the bootstrap's `setup <group> --candidate` and `run <group> --candidate` forms, both dispatched to the shared runner. Set numeric timeouts from runs on the owner's Mac with headroom, within 900 seconds for setup and 3600 seconds for checks. Do not publish estimates as measurements.
+**Reviewer: run the supplied probe in a prepared disposable test context on a suitable arm64 Mac, in one session of up to 60 minutes.** First check that keychain creation and use do not change the login or default keychains, trust settings, or search list. Then attempt the hard-kill case while the keychain exists and the image is mounted. Inspect resource state after the worker group is gone, before any teardown and without starting another verification. If a resource remains, protected state changes, or the probe cannot be safely completed within the time box, record the case or blocker on #79 and stop host-packaging work. Remove only probe-owned test leftovers after recording the failure. Do not use the owner's key, substitute ad hoc signing, detach another invocation's image, or recursively delete a live mount.
 
-If measured setup plus headroom will not fit in 900 seconds, keep comparison and prerequisite validation in setup and move slow preparation, such as frozen install, Chromium provisioning, or building the pinned Tauri CLI, to the start of that same group's check. The check still prepares only what selection requires. Remeasure both phases under the same fresh-checkout conditions; count moved work against the check's 3600-second cap and toward total elapsed time. If either hard cap still cannot be met with headroom, stop and report the group, phase, measured duration, and bottleneck on #79. Do not publish an unusable declaration, weaken the check, or work around the cap with an unproved shared writable cache.
+**Only if the hard-kill probe unexpectedly passes:** identify and document the supported cleanup behavior that accounts for the result. Then verify the Autocatalyst process-group timeout, success and injected failure, `SIGINT`, `SIGTERM`, and two overlapping invocations without weakening the same no-leftovers rule. If the complete probe passes, the implementer may adapt the proved resource operations to the real package and smoke routines behind the disabled gate. The reviewer must recheck the lifecycle with the real path and verify the signed image and smoke tests on the supported configuration before an explicit reviewed activation. Do not auto-enable from probe output or an environment flag. Add a measured fifth entry only after that review; otherwise leave host packaging disabled and the fifth entry pending without holding the four-entry delivery.
 
-Record the Mac and tool versions, compared SHAs, cache conditions, per-entry setup and check times, and total elapsed time. Measure the sequential declaration with independent fresh checkouts and private environments, including setup and checkout overhead, not just a warm `pnpm verify` run. Use a representative non-packaging PR that selects service, browser, and native work; time selected packaging separately. The non-packaging declaration must finish within 30 minutes. If it cannot, report the entry and phase that consume the time and why, rather than dropping checks or assuming #76 will fix it.
+#### Evidence, declaration, and merge conditions
 
-#### Verification plan and tradeoffs
+**Implementer:** Deliver `tools/verify/measure.mjs` and fixture-test its orchestration in the sandbox. Given a checkout and documented synthetic fixture revisions, it creates fresh disposable clones and launches the real command with only `PATH`, a private empty `HOME`, and a private `TMPDIR`. Also exercise the Autocatalyst environment with private `XDG_CACHE_HOME` and `GIT_TERMINAL_PROMPT=0`, including a fresh detached, ref-free checkout per declared entry and separate setup and check shells. Write a JSON results file to a caller-specified location with scenario, platform and tool versions, input and comparison SHAs, cache conditions, selection, exit codes, group statuses and diagnostics, per-entry checkout/setup/check durations, and elapsed declaration time. Exclude credentials and machine secrets. Never generate pass evidence for an unrun check.
 
-Prove CLI and selection behavior with fixture Git histories and instrumented check commands. On an unrestricted Mac, prove the real paths from clean checkouts: clean `main` exits zero; a committed deterministic service-integration failure exits nonzero and names `integration`; a packaging-script-only commit builds and smoke-tests the signed image; `--all` runs the full check set even without a comparison ref. Repeat the three checkout cases under `env -i` with only `PATH`, an empty private `HOME`, and private `TMPDIR`. Also test the Autocatalyst environment variant with `XDG_CACHE_HOME` and `GIT_TERMINAL_PROMPT=0`, using detached checkouts with no refs or remotes. Capture pass, fail, and skip evidence separately; a sandbox denial or a skipped target is not a pass.
+**Reviewer on the owner's Mac:** Run the harness during implementation review and return the JSON results as feedback. Exercise a clean main baseline, an intentionally broken committed service integration test, a packaging-script-only commit, `--all` without a comparison ref, and two concurrent clones. The baseline exits zero and the broken integration case exits nonzero with `integration` and its original diagnostics, in both minimal environments. With host packaging disabled, packaging-only and full cases report the named blocker and exit nonzero; the full case still verifies the four runnable groups. If host packaging is later enabled, rerun those cases to prove the signed image and packaged smoke. Measure a representative non-packaging candidate selecting service, browser, and native work; time host packaging separately only if enabled.
 
-Copying workflow shell blocks into a local script would allow the two copies to drift. Declaring a single Autocatalyst command would reuse the runner but make separate timing and repair attribution harder. Named shared groups keep failures actionable at the cost of repeated clean-checkout setup; the measured budget tests that tradeoff.
+**Declaration and follow-up:** In `context-agent/wiki/commands.md`, first provide provisional JSON, labeled unmeasured and not ready to apply. List one entry per enabled group in registry order, with `name`, `platform: "darwin"`, `setup: { command, timeoutSeconds }`, `command`, and `timeoutSeconds`. Use `setup <group> --candidate` and `run <group> --candidate` through the shared bootstrap. Use 900 and 3600 seconds as provisional hard-cap placeholders. While host packaging is disabled, list exactly four entries and document `packaging` as pending outside the JSON. After receiving review evidence, the implementer replaces placeholders with measured timeouts plus headroom and commits durations, selections, and outcome summary alongside the declaration.
+
+If setup plus headroom cannot fit 900 seconds, keep bounded comparison and prerequisite validation there and move slow preparation to the start of that group's check. Have the reviewer remeasure; count moved work against the 3600-second cap and total elapsed time, including checkout overhead. If a hard cap still cannot be met, report the group, phase, duration, and cause on #79 and do not recommend applying the declaration. Target 30 minutes or less for the non-packaging declaration. Rebalance preparation if useful, remeasure, and report any remaining overage and its cause; do not drop checks to meet the budget.
+
+**Before merge:** The reviewer verifies the Mac evidence, and the declaration documents measured results or the unresolved budget blocker. Require green hosted common and native CI on the implementation PR, including real selected packaging on the existing runner. This is a merge condition, not evidence the sandboxed implementer must produce before the PR exists. An unproved host packaging path does not prevent merge.
+
+Keeping copied workflow shell blocks would let checks drift. A single large Autocatalyst entry would make repair attribution harder. Shared named groups trade repeated setup for specific failures; the evidence run measures that cost.
 
 ## Task list
 
 *(Added by task decomposition stage)*
 
-- [ ] **Story: Contributors and CI run the same named checks**
-  - [ ] **Task: Build the group dispatcher and comparison plan**
-    - **Description**: Add the root command, stable registry, public flags, and shared local and CI selection in `tools/verify/`.
+- [ ] **Story: Contributors and CI verify the same change**
+  - [ ] **Task: Build the dispatcher and working-tree selectors**
+    - **Description**: Add the root command, stable registry, public flags, and local and CI selection adapters.
     - **Acceptance criteria**:
-      - [ ] Tests cover listing without setup, names and order, invalid flags or group, clean-tree validation, `--only`, `--all`, and explicit affected or skipped results.
-      - [ ] Fixture histories cover no diff, service-only, Rust-only, and packaging-script-only diffs and distinct Nx and package bases. Invalid comparisons fail closed.
-      - [ ] A failing fixture command retains its stderr and exits nonzero with the failing group and its own diagnostic at the end of combined output, including through pinned pnpm.
+      - [ ] Fixtures with committed, staged, unstaged, renamed or deleted, and nonignored untracked paths show expected Nx and package selection. Report dirty paths, ignore ignored paths, and leave the index and working files unchanged.
+      - [ ] Fixtures cover `--list` without setup, `--only`, `--all`, invalid flags and comparisons, and CI rejection of dirty state. Identical clean comparisons select the same checks.
     - **Dependencies**: None
-  - [ ] **Task: Move common checks into shared groups**
-    - **Description**: Move common validations into `static-unit`, `browser`, and `integration`; use private work files for migration and OpenAPI baseline checks.
+  - [ ] **Task: Move common and native checks into shared groups**
+    - **Description**: Implement the four non-packaging groups and private baseline work files.
     - **Acceptance criteria**:
-      - [ ] A coverage test matches the baseline common checks and test target/configuration inventory in affected and full modes, including the unconditional boundary fallback.
-      - [ ] The design lab and Mac Settings browser tests run in `browser`; integration remains serial and uncached.
-      - [ ] Drift fixtures fail with actionable output and leave the tracked checkout unchanged; clean baselines pass.
-    - **Dependencies**: Task: Build the group dispatcher and comparison plan
-  - [ ] **Task: Move native store, service, and Rust checks into the shared group**
-    - **Description**: Put the existing native validation commands behind `native-mac` and preserve their CI conditions.
+      - [ ] Affected and full coverage matches the previous workflow, including unconditional checks, boundary fallback, browser fixtures, serial uncached integration, Mac service reruns, and Rust checks.
+      - [ ] Migration and OpenAPI drift fixtures fail with actionable errors without editing the files under test.
+    - **Dependencies**: Task: Build the dispatcher and working-tree selectors
+  - [ ] **Task: Preserve CI packaging and enforce workflow parity**
+    - **Description**: Register packaging and switch CI to the shared entry points while preserving the existing CI packaging path and policy. Default developer and candidate packaging to blocked.
     - **Acceptance criteria**:
-      - [ ] Service-only, Rust-only, unaffected, main push, and bootstrap cases select the expected native checks.
-      - [ ] The native group uses the pinned toolchain and real loopback when selected; missing tools, an unsupported host, or unavailable loopback do not pass.
-    - **Dependencies**: Task: Build the group dispatcher and comparison plan
-- [ ] **Story: Packaging proves the shipped artifacts without disturbing the host**
-  - [ ] **Task: Prove disposable signing and interruption cleanup**
-    - **Description**: Demonstrate the safety gate before wiring the host path. Exercise normal exit, injected failure, interrupt, termination, hard kill, and the Autocatalyst timeout sequence with a temporary signing identity and mounted image.
+      - [ ] Parity tests reject missing, extra, duplicate, misplaced, and inline checks. Event fixtures preserve PR, main push, nightly, and dispatch selection. The CI packaging route is independent of the host gate.
+      - [ ] A selected but disabled host packaging group starts no signing or mount commands, emits the named blocker, and exits nonzero. `--list` still shows it and an unselected package group skips. No public bypass enables the CI path.
+      - [ ] Packaging failures preserve stderr. A bundling regression detects folder-name exclusions that remove required files from repository-built `dist` output.
+    - **Dependencies**: Task: Move common and native checks into shared groups
+- [ ] **Story: Host verification reports honest results from fresh checkouts**
+  - [ ] **Task: Resolve and persist candidate comparisons**
+    - **Description**: Fetch public `main` and pin the merge base with the committed candidate in checkout-local state.
     - **Acceptance criteria**:
-      - [ ] Owner login keychain, default keychain, trust settings, and search list are unchanged before, during, and after each run. Overlapping invocations do not touch each other's resources.
-      - [ ] No temporary keychain, certificate, or attached image remains after any tested exit, including process-group termination. If this cannot be proved, stop and report it on #79.
+      - [ ] Fixtures prove upstream can advance between entries without false failure when the base is unchanged. Movement between setup and check does not change the stored comparison or trigger another fetch.
+      - [ ] Dirty candidate state, unreachable upstream, unrelated history, and missing or stale records give named prerequisite errors. No refs or tracked files change.
+    - **Dependencies**: Task: Build the dispatcher and working-tree selectors
+  - [ ] **Task: Bootstrap pinned tools and report unavailable checks**
+    - **Description**: Prepare pinned tools and dependencies in isolated paths and check prerequisites before launching selected checks.
+    - **Acceptance criteria**:
+      - [ ] Fresh detached setup and check work with different empty `HOME`, `TMPDIR`, and `XDG_CACHE_HOME` paths and reuse only checkout-local preparation. Tests cover missing pins and denied loopback or required setup connectivity.
+      - [ ] Known blockers produce `could not run`; other runnable requested groups continue. A selected blocker returns nonzero. `--only` is unaffected by blockers outside its scope.
+      - [ ] An actual command failure is named, retains its original stderr as the last diagnostic through pnpm, and identifies later unrun groups.
+    - **Dependencies**: Task: Resolve and persist candidate comparisons; Task: Move common and native checks into shared groups
+  - [ ] **Task: Deliver the reviewer harness and provisional declaration**
+    - **Description**: Add the fresh-clone matrix and JSON evidence writer. Document the reviewer command and provisional settings in `commands.md`.
+    - **Acceptance criteria**:
+      - [ ] Sandbox-safe fixtures cover environment stripping, disposable checkouts, independent entry phases, timing aggregation, evidence serialization, expected failures, and enabled and disabled host packaging outcomes.
+      - [ ] Provisional JSON validates against the declaration schema, labels hard-cap placeholders, and lists exactly four entries while host packaging is disabled. Document the pending group outside the JSON.
+    - **Dependencies**: Task: Bootstrap pinned tools and report unavailable checks; Task: Preserve CI packaging and enforce workflow parity
+  - [ ] **Task: Record agent and script rules**
+    - **Description**: Document verification and result reporting, and update the code map and durable decisions.
+    - **Acceptance criteria**:
+      - [ ] `AGENTS.md` adds one rule: run `pnpm verify` before reporting work done, fix failures, list groups that could not run and why, and never report an unrun check as passed.
+      - [ ] Script standards require preserving stderr, executing a script before calling it done, and testing folder-name bundling exclusions against repository-built `dist` output.
+    - **Dependencies**: Task: Deliver the reviewer harness and provisional declaration
+- [ ] **Story: The reviewer supplies real Mac evidence for the planned delivery**
+  - [ ] **Task: Review Mac results and finalize declaration evidence**
+    - **Description**: The reviewer runs the measurement matrix on the owner's Mac and returns the JSON results during implementation review. The implementer records measured results in `commands.md` without waiting for host packaging proof.
+    - **Acceptance criteria**:
+      - [ ] Real evidence covers minimal-environment baselines, named integration failure, the host packaging result, full selection, and overlap from two fresh clones. Unrun checks are never passes.
+      - [ ] Measured times replace placeholders when both hard caps fit. Otherwise move slow preparation and remeasure; report unresolved caps and any remaining 30-minute overage on #79 with the entry, duration, and cause.
+      - [ ] Evidence states whether the four-entry declaration is ready to apply. The live declaration is not changed by this work.
+    - **Dependencies**: Task: Deliver the reviewer harness and provisional declaration
+- [ ] **Story: A bounded probe checks whether host packaging can ever be enabled**
+  - [ ] **Task: Supply a minimal disposable signing and mount probe**
+    - **Description**: Spend at most four hours preparing a test-only worker, small signed fixture image, and documented reviewer probe. Do not build the production packaging path first.
+    - **Acceptance criteria**:
+      - [ ] The probe can kill a worker group while its disposable keychain and mounted image exist and report protected-state changes and leftovers before teardown. Fixture tests distinguish a leftover cleaned by the probe from a worker that left nothing behind.
+      - [ ] The probe has no normal CLI or declaration route. Stubs verify explicit resource targeting, ownership, catchable cleanup, and preserved stderr without touching the build agent's keychain.
     - **Dependencies**: None
-  - [ ] **Task: Wire signed package and smoke verification**
-    - **Description**: Use the proven lifecycle in `packaging`, retain the real package, signature, and service smoke checks, and preserve subprocess stderr.
+  - [ ] **Task: Run the hard-kill feasibility probe**
+    - **Description**: The reviewer uses the supplied probe in a disposable test context, checks keychain state, and tests hard kill before spending time on the remaining lifecycle cases.
     - **Acceptance criteria**:
-      - [ ] A packaging-script-only change and `--all --only packaging` exercise the payload audit, signed disk image, mounted signature verification, and complete packaged smoke; an unrelated change skips with a reason.
-      - [ ] Cleanup also passes with the real lane. Injected signing, mount, and smoke failures retain original stderr.
-      - [ ] A bundling regression test fails if a folder-name filter removes a required path from repository-built `dist` output.
-    - **Dependencies**: Task: Build the group dispatcher and comparison plan; Task: Prove disposable signing and interruption cleanup
-  - [ ] **Task: Switch CI to shared entry points and enforce parity**
-    - **Description**: Route both CI jobs through the registry while preserving comparison inputs, event behavior, runner choice, cache restrictions, provisioning, and the separate packaging deadline.
+      - [ ] An expected leftover, any protected-state change, or inability to finish safely in the one-hour session is documented on #79. Stop the experiment and keep host packaging disabled; teardown or a later sweep does not count as proof.
+      - [ ] An unexpected pass records the mechanism that cleaned the resources and is followed by the remaining signal, timeout, failure, and overlap cases within the same time box. No new cleanup infrastructure is built.
+    - **Dependencies**: Task: Supply a minimal disposable signing and mount probe
+  - [ ] **Task: Integrate host packaging only if the feasibility proof passes**
+    - **Description**: This task is conditional. Adapt the proved operations to real packaging behind the disabled gate only after a complete passing probe. Otherwise leave the fifth entry pending.
     - **Acceptance criteria**:
-      - [ ] Workflow tests reject a registry-only check, a workflow-only validation, duplicate groups, and a group in the wrong job.
-      - [ ] Hosted common and native CI pass for the implementation PR, including selected packaging. Event fixtures prove that main pushes still skip packaging and nightly and dispatch still run it.
-    - **Dependencies**: Task: Move common checks into shared groups; Task: Move native store, service, and Rust checks into the shared group; Task: Wire signed package and smoke verification
-- [ ] **Story: Autocatalyst gets reliable named results on the host Mac**
-  - [ ] **Task: Resolve candidate comparisons across upstream advances**
-    - **Description**: Fetch public `main` into the detached checkout, calculate its merge base with the candidate, and persist a validated comparison for the group.
-    - **Acceptance criteria**:
-      - [ ] In a detached checkout with no remotes or refs, a fixture advances main to a commit absent from the candidate between entry setups. Both entries succeed at comparison, log their fetched tips, and select the expected Nx projects and packaging from the same merge base. No refs or tracked files change.
-      - [ ] Advancing upstream between setup and check does not change the entry's recorded comparison or trigger a refetch in check. Unreachable upstream, no valid merge base, or a missing, corrupt, or mismatched record produces a named prerequisite error, not a pass.
-    - **Dependencies**: Task: Build the group dispatcher and comparison plan
-  - [ ] **Task: Bootstrap pinned tools and isolate phase state**
-    - **Description**: Add the shell setup/run entry point, machine-path lookup, pinned dependency preparation, and isolated writable state.
-    - **Acceptance criteria**:
-      - [ ] Setup and check work in separate shells in a fresh detached checkout, including when supplied different empty `HOME`, `TMPDIR`, and `XDG_CACHE_HOME` directories. The check reuses its checkout-local preparation and recorded comparison without changing tracked state.
-      - [ ] A repository harness starts both minimal environment variants. Missing pins produce corrective errors without changing the tool-provider homes or touching the owner's keychain.
-      - [ ] Two concurrently verifying clones have separate writable caches and temporary paths and show no listener or resource interference.
-    - **Dependencies**: Task: Resolve candidate comparisons across upstream advances
-  - [ ] **Task: Measure and document the five-entry declaration**
-    - **Description**: Run the demonstration matrix on the owner's Mac, record phase times, and publish the measured declaration for the owner to apply after merge.
-    - **Acceptance criteria**:
-      - [ ] In fresh minimal-environment clones, clean `main` exits zero, an intentional service integration failure names `integration` and exits nonzero, and a packaging-only commit builds and smoke-tests the signed package. The full `--all` baseline also passes.
-      - [ ] The copyable JSON validates against Autocatalyst's schema and records measured setup and check times with headroom. If a setup does not fit 900 seconds, move slow preparation to that group's check and remeasure both phases; if either hard cap still cannot be met, report the group, phase, duration, and cause on #79 instead of publishing an unusable declaration.
-      - [ ] The representative non-packaging declaration finishes within 30 minutes or the over-budget entry, phase, and reason are reported on #79. Document tool lookup, comparisons, group names, full runs, and pass versus skip. Do not modify the live project declaration.
-    - **Dependencies**: Task: Bootstrap pinned tools and isolate phase state; Task: Switch CI to shared entry points and enforce parity
-  - [ ] **Task: Record verification and script rules**
-    - **Description**: Update agent instructions, standards, and the code map with the verified workflow and durable decisions.
-    - **Acceptance criteria**:
-      - [ ] `AGENTS.md` adds one rule: run `pnpm verify` before reporting work done and never report a check as passed if it did not run.
-      - [ ] Script standards say never to discard stderr, that a script is not done until it has run, and that folder-name exclusions must be tested against repository-built `dist` output.
-      - [ ] The code map, installed-Mac notes, and tooling decision describe the shared entry points and the proven signing and cleanup boundary.
-    - **Dependencies**: Task: Measure and document the five-entry declaration
+      - [ ] Activation requires real signed-package and lifecycle evidence for the reviewed host configuration; an absent or mismatched approval never invokes host signing or mounts. Failed real smoke or cleanup keeps the gate off.
+      - [ ] A fifth entry is added only with passing smoke and measured timeouts. The four-entry declaration and CI switch do not depend on this task.
+    - **Dependencies**: Task: Run the hard-kill feasibility probe (passing proof required); Task: Preserve CI packaging and enforce workflow parity

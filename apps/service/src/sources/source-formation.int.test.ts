@@ -36,6 +36,7 @@ import {
   liveAgain,
 } from './sources.test-support.js';
 
+// Use the real pre-formation migration journal so the first emitted writer
 // must migrate a database that already has Slack records and access grants.
 async function legacyConversationSeed(
   filename: string,
@@ -70,6 +71,7 @@ async function legacyConversationSeed(
     // Let the current CommonRecords writer populate its clocks and grants,
     // then restore the real pre-formation table shapes before startup.
     const writerColumns = [
+      ['source_places', 'dm_peer', 'text'],
       ['source_messages', 'qualifying_edit', 'text'],
       ['source_messages', 'qualifying_post', 'integer DEFAULT 1 NOT NULL'],
       ['source_messages', 'original_missing', 'integer DEFAULT 0 NOT NULL'],

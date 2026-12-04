@@ -143,7 +143,6 @@ export function MacShell({
   useLayoutEffect(() => {
     if (triageEntry && !triage) setTriageEntry(undefined);
     if (!triage) setTriageDone(false);
-    if (triage) focusAvailable(triageButton.current);
     if (!triage && returningFromTriage.current) {
       returningFromTriage.current = false;
       if (!focusAvailable(triageButton.current))
@@ -162,9 +161,7 @@ export function MacShell({
     if (!preset || !connection.session || view.status !== 'live') return;
     setViewMenu(false);
     setTriageEntry({
-      initial: captureQueue(
-        view.projection.items.map(({ itemRef }) => itemRef),
-      ),
+      initial: captureQueue(view.projection.items),
       viewId: view.viewId,
       name: preset.definition.name,
       generation: view.generation,

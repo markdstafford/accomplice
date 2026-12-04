@@ -30,6 +30,8 @@ import {
   confirmDecision,
   currentItem,
   moveQueue,
+  projectedTitles,
+  rememberTitles,
   tallyQueue,
   withdrawFromQueue,
   type TriageQueue,
@@ -96,6 +98,7 @@ export function TriageMode({
   latest.current = { live, queue };
   const ready = !!live && live.generation === verified;
   const mounted = useRef(false);
+  const panel = useRef<HTMLElement>(null);
   const back = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -120,6 +123,7 @@ export function TriageMode({
       latest.current.live?.generation === generation;
     setFailure(false);
     async function reconcile() {
+      const titles = new Map<string, string>();
       for (const candidate of latest.current.queue.refs) {
         if (!current()) return;
         const k = itemKey(candidate);
@@ -147,6 +151,7 @@ export function TriageMode({
             )
           )
             throw new Error('Preview was not verified');
+          titles.set(k, preview.title);
         } catch (error) {
           if (!(error instanceof ApiError) || error.code !== 'not_found')
             throw error;
@@ -155,6 +160,7 @@ export function TriageMode({
         }
       }
       if (!current()) return;
+      setQueue((prev) => rememberTitles(prev, titles));
       setVerified(generation!);
     }
     void reconcile().catch(() => {
@@ -189,7 +195,35 @@ export function TriageMode({
       },
     },
   });
+  const displayedRows = ready ? live.projection.items : undefined;
+  const lastProjected = useRef(entry.initial.titles);
+  useLayoutEffect(() => {
+    if (!displayedRows) return;
+    const next = projectedTitles(displayedRows);
+    const changed = new Map<string, string>();
+    for (const [key, title] of next)
+      if (title !== lastProjected.current.get(key)) changed.set(key, title);
+    lastProjected.current = next;
+    // Only changed row titles supersede a preview title. Leaving the view
+    // does not erase a title, and new matches do not join the captured queue.
+    if (changed.size) setQueue((prev) => rememberTitles(prev, changed));
+  }, [displayedRows]);
+  const preview = actions.preview;
+  useLayoutEffect(() => {
+    if (preview)
+      setQueue((prev) =>
+        rememberTitles(
+          prev,
+          new Map([[itemKey(preview.itemRef), preview.title]]),
+        ),
+      );
+  }, [preview]);
+
   const complete = ready && !ref;
+  const showItem = ready && !!ref;
+  useLayoutEffect(() => {
+    if (showItem) focusAvailable(panel.current);
+  }, [showItem]);
   useLayoutEffect(() => onCompletion(complete), [complete, onCompletion]);
   function move(delta: -1 | 1) {
     if (!ready || !ref || (delta < 0 && queue.cursor === 0)) return;
@@ -285,24 +319,15 @@ export function TriageMode({
         button={back}
       />
     );
-  const titles = new Map(
-    live.projection.items.map((row) => [
-      itemKey(row.itemRef),
-      row.fields.title,
-    ]),
-  );
   return (
     <TriagePanel
+      ref={panel}
       entries={queue.refs.map((candidate) => {
         const candidateKey = itemKey(candidate);
-        const title =
-          candidateKey === key
-            ? (actions.preview?.title ?? titles.get(candidateKey))
-            : titles.get(candidateKey);
         return {
           key: candidateKey,
           outcome: queue.outcomes.get(candidateKey),
-          title: typeof title === 'string' ? title : undefined,
+          title: queue.titles.get(candidateKey),
         };
       })}
       cursor={queue.cursor}

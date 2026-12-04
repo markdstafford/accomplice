@@ -5,6 +5,7 @@ import {
   confirmDecision,
   currentItem,
   moveQueue,
+  rememberTitles,
   tallyQueue,
   withdrawFromQueue,
 } from './triage-session.js';
@@ -16,9 +17,11 @@ const [a, b, c] = ['a', 'b', 'c'].map(ref) as [
   ReturnType<typeof ref>,
 ];
 const keys = (...refs: ReturnType<typeof ref>[]) => new Set(refs.map(itemKey));
+const capture = (...refs: ReturnType<typeof ref>[]) =>
+  captureQueue(refs.map((itemRef) => ({ itemRef, fields: {} })));
 
 test('capture is distinct and ordered; decisions replace one outcome; completion has no second pass', () => {
-  let state = captureQueue([a, a, b, c]);
+  let state = capture(a, a, b, c);
   expect(state.refs).toEqual([a, b, c]);
   expect(moveQueue(state, -1)).toBe(state);
   state = confirmDecision(state, a, 'done', true);
@@ -29,7 +32,7 @@ test('capture is distinct and ordered; decisions replace one outcome; completion
   state = moveQueue(moveQueue(state, 1), 1);
   expect(currentItem(state)).toBeUndefined();
   expect(moveQueue(state, -1)).toBe(state);
-  expect(tallyQueue(captureQueue([]))).toEqual({
+  expect(tallyQueue(capture())).toEqual({
     done: 0,
     muted: 0,
     undecided: 0,
@@ -37,7 +40,7 @@ test('capture is distinct and ordered; decisions replace one outcome; completion
 });
 
 test('withdrawal removes a decision, jumps to the original successor, and ignores late confirmations', () => {
-  let state = confirmDecision(captureQueue([a, b, c]), a, 'done', true);
+  let state = confirmDecision(capture(a, b, c), a, 'done', true);
   state = withdrawFromQueue(state, keys(a, b));
   expect(currentItem(state)).toBe(c);
   expect(confirmDecision(state, a, 'mute', true)).toBe(state);
@@ -47,8 +50,27 @@ test('withdrawal removes a decision, jumps to the original successor, and ignore
 });
 
 test('a receipt records an outcome after navigation without advancing a different item', () => {
-  const queue = moveQueue(captureQueue([a, b]), 1);
+  const queue = moveQueue(capture(a, b), 1);
   const confirmed = confirmDecision(queue, a, 'done', false);
   expect(currentItem(confirmed)).toBe(b);
   expect(tallyQueue(confirmed)).toEqual({ done: 1, muted: 0, undecided: 1 });
+});
+
+test('only captured, still authorized items keep a title', () => {
+  const queue = captureQueue([{ itemRef: a, fields: { title: 'Original' } }]);
+  expect(queue.titles.get(itemKey(a))).toBe('Original');
+  const updates = new Map([
+    [itemKey(a), 'Renamed'],
+    [itemKey(b), 'New match'],
+  ]);
+  const decided = confirmDecision(
+    rememberTitles(queue, updates),
+    a,
+    'done',
+    true,
+  );
+  expect([...decided.titles]).toEqual([[itemKey(a), 'Renamed']]);
+  const withdrawn = withdrawFromQueue(decided, keys(a));
+  expect(withdrawn.titles.size).toBe(0);
+  expect(rememberTitles(withdrawn, updates)).toBe(withdrawn);
 });

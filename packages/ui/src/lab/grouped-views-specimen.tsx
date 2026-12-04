@@ -18,9 +18,11 @@ const entries = Array.from({ length: 15 }, (_, i) => ({
   outcome: i < 3 ? ('done' as const) : i === 3 ? ('mute' as const) : undefined,
 }));
 
-export function GroupedViewsSpecimen() {
+export function GroupedViewsSpecimen({ scheme }: { scheme: 'light' | 'dark' }) {
   return (
-    <section aria-label="Grouped views, pins and triage specimens">
+    <section
+      aria-label={`Grouped views, pins and triage specimens (${scheme})`}
+    >
       <h3>Grouped views, pins and triage</h3>
       <RowList role="listbox" aria-label="Conversations by topic">
         <RowGroup label="Launch" count={2}>
@@ -37,13 +39,13 @@ export function GroupedViewsSpecimen() {
           <ListOption title="Review the sample" selected={false} />
         </RowGroup>
       </RowList>
-      <nav aria-label="Sidebar without pins">
+      <nav aria-label={`Sidebar without pins (${scheme})`}>
         <NavItem current count={3}>
           To do
         </NavItem>
         <NavItem>Browse all conversations</NavItem>
       </nav>
-      <nav aria-label="Sidebar with pins">
+      <nav aria-label={`Sidebar with pins (${scheme})`}>
         <NavItem count={3}>To do</NavItem>
         <SectionLabel as="h4">Pinned</SectionLabel>
         <NavItem current count={1}>
@@ -54,6 +56,7 @@ export function GroupedViewsSpecimen() {
       </nav>
       <div className="ui-lab-triage-narrow">
         <TriagePanel
+          label={`Triage item (${scheme})`}
           entries={entries}
           cursor={7}
           playback={{ style: 'calm' }}
@@ -71,13 +74,15 @@ export function GroupedViewsSpecimen() {
             </TriageActions>
           }
         >
-          <h2>Review the release notes</h2>
+          <h4>Review the release notes</h4>
           <PreviewProperties
             pins={[{ label: 'State', value: 'Ready for review' }]}
           />
         </TriagePanel>
       </div>
       <TriageCompletion
+        label={`Triage tally: clear (${scheme})`}
+        headingAs="h4"
         name="To do"
         done={4}
         muted={1}
@@ -85,6 +90,8 @@ export function GroupedViewsSpecimen() {
         back={() => {}}
       />
       <TriageCompletion
+        label={`Triage tally: undecided (${scheme})`}
+        headingAs="h4"
         name="To do"
         done={4}
         muted={1}

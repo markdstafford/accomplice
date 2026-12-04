@@ -490,7 +490,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   export. `components/shell.tsx` and `styles/shell.css` own shell sizing, pointer-captured
   separators, the toolbar and pane slots; `display.tsx` shares row presentation between button
   rows and listbox options. `motion-controls.tsx` shares the choice labels and controls.
-  `row-motion.ts` plans duration, easing, and keyframes; `row-effects.ts` measures committed slots
+  `row-motion.ts` plans duration and keyframes and resolves the scoped easing token for both
+  list and triage Web Animations. `row-effects.ts` measures committed slots
   and samples the previous transform before replacing an in-flight move. It owns Web Animations,
   stacking, and content-free effect lifetime. Shell CSS supplies the semantic
   fills and non-interactive layers. View, generation, layout, or playback changes reset without
@@ -740,20 +741,22 @@ job and foreground replay reconcile generated work from that suffix. The separat
   placements and reconciles selection by occurrence and then distinct item. `scratch-list.tsx`
   controls list selection, Catch up linger and focus, including the hidden list during triage.
   `item-actions.tsx` owns shared preview reads, dwell, and choice intents; only list receipts
-  create Undo feedback. `triage-session.ts` is the fixed queue and pure outcome reducer;
-  `triage-mode.tsx` owns access revalidation, current preview and dispatch. `view-settings.tsx`
+  create Undo feedback. `triage-session.ts` owns fixed queue state, title capture and withdrawal;
+  `triage-mode.tsx` refreshes session-local titles from authorized rows and previews and owns
+  revalidation, item entry focus and dispatch. `view-settings.tsx`
   saves Group, Hide empty groups and Pin. `shell/mac-shell.tsx` owns focus return, navigation
   origin and splitters; `shell/views-column.tsx` uses the live directory for pin shortcuts.
   `settings/time-zone.ts` observes the OS zone without rewriting an already configured zone. `motion/row-motion.ts` passes committed
   placements, structural transitions and withdrawals to shared row effects.
 - `packages/ui/src/components/live-view.tsx` owns chips, preview property
   layout, settings rows and feedback placement. Its lab samples are in
-  `lab/shell-specimen.tsx`. `components/triage.tsx` owns shared group headings, the rail,
-  actions layout, and completion; `lab/grouped-views-specimen.tsx` uses the same components.
+  `lab/shell-specimen.tsx`. `components/triage.tsx` owns named listbox groups, the animated
+  rail, actions layout, and completion; `lab/grouped-views-specimen.tsx` uses the same components.
   The library takes content and commands as props;
   it never loads service data.
 - `apps/mac/src/settings/browser.test-support.html` mounts the normal Mac app
   with synthetic Settings and view feeds. `live-views.test-support.ts` serves
   snapshots, previews, choice receipts and SSE edits in memory.
-  `browser.int.test.ts` checks geometry and open overlay accessibility with a
-  real Chromium build; the fake service also runs in the Mac unit suite.
+  `browser.int.test.ts` checks geometry and accessibility, including the grouped list before
+  triage entry, and runs a 12-item queue through all three non-calm styles in Chromium.
+  The fake service also runs in the Mac unit suite.

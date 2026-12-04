@@ -33,6 +33,16 @@ const liftPhases = [0, liftOff, touchDown, 1].map((offset) => ({
 }));
 const noShadow = '0 0 0 transparent, var(--ui-row-ring)';
 
+/** Resolve the scoped CSS token once per playback batch before passing it to WAAPI. */
+export function rowMotionEasing(scope: HTMLElement) {
+  let easeUiOut: string | undefined;
+  return (easing: string) =>
+    easing === '--ease-ui-out'
+      ? (easeUiOut ??=
+          getComputedStyle(scope).getPropertyValue(easing).trim() || 'ease-out')
+      : easing;
+}
+
 export function rowMotionTracks(
   playback: RowMotionPlayback,
   change: Change,

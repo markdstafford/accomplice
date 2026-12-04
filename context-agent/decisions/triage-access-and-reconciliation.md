@@ -11,6 +11,8 @@ superseded_by: null
 - Group rows are placements; the capture uses the distinct service order, not display order.
 - The source selection reconciles while hidden without preview dwell or the open-row exception.
 - A content-free withdrawal ledger survives cache replacement; reconnect checks off-view refs before restoring progress or enabling actions.
+- The queue keeps its last known authorized titles for tooltips. Committed projection and preview
+  reads refresh titles; a filter exit leaves them alone, and withdrawal removes them with their refs.
 
 **Constraints:** Only confirmed unavailability removes a ref. No queue, title, or outcome persists. The preview and attention endpoints keep their permission and scope fences.
 

@@ -189,7 +189,8 @@ At 1280×800, compact:
   with distinct counts including zero. Pin entries do not expand. Browse all conversations
   remains the entry to view chips, even when All has a separate shortcut.
 - `RowGroup` places a muted title and distinct count at the 16px text edge, with space
-  between groups. Rows keep their shared presentation and selection/focus styling.
+  between groups. That text labels the ARIA group without adding a heading to the
+  listbox's accessible children. Rows keep their shared presentation and selection/focus styling.
 - The production shell shows To do in title mode and uses `ViewChips` when
   browsing conversations. An unread count is a key cap only when nonzero.
   The overflow menu has every view, marks the current one, and omits counts.
@@ -415,11 +416,14 @@ result on the right with its related items numbered 1 to 9; a footer of key hint
 ## Triage
 
 - A toggle button in the toolbar on any view; Escape also leaves. Left column hidden; toolbar title
-  "Triage" with the view name as a tag.
-- The item is a centered column up to 720px on a sunken panel. Progress ("3 of 7") is at its top right.
-- The queue is a rail of 16px circles 8px left of the item, no titles: a check for done, a gray mark for
+  "Triage" with the view name as a tag. Focus goes to the named item region on entry, not to
+  the toggle's tooltip. An empty queue goes straight to the completion Back button.
+- The item is a centered column up to 720px on a sunken panel. The item and tally panels
+  both use an 8px gutter and the preview's 8px radius. Progress ("3 of 7") is at the item's top right.
+- The queue is a rail of 16px outer-diameter circles 8px left of the item, no titles: a check for done, a gray mark for
   muted, an empty ring for undecided, a ring around the current one. The title is a tooltip, using the
-  app's tooltip, not the system's.
+  app's tooltip, not the system's. Keep the latest authorized title for each captured item,
+  including items that have stopped matching the view.
 - A long queue shows at most nine full circles, with the current one centered when possible.
   Reserve space for muted +N labels, clip without a fade, and slide one step when navigation
   shifts the window. Under Reduce Motion, update without animation.
@@ -431,7 +435,8 @@ result on the right with its related items numbered 1 to 9; a footer of key hint
   Return and Escape use the same exit and restore focus to the toolbar trigger.
 - `TriagePanel`, `TriageActions`, and `TriageCompletion` present these data-driven states.
   The Grouped views, pins and triage lab specimen covers the multi-topic list, empty and pending
-  headings, both sidebar states, the long rail, a narrow action row, and both tallies.
+  headings, both sidebar states, the long rail, a narrow action row, and both tallies. The lab
+  gives each landmark a name that distinguishes its theme and state from the other specimens.
 
 ## View settings menu
 

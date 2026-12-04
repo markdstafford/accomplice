@@ -11,7 +11,7 @@ import { Tag } from './display.tsx';
 import { Icon } from './keys.tsx';
 import { Tooltip } from './overlays.tsx';
 import type { RowMotionPlayback } from './motion-controls.tsx';
-import { rowMotionTracks } from './row-motion.ts';
+import { rowMotionEasing, rowMotionTracks } from './row-motion.ts';
 
 export function TriageViewTag({ children }: { children: ReactNode }) {
   return (
@@ -33,9 +33,10 @@ export function RowGroup({
   const id = useId();
   return (
     <div className="ac-ui-row-group" role="group" aria-labelledby={id}>
-      <h2 className="ac-ui-group-heading" id={id}>
+      {/* Use the visible label as the group name, not a separate accessible child. */}
+      <div className="ac-ui-group-heading" id={id} aria-hidden="true">
         {label} <span>{count}</span>
-      </h2>
+      </div>
       {children}
     </div>
   );
@@ -52,12 +53,16 @@ export function TriagePanel({
   playback,
   children,
   actions,
+  ref,
+  label = 'Triage item',
 }: {
   entries: readonly RailItem[];
   cursor: number;
   playback: RowMotionPlayback;
   children: ReactNode;
   actions: ReactNode;
+  ref?: Ref<HTMLElement>;
+  label?: string;
 }) {
   const start = Math.max(0, Math.min(cursor - 4, entries.length - 9));
   const end = Math.min(start + 9, entries.length);
@@ -69,6 +74,8 @@ export function TriagePanel({
     const old = previous.current;
     previous.current = { start, cursor, itemKey, total: entries.length };
     if (playback.style === 'calm') return;
+    if (old.itemKey === itemKey || !item.current) return;
+    const resolveEasing = rowMotionEasing(item.current);
     const running: Animation[] = [];
     function play(
       element: HTMLElement | null,
@@ -76,9 +83,10 @@ export function TriagePanel({
     ) {
       if (!element?.animate) return;
       for (const { frames, duration, easing } of tracks)
-        running.push(element.animate(frames, { duration, easing }));
+        running.push(
+          element.animate(frames, { duration, easing: resolveEasing(easing) }),
+        );
     }
-    if (old.itemKey === itemKey) return;
     const direction = Math.sign(cursor - old.cursor) || 1;
     if (
       old.total === entries.length &&
@@ -92,7 +100,7 @@ export function TriagePanel({
           rail.current,
           rowMotionTracks(
             { style: 'slide', speed: playback.speed },
-            'enter',
+            'move',
             true,
             0,
             (start - old.start) * (step - first),
@@ -116,7 +124,12 @@ export function TriagePanel({
   ]);
 
   return (
-    <section className="ac-ui-triage-panel" aria-label="Triage item">
+    <section
+      ref={ref}
+      tabIndex={-1}
+      className="ac-ui-triage-panel"
+      aria-label={label}
+    >
       <div className="ac-ui-triage-rail">
         <div
           className="ac-ui-triage-overflow"
@@ -200,6 +213,8 @@ export function TriageCompletion({
   undecided,
   back,
   button,
+  label = 'Triage tally',
+  headingAs: Heading = 'h2',
 }: {
   name: string;
   done: number;
@@ -207,15 +222,19 @@ export function TriageCompletion({
   undecided: number;
   back(): void;
   button?: Ref<HTMLButtonElement>;
+  label?: string;
+  headingAs?: 'h2' | 'h4';
 }) {
   return (
-    <section className="ac-ui-triage-completion" aria-label="Triage tally">
+    <section className="ac-ui-triage-completion" aria-label={label}>
       {undecided === 0 && (
         <span className="ac-ui-triage-clear">
           <Icon icon={Check} />
         </span>
       )}
-      <h2>{undecided ? undecided + ' left undecided' : name + ' is clear'}</h2>
+      <Heading>
+        {undecided ? undecided + ' left undecided' : name + ' is clear'}
+      </Heading>
       <p>
         {done} done · {muted} muted
         {undecided ? ' · ' + undecided + ' not decided' : ''}

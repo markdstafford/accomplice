@@ -363,6 +363,15 @@
   font-weight: var(--font-weight-ui-normal);
   font-variant-numeric: tabular-nums;
 }
+:is(.ac-ui-triage-panel, .ac-ui-triage-completion) {
+  flex: 1;
+  min-block-size: 0;
+  margin: var(--spacing-ui-2);
+  padding: var(--spacing-ui-4);
+  background: var(--color-bg-sunken);
+  border-radius: var(--radius-ui-panel);
+  overflow: auto;
+}
 .ac-ui-triage-panel {
   --ac-triage-item-max: 720px;
   --ac-triage-circle: var(--spacing-ui-4);
@@ -372,11 +381,6 @@
   gap: var(--spacing-ui-2);
   justify-content: center;
   align-content: start;
-  block-size: 100%;
-  padding: var(--spacing-ui-4);
-  background: var(--color-bg-sunken);
-  border-radius: var(--radius-ui-panel);
-  overflow: auto;
 }
 .ac-ui-triage-panel .ac-ui-preview-pane {
   padding: 0;
@@ -410,6 +414,7 @@
 .ac-ui-triage-circle {
   display: grid;
   place-items: center;
+  box-sizing: border-box;
   inline-size: var(--ac-triage-circle);
   block-size: var(--ac-triage-circle);
   border: 1px solid var(--color-text-muted);
@@ -439,19 +444,18 @@
   margin-block-start: var(--spacing-ui-3);
 }
 .ac-ui-triage-completion {
-  block-size: 100%;
   display: grid;
   place-content: center;
   justify-items: center;
   gap: var(--spacing-ui-2);
   text-align: center;
-  padding: var(--spacing-ui-4);
-  background: var(--color-bg-sunken);
-  border-radius: var(--radius-ui-panel);
-  overflow: auto;
 }
-.ac-ui-triage-completion :is(h2, p) {
+.ac-ui-triage-completion :is(h2, h4, p) {
   margin: 0;
+}
+.ac-ui-triage-completion :is(h2, h4) {
+  font-size: var(--text-ui-heading);
+  font-weight: var(--font-weight-ui-semibold);
 }
 .ac-ui-triage-completion p {
   color: var(--color-text-muted);

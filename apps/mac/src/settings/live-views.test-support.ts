@@ -100,7 +100,7 @@ const samples = [
     priority: 'low',
   },
 ] as const;
-const rows: ViewRow[] = samples.map((sample, index) => {
+const baseRows: ViewRow[] = samples.map((sample, index) => {
   const id = 'r-' + String(index + 1).repeat(43);
   return {
     itemRef: { kind: 'conversation', id },
@@ -121,7 +121,19 @@ const rows: ViewRow[] = samples.map((sample, index) => {
 });
 
 /** Invented, in-memory service data for the normal Mac shell, including its SSE mutations. */
-export function createLiveViewsFixture() {
+export function createLiveViewsFixture(extraTodoRows = 0) {
+  const rows = [
+    ...baseRows.map((row) => ({ ...row })),
+    ...Array.from({ length: extraTodoRows }, (_, i): ViewRow => {
+      const id = 'r-extra-' + (i + 1);
+      return {
+        ...baseRows[0]!,
+        itemRef: { kind: 'conversation', id },
+        occurrenceId: id,
+        fields: { title: 'Extra review ' + (i + 1) },
+      };
+    }),
+  ];
   let position = 1;
   let arrivals: ViewRow[] = [];
   const settings = new Map<BuiltinViewKey, ViewPatch>();
@@ -465,6 +477,12 @@ export function createLiveViewsFixture() {
     }
   }
   return Object.assign(handle, {
+    rename: (index: number, title: string) => {
+      const previous = before();
+      const row = rows[index]!;
+      row.fields = { ...row.fields, title };
+      publish(previous, row);
+    },
     arrive: () => {
       const prior = before();
       const row = {

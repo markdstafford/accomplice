@@ -2843,15 +2843,27 @@ test('triage keeps the original To do queue, replaces decisions, and returns to 
     press(key, document.activeElement as HTMLElement);
   await key('t');
   expect(toggle().getAttribute('aria-pressed')).toBe('true');
+  expect(document.activeElement).toBe(triage());
   expect(triage()?.textContent).toContain('1 of 3');
   expect(host.querySelector('button[aria-label="App settings"]')).toBeNull();
+  const renamed = 'Approve updated launch checklist';
+  await act(async () => viewFixture.rename(0, renamed));
   await act(async () => viewFixture.arrive());
   expect(triage()?.textContent).toContain('1 of 3');
   await key('e');
   expect(triage()?.textContent).toContain('2 of 3');
   expect(triage()?.textContent).toContain('Review deployment notes');
+  const decided = triage()!.querySelector<HTMLElement>(
+    '[aria-label="Item 1 of 3: Done"]',
+  )!;
+  expect(decided.tabIndex).toBe(0);
+  await act(async () => decided.focus());
+  expect(
+    document.getElementById(decided.getAttribute('aria-describedby')!)
+      ?.textContent,
+  ).toBe(renamed);
   await key('k');
-  expect(triage()?.textContent).toContain('Approve launch checklist');
+  expect(triage()?.textContent).toContain(renamed);
   await key('m');
   expect(triage()?.textContent).toContain('2 of 3');
   await key('j');

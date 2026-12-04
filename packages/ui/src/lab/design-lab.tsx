@@ -185,7 +185,7 @@ function Preview({
             showLiveToast={() => showToast('live-view')}
             scheme={scheme}
           />
-          <GroupedViewsSpecimen />
+          <GroupedViewsSpecimen scheme={scheme} />
           <SettingsSpecimen scheme={scheme} accent={accent} density={density} />
           {toast && content && (
             <PreviewToast

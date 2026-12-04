@@ -246,3 +246,15 @@ Inter is an unmodified OFL binary (4.000, git-a52131595 as recorded in the font)
   participant cases passed on focused reruns against a stable build.
 - The owner correction on GitHub #22 has not been verified. Use the approved spec’s fixed
   queue acceptance criteria and record the issue owner’s correction link before review.
+
+### Build review fixes
+
+- Mac unit tests (193), UI non-browser tests (86), TypeScript checks, and scoped style lint
+  passed. A focused DOM-only axe check of the two updated specimens passed the reported
+  listbox-child, heading-order, and unique-landmark rules. It did not check browser rendering.
+- The Mac browser suite now audits the grouped list before triage, checks item entry focus
+  and unobstructed progress, measures the item and tally insets and the circle's outer size,
+  and navigates a 12-item queue forward and back with each non-calm style.
+- Neither browser suite could run in the managed sandbox. The Mac fixture bundled, but
+  Chromium launch failed at Mach-port registration. Lab Vite failed at its IPv4 loopback bind.
+  Run both suites on a desktop runner to verify the browser regressions.

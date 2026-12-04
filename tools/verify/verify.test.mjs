@@ -4,6 +4,7 @@ import {
   chmodSync,
   closeSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   openSync,
   readFileSync,
@@ -446,7 +447,7 @@ test('prior OpenAPI uses a private prior copy and only a valid absent path means
   assert.throws(() => priorBaseline(f.cwd, '0'.repeat(40), out), Blocked);
 });
 
-test('real pinned pnpm script returns failure with original stderr last, after stopped groups', (t) => {
+function pnpmFixture(t) {
   const f = fixture(t);
   copyFileSync(
     join(root, 'pnpm-workspace.yaml'),
@@ -463,26 +464,8 @@ test('real pinned pnpm script returns failure with original stderr last, after s
     JSON.stringify({
       packageManager: pinned,
       scripts: { verify: 'node exercise.mjs' },
+      devDependencies: { prettier: '3.10.1' },
     }),
-  );
-  const verifyModule = JSON.stringify(
-    new URL('./verify.mjs', import.meta.url).href,
-  );
-  const runtimeModule = JSON.stringify(
-    new URL('./runtime.mjs', import.meta.url).href,
-  );
-  f.write(
-    'exercise.mjs',
-    [
-      'import { verify } from ' + verifyModule,
-      'import { runtime } from ' + runtimeModule,
-      'process.exitCode = await verify({ full: true }, { cwd: process.cwd(), makeRuntime(cwd) {',
-      '  const rt = runtime(cwd);',
-      '  return { ...rt, dependencies() {}, nx(name) {',
-      '    rt.node(name, ["-e", "console.error(\\\"original command stderr\\\"); process.exit(7)"]);',
-      '  } };',
-      '} });',
-    ].join('\n'),
   );
   const env = {
     PATH: process.env.PATH,
@@ -503,25 +486,105 @@ test('real pinned pnpm script returns failure with original stderr last, after s
   });
   assert.ifError(version.error);
   assert.equal(version.stdout.trim(), pinned.slice(5), version.stderr);
-  const log = join(temporary(t), 'combined');
-  const fd = openSync(log, 'w');
-  try {
-    const run = spawnSync('pnpm', ['verify'], {
-      cwd: f.cwd,
-      env,
-      stdio: ['ignore', fd, fd],
-      timeout: 10_000,
-    });
-    assert.ifError(run.error);
-    assert.notEqual(run.status, 0);
-    const output = readFileSync(log, 'utf8');
+  return {
+    ...f,
+    pnpm(...args) {
+      const log = join(temporary(t), 'combined');
+      const fd = openSync(log, 'w');
+      try {
+        const run = spawnSync('pnpm', args, {
+          cwd: f.cwd,
+          env,
+          stdio: ['ignore', fd, fd],
+          timeout: 10_000,
+        });
+        assert.ifError(run.error);
+        return { status: run.status, output: readFileSync(log, 'utf8') };
+      } finally {
+        closeSync(fd);
+      }
+    },
+  };
+}
+
+const verifyModule = JSON.stringify(
+  new URL('./verify.mjs', import.meta.url).href,
+);
+const runtimeModule = JSON.stringify(
+  new URL('./runtime.mjs', import.meta.url).href,
+);
+
+test('real pinned pnpm preserves original stderr and the exit code after stopped groups', (t) => {
+  const f = pnpmFixture(t);
+  f.write(
+    'exercise.mjs',
+    [
+      'import { verify } from ' + verifyModule,
+      'import { runtime } from ' + runtimeModule,
+      'process.exitCode = await verify({ full: true }, { cwd: process.cwd(), makeRuntime(cwd) {',
+      '  const rt = runtime(cwd);',
+      '  return { ...rt, dependencies() {}, nx(name) {',
+      '    rt.node(name, ["-e", "console.error(\\\"original command stderr\\\"); process.exit(7)"]);',
+      '  } };',
+      '} });',
+    ].join('\n'),
+  );
+  for (const reporter of [[], ['--reporter=silent']]) {
+    const { status, output } = f.pnpm(...reporter, 'verify');
+    assert.equal(status, 7, output);
     assert.match(output, /static-unit: failed — Format/);
     assert.match(output, /integration: could not run — verification stopped/);
-    assert.match(output, /original command stderr\n$/);
-    assert.doesNotMatch(output, /ELIFECYCLE/);
-  } finally {
-    closeSync(fd);
+    if (reporter.length) {
+      assert.match(output, /original command stderr\n$/);
+    } else {
+      assert.match(output, /original command stderr\n\[ELIFECYCLE\] [^\n]+\n$/);
+    }
   }
+});
+
+test('plain pnpm verify names a Node pin mismatch and pnpm still reports its own errors', (t) => {
+  const f = pnpmFixture(t);
+  f.write('.node-version', '0.0.0\n');
+  f.write(
+    'exercise.mjs',
+    [
+      'import { parseArgs, verify } from ' + verifyModule,
+      'process.exitCode = await verify(parseArgs(process.argv.slice(2)), { cwd: process.cwd() });',
+    ].join('\n'),
+  );
+  const verifyRun = f.pnpm('verify', '--all', '--only', 'static-unit');
+  assert.equal(verifyRun.status, 1, verifyRun.output);
+  assert.match(
+    verifyRun.output,
+    /static-unit: could not run — Node 0\.0\.0 is required; found /,
+  );
+  assert.doesNotMatch(
+    verifyRun.output,
+    /Install frozen workspace dependencies/,
+  );
+  const launcherError = f.pnpm('run', 'missing-verify-script');
+  assert.notEqual(launcherError.status, 0);
+  assert.match(launcherError.output, /ERR_PNPM_NO_SCRIPT/);
+  assert.match(launcherError.output, /Missing script: missing-verify-script/);
+});
+
+test('plain pnpm verify --list works before dependency installation', (t) => {
+  const f = pnpmFixture(t);
+  f.write(
+    'exercise.mjs',
+    [
+      'import { parseArgs, verify } from ' + verifyModule,
+      'process.exitCode = await verify(parseArgs(process.argv.slice(2)), { cwd: process.cwd() });',
+    ].join('\n'),
+  );
+  const { status, output } = f.pnpm('verify', '--list');
+  assert.equal(status, 0, output);
+  assert.deepEqual(output.trim().split('\n').slice(-groups.size), [
+    ...groups.keys(),
+  ]);
+  assert.doesNotMatch(output, /install|warn|error/i);
+  assert.equal(existsSync(join(f.cwd, 'node_modules')), false);
+  assert.equal(existsSync(join(f.cwd, '.verify')), false);
 });
 
 test('candidate shells reuse the frozen install and comparison but not phase-local paths', async (t) => {

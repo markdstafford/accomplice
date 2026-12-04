@@ -19,9 +19,15 @@ pnpm verify --all
 
 `--all` needs no comparison ref. It forces all groups (or the group named by
 `--only`) but does not bypass a prerequisite. A selected group that could not run makes the
-exit nonzero. A failed check stops later checks and leaves its diagnostics at the end.
-The workspace sets pnpm's reporter to silent to omit its lifecycle footer. For package
-maintenance output, use `pnpm --reporter=append-only install --frozen-lockfile`.
+exit nonzero. A failed check stops later checks and prints its diagnostics after the
+group results. With plain `pnpm verify`, pnpm can append its one-line `ELIFECYCLE`
+exit notice. Use `/bin/bash tools/verify/bootstrap.sh` if you need the check's own
+output to be the final line. With the pinned tools already confirmed, you can also
+use `pnpm --reporter=silent verify` to omit the footer for that invocation only.
+
+pnpm does not auto-install before scripts in this workspace, so `pnpm verify --list`
+does not prepare dependencies. Verification does a frozen install when a group
+needs one. For other workspace scripts, run `pnpm install --frozen-lockfile` first.
 
 Host packaging is disabled: a selected `packaging` reports that it is not yet proven safe
 on this host and CI covers it. The other runnable groups still run. Do not use

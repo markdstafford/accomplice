@@ -12,9 +12,6 @@ allowBuilds:
   better-sqlite3: true
   node-llama-cpp: false
 
-# Preserve script diagnostics as the final output (no pnpm lifecycle footer).
-reporter: silent
-# Bootstrapping is explicit: do not resolve a package-manager download.
-pmOnFail: error
-# The verifier (including --list) owns the decision to install dependencies.
+# Keep `pnpm verify --list` install-free in a fresh checkout.
+# Verification prepares its own frozen install only when a check needs it.
 verifyDepsBeforeRun: false

@@ -19,6 +19,7 @@ import {
   commitViewBatch,
   installViewSnapshot,
   resetViewBatch,
+  itemKey,
   type ViewState,
 } from './reducer.js';
 
@@ -77,6 +78,7 @@ export function useLiveView(
 
 /** One session/view per engine. SDK callbacks are fenced by an individual follow token. */
 export class LiveView {
+  readonly access = new State<ReadonlyMap<string, number>>(new Map());
   readonly presentation = new State<ViewStatus>({ status: 'held' });
   #key: readonly unknown[] | undefined;
   #session: number | undefined;
@@ -210,6 +212,20 @@ export class LiveView {
               return;
             throw new Error('Cannot apply an event without a view checkpoint');
           }
+          if (
+            this.viewId !== 'scratch' &&
+            (event.type === 'withdrawn' ||
+              (event.type === 'preview-invalidated' && event.retired))
+          ) {
+            const next = new Map(this.access.get());
+            for (const ref of event.type === 'withdrawn'
+              ? event.itemRefs
+              : [event.itemRef]) {
+              const key = itemKey(ref);
+              next.set(key, Math.max(event.position, next.get(key) ?? -1));
+            }
+            this.access.set(next);
+          }
           const result =
             event.type === 'caught-up'
               ? commitViewBatch(cached, event)
@@ -257,6 +273,7 @@ export class LiveView {
     this.#remove();
     this.#key = undefined;
     this.#session = undefined;
+    this.access.set(new Map());
   }
 
   #get() {

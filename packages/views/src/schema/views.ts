@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   check,
+  foreignKey,
   index,
   integer,
   primaryKey,
@@ -60,6 +61,48 @@ export const projectionState = sqliteTable(
       'view_revision_order',
       sql`${t.input} >= ${t.applied} AND ${t.applied} >= 0`,
     ),
+  ],
+);
+
+export const viewGroups = sqliteTable(
+  'view_groups',
+  {
+    viewId: text('view_id')
+      .notNull()
+      .references(() => views.id, { onDelete: 'cascade' }),
+    groupId: text('group_id').notNull(),
+    ordinal: integer('ordinal').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.viewId, t.groupId] }),
+    uniqueIndex('view_group_order').on(t.viewId, t.ordinal),
+    check('view_group_ordinal_nonnegative', sql`${t.ordinal} >= 0`),
+  ],
+);
+
+export const viewGroupMembership = sqliteTable(
+  'view_group_membership',
+  {
+    viewId: text('view_id').notNull(),
+    groupId: text('group_id').notNull(),
+    itemKind: text('item_kind').notNull(),
+    itemId: text('item_id').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.viewId, t.groupId, t.itemKind, t.itemId] }),
+    foreignKey({
+      columns: [t.viewId, t.groupId],
+      foreignColumns: [viewGroups.viewId, viewGroups.groupId],
+    }).onDelete('cascade'),
+    foreignKey({
+      columns: [t.viewId, t.itemKind, t.itemId],
+      foreignColumns: [
+        membership.viewId,
+        membership.itemKind,
+        membership.itemId,
+      ],
+    }).onDelete('cascade'),
+    index('view_group_member_ref').on(t.viewId, t.itemKind, t.itemId),
   ],
 );
 

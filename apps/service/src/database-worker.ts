@@ -1239,8 +1239,10 @@ async function start({
                 itemId: operation.itemId,
               };
               const ports = conversationViewReads(tx.db);
-              if (!row || !ports.visible(ref)) return;
+              if (!row) return;
               if (!viewSettled(tx.db, viewOwner)) return null;
+              if (!ports.visible(ref))
+                return ports.accessUnavailable(ref) ? undefined : null;
               const body = formation.readInstallation(
                 tx,
                 ref.itemId.slice(2),
@@ -1351,6 +1353,8 @@ async function start({
                   directory?.configure(tx);
                 if (namespace === 'lifecycle' && key === 'inactivityMs')
                   lifecycle.retune(tx);
+                if (namespace === 'ui' && key === 'timeZone')
+                  viewWriter.zoneChanged(tx);
                 if (namespace === 'conversations')
                   formation.tuningChanged(tx, key);
               },

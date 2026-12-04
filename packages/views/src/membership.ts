@@ -16,6 +16,8 @@ export interface ViewInput {
 }
 export interface ViewReadPort {
   visible(ref: ItemRef): boolean;
+  accessUnavailable?(ref: ItemRef): boolean;
+  referenceName?(ref: ItemRef): string | undefined;
   read(ref: ItemRef): ViewInput;
 }
 const equal = (a: PropertyPayload, b: unknown) =>

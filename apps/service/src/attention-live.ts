@@ -9,6 +9,7 @@ import {
   savedViews,
   topologyChange,
   viewChange,
+  viewGroupsChanged,
   viewIds,
   viewMember,
   viewMembers,
@@ -16,7 +17,12 @@ import {
   viewSettled,
 } from '@accomplice/views';
 import type { ChangeRow, ReadDatabase } from '@accomplice/store';
-import { conversationViewReads, liveCatalog, viewRow } from './view-reads.js';
+import {
+  authorizedGroups,
+  conversationViewReads,
+  liveCatalog,
+  viewRow,
+} from './view-reads.js';
 import {
   UnsafeProjection,
   type CheckBudget,
@@ -70,6 +76,17 @@ export const attentionLive: LiveProvider = {
     };
     let admitted: ViewDirectory | undefined;
     const directory = () => (admitted ??= viewDirectory(db, check));
+    const groups = new Map<string, ReturnType<typeof authorizedGroups>>();
+    const groupRecords = (id: string) => {
+      if (!groups.has(id))
+        groups.set(
+          id,
+          authorizedGroups(db, definition(id), ports, check, () => {
+            throw new UnsafeProjection();
+          }),
+        );
+      return groups.get(id);
+    };
     const proofs = new Map<number, { refs: ItemRef[]; retired: ItemRef[] }>();
     function structure({ kind, subjectId, data, position }: ChangeRow) {
       if (kind !== topologyChange) return;
@@ -117,6 +134,7 @@ export const attentionLive: LiveProvider = {
     }
     return {
       view: (viewId) => ({
+        groups: () => groupRecords(viewId),
         snapshot: () => {
           const view = definition(viewId);
           return viewMembers(db, viewId).map((ref) => {
@@ -149,13 +167,12 @@ export const attentionLive: LiveProvider = {
             const events: Extract<
               StreamEvent,
               { type: 'view-transition' | 'preview-invalidated' }
-            >[] = proof.refs
-              .filter((ref) => !retired.has(ref.id))
-              .map((ref) => ({
-                type: 'preview-invalidated',
-                itemRef: ref,
-                position,
-              }));
+            >[] = proof.refs.map((ref) => ({
+              type: 'preview-invalidated',
+              itemRef: ref,
+              position,
+              ...(retired.has(ref.id) ? { retired: true as const } : {}),
+            }));
             if (views.has(view) && viewMember(db, view, subjectId)) {
               const related = proof.refs
                 .slice(1)
@@ -174,6 +191,24 @@ export const attentionLive: LiveProvider = {
                 });
             }
             return events;
+          }
+          if (kind === viewGroupsChanged && builtIn) {
+            const { view, replacements } = data;
+            if (typeof view !== 'string' || !Array.isArray(replacements))
+              throw new UnsafeProjection();
+            if (!views.has(view)) return [];
+            const changed = new Set(replacements);
+            const records = groupRecords(view);
+            return [
+              {
+                type: 'view-groups',
+                viewId: view,
+                position,
+                order: records?.map(({ id }) => id) ?? null,
+                replacements:
+                  records?.filter(({ id }) => changed.has(id)) ?? [],
+              },
+            ];
           }
           if (kind === viewChange && builtIn) {
             const { view, event, after } = data;

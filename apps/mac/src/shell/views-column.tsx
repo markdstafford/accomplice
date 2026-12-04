@@ -10,6 +10,7 @@ import {
   ViewsColumn,
   ViewsRegion,
 } from '@accomplice/ui';
+import type { ViewPreset } from '@accomplice/contract';
 import { shellActions } from './actions.js';
 import { activeModal, focusAvailable, useRemovalFocus } from './focus.js';
 
@@ -23,7 +24,8 @@ export function useViewsColumn({
   popoverOpen,
   live,
   selected,
-  onTodo,
+  directory,
+  onView,
   onBrowse,
 }: {
   width: number;
@@ -32,9 +34,15 @@ export function useViewsColumn({
   popoverOpen: boolean;
   live?: boolean;
   selected?: string | undefined;
-  onTodo?: () => void;
+  directory?: readonly ViewPreset[] | undefined;
+  onView?: (id: string) => void;
   onBrowse?: () => void;
 }) {
+  const todo = directory?.find(({ key }) => key === 'todo');
+  const pins =
+    directory?.filter(
+      ({ key, definition }) => key !== 'todo' && definition.pinned,
+    ) ?? [];
   const wide = width > shellGeometry.overlayAt;
   const [wideOpen, setWideOpen] = useState(true);
   const [overlayOpen, setOverlayOpen] = useState(false);
@@ -211,6 +219,13 @@ export function useViewsColumn({
     setDragging(next);
   }
 
+  function navigate(run: () => void) {
+    run();
+    focusContent();
+    setOverlayOpen(false);
+    setPeek(false);
+  }
+
   return {
     button,
     id,
@@ -255,21 +270,37 @@ export function useViewsColumn({
           >
             <NavItem
               disabled={!live}
-              current={selected === 'todo'}
-              {...(onTodo ? { onActivate: onTodo } : {})}
+              current={!!todo && selected === todo.definition.id}
+              {...(todo
+                ? {
+                    count: todo.counts.total,
+                    onActivate: () =>
+                      navigate(() => onView?.(todo.definition.id)),
+                  }
+                : {})}
               icon={<Icon icon={shellIcons.todo} />}
             >
               To do
             </NavItem>
-            {!live && <SectionLabel as="h2">Pinned</SectionLabel>}
+            {pins.length > 0 && (
+              <>
+                <SectionLabel as="h2">Pinned</SectionLabel>
+                {pins.map(({ definition, counts }) => (
+                  <NavItem
+                    key={definition.id}
+                    current={selected === definition.id}
+                    count={counts.total}
+                    onActivate={() => navigate(() => onView?.(definition.id))}
+                  >
+                    {definition.name}
+                  </NavItem>
+                ))}
+              </>
+            )}
             <NavItem
               ref={browse}
-              onActivate={() => {
-                onBrowse?.();
-                focusContent();
-                setOverlayOpen(false);
-                setPeek(false);
-              }}
+              current={selected === 'browse'}
+              onActivate={() => navigate(() => onBrowse?.())}
               icon={<Icon icon={shellActions.browse.icon} />}
             >
               {shellActions.browse.label}

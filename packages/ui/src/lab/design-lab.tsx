@@ -29,6 +29,7 @@ import {
   MotionSpecimen,
 } from './motion-specimen.tsx';
 import { SettingsSpecimen } from './settings-specimen.tsx';
+import { GroupedViewsSpecimen } from './grouped-views-specimen.tsx';
 import { ShellSpecimen } from './shell-specimen.tsx';
 import '../../styles/components.css';
 import './lab.css';
@@ -184,6 +185,7 @@ function Preview({
             showLiveToast={() => showToast('live-view')}
             scheme={scheme}
           />
+          <GroupedViewsSpecimen scheme={scheme} />
           <SettingsSpecimen scheme={scheme} accent={accent} density={density} />
           {toast && content && (
             <PreviewToast

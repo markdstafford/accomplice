@@ -60,7 +60,16 @@ export const conversationRuleProperties = [
   },
   { ...base, name: 'startedAt', kind: 'date' },
   { ...base, name: 'lastActivityAt', kind: 'date' },
-  { ...base, name: 'messageCount', kind: 'number' },
+  {
+    ...base,
+    name: 'messageCount',
+    kind: 'number',
+    groupRanges: [
+      { id: 'under-ten', label: 'Fewer than 10', lower: null, upper: 10 },
+      { id: 'ten-to-forty-nine', label: '10–49', lower: 10, upper: 50 },
+      { id: 'fifty-plus', label: '50 or more', lower: 50, upper: null },
+    ],
+  },
 ] as const satisfies readonly PropertyDefinitionInput[];
 export const rowMaterial = (id: string) => `conversation-row:${id}`;
 export const rowItemId = (address: string) => `r-${address}`;

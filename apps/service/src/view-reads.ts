@@ -1,3 +1,4 @@
+import { readSlackSource } from '@accomplice/sources';
 import { readViewAttention } from '@accomplice/attention';
 import {
   currentConversationBinding,
@@ -21,11 +22,14 @@ import {
 import { lifecycleRuleProperties } from '@accomplice/lifecycle';
 import { conversationTopicProperty, topicMaterial } from '@accomplice/topics';
 import { participantViewMaterial } from '@accomplice/participants';
-import type { ReadDatabase } from '@accomplice/store';
+import { readConfiguration, type ReadDatabase } from '@accomplice/store';
 import { viewProperty, type ViewDefinition } from '@accomplice/contract';
 import { z } from 'zod';
 import {
   conversationCatalog,
+  groupItems,
+  groupedPlacements,
+  viewMembers,
   hasActivitySinceOpened,
   known,
   pending,
@@ -55,14 +59,42 @@ const visibility = ({ itemId, itemKind }: ItemRef) => {
       return itemKind + ':' + itemId;
   }
 };
+export const viewTimeZone = (db: ReadDatabase) => {
+  const value = readConfiguration(db, 'ui', 'timeZone')?.value;
+  return typeof value === 'string' ? value : 'UTC';
+};
+
+const referenceNames = new Map(
+  ['participant', 'topic'].map((itemKind) => [
+    itemKind,
+    normalizePropertyDefinition({
+      itemKind,
+      name: 'name',
+      kind: 'text',
+      origin: itemKind === 'topic' ? 'user' : 'source',
+      scope: itemKind === 'topic' ? 'personal' : 'shared',
+    }),
+  ]),
+);
 export function conversationViewReads(db: ReadDatabase) {
   const binding = currentConversationBinding(db);
-  const visible = ({ itemKind, itemId }: ItemRef) =>
-    itemKind === 'conversation' &&
-    validRow.test(itemId) &&
-    !!binding &&
-    !!currentConversationRow(db, binding, itemId.slice(2)) &&
-    hasCurrentConversationMessage(db, binding, itemId.slice(2));
+  const visibilityCache = new Map<string, boolean>();
+  const visible = ({ itemKind, itemId }: ItemRef) => {
+    if (itemKind !== 'conversation' || !validRow.test(itemId) || !binding)
+      return false;
+    const cached = visibilityCache.get(itemId);
+    if (cached !== undefined) return cached;
+    const permitted =
+      !!currentConversationRow(db, binding, itemId.slice(2)) &&
+      hasCurrentConversationMessage(db, binding, itemId.slice(2));
+    visibilityCache.set(itemId, permitted);
+    return permitted;
+  };
+  const accessUnavailable = (ref: ItemRef) => {
+    if (visible(ref)) return false;
+    const source = readSlackSource(db);
+    return source?.status !== 'connected' || !source.health.accessIssue;
+  };
   const messages = (itemId: string) =>
     binding
       ? currentConversationMessages(db, binding, itemId.slice(2)).filter(
@@ -71,12 +103,18 @@ export function conversationViewReads(db: ReadDatabase) {
       : [];
   const place = (id: string) =>
     binding ? currentConversationPlace(db, binding, id) : undefined;
-  const read = ({ itemKind, itemId }: ItemRef) => {
+  const readRow = ({ itemKind, itemId }: ItemRef) => {
     // Membership rows also carry their view, ordinal and unread flag. The
     // Properties reader accepts a strict item identity, not a placement.
     const ref = { itemKind, itemId };
-    const attention = binding && readViewAttention(db, binding, ref.itemId);
-    const detail = attention?.detail;
+    let loaded = false;
+    let cachedAttention: ReturnType<typeof readViewAttention>;
+    const getAttention = () => {
+      if (!loaded && binding)
+        cachedAttention = readViewAttention(db, binding, ref.itemId);
+      loaded = true;
+      return cachedAttention;
+    };
     const cache = new Map<string, ViewValue>();
     const value = (name: string): ViewValue => {
       const hit = cache.get(name);
@@ -86,6 +124,10 @@ export function conversationViewReads(db: ReadDatabase) {
       return v;
     };
     const resolve = (name: string): ViewValue => {
+      const def = stored.get(name);
+      if (def) return readStoredProperty(db, ref, def, visibility, true);
+      const attention = getAttention();
+      const detail = attention?.detail;
       switch (name) {
         case 'hasActivitySinceOpened':
           return hasActivitySinceOpened(
@@ -120,21 +162,30 @@ export function conversationViewReads(db: ReadDatabase) {
           return detail
             ? known(detail.breakthrough ?? detail.partsMarkedEarlier)
             : pending();
-        default: {
-          const def = stored.get(name);
-          return def
-            ? readStoredProperty(db, ref, def, visibility, true)
-            : pending();
-        }
+        default:
+          return pending();
       }
     };
     return {
       ref,
-      detail,
+      get detail() {
+        return getAttention()?.detail;
+      },
       value,
-      suppressed: detail?.suppressed ?? false,
-      choice: detail?.activeChoice?.kind ?? null,
+      get suppressed() {
+        return getAttention()?.detail?.suppressed ?? false;
+      },
+      get choice() {
+        return getAttention()?.detail?.activeChoice?.kind ?? null;
+      },
     };
+  };
+  const cache = new Map<string, ReturnType<typeof readRow>>();
+  const read = (item: ItemRef) => {
+    const id = item.itemKind + ':' + item.itemId;
+    const found = cache.get(id) ?? readRow(item);
+    cache.set(id, found);
+    return found;
   };
   const first = (id: string) =>
     binding
@@ -142,7 +193,72 @@ export function conversationViewReads(db: ReadDatabase) {
       : undefined;
   const witness = (id: string) =>
     binding && currentConversationMessage(db, binding, id);
-  return { visible, read, messages, place, first, witness };
+  const referenceName = (ref: ItemRef) => {
+    if (!binding) return;
+    if (ref.itemKind === 'source-place')
+      return (
+        currentConversationPlace(db, binding, ref.itemId, 'opaque')?.name ??
+        undefined
+      );
+    const def = referenceNames.get(ref.itemKind);
+    const result = def && readStoredProperty(db, ref, def, visibility, true);
+    if (result?.state === 'set' && typeof result.value === 'string')
+      return result.value;
+    return;
+  };
+  return {
+    visible,
+    accessUnavailable,
+    read,
+    messages,
+    place,
+    first,
+    witness,
+    referenceName,
+  };
+}
+/**
+ * Re-prove the saved placements under the current publication read. A rename
+ * can change label/order; an inaccessible proof must never reuse a stale name.
+ */
+export function authorizedGroups(
+  db: ReadDatabase,
+  view: ViewDefinition,
+  ports: ReturnType<typeof conversationViewReads>,
+  check: () => void,
+  unsafe: () => never,
+) {
+  if (!view.group) return;
+  const items = function* () {
+    for (const ref of viewMembers(db, view.id)) {
+      check();
+      if (!ports.visible(ref)) unsafe();
+      yield ports.read(ref);
+    }
+  };
+  const stored = groupedPlacements(db, view.id);
+  const groups = groupItems({
+    catalog: liveCatalog,
+    property: view.group,
+    itemKind: view.itemKind,
+    items: items(),
+    now: Date.now(),
+    zone: viewTimeZone(db),
+    referenceName: ports.referenceName,
+    hideEmpty: view.hideEmptyGroups ?? true,
+    check,
+  });
+  if (
+    JSON.stringify(stored) !==
+    JSON.stringify(groups.map(({ id, items }) => ({ id, items })))
+  )
+    unsafe();
+  return groups.map(({ id, label, items }) => ({
+    id,
+    label,
+    count: items.length,
+    items: items.map(({ itemKind: kind, itemId: id }) => ({ kind, id })),
+  }));
 }
 export function* visibleConversationRefs(db: ReadDatabase) {
   const binding = currentConversationBinding(db);

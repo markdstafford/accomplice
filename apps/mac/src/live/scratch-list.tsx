@@ -1,5 +1,6 @@
 import {
   ContextMenu,
+  RowGroup,
   FeedbackSlot,
   FeedbackSurface,
   ListOption,
@@ -18,9 +19,15 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import type { ShortcutOverrides } from '@accomplice/contract';
+import type { ShortcutOverrides, ViewRow } from '@accomplice/contract';
 import { interactiveOverlay } from '../keyboard/dispatch.js';
 import { controlHint, hintFor } from '../keyboard/hints.js';
+import {
+  displayRows,
+  occurrenceKey,
+  pickOccurrence,
+  type Occurrence,
+} from './occurrences.js';
 import { itemKey } from './reducer.js';
 import type { Commands } from '../keyboard/dispatch.js';
 import { rowDisplay, useItemActions } from './item-actions.js';
@@ -60,6 +67,7 @@ export function ScratchList({
   openSource,
   actionCommands,
   refresh,
+  superseded,
 }: {
   view: ViewPresentation;
   motion: RowMotionPlayback;
@@ -75,6 +83,7 @@ export function ScratchList({
   openSource?: ((url: string) => Promise<void>) | undefined;
   actionCommands?: RefObject<Commands>;
   refresh?: () => void;
+  superseded?: ReadonlyMap<string, number> | undefined;
   renderPanes: (
     list: ReactNode,
     title: string | undefined,
@@ -82,7 +91,7 @@ export function ScratchList({
   ) => ReactNode;
 }) {
   const [selected, setSelected] = useState<string>();
-  const previous = useRef<readonly string[]>([]);
+  const previous = useRef<readonly Occurrence[]>([]);
   const previousRows = useRef<
     readonly import('@accomplice/contract').ViewRow[]
   >([]);
@@ -106,32 +115,63 @@ export function ScratchList({
   );
   const live = view.status === 'live' ? view : undefined;
   const projected = live?.projection.items;
-  const visible = projected?.map((row) => itemKey(row.itemRef));
-  const rows = projected ? [...projected] : undefined;
+  const visible = new Set(projected?.map((row) => itemKey(row.itemRef)));
+  const groups = live?.projection.groups;
+  const rows = projected ? displayRows(projected, groups) : undefined;
+  const selectedItem = previous.current.find(
+    ({ key }) => key === selected,
+  )?.item;
+  const keyFor = (row: ViewRow) => occurrenceKey(row);
   const mayLinger =
     live &&
-    selected &&
-    !visible?.includes(selected) &&
-    live.projection.opened?.has(selected) &&
-    !live.withdrawnAt.has(selected);
+    !suspended &&
+    previewShown &&
+    selectedItem &&
+    !visible.has(selectedItem) &&
+    live.projection.opened?.has(selectedItem) &&
+    !live.withdrawnAt.has(selectedItem);
   const heldRow = mayLinger
-    ? lingering && itemKey(lingering.itemRef) === selected
+    ? lingering && keyFor(lingering) === selected
       ? lingering
-      : previousRows.current.find((row) => itemKey(row.itemRef) === selected)
+      : previousRows.current.find((row) => keyFor(row) === selected)
     : undefined;
-  const heldIndex = heldRow
-    ? Math.max(0, previous.current.indexOf(itemKey(heldRow.itemRef)))
+  let heldIndex = heldRow
+    ? Math.max(
+        0,
+        previous.current.findIndex(({ key }) => key === keyFor(heldRow)),
+      )
     : undefined;
-  if (heldRow && rows) {
-    rows.splice(heldIndex!, 0, { ...heldRow, unread: false });
+  if (heldRow && rows && heldIndex !== undefined) {
+    if (groups) {
+      const bucket = groups.findIndex(({ id }) => id === heldRow.occurrenceId);
+      if (bucket >= 0) {
+        const start = groups
+          .slice(0, bucket)
+          .reduce((sum, group) => sum + group.count, 0);
+        heldIndex = Math.max(
+          start,
+          Math.min(start + groups[bucket]!.count, heldIndex),
+        );
+      } else {
+        const after = rows[heldIndex]?.occurrenceId;
+        heldIndex = after
+          ? rows.findIndex((row) => row.occurrenceId === after)
+          : rows.length;
+      }
+    }
+    rows.splice(heldIndex, 0, { ...heldRow, unread: false });
   }
-  const keys = rows?.map((row) => itemKey(row.itemRef));
+  const occurrences = rows?.map((row) => ({
+    key: keyFor(row),
+    item: itemKey(row.itemRef),
+  }));
+  const keys = occurrences?.map(({ key }) => key);
+  const restored =
+    returning && occurrences?.find(({ item }) => item === returning)?.key;
   const active =
-    keys &&
-    (returning && keys.includes(returning)
-      ? returning
-      : resolveSelection(selected, previous.current, keys));
-  const selectedRow = rows?.find((row) => itemKey(row.itemRef) === active);
+    occurrences &&
+    (restored || pickOccurrence(selected, previous.current, occurrences));
+  const selectedRow = rows?.find((row) => keyFor(row) === active);
   const preset = live?.projection.directory?.views.find(
     (v) => v.definition.id === live.viewId,
   );
@@ -141,12 +181,11 @@ export function ScratchList({
     setSelected(key);
     if (key !== selected) setLingering(undefined);
   };
-  const moveAfter = (origin: string, prior: readonly string[]) => {
-    const current = latestKeys.current.filter((key) => key !== origin);
-    choose(resolveSelection(origin, prior, current));
+  const latestRows = useRef<readonly Occurrence[]>([]);
+  latestRows.current = occurrences ?? [];
+  const moveAfter = (origin: ViewRow, prior: readonly Occurrence[]) => {
+    choose(pickOccurrence(keyFor(origin), prior, latestRows.current, true));
   };
-  const latestKeys = useRef<readonly string[]>([]);
-  latestKeys.current = keys ?? [];
   const actions = useItemActions({
     live,
     session,
@@ -156,6 +195,7 @@ export function ScratchList({
     openSource,
     interaction,
     previousOrder: previous,
+    superseded,
     advance: moveAfter,
     restore: (key) => setRestoreIntent({ key, revision: interaction.current }),
     refresh: refresh ?? (() => {}),
@@ -167,10 +207,10 @@ export function ScratchList({
           []),
       ].flatMap((element, index) => {
         const rect = element.getBoundingClientRect();
-        return element.dataset.rowKey &&
+        return element.dataset.itemKey &&
           rect.bottom > surface.top &&
           rect.top < surface.bottom
-          ? [{ key: element.dataset.rowKey, index }]
+          ? [{ key: element.dataset.itemKey, index }]
           : [];
       });
     },
@@ -232,9 +272,8 @@ export function ScratchList({
     previousRows.current = rows;
     if (heldRow && lingering !== heldRow) setLingering(heldRow);
     if (!heldRow && lingering) setLingering(undefined);
-    if (restoreIntent && (!returning || active === returning))
-      setRestoreIntent(undefined);
-    previous.current = keys;
+    if (restoreIntent && (!returning || restored)) setRestoreIntent(undefined);
+    previous.current = occurrences!;
     if (selected !== active) setSelected(active);
     if (!keys.length && list.current === document.activeElement) onEmptyFocus();
     if (suspended) restoreFocus.current = false;
@@ -254,18 +293,23 @@ export function ScratchList({
   }, [active, live, list, optionId]);
 
   const failedIndex = actions.failure
-    ? (keys?.indexOf(actions.failure.key) ?? -1)
+    ? (occurrences?.findIndex(({ item }) => item === actions.failure?.key) ??
+      -1)
     : -1;
   useRowMotion(
     suspended ? undefined : live,
     motion,
     list,
     layer,
-    motionLayout,
+    motionLayout +
+      ':' +
+      (preset?.definition.group ?? '') +
+      ':' +
+      (preset?.definition.hideEmptyGroups ?? true),
     motionPreferenceKey,
     actions.markers.filter((entry) => entry.slot !== null).length +
       (failedIndex < 0 ? 0 : 1),
-    heldRow ? { row: heldRow, index: heldIndex! } : undefined,
+    rows,
   );
 
   const index = active === undefined ? -1 : (keys?.indexOf(active) ?? -1);
@@ -325,6 +369,54 @@ export function ScratchList({
         '. Previous item: ' +
         spokenKeys(hintFor(shortcuts, 'previousItem'))
       : undefined;
+  const renderOption = (row: ViewRow, index: number) => {
+    const key = keyFor(row);
+    const option = (
+      <ListOption
+        id={optionId(key)}
+        data-row-key={key}
+        data-item-key={itemKey(row.itemRef)}
+        {...rowDisplay(row, preset)}
+        selected={active === key}
+        onClick={() => {
+          choose(key);
+          list.current?.focus({ preventScroll: true });
+        }}
+        onDoubleClick={() => {
+          if (key === active) actions.open();
+        }}
+      />
+    );
+    return !session || live.viewId === 'scratch' ? (
+      <Fragment key={key}>{option}</Fragment>
+    ) : (
+      <Fragment key={key}>
+        {slotElements(index)}
+        <ContextMenu
+          label="Conversation actions"
+          trigger={option}
+          announceExpanded={false}
+          items={actions.menu(row, 'row_menu')}
+          returnFocus={() => list.current?.focus({ preventScroll: true })}
+        />
+      </Fragment>
+    );
+  };
+  const unmatchedLinger =
+    heldRow && groups?.every(({ id }) => id !== heldRow.occurrenceId)
+      ? heldRow
+      : undefined;
+  const nextGroup = unmatchedLinger && rows[heldIndex! + 1]?.occurrenceId;
+  const groupOptions = new Map(
+    groups?.map(({ id }) => [id, [] as ReactNode[]]),
+  );
+  const ungrouped: ReactNode[] = [];
+  for (const [index, row] of rows.entries()) {
+    const bucket = row.occurrenceId && groupOptions.get(row.occurrenceId);
+    if (bucket) bucket.push(renderOption(row, index));
+    else if (!unmatchedLinger || index !== heldIndex)
+      ungrouped.push(renderOption(row, index));
+  }
   return renderPanes(
     <FeedbackSurface
       visibleSlots={slots.map(({ id }) => id)}
@@ -344,8 +436,8 @@ export function ScratchList({
               ? 'Scratch items'
               : 'Conversations'
         }
-        aria-hidden={empty || undefined}
-        data-motion-empty={empty || undefined}
+        aria-hidden={(empty && !groups?.length) || undefined}
+        data-motion-empty={(empty && !groups?.length) || undefined}
         aria-keyshortcuts={ariaKeys}
         aria-describedby={description ? id + '-bindings' : undefined}
         tabIndex={empty ? undefined : 0}
@@ -385,39 +477,20 @@ export function ScratchList({
           else move(event.key === 'ArrowDown' ? 1 : -1);
         }}
       >
-        {rows.map((row, index) => {
-          const key = keys[index]!;
-          const option = (
-            <ListOption
-              id={optionId(key)}
-              data-row-key={key}
-              {...rowDisplay(row, preset)}
-              selected={active === key}
-              onClick={() => {
-                choose(key);
-                list.current?.focus({ preventScroll: true });
-              }}
-              onDoubleClick={() => {
-                if (key === active) actions.open();
-              }}
-            />
-          );
-          return !session || live.viewId === 'scratch' ? (
-            <Fragment key={key}>{option}</Fragment>
-          ) : (
-            <Fragment key={key}>
-              {slotElements(index)}
-              <ContextMenu
-                label="Conversation actions"
-                trigger={option}
-                // Options can announce a menu but do not support aria-expanded.
-                announceExpanded={false}
-                items={actions.menu(row, 'row_menu')}
-                returnFocus={() => list.current?.focus({ preventScroll: true })}
-              />
-            </Fragment>
-          );
-        })}
+        {groups?.map(({ id, label, count }) => (
+          <Fragment key={id}>
+            {nextGroup === id &&
+              unmatchedLinger &&
+              renderOption(unmatchedLinger, heldIndex!)}
+            <RowGroup label={label} count={count}>
+              {groupOptions.get(id)}
+            </RowGroup>
+          </Fragment>
+        ))}
+        {ungrouped}
+        {!nextGroup &&
+          unmatchedLinger &&
+          renderOption(unmatchedLinger, heldIndex!)}
         {slotElements(rows.length)}
         {description && (
           <span hidden id={id + '-bindings'}>

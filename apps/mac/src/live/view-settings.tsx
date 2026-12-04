@@ -5,18 +5,20 @@ import {
   Button,
   Popover,
   Select,
+  Switch,
   TextField,
   ViewSettingRow,
   ViewSettingsPanel,
 } from '@accomplice/ui';
 
-type Panel = 'main' | 'properties' | 'pins' | 'sort' | 'filter';
+type Panel = 'main' | 'properties' | 'pins' | 'sort' | 'filter' | 'group';
 const labels: Record<Panel, string> = {
   main: 'View settings',
   properties: 'Properties',
   pins: 'Pinned preview properties',
   sort: 'Sort',
   filter: 'Filter',
+  group: 'Group',
 };
 const reorder = <T,>(values: readonly T[], i: number, j: number) => {
   if (i === j || i < 0 || j < 0 || i >= values.length || j >= values.length)
@@ -131,6 +133,19 @@ export function ViewSettings({
                 ›
               </Button>
             </ViewSettingRow>
+            <ViewSettingRow label="Group">
+              <Button aria-label="Group" onClick={() => setPanel('group')}>
+                {def.group ? label(def.group) : 'None'} ›
+              </Button>
+            </ViewSettingRow>
+            <Switch
+              label="Pin to sidebar"
+              checked={def.pinned}
+              onCheckedChange={(pinned) => save({ pinned })}
+            />
+            {preset.key === 'todo' && (
+              <p>To do is always shown in the sidebar.</p>
+            )}
             <ViewSettingRow label="Built in">
               <Button disabled>Delete view</Button>
             </ViewSettingRow>
@@ -277,6 +292,29 @@ export function ViewSettings({
                 }
               />
             )}
+          </>
+        )}
+        {panel === 'group' && (
+          <>
+            <Select
+              label="Group by"
+              value={def.group ?? 'none'}
+              options={[
+                { value: 'none', label: 'None' },
+                ...preset.catalog
+                  .filter(({ groupable }) => groupable)
+                  .map(({ property, label }) => ({ value: property, label })),
+              ]}
+              onValueChange={(group) =>
+                save({ group: group === 'none' ? null : group })
+              }
+            />
+            <Switch
+              label="Hide empty groups"
+              checked={def.hideEmptyGroups ?? true}
+              disabled={!def.group}
+              onCheckedChange={(hideEmptyGroups) => save({ hideEmptyGroups })}
+            />
           </>
         )}
         {panel === 'filter' && <p>{filter}</p>}

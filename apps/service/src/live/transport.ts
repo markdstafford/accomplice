@@ -95,7 +95,7 @@ export class LiveTransport {
         if (!checkAdmission(reply)) return;
         const start = this.workNow();
         const check = budget(start, this.workNow);
-        const data = this.reader.readCommitted((db) => {
+        const prepared = this.reader.readCommitted((db) => {
           const { databaseId, head } = readLogHead(db);
           if (!this.providers.isReady(db, new Set([viewId])))
             throw new UnsafeProjection();
@@ -104,21 +104,39 @@ export class LiveTransport {
             check();
             return scope.visible(itemRef);
           });
+          const groups = scope.groups(viewId);
           const snapshot = routes.getViewSnapshot.responses[200].schema.parse({
             viewId,
             items,
+            ...(groups ? { groups } : {}),
             count: items.length,
             marker: encodeMarker(databaseId, head),
             ...(this.providers.hasDirectory(viewId)
               ? { directory: this.providers.directory(db, check) }
               : {}),
           });
-          return JSON.stringify(snapshot);
+          return {
+            data: JSON.stringify(snapshot),
+            ...(groups
+              ? {
+                  groups: groups.length,
+                  occurrences: groups.reduce(
+                    (sum, group) => sum + group.count,
+                    0,
+                  ),
+                }
+              : {}),
+          };
         });
         check();
         sendHeaders(reply, 'application/json; charset=utf-8');
+        const { data, ...layout } = prepared;
         reply.raw.end(data);
-        return { code: 'snapshot_admitted', workMs: this.workNow() - start };
+        return {
+          code: 'snapshot_admitted',
+          workMs: this.workNow() - start,
+          ...layout,
+        };
       });
       if (admission) this.log.debug(admission, 'snapshot publication');
     } catch (error) {

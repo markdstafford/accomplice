@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   shortcutAction,
   type ItemPreview,
+  type ItemRef,
   type ShortcutOverrides,
   type ViewRow,
   type ViewPreset,
@@ -24,6 +25,7 @@ import {
 } from '@accomplice/ui';
 import { controlHint, hintFor } from '../keyboard/hints.js';
 import type { Session, ViewPresentation } from './use-live-view.js';
+import type { Occurrence } from './occurrences.js';
 import { itemKey } from './reducer.js';
 
 type Live = Extract<ViewPresentation, { status: 'live' }>;
@@ -34,6 +36,7 @@ type ChoiceEntry = {
   id: string;
   action: Choice;
   actionId: string;
+  submitted: number;
   title: string;
   slot: number | null;
   barrier: number | undefined;
@@ -132,6 +135,8 @@ export function useItemActions({
   visibleSlots,
   interaction,
   previousOrder,
+  triage,
+  superseded,
 }: {
   live: Live | undefined;
   session: Session | undefined;
@@ -139,11 +144,17 @@ export function useItemActions({
   shown: boolean;
   shortcuts: ShortcutOverrides | undefined;
   openSource: ((url: string) => Promise<void>) | undefined;
-  advance: (origin: string, order: readonly string[]) => void;
+  advance: (origin: ViewRow, order: readonly Occurrence[]) => void;
   restore: (key: string) => void;
   interaction: { current: number };
-  previousOrder: { current: readonly string[] };
+  previousOrder: { current: readonly Occurrence[] };
   refresh: () => void;
+  triage?: {
+    confirmed: (ref: ItemRef, choice: Choice, advance: boolean) => void;
+    unavailable: (ref: ItemRef) => void;
+    supersede: (ref: ItemRef, submitted: number) => void;
+  };
+  superseded?: ReadonlyMap<string, number> | undefined;
   visibleSlots: () => readonly { key: string; index: number }[];
 }) {
   const [preview, setPreview] = useState<PreviewValue>();
@@ -154,6 +165,9 @@ export function useItemActions({
   const [stack, setStack] = useState<ChoiceEntry[]>([]);
   const [markers, setMarkers] = useState<ChoiceEntry[]>([]);
   const [failure, setFailure] = useState<Failure>();
+  const triageIntents = useRef(
+    new Map<string, { kind: Choice; intent: Intent }>(),
+  );
   const actionPending = useRef(new Map<string, symbol>());
   const timers = useRef(
     new Map<
@@ -171,11 +185,13 @@ export function useItemActions({
       ? `${session.id}:${live.viewId}:${live.generation}`
       : '';
   const key = row && itemKey(row.itemRef);
-  const withdrawn = !!(
-    key &&
-    live?.withdrawnAt.has(key) &&
-    !live.projection.items.some((r) => itemKey(r.itemRef) === key)
-  );
+  const withdrawn =
+    !triage &&
+    !!(
+      key &&
+      live?.withdrawnAt.has(key) &&
+      !live.projection.items.some((r) => itemKey(r.itemRef) === key)
+    );
   const selection = key && binding && !withdrawn ? binding + ':' + key : '';
   const preset = live?.projection.directory?.views.find(
     (v) => v.definition.id === live.viewId,
@@ -197,6 +213,7 @@ export function useItemActions({
   const latest = useRef({ binding, key, stamp, live, shown });
   latest.current = { binding, key, stamp, live, shown };
   useLayoutEffect(() => {
+    latest.current = { binding, key, stamp, live, shown };
     setMarkers([]);
     setStack([]);
     setFailure(undefined);
@@ -204,11 +221,32 @@ export function useItemActions({
     setPreviewFailed(undefined);
     opened.current = undefined;
     return () => {
+      latest.current = {
+        binding: '',
+        key: undefined,
+        stamp: '',
+        live: undefined,
+        shown: false,
+      };
       for (const { timer } of timers.current.values()) clearTimeout(timer);
       timers.current.clear();
       actionPending.current.clear();
     };
   }, [binding]);
+
+  useLayoutEffect(() => {
+    if (!superseded?.size) return;
+    setStack((entries) =>
+      entries.filter(
+        ({ key, submitted }) => submitted > (superseded.get(key) ?? -1),
+      ),
+    );
+    setMarkers((entries) =>
+      entries.filter(
+        ({ key, submitted }) => submitted > (superseded.get(key) ?? -1),
+      ),
+    );
+  }, [superseded]);
 
   const withdrawals = live?.withdrawnAt;
   useLayoutEffect(() => {
@@ -294,9 +332,10 @@ export function useItemActions({
       })
       .catch((error: unknown) => {
         if (!controller.signal.aborted && latest.current.stamp === stamp) {
-          if (error instanceof ApiError && error.code === 'not_found')
+          if (error instanceof ApiError && error.code === 'not_found') {
             setPreview(undefined);
-          else setPreviewFailed(stamp);
+            triage?.unavailable(row.itemRef);
+          } else setPreviewFailed(stamp);
         }
       });
     return () => controller.abort();
@@ -316,6 +355,8 @@ export function useItemActions({
     if (
       !binding ||
       !session ||
+      (reason === 'dwell' &&
+        (!latest.current.shown || latest.current.stamp !== stamp)) ||
       opened.current === token ||
       actionPending.current.has(k)
     )
@@ -377,7 +418,8 @@ export function useItemActions({
     const barrier = latestView.withdrawnAt.get(target);
     return (
       barrier === prior &&
-      (barrier === undefined ||
+      (!!triage ||
+        barrier === undefined ||
         latestView.projection.items.some(
           (row) => itemKey(row.itemRef) === target,
         ))
@@ -405,13 +447,22 @@ export function useItemActions({
       actionPending.current.has(k)
     )
       return;
-    const intent = retry ?? {
-      identity: crypto.randomUUID(),
-      params: { id: target.itemRef.id },
-      body: { scopeVersion, via },
-    };
+    const pendingIntent = triage ? triageIntents.current.get(k) : undefined;
+    const original =
+      pendingIntent?.kind === kind &&
+      pendingIntent.intent.body.scopeVersion === scopeVersion
+        ? pendingIntent.intent
+        : undefined;
+    const intent = retry ??
+      original ?? {
+        identity: crypto.randomUUID(),
+        params: { id: target.itemRef.id },
+        body: { scopeVersion, via },
+      };
     if (intent.body.scopeVersion !== scopeVersion) return;
+    if (triage) triageIntents.current.set(k, { kind, intent });
     const revision = interaction.current;
+    const submitted = performance.now();
     const order = previousOrder.current;
     const surfaces = visibleSlots();
     const visible = firstFeedbackSlot(
@@ -427,12 +478,25 @@ export function useItemActions({
       kind === 'done' ? session.client.markItemDone : session.client.muteItem;
     void request(intent)
       .then((result) => {
+        if (triage) {
+          triageIntents.current.delete(k);
+          triage.supersede(target.itemRef, submitted);
+          // The session owns the receipt even if the user navigated while saving.
+          // A different cursor (including away and back) never advances.
+          triage.confirmed(
+            target.itemRef,
+            kind,
+            interaction.current === revision,
+          );
+          return;
+        }
         if (!safe(k)) return;
         const entry = {
           key: k,
           id: target.itemRef.id,
           action: kind,
           actionId: result.actionId,
+          submitted,
           title,
           slot,
           barrier,
@@ -446,7 +510,7 @@ export function useItemActions({
         )
           setStack((items) => [entry, ...items.filter((x) => x.key !== k)]);
         setMarkers((items) => [entry, ...items.filter((x) => x.key !== k)]);
-        if (interaction.current === revision) advance(k, order);
+        if (interaction.current === revision) advance(target, order);
         const timer = setTimeout(() => {
           setMarkers((items) =>
             items.filter((x) => x.actionId !== entry.actionId),
@@ -456,39 +520,54 @@ export function useItemActions({
         timers.current.set(entry.actionId, { key: k, barrier, timer });
       })
       .catch((error: unknown) => {
-        if (!safe(k)) return;
+        const uncertain =
+          error instanceof TransportError ||
+          (error instanceof ApiError &&
+            error.code === 'idempotency_in_progress');
+        if (triage && !uncertain) triageIntents.current.delete(k);
+        if (!safe(k) || (triage && latest.current.key !== k)) return;
         if (
           error instanceof ApiError &&
           (error.code === 'attention_scope_changed' ||
             error.code === 'not_found')
         ) {
-          refresh();
-          return;
+          if (!triage) {
+            refresh();
+            return;
+          }
+          if (error.code === 'not_found') {
+            triage.unavailable(target.itemRef);
+            return;
+          }
+          setReload((n) => n + 1);
         }
         const stillVisible = latest.current.live?.projection.items.some(
           (r) => itemKey(r.itemRef) === k,
         );
-        if (stillVisible)
+        if (stillVisible || triage)
           setFailure({
             key: k,
             barrier,
             action: kind === 'done' ? 'mark done' : 'mute',
-            retry: () =>
-              choose(
-                target,
-                kind,
-                via,
-                error instanceof TransportError ||
-                  (error instanceof ApiError &&
-                    error.code === 'idempotency_in_progress')
-                  ? intent
-                  : undefined,
-              ),
+            retry:
+              triage &&
+              error instanceof ApiError &&
+              error.code === 'attention_scope_changed'
+                ? undefined
+                : () =>
+                    choose(target, kind, via, uncertain ? intent : undefined),
           });
       })
       .finally(finish);
   }
-  const allowedStack = stack.filter(feedbackIsSafe);
+  const matchingFailure =
+    failure && (!triage || (failure.key === key && shown))
+      ? failure
+      : undefined;
+  const actionable = (entry: ChoiceEntry) =>
+    feedbackIsSafe(entry) &&
+    entry.submitted > (superseded?.get(entry.key) ?? -1);
+  const allowedStack = stack.filter(actionable);
   function undo(entry: ChoiceEntry | undefined, via: Via) {
     if (
       !entry ||
@@ -575,7 +654,11 @@ export function useItemActions({
       )
         return;
       await openSource(link.url);
-      if (detail.attention && safe(itemKey(target.itemRef)))
+      if (
+        detail.attention &&
+        safe(itemKey(target.itemRef)) &&
+        (!triage || latest.current.stamp === stamp)
+      )
         writeOpen(target, detail.attention.scopeVersion, 'opened');
     };
     void open().catch(() => {
@@ -611,7 +694,7 @@ export function useItemActions({
       onSelect: () => undo(allowedStack[0], via),
     },
   ];
-  const showMarkers = markers.filter(feedbackIsSafe);
+  const showMarkers = markers.filter(actionable);
   const canUndoEntry = ({ actionId }: ChoiceEntry) =>
     allowedStack.some((entry) => entry.actionId === actionId);
   const nextHint = ({ actionId }: ChoiceEntry) =>
@@ -632,37 +715,39 @@ export function useItemActions({
       <>
         <PreviewHeader
           actions={
-            <>
-              {(['done', 'mute', 'openInSource'] as const).map((id) => (
-                <IconButton
-                  key={id}
-                  icon={icons[id]}
-                  label={shortcutAction(id).label}
-                  {...(shortcuts ? controlHint(shortcuts, id) : {})}
-                  disabled={
-                    id === 'openInSource'
-                      ? !openSource || !current.links.length
-                      : !scope
-                  }
-                  onClick={() =>
-                    id === 'openInSource'
-                      ? openInSource(row)
-                      : choose(row, id, 'preview')
+            triage ? null : (
+              <>
+                {(['done', 'mute', 'openInSource'] as const).map((id) => (
+                  <IconButton
+                    key={id}
+                    icon={icons[id]}
+                    label={shortcutAction(id).label}
+                    {...(shortcuts ? controlHint(shortcuts, id) : {})}
+                    disabled={
+                      id === 'openInSource'
+                        ? !openSource || !current.links.length
+                        : !scope
+                    }
+                    onClick={() =>
+                      id === 'openInSource'
+                        ? openInSource(row)
+                        : choose(row, id, 'preview')
+                    }
+                  />
+                ))}
+                <Menu
+                  label="More actions"
+                  items={menu(row, 'preview')}
+                  trigger={
+                    <IconButton
+                      variant="ghost"
+                      icon={icons.more}
+                      label="More actions"
+                    />
                   }
                 />
-              ))}
-              <Menu
-                label="More actions"
-                items={menu(row, 'preview')}
-                trigger={
-                  <IconButton
-                    variant="ghost"
-                    icon={icons.more}
-                    label="More actions"
-                  />
-                }
-              />
-            </>
+              </>
+            )
           }
         >
           {current.place ?? 'Conversation'}
@@ -710,16 +795,20 @@ export function useItemActions({
       />
     ) : undefined;
   return {
+    preview: current,
     menu,
     previewNode,
     markerNode,
     markers: showMarkers,
     failure:
-      failure && feedbackIsSafe(failure)
+      matchingFailure && feedbackIsSafe(matchingFailure)
         ? {
-            key: failure.key,
+            key: matchingFailure.key,
             content: (
-              <ActionFailure action={failure.action} retry={failure.retry} />
+              <ActionFailure
+                action={matchingFailure.action}
+                retry={matchingFailure.retry}
+              />
             ),
           }
         : undefined,
@@ -744,13 +833,21 @@ export function useItemActions({
       if (row && scope && !action?.checking) writeOpen(row, scope, 'opened');
     },
     keyboard: {
-      done: () => row && choose(row, 'done', 'keyboard'),
-      mute: () => row && choose(row, 'mute', 'keyboard'),
-      openInSource: () => row && openInSource(row),
+      done: () =>
+        row && (!triage || current) && choose(row, 'done', 'keyboard'),
+      mute: () =>
+        row && (!triage || current) && choose(row, 'mute', 'keyboard'),
+      openInSource: () => row && (!triage || current) && openInSource(row),
       undo: () => undo(allowedStack[0], 'keyboard'),
     },
-    canChoose: !!scope,
-    canOpenSource: !!openSource && !!row,
+    canChoose: !!scope && (!triage || !!current),
+    canOpenSource:
+      !!openSource && !!row && (!triage || !!current?.links.length),
+    buttons: {
+      done: () => row && current && choose(row, 'done', 'preview'),
+      mute: () => row && current && choose(row, 'mute', 'preview'),
+      openInSource: () => row && current && openInSource(row),
+    },
     canUndo: !!allowedStack.length,
   };
 }

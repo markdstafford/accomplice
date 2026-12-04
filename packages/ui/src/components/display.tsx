@@ -232,13 +232,18 @@ export function NavItem({
       type="button"
       disabled={disabled}
       aria-current={current ? 'page' : undefined}
+      aria-description={count === undefined ? undefined : count + ' total'}
       onClick={onActivate}
     >
       <span className="ac-ui-nav-label">
         {icon}
         {children}
       </span>
-      {count !== undefined && <span className="ac-ui-nav-count">{count}</span>}
+      {count !== undefined && (
+        <span className="ac-ui-nav-count" aria-hidden="true">
+          {count}
+        </span>
+      )}
     </button>
   );
 }

@@ -156,6 +156,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `src/secret-metadata.ts` owns slot, binding and cleanup queries and receipt
   scopes; `src/schema/secrets.ts` defines their tables. `src/secrets.ts` and
   `src/keychain-helper.m` own the memory and native adapters and private slot fence.
+- [Background work and read admission audit](background-work-audit.md) traces #83 across jobs,
+  fan-out, publication admission, and Mac reconnect behavior.
 - `packages/jobs/src/schema/jobs.ts` defines durable jobs and attempts discovered by the store
   migration glob. `queue.ts` owns registration, SQLite transitions, compatibility, and publication
   guards and exact payload-derived keys. `worker.ts` owns the local key gate, slot/admission scheduling,

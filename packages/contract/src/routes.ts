@@ -6,6 +6,8 @@ import {
   previewQuery,
   previewBody,
 } from './views.js';
+import * as profile from './profile.js';
+import * as setup from './onboarding.js';
 import * as attention from './attention.js';
 import * as topics from './topics.js';
 import {
@@ -88,6 +90,7 @@ export const errors = {
   idempotency_key_reused: [409, 'Idempotency key was reused'],
   idempotency_in_progress: [409, 'Action is in progress'],
   slack_source_exists: [409, 'A Slack source already exists'],
+  setup_conflict: [409, 'Setup state changed or the step is not ready'],
   source_state_conflict: [409, 'Action not allowed for this source state'],
   scratch_item_exists: [409, 'Scratch item already exists', 'development'],
   scratch_capacity: [409, 'Scratch capacity reached', 'development'],
@@ -159,6 +162,8 @@ const aiSpaceEditErrors = [
   ...aiEditErrors,
   'ai_embedding_confirmation_required',
 ] as const;
+
+const noContent = { schema: z.undefined(), mediaType: '' };
 
 export const routes = {
   health: endpoint({
@@ -581,7 +586,7 @@ export const routes = {
     operationId: 'listParticipants',
     method: 'GET',
     path: '/v1/participants',
-    query: participants.participantQuery,
+    query: participants.participantListQuery,
 
     responses: { 200: json(participants.participantPage) },
     errors: [],
@@ -762,6 +767,94 @@ export const routes = {
     action: 'receipt',
     responses: { 200: json(topics.topicDecision) },
     errors: ['not_found', 'topic_conflict'],
+  }),
+  getProfile: endpoint({
+    operationId: 'getProfile',
+    method: 'GET',
+    path: '/v1/profile',
+    responses: { 200: json(profile.profile) },
+  }),
+  getProfileSuggestions: endpoint({
+    operationId: 'getProfileSuggestions',
+    method: 'GET',
+    path: '/v1/profile/suggestions',
+    responses: { 200: json(profile.profileSuggestions) },
+  }),
+  putProfileManager: endpoint({
+    operationId: 'putProfileManager',
+    method: 'PUT',
+    path: '/v1/profile/manager',
+    body: participants.participantParams,
+    action: 'receipt',
+    responses: { 204: noContent },
+    errors: ['not_found'],
+  }),
+  addProfileVip: endpoint({
+    operationId: 'addProfileVip',
+    method: 'POST',
+    path: '/v1/profile/vips/:participantId',
+    params: participants.participantParams,
+    action: 'receipt',
+    responses: { 204: noContent },
+    errors: ['not_found'],
+  }),
+  removeProfileVip: endpoint({
+    operationId: 'removeProfileVip',
+    method: 'DELETE',
+    path: '/v1/profile/vips/:participantId',
+    params: participants.participantParams,
+    action: 'receipt',
+    responses: { 204: noContent },
+    errors: ['not_found'],
+  }),
+  addImportantPlace: endpoint({
+    operationId: 'addImportantPlace',
+    method: 'POST',
+    path: '/v1/profile/important-places/:placeId',
+    params: profile.profilePlaceParams,
+    action: 'receipt',
+    responses: { 204: noContent },
+    errors: ['not_found'],
+  }),
+  removeImportantPlace: endpoint({
+    operationId: 'removeImportantPlace',
+    method: 'DELETE',
+    path: '/v1/profile/important-places/:placeId',
+    params: profile.profilePlaceParams,
+    action: 'receipt',
+    responses: { 204: noContent },
+    errors: ['not_found'],
+  }),
+  getOnboarding: endpoint({
+    operationId: 'getOnboarding',
+    method: 'GET',
+    path: '/v1/onboarding',
+    responses: { 200: json(setup.onboarding) },
+  }),
+  actOnboardingStep: endpoint({
+    operationId: 'actOnboardingStep',
+    method: 'POST',
+    path: '/v1/onboarding/steps/:step',
+    params: setup.onboardingParams,
+    body: setup.onboardingAction,
+    action: 'receipt',
+    responses: { 200: json(setup.onboarding) },
+    errors: ['setup_conflict'],
+  }),
+  getSlackSetupProgress: endpoint({
+    operationId: 'getSlackSetupProgress',
+    method: 'GET',
+    path: '/v1/sources/slack/setup-progress',
+    responses: { 200: json(setup.slackSetupProgress) },
+  }),
+  putSlackSetupProgress: endpoint({
+    operationId: 'putSlackSetupProgress',
+    method: 'PUT',
+    path: '/v1/sources/slack/setup-progress',
+    body: setup.slackSetupAction,
+    action: 'receipt',
+    responses: { 200: json(setup.slackSetupProgress) },
+    errors: ['setup_conflict'],
   }),
 } as const satisfies Record<string, RouteDefinition>;
 

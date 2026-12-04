@@ -37,6 +37,7 @@ export const mappingParams = topicParams.extend({ mappingId: id });
 export const topicQuery = participantQuery;
 export const mappingOptionsQuery = topicQuery.extend({
   kind: z.literal('slack-channel'),
+  search: z.string().trim().max(128).optional(),
 });
 export const topicTarget = z.strictObject({
   kind: z.enum(['place', 'grouping', 'work_item']),

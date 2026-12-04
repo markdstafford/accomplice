@@ -5,9 +5,12 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type ReactNode,
 } from 'react';
 import {
   accessGuidance,
+  checklistStep,
+  type SlackSetupProgress,
   type AccessIssue,
   type SlackSetup,
   type Source,
@@ -20,6 +23,8 @@ import {
   ChecklistStep,
   CodeExcerpt,
   Confirmation,
+  FieldNote,
+  type FieldFeedback,
   SecretField,
 } from '@accomplice/ui';
 import { focusAvailable } from '../shell/focus.js';
@@ -47,7 +52,7 @@ function Coverage({
       <dd>
         {live.status === 'not-started' && 'Not started'}
         {live.status === 'current' && `Live since ${date(live.since)}`}
-        {live.status === 'behind' && `Behind: ${live.reason}`}
+        {live.status === 'behind' && `New activity is behind. ${live.reason}`}
         {live.status === 'needs-attention' && (
           <>
             {`Needs your attention: ${live.reason}`}
@@ -74,7 +79,7 @@ function Coverage({
         {history.status === 'not-started' && 'Not started'}
         {history.status === 'loading' && (
           <>
-            Loading: {history.completed}
+            Older history is still loading: {history.completed}
             {history.total !== undefined && ` of ${history.total}`}{' '}
             {history.unit}
             {history.oldestCoveredAt !== null && (
@@ -137,10 +142,20 @@ export function Sources({
   client,
   openSlack,
   onSourceHealth,
+  inline = false,
+  primaryEditor = false,
+  reportBusy,
+  reportFailure,
+  renderImportant,
 }: {
   client: RestClient;
   openSlack: () => Promise<void>;
   onSourceHealth?: (source: Source | undefined) => void;
+  inline?: boolean;
+  primaryEditor?: boolean;
+  reportBusy?: (busy: boolean) => void;
+  reportFailure?: (failed: boolean) => void;
+  renderImportant?: (source: Source) => ReactNode;
 }) {
   const [rows, setRows] = useState<Source[]>();
   const [screen, setScreen] = useState<Screen>({ kind: 'list' });
@@ -163,7 +178,14 @@ export function Sources({
   const confirmInvoker = useRef<HTMLButtonElement | null>(null);
   const [openStep, setOpenStep] = useState<number>();
   const [currentStep, setCurrentStep] = useState(1);
-  const [completed, setCompleted] = useState<number[]>([]);
+  const [progress, setProgress] = useState<SlackSetupProgress>();
+  const confirmed = useRef<SlackSetupProgress>(undefined);
+  const [progressNote, setProgressNote] = useState<FieldFeedback | null>(null);
+  const autoStarted = useRef(false);
+  const completed = [
+    progress?.appCreated ? 1 : 0,
+    progress?.appInstalled ? 2 : 0,
+  ];
   const user = useRef<HTMLInputElement>(null);
   const app = useRef<HTMLInputElement>(null);
   const healthObserver = useRef(onSourceHealth);
@@ -226,11 +248,6 @@ export function Sources({
   });
 
   function go(next: Screen) {
-    if (next.kind === 'form') {
-      setCompleted([]);
-      setCurrentStep(1);
-      setOpenStep(1);
-    }
     if (next.kind === 'form' || screen.kind === 'form')
       focusScreen.current = true;
     setScreen(next);
@@ -250,6 +267,7 @@ export function Sources({
     running.current = true;
     ++read.current; // An older poll cannot overwrite an action's refresh.
     setPending(true);
+    reportBusy?.(true);
     setMessage(progress);
     try {
       await work(life);
@@ -260,20 +278,28 @@ export function Sources({
       }
     } finally {
       running.current = false;
-      if (!life.aborted) setPending(false);
+      if (!life.aborted) {
+        setPending(false);
+        reportBusy?.(false);
+      }
     }
   }
 
   const bounded = (life: AbortSignal, ms: number) =>
     AbortSignal.any([life, AbortSignal.timeout(ms)]);
 
-  function start(source?: Source) {
+  function start(source?: Source, automatic = false) {
     void run('Loading Slack setup…', async (life) => {
-      const setup = await client.startSlackSetup({
-        signal: bounded(life, 5000),
-      });
-      if (!life.aborted)
+      const signal = bounded(life, 5000);
+      const [setup, progress] = await Promise.all([
+        client.startSlackSetup({ signal }),
+        client.getSlackSetupProgress({ signal }),
+      ]);
+      if (!life.aborted) {
+        acceptProgress(progress);
         go({ kind: 'form', setup, ...(source ? { source } : {}) });
+        if (automatic) focusScreen.current = focusStep.current = false;
+      }
     });
   }
 
@@ -320,12 +346,12 @@ export function Sources({
           setMessage('Slack access verified.');
         } else if (result.outcome === 'needs-attention') {
           setIssue(result.issue);
-          visit(issueStepFor(result.issue));
+          showStep(issueStepFor(result.issue));
           setMessage('');
         } else {
           setRetryAt(result.notice.retryAt);
           setNeedsRetry(true);
-          visit(3);
+          showStep(3);
           setMessage("Couldn't check Slack access. Please try again.");
         }
       } catch (error) {
@@ -389,6 +415,18 @@ export function Sources({
 
   const source = rows?.[0];
   const offline = unavailable || rows === undefined;
+  useEffect(() => {
+    if (
+      !inline ||
+      offline ||
+      source?.status === 'connected' ||
+      autoStarted.current
+    )
+      return;
+    autoStarted.current = true;
+    start(source, true);
+  });
+
   const currentDelay = source?.health.rateLimitDelay;
   const visibleDelay =
     currentDelay && currentDelay.retryAt > now ? currentDelay : undefined;
@@ -405,14 +443,58 @@ export function Sources({
     (source?.health.validationNotice?.retryAt ?? 0) > now;
   const guidance = issue && accessGuidance(issue);
   const issueStep = issue && issueStepFor(issue);
-  function visit(step: number) {
+  function showStep(step: number) {
     focusStep.current = true;
     setCurrentStep(step);
     setOpenStep(step);
   }
+  function acceptProgress(next: SlackSetupProgress) {
+    confirmed.current = next;
+    setProgress(next);
+    showStep(checklistStep.options.indexOf(next.currentStep) + 1);
+  }
+  function visit(step: number, mark = false, identity = crypto.randomUUID()) {
+    const progress = confirmed.current;
+    if (!progress) return;
+    void run('Saving checklist position…', async (life) => {
+      setProgressNote({ kind: 'pending' });
+      const body = {
+        revision: progress.revision,
+        action: mark ? ('mark-done' as const) : ('visit' as const),
+        step: checklistStep.options[step - 1]!,
+      };
+      try {
+        const result = await client.putSlackSetupProgress({
+          identity,
+          body,
+          signal: bounded(life, 5000),
+        });
+        if (!life.aborted) {
+          acceptProgress(result);
+          reportFailure?.(false);
+          setProgressNote({ kind: 'saved', at: Date.now() });
+          setMessage('');
+        }
+      } catch (error) {
+        if (life.aborted) return;
+        const conflict =
+          error instanceof ApiError && error.code === 'setup_conflict';
+        reportFailure?.(true);
+        setProgressNote({
+          kind: 'failed',
+          retry: () =>
+            visit(step, mark, conflict ? crypto.randomUUID() : identity),
+        });
+        setMessage('');
+        if (conflict)
+          acceptProgress(
+            await client.getSlackSetupProgress({ signal: bounded(life, 5000) }),
+          );
+      }
+    });
+  }
   function markDone(step: number) {
-    setCompleted((done) => (done.includes(step) ? done : [...done, step]));
-    visit(step + 1);
+    visit(step, true);
   }
   const issueMessage = guidance && (
     <p role="status">
@@ -448,6 +530,7 @@ export function Sources({
               {source.workspaceName}
             </p>
             <Coverage {...source.health} />
+            {source.status === 'connected' && renderImportant?.(source)}
             {source.health.validationNotice && !validationDelayed && (
               <p role="status">Couldn’t check Slack access. We’ll try again.</p>
             )}
@@ -575,7 +658,13 @@ export function Sources({
                 <CodeExcerpt>{screen.setup.manifest}</CodeExcerpt>
               </details>
               {issueStep === 1 && issueMessage}
-              <Button disabled={pending} onClick={() => markDone(1)}>
+              <Button
+                variant={
+                  primaryEditor && openStep === 1 ? 'primary' : 'secondary'
+                }
+                disabled={pending}
+                onClick={() => markDone(1)}
+              >
                 Mark app creation done
               </Button>
             </ChecklistStep>
@@ -594,7 +683,13 @@ export function Sources({
                 Permissions, copy the User OAuth Token, not a bot token.
               </p>
               {issueStep === 2 && issueMessage}
-              <Button disabled={pending} onClick={() => markDone(2)}>
+              <Button
+                variant={
+                  primaryEditor && openStep === 2 ? 'primary' : 'secondary'
+                }
+                disabled={pending}
+                onClick={() => markDone(2)}
+              >
                 Mark installation done
               </Button>
             </ChecklistStep>
@@ -630,7 +725,12 @@ export function Sources({
                     required
                     disabled={pending || offline}
                   />
-                  <Button type="submit">
+                  <Button
+                    type="submit"
+                    variant={
+                      primaryEditor && openStep === 3 ? 'primary' : 'secondary'
+                    }
+                  >
                     {uncertain.current || needsRetry
                       ? 'Retry check'
                       : 'Check and save'}
@@ -645,9 +745,12 @@ export function Sources({
               )}
             </ChecklistStep>
           </Checklist>
-          <Button onClick={() => go({ kind: 'list' })} disabled={pending}>
-            Back to Sources
-          </Button>
+          <FieldNote feedback={progressNote} />
+          {!inline && (
+            <Button onClick={() => go({ kind: 'list' })} disabled={pending}>
+              Back to Sources
+            </Button>
+          )}
         </>
       )}
       <Confirmation

@@ -342,7 +342,7 @@ is held back (service down), the centered error state takes the banner's place.
 
 ## Settings pages
 
-- Page mode: the left column lists Sources, AI, Appearance, Keyboard, Topics, and Background Service
+- Page mode: the left column lists Profile, Sources, AI, Keyboard, Appearance, and Background Service
   (installed app only), with "Back to app" first. The
   toolbar title reads "Settings › Section" on the normal toolbar's vertical centerline. All
   left-column labels use the same row inset. Content is one column, at most 680px wide, on the 16px edge.
@@ -379,16 +379,26 @@ is held back (service down), the centered error state takes the banner's place.
   System uses the current Latte or Macchiato scheme without a write. Inter and System change the UI
   face; monospace content and secrets still use Fira Code.
 
-**Shipped in #51:** Settings always opens to Sources. Repeating the native Settings action while open
+**Settings entry:** Settings opens to Profile unless entered from the source warning or shortcuts sheet. Repeating the native Settings action while open
 leaves the section and its requests alone. Scope limits versus the target above:
 
 - Only routing, motion and the four new appearance choices show implicit save feedback. Applicable
   text preferences saving on blur are follow-up work; text drafts, filters and secret inputs retain
   their current triggers.
-- Slack checklist progress is local to the current Sources visit; leaving abandons it. Returning from
-  Slack or copying the manifest does not complete or verify a step. Persistent progress is #23.
+- The Sources and first-run checklist share confirmed service progress. Returning from Slack or
+  copying the manifest does not complete or verify a step. Credentials stay in masked inputs.
 - Keyboard (#52) shows the confirmed registry and saves only after explicit confirmation. The
   shortcuts sheet can open Keyboard directly without starting a Sources visit.
+
+### First run
+
+First run reuses `SettingsPage` with its `setup` mode: flat step rows, a green completed
+mark, a neutral ring for pending and skipped steps, and visible Skipped text. The selected step
+uses tint at weight 500. The toolbar can host the same warning controls as the app. It has no normal
+view or Settings actions. Profile and source pickers use the shared field edges, `ChoiceField`,
+`Checkbox`, squared `Tag` labels, and reserved `FieldNote` feedback. The lab's first-run specimen
+covers the pre- and post-choice navigation, checklist, early channel loading, AI states, and Profile
+edit feedback in both schemes and densities.
 
 ## Chat
 

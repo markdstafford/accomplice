@@ -1,3 +1,9 @@
+import {
+  emptyProfile,
+  emptySuggestions,
+  fakeChecklist,
+  fakeFirstRun,
+} from '../onboarding/first-run.test-support.js';
 import { launch, launchId, summary } from './topics.test-support.js';
 import { createLiveViewsFixture } from './live-views.test-support.js';
 import {
@@ -8,6 +14,7 @@ import {
   scratchFields,
   type ConfigRecordResponse,
   type RouteOutput,
+  type Source,
 } from '@accomplice/contract';
 import type { NativeClient } from '../connection/native.js';
 import {
@@ -21,6 +28,16 @@ export function createSettingsFixture(
   query = new URLSearchParams(),
   waitForSave: (key: string) => Promise<boolean> = async () => true,
 ) {
+  const onboarding = fakeFirstRun(!query.has('firstRun'));
+  const checklist = fakeChecklist();
+  const firstRun = query.has('firstRun');
+  let fixtureSlack: Source | undefined;
+  let validated = !firstRun;
+  const profile = emptyProfile();
+  const person = {
+    participantId: '5bd2f92f-9853-4608-897b-24ad841cc31e',
+    name: 'Morgan Example',
+  };
   const viewFixture = createLiveViewsFixture(query.has('longTriage') ? 9 : 0);
   const config = new Map<string, ConfigRecordResponse>();
   function set(key: string, value: ConfigRecordResponse['value']) {
@@ -47,13 +64,13 @@ export function createSettingsFixture(
     speeds: { slide: 'normal', lift: 'normal', crossfade: 'normal' },
   });
 
-  const routes = aiTasks.map((task) => ({
+  const routes: RouteOutput<'listAiRoutes'>['items'] = aiTasks.map((task) => ({
     task,
     profileId: task === 'embedding' ? 'local' : 'fast',
     revisionId: task === 'embedding' ? 'local:1' : 'fast:1',
     version: 1,
-    status: 'ready',
-    reason: null,
+    status: firstRun && task !== 'embedding' ? 'needs-setup' : 'ready',
+    reason: firstRun && task !== 'embedding' ? 'unchecked' : null,
   }));
   const menus = new Map<string, () => void>();
   let configReads = 0;
@@ -84,11 +101,33 @@ export function createSettingsFixture(
       json({ error: { code, message: 'Invented failure' } }, { status });
     if (path === '/health')
       return json({ status: 'ready', database: 'ok', version: 'test' });
+    if (path.startsWith('/v1/onboarding')) return onboarding(url, init);
+    if (path === '/v1/profile') return json(profile);
+    if (path === '/v1/profile/manager' && fixtureSlack) {
+      if (JSON.parse(String(init?.body)).participantId !== person.participantId)
+        return failure('not_found', 404);
+      profile.manager = { ...person, state: 'present', origin: 'user' };
+      return new Response(null, { status: 204 });
+    }
+    if (path === '/v1/profile/suggestions')
+      return json(
+        fixtureSlack
+          ? {
+              ...emptySuggestions,
+              people: [{ ...person, score: 1, importedVip: false }],
+              history: { ...emptySuggestions.history, status: 'loading' },
+            }
+          : emptySuggestions,
+      );
+    if (path === '/v1/sources/slack/setup-progress') return checklist(init);
     const viewReply = viewFixture(url, init);
     if (viewReply) return viewReply;
-    if (path === '/v1/views/personal-topics/snapshot')
+    if (
+      path === '/v1/views/personal-topics/snapshot' ||
+      path === '/v1/views/personal-profile/snapshot'
+    )
       return json({
-        viewId: 'personal-topics',
+        viewId: path.split('/')[3],
         items: [],
         count: 0,
         marker: 'initial',
@@ -143,7 +182,7 @@ export function createSettingsFixture(
     }
     if (path === '/v1/sources') {
       sourceReads++;
-      return json({ sources: [] });
+      return json({ sources: fixtureSlack ? [fixtureSlack] : [] });
     }
     if (path === '/v1/sources/slack/setup')
       return json({
@@ -153,7 +192,77 @@ export function createSettingsFixture(
           { scope: 'search:read', description: 'Read invented items.' },
         ],
       });
-    if (path === '/v1/ai/routes') return json({ items: routes });
+    if (path === '/v1/sources/slack/tokens' && firstRun) {
+      fixtureSlack = {
+        id: 'example-slack',
+        kind: 'slack',
+        displayName: 'Example workspace',
+        status: 'connected',
+        workspaceId: 'TEXAMPLE',
+        workspaceName: 'Example workspace',
+        workspaceDomain: 'example',
+        slackUserId: 'UPRIYA',
+        slackUserDisplayName: 'Priya Example',
+        appId: 'AEXAMPLE',
+        grantedScopes: [],
+        createdAt: 1,
+        lastValidatedAt: 1,
+        canReplaceCredentials: false,
+        canForgetSetup: false,
+        health: {
+          accessIssue: null,
+          validationNotice: null,
+          rateLimitDelay: null,
+          updatedAt: 1,
+          live: { status: 'current', since: 1 },
+          history: {
+            status: 'loading',
+            completed: 1,
+            unit: 'channels',
+            total: 4,
+            oldestCoveredAt: null,
+          },
+        },
+      };
+      return json({ outcome: 'connected', source: fixtureSlack });
+    }
+    if (
+      path === '/v1/ai/endpoints/anthropic-default/test' &&
+      init?.method === 'POST'
+    ) {
+      // A single fixture release must settle the action. A storage_unavailable
+      // reply would make the SDK retry and park at another waitForSave.
+      if (!(await waitForSave('test-endpoint')))
+        return failure('internal_error', 500);
+      validated = true;
+      return json({
+        endpointId: 'anthropic-default',
+        checkedAt: 1,
+        connection: {
+          status: 'valid',
+          auth: 'verified',
+          reason: null,
+          checkedAt: 1,
+        },
+        profiles: [
+          {
+            revisionId: 'fast:1',
+            status: 'valid',
+            reason: null,
+            checkedAt: 1,
+            modelVerified: true,
+          },
+        ],
+      });
+    }
+    if (path === '/v1/ai/routes')
+      return json({
+        items: routes.map((route) =>
+          validated && firstRun && route.task !== 'embedding'
+            ? { ...route, status: 'ready', reason: null }
+            : route,
+        ),
+      });
     if (path.startsWith('/v1/ai/routes/') && init?.method === 'PUT') {
       const route = routes.find(({ task }) => task === path.split('/').at(-1))!;
       if (!(await waitForSave(route.task)))

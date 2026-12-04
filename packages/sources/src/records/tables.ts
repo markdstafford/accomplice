@@ -52,6 +52,7 @@ export const sourcePlaces = sqliteTable(
   {
     ...base<SourceVersion>(),
     type: text().$type<z.infer<typeof placeType>>().notNull(),
+    dmPeer: text('dm_peer'),
     archived: integer({ mode: 'boolean' }).notNull().default(false),
     removed: integer({ mode: 'boolean' }).notNull().default(false),
     name: text(),
@@ -175,6 +176,10 @@ export const sourceActivities = sqliteTable(
   },
   (t) => [
     unique().on(t.sourceId, t.identifier),
+    index('source_activities_actor').on(
+      sql`json_extract(actor, '$.sourceId')`,
+      sql`json_extract(actor, '$.identifier')`,
+    ),
     index('source_activities_affected_time').on(
       t.affectedKind,
       t.affectedSourceId,

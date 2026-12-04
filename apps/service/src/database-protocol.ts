@@ -52,7 +52,11 @@ import type {
 } from '@accomplice/store';
 import type { Composition } from './namespaces.js';
 
+import type { ProfileRequest, ProfileResponse } from './profile-writer.js';
+import type { SetupRequest } from './onboarding.js';
+
 export interface DatabaseFacade {
+  setupRequest?(request: SetupRequest): Promise<ContractReply>;
   probe(): Promise<boolean>;
   list(namespace: string): Promise<ConfigResult<ConfigRecord[]>>;
   mutate(request: MutationRequest): Promise<ContractReply>;
@@ -141,6 +145,7 @@ export type ConversationFixture =
       kind: 'grouping-inputs';
       accounts?: z.input<typeof accountInput>[];
       access?: z.input<typeof placeAccessInput>[];
+      accountAccess?: { id: string; visible: boolean; sequence: number }[];
       places?: z.input<typeof placeInput>[];
       messages?: z.input<typeof messageInput>[];
       workItems?: z.input<typeof workItemInput>[];
@@ -167,6 +172,8 @@ export type ConversationFixture =
 export type SlackTestFault = 'intake-commit' | 'gap-disposition';
 
 export type Operation =
+  | { op: 'profile_request'; request: ProfileRequest }
+  | { op: 'setup_request'; request: SetupRequest }
   | { op: 'slack_live'; command: LiveCommand }
   | { op: 'slack_test_fault'; fault: SlackTestFault; enabled: boolean }
   | { op: 'conversation_clock'; ms: number }
@@ -245,6 +252,7 @@ export type Response =
         | ConversationRead
         | AttentionRead
         | TopicResponse
+        | ProfileResponse
         | string[]
         | SecretLocation
         | SourceState

@@ -33,6 +33,8 @@ export interface AskProfile {
   self: string | null;
   manager: string | null;
   material: readonly string[];
+  selfMaterial?: readonly string[];
+  managerMaterial?: readonly string[];
 }
 export interface InputsPort {
   author(
@@ -162,8 +164,6 @@ export function gather(
   check: { trigger: string; outstanding: ReadonlySet<string> } | undefined,
 ) {
   const profile = port.profile(db, binding);
-  const profileBasis = capture(db, profile.material);
-  if (!profileBasis) throw new PropertyAccessError();
   const admitted = admitMessages(db, port, binding, address, profile);
   const byId = new Map(admitted.map((message) => [message.id, message]));
   const messages = admitted.map(({ input }) => input);
@@ -245,11 +245,27 @@ export function gather(
       },
     ];
   });
+  const manager =
+    messages.some(
+      ({ author }) => author === profile.manager && author !== null,
+    ) || prior.some(({ askerId }) => askerId === profile.manager)
+      ? profile.manager
+      : null;
+  const profileBasis = capture(
+    db,
+    profile.selfMaterial
+      ? [
+          ...profile.selfMaterial,
+          ...(manager ? (profile.managerMaterial ?? []) : []),
+        ]
+      : profile.material,
+  );
+  if (!profileBasis) throw new PropertyAccessError();
   const input: RecipeInput = {
     messages,
     accounts: profile.accounts.map(({ identifier }) => identifier),
     self: profile.self,
-    manager: profile.manager,
+    manager,
     prior,
     triggeringReply: check?.trigger ?? null,
   };
@@ -261,6 +277,7 @@ export function gather(
   ]);
   return {
     input,
+    profileManager: profile.manager,
     stored,
     byId,
     witnesses,

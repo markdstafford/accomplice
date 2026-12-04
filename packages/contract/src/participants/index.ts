@@ -36,6 +36,10 @@ export const participantQuery = z.strictObject({
     .regex(/^(?:[1-9]|[1-9][0-9]|1[0-9]{2}|200)$/)
     .optional(),
 });
+export const participantListQuery = participantQuery.extend({
+  picker: z.literal('profile').optional(),
+  search: z.string().trim().max(128).optional(),
+});
 export const managerFieldLabel = z
   .string()
   .trim()

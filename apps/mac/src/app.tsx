@@ -1,4 +1,14 @@
-import { TopicsSettings } from './topics/settings.js';
+import {
+  FirstRun,
+  FirstRunLoading,
+  useOnboarding,
+} from './onboarding/first-run.js';
+import { useProfileInvalidations } from './profile/profile-live.js';
+import {
+  ImportantChannels,
+  ProfileSettings,
+  type EditorGate,
+} from './profile/editors.js';
 import {
   Button,
   Dialog,
@@ -52,11 +62,11 @@ interface AppOptions {
 }
 
 const sections = [
+  'Profile',
   'Sources',
   'AI',
-  'Appearance',
   'Keyboard',
-  'Topics',
+  'Appearance',
   'Background Service',
 ] as const;
 type Section = (typeof sections)[number];
@@ -101,6 +111,44 @@ export function App({
   const triageActive = useRef(false);
   const rendered = useLiveView(view, state.phase === 'ready' && state.healthy);
   const [section, setSection] = useState<Section>();
+  const [revisit, setRevisit] = useState(false);
+  const onboardingSession = state.healthy ? state.session : undefined;
+  const setup = useOnboarding(queries, state.session, state.healthy, revisit);
+  const lastSetup = useRef(setup.data);
+  if (setup.data) lastSetup.current = setup.data;
+  const firstRun =
+    revisit ||
+    (onboardingSession
+      ? setup.data?.finishedAt == null
+      : !!lastSetup.current && lastSetup.current.finishedAt === null);
+  const firstRunRef = useRef(firstRun);
+  firstRunRef.current = firstRun;
+  const permission = useRef({
+    access,
+    session: state.session,
+    held: rendered.status !== 'live',
+    epoch: 0,
+  });
+  if (
+    permission.current.access !== access ||
+    permission.current.session !== state.session ||
+    permission.current.held !== (rendered.status !== 'live')
+  )
+    permission.current = {
+      access,
+      session: state.session,
+      held: rendered.status !== 'live',
+      epoch: permission.current.epoch + 1,
+    };
+  const profileAccess = useProfileInvalidations(
+    (firstRun && setup.data?.selectedSource === 'slack') ||
+      section === 'Profile' ||
+      section === 'Sources'
+      ? onboardingSession
+      : undefined,
+  );
+  const accessEpoch = permission.current.epoch + profileAccess.epoch;
+  const settingsGate = useRef<EditorGate>(undefined);
   const [portal, setPortal] = useState<HTMLDivElement | null>(null);
   const [sheet, setSheet] = useState(false);
   const sheetOpen = useRef(false);
@@ -122,12 +170,12 @@ export function App({
   const restore = useRef<SettingsInvoker | undefined>(undefined);
   const settingsActive = section !== undefined;
   const active = useRef(settingsActive);
-  active.current = settingsActive;
+  active.current = settingsActive || firstRun;
   const openSettings = useCallback(
     (
       invoker: SettingsInvoker,
       fromWarning = false,
-      initial: Section = 'Sources',
+      initial: Section = 'Profile',
     ) => {
       if (
         active.current ||
@@ -150,7 +198,7 @@ export function App({
       ? state.session
       : undefined,
     rendered.status === 'live' ? rendered.generation : undefined,
-    section === 'Sources',
+    section === 'Sources' || firstRun,
   );
   const reduced = useReducedMotion();
   const { value } = useSyncExternalStore(
@@ -254,7 +302,12 @@ export function App({
   }
 
   function goToKeyboard() {
-    if (triageActive.current) return;
+    if (
+      triageActive.current ||
+      firstRunRef.current ||
+      settingsGate.current === 'pending'
+    )
+      return;
     sheetToKeyboard.current = true;
     if (!active.current) restore.current = sheetInvoker.current;
     active.current = true;
@@ -270,7 +323,7 @@ export function App({
         run: () => openSettings(currentInvoker()),
       },
       shortcuts: {
-        available: () => !sheetOpen.current && !!portal,
+        available: () => !firstRunRef.current && !sheetOpen.current && !!portal,
         run: () => {
           sheetInvoker.current =
             document.activeElement instanceof HTMLElement
@@ -286,10 +339,11 @@ export function App({
 
   useLayoutEffect(() => {
     dispatcher.clear();
-  }, [dispatcher, section, sheet, snapshot, state.session]);
+  }, [dispatcher, section, sheet, snapshot, state.session, firstRun]);
 
   useEffect(() => {
     function keydown(event: KeyboardEvent) {
+      if (firstRunRef.current) return;
       dispatcher.keydown(event, shortcuts.state.get().snapshot.value, {
         ...shellCommands.current,
         ...appCommands.current,
@@ -331,21 +385,25 @@ export function App({
   }, [native, snapshot.value]);
 
   const closeSettings = useCallback(() => {
+    if (settingsGate.current === 'pending') return;
+    settingsGate.current = undefined;
     preference.discardFailedSave();
     setSection(undefined);
   }, [preference]);
 
   function openSection(next: string) {
     const choice = sections.find((item) => item === next);
-    if (!choice || section === choice) return;
+    if (!choice || section === choice || settingsGate.current === 'pending')
+      return;
+    settingsGate.current = undefined;
     if (!sharesMotion(section) && sharesMotion(choice)) preference.refresh();
     setSection(choice);
   }
 
   useLayoutEffect(() => {
     if (section) focusAvailable(settingsHeading.current);
-    else if (restore.current !== undefined) restoreFocus();
-  }, [section]);
+    else if (restore.current !== undefined && !firstRun) restoreFocus();
+  }, [section, firstRun]);
 
   useEffect(() => {
     if (!settingsActive) return;
@@ -388,7 +446,10 @@ export function App({
         font={theme.typeface}
         reducedMotion={reduced}
       >
-        <div hidden={settingsActive} inert={settingsActive}>
+        <div
+          hidden={settingsActive || firstRun}
+          inert={settingsActive || firstRun}
+        >
           <MacShell
             connection={state}
             access={access}
@@ -415,7 +476,7 @@ export function App({
               )
             }
             warning={warning?.detail}
-            settingsActive={settingsActive}
+            settingsActive={settingsActive || firstRun}
             heading={heading}
             settingsButton={settingsButton}
             warningButton={warningButton}
@@ -423,7 +484,7 @@ export function App({
             shortcuts={snapshot.value}
             commands={shellCommands}
             openSettings={() => openSettings('settings')}
-            openSources={() => openSettings('warning', true)}
+            openSources={() => openSettings('warning', true, 'Sources')}
             retry={connection.retry}
             openBackground={() =>
               openSettings(currentInvoker(), false, 'Background Service')
@@ -437,7 +498,50 @@ export function App({
             }
           />
         </div>
-        {section && (
+        {firstRun &&
+          (onboardingSession && setup.data ? (
+            <FirstRun
+              key={onboardingSession.id}
+              value={setup.data}
+              session={onboardingSession}
+              cache={queries}
+              accessEpoch={accessEpoch}
+              profileHeld={profileAccess.held}
+              profileRetry={profileAccess.retry}
+              readFailed={setup.isError}
+              importedCount={
+                rendered.status === 'live'
+                  ? rendered.projection.directory?.views.find(
+                      ({ key }) => key === 'catch-up',
+                    )?.counts.total
+                  : undefined
+              }
+              accept={setup.accept}
+              refresh={() => void setup.refetch()}
+              revisit={revisit}
+              leave={() => {
+                setRevisit(false);
+                restore.current = 'settings';
+              }}
+              finish={() => {
+                setRevisit(false);
+                connection.selectView('local-todo');
+                restore.current = null;
+              }}
+              openSlack={() =>
+                native.openSlackSetup?.() ??
+                Promise.reject(new Error('Browser unavailable'))
+              }
+            />
+          ) : (
+            <FirstRunLoading
+              failed={setup.isError || !onboardingSession}
+              retry={() =>
+                onboardingSession ? void setup.refetch() : connection.retry()
+              }
+            />
+          ))}
+        {section && !firstRun && (
           <SettingsPage
             title={'Settings › ' + section}
             sections={
@@ -457,6 +561,21 @@ export function App({
                   key={state.session.id}
                   client={state.session.client}
                   onSourceHealth={recordSource}
+                  reportBusy={(busy) => {
+                    settingsGate.current = busy ? 'pending' : undefined;
+                  }}
+                  renderImportant={(source) => (
+                    <ImportantChannels
+                      source={source}
+                      accessEpoch={accessEpoch}
+                      held={profileAccess.held}
+                      accessRetry={profileAccess.retry}
+                      session={state.session!}
+                      report={(gate) => {
+                        settingsGate.current = gate;
+                      }}
+                    />
+                  )}
                   openSlack={() =>
                     native.openSlackSetup?.() ??
                     Promise.reject(new Error('Browser unavailable'))
@@ -482,6 +601,9 @@ export function App({
                 session={state.session}
                 healthy={state.phase === 'ready' && state.healthy}
                 cache={queries}
+                reportBusy={(busy) => {
+                  settingsGate.current = busy ? 'pending' : undefined;
+                }}
               />
             )}
             {section === 'Appearance' && (
@@ -491,15 +613,27 @@ export function App({
                 reduced={reduced}
               />
             )}
-            {section === 'Topics' &&
+            {section === 'Profile' &&
               (state.healthy && state.session ? (
-                <TopicsSettings
+                <ProfileSettings
                   key={state.session.id}
-                  client={state.session.client}
+                  session={state.session}
+                  accessEpoch={accessEpoch}
+                  held={profileAccess.held}
+                  accessRetry={profileAccess.retry}
+                  report={(gate) => {
+                    settingsGate.current = gate;
+                  }}
+                  getStarted={() => {
+                    if (settingsGate.current !== 'pending') {
+                      setRevisit(true);
+                      setSection(undefined);
+                    }
+                  }}
                 />
               ) : (
                 <p role="status">
-                  The local service is unavailable. Topics will reload when it
+                  The local service is unavailable. Profile will reload when it
                   reconnects.
                 </p>
               ))}

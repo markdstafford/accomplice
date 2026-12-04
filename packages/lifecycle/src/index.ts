@@ -1,3 +1,4 @@
+export { activityRowsForActor } from './profile-rows.js';
 export const packageName = '@accomplice/lifecycle';
 
 export {

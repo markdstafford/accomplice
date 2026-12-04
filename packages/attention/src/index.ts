@@ -31,4 +31,5 @@ export {
   attentionActionReadable,
   readAttentionHistory,
 } from './actions/record.js';
+export { listImportantPlaceIds } from './profile/places.js';
 export { attentionProjectionReadable } from './actions/scopes.js';

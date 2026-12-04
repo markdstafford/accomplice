@@ -5,6 +5,12 @@ import type {
   ViewSnapshot,
 } from '@accomplice/contract';
 import { defaultMotionPreference, marker } from '@accomplice/contract';
+import {
+  emptyProfile,
+  emptySuggestions,
+  fakeChecklist,
+  fakeFirstRun,
+} from './onboarding/first-run.test-support.js';
 import { vi } from 'vitest';
 import type { NativeClient, PowerEvent } from './connection/native.js';
 
@@ -136,14 +142,44 @@ export class Fixture {
     });
   };
 
+  onboarding: (url: URL, init?: RequestInit) => Response | Promise<Response> =
+    fakeFirstRun(true);
+  checklist = fakeChecklist();
   sources: (url: URL, init: RequestInit) => Response | Promise<Response> = () =>
     json({ sources: [] });
 
   fetch: typeof globalThis.fetch = async (input, init = {}) => {
     const url = new URL(String(input));
     this.calls.push({ url, init });
+    if (url.pathname.startsWith('/v1/onboarding'))
+      return this.onboarding(url, init);
+    if (url.pathname === '/v1/profile') return json(emptyProfile());
+    if (url.pathname === '/v1/profile/suggestions')
+      return json(emptySuggestions);
+    if (url.pathname === '/v1/sources/slack/setup-progress')
+      return this.checklist(init);
+    if (url.pathname === '/v1/views/personal-profile/snapshot')
+      return json({ ...snapshot([]), viewId: 'personal-profile' });
+    if (
+      url.pathname === '/v1/stream' &&
+      url.searchParams.get('views') === 'personal-profile'
+    )
+      return new Response(
+        new ReadableStream({
+          start(wire) {
+            wire.enqueue(
+              new TextEncoder().encode(
+                'data: {"type":"caught-up","position":1,"marker":"initial"}\n\n',
+              ),
+            );
+          },
+        }),
+        { headers: { 'content-type': 'text/event-stream' } },
+      );
     if (url.pathname.startsWith('/v1/sources')) return this.sources(url, init);
     if (url.pathname === '/health') return this.readHealth(init);
+    if (url.pathname === '/v1/views/local-todo/snapshot')
+      return json({ ...snapshot([]), viewId: 'local-todo' });
     if (url.pathname === '/v1/views/scratch/snapshot') return this.readView();
     if (url.pathname === '/v1/stream') return this.openStream(init);
     if (url.pathname === '/v1/config/ui') {

@@ -66,10 +66,13 @@ export function executeAction(
   validate: (reply: Reply) => unknown,
   scopes: ReceiptScopes = durable,
   retain = false,
+  authorize?: (tx: DatabaseTransaction) => Reply | undefined,
 ): Reply | undefined {
   return db.transaction((tx) => {
     const previous = lookupAction(tx.db, action, scopes.active);
     if (previous.state === 'conflict') return undefined;
+    const denied = authorize?.(tx);
+    if (denied) return { status: denied.status, body: validate(denied) };
     if (previous.state === 'replay') {
       validate(previous.reply);
       return previous.reply;

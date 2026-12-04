@@ -162,7 +162,26 @@ export const attentionRefresh = sqliteTable('attention_refresh', {
 // Rows waiting for a background judgment. The drain job queues them a few at
 // a time, so a change that touches every row neither fills the job queue at
 // once nor pays for a job per row inside the transaction that caused it.
+export const attentionProfileDiscovery = sqliteTable(
+  'attention_profile_discovery',
+  {
+    sourceId: text('source_id').notNull(),
+    viewerId: text('viewer_id').notNull(),
+    kind: text({
+      enum: ['author', 'place', 'manager-author', 'activity', 'requester'],
+    }).notNull(),
+    identifier: text().notNull(),
+    after: text().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.sourceId, t.viewerId, t.kind, t.identifier] }),
+  ],
+);
+
 export const attentionJudgeBacklog = sqliteTable('attention_judge_backlog', {
   address: text().primaryKey().notNull(),
   acceptedAt: integer('accepted_at').notNull(),
+  profileAsks: integer('profile_asks', { mode: 'boolean' })
+    .notNull()
+    .default(false),
 });

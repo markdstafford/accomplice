@@ -1,6 +1,6 @@
 import { materialSnapshotAccessible } from '@accomplice/properties';
 import * as z from 'zod';
-import { and, asc, eq, inArray, isNull } from 'drizzle-orm';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import {
   attentionRulesRecipe,
   blockedRoute,
@@ -100,6 +100,7 @@ import {
   attentionSupport as edges,
   attentionRefresh as refresh,
   attentionJudgeBacklog as backlog,
+  attentionProfileDiscovery as discovery,
   inputManifest,
 } from './storage/schema.js';
 import {
@@ -204,6 +205,19 @@ export interface JudgmentOptions extends SignalsPort {
     db: ReadDatabase,
     binding: ConversationBinding,
     place: string,
+    page?: { after: string; limit: number },
+  ): readonly string[];
+  authorRows?(
+    db: ReadDatabase,
+    binding: ConversationBinding,
+    author: string,
+    page: { after: string; limit: number },
+  ): readonly string[];
+  activityRows?(
+    db: ReadDatabase,
+    binding: ConversationBinding,
+    actor: string,
+    page: { after: string; limit: number },
   ): readonly string[];
   prepare(tx: DatabaseTransaction, viewer: string): boolean;
   prepareAction?(tx: DatabaseTransaction, viewer: string): boolean;
@@ -433,14 +447,111 @@ export class AttentionJudgments implements ConversationProjectionObserver {
             notSuperseded: () => true,
           },
           (tx) => {
+            const binding = currentConversationBinding(tx.db);
+            const scope = tx.db
+              .select()
+              .from(discovery)
+              .orderBy(
+                discovery.sourceId,
+                discovery.viewerId,
+                discovery.kind,
+                discovery.identifier,
+              )
+              .limit(1)
+              .get();
+            if (scope) {
+              const key = and(
+                eq(discovery.sourceId, scope.sourceId),
+                eq(discovery.viewerId, scope.viewerId),
+                eq(discovery.kind, scope.kind),
+                eq(discovery.identifier, scope.identifier),
+              );
+              const window = { after: scope.after, limit: 64 };
+              const scoped =
+                binding &&
+                binding.sourceId === scope.sourceId &&
+                binding.viewer === scope.viewerId
+                  ? scope.kind === 'place'
+                    ? this.options.placeRows(
+                        tx.db,
+                        binding,
+                        scope.identifier,
+                        window,
+                      )
+                    : scope.kind === 'activity'
+                      ? (this.options.activityRows?.(
+                          tx.db,
+                          binding,
+                          scope.identifier,
+                          window,
+                        ) ?? [])
+                      : scope.kind === 'requester'
+                        ? this.asks.requesterRows(
+                            tx.db,
+                            binding.viewer,
+                            scope.identifier,
+                            window,
+                          )
+                        : (this.options.authorRows?.(
+                            tx.db,
+                            binding,
+                            scope.identifier,
+                            window,
+                          ) ?? [])
+                  : [];
+              const refreshAsks =
+                scope.kind === 'requester' || scope.kind === 'manager-author';
+              for (const address of scoped) {
+                this.#queue(tx, address, false);
+                if (refreshAsks)
+                  tx.db
+                    .update(backlog)
+                    .set({ profileAsks: true })
+                    .where(eq(backlog.address, address))
+                    .run();
+              }
+              if (scoped.length === window.limit)
+                tx.db
+                  .update(discovery)
+                  .set({ after: scoped.at(-1)! })
+                  .where(key)
+                  .run();
+              else tx.db.delete(discovery).where(key).run();
+              return continueWith({});
+            }
+            const priority = binding
+              ? sql`case when exists (
+              select 1 from ${projections}
+              where ${projections.viewerId} = ${binding.viewer}
+                and ${projections.sourceId} = ${binding.sourceId}
+                and ${projections.itemId} = 'r-' || ${backlog.address}
+                and (${projections.attention} = 'input' or json_extract(${projections.detail}, '$.importance') = 'high')
+            ) then 0 else 1 end`
+              : sql`1 + 0`;
             const page = tx.db
               .select()
               .from(backlog)
-              .orderBy(asc(backlog.acceptedAt), asc(backlog.address))
+              .orderBy(priority, asc(backlog.address))
               .limit(drainPage)
               .all();
-            for (const { address, acceptedAt } of page) {
+            if (page.length)
+              this.#observe(
+                tx,
+                'backlog-drained',
+                Math.max(
+                  0,
+                  this.options.now() -
+                    Math.min(...page.map(({ acceptedAt }) => acceptedAt)),
+                ),
+              );
+            for (const { address, acceptedAt, profileAsks } of page) {
               tx.db.delete(backlog).where(eq(backlog.address, address)).run();
+              if (
+                profileAsks &&
+                binding &&
+                currentConversationRow(tx.db, binding, address)
+              )
+                this.asks.profileRowChanged(tx, address);
               this.jobs.enqueue(tx, {
                 type: bulk,
                 key: jobKey(bulk, address),
@@ -596,11 +707,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         .values({ address, acceptedAt: this.options.now() })
         .onConflictDoNothing()
         .run();
-      if (!seen.has(drainKey)) {
-        seen.add(drainKey);
-        if (!this.jobs.hasObligation(tx, drainKey))
-          this.jobs.enqueue(tx, { type: drain, key: drainKey, payload: {} });
-      }
+      this.#ensureDrain(tx);
       return;
     }
     this.jobs.enqueue(tx, {
@@ -608,6 +715,40 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       key,
       payload: { address, acceptedAt: this.options.now(), reply },
     });
+  }
+
+  #ensureDrain(tx: DatabaseTransaction) {
+    if (!this.jobs.hasObligation(tx, drainKey))
+      this.jobs.enqueue(tx, { type: drain, key: drainKey, payload: {} });
+  }
+
+  profileScopeChanged(
+    tx: DatabaseTransaction,
+    binding: Pick<ConversationBinding, 'sourceId' | 'viewer'>,
+    kind: typeof discovery.$inferInsert.kind,
+    identifier: string,
+  ) {
+    tx.db
+      .insert(discovery)
+      .values({
+        sourceId: binding.sourceId,
+        viewerId: binding.viewer,
+        kind,
+        identifier,
+        after: '',
+      })
+      .onConflictDoUpdate({
+        target: [
+          discovery.sourceId,
+          discovery.viewerId,
+          discovery.kind,
+          discovery.identifier,
+        ],
+        set: { after: '' },
+      })
+      .run();
+    this.#ensureDrain(tx);
+    this.#observe(tx, 'profile-refresh-queued');
   }
 
   #basis(
@@ -1217,13 +1358,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       return false;
     if (!writeImportantPlace(tx, binding, placeId, important)) return false;
     const place = currentConversationPlace(tx.db, binding, placeId, 'opaque');
-    if (place)
-      for (const address of this.options.placeRows(
-        tx.db,
-        binding,
-        place.identifier,
-      ))
-        this.#queue(tx, address);
+    if (place) this.profileScopeChanged(tx, binding, 'place', place.identifier);
     return true;
   }
 

@@ -36,6 +36,7 @@ export const attentionAsks = sqliteTable(
   (t) => [
     primaryKey({ columns: [t.viewerId, t.askId] }),
     index('attention_ask_row_status').on(t.viewerId, t.rowItemId, t.status),
+    index('attention_ask_requester').on(t.viewerId, t.asker, t.rowItemId),
     index('attention_ask_introduction').on(t.viewerId, t.introductionId),
     check(
       'attention_ask_kind',

@@ -18,6 +18,8 @@ import {
   readSlackSource,
   slackAccessOpen,
   sourceMessages,
+  sourcePlaceAccess,
+  sourcePlaces,
   type RecordIdentity,
 } from '@accomplice/sources';
 import {
@@ -319,7 +321,12 @@ export class GeneratedJobs {
     return [...addresses];
   }
 
-  forPlace(db: ReadDatabase, viewer: string, ref: RecordIdentity) {
+  forPlace(
+    db: ReadDatabase,
+    viewer: string,
+    ref: RecordIdentity,
+    page?: { after: string; limit: number },
+  ) {
     return this.#matching(
       db,
       viewer,
@@ -327,10 +334,16 @@ export class GeneratedJobs {
         eq(sourceMessages.sourceId, ref.sourceId),
         eq(sourceMessages.placeId, ref.identifier),
       ),
+      page,
     );
   }
 
-  forAuthor(db: ReadDatabase, viewer: string, ref: RecordIdentity) {
+  forAuthor(
+    db: ReadDatabase,
+    viewer: string,
+    ref: RecordIdentity,
+    page?: { after: string; limit: number },
+  ) {
     return this.#matching(
       db,
       viewer,
@@ -339,6 +352,7 @@ export class GeneratedJobs {
         sql`json_extract(${sourceMessages.author}, '$.identifier') = ${ref.identifier}`,
         sql`json_extract(${sourceMessages.author}, '$.sourceId') = ${ref.sourceId}`,
       ),
+      page,
     );
   }
 
@@ -346,6 +360,7 @@ export class GeneratedJobs {
     db: ReadDatabase,
     viewer: string,
     predicate: ReturnType<typeof and>,
+    page?: { after: string; limit: number },
   ) {
     return db
       .select({ id: members.address })
@@ -354,11 +369,21 @@ export class GeneratedJobs {
       .where(
         and(
           predicate,
+          page
+            ? sql`${members.address} > ${page.after} AND EXISTS (
+            SELECT 1 FROM ${sourcePlaceAccess} AS a JOIN ${sourcePlaces} AS p
+              ON p.source_id = a.source_id AND p.identifier = a.place AND p.removed = 0
+            WHERE a.source_id = ${sourceMessages.sourceId} AND a.place = ${sourceMessages.placeId}
+              AND a.viewer = ${viewer} AND a.visible = 1
+          )`
+            : undefined,
           eq(members.viewer, viewer),
           eq(sourceMessages.deleted, false),
         ),
       )
       .groupBy(members.address)
+      .orderBy(members.address)
+      .limit(page?.limit ?? -1)
       .all()
       .map(({ id }) => id);
   }

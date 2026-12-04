@@ -8,10 +8,15 @@ import {
 } from 'react';
 import { Button } from './buttons.tsx';
 import { Checkbox } from './choices.tsx';
-import { NavItem } from './display.tsx';
+import { NavItem, Tag } from './display.tsx';
 import { Select } from './menus.tsx';
 import { OverlayScope } from './overlays.tsx';
 import { ShellToolbar } from './shell.tsx';
+
+export type SetupSectionState = {
+  status: 'pending' | 'completed' | 'skipped';
+  source?: string;
+};
 
 export function SettingsPage({
   title,
@@ -22,13 +27,17 @@ export function SettingsPage({
   heading,
   children,
   nativeDrag = false,
+  setup,
+  actions,
   as: Content = 'main',
 }: {
   title: string;
   sections: readonly string[];
   current: string;
   select: (section: string) => void;
-  back: () => void;
+  back?: (() => void) | undefined;
+  setup?: Readonly<Partial<Record<string, SetupSectionState>>> | undefined;
+  actions?: ReactNode;
   heading?: RefObject<HTMLHeadingElement | null>;
   children: ReactNode;
   nativeDrag?: boolean;
@@ -42,22 +51,83 @@ export function SettingsPage({
           nativeDrag={nativeDrag}
           controls={null}
           search={null}
-          actions={null}
+          actions={actions}
           title={
             <h1 ref={heading} tabIndex={-1}>
               {title}
             </h1>
           }
         />
-        <nav className="ac-ui-settings-nav" aria-label="Settings sections">
-          <NavItem onActivate={back}>Back to app</NavItem>
+        <nav
+          className="ac-ui-settings-nav"
+          data-setup={!!setup}
+          aria-label={setup ? 'Get started steps' : 'Settings sections'}
+          onKeyDown={(event) => {
+            if (
+              !setup ||
+              ![
+                'ArrowDown',
+                'ArrowUp',
+                'ArrowLeft',
+                'ArrowRight',
+                'Home',
+                'End',
+              ].includes(event.key)
+            )
+              return;
+            const buttons = [
+              ...event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                'button:not(:disabled)',
+              ),
+            ];
+            const index = buttons.indexOf(event.target as HTMLButtonElement);
+            if (index < 0) return;
+            const forward =
+              event.key === 'ArrowRight' || event.key === 'ArrowDown';
+            const next =
+              event.key === 'Home'
+                ? 0
+                : event.key === 'End'
+                  ? buttons.length - 1
+                  : (index + (forward ? 1 : buttons.length - 1)) %
+                    buttons.length;
+            event.preventDefault();
+            buttons[next]?.focus();
+          }}
+        >
+          {back && <NavItem onActivate={back}>Back to app</NavItem>}
           {sections.map((section) => (
             <NavItem
               key={section}
               current={section === current}
               onActivate={() => select(section)}
+              icon={
+                setup?.[section] && (
+                  <span
+                    className="ac-ui-setup-mark"
+                    data-status={setup[section].status}
+                    aria-hidden={
+                      setup[section].status !== 'completed' || undefined
+                    }
+                    role={
+                      setup[section].status === 'completed' ? 'img' : undefined
+                    }
+                    aria-label={
+                      setup[section].status === 'completed'
+                        ? 'Completed'
+                        : undefined
+                    }
+                  >
+                    {setup[section].status === 'completed' ? '✓' : '○'}
+                  </span>
+                )
+              }
             >
               {section}
+              {setup?.[section]?.source && <Tag>{setup[section].source}</Tag>}
+              {setup?.[section]?.status === 'skipped' && (
+                <span className="ac-ui-setup-status">Skipped</span>
+              )}
             </NavItem>
           ))}
         </nav>

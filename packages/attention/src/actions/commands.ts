@@ -83,7 +83,8 @@ export class AttentionActions {
     };
     const binding = currentConversationBinding(tx.db);
     if (!binding) return fail('not_found');
-    if (!this.port.prepare(tx, binding.viewer)) return fail('not_found');
+    if (!this.port.prepare(tx, binding.viewer))
+      return fail('attention_scope_changed');
     const scopeFor = (id: string) =>
       captureScope(tx, this.properties, binding, id);
     const { route, body } = command;

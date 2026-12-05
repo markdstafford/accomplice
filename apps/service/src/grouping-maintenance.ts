@@ -9,6 +9,7 @@ import {
   finishCall,
   languageCall,
   ProviderFailure,
+  languageOutputNeeds,
   recoverMaintenanceCalls,
   resolveTask,
   startCall,
@@ -170,8 +171,20 @@ export async function runGroupingMaintenance(
         };
         db.transaction((tx) => startCall(tx.db, reservation, Date.now()));
         try {
+          const effective =
+            target.endpoint.protocol === 'openai-compatible' &&
+            !('dimension' in revision.settings) &&
+            revision.settings.maxOutputTokens === undefined
+              ? {
+                  ...revision,
+                  settings: {
+                    ...revision.settings,
+                    maxOutputTokens: languageOutputNeeds[task],
+                  },
+                }
+              : revision;
           const response = await languageCall(
-            revision,
+            effective,
             credential,
             prompt.input +
               (repair
@@ -201,6 +214,9 @@ export async function runGroupingMaintenance(
           } catch {
             /* Invalid responses are counted, never printed. */
           }
+          const invalid = value
+            ? null
+            : (response.diagnostics.invalidOutputReason ?? 'schema-mismatch');
           db.transaction((tx) =>
             finishCall(
               tx.db,
@@ -212,15 +228,25 @@ export async function runGroupingMaintenance(
                 !(credential && response.reported.currency.includes(credential))
                 ? response.reported
                 : undefined,
+              { ...response.diagnostics, invalidOutputReason: invalid },
             ),
           );
           if (value) {
             relation = value;
             break;
           }
+          if (invalid === 'refusal' || invalid === 'truncated') break;
         } catch (error) {
           db.transaction((tx) =>
-            finishCall(tx.db, reservation, Date.now(), 'failed'),
+            finishCall(
+              tx.db,
+              reservation,
+              Date.now(),
+              'failed',
+              undefined,
+              undefined,
+              error instanceof ProviderFailure ? error.diagnostics : undefined,
+            ),
           );
           if (error instanceof ProviderFailure) {
             if (error.configuration || (error.retryAfterMs ?? 0) > 60_000)

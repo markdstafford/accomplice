@@ -98,6 +98,7 @@ export function attachConversationViews(
       writer.sourceChanged(tx);
   });
   formation.observeProjection({
+    observeImportPrefix: true,
     reconcile(tx, changes) {
       if (
         changes.permissions.size ||

@@ -13,6 +13,16 @@ export type Kind = 'language' | 'embedding';
 export const taskKind = (task: Task): Kind =>
   task === 'embedding' ? 'embedding' : 'language';
 
+/** Minimum total completion headroom offered by each routed task. */
+export const languageOutputNeeds = {
+  'grouping-judge': 4096,
+  'conversation-properties': 4096,
+  'conversation-summary': 4096,
+  'outcome-evidence': 1200,
+  'topic-assignment': 4096,
+  attention: 8192,
+} as const satisfies Record<Exclude<Task, 'embedding'>, number>;
+
 /** Internal structured recipes are not additional routing settings. */
 export const asksRecipe = {
   task: 'asks',

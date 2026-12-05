@@ -21,6 +21,7 @@ export type {
   WorkerClock,
 } from './types.js';
 export { ProviderRetryAfter } from './destinations.js';
+export { modelInputKey, modelInputWait } from './queue.js';
 export type { DestinationLimits } from './destinations.js';
 export { tuningDefaults } from './tuning.js';
 export type { PriorityClass, Tuning } from './tuning.js';

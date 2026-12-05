@@ -2,7 +2,7 @@ import { eq, gt, inArray, sql } from 'drizzle-orm';
 import {
   readSlackSource,
   placeAccessEvidence,
-  slackAccessOpen,
+  slackModelOpen,
   evidenceMaterial,
   sourceEvidence,
   sourceMessages,
@@ -17,7 +17,7 @@ import {
   type Properties,
 } from '@accomplice/properties';
 import { z } from 'zod';
-import { blocked, type Jobs } from '@accomplice/jobs';
+import { blocked, continueWith, type Jobs } from '@accomplice/jobs';
 import type {
   ApplicationDatabase,
   ConfigurationStore,
@@ -65,6 +65,8 @@ import {
 import {
   destinations,
   project,
+  projectionLedgerHead,
+  projectionPosition,
   type Row,
   type VisibleRowTransfer,
   type VisibleGrowth,
@@ -74,6 +76,8 @@ import { generatedProjection } from './generated/projection.js';
 import {
   currentConversationBinding,
   currentConversationHistoryImport as importing,
+  currentConversationPage,
+  conversationProjectionHold,
   currentConversationMessages,
   currentConversationRow,
 } from './visibility/read-port.js';
@@ -109,6 +113,8 @@ export interface AcceptedConversationMessage {
 
 /** Service composition port. Consumers never receive a saved address redirect. */
 export interface ConversationProjectionObserver {
+  /** Browse can consume the first import prefix without admitting model work. */
+  observeImportPrefix?: boolean;
   reconcile(
     tx: DatabaseTransaction,
     changes: {
@@ -161,8 +167,11 @@ export class Conversations {
    * background refresh defers projection during a history import. */
   prepareActionScope(tx: DatabaseTransaction, viewer: string) {
     if (!this.#maintenance.state(tx.db)?.seeded) return false;
-    this.#project(tx, viewer);
-    return true;
+    if (!this.#generated) {
+      this.#project(tx, viewer);
+      return true;
+    }
+    return projectionPosition(tx.db, viewer) === projectionLedgerHead(tx.db);
   }
 
   readonly #generation = new WeakMap<
@@ -230,14 +239,30 @@ export class Conversations {
       debounceMs: 250,
       maxWaitMs: 2_000,
       handler: (ctx) => {
-        // A quiet gap between history pages is not enough: row/task fan-out
-        // would make the job pump scan all pending model work on every page.
-        if (this.#generated && ctx.read(importing))
+        const early = !!this.#generated && ctx.read(importing);
+        const live = ctx.read((db) => readSlackSource(db));
+        if (
+          early &&
+          live &&
+          ctx.read((db) => {
+            const binding = currentConversationBinding(db);
+            return (
+              binding && currentConversationPage(db, binding, '', 1).length > 0
+            );
+          })
+        )
           return blocked(importInProgress);
         ctx.commitIfCurrent(guards, (tx) => {
           if (!this.#maintenance.state(tx.db)?.seeded) return;
           const source = readSlackSource(tx.db);
-          if (source) this.#project(tx, source.identity.slackUserId);
+          if (!source) return;
+          const viewer = source.identity.slackUserId;
+          const rows = this.#project(tx, viewer, 100, early);
+          const after = projectionPosition(tx.db, viewer);
+          const head = projectionLedgerHead(tx.db);
+          if (!early && after === head)
+            this.jobs.unblock(tx, conversationProjectionHold);
+          if ((!early || !rows.length) && after < head) return continueWith({});
         });
       },
     });
@@ -247,11 +272,7 @@ export class Conversations {
         jobs,
         properties,
         authors,
-        (tx, viewer) => {
-          if (!this.#maintenance.state(tx.db)?.seeded) return false;
-          this.#project(tx, viewer);
-          return true;
-        },
+        (tx, viewer) => this.prepareProjection(tx, viewer),
         (db) => (importing(db) ? importInProgress : undefined),
         generated,
       );
@@ -264,6 +285,16 @@ export class Conversations {
 
   initialize(): void {
     this.#maintenance.initialize();
+    this.jobs.registerRecovery((tx) => this.resumeProjection(tx));
+  }
+
+  resumeProjection(tx: DatabaseTransaction): void {
+    const binding = currentConversationBinding(tx.db);
+    if (
+      binding &&
+      projectionPosition(tx.db, binding.viewer) < projectionLedgerHead(tx.db)
+    )
+      this.#schedule(tx, false, true);
   }
 
   tuningChanged(tx: DatabaseTransaction, key?: string): void {
@@ -350,7 +381,7 @@ export class Conversations {
               break;
             }
           }
-        if (topology)
+        if (topology && !importing(tx.db) && !permissions.size)
           project(
             tx,
             viewer,
@@ -548,13 +579,16 @@ export class Conversations {
         break;
       }
       case 'history-finished':
-        if (this.#generated)
+        if (this.#generated) {
           this.jobs.unblock(tx, importInProgress, importQuietMs);
+          this.#generated.seed(tx);
+          this.#schedule(tx, false, true);
+        }
         break;
       case 'source-gate':
         // A gate transition is a connector health event, not a row mutation.
         // Wake only work already parked for this source.
-        if (!input.held && slackAccessOpen(tx.db, input.sourceId)) {
+        if (!input.held && slackModelOpen(tx.db, input.sourceId)) {
           this.grouping?.wakeSource(tx, input.sourceId);
           this.#generated?.wakeSource(tx, input.sourceId);
           for (const observer of this.#observers)
@@ -660,9 +694,14 @@ export class Conversations {
       .map(({ id }) => id);
   }
 
-  #project(tx: DatabaseTransaction, viewer: string): Row[] {
+  #project(
+    tx: DatabaseTransaction,
+    viewer: string,
+    pageSize?: number,
+    early = false,
+  ): Row[] {
     const generated = this.#generated;
-    if (!generated) return project(tx, viewer);
+    if (!generated) return project(tx, viewer, undefined, pageSize);
     return project(
       tx,
       viewer,
@@ -672,19 +711,21 @@ export class Conversations {
           ...generated.forMessages(tx.db, viewer, imported),
         ]);
         const dropped = new Set(retired.map(({ id }) => id));
-        generated.reconcile(tx, touched, dropped, new Set());
+        if (!early) generated.reconcile(tx, touched, dropped, new Set());
         for (const observer of this.#observers)
-          observer.reconcile(tx, {
-            changed: touched,
-            asksChanged: touched,
-            retired: dropped,
-            reshaped,
-            permissions: new Set(),
-            deferRefresh: true,
-            transfers,
-            growth,
-          });
+          if (!early || observer.observeImportPrefix)
+            observer.reconcile(tx, {
+              changed: touched,
+              asksChanged: touched,
+              retired: dropped,
+              reshaped,
+              permissions: new Set(),
+              deferRefresh: true,
+              transfers,
+              growth,
+            });
       },
+      pageSize,
     );
   }
 

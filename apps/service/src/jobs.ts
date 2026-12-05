@@ -12,6 +12,7 @@ import {
   type DatabaseTransaction,
 } from '@accomplice/store';
 import { z } from 'zod';
+import { pruneAiState } from './ai-recover-dead.js';
 import type { JobFixture } from './job-fixture.js';
 
 export function composeJobs(
@@ -59,9 +60,14 @@ export function composeJobs(
           tx,
           jobs.tuning.retentionBatch,
         );
+        const moreWakes = jobs.pruneRetiredWakes(
+          tx,
+          jobs.tuning.retentionBatch,
+        );
+        const moreAi = pruneAiState(tx, jobs.tuning.retentionBatch, jobs);
         jobs.scheduleRetention(
           tx,
-          more || moreReceipts || moreSecrets
+          more || moreReceipts || moreSecrets || moreWakes || moreAi
             ? at
             : at + jobs.tuning.maintenanceMs,
         );

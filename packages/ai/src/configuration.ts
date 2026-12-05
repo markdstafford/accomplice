@@ -1,4 +1,4 @@
-import { eq, desc, and, lt, sql } from 'drizzle-orm';
+import { eq, desc, and, lt, sql, count } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import {
   ConfigError,
@@ -24,6 +24,7 @@ import {
   aiRoutes,
   aiTargetChecks,
   aiUsage,
+  aiEndpointRuntime,
   embeddingSpaces,
 } from './schema.js';
 import {
@@ -34,7 +35,7 @@ import {
 } from './embedding-space.js';
 import { blockedRoute, deriveReadiness, localValidators } from './readiness.js';
 import { validateOperation } from './models.js';
-import { tasks, type Task } from './tasks.js';
+import { tasks, languageOutputNeeds, type Task } from './tasks.js';
 import { isPendingModel } from './defaults.js';
 
 export type AiReader = Pick<BetterSQLite3Database, 'select'>;
@@ -259,6 +260,33 @@ function safeProfile(state: Snapshot, row: Profile) {
   };
 }
 
+function runtimeFor(db: AiReader, state: Snapshot, endpointId: string | null) {
+  const endpoint =
+    endpointId === null ? undefined : find(state.endpoints, endpointId);
+  if (!endpoint) return null;
+  const credential = find(state.credentials, endpoint.credentialId ?? '');
+  const row = db
+    .select()
+    .from(aiEndpointRuntime)
+    .where(eq(aiEndpointRuntime.endpointId, endpoint.id))
+    .get();
+  if (
+    !row ||
+    row.state === 'ready' ||
+    row.endpointVersion !== endpoint.version ||
+    row.credentialVersion !== (credential?.version ?? null) ||
+    !row.failureClass ||
+    row.sinceMs === null
+  )
+    return null;
+  return {
+    state: row.state,
+    failureClass: row.failureClass,
+    sinceMs: row.sinceMs,
+    nextCheckAtMs: row.state === 'checking' ? null : row.nextCheckAtMs,
+  };
+}
+
 export type Read =
   | {
       kind:
@@ -291,16 +319,68 @@ export function readConfiguration(db: AiReader, read: Read): unknown {
     case 'credentials':
       return { items: state.credentials.map(safeCredential) };
     case 'endpoints':
-      return { items: state.endpoints.map(safeEndpoint) };
+      return {
+        items: state.endpoints.map((endpoint) => ({
+          ...safeEndpoint(endpoint),
+          runtime: runtimeFor(db, state, endpoint.id),
+        })),
+      };
     case 'profiles':
       return { items: state.profiles.map((row) => safeProfile(state, row)) };
     case 'routes':
-      return { items: tasks.map((task) => routeFor(state, task)) };
+      return {
+        items: tasks.map((task) => {
+          const route = routeFor(state, task);
+          const revision = requiredRevision(state, route.profileId);
+          const limit =
+            'maxOutputTokens' in revision.settings
+              ? revision.settings.maxOutputTokens
+              : undefined;
+          const needed =
+            task === 'embedding' ? undefined : languageOutputNeeds[task];
+          const outputWarning =
+            limit !== undefined && needed !== undefined && limit < needed
+              ? {
+                  limit,
+                  needed,
+                  reasoningCounts:
+                    revision.target.kind === 'remote' &&
+                    revision.target.protocol === 'openai-compatible',
+                  truncatedCalls:
+                    db
+                      .select({ count: count() })
+                      .from(aiUsage)
+                      .where(
+                        and(
+                          eq(aiUsage.revisionId, revision.id),
+                          eq(aiUsage.invalidOutputReason, 'truncated'),
+                          eq(aiUsage.attemptKind, 'job'),
+                        ),
+                      )
+                      .get()?.count ?? 0,
+                }
+              : null;
+          return {
+            ...route,
+            runtime: runtimeFor(db, state, revision.endpointId),
+            outputWarning,
+          };
+        }),
+      };
     case 'readiness':
       return {
         items: tasks.map((task) => {
-          const { status, reason } = routeFor(state, task);
-          return { task, status, reason };
+          const { status, reason, profileId } = routeFor(state, task);
+          return {
+            task,
+            status,
+            reason,
+            runtime: runtimeFor(
+              db,
+              state,
+              requiredRevision(state, profileId).endpointId,
+            ),
+          };
         }),
       };
     case 'history': {

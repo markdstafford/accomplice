@@ -237,7 +237,7 @@ export function captureRecipe(
 ) {
   const support = new Map<string, MaterialEvidence>();
   const add = (edge: MaterialEvidence) => support.set(edge.materialRef, edge);
-  const capture = (ref: string) => properties.captureMaterial(tx, ref);
+  const capture = (ref: string) => properties.captureLastKnownMaterial(tx, ref);
   const optional = (refs: readonly string[]) => {
     try {
       return refs.map(capture);
@@ -255,7 +255,7 @@ export function captureRecipe(
   add(capture(sourceMaterial(sourceId)));
   for (const bundle of row.explanations)
     for (const input of bundle) {
-      const proof = captureProof(tx, properties, viewer, input);
+      const proof = captureProof(tx, properties, viewer, input, true);
       if (!proof) throw new PropertyAccessError();
       addWithParent(proof);
     }

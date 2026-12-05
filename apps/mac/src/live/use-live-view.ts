@@ -12,7 +12,7 @@ import {
   type ViewStreamHandle,
   type ViewStreamState,
 } from '@accomplice/sdk';
-import { retryContentRead } from '../connection/async.js';
+import { delay, retryContentRead } from '../connection/async.js';
 import { State } from '../connection/state.js';
 import {
   applyViewEvent,
@@ -34,7 +34,7 @@ type LiveStatus = {
   generation: number;
   update: boolean;
 };
-type ViewStatus = { status: 'held' | 'absent' } | LiveStatus;
+type ViewStatus = { status: 'held' | 'absent' | 'catching-up' } | LiveStatus;
 export type ViewPresentation =
   | Exclude<ViewStatus, LiveStatus>
   | (LiveStatus & {
@@ -149,12 +149,26 @@ export class LiveView {
     let reconciled = false;
     try {
       const snapshot = () =>
-        retryContentRead(signal, (signal) =>
-          session.client.getViewSnapshot({
-            params: { viewId: this.viewId },
-            signal,
-          }),
-        );
+        retryContentRead(signal, async (attempt) => {
+          for (;;) {
+            try {
+              return await session.client.getViewSnapshot({
+                params: { viewId: this.viewId },
+                signal: attempt,
+              });
+            } catch (error) {
+              if (
+                !current() ||
+                attempt.aborted ||
+                !(error instanceof ApiError) ||
+                error.code !== 'view_catching_up'
+              )
+                throw error;
+              this.presentation.set({ status: 'catching-up' });
+              await delay(250, attempt);
+            }
+          }
+        });
       let starting = this.#get();
       if (!starting) {
         try {

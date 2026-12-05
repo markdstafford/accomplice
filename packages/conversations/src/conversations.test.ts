@@ -3495,6 +3495,14 @@ test.each(['hold', 'expiry'] as const)(
       await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
       const parked = jobs().slice(-2);
       expect(parked).toHaveLength(2);
+      if (offline === 'expiry') {
+        expect(parked.every(({ state }) => state === 'done')).toBe(true);
+        expect(calls).toHaveBeenCalledTimes(4);
+        gate();
+        await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+        expect(calls).toHaveBeenCalledTimes(4);
+        return;
+      }
       expect(
         parked.every(
           ({ state, blocked_reason }) =>
@@ -3523,7 +3531,7 @@ test.each(['hold', 'expiry'] as const)(
   },
 );
 
-test('history pages defer generated topology and scheduling to the quiet refresh', async () => {
+test('history pages can publish a Browse prefix but defer generation to the quiet refresh', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(10_000);
   const calls = vi.fn((task: string) =>
@@ -3595,7 +3603,7 @@ test('history pages defer generated topology and scheduling to the quiet refresh
       );
     });
     await vi.advanceTimersByTimeAsync(251);
-    expect(projectedRows()).toHaveLength(0);
+    expect(projectedRows()).toHaveLength(1);
     expect(readJobs()).toBe(0);
     expect(
       f.db.read((db) =>

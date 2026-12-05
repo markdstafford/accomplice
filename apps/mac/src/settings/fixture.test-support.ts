@@ -71,6 +71,8 @@ export function createSettingsFixture(
     version: 1,
     status: firstRun && task !== 'embedding' ? 'needs-setup' : 'ready',
     reason: firstRun && task !== 'embedding' ? 'unchecked' : null,
+    runtime: null,
+    outputWarning: null,
   }));
   const menus = new Map<string, () => void>();
   let configReads = 0;
@@ -270,7 +272,14 @@ export function createSettingsFixture(
       route.profileId = JSON.parse(String(init.body)).profileId;
       route.revisionId = route.profileId + ':1';
       route.version++;
-      return json(route);
+      return json({
+        task: route.task,
+        profileId: route.profileId,
+        revisionId: route.revisionId,
+        version: route.version,
+        status: route.status,
+        reason: route.reason,
+      });
     }
     if (path === '/v1/ai/profiles')
       return json({
@@ -294,12 +303,13 @@ export function createSettingsFixture(
     if (path === '/v1/ai/endpoints')
       return json({
         items: [
-          endpoint,
+          { ...endpoint, runtime: null },
           {
             ...endpoint,
             id: 'local-gateway',
             name: 'Local gateway',
             protocol: 'openai-compatible',
+            runtime: null,
           },
         ],
       });

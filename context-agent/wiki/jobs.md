@@ -125,3 +125,70 @@ The default key is still `type:suffix`. A type can opt into a synchronous, deter
 both kind and property name in the canonical key. Never share a key across types. A running
 attempt reads its immutable `ctx.job.lastTriggerSeq`; enqueueing a successor never changes
 that claim's sequence. Use it as a domain guard rather than as a clock.
+
+## Runtime waits and wake retention
+
+- `ai.endpoint.probe` waits for the persisted endpoint deadline. Binding retirement
+  fences an obsolete probe; generation-matched usable inference wakes the shared
+  endpoint reason once.
+- `ai.recover-dead` pages the migration's job-ID high-water mark without waiting for
+  AI. It records one private disposition per row and never replays a saved payload.
+- `slack.live-access` has a source-keyed handler. The scan owns its checkpoint and
+  fences; the socket checkpoint affects Slack RPCs, not model waits. Original fetching
+  parks on the Slack session reason. Only an explicit coverage break parks inference.
+- Final wakes for a completed/obsolete gap run or retired embedding space are marked
+  terminal. Retention keeps the row while any parked job needs it or a running claim
+  has an older persisted watermark. Recurring source and address reasons are not
+  aged out. IDs sent through the final-wake path cannot be reused.
+
+## Expected production registrations
+
+| Registered type | Waits for; wake or next trigger |
+| --- | --- |
+| `store.retention` | Maintenance clock; startup or bounded prune continuation. |
+| `slack.history-page` | Repaired binding, source read access and method floor; binding/access commit, deadline or committed next page. |
+| `slack.history-reconcile` | Staged history checkpoint; backfill queues a bounded sweep and continuation. |
+| `slack.participant-directory` | User binding, pacing or refresh deadline; binding repair, deadline or next directory page. |
+| `slack.live-access` | Trusted current session and method floor; usable session, staged evidence, real gap or scan continuation. |
+| `slack.receipt-expiry` | Maintenance deadline and trustworthy time; clock/startup or prune continuation. |
+| `slack.catch-up` | Session, scan-to time, staged-run drain and method floor; readiness, drain commit, clock or checkpoint continuation. |
+| `participants.seed` | Missing seed; startup/seed and continuation. |
+| `participants.refresh` | Dirty participant evidence; record/projector change and continuation. |
+| `participants.importance` | Dirty scoring inputs; participant, behavior or relationship change. |
+| `participants.reply-expiry` | Reply deadline; updated reply ledger or clock. |
+| `conversations.reflow` | Structural source/config work; seed, topology change or continuation. |
+| `conversations.refresh` | Seeded topology and eligible history; first permitted page, committed history, ordered prefix continuation or import finish for remaining bulk work. |
+| `conversations.grouping.seed` | Seeded units; startup/seed or page continuation. |
+| `conversations.grouping.scope` | Changed access/scope; indexed invalidation producer. |
+| `conversations.grouping.refresh` | Dirty units, explicit-gap barrier; input change, barrier completion or continuation. |
+| `conversations.grouping.discover` | Dirty candidates, explicit-gap barrier; unit or serving-vector change, barrier completion or continuation. |
+| `conversations.grouping.reference-removed` | Removed-reference bucket; withdrawal producer or continuation. |
+| `conversations.grouping.judge` | Model and current operands/proof; changed evidence or matching readiness. Vector arrival triggers discovery, not repeated judges per neighbor. |
+| `conversations.generated-seed` | Configured route, import and projection readiness; setup, history/seed readiness or continuation. |
+| `conversations.conversation-properties` | Model and property inputs; recipe material change or matching readiness. |
+| `conversations.conversation-summary` | Model and summary inputs; recipe material change or matching readiness. |
+| `lifecycle.evidence` | Model and outcome inputs; evidence/activity change or matching readiness. |
+| `lifecycle.inactivity` | Current row and deadline; activity replaces deadline and clock fires it. |
+| `lifecycle.seed` | Current projection and admitted rows; recovery/setup/history/seed or continuation. |
+| `lifecycle.original` | Slack read readiness and retry deadline; session readiness, changed missing-original work or clock. |
+| `attention.judge` | Formal rules only; live accepted input or reply. |
+| `attention.judge.background` | Formal rules only; import/profile/material work from drain. |
+| `attention.judge.drain` | Dirty scope or address backlog; producer and bounded continuation. |
+| `attention.sweep` | Current route/policy generation and safe projection; config/seed, projection readiness or continuation. Runtime pause is not a route change. |
+| `attention.unstructured` | Model, current formal judgment and asks/check state; formal inputs, ask/check result or matching readiness. |
+| `attention.unstructured.background` | Same plus import completion; `history-finished` or matching readiness. |
+| `attention.asks.generate` | Model and no active check taking precedence; changed recipe, check settlement or matching readiness. |
+| `attention.asks.check` | Model and current pending reply; accepted reply, check recovery or matching readiness. |
+| `attention.asks.seed` | Import complete and usable projection; history/projection readiness, setup/seed or continuation. |
+| `topics.scan` | Active topics and usable projection; roster, mapping, setup, projection readiness or continuation. |
+| `topics.assign` | Model and current candidates/evidence; conversation/roster/vector change or matching readiness. |
+| `embed` | Storage, space and current material; startup/space readiness or input change. Remote jobs also use endpoint/input waits. |
+| `embed.rebuild` | Storage and building space; startup, space selection or bounded continuation. |
+| `embed.cleanup` | Storage and retired-space deadline; startup, clock or cleanup continuation. |
+| `embed.withdraw` | Storage and changed supporting material; startup, withdrawal producer or continuation. |
+| `views.reconcile` | Dirty view inputs and safe projection; view/source/property change or projection promotion. |
+| `views.calendar` | Calendar boundary; zone/date-dependent view change and clock. |
+| `ai.endpoint.probe` | Current binding and persisted deadline; timer/recovery or binding change. |
+| `ai.recover-dead` | Versioned upgrade audit; startup or bounded continuation. Uncertain billing is held for review. |
+
+Fixture-only registration names: `fixture.refresh`, `property.fixture.number`, and `fixture.grouping-judge`.

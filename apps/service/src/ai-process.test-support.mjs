@@ -94,6 +94,7 @@ process.once('message', async (init) => {
       host: url.host,
       path: url.pathname,
       model: data?.model ?? null,
+      outputLimit: data?.max_completion_tokens ?? data?.max_tokens ?? null,
     });
     if (
       url.protocol === 'http:' &&
@@ -124,12 +125,18 @@ process.once('message', async (init) => {
         { status: 400 },
       );
     }
+    if (mode === 'quota')
+      return Response.json({ error: { message: key } }, { status: 402 });
     if (mode === 'fail-once' || mode === 'held') {
       mode = 'held';
       return Response.json({ error: { message: key } }, { status: 502 });
     }
-    const content =
-      mode === 'echo-once'
+    const isProbe = data?.messages?.some(
+      (message) => message.content === 'Return exactly {"ok":true} as JSON.',
+    );
+    const content = isProbe
+      ? '{"ok":true}'
+      : mode === 'echo-once'
         ? JSON.stringify({ same: key })
         : mode === 'invalid' || mode === 'invalid-once'
           ? '{"same":"not boolean"}'
@@ -137,11 +144,19 @@ process.once('message', async (init) => {
     if (mode === 'echo-once' || mode === 'invalid-once') mode = 'ok';
     if (url.pathname.endsWith('/chat/completions'))
       return Response.json({
-        choices: [{ finish_reason: 'stop', message: { content } }],
+        choices: [
+          {
+            finish_reason: mode === 'length-always' ? 'length' : 'stop',
+            message: { content },
+          },
+        ],
         usage: {
           prompt_tokens: 12,
           completion_tokens: 4,
           prompt_tokens_details: { cached_tokens: 2 },
+          ...(mode === 'length-always' && {
+            completion_tokens_details: { reasoning_tokens: 3 },
+          }),
         },
         reported_cost: { amount_millionths: 130, currency: 'EUR' },
       });
@@ -149,7 +164,7 @@ process.once('message', async (init) => {
       id: 'message',
       type: 'message',
       role: 'assistant',
-      stop_reason: 'end_turn',
+      stop_reason: mode === 'length-always' ? 'max_tokens' : 'end_turn',
       content: [{ type: 'text', text: content }],
       usage: {
         input_tokens: 20,

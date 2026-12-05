@@ -40,6 +40,7 @@ import { InvalidRequest, registerRoutes } from './http-contract.js';
 import { decodeMarker } from './live/marker.js';
 import { PublicationUnavailable } from './live/permit.js';
 import type { ManagedSecrets } from './managed-secrets.js';
+import { ViewCatchingUp } from './live/transport.js';
 import type { LiveTransport } from './live/transport.js';
 import { LOOPBACK, type Settings } from './settings.js';
 
@@ -158,6 +159,7 @@ export function buildApp(deps: AppDependencies) {
       reply.raw.destroy();
       return;
     }
+    if (error instanceof ViewCatchingUp) return fail(reply, 'view_catching_up');
     if (error instanceof PublicationUnavailable) {
       app.log.warn(
         { code: 'publication_unavailable' },

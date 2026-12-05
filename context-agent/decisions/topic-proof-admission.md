@@ -16,8 +16,7 @@ winner at read time instead of using the publication deduplication marker as mem
 - Exact visible-row vectors share the unit recipe but use a reserved input ID prefix so a
   grouping vector cannot accidentally stand in for a visible row.
 
-**Constraints:** Model admission checks Slack liveness as a dispatch fence; reads check stored
-permissions. Stream delivery carries only invalidations, and HTTP response admission shares
+**Constraints:** Model admission is parked only by a recorded Slack gap until its access barrier finishes. Heartbeat freshness does not change model admission or results; reads check stored permissions. Stream delivery carries only invalidations, and HTTP response admission shares
 the writer's publication permit. Replay for a Topics-only subscription advances over Slack health
 records without treating their gate-sensitive reset marker as a withdrawal. Stored permission
 changes publish topic-specific invalidations in the writer transaction; other replay fences still

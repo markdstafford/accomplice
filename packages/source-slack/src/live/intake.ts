@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { and, asc, eq, isNull, lte, ne, sql } from 'drizzle-orm';
 import { blocked, defer, type JobContext, type Jobs } from '@accomplice/jobs';
 import {
@@ -33,7 +33,7 @@ import {
 } from '../map/index.js';
 import { reserveObservation } from '../pacing.js';
 import { slackPlace } from '../read.js';
-import type { SlackSession } from '../session.js';
+import { transientSlackDelayMs, type SlackSession } from '../session.js';
 import { SlackRecovery } from '../catch-up/recovery.js';
 import { liveEvent, type LiveEvent } from './event.js';
 import {
@@ -56,10 +56,16 @@ const batch = 100;
 type Pending = typeof slackPendingEvents.$inferSelect;
 type Generation = { sourceId: string; binding: string; connection: number };
 export type LiveCommand =
-  | { kind: 'open'; sourceId: string; binding: string }
+  | {
+      kind: 'open';
+      sourceId: string;
+      binding: string;
+      point?: { wall: number; mono: number };
+    }
   | ({
       kind: 'gap';
       reason: 'connection interrupted' | 'Mac woke' | 'intake interrupted';
+      boundary?: number;
     } & Generation)
   | ({ kind: 'tick'; point?: { wall: number; mono: number } } & Generation)
   | ({ kind: 'event'; event: LiveEvent } & Generation)
@@ -107,7 +113,6 @@ export class SlackIntake {
   #time: number;
   #stableSince: number | null = null;
   #clockTrusted = false;
-  #clockGap = false;
   constructor(
     readonly session: SlackSession,
     readonly jobs: Jobs,
@@ -153,7 +158,8 @@ export class SlackIntake {
     );
     jobs.defineJobType({
       type: jobType,
-      payload: z.strictObject({ sourceId: z.uuid(), nonce: z.uuid() }),
+      payload: z.strictObject({ sourceId: z.uuid() }),
+      keyFor: ({ sourceId }) => jobType + ':' + sourceId,
       priorityClass: 'live',
       retry: { kind: 'safe', maxAttempts: 5, baseDelayMs: 1000 },
       debounceMs: 0,
@@ -187,7 +193,6 @@ export class SlackIntake {
     if (suspect) {
       this.#clockTrusted = false;
       this.#stableSince = null;
-      this.#clockGap ||= suspect;
     } else {
       this.#stableSince ??= mono;
       if (mono - this.#stableSince >= 2 * checkpointInterval)
@@ -232,6 +237,8 @@ export class SlackIntake {
     const prior = getLive(tx.db, record.id);
     const binding = this.bindingFor(tx.db, record);
     if (record.status !== 'connected') return;
+    if (prior?.held && prior.opening === null && prior.binding === binding)
+      return;
     const initial = tx.db
       .select()
       .from(slackHistoryRuns)
@@ -375,7 +382,8 @@ export class SlackIntake {
   ) {
     const gapStart = Math.min(
       now,
-      state.gapStart ?? state.confirmed ?? boundary ?? now,
+      state.gapStart ?? now,
+      boundary ?? state.confirmed ?? now,
     );
     const generation = state.accessGeneration + 1;
     const gapRunId = this.recovery.prepare(
@@ -406,7 +414,6 @@ export class SlackIntake {
       gapStart,
       stopped: state.stopped || !!issue,
       accessGeneration: state.accessGeneration + 1,
-      connectionGeneration: state.connectionGeneration + 1,
       accessJob: null,
     });
     this.#resetScan(tx, record.id);
@@ -428,13 +435,14 @@ export class SlackIntake {
     record: SourceRecord,
     state: LiveState,
     now: number,
+    point?: { wall: number; mono: number },
   ): LiveResult {
     if (state.opening !== null)
       return { kind: 'opened', connection: state.connectionGeneration };
     const next = this.#set(tx, state, {
-      opening: Math.max(this.session.now(), state.gapStart ?? 0),
-      confirmed: this.session.now(),
-      confirmedMono: this.#mono,
+      opening: Math.max(point?.wall ?? now, state.gapStart ?? 0),
+      confirmed: point?.wall ?? this.session.now(),
+      confirmedMono: point?.mono ?? this.#mono,
       connectionGeneration: state.connectionGeneration + 1,
     });
     if (!next.held)
@@ -478,7 +486,7 @@ export class SlackIntake {
     return { kind: 'opened', connection: next.connectionGeneration };
   }
   execute(cmd: LiveCommand): LiveResult {
-    const { now, suspect } = this.#clock();
+    const { now } = this.#clock();
     return this.session.database.transaction((tx) => {
       const record = readSlackSource(tx.db);
       if (
@@ -507,25 +515,17 @@ export class SlackIntake {
         );
         return { kind: 'revoked' };
       }
-      if (
-        state.opening !== null &&
-        (suspect || this.#clockGap || !this.#fresh(state))
-      ) {
-        this.#clockGap = false;
-        this.#gap(tx, record, state, 'Mac woke', now);
-        return { kind: 'gap' };
-      }
-      if (cmd.kind === 'open') {
-        this.#clockGap = false;
-        return this.#open(tx, record, state, now);
-      }
+      // The transport observes every trusted frame independently of the
+      // writer. A late checkpoint alone cannot prove a coverage break.
+      if (cmd.kind === 'open')
+        return this.#open(tx, record, state, now, cmd.point);
       if (
         state.connectionGeneration !== cmd.connection ||
         state.opening === null
       )
         return { kind: 'obsolete' };
       if (cmd.kind === 'gap') {
-        this.#gap(tx, record, state, cmd.reason, now);
+        this.#gap(tx, record, state, cmd.reason, now, cmd.boundary);
         return { kind: 'gap' };
       }
       if (cmd.kind === 'event') {
@@ -547,11 +547,9 @@ export class SlackIntake {
       if (
         point &&
         point.wall >= (state.confirmed ?? 0) + checkpointInterval &&
-        this.#fresh({
-          ...state,
-          confirmed: point.wall,
-          confirmedMono: point.mono,
-        })
+        point.mono >= (state.confirmedMono ?? 0) &&
+        point.wall <= this.session.now() &&
+        point.mono <= this.mono()
       ) {
         const wasFresh = this.#fresh(state);
         state = this.#set(tx, state, {
@@ -566,7 +564,10 @@ export class SlackIntake {
             state.confirmed,
             state.confirmedMono,
           );
-        if (!wasFresh) this.jobs.unblock(tx, sessionHold(record.id));
+        if (!wasFresh && this.#fresh(state)) {
+          this.jobs.unblock(tx, sessionHold(record.id));
+          this.recovery.sessionReady(tx, record.id);
+        }
       }
       if (
         state.held ||
@@ -727,11 +728,10 @@ export class SlackIntake {
       const status = this.jobs.status(tx.db, state.accessJob);
       if (status && !['done', 'dead'].includes(status)) return;
     }
-    const nonce = randomUUID();
     const accessJob = this.jobs.enqueue(tx, {
       type: jobType,
-      key: `${jobType}:${nonce}`,
-      payload: { nonce, sourceId: state.sourceId },
+      key: jobType + ':' + state.sourceId,
+      payload: { sourceId: state.sourceId },
     });
     this.#set(tx, state, { accessJob });
   }
@@ -1045,6 +1045,7 @@ export class SlackIntake {
         next(tx);
       });
     }
+    if (scan.retryAtMs > now) return defer(scan.retryAtMs);
     const update = (tx: DatabaseTransaction, set: Partial<typeof scan>) =>
       tx.db
         .update(slackAccessScans)
@@ -1303,10 +1304,17 @@ export class SlackIntake {
           this.#resetScan(tx, sourceId);
           this.#set(tx, state, { accessJob: null });
         });
-      throw new Error('Slack access traversal incomplete');
+      const retryAt =
+        this.session.now() + transientSlackDelayMs(scan.retryCount);
+      this.session.database.transaction((tx) => {
+        if (this.jobs.ownsAttempt(tx, ctx.job) && same(tx.db))
+          update(tx, { retryCount: scan.retryCount + 1, retryAtMs: retryAt });
+      });
+      return defer(retryAt);
     }
     const page = outcome.page;
     return commit((tx) => {
+      if (scan.retryCount) update(tx, { retryCount: 0, retryAtMs: 0 });
       if (page.cursor) {
         const digest = createHash('sha256').update(page.cursor).digest('hex');
         if (

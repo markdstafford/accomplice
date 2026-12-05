@@ -9,10 +9,8 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ApplicationDatabase } from '@accomplice/store';
-import { Jobs } from '@accomplice/jobs';
 import { sql } from 'drizzle-orm';
 import { expect, test } from 'vitest';
-import { z } from 'zod';
 
 function expectSqlite(code: string, write: () => void): void {
   let failure: unknown;
@@ -42,23 +40,17 @@ test('the properties migration upgrades a #3 database without changing durable r
     );
   const db = new ApplicationDatabase(filename, () => 123);
   const jobSnapshot = (store: ApplicationDatabase) =>
-    store.read((db) => db.all(sql`SELECT * FROM jobs`));
+    store.read((db) =>
+      db.all(sql`
+      SELECT id, type, key, payload, state, priority_class, base_priority, run_after,
+        first_triggered_at, max_wait_until, last_trigger_seq, not_before,
+        created_at, updated_at, attempts, current_attempt_id, lease_expires_at,
+        blocked_reason, last_error, execution_mode FROM jobs
+    `),
+    );
   try {
     db.migrate(legacy);
     db.changeLog.registerKind('fixture.changed', { id: 'id' });
-    const jobs = new Jobs(db, {
-      clock: { now: () => 123, timer: () => () => {} },
-    });
-    jobs.defineJobType({
-      type: 'fixture',
-      payload: z.strictObject({ id: z.string() }),
-      handler() {},
-      priorityClass: 'normal',
-      debounceMs: 500,
-      maxWaitMs: 500,
-      onLeaseExpired: 'dead',
-      retry: { kind: 'never' },
-    });
     db.transaction((tx) => {
       tx.recordChange({
         kind: 'fixture.changed',
@@ -66,11 +58,15 @@ test('the properties migration upgrades a #3 database without changing durable r
         subjectId: 'one',
         data: { id: 'one' },
       });
-      jobs.enqueue(tx, {
-        type: 'fixture',
-        key: 'fixture:one',
-        payload: { id: 'one' },
-      });
+      // Seed the old format without instantiating the current queue schema.
+      tx.db.run(sql`
+        INSERT INTO jobs (type, key, payload, state, priority_class, base_priority,
+          run_after, first_triggered_at, max_wait_until, last_trigger_seq,
+          not_before, created_at, updated_at, execution_mode)
+        VALUES ('fixture', 'fixture:one', '{"id":"one"}', 'pending', 'normal',
+          0, 623, 123, 623, 1, 0, 123, 123, 'handler')
+      `);
+      tx.db.run(sql`UPDATE meta SET job_trigger_seq = 1 WHERE id = 1`);
     });
     const before = jobSnapshot(db);
     const log = db.changeLog.readAfter(0, 10);

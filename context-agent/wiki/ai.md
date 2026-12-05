@@ -68,3 +68,31 @@
   readiness but does not itself authenticate to a provider.
 - See [provider evidence](../decisions/ai-provider-evidence.md) for the
   capability precedence, error classification, and strict-schema fallback.
+
+## Runtime inference health and spending
+
+- Discovery checks remain configuration evidence. Successful models-list reads never clear
+  runtime pauses. Endpoint, route and readiness GETs project only the safe committed
+  health fields; diagnostics stay in private usage and worker logs. Catalog GETs can
+  start background Keychain presence reconciliation but do not await it.
+- `ai_endpoint_runtime` records a binding and generation, the failed operation, a
+  persisted due time, a carried delay, and small rejection streaks. The writer rechecks
+  health before pacing and at admission. The same destination slot stays occupied through
+  usage settlement and pause/probe scheduling. A dispatched sibling cannot clear a
+  pause. Only a usable, current inference probe can wake the endpoint dependency.
+- `ai_input_budgets` stores opaque basis digests and a two-reservation ceiling. The
+  digest combines the canonical logical key, revision, request and recipe fingerprint;
+  live and bulk attention use the same logical key. Lease loss preserves possible
+  charges. Request stops and stop evidence are independent of the paid count. A
+  successful probe may clear the current streak and authorize a limited rerun of its
+  triggering ambiguous basis; generic endpoint recovery does not reset other stops.
+- Usage records type, status, safe structured code, retry floor, invalid stop reason,
+  effective output ceiling and reasoning tokens when known. Reasoning is part of output.
+  Probes have their own usage kind. OpenAI-compatible grouping defaults to 4,096 total
+  completion tokens and preserves explicit profile caps. Stop evidence takes precedence
+  over JSON validation, and truncation and refusal never use the structured repair.
+- The versioned dead-work audit classifies existing dead rows in batches of 100. It
+  doesn't execute saved payloads. The same-key historical billing gate is intentionally
+  conservative: an old charge cannot establish a fresh budget for that key/revision.
+  Automatic re-drive of mixed legacy model cases with proven replay-safe inputs still
+  needs direct producer integration.

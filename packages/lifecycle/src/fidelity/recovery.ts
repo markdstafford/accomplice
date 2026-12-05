@@ -190,7 +190,7 @@ export class Recovery {
           this.jobs.isCurrentAttempt(db, job.job) &&
           recordOf(db, row)?.materialVersion === version;
         if (!job.read((db) => slackAccessOpen(db, row.sourceId)))
-          return blocked(sourceHold(row.sourceId));
+          return blocked('slack-live-session:' + row.sourceId);
         const guards = {
           accessIntact,
           notSuperseded: () => true,
@@ -225,7 +225,7 @@ export class Recovery {
           result.status === 'held' ||
           !job.read((db) => slackAccessOpen(db, row.sourceId))
         )
-          return blocked(sourceHold(row.sourceId));
+          return blocked('slack-live-session:' + row.sourceId);
         const observed = exactResult(result, row);
         const publication = job.commitIfCurrent(guards, (tx) => {
           const record = recordOf(tx.db, row);

@@ -87,6 +87,22 @@ export const aiEndpoint = destination.extend({
   version,
   check: endpointCheck,
 });
+export const aiRuntime = z.strictObject({
+  state: z.enum(['paused', 'checking']),
+  failureClass: z.enum([
+    'quota',
+    'unauthorized',
+    'rate-limited',
+    'server-error',
+    'network',
+    'provider-rejected',
+  ]),
+  sinceMs: time,
+  nextCheckAtMs: time.nullable(),
+});
+export const aiEndpointRead = aiEndpoint.extend({
+  runtime: aiRuntime.nullable(),
+});
 export const aiEndpointTest = z.strictObject({
   endpointId: id,
   checkedAt: time,
@@ -186,6 +202,20 @@ export const aiRoute = aiReadiness.extend({
   profileId: id,
   revisionId: id,
   version,
+});
+export const aiReadinessRead = aiReadiness.extend({
+  runtime: aiRuntime.nullable(),
+});
+export const aiRouteRead = aiRoute.extend({
+  runtime: aiRuntime.nullable(),
+  outputWarning: z
+    .strictObject({
+      limit: version,
+      needed: version,
+      reasoningCounts: z.boolean(),
+      truncatedCalls: time,
+    })
+    .nullable(),
 });
 export const aiProfile = z.strictObject({
   id,

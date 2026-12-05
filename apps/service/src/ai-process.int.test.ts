@@ -165,7 +165,12 @@ async function launch(
       }),
     state: (command: object = {}) =>
       send<{
-        calls: { host: string; path: string; model: string | null }[];
+        calls: {
+          host: string;
+          path: string;
+          model: string | null;
+          outputLimit: number | null;
+        }[];
         safe: boolean;
         secretReads: number;
         presenceChecks: number;
@@ -491,7 +496,7 @@ test('withdrawn pin gets a same-key successor on the replacement destination wit
   await server.state({ mode: 'fail-once' });
   const credential = await connect(client, providerKey);
   await vi.waitFor(
-    () => expect(job()).toMatchObject({ state: 'pending', attempts: 1 }),
+    () => expect(job()).toMatchObject({ state: 'blocked', attempts: 0 }),
     { timeout: 4000 },
   );
   const pinned = db((sql) =>
@@ -500,6 +505,7 @@ test('withdrawn pin gets a same-key successor on the replacement destination wit
       .get(),
   );
   expect(pinned).toBeDefined();
+  await server.state({ mode: 'ok' });
   const endpoint = (await client.listAiEndpoints({})).items[0]!;
   await client.updateAiEndpoint({
     params: { id: endpoint.id },
@@ -512,7 +518,6 @@ test('withdrawn pin gets a same-key successor on the replacement destination wit
     },
   });
   const current = (await client.listAiRoutes({})).items[0]!;
-  await server.state({ mode: 'ok' });
   await vi.waitFor(
     () => expect(job()).toMatchObject({ state: 'done', attempts: 1 }),
     { timeout: 7500 },
@@ -829,7 +834,7 @@ test('endpoint and route writes reject invalid configuration and seed replay pre
     (await restarted.client.listAiRoutes({})).items.find(
       (route) => route.task === 'attention',
     ),
-  ).toEqual(changed);
+  ).toEqual({ ...changed, runtime: null, outputWarning: null });
   expect(
     (await history(restarted.client, 'stronger')).items.map((row) => row.id),
   ).toEqual([profile.current.id, 'stronger:1']);
@@ -918,7 +923,7 @@ test('a route edit keeps a retry pinned to its original revision', async () => {
   await server.state({ mode: 'fail-once' });
   await connect(client, providerKey);
   await vi.waitFor(
-    () => expect(job()).toMatchObject({ state: 'pending', attempts: 1 }),
+    () => expect(job()).toMatchObject({ state: 'blocked', attempts: 0 }),
     { timeout: 4000 },
   );
   const revision = (await client.listAiRoutes({})).items[0]!.revisionId;
@@ -929,14 +934,14 @@ test('a route edit keeps a retry pinned to its original revision', async () => {
   expect(updated.revisionId).not.toBe(revision);
   await server.state({ mode: 'ok' });
   await vi.waitFor(
-    () => expect(job()).toMatchObject({ state: 'done', attempts: 2 }),
-    { timeout: 7000 },
+    () => expect(job()).toMatchObject({ state: 'done', attempts: 1 }),
+    { timeout: 18_000 },
   );
   expect(
     (await server.state()).calls
       .filter((call) => call.model)
       .map((call) => call.model),
-  ).toEqual(['claude-haiku-4-5-20251001', 'claude-haiku-4-5-20251001']);
+  ).toEqual(Array(3).fill('claude-haiku-4-5-20251001'));
   const actual = db((sql) =>
     sql.prepare('SELECT provenance FROM fixture_ai_results').pluck().get(),
   ) as string;
@@ -947,7 +952,7 @@ test('a route edit keeps a retry pinned to its original revision', async () => {
     ),
   ).toBe(1);
   await server.stop();
-}, 15_000);
+}, 25_000);
 
 test('a withdrawn retry survives a parked successor and restart before replacement setup', async () => {
   let server = await launch('seed-ai');
@@ -955,7 +960,7 @@ test('a withdrawn retry survives a parked successor and restart before replaceme
   await server.state({ mode: 'fail-once' });
   const credential = await connect(server.client, providerKey);
   await vi.waitFor(
-    () => expect(job()).toMatchObject({ state: 'pending', attempts: 1 }),
+    () => expect(job()).toMatchObject({ state: 'blocked', attempts: 0 }),
     { timeout: 4000 },
   );
   await server.client.updateAiEndpoint({
@@ -1005,9 +1010,9 @@ test('a withdrawn retry survives a parked successor and restart before replaceme
   await server.stop();
 }, 15_000);
 
-test('compatible loopback cannot publish after repair exhaustion, and ordinary safe retry retains its pin', async () => {
-  const server = await launch('seed-ai'),
-    { client } = server;
+test('compatible loopback does not spend beyond two invalid outputs across restart', async () => {
+  let server = await launch('seed-ai');
+  const { client } = server;
   await server.state({ mode: 'invalid' });
   const endpoint = await client.createAiEndpoint({
     body: {
@@ -1018,7 +1023,7 @@ test('compatible loopback cannot publish after repair exhaustion, and ordinary s
       allowInsecureLoopback: true,
     },
   });
-  const profile = await client.updateAiProfile({
+  await client.updateAiProfile({
     params: { id: 'fast' },
     body: {
       name: 'Local fast',
@@ -1030,7 +1035,7 @@ test('compatible loopback cannot publish after repair exhaustion, and ordinary s
     },
   });
   await vi.waitFor(
-    () => expect(job()).toMatchObject({ state: 'pending', attempts: 1 }),
+    () => expect(job()).toMatchObject({ state: 'blocked', attempts: 0 }),
     { timeout: 4000 },
   );
   expect(
@@ -1046,37 +1051,22 @@ test('compatible loopback cannot publish after repair exhaustion, and ordinary s
         .all(),
     ),
   ).toEqual(['invalid-output', 'invalid-output']);
-  await server.state({ mode: 'invalid-once' });
-  await vi.waitFor(
-    () => expect(job()).toMatchObject({ state: 'done', attempts: 2 }),
-    { timeout: 6500 },
-  );
   expect(
-    (await server.state()).calls.filter((call) =>
-      call.path.endsWith('/chat/completions'),
-    ),
-  ).toHaveLength(4);
-  expect(
-    db((db) =>
-      db
-        .prepare('SELECT outcome FROM ai_usage ORDER BY started_at_ms')
-        .pluck()
-        .all(),
-    ),
-  ).toEqual(['invalid-output', 'invalid-output', 'invalid-output', 'success']);
-  const value = db((db) =>
-    db.prepare('SELECT provenance FROM fixture_ai_results').pluck().get(),
-  ) as string;
-  expect(JSON.parse(value)).toMatchObject({
-    revisionId: profile.current.id,
-    protocol: 'openai-compatible',
-  });
+    (await server.state()).calls
+      .filter((call) => call.path.endsWith('/chat/completions'))
+      .map((call) => call.outputLimit),
+  ).toEqual([4096, 4096]);
   expect((await usage(client)).items[0]).toMatchObject({
-    calls: 4,
-    reported: [{ currency: 'EUR', amount: 520 }],
+    calls: 2,
+    reported: [{ currency: 'EUR', amount: 260 }],
     estimated: [],
     unknownCost: 0,
   });
+  await server.stop();
+  server = await launch('resume-ai');
+  expect(job()).toMatchObject({ state: 'blocked', attempts: 0 });
+  expect((await server.state()).calls.filter(({ model }) => model)).toEqual([]);
+  expect((await usage(server.client)).items[0]?.calls).toBe(2);
   await server.stop();
 }, 15_000);
 
@@ -1084,14 +1074,14 @@ test.each([
   ['prompt-too-long', 'ready', null],
   ['unknown-model', 'invalid', 'model-unavailable'],
 ] as const)(
-  'a provider 400 (%s) fails the attempt; only explicit model rejection invalidates readiness',
+  'a provider 400 (%s) parks without spending an attempt; only explicit model rejection invalidates readiness',
   async (mode, status, reason) => {
     const server = await launch('seed-ai');
     await chooseModels(server.client);
     await server.state({ mode });
     await connect(server.client, providerKey);
     await vi.waitFor(
-      () => expect(job()).toMatchObject({ state: 'pending', attempts: 1 }),
+      () => expect(job()).toMatchObject({ state: 'blocked', attempts: 0 }),
       { timeout: 4000 },
     );
     const routes = (await server.client.listAiRoutes({})).items;
@@ -1110,13 +1100,15 @@ test.each([
         db.prepare('SELECT COUNT(*) FROM fixture_ai_results').pluck().get(),
       ),
     ).toBe(0);
-    if (mode === 'prompt-too-long') {
-      await server.state({ mode: 'ok' });
-      await vi.waitFor(
-        () => expect(job()).toMatchObject({ state: 'done', attempts: 2 }),
-        { timeout: 6500 },
-      );
-    }
+    expect(
+      routes.find((row) => row.task === 'grouping-judge')?.runtime,
+    ).toBeNull();
+    expect(job()).toMatchObject({
+      blocked_reason:
+        mode === 'prompt-too-long'
+          ? expect.stringMatching(/^ai-failed-input:/)
+          : 'needs-setup:route:grouping-judge',
+    });
     await server.stop();
   },
   15_000,
@@ -1143,23 +1135,34 @@ test('AI GETs check presence without reading credentials and isolate a Keychain 
     status: 'ready',
   });
   await server.state({ failPresenceFor: active.id });
+  await vi.waitFor(
+    async () => {
+      const failed = await readSettings();
+      expect(failed.routes.items[0]).toMatchObject({
+        status: 'invalid',
+        reason: 'credential-unavailable',
+      });
+      expect(
+        failed.credentials.items.find((row) => row.id === active.id),
+      ).toMatchObject({ keyPresent: false, check: { status: 'invalid' } });
+    },
+    { timeout: 4000 },
+  );
   const failed = await readSettings();
-  expect(failed.routes.items[0]).toMatchObject({
-    status: 'invalid',
-    reason: 'credential-unavailable',
-  });
-  expect(
-    failed.credentials.items.find((row) => row.id === active.id),
-  ).toMatchObject({ keyPresent: false, check: { status: 'invalid' } });
   expect(
     failed.credentials.items.find((row) => row.id === spare.id),
   ).toMatchObject({ keyPresent: true, check: { status: 'unchecked' } });
   await server.state({ failPresenceFor: null });
-  const restored = await readSettings();
-  expect(restored.routes.items[0]).toMatchObject({ status: 'ready' });
-  expect(
-    restored.credentials.items.find((row) => row.id === active.id),
-  ).toMatchObject({ keyPresent: true });
+  await vi.waitFor(
+    async () => {
+      const restored = await readSettings();
+      expect(restored.routes.items[0]).toMatchObject({ status: 'ready' });
+      expect(
+        restored.credentials.items.find((row) => row.id === active.id),
+      ).toMatchObject({ keyPresent: true });
+    },
+    { timeout: 4000 },
+  );
   const after = await server.state();
   expect(after.secretReads).toBe(before.secretReads);
   expect(after.presenceChecks).toBeGreaterThan(before.presenceChecks);
@@ -1217,3 +1220,150 @@ test('two profile edits preserve all three immutable revisions and their origina
   ]);
   await server.stop();
 }, 15_000);
+
+test('the emitted writer keeps inference quota paused after a successful configuration check and across restart', async () => {
+  let server = await launch('seed-ai');
+  await chooseModels(server.client);
+  await server.state({ mode: 'quota' });
+  await connect(server.client, providerKey);
+  await vi.waitFor(
+    () =>
+      expect(job()).toMatchObject({
+        state: 'blocked',
+        attempts: 0,
+        blocked_reason: 'ai-endpoint-paused:anthropic-default',
+      }),
+    { timeout: 4000 },
+  );
+  const endpoint = (await server.client.listAiEndpoints({})).items[0]!;
+  expect(endpoint).toMatchObject({
+    check: { status: 'valid' },
+    runtime: {
+      state: 'paused',
+      failureClass: 'quota',
+      nextCheckAtMs: expect.any(Number),
+    },
+  });
+  expect(
+    (await server.client.testAiEndpoint({ params: { id: endpoint.id } }))
+      .connection.status,
+  ).toBe('valid');
+  expect((await server.client.listAiEndpoints({})).items[0]?.runtime).toEqual(
+    endpoint.runtime,
+  );
+  expect(
+    (await server.state()).calls.filter(({ model }) => model),
+  ).toHaveLength(1);
+  await server.stop();
+  server = await launch('resume-ai');
+  expect((await server.client.listAiEndpoints({})).items[0]?.runtime).toEqual(
+    endpoint.runtime,
+  );
+  await vi.waitFor(
+    () => expect(job()).toMatchObject({ state: 'done', attempts: 1 }),
+    { timeout: 18_000, interval: 100 },
+  );
+  expect(
+    (await server.client.listAiEndpoints({})).items[0]?.runtime,
+  ).toBeNull();
+  expect(
+    db((db) =>
+      db
+        .prepare(
+          'SELECT attempt_kind, outcome, failure_class, http_status FROM ai_usage ORDER BY started_at_ms',
+        )
+        .all(),
+    ),
+  ).toEqual([
+    {
+      attempt_kind: 'job',
+      outcome: 'failed',
+      failure_class: 'quota',
+      http_status: 402,
+    },
+    {
+      attempt_kind: 'probe',
+      outcome: 'success',
+      failure_class: null,
+      http_status: null,
+    },
+    {
+      attempt_kind: 'job',
+      outcome: 'success',
+      failure_class: null,
+      http_status: null,
+    },
+  ]);
+  await server.stop();
+}, 26_000);
+
+test.each([undefined, 1000])(
+  'the emitted grouping job bills once for a length stop with profile ceiling %s',
+  async (cap) => {
+    const server = await launch('seed-ai');
+    await server.state({ mode: 'length-always' });
+    const endpoint = await server.client.createAiEndpoint({
+      body: {
+        name: 'Synthetic local gateway',
+        protocol: 'openai-compatible',
+        baseAddress: 'http://127.0.0.1:7777/v1',
+        credentialId: null,
+        allowInsecureLoopback: true,
+      },
+    });
+    await server.client.updateAiProfile({
+      params: { id: 'fast' },
+      body: {
+        name: 'Synthetic language model',
+        kind: 'language',
+        model: 'fixture-chat',
+        settings: cap === undefined ? {} : { maxOutputTokens: cap },
+        expectedRevisionId: 'fast:1',
+        target: { kind: 'remote', endpointId: endpoint.id },
+      },
+    });
+    await vi.waitFor(
+      () =>
+        expect(job()).toMatchObject({
+          state: 'blocked',
+          attempts: 0,
+          blocked_reason: expect.stringMatching(/^ai-failed-input:/),
+        }),
+      { timeout: 4000 },
+    );
+    const calls = (await server.state()).calls.filter(({ model }) => model);
+    expect(calls.map(({ outputLimit }) => outputLimit)).toEqual([cap ?? 4096]);
+    expect(
+      db((db) =>
+        db
+          .prepare(
+            'SELECT invalid_output_reason, effective_output_limit, reasoning_output_tokens, output_tokens, amount_millionths FROM ai_usage',
+          )
+          .all(),
+      ),
+    ).toEqual([
+      {
+        invalid_output_reason: 'truncated',
+        effective_output_limit: cap ?? 4096,
+        reasoning_output_tokens: 3,
+        output_tokens: 4,
+        amount_millionths: 130,
+      },
+    ]);
+    const route = (await server.client.listAiRoutes({})).items.find(
+      ({ task }) => task === 'grouping-judge',
+    );
+    expect(route?.outputWarning).toEqual(
+      cap === undefined
+        ? null
+        : {
+            limit: 1000,
+            needed: 4096,
+            reasoningCounts: true,
+            truncatedCalls: 1,
+          },
+    );
+    await server.stop();
+  },
+  15_000,
+);

@@ -140,6 +140,13 @@ export function externalClock(db: ReadDatabase, ref: string): Material {
     }
   );
 }
+export function materialSourceHeld(
+  db: ReadDatabase,
+  sourceId: string,
+): boolean {
+  return materialGate(db, sourceId)?.held ?? false;
+}
+
 export function materialGate(db: ReadDatabase, sourceId: string | null) {
   if (sourceId === null) return;
   return db

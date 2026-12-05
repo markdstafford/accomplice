@@ -1135,7 +1135,7 @@ test('recovery interrupted by a gate hold parks without changing its ledger and 
     expect(recoveryJob()).toEqual({
       state: 'blocked',
       attempts: 0,
-      blocked_reason: 'lifecycle-source-held:' + sourceId,
+      blocked_reason: 'slack-live-session:' + sourceId,
     });
     expect(ledger()).toEqual(before);
     await vi.advanceTimersByTimeAsync(60_000);

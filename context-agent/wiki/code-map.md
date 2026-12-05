@@ -462,6 +462,14 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 
 ## AI configuration and Settings
 
+- `apps/service/src/ai-runtime.ts` owns writer-side pauses, input budgets and
+  `ai.endpoint.probe`. `ai-recover-dead.ts` owns the private versioned audit,
+  conservative upgrade spending gate and bounded AI retention.
+- `packages/ai/src/outcomes.ts` defines the closed diagnostic fields; the adapter
+  transport sanitizes codes and captures stop evidence before the broker crosses IPC.
+- `apps/service/src/live/transport.ts` returns a typed catch-up response for
+  Browse until a safe snapshot exists. Refresh can promote a short ordered prefix
+  during import; the legacy whole-prefix eligibility rebuild is still in `visibility/replay.ts`.
 - `packages/ai/src/tasks.ts` and `defaults.ts` own the task catalog and seed
   parity. `schema.ts` is re-exported under the migration glob; additive
   migration 0006 installs immutable revisions, private credential references,

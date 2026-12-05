@@ -38,6 +38,8 @@ export type BoundRead =
         { kind: 'rate-limited' } | { kind: 'credential' }
       >;
     };
+export const transientSlackDelayMs = (failures: number) =>
+  Math.min(300_000, 15_000 * 2 ** Math.min(5, failures));
 export type Call = <T>(
   key: string,
   run: (signal: AbortSignal) => T | PromiseLike<T>,

@@ -374,6 +374,7 @@ export class Attention {
     if (!force && this.jobs.hasObligation(tx, request.key)) return;
     const binding = currentConversationBinding(tx.db);
     const owner = binding && rowState(tx.db, binding.viewer, address);
+    if (force && owner) this.jobs.wakeChangedModelInput(tx, request.key);
     this.jobs.enqueue(
       tx,
       !owner || !binding
@@ -1156,6 +1157,7 @@ export class Attention {
       }
     };
     const guards: Guards = {
+      inputFingerprint: capturedFingerprint,
       dispatchBlock: dispatchFor(binding),
       accessIntact: (db) => {
         const live = currentConversationBinding(db);

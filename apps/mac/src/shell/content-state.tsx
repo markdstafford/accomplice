@@ -66,6 +66,8 @@ export function contentState(state: ConnectionState, view: ViewPresentation) {
         state.guidance ??
         'No items are shown while the service is unavailable.',
     } as const;
+  if (state.healthy && view.status === 'catching-up')
+    return { kind: 'loading', message: 'Still catching up…' } as const;
   if (state.phase !== 'ready' || !state.healthy || view.status === 'held')
     return {
       kind: 'loading',

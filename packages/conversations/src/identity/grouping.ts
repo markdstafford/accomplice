@@ -80,7 +80,14 @@ export function reviseEdge(
     id: randomUUID(),
     left: join.left,
     right: join.right,
-    proof: admitProof(tx, properties, viewer, [join.proof], join.disclose),
+    proof: admitProof(
+      tx,
+      properties,
+      viewer,
+      [join.proof],
+      join.disclose,
+      true,
+    ),
   };
   if (!edge && !closed.length) return;
   const ids = [
@@ -245,7 +252,7 @@ export function applyModelCut(
     [...all].some((id) => !current.before.has(id))
   )
     throw new InvalidConversationOperation();
-  const admitted = admitProof(tx, properties, viewer, [proof]);
+  const admitted = admitProof(tx, properties, viewer, [proof], undefined, true);
   const id = cutId;
   const cut = { id, cohort: reviewed, proof: admitted } satisfies ModelCut;
   const placement = new Map(

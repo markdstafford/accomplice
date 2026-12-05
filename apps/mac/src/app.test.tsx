@@ -1290,6 +1290,13 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
   let statusUnavailable = false;
   const identities: string[] = [];
   const key = 'ui-test-provider-key-2e9714ed';
+  let paused = false;
+  const runtime = {
+    state: 'paused',
+    failureClass: 'quota',
+    sinceMs: 1_000,
+    nextCheckAtMs: 16_000,
+  } as const;
   service.fetch = async (input, init = {}) => {
     const path = new URL(String(input)).pathname;
     if (!path.startsWith('/v1/ai/')) return baseFetch(input, init);
@@ -1308,6 +1315,16 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
             profileId: 'fast',
             revisionId: 'fast:1',
             version: 1,
+            runtime: paused && task === 'grouping-judge' ? runtime : null,
+            outputWarning:
+              paused && task === 'grouping-judge'
+                ? {
+                    limit: 1000,
+                    needed: 4096,
+                    reasoningCounts: true,
+                    truncatedCalls: 3,
+                  }
+                : null,
             status: ready ? 'ready' : 'needs-setup',
             reason: ready ? null : 'missing-credential',
           })),
@@ -1316,6 +1333,8 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
             profileId: 'local',
             revisionId: 'local:1',
             version: 1,
+            runtime: null,
+            outputWarning: null,
             status: 'invalid',
             reason: 'runtime-unavailable',
           },
@@ -1327,7 +1346,10 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
     }
     if (path === '/v1/ai/profiles')
       return json({ items: [language, embedding, anotherSpace] });
-    if (path === '/v1/ai/endpoints') return json({ items: [endpoint] });
+    if (path === '/v1/ai/endpoints')
+      return json({
+        items: [{ ...endpoint, runtime: paused ? runtime : null }],
+      });
     if (
       path === '/v1/ai/endpoints/anthropic-default/test' &&
       init.method === 'POST'
@@ -1453,6 +1475,21 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
       .querySelector('[aria-label="Local model download"]')
       ?.hasAttribute('value'),
   ).toBe(false);
+  paused = true;
+  await tick(1050);
+  expect(document.body.textContent).toContain('Model work paused');
+  expect(document.body.textContent).toContain(
+    'spend limit and available quota',
+  );
+  expect(document.body.textContent).toContain(
+    'Output limit 1,000 is below the 4,096',
+  );
+  expect(document.body.textContent).toContain(
+    'Truncated calls since this revision was saved: 3',
+  );
+  paused = false;
+  await tick(1050);
+  expect(document.body.textContent).not.toContain('Model work paused');
   statusUnavailable = true;
   await tick(5050);
   expect(statusRequests).toBeGreaterThan(1);
@@ -1487,7 +1524,7 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
   await press('ArrowRight', button('Profiles'));
   await act(() => button('Anthropic').click());
   await act(async () => {
-    button('Test saved endpoint').click();
+    button('Check configuration').click();
     await vi.advanceTimersByTimeAsync(25);
   });
   expect(document.body.textContent).toContain(
@@ -1739,7 +1776,7 @@ test.each(['first run', 'Settings'])(
     await tick();
     await click('Endpoints and credentials');
     await click('Anthropic');
-    await click('Test saved endpoint');
+    await click('Check configuration');
     expect(waitForSave).toHaveBeenCalledExactlyOnceWith('test-endpoint');
     expect(host.textContent).toContain('Saving AI settings…');
     await act(async () => failed.resolve(false));
@@ -1747,9 +1784,9 @@ test.each(['first run', 'Settings'])(
       'Could not save AI settings. Check the configuration and try again.',
     );
     expect(button('Continue')).toBeUndefined();
-    expect(button('Test saved endpoint').disabled).toBe(false);
+    expect(button('Check configuration').disabled).toBe(false);
 
-    await click('Test saved endpoint');
+    await click('Check configuration');
     expect(waitForSave).toHaveBeenCalledTimes(2);
     await act(async () => succeeded.resolve(true));
     await tick();

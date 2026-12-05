@@ -33,6 +33,7 @@ export type {
 export {
   PropertyAccessError,
   materialEvidenceCurrent,
+  materialSourceHeld,
   captureExternal as readMaterialEvidence,
 } from './evidence.js';
 export type {

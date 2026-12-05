@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { and, eq, isNull, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import type { TopicBasis } from '@accomplice/contract';
+import { conversationProjectionHold } from '@accomplice/conversations';
 import type {
   AuthorLookup,
   ConversationScope,
@@ -21,7 +22,7 @@ import type {
   Properties,
 } from '@accomplice/properties';
 import {
-  slackAccessOpen,
+  slackModelOpen,
   type RecordProjectionChange,
 } from '@accomplice/sources';
 import type {
@@ -105,7 +106,11 @@ const ready = {
   inputsUnchanged: () => true,
 };
 const opaque = z.string().max(128);
-const rowJob = z.strictObject({ viewer: opaque, address: opaque });
+const rowJob = z.strictObject({
+  viewer: opaque,
+  address: opaque,
+  fingerprint: z.string().max(64).optional(),
+});
 const scanJob = z.strictObject({
   viewer: opaque,
   after: opaque,
@@ -215,10 +220,20 @@ export class Topics implements ConversationProjectionObserver {
       retry,
       onLeaseExpired: 'reclaim',
       handler: (job, { viewer, after, unevaluated = false }) => {
+        const waiting = this.database.transaction((tx) => {
+          const live = binding(tx.db);
+          return (
+            viewer === this.viewer &&
+            this.#hasTopics(tx.db) &&
+            !!live &&
+            !this.options.prepare(tx, live.viewer)
+          );
+        });
+        if (waiting) return blocked(conversationProjectionHold);
         job.commitIfCurrent(ready, (tx) => {
           if (viewer !== this.viewer || !this.#hasTopics(tx.db)) return;
           const live = binding(tx.db);
-          if (!live || !this.options.prepare(tx, live.viewer)) return;
+          if (!live) return;
           const page = rowPage(
             tx.db,
             live,
@@ -337,7 +352,7 @@ export class Topics implements ConversationProjectionObserver {
       this.membership.publish(tx, this.viewer, address, live);
       this.vectors?.rowChanged(tx, address, retired.has(address));
       if (live && !retired.has(address) && !deferRefresh)
-        this.jobs.enqueue(tx, obligations.row(this.viewer, address));
+        this.#enqueueIfDue(tx, live, address);
     }
     if (deferRefresh && (changed.size || reshaped.size)) this.#scan(tx, true);
   }
@@ -968,8 +983,14 @@ export class Topics implements ConversationProjectionObserver {
     roster?: Topic[],
   ) {
     const next = this.#evaluation(tx.db, live, address, roster);
-    if (next && !this.#wasEvaluated(tx.db, address, next))
-      this.jobs.enqueue(tx, obligations.row(this.viewer, address));
+    if (next && !this.#wasEvaluated(tx.db, address, next)) {
+      const request = obligations.row(this.viewer, address);
+      this.jobs.enqueue(tx, {
+        ...request,
+        wakeOnInputChange: true,
+        payload: { ...request.payload, fingerprint: next.fingerprint },
+      });
+    }
   }
 
   async #judge(job: JobContext, data: z.infer<typeof rowJob>) {
@@ -994,8 +1015,9 @@ export class Topics implements ConversationProjectionObserver {
       return;
     }
     const guards = {
+      inputFingerprint: snapshot.fingerprint,
       dispatchBlock: (db: ReadDatabase) =>
-        slackAccessOpen(db, snapshot.live.sourceId)
+        slackModelOpen(db, snapshot.live.sourceId)
           ? undefined
           : held(snapshot.live.sourceId),
       accessIntact: (db: ReadDatabase) => {

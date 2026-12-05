@@ -11,10 +11,13 @@ export type LiveSocket = {
   coveragePoint(): { wall: number; mono: number };
 };
 export type SocketCallbacks = {
-  hello(): void;
+  hello(point?: { wall: number; mono: number }): void;
   delivery(delivery: Delivery): void;
   refresh(): void;
-  closed(): void;
+  closed(loss?: {
+    cause: 'socket-loss' | 'clock-discontinuity';
+    since: number;
+  }): void;
   credential(issue: AccessIssue): void;
   delayed(until: number | null): void;
   ackFailed?(): void;
@@ -121,31 +124,57 @@ export function createLiveSocket(
     const socket = connect(url);
     let trusted = false;
     let closed = false;
-    let last = performance.now();
     let point = { wall: Date.now(), mono: monotonicMilliseconds() };
-    const observed = () => {
-      last = performance.now();
-      point = { wall: Date.now(), mono: monotonicMilliseconds() };
+    let observedAt = point;
+    const breakInObservation = (now: typeof point) => {
+      const wall = now.wall - observedAt.wall;
+      const mono = now.mono - observedAt.mono;
+      return (
+        wall < 0 ||
+        mono < 0 ||
+        Math.abs(wall - mono) > 1000 ||
+        Math.max(wall, mono) > 20_000
+      );
     };
-    function close() {
+    const clock = () => ({ wall: Date.now(), mono: monotonicMilliseconds() });
+    const observed = () => {
+      if (closed) return;
+      const now = clock();
+      if (trusted && breakInObservation(now)) {
+        close('clock-discontinuity');
+        return;
+      }
+      observedAt = now;
+      if (trusted) point = now;
+    };
+    function close(
+      cause: 'socket-loss' | 'clock-discontinuity' = 'socket-loss',
+    ) {
       if (closed) return;
       closed = true;
       clearInterval(timer);
-      stop.removeEventListener('abort', close);
+      stop.removeEventListener('abort', stopSocket);
       socket.terminate();
-      callbacks.closed();
+      callbacks.closed({ cause, since: point.wall });
     }
+    const stopSocket = () => close();
     const timer = setInterval(() => {
-      if (performance.now() - last > (trusted ? 30_000 : 10_000)) close();
-      else if (trusted && socket.readyState === WebSocket.OPEN) socket.ping();
+      const now = clock();
+      if (trusted && breakInObservation(now)) close('clock-discontinuity');
+      else if (now.mono - point.mono > (trusted ? 30_000 : 10_000)) close();
+      else {
+        observedAt = now;
+        if (trusted && socket.readyState === WebSocket.OPEN) socket.ping();
+      }
     }, 5_000);
     timer.unref();
-    socket.on('error', close);
-    socket.once('close', close);
+    socket.on('error', stopSocket);
+    socket.once('close', stopSocket);
     socket.on('pong', observed);
     socket.on('message', (data, binary) => {
       if (closed) return;
-      observed();
+      if (trusted) observed();
+      if (closed) return;
       try {
         const bytes = Array.isArray(data)
           ? Buffer.concat(data)
@@ -167,7 +196,8 @@ export function createLiveSocket(
             return;
           }
           trusted = true;
-          callbacks.hello();
+          point = observedAt = clock();
+          callbacks.hello(point);
         } else if (message.type === 'disconnect') {
           if (
             message.reason === 'warning' ||
@@ -182,9 +212,9 @@ export function createLiveSocket(
         close();
       }
     });
-    stop.addEventListener('abort', close, { once: true });
+    stop.addEventListener('abort', stopSocket, { once: true });
     return {
-      close,
+      close: stopSocket,
       coveragePoint: () => point,
       ack(envelopeId) {
         if (closed || !trusted || socket.readyState !== WebSocket.OPEN) return;

@@ -56,6 +56,7 @@ export const ordinaryError = z.strictObject({
     'payload_too_large',
     'unknown_namespace',
     'storage_unavailable',
+    'view_catching_up',
     'internal_error',
     'idempotency_key_reused',
     'idempotency_in_progress',

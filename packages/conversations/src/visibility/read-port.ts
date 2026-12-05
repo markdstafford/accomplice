@@ -2,7 +2,7 @@ import { and, desc, eq, gt, isNull } from 'drizzle-orm';
 import {
   placeMaterial,
   readSlackSource,
-  slackAccessOpen,
+  slackModelOpen,
   slackHistoryRuns,
   sourceMessages,
   sourcePlaces,
@@ -25,6 +25,7 @@ export interface ConversationBinding {
   sourceId: string;
   dispatchAllowed(db: ReadDatabase): boolean;
 }
+export const conversationProjectionHold = 'conversation-projection';
 
 export function currentConversationBinding(
   db: ReadDatabase,
@@ -35,7 +36,7 @@ export function currentConversationBinding(
   return {
     viewer: source.identity.slackUserId,
     sourceId,
-    dispatchAllowed: (db) => slackAccessOpen(db, sourceId),
+    dispatchAllowed: (db) => slackModelOpen(db, sourceId),
   };
 }
 export function currentConversationHistoryImport(db: ReadDatabase): boolean {

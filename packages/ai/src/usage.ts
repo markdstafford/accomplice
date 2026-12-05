@@ -3,6 +3,7 @@ import type { AiReader, AiWriter, Revision } from './configuration.js';
 import { aiProfileRevisions, aiUsage } from './schema.js';
 import { cost, emptyTokens, type Charge, type Tokens } from './rates.js';
 import type { Task } from './tasks.js';
+import type { FailureDiagnostics, OutputDiagnostics } from './outcomes.js';
 
 export type UsageQuery = {
   from: string;
@@ -16,7 +17,7 @@ export type UsageCall = {
   revision: Revision;
 } & (
   | { attemptKind?: 'job'; jobId: number }
-  | { attemptKind: 'maintenance'; jobId: null }
+  | { attemptKind: 'maintenance' | 'probe'; jobId: null }
 );
 
 export function startCall(db: AiWriter, call: UsageCall, startedAtMs: number) {
@@ -39,11 +40,15 @@ export function finishCall(
   outcome: 'success' | 'invalid-output' | 'failed',
   tokens: Tokens = emptyTokens,
   reported?: Charge,
+  diagnostics?: Partial<FailureDiagnostics & OutputDiagnostics> & {
+    failureDetail?: 'repeat-after-healthy-probe';
+  },
 ) {
   db.update(aiUsage)
     .set({
       finishedAtMs,
       outcome,
+      ...diagnostics,
       ...tokens,
       ...cost(call.revision.target, call.revision.model, tokens, reported),
     })

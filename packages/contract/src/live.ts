@@ -27,6 +27,7 @@ export const viewSnapshot = z.object({
   items: z.array(viewRow),
   count: z.int().nonnegative(),
   marker,
+  catchingUp: z.boolean().optional(),
   directory: viewDirectory.optional(),
   groups: z.array(viewGroup).optional(),
 });

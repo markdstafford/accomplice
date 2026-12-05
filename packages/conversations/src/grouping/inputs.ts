@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { and, asc, eq, gt, inArray } from 'drizzle-orm';
 import {
-  canReadPlace,
+  canReadCommittedPlace,
   readSlackSource,
-  slackAccessOpen,
+  slackModelOpen,
   sourceMessages,
   sourcePlaces,
   sourceReferences,
@@ -36,7 +36,7 @@ export const viewerOf = (db: ReadDatabase) => {
   const source = readSlackSource(db);
   return source?.status === 'connected' &&
     !source.health.accessIssue &&
-    slackAccessOpen(db, source.id)
+    slackModelOpen(db, source.id)
     ? source.identity.slackUserId
     : undefined;
 };
@@ -46,14 +46,14 @@ export const readable = (
   viewer: string,
 ) =>
   !message.deleted &&
-  canReadPlace(
+  canReadCommittedPlace(
     db,
     { sourceId: message.sourceId, identifier: message.placeId },
     viewer,
   );
 export function capture(db: ReadDatabase, ref: string) {
   try {
-    return readMaterialEvidence(db, ref);
+    return readMaterialEvidence(db, ref, false, true);
   } catch (error) {
     if (!(error instanceof PropertyAccessError)) throw error;
   }
@@ -176,7 +176,7 @@ export function readSide(
   );
   if (!readableMessages.length) return;
   const metadataEvidence = (ref: string) => {
-    const scope = metadataScope(db, ref, viewer);
+    const scope = metadataScope(db, ref, viewer, true);
     const proof = capture(db, ref);
     return scope && proof ? { scope, proof } : undefined;
   };

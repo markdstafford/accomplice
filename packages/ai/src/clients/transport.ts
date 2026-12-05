@@ -1,5 +1,8 @@
 import { request as directRequest } from 'node:http';
 import { Readable } from 'node:stream';
+import OpenAI from 'openai';
+import Anthropic from '@anthropic-ai/sdk';
+import type { FailureDiagnostics } from '../outcomes.js';
 import { normalizeEndpoint, type Destination, type Reason } from '../config.js';
 
 export type AiFetch = typeof globalThis.fetch;
@@ -8,6 +11,7 @@ export class ProviderFailure extends Error {
     readonly reason: Reason,
     readonly retryAfterMs?: number,
     readonly configuration = false,
+    readonly diagnostics?: FailureDiagnostics,
   ) {
     super(reason);
   }
@@ -18,19 +22,18 @@ function record(value: unknown): Record<string, unknown> {
     : {};
 }
 
-function explicitRejection(error: object, model?: string): Reason | undefined {
-  // The OpenAI SDK exposes code/param; the Anthropic SDK keeps the response
-  // envelope on error.error. Only exact codes and known static options count.
-  const outer = record(error);
-  const payload = record(outer.error);
-  const inner = record(payload.error ?? payload);
-  const code = inner.code ?? outer.code ?? inner.type ?? outer.type;
+function explicitRejection(
+  code: string | null,
+  parameter: unknown,
+  message: unknown,
+  model?: string,
+): Reason | undefined {
   if (
     code === 'model_not_found' ||
     code === 'model_not_available' ||
     code === 'unknown_model' ||
     code === 'invalid_model' ||
-    (code === 'not_found_error' && model && inner.message === 'model: ' + model)
+    (code === 'not_found_error' && model && message === 'model: ' + model)
   )
     return 'model-unavailable';
   if (
@@ -39,7 +42,6 @@ function explicitRejection(error: object, model?: string): Reason | undefined {
     code === 'permission_error'
   )
     return 'unauthorized';
-  const parameter = inner.param ?? outer.param;
   const unsupported =
     code === 'unsupported_parameter' || code === 'unsupported_value';
   const explicitParameterError =
@@ -66,45 +68,146 @@ function explicitRejection(error: object, model?: string): Reason | undefined {
   )
     return 'invalid-settings';
 }
+type Evidence = {
+  protocol: Destination['protocol'];
+  model?: string;
+  credential?: string | null;
+  requestValues?: readonly string[];
+};
+
+const quotaCodes = new Set([
+  'insufficient_quota',
+  'billing_hard_limit_reached',
+  'billing_not_active',
+  'quota_exceeded',
+  'spend_limit_exceeded',
+  'credit_balance_too_low',
+]);
+const rateCodes = new Set(['rate_limit_exceeded', 'rate_limit_error']);
+const inputCodes = new Set([
+  'context_length_exceeded',
+  'input_too_large',
+  'request_too_large',
+  'prompt_too_long',
+  'input_length_exceeded',
+  'content_policy_violation',
+]);
+
+function safeCode(raw: unknown, evidence: Evidence): string | null {
+  if (
+    typeof raw !== 'string' ||
+    raw.trim() !== raw ||
+    !/^[a-z0-9_.-]{1,64}$/.test(raw)
+  )
+    return null;
+  if (
+    (evidence.credential && raw.includes(evidence.credential)) ||
+    evidence.model === raw ||
+    evidence.requestValues?.some((value) => value.includes(raw)) ||
+    /^(?:sk[-_]|xox[a-z]-|gh[pousr]_|github_pat_|bearer[_.-]|eyj|https?[_.-])/i.test(
+      raw,
+    ) ||
+    /^[0-9a-f]{16,}$|^[a-z0-9]{24,}$|^[a-z0-9]{8}(?:-[a-z0-9]{4}){3}-[a-z0-9]{12}$/.test(
+      raw,
+    ) ||
+    /^[a-z0-9.-]+\.(?:com|org|net|io|edu|gov|test|local)$/.test(raw)
+  )
+    return null;
+  return raw;
+}
+
+export function retryAfter(
+  value: string | null,
+  now = Date.now(),
+): number | null {
+  if (value === null) return null;
+  const seconds = /^\d+$/.test(value) ? Number(value) * 1000 : NaN;
+  if (Number.isSafeInteger(seconds) && seconds <= Number.MAX_SAFE_INTEGER - now)
+    return seconds;
+  // Date.parse accepts non-HTTP values such as "0.5" and "January".
+  if (
+    !/^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} [A-Z][a-z]{2} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(
+      value,
+    )
+  )
+    return null;
+  const date = Date.parse(value);
+  return Number.isSafeInteger(date) ? Math.max(0, date - now) : null;
+}
+
 export function safeFailure(
   error: unknown,
+  evidence: Evidence,
   check = false,
-  model?: string,
 ): ProviderFailure {
   if (error instanceof ProviderFailure) return error;
-  if (error && typeof error === 'object' && 'status' in error) {
-    if (error.status === 401 || error.status === 403)
-      return new ProviderFailure('unauthorized', undefined, true);
-    if (
-      !check &&
-      (error.status === 400 || error.status === 404 || error.status === 422)
-    ) {
-      const reason = explicitRejection(error, model);
-      if (reason) return new ProviderFailure(reason, undefined, true);
-      // A rejected prompt, response schema, or other request does not say
-      // whether the same revision can handle a different request.
-      if (error.status !== 404) return new ProviderFailure('invalid-settings');
-    }
-    if (error.status === 429) {
-      const value =
-        'headers' in error && error.headers instanceof Headers
-          ? error.headers.get('retry-after')
-          : null;
-      const seconds = Number(value);
-      const delay =
-        value === null
-          ? 1000
-          : Number.isFinite(seconds)
-            ? seconds * 1000
-            : Date.parse(value) - Date.now();
-      return new ProviderFailure(
-        'unreachable',
-        Math.min(60_000, Math.max(0, Number.isFinite(delay) ? delay : 1000)),
-      );
-    }
-  }
-  return new ProviderFailure('unreachable');
+  const outer = record(error);
+  const payload = record(outer.error);
+  const inner = record(payload.error ?? payload);
+  const raw =
+    evidence.protocol === 'anthropic-messages'
+      ? (inner.code ?? inner.type)
+      : (outer.code ?? inner.code);
+  const code = safeCode(raw, evidence);
+  const status =
+    typeof outer.status === 'number' &&
+    Number.isInteger(outer.status) &&
+    outer.status >= 100 &&
+    outer.status <= 599
+      ? outer.status
+      : null;
+  const explicit = explicitRejection(
+    code,
+    inner.param ?? outer.param,
+    inner.message,
+    evidence.model,
+  );
+  const failureClass =
+    status === 402 || (code !== null && quotaCodes.has(code))
+      ? 'quota'
+      : status === 401 || status === 403 || explicit === 'unauthorized'
+        ? 'unauthorized'
+        : status === 429 || (code !== null && rateCodes.has(code))
+          ? 'rate-limited'
+          : status !== null && status >= 500
+            ? 'server-error'
+            : status === null &&
+                (error instanceof OpenAI.APIConnectionError ||
+                  error instanceof Anthropic.APIConnectionError)
+              ? 'network'
+              : explicit
+                ? 'configuration'
+                : status === 400 ||
+                    status === 422 ||
+                    (code !== null && inputCodes.has(code))
+                  ? 'request-rejected'
+                  : 'provider-rejected';
+  const floor =
+    outer.headers instanceof Headers
+      ? retryAfter(outer.headers.get('retry-after'))
+      : null;
+  const reason =
+    failureClass === 'unauthorized'
+      ? 'unauthorized'
+      : failureClass === 'configuration'
+        ? explicit!
+        : failureClass === 'request-rejected'
+          ? 'invalid-settings'
+          : 'unreachable';
+  return new ProviderFailure(
+    reason,
+    floor ?? undefined,
+    failureClass === 'configuration' ||
+      (check && failureClass === 'unauthorized'),
+    {
+      failureClass,
+      httpStatus: status,
+      providerErrorCode: code,
+      retryAfterMs: floor,
+    },
+  );
 }
+
 const noProxy: AiFetch = async (input, init) => {
   const request = new Request(input, init);
   const body = request.body && Buffer.from(await request.arrayBuffer());
@@ -164,7 +267,12 @@ export function secureFetch(
     });
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel();
-      throw new ProviderFailure('unreachable');
+      throw new ProviderFailure('unreachable', undefined, false, {
+        failureClass: 'provider-rejected',
+        httpStatus: response.status,
+        providerErrorCode: null,
+        retryAfterMs: null,
+      });
     }
     return response;
   };

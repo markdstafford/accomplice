@@ -3,12 +3,13 @@ import { z } from 'zod';
 import {
   conversationProjectedMembers as members,
   conversationProjectedRows as rows,
+  conversationProjectionHold,
   rowItemId,
   rowMaterial,
   type AuthorLookup,
   type ConversationProjectionObserver,
 } from '@accomplice/conversations';
-import { continueWith, type Jobs } from '@accomplice/jobs';
+import { blocked, continueWith, type Jobs } from '@accomplice/jobs';
 import type {
   MaterialEvidence,
   Properties,
@@ -187,9 +188,14 @@ export class Lifecycle implements ConversationProjectionObserver {
       retry,
       onLeaseExpired: 'reclaim',
       handler: (job, { after }) => {
+        const waiting = this.db.transaction((tx) => {
+          const live = binding(tx.db);
+          return !!live && !options.prepareProjection(tx, live.viewer);
+        });
+        if (waiting) return blocked(conversationProjectionHold);
         job.commitIfCurrent(idle, (tx) => {
           const live = binding(tx.db);
-          if (!live || !options.prepareProjection(tx, live.viewer)) return;
+          if (!live) return;
           this.#source(tx, live.sourceId);
           const page = tx.db
             .select({ address: rows.address })
@@ -368,6 +374,8 @@ export class Lifecycle implements ConversationProjectionObserver {
 
   #enqueue(tx: DatabaseTransaction, address: string, revision?: number) {
     if (this.options.modelConfigured?.(tx) === false) return;
+    if (revision !== undefined)
+      this.jobs.wakeChangedModelInput(tx, work(refresh, address).key);
     this.jobs.enqueue(tx, {
       ...work(refresh, address),
       ...(revision !== undefined && { payload: { address, revision } }),

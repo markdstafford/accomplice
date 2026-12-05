@@ -70,6 +70,7 @@ import {
   writeSourceHealth,
 } from '@accomplice/sources';
 import { AiDispatchWriter, AiJobs } from './ai-jobs.js';
+import { registerDeadAudit } from './ai-recover-dead.js';
 import { AiWorkerPort } from './ai-worker-port.js';
 import { AiWriter } from './ai-writer.js';
 import { SourceWriter } from './sources/writer.js';
@@ -200,7 +201,14 @@ async function start({
       });
     };
     const dispatch = new AiDispatchWriter(db, jobs, readiness);
-    const calls = new AiJobs(db, jobs, aiPort.call, dispatch, readiness);
+    const calls = new AiJobs(
+      db,
+      jobs,
+      aiPort.call,
+      dispatch,
+      readiness,
+      (event) => send({ type: 'job_event', event }),
+    );
     let conversations: Conversations | undefined;
     let attention: Attention | undefined;
     let personalTopics: Topics | undefined;
@@ -760,6 +768,12 @@ async function start({
     });
     const viewWriter = attachConversationViews(db, jobs, formation, records);
     formation.initialize();
+    registerDeadAudit(
+      db,
+      jobs,
+      (tx) => formation.resumeProjection(tx),
+      (event) => send({ type: 'job_event', event }),
+    );
     const session =
       slackHistoryPort &&
       new SlackSession(
@@ -926,6 +940,7 @@ async function start({
       jobs,
       (reader) => embeddings.status(reader),
       readiness,
+      dispatch.runtime,
     );
     if (jobFixture === 'seed-ai' || jobFixture === 'resume-ai')
       (await import('./ai-fixture.js')).registerAiFixture(

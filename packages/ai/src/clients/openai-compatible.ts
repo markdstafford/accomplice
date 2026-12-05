@@ -3,6 +3,7 @@ import { z } from 'zod';
 import type { Destination, Settings } from '../config.js';
 import { count, reportedCost } from '../rates.js';
 import { secureFetch, type AiFetch } from './transport.js';
+import type { OutputDiagnostics } from '../outcomes.js';
 
 export function openAi(
   destination: Destination,
@@ -109,15 +110,33 @@ export async function chat(
     },
     { signal },
   );
-  const usage = response.usage;
+  const usage = response?.usage;
   const total = count(usage?.prompt_tokens);
   const cacheRead = count(usage?.prompt_tokens_details?.cached_tokens);
-  const choice = response.choices[0];
+  const choice = response?.choices?.[0];
+  const content = choice?.message?.content;
+  const text = typeof content === 'string' ? content : null;
+  const diagnostics: OutputDiagnostics = {
+    invalidOutputReason:
+      choice?.message?.refusal || choice?.finish_reason === 'content_filter'
+        ? 'refusal'
+        : choice?.finish_reason === 'length'
+          ? 'truncated'
+          : content != null && typeof content !== 'string'
+            ? 'schema-mismatch'
+            : !text?.trim()
+              ? 'empty'
+              : choice?.finish_reason !== 'stop'
+                ? 'schema-mismatch'
+                : null,
+    effectiveOutputLimit: settings.maxOutputTokens ?? null,
+    reasoningOutputTokens: count(
+      usage?.completion_tokens_details?.reasoning_tokens,
+    ),
+  };
   return {
-    text:
-      choice?.finish_reason === 'stop' && !choice.message.refusal
-        ? choice.message.content
-        : null,
+    text: diagnostics.invalidOutputReason === null ? text : null,
+    diagnostics,
     tokens: {
       input:
         total !== null && cacheRead !== null && total >= cacheRead
@@ -130,7 +149,8 @@ export async function chat(
       cacheWrite: null,
     },
     reported: reportedCost(
-      (response as unknown as { reported_cost?: unknown }).reported_cost,
+      (response as unknown as { reported_cost?: unknown } | null)
+        ?.reported_cost,
     ),
   };
 }
@@ -166,16 +186,24 @@ export async function embeddings(
     { model, input: inputs, dimensions: dimension, encoding_format: 'float' },
     { signal },
   );
+  const value = validateEmbeddings(response?.data, inputs.length, dimension);
+  const diagnostics: OutputDiagnostics = {
+    invalidOutputReason: value === null ? 'schema-mismatch' : null,
+    effectiveOutputLimit: null,
+    reasoningOutputTokens: null,
+  };
   return {
-    value: validateEmbeddings(response.data, inputs.length, dimension),
+    value,
+    diagnostics,
     tokens: {
-      input: count(response.usage?.prompt_tokens),
+      input: count(response?.usage?.prompt_tokens),
       output: null,
       cacheRead: null,
       cacheWrite: null,
     },
     reported: reportedCost(
-      (response as unknown as { reported_cost?: unknown }).reported_cost,
+      (response as unknown as { reported_cost?: unknown } | null)
+        ?.reported_cost,
     ),
   };
 }

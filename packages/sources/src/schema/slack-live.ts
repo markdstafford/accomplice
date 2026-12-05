@@ -114,6 +114,8 @@ export const slackCatchUpSteps = sqliteTable(
     cursor: text().notNull().default(''),
     generation: number('generation'),
     resets: number('resets'),
+    retryCount: number('retry_count'),
+    retryAtMs: number('retry_at_ms'),
     jobId: integer('job_id'),
     state: text({ enum: ['pending', 'complete', 'limited'] })
       .notNull()
@@ -150,6 +152,8 @@ export const slackAccessScans = sqliteTable('slack_access_scan', {
   processed: text().notNull().default(''),
   admission: integer().notNull(),
   startedAt: integer('started_at_ms').notNull(),
+  retryCount: number('retry_count'),
+  retryAtMs: number('retry_at_ms'),
   phase: text({ enum: ['list', 'reconcile', 'drain'] })
     .notNull()
     .default('list'),

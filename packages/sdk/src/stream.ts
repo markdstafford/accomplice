@@ -8,6 +8,7 @@ import {
 } from '@accomplice/contract';
 import {
   abortable,
+  ApiError,
   delay,
   InvalidReplyError,
   isTemporary,
@@ -277,7 +278,15 @@ export function openViewStream(
             await backoff();
             continue;
           }
-          if (!isTemporary(error)) throw error;
+          if (
+            !isTemporary(error) &&
+            !(
+              checkpoint === undefined &&
+              error instanceof ApiError &&
+              error.code === 'view_catching_up'
+            )
+          )
+            throw error;
           await connecting();
           await backoff();
         }

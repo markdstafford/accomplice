@@ -224,6 +224,7 @@ export function admitProof(
   viewer: string,
   bundles: readonly (readonly MaterialEvidence[])[],
   disclose?: readonly string[],
+  committed = false,
 ): Proof {
   if (!bundles.length) throw new InvalidConversationOperation();
   const witnesses = disclose && new Set(disclose.map(messageRef));
@@ -231,7 +232,7 @@ export function admitProof(
     if (!bundle.length) throw new InvalidConversationOperation();
     const evidence = new Map<string, ProofMaterial>();
     for (const input of bundle) {
-      const actual = captureProof(tx, properties, viewer, input);
+      const actual = captureProof(tx, properties, viewer, input, committed);
       if (
         !actual ||
         actual.accessEpoch !== input.accessEpoch ||

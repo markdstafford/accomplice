@@ -3,6 +3,7 @@ import { and, eq, gt, gte, isNull, lte, ne, or, sql } from 'drizzle-orm';
 import { blocked, defer, type JobContext, type Jobs } from '@accomplice/jobs';
 import {
   canReadPlace,
+  canReadCommittedPlace,
   compareTime,
   placeAccessEvidence,
   readHealth,
@@ -27,7 +28,11 @@ import { z } from 'zod';
 import { epoch, mapMessage, messageKey, slackTime } from '../map/index.js';
 import { reserveObservation } from '../pacing.js';
 import type { SlackPage, SlackReadRequest } from '../read.js';
-import type { SlackBinding, SlackSession } from '../session.js';
+import {
+  transientSlackDelayMs,
+  type SlackBinding,
+  type SlackSession,
+} from '../session.js';
 import { getLive, limits, recordLimit } from '../live/state.js';
 
 const day = 86_400_000;
@@ -154,6 +159,7 @@ export class SlackRecovery {
       .returning({ id: runs.id })
       .all();
     for (const { id } of obsolete) {
+      this.jobs.retireWake(tx, drainHold(id));
       const step = get(tx.db, id);
       if (step?.jobId != null)
         this.jobs.retireHandler(
@@ -287,10 +293,8 @@ export class SlackRecovery {
       if (step?.jobId !== null && step?.jobId !== undefined) {
         const status = this.jobs.status(tx.db, step.jobId);
         if (status === 'done') this.#schedule(tx, step, true);
-        else if (status === 'dead' || status === undefined) {
-          if (step.kind === 'finish') this.#schedule(tx, step, true);
-          else this.#settle(tx, run, step, true);
-        }
+        else if (status === 'dead' || status === undefined)
+          this.#schedule(tx, step, true);
       }
       this.#pump(tx, run.id);
     }
@@ -432,6 +436,7 @@ export class SlackRecovery {
       return blocked(sessionHold(run.sourceId));
     if ((run.kind === 'gap' || run.kind === 'setup-bridge') && now < run.scanTo)
       return defer(run.scanTo);
+    if (step.retryAtMs > now) return defer(step.retryAtMs);
     const commit = (work: (tx: DatabaseTransaction) => void) => {
       ctx.commitIfCurrent(
         {
@@ -449,7 +454,7 @@ export class SlackRecovery {
       : undefined;
     const visible = (db: ReadDatabase) =>
       !step.place ||
-      (canReadPlace(db, place, viewer) &&
+      (canReadCommittedPlace(db, place, viewer) &&
         placeAccessEvidence(db, place, viewer)?.epoch === epoch &&
         (step.accessEpoch === null || step.accessEpoch === epoch));
     const settle = (tx: DatabaseTransaction, limited: boolean) => {
@@ -603,9 +608,24 @@ export class SlackRecovery {
     if (result.kind === 'wait')
       return defer(Math.max(result.until, this.session.now() + 100));
     const { outcome, sequence } = result;
-    if (outcome.kind === 'retry')
-      throw new Error('Slack recovery page incomplete');
+    if (outcome.kind === 'retry') {
+      const retryAt =
+        this.session.now() + transientSlackDelayMs(step.retryCount);
+      this.session.database.transaction((tx) => {
+        if (
+          this.jobs.ownsAttempt(tx, ctx.job) &&
+          current(tx.db) &&
+          this.#valid(tx.db, run, binding)
+        )
+          this.#set(tx, step, {
+            retryCount: step.retryCount + 1,
+            retryAtMs: retryAt,
+          });
+      });
+      return defer(retryAt);
+    }
     return commit((tx) => {
+      if (step.retryCount) this.#set(tx, step, { retryCount: 0, retryAtMs: 0 });
       if (!visible(tx.db)) {
         settle(tx, true);
         return;
@@ -985,6 +1005,7 @@ export class SlackRecovery {
   #finish(tx: DatabaseTransaction, run: Run, step: Step) {
     const health = readHealth(tx.db, run.sourceId)!;
     if (run.kind === 'gap') {
+      this.jobs.retireWake(tx, drainHold(run.id));
       tx.db
         .update(slackLiveState)
         .set({ gapStart: null, gapRunId: null })

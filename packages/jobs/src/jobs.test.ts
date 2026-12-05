@@ -1327,7 +1327,11 @@ test('the installed queue upgrade preserves the newest obligation and attempt hi
     ) as {
       entries: { tag: string }[];
     };
-    expect(journal.entries.pop()!.tag).toMatch(/^0029_/);
+    const beforeParking = journal.entries.findIndex(({ tag }) =>
+      tag.startsWith('0029_'),
+    );
+    expect(beforeParking).toBeGreaterThan(0);
+    journal.entries = journal.entries.slice(0, beforeParking);
     mkdirSync(join(previous, 'meta'));
     writeFileSync(
       join(previous, 'meta/_journal.json'),
@@ -1715,4 +1719,56 @@ test('shared custom keys cannot merge types and a successor cannot rewrite an ac
     claimed.last_trigger_seq,
     successor.last_trigger_seq,
   ]);
+});
+
+test('terminal wake retention preserves a wake racing an older claim and prunes bounded batches', async () => {
+  const h = harness();
+  let open!: () => void;
+  const barrier = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  let claims = 0;
+  h.define(
+    async (ctx) => {
+      if (++claims === 1) {
+        await barrier;
+        return blocked('terminal:guarded');
+      }
+      done(ctx);
+    },
+    { debounceMs: 0, maxWaitMs: 0 },
+  );
+  h.queue(1);
+  h.jobs.start();
+  await h.clock.to();
+  expect(claims).toBe(1);
+  h.db.transaction((tx) => {
+    h.jobs.retireWake(tx, 'terminal:guarded');
+    for (let n = 0; n < 1000; n++)
+      h.jobs.retireWake(tx, 'terminal:reason-' + n);
+    h.jobs.unblock(tx, 'recurring:live');
+    expect(h.jobs.pruneRetiredWakes(tx, 100)).toBe(false);
+  });
+  open();
+  await h.clock.to();
+  expect(claims).toBe(2);
+  const remaining = () =>
+    h.db.read(
+      (db) =>
+        db.get<{ count: number }>(sql`SELECT count(*) AS count FROM job_wakes`)
+          ?.count,
+    );
+  expect(remaining()).toBe(1002);
+  for (let n = 0; n < 10; n++)
+    expect(h.db.transaction((tx) => h.jobs.pruneRetiredWakes(tx, 100))).toBe(
+      true,
+    );
+  expect(remaining()).toBe(2);
+  expect(h.db.transaction((tx) => h.jobs.pruneRetiredWakes(tx, 100))).toBe(
+    false,
+  );
+  expect(remaining()).toBe(1);
+  const stopped = h.jobs.stop();
+  await h.clock.to();
+  await stopped;
 });

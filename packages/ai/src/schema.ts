@@ -19,6 +19,7 @@ import {
   type Target,
 } from './config.js';
 import { tasks } from './tasks.js';
+import { failureClasses, invalidOutputReasons } from './outcomes.js';
 
 const kinds = ['language', 'embedding'] as const;
 export const spaceStatuses = [
@@ -244,7 +245,7 @@ export const aiUsage = sqliteTable(
   {
     id: id(),
     jobId: integer('job_id'),
-    attemptKind: text('attempt_kind', { enum: ['job', 'maintenance'] })
+    attemptKind: text('attempt_kind', { enum: ['job', 'maintenance', 'probe'] })
       .notNull()
       .default('job'),
     attemptId: text('attempt_id').notNull(),
@@ -265,16 +266,126 @@ export const aiUsage = sqliteTable(
     costKind: text('cost_kind', { enum: costKinds }).notNull(),
     amount: integer('amount_millionths'),
     currency: text('currency'),
+    failureClass: text('failure_class', { enum: failureClasses }),
+    httpStatus: integer('http_status'),
+    providerErrorCode: text('provider_error_code'),
+    retryAfterMs: integer('retry_after_ms'),
+    invalidOutputReason: text('invalid_output_reason', {
+      enum: invalidOutputReasons,
+    }),
+    effectiveOutputLimit: integer('effective_output_limit'),
+    reasoningOutputTokens: integer('reasoning_output_tokens'),
+    failureDetail: text('failure_detail', {
+      enum: ['repeat-after-healthy-probe'],
+    }),
   },
   (t) => [
     check(
       'ai_usage_attempt',
-      sql`(${t.attemptKind} = 'job' AND ${t.jobId} IS NOT NULL) OR (${t.attemptKind} = 'maintenance' AND ${t.jobId} IS NULL)`,
+      sql`(${t.attemptKind} = 'job' AND ${t.jobId} IS NOT NULL) OR (${t.attemptKind} IN ('maintenance', 'probe') AND ${t.jobId} IS NULL)`,
     ),
     check('ai_usage_task', enumCheck(t.task, tasks)),
     check('ai_usage_outcome', enumCheck(t.outcome, outcomes)),
     check('ai_usage_cost', enumCheck(t.costKind, costKinds)),
+    check('ai_usage_failure_class', enumCheck(t.failureClass, failureClasses)),
+    check(
+      'ai_usage_invalid_output_reason',
+      enumCheck(t.invalidOutputReason, invalidOutputReasons),
+    ),
+    check(
+      'ai_usage_http_status',
+      sql`typeof(${t.httpStatus}) = 'integer' AND ${t.httpStatus} BETWEEN 100 AND 599 OR ${t.httpStatus} IS NULL`,
+    ),
+    check(
+      'ai_usage_diagnostic_counters',
+      sql`
+      (${t.retryAfterMs} IS NULL OR typeof(${t.retryAfterMs}) = 'integer' AND ${t.retryAfterMs} >= 0)
+      AND (${t.effectiveOutputLimit} IS NULL OR typeof(${t.effectiveOutputLimit}) = 'integer' AND ${t.effectiveOutputLimit} >= 0)
+      AND (${t.reasoningOutputTokens} IS NULL OR typeof(${t.reasoningOutputTokens}) = 'integer' AND ${t.reasoningOutputTokens} >= 0)`,
+    ),
+    check(
+      'ai_usage_failure_detail',
+      sql`${t.failureDetail} = 'repeat-after-healthy-probe'`,
+    ),
+    index('ai_usage_truncations')
+      .on(t.revisionId)
+      .where(sql`${t.invalidOutputReason} = 'truncated'`),
     index('ai_usage_time_task').on(t.startedAtMs, t.task),
     index('ai_usage_time_revision').on(t.startedAtMs, t.revisionId),
+    index('ai_usage_job').on(t.jobId),
+  ],
+);
+
+export type BasisReference = { id: string; logicalKey: string };
+const operations = ['language', 'embedding'] as const;
+
+export const aiEndpointRuntime = sqliteTable(
+  'ai_endpoint_runtime',
+  {
+    endpointId: text('endpoint_id')
+      .primaryKey()
+      .references(() => aiEndpoints.id, { onDelete: 'restrict' }),
+    binding: text().notNull(),
+    endpointVersion: integer('endpoint_version').notNull(),
+    credentialVersion: integer('credential_version'),
+    generation: integer().notNull(),
+    state: text({ enum: ['ready', 'paused', 'checking'] }).notNull(),
+    failureClass: text('failure_class', { enum: failureClasses }),
+    httpStatus: integer('http_status'),
+    providerErrorCode: text('provider_error_code'),
+    sinceMs: integer('since_ms'),
+    lastFailureMs: integer('last_failure_ms'),
+    revisionId: text('revision_id').notNull(),
+    task: text({ enum: tasks }).notNull(),
+    operation: text({ enum: operations }).notNull(),
+    delayMs: integer('delay_ms').notNull(),
+    nextCheckAtMs: integer('next_check_at_ms'),
+    recoveredAtMs: integer('recovered_at_ms'),
+    trigger: text({ mode: 'json' }).$type<BasisReference>(),
+    streaks: text({ mode: 'json' }).$type<
+      Partial<Record<(typeof operations)[number], BasisReference[]>>
+    >(),
+  },
+  (t) => [
+    check(
+      'ai_runtime_state',
+      enumCheck(t.state, ['ready', 'paused', 'checking']),
+    ),
+    check('ai_runtime_failure', enumCheck(t.failureClass, failureClasses)),
+    check('ai_runtime_task', enumCheck(t.task, tasks)),
+    check('ai_runtime_operation', enumCheck(t.operation, operations)),
+  ],
+);
+
+const stopReasons = [
+  ...invalidOutputReasons,
+  'request-rejected',
+  'budget-held',
+] as const;
+export const aiInputBudgets = sqliteTable(
+  'ai_input_budgets',
+  {
+    id: text().primaryKey(),
+    logicalKey: text('logical_key').notNull(),
+    jobKey: text('job_key').notNull(),
+    task: text({ enum: tasks }).notNull(),
+    revisionId: text('revision_id').notNull(),
+    spaceId: text('space_id'),
+    reservations: integer().notNull(),
+    stop: text({ enum: stopReasons }),
+    recoveryBinding: text('recovery_binding'),
+    recoveryGeneration: integer('recovery_generation'),
+  },
+  (t) => [
+    check('ai_input_task', enumCheck(t.task, tasks)),
+    check('ai_input_stop', enumCheck(t.stop, stopReasons)),
+    check(
+      'ai_input_reservations',
+      sql`typeof(${t.reservations}) = 'integer' AND ${t.reservations} BETWEEN 0 AND 2`,
+    ),
+    index('ai_input_logical_key').on(t.logicalKey),
+    index('ai_input_revision').on(t.revisionId),
+    index('ai_input_space').on(t.spaceId),
+    index('ai_input_recovery_binding').on(t.recoveryBinding),
   ],
 );

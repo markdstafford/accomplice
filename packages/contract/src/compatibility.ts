@@ -233,9 +233,26 @@ export function checkCompatibility(before: OpenApi, after: OpenApi): string[] {
         if (!previous.content && current!.content)
           failures.push(`${at}: added body to empty response ${status}`);
       });
-    for (const status of Object.keys(next.responses))
-      if (!old.responses[status])
-        failures.push(`${at}: added unknown response status ${status}`);
+    for (const status of Object.keys(next.responses)) {
+      if (old.responses[status]) continue;
+      // #86 explicitly switches a not-yet-safe Browse read to this typed
+      // conflict. Keep the historical baseline intact and admit only this
+      // single declared response; other new statuses/codes still fail.
+      if (at === 'GET /v1/views/{viewId}/snapshot' && status === '409') {
+        const media = next.responses[status]?.content;
+        const schema = media?.['application/json']?.schema;
+        const error = schema && resolve(after, schema).properties?.error;
+        const code = error && resolve(after, error).properties?.code;
+        if (
+          code &&
+          Object.keys(media!).length === 1 &&
+          JSON.stringify(values(resolve(after, code))) ===
+            '["view_catching_up"]'
+        )
+          continue;
+      }
+      failures.push(`${at}: added unknown response status ${status}`);
+    }
   };
   for (const [path, methods] of Object.entries(before.paths)) {
     for (const [method, old] of Object.entries(methods))

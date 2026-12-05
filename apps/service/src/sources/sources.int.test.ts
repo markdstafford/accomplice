@@ -580,20 +580,26 @@ test('browse and setup stay usable during a held history import page', async () 
   });
   // Probe the real browse snapshot and setup routes while background
   // history work still owns a live page and its durable checkpoint.
-  const snapshot = await waitFor(async () => {
-    try {
-      return await client.sdk.getViewSnapshot({
-        params: { viewId: 'local-all' },
-        signal: AbortSignal.timeout(5_000),
-      });
-    } catch (error) {
-      if (error instanceof ApiError && error.code === 'storage_unavailable')
-        return;
-      throw error;
-    }
-  }, fixtureState('Browse all conversations during history import'));
-  expect(snapshot.viewId).toBe('local-all');
-  expect(snapshot.marker).toBeTruthy();
+  const snapshot = await waitFor(
+    async () => {
+      try {
+        return await client.sdk.getViewSnapshot({
+          params: { viewId: 'local-all' },
+          signal: AbortSignal.timeout(5_000),
+        });
+      } catch (error) {
+        if (error instanceof ApiError && error.code === 'view_catching_up')
+          return;
+        throw error;
+      }
+    },
+    {
+      ...fixtureState('authorized Browse prefix during a held history page'),
+      deadlineMs: 5_000,
+    },
+  );
+  expect(snapshot.items.length).toBeGreaterThan(0);
+  expect(snapshot.catchingUp).toBe(true);
   const boundedRead = () => ({ signal: AbortSignal.timeout(5_000) });
   const [health, onboarding, directory, routes] = await Promise.all([
     client.sdk.health(boundedRead()),

@@ -1,5 +1,5 @@
 import {
-  aiReadiness,
+  aiReadinessRead,
   checklistStep,
   onboardingStep,
   routes,
@@ -83,7 +83,7 @@ function languageReady(db: ReadDatabase) {
     items: unknown[];
   };
   return items
-    .map((item) => aiReadiness.parse(item))
+    .map((item) => aiReadinessRead.parse(item))
     .filter(({ task }) => taskKind(task) === 'language')
     .every(({ status }) => status === 'ready');
 }

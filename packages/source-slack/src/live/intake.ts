@@ -1021,7 +1021,9 @@ export class SlackIntake {
         write,
       );
     };
-    const next = (tx: DatabaseTransaction, row = state) => {
+    // A held page can return after newer coverage checkpoints. Schedule the
+    // continuation against their committed freshness, not the captured scan.
+    const next = (tx: DatabaseTransaction, row = getLive(tx.db, sourceId)!) => {
       const idle = this.#set(tx, row, { accessJob: null });
       this.#queueAccess(tx, idle);
     };

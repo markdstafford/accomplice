@@ -379,6 +379,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `apps/service/src/sources/live-mapping.test.ts` and `live-retention.test.ts`.
   `source-live*.int.test.ts` drives the emitted worker through access holds,
   paging failures, absence inference, staged promotion, and restart.
+  `model-freshness.test.ts` drives the writer and broker in process: two generated recipes
+  per row, 100 parked jobs per case, and independent Slack and Jobs clocks. An access page
+  held across heartbeat updates must schedule its successor using the latest committed
+  confirmation, not the confirmation captured when the page was requested.
 
 ## Participants
 

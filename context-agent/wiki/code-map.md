@@ -491,6 +491,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `ai-jobs.ts` uses queue admission, lease-fenced start and withdrawal handoffs.
   `ai-worker-port.ts` and `ai-broker.ts` keep the credential-bearing network
   call in the Keychain-owning process. `ai-fixture.ts` is test-only composition.
+  `ai-process.int.test.ts` uses it to check shared pauses and probe backoff at
+  1,000 parked keys and streak recovery after five distinct bare 400s. The
+  private fixture clock changes scheduling, not usage timestamps or Slack access.
 - `packages/contract/src/ai/` defines wire schemas; the SDK projects methods
   from the catalog. Credential writes do not automatically retry a lost
   response; replay requires the original action key and re-entered key.
@@ -688,6 +691,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
   last-known readable messages and permission capture. `visibility/replay.ts` records
   merge origins and supplies visible transfers by introduction, never by saved alias.
   Origin-only checkpoint hydration does not notify model observers.
+  Topic actions reject with `topic_conflict` while the committed projection lags
+  the ledger. Once current, `projectedConversationScope` resolves the exact
+  address or its latest retirement cohort through indexed, permission-filtered
+  membership without replaying or loading the projection. Detail reads still use replay.
 - `apps/service/src/database-worker.ts` composes one Conversations observer for Lifecycle
   and Attention, supplies the Participants profile, and calls the AI broker. The `asks`
   recipe in `packages/ai/src/tasks.ts` uses the existing `attention` route. Properties

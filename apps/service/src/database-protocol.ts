@@ -126,6 +126,8 @@ export interface DatabaseStartup {
   syntheticParticipantDirectory?: true;
   composition: Composition;
   jobFixture?: JobFixture;
+  aiFixtureCount?: number;
+  jobInventoryFixture?: true;
   scratch?: boolean;
   memorySecretBoot?: string;
   receiptRetentionMs?: number;

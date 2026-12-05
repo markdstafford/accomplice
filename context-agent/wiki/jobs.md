@@ -141,6 +141,10 @@ that claim's sequence. Use it as a domain guard rather than as a clock.
   has an older persisted watermark. Recurring source and address reasons are not
   aged out. IDs sent through the final-wake path cannot be reused.
 
+`apps/service/src/database-client.int.test.ts` checks the table below and the fixture names against
+sealed registrations reported on private worker IPC, with full Slack composition enabled.
+Registration parity alone is not execution coverage for the import matrix.
+
 ## Expected production registrations
 
 | Registered type | Waits for; wake or next trigger |

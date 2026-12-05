@@ -165,7 +165,10 @@ function newRow(admission: Admission, task: Task, revision: Revision): Runtime {
 
 export class AiRuntime {
   readonly #unsettled = new Set<string>();
-  constructor(private readonly jobs: Jobs) {}
+  constructor(
+    private readonly jobs: Jobs,
+    private readonly now = Date.now,
+  ) {}
 
   failClosed(endpointId: string) {
     this.#unsettled.add(endpointId);
@@ -553,7 +556,7 @@ export class AiRuntime {
         }
         if (
           captured.nextCheckAtMs !== null &&
-          captured.nextCheckAtMs > Date.now()
+          captured.nextCheckAtMs > this.now()
         )
           return defer(captured.nextCheckAtMs);
         const target = ctx.read((db) => this.probeTarget(db, probe));
@@ -595,7 +598,7 @@ export class AiRuntime {
           waiting.nextCheckAtMs !== null
         )
           return defer(
-            Math.max(waiting.nextCheckAtMs, Date.now() + initialDelay),
+            Math.max(waiting.nextCheckAtMs, this.now() + initialDelay),
           );
         ctx.commitIfCurrent(guards, () => {});
       },

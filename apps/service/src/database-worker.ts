@@ -110,6 +110,8 @@ async function start({
   filename,
   composition,
   jobFixture,
+  aiFixtureCount,
+  jobInventoryFixture,
   publicationGate,
   scratch,
   receiptRetentionMs,
@@ -146,15 +148,24 @@ async function start({
     db.changeLog.subscribe(() => send({ type: 'head' }));
     const metadata = new SecretMetadata(db, memorySecretBoot);
     registerSourceChanges(db);
+    const aiFixture = jobFixture === 'seed-ai' || jobFixture === 'resume-ai';
     const fixtureClock =
-      composition === 'development' && enableFixtureClock && conversationFixture
+      composition === 'development' &&
+      enableFixtureClock &&
+      (conversationFixture || aiFixture)
         ? conversationFixtureClock()
         : undefined;
     const jobs = composeJobs(
       db,
       (event) => send({ type: 'job_event', event }),
       jobFixture,
-      fixtureClock ? { clock: fixtureClock.clock } : {},
+      {
+        ...(fixtureClock && { clock: fixtureClock.clock }),
+        ...(composition === 'development' &&
+          jobInventoryFixture && {
+            reportRegistrations: true,
+          }),
+      },
       receiptRetentionMs,
       (tx, limit) => metadata.pruneRetiredBoots(tx, limit),
     );
@@ -200,7 +211,12 @@ async function start({
         configured = next;
       });
     };
-    const dispatch = new AiDispatchWriter(db, jobs, readiness);
+    const dispatch = new AiDispatchWriter(
+      db,
+      jobs,
+      readiness,
+      fixtureClock?.clock.now,
+    );
     const calls = new AiJobs(
       db,
       jobs,
@@ -467,8 +483,8 @@ async function start({
       person: (snapshot, id) => participants.visiblePerson(snapshot, id),
       author: (snapshot, author, viewer) =>
         participants.visibleAuthor(snapshot, author, viewer),
-      scope: (tx, address, viewer) =>
-        formation.currentScope(tx, address, viewer),
+      scope: (tx, address, viewer, intent) =>
+        formation.currentScope(tx, address, viewer, intent),
       prepare: (tx, viewer) => formation.prepareProjection(tx, viewer),
       async generate(job, prompt, schema, guards, payload, validate) {
         const result = await calls.generateStructured(
@@ -942,11 +958,13 @@ async function start({
       readiness,
       dispatch.runtime,
     );
-    if (jobFixture === 'seed-ai' || jobFixture === 'resume-ai')
+    if (aiFixture)
       (await import('./ai-fixture.js')).registerAiFixture(
         jobs,
         calls,
-        jobFixture === 'seed-ai',
+        jobFixture === 'seed-ai'
+          ? ((composition === 'development' ? aiFixtureCount : undefined) ?? 1)
+          : 0,
       );
     if (
       composition === 'development' &&

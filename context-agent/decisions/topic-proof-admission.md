@@ -44,3 +44,18 @@ They can refresh a mapping label without invalidating a judgment. Conversation o
 place-only changes separately from actual row content or topology changes.
 
 **Rejected:** Rejudging every row after a source sync — unchanged questions are not new work.
+
+## Action scope versus catch-up
+
+**Decision:** A scoped topic action uses the current projection's keyed membership or returns
+the existing retryable `topic_conflict` without a write or receipt.
+
+**Rationale:** Replaying a backlog inside the action's writer transaction holds up unrelated
+work. Reading the previous generation without a fence can accept a choice against the wrong
+owner, even when every member is still permitted.
+
+**Constraints:** Check the ledger position and bound viewer first; resolve at most one current
+destination through the latest retirement cohort and current permissions. Stored choice replay
+still uses its durable evidence, not the supplied address.
+
+**Rejected:** Replaying the ledger synchronously to discover the owner on demand.

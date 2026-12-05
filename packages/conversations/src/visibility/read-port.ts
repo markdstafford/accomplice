@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, isNull } from 'drizzle-orm';
+import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
 import {
   placeMaterial,
   readSlackSource,
@@ -13,6 +13,8 @@ import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import { sourceMaterial } from '../generated/recipe.js';
 import { captureProof, messageRef } from '../identity/proof.js';
 import {
+  conversationAddressMembers as retiredMembers,
+  conversationAddresses as retired,
   conversationHistory,
   conversationHistoryMembers,
   conversationProjectedMembers as members,
@@ -99,6 +101,75 @@ function placePermission(binding: ConversationBinding) {
     eq(sourcePlaceAccess.visible, true),
   );
 }
+
+/** Resolve an exact owner or the current destinations of a retired cohort
+ * from a caller-fenced generation. This does not scan the projection or
+ * follow a saved redirect. Recheck source permission before exposing IDs. */
+export function projectedConversationScope(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  address: string,
+) {
+  const visible = and(
+    eq(members.viewer, binding.viewer),
+    eq(sourceMessages.sourceId, binding.sourceId),
+    sql`json_extract(${sourceMessages.sourceVersion}, '$.kind') <> 'inferred-deleted'`,
+  );
+  const exact = (address: string) => {
+    const messageIds = db
+      .select({ id: members.messageId })
+      .from(members)
+      .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
+      .innerJoin(sourcePlaceAccess, placePermission(binding))
+      .where(and(visible, eq(members.address, address)))
+      .orderBy(members.ordinal)
+      .all()
+      .map(({ id }) => id);
+    if (messageIds.length)
+      return Object.freeze({ address, messageIds: Object.freeze(messageIds) });
+  };
+  const current = exact(address);
+  if (current) return { kind: 'row', scope: current } as const;
+
+  const destinations = db
+    .select({ address: members.address })
+    .from(retired)
+    .innerJoin(
+      retiredMembers,
+      and(
+        eq(retiredMembers.viewer, retired.viewer),
+        eq(retiredMembers.address, retired.address),
+        eq(retiredMembers.position, retired.retired),
+      ),
+    )
+    .innerJoin(
+      members,
+      and(
+        eq(members.viewer, retiredMembers.viewer),
+        eq(members.messageId, retiredMembers.messageId),
+      ),
+    )
+    .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
+    .innerJoin(sourcePlaceAccess, placePermission(binding))
+    .where(
+      and(
+        visible,
+        eq(retired.viewer, binding.viewer),
+        eq(retired.address, address),
+      ),
+    )
+    .groupBy(members.address)
+    .limit(2)
+    .all();
+  // An action needs an exact single destination. Do not enumerate split
+  // choices or read their memberships just to return the conflict.
+  if (destinations.length > 1) return { kind: 'ambiguous' } as const;
+  const target = destinations[0] && exact(destinations[0].address);
+  return target
+    ? ({ kind: 'row', scope: target } as const)
+    : ({ kind: 'not_found' } as const);
+}
+
 function readableMessages(db: ReadDatabase, binding: ConversationBinding) {
   return db
     .select(messageFields)

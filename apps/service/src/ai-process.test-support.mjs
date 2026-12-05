@@ -12,7 +12,7 @@ import { ManagedSecrets } from '../dist/managed-secrets.js';
 import { readSettings } from '../dist/settings.js';
 
 process.once('message', async (init) => {
-  const { directory, bearer, fixture, trackedKeys, transfer } = init;
+  const { directory, bearer, fixture, trackedKeys, transfer, count } = init;
   const safe = (value) =>
     !trackedKeys.some((key) => JSON.stringify(value).includes(key));
   // Say why before exiting; the parent prints stderr when its test fails.
@@ -36,6 +36,10 @@ process.once('message', async (init) => {
       composition: 'development',
       ...(transfer && { downloadLocalModel: true }),
       ...(fixture && { jobFixture: fixture }),
+      ...(count !== undefined && {
+        aiFixtureCount: count,
+        conversationFixtureClock: true,
+      }),
     },
     () => exit('database worker exited'),
   );
@@ -79,6 +83,7 @@ process.once('message', async (init) => {
   };
   const calls = [];
   let mode = 'ok';
+  let elapsed = 0;
   const models = [
     'claude-haiku-4-5-20251001',
     'claude-sonnet-4-6',
@@ -90,11 +95,18 @@ process.once('message', async (init) => {
     const headers = new Headers(init.headers);
     const key = headers.get('x-api-key');
     const data = init.body ? JSON.parse(init.body) : undefined;
+    const isProbe = data?.messages?.some(
+      (message) => message.content === 'Return exactly {"ok":true} as JSON.',
+    );
     calls.push({
       host: url.host,
       path: url.pathname,
       model: data?.model ?? null,
       outputLimit: data?.max_completion_tokens ?? data?.max_tokens ?? null,
+      ...(count !== undefined && {
+        probe: !!isProbe,
+        time: Date.now() + elapsed,
+      }),
     });
     if (
       url.protocol === 'http:' &&
@@ -127,13 +139,12 @@ process.once('message', async (init) => {
     }
     if (mode === 'quota')
       return Response.json({ error: { message: key } }, { status: 402 });
+    if (mode === 'bare-400')
+      return Response.json({ error: { message: key } }, { status: 400 });
     if (mode === 'fail-once' || mode === 'held') {
       mode = 'held';
       return Response.json({ error: { message: key } }, { status: 502 });
     }
-    const isProbe = data?.messages?.some(
-      (message) => message.content === 'Return exactly {"ok":true} as JSON.',
-    );
     const content = isProbe
       ? '{"ok":true}'
       : mode === 'echo-once'
@@ -226,6 +237,10 @@ process.once('message', async (init) => {
               ? undefined
               : (await worker.locateSecret('ai:' + command.failPresenceFor))
                   .key;
+        }
+        if (command.advance !== undefined) {
+          elapsed += command.advance;
+          await worker.advanceConversationFixtureClock(command.advance);
         }
         process.send({
           id: command.id,

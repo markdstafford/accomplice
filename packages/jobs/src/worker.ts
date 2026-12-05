@@ -61,6 +61,8 @@ export interface JobsOptions {
   syntheticInternalTypes?: readonly string[];
   /** Test composition only: hold initial claims until explicitly released. */
   holdClaims?: boolean;
+  /** Test composition only: report the sealed type registry on the job event channel. */
+  reportRegistrations?: true;
 }
 
 export class Jobs {
@@ -249,6 +251,9 @@ export class Jobs {
   start(): void {
     if (this.#state !== 'new') throw new Error('Worker already started');
     this.#queue.recover();
+    if (this.options.reportRegistrations)
+      for (const type of this.#queue.registeredTypes())
+        this.#log({ event: 'worker', outcome: 'registered', type });
     this.#state = 'running';
     this.#log({ event: 'worker', outcome: 'started' });
     this.#arm(this.#clock.now());

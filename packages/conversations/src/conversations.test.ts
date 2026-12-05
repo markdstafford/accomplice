@@ -3624,6 +3624,15 @@ test('history pages can publish a Browse prefix but defer generation to the quie
     await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
     expect(calls).toHaveBeenCalledTimes(2);
 
+    const address = projectedRows()[0]!.address;
+    const scope = () =>
+      f.db.transaction((tx) =>
+        f.conversations.currentScope(tx, address, viewer),
+      );
+    expect(scope()).toMatchObject({
+      kind: 'row',
+      scope: { address, messageIds: expect.arrayContaining([id]) },
+    });
     f.db.transaction((tx) => {
       f.records.markHistoryPage(tx);
       f.records.message(
@@ -3638,11 +3647,20 @@ test('history pages can publish a Browse prefix but defer generation to the quie
       );
     });
     expect(readJobs()).toBe(2);
+    const marker = () =>
+      f.db.read(
+        (db) =>
+          db.select().from(conversationProjectionGeneration).get()!.position,
+      );
+    const before = marker();
+    expect(scope()).toEqual({ kind: 'catching_up' });
+    expect(marker()).toBe(before);
     await vi.advanceTimersByTimeAsync(251);
+    expect(marker()).toBeGreaterThan(before);
+    expect(scope()).toMatchObject({ kind: 'row', scope: { address } });
     expect(readJobs()).toBe(4);
     await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
     expect(calls).toHaveBeenCalledTimes(4);
-    const address = f.address(id);
     expect(generatedSlots(f, address).summary).toMatchObject({
       state: 'set',
       stale: false,

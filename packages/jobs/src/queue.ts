@@ -125,6 +125,10 @@ export class Queue {
     return type;
   }
 
+  registeredTypes(): Iterable<string> {
+    return this.#types.keys();
+  }
+
   #parse(type: JobType, input: unknown): unknown {
     z.json().parse(input);
     const value = type.payload.parse(input);

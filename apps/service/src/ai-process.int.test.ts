@@ -43,6 +43,7 @@ async function launch(
   fixture?: 'seed-ai' | 'resume-ai',
   guardPublisher = false,
   transfer = false,
+  count?: number,
 ) {
   const child = fork(
     new URL('./ai-process.test-support.mjs', import.meta.url),
@@ -130,7 +131,7 @@ async function launch(
     });
   }
   expect(
-    await send({ directory, bearer, fixture, trackedKeys, transfer }),
+    await send({ directory, bearer, fixture, trackedKeys, transfer, count }),
   ).toEqual({
     ready: true,
   });
@@ -170,6 +171,8 @@ async function launch(
           path: string;
           model: string | null;
           outputLimit: number | null;
+          probe?: boolean;
+          time?: number;
         }[];
         safe: boolean;
         secretReads: number;
@@ -1296,6 +1299,151 @@ test('the emitted writer keeps inference quota paused after a successful configu
   ]);
   await server.stop();
 }, 26_000);
+
+function fixtureLoad() {
+  return db((db) =>
+    db
+      .prepare(
+        `SELECT state, blocked_reason AS reason,
+           count(*) AS keys, sum(claims) AS claims, max(claims) AS maxClaims
+         FROM (
+           SELECT jobs.key, jobs.state, jobs.blocked_reason, count(a.id) AS claims
+           FROM jobs LEFT JOIN job_attempts a ON a.job_id = jobs.id
+           WHERE jobs.type = 'fixture.grouping-judge'
+           GROUP BY jobs.key, jobs.state, jobs.blocked_reason
+         ) GROUP BY state, blocked_reason`,
+      )
+      .all(),
+  );
+}
+
+test('a continuous inference outage parks 1,000 logical keys without dead jobs or probe churn', async () => {
+  const server = await launch('seed-ai', false, false, 1000);
+  await chooseModels(server.client);
+  await server.state({ mode: 'quota' });
+  await connect(server.client, providerKey);
+  await vi.waitFor(
+    () =>
+      expect(fixtureLoad()).toEqual([
+        {
+          state: 'blocked',
+          reason: 'ai-endpoint-paused:anthropic-default',
+          keys: 1000,
+          claims: expect.any(Number),
+          maxClaims: expect.any(Number),
+        },
+      ]),
+    { timeout: 40_000, interval: 50 },
+  );
+  const parked = fixtureLoad() as { maxClaims: number }[];
+  expect(parked[0]!.maxClaims).toBeLessThanOrEqual(2);
+  const initial = (await server.state()).calls.filter(({ model }) => model);
+  expect(initial.length).toBeGreaterThan(0);
+  expect(initial.length).toBeLessThanOrEqual(2);
+  expect(initial.every(({ probe }) => !probe)).toBe(true);
+
+  // Advance each probe deadline separately. Wait for durable settlement before
+  // advancing again so a late probe cannot silently collapse two intervals.
+  let expected = initial.length;
+  for (const advance of [16, 31, 61, 121, 241, 301, 301]) {
+    await server.state({ advance: advance * 1000 });
+    expected++;
+    await vi.waitFor(() =>
+      expect(
+        db((db) =>
+          db
+            .prepare('SELECT count(*) AS n FROM ai_usage WHERE outcome = ?')
+            .get('failed'),
+        ),
+      ).toEqual({ n: expected }),
+    );
+    expect(fixtureLoad()).toEqual(parked);
+  }
+  await server.state({ advance: 60_000 });
+  const wire = (await server.state()).calls.filter(({ model }) => model);
+  expect(wire).toHaveLength(expected);
+  expect(wire.slice(initial.length).every(({ probe }) => probe)).toBe(true);
+  for (const { time } of wire)
+    expect(
+      wire.filter((call) => call.time! >= time! && call.time! < time! + 60_000)
+        .length,
+    ).toBeLessThanOrEqual(6);
+  expect(fixtureLoad()).toEqual(parked);
+  expect(
+    db((db) =>
+      db.prepare("SELECT count(*) AS n FROM jobs WHERE state = 'dead'").get(),
+    ),
+  ).toEqual({ n: 0 });
+  await server.stop();
+}, 60_000);
+
+test('five distinct bare 400s pause inference and one successful probe re-drives each stopped basis once', async () => {
+  const server = await launch('seed-ai', false, false, 5);
+  await chooseModels(server.client);
+  await server.state({ mode: 'bare-400' });
+  await connect(server.client, providerKey);
+  await vi.waitFor(
+    async () =>
+      expect(
+        (await server.client.listAiEndpoints({})).items[0]?.runtime,
+      ).toMatchObject({
+        state: 'paused',
+        failureClass: 'provider-rejected',
+      }),
+    { timeout: 8000 },
+  );
+  expect(
+    (await server.state()).calls
+      .filter(({ model }) => model)
+      .map(({ probe }) => probe),
+  ).toEqual(Array(5).fill(false));
+  await server.state({ mode: 'ok', advance: 16_000 });
+  await vi.waitFor(
+    () =>
+      expect(fixtureLoad()).toEqual([
+        {
+          state: 'done',
+          reason: null,
+          keys: 5,
+          claims: expect.any(Number),
+          maxClaims: expect.any(Number),
+        },
+      ]),
+    { timeout: 8000 },
+  );
+  expect(
+    (await server.client.listAiEndpoints({})).items[0]?.runtime,
+  ).toBeNull();
+  const done = fixtureLoad() as { maxClaims: number }[];
+  // Initial route wait, first dispatch and the one recovery wake.
+  expect(done[0]!.maxClaims).toBeLessThanOrEqual(3);
+  await server.state({ advance: 60_000 });
+  expect(fixtureLoad()).toEqual(done);
+  expect(
+    (await server.state()).calls
+      .filter(({ model }) => model)
+      .map(({ probe }) => probe),
+  ).toEqual([...Array(5).fill(false), true, ...Array(5).fill(false)]);
+  expect(
+    db((db) =>
+      db
+        .prepare(
+          `SELECT jobs.key, count(*) AS calls,
+        sum(outcome = 'success') AS successes FROM ai_usage
+        JOIN jobs ON jobs.id = ai_usage.job_id
+        WHERE attempt_kind = 'job' GROUP BY jobs.key`,
+        )
+        .all(),
+    ),
+  ).toEqual(
+    Array.from({ length: 5 }, () => ({
+      key: expect.stringMatching(/^fixture\.grouping-judge:/),
+      calls: 2,
+      successes: 1,
+    })),
+  );
+  await server.stop();
+}, 20_000);
 
 test.each([undefined, 1000])(
   'the emitted grouping job bills once for a length stop with profile ceiling %s',

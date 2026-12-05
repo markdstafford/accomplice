@@ -80,6 +80,7 @@ import {
   conversationProjectionHold,
   currentConversationMessages,
   currentConversationRow,
+  projectedConversationScope,
 } from './visibility/read-port.js';
 
 export interface ConversationScope {
@@ -167,10 +168,6 @@ export class Conversations {
    * background refresh defers projection during a history import. */
   prepareActionScope(tx: DatabaseTransaction, viewer: string) {
     if (!this.#maintenance.state(tx.db)?.seeded) return false;
-    if (!this.#generated) {
-      this.#project(tx, viewer);
-      return true;
-    }
     return projectionPosition(tx.db, viewer) === projectionLedgerHead(tx.db);
   }
 
@@ -965,7 +962,7 @@ export class Conversations {
 
   scopeOf(address: string, viewer: string): ConversationScope | undefined {
     return this.db.transaction((tx) => {
-      const result = this.currentScope(tx, address, viewer);
+      const result = this.currentScope(tx, address, viewer, 'read');
       return result.kind === 'row' ? result.scope : undefined;
     });
   }
@@ -989,10 +986,22 @@ export class Conversations {
     return this.#generated?.forAuthor(db, viewer, ref, page) ?? [];
   }
 
-  currentScope(tx: DatabaseTransaction, address: string, viewer: string) {
+  currentScope(
+    tx: DatabaseTransaction,
+    address: string,
+    viewer: string,
+    intent: 'action' | 'read' = 'action',
+  ) {
     if (!this.#maintenance.state(tx.db)?.seeded)
       return { kind: 'not_found' } as const;
 
+    if (this.#generated) {
+      const binding = currentConversationBinding(tx.db);
+      if (binding?.viewer !== viewer) return { kind: 'not_found' } as const;
+      if (this.prepareActionScope(tx, viewer))
+        return projectedConversationScope(tx.db, binding, address);
+      if (intent === 'action') return { kind: 'catching_up' } as const;
+    }
     const rows = this.#current(tx, viewer);
     const found = destinations(tx.db, address, viewer, rows);
     if (found.length !== 1)

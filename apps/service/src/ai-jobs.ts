@@ -145,8 +145,9 @@ export class AiDispatchWriter {
     private readonly database: ApplicationDatabase,
     private readonly jobs: Jobs,
     private readonly readinessChanged?: (tx: DatabaseTransaction) => void,
+    readonly workNow = Date.now,
   ) {
-    this.runtime = new AiRuntime(jobs);
+    this.runtime = new AiRuntime(jobs, workNow);
   }
   async dispatch(
     request: CallRequest,
@@ -303,7 +304,7 @@ export class AiDispatchWriter {
         }
         return { status: 'withdrawn', ...(missing && { missing }) };
       }
-      if (probe && !this.runtime.beginProbe(tx, probe, now))
+      if (probe && !this.runtime.beginProbe(tx, probe, this.workNow()))
         return { status: 'recheck' };
       const admission = this.runtime.reserve(tx, state.request, target);
       if (!probe)
@@ -408,7 +409,7 @@ export class AiJobs {
               tx,
               request.probe!,
               revision.id,
-              Date.now(),
+              this.dispatch.workNow(),
               valid,
               result.status === 'failure' ? result.diagnostics : undefined,
             );
@@ -626,7 +627,7 @@ export class AiJobs {
                   admission,
                   request,
                   revision,
-                  Date.now(),
+                  this.dispatch.workNow(),
                   {
                     usable: !!parsed,
                     failure:

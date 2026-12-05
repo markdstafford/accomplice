@@ -128,14 +128,19 @@ type Evaluation = {
 };
 
 type ScopeResult =
-  | { kind: 'not_found' | 'ambiguous' }
+  | { kind: 'not_found' | 'ambiguous' | 'catching_up' }
   | { kind: 'row'; scope: ConversationScope };
 export interface TopicOptions {
   viewer: string;
   now: () => number;
   person: PersonLookup;
   author: AuthorLookup;
-  scope(tx: DatabaseTransaction, address: string, viewer: string): ScopeResult;
+  scope(
+    tx: DatabaseTransaction,
+    address: string,
+    viewer: string,
+    intent: 'action' | 'read',
+  ): ScopeResult;
   prepare(tx: DatabaseTransaction, viewer: string): boolean;
   generate(
     job: JobContext,
@@ -619,11 +624,16 @@ export class Topics implements ConversationProjectionObserver {
   mappingById = mappingById;
   picker = picker;
 
-  getScope(tx: DatabaseTransaction, address: string) {
+  getScope(
+    tx: DatabaseTransaction,
+    address: string,
+    intent: 'action' | 'read',
+  ) {
     const live = binding(tx.db);
     if (!live) throw new TopicError('not_found');
-    const resolved = this.options.scope(tx, address, live.viewer);
-    if (resolved.kind === 'ambiguous') throw new TopicError('topic_conflict');
+    const resolved = this.options.scope(tx, address, live.viewer, intent);
+    if (resolved.kind === 'ambiguous' || resolved.kind === 'catching_up')
+      throw new TopicError('topic_conflict');
     if (
       resolved.kind !== 'row' ||
       !rowProof(tx.db, this.properties, live, resolved.scope.address)
@@ -641,7 +651,7 @@ export class Topics implements ConversationProjectionObserver {
   ) {
     const topic = this.catalog.resolve(tx.db, this.viewer, topicId);
     if (!topic) throw new TopicError('not_found');
-    const { live, scope } = this.getScope(tx, address);
+    const { live, scope } = this.getScope(tx, address, 'action');
     const id = randomUUID();
     const order = tx.recordChange({
       kind: 'topic.edited',
@@ -673,7 +683,7 @@ export class Topics implements ConversationProjectionObserver {
   }
 
   conversationTopics(tx: DatabaseTransaction, address: string) {
-    const { live, scope } = this.getScope(tx, address);
+    const { live, scope } = this.getScope(tx, address, 'read');
     return this.membership.decisions(tx.db, this.viewer, scope.address, live);
   }
 

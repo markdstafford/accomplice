@@ -613,11 +613,11 @@ async function launchHistory(
       }
     }
   });
-  async function stop(crash = false) {
+  async function stop(signal?: 'SIGTERM') {
     if (child.exitCode !== null || child.signalCode !== null) return;
-    if (crash) child.kill('SIGKILL');
+    if (signal) child.kill(signal);
     else child.send({ op: 'stop' });
-    expect(await exited).toEqual(crash ? [null, 'SIGKILL'] : [0, null]);
+    expect(await exited).toEqual([0, null]);
     expect(captured).toBe('');
   }
   cleanups.push(async () => {
@@ -669,6 +669,7 @@ async function launchHistory(
       payload,
       identity,
     }) as Promise<ProcessResult>;
+  const storageUnavailable: string[] = [];
   const sdk = createClient({
     baseUrl: 'http://127.0.0.1:43127',
     secret: bearer,
@@ -683,6 +684,12 @@ async function launchHistory(
           : undefined,
         headers.get('idempotency-key') ?? randomUUID(),
       );
+      if (
+        response.status === 503 &&
+        (response.body as { error?: { code?: string } } | undefined)?.error
+          ?.code === 'storage_unavailable'
+      )
+        storageUnavailable.push(url.pathname);
       return new Response(
         response.body === undefined ? null : JSON.stringify(response.body),
         {
@@ -696,6 +703,7 @@ async function launchHistory(
     held,
     historyEvents,
     writerTurns,
+    storageUnavailable,
     holdProfileReply(user: string) {
       if (profileGate) throw new Error('Profile reply gate already armed');
       const captured = Promise.withResolvers<void>();

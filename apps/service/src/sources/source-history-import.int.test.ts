@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { dirname } from 'node:path';
 import { expect, test, vi } from 'vitest';
+import { acquireLocks, LockContended } from '../lock.js';
 import { waitFor } from '../wait-for.test-support.js';
 import {
   pair,
@@ -74,8 +76,13 @@ test('emitted service imports the 12-place workspace newest first, resumes the e
       interrupted.params.channel,
     ),
   ).toHaveLength(1);
-  const preCrash = [...f.slack.historyCalls];
-  await client.stop(true);
+  const preStop = [...f.slack.historyCalls];
+  const directory = dirname(f.filename);
+  expect(() => acquireLocks(directory, directory)).toThrow(LockContended);
+  const stopStarted = performance.now();
+  await client.stop('SIGTERM');
+  acquireLocks(directory, directory)();
+  expect(performance.now() - stopStarted).toBeLessThan(5_000);
   workspace.places.push({ ...workspace.places[0]!, id: 'CJOINEDLATER' });
   const restarted = await launchHistory(f);
   const finished = await waitForHistory(
@@ -96,7 +103,7 @@ test('emitted service imports the 12-place workspace newest first, resumes the e
   expect(
     calls.filter(({ method }) => method === 'users.conversations'),
   ).toHaveLength(
-    preCrash.filter(({ method }) => method === 'users.conversations').length,
+    preStop.filter(({ method }) => method === 'users.conversations').length,
   );
   expect(
     calls.filter(
@@ -189,8 +196,8 @@ test('emitted service imports the 12-place workspace newest first, resumes the e
       `SELECT kind,count(*) AS count
     FROM change_log WHERE kind LIKE 'source-message.%' GROUP BY kind ORDER BY kind`,
     );
-  const afterCrashRows = normalizedRows(f.filename);
-  const afterCrashChanges = recordChanges(f.filename);
+  const afterRestartRows = normalizedRows(f.filename);
+  const afterRestartChanges = recordChanges(f.filename);
 
   const missing = randomUUID();
   const recovered = await restarted.database.fetchSlackOriginals({
@@ -252,8 +259,8 @@ test('emitted service imports the 12-place workspace newest first, resumes the e
   );
   const elapsedMs = Math.round(performance.now() - started);
   expect(baselineFinished.health.history.status).toBe('complete');
-  expect(normalizedRows(baseline.filename)).toEqual(afterCrashRows);
-  expect(recordChanges(baseline.filename)).toEqual(afterCrashChanges);
+  expect(normalizedRows(baseline.filename)).toEqual(afterRestartRows);
+  expect(recordChanges(baseline.filename)).toEqual(afterRestartChanges);
   await fresh.stop();
   const parkedModelWork = query<{ type: string; count: number }>(
     baseline.filename,

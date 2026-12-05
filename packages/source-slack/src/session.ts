@@ -64,6 +64,8 @@ export type SlackHistoryEvent = {
   method?: ReadMethod;
   rows?: number;
   durationMs?: number;
+  /** Monotonic writer time for acceptance tests and contention diagnostics. */
+  committedAtNs?: string;
   retryAt?: number;
   waitMs?: number;
   pending?: number;
@@ -96,7 +98,13 @@ export class SlackSession {
     tx: Parameters<typeof writeSourceHealth>[0],
     event: SlackHistoryEvent,
   ) {
-    this.database.afterCommit(tx, () => this.diagnose(event));
+    this.database.afterCommit(tx, () =>
+      this.diagnose(
+        event.code === 'page-committed'
+          ? { ...event, committedAtNs: process.hrtime.bigint().toString() }
+          : event,
+      ),
+    );
   }
 
   binding(db: ReadDatabase): SlackBinding | null {

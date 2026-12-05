@@ -360,6 +360,7 @@ type MessageGroupingChange = {
 
 export type RecordProjectionChange =
   | { kind: 'history-finished' }
+  | { kind: 'history-access-blocked'; sourceId: string }
   | ({ kind: Kind; id: string; change: Change } & MessageGroupingChange)
   | { kind: 'reply-collection'; place: RecordIdentity }
   | { kind: 'reaction-clock'; message: RecordIdentity }
@@ -403,6 +404,9 @@ export class CommonRecords {
 
   historyFinished(tx: DatabaseTransaction): void {
     this.#project(tx, { kind: 'history-finished' });
+  }
+  historyAccessBlocked(tx: DatabaseTransaction, sourceId: string): void {
+    this.#project(tx, { kind: 'history-access-blocked', sourceId });
   }
   readonly #projections: ((
     tx: DatabaseTransaction,

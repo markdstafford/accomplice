@@ -42,6 +42,26 @@ Do not clear `conversation_replay`, `conversation_addresses`, or
 over any retirement entry. A scope is an immutable action-time set of IDs;
 it is not a redirect and never expands with future grants.
 
+Migration 0034 separates the serving and action position columns, and adds three
+durable work queues: a per-viewer refresh cut, pending live replies, and deferred
+model reconciliation keyed by address. An open cut keeps its oldest deadline;
+after closing, new pages accumulate behind its pinned target. A deadline or
+capacity close can publish structural changes without allowing background models.
+Finish or a confirmed Slack coverage access park closes and releases model work;
+a genuine Slack model gap also has its own, separate dispatch guard. Own live
+replies are delivered through their durable obligation after rechecking binding,
+author and scope, not inline in message intake.
+An Ask result is fenced while a pending own reply can intersect its shared
+placement; draining those obligations releases the placement wait. Startup
+detects an old cache format from its stored permission marker and queues
+hydration without loading replay state in the read path.
+
+Action readiness can certify a lagging untouched place via latest operation
+watermarks and the indexed live and retired membership. Complex changes and old
+operations use a conservative global mark. The current refresh still runs the
+legacy reducer and does not reserve action-page credits or switch between staged
+placement generations.
+
 ## Read contract
 
 `GET /v1/conversations/:address` uses the existing installation bearer and

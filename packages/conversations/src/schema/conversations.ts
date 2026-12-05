@@ -1,4 +1,5 @@
 import type { MaterialEvidence } from '@accomplice/properties';
+import { sql } from 'drizzle-orm';
 import { sourceMessages } from '@accomplice/sources';
 import {
   index,
@@ -122,15 +123,23 @@ export const conversationHistoryMembers = sqliteTable(
   ],
 );
 
-export const conversationMergeEdges = sqliteTable('conversation_merge_edges', {
-  id: text().primaryKey().notNull(),
-  opened: integer()
-    .notNull()
-    .references(() => conversationHistory.sequence),
-  closed: integer().references(() => conversationHistory.sequence),
-  left: text({ mode: 'json' }).$type<string[]>().notNull(),
-  right: text({ mode: 'json' }).$type<string[]>().notNull(),
-});
+export const conversationMergeEdges = sqliteTable(
+  'conversation_merge_edges',
+  {
+    id: text().primaryKey().notNull(),
+    opened: integer()
+      .notNull()
+      .references(() => conversationHistory.sequence),
+    closed: integer().references(() => conversationHistory.sequence),
+    left: text({ mode: 'json' }).$type<string[]>().notNull(),
+    right: text({ mode: 'json' }).$type<string[]>().notNull(),
+  },
+  (t) => [
+    index('conversation_open_edge')
+      .on(t.id)
+      .where(sql`${t.closed} IS NULL`),
+  ],
+);
 
 export const conversationMergeEdgeAnchors = sqliteTable(
   'conversation_merge_edge_anchors',
@@ -299,8 +308,57 @@ export const conversationProjectionGeneration = sqliteTable(
   {
     viewer: text().primaryKey().notNull(),
     position: integer().notNull(),
+    actionPosition: integer('action_position').notNull().default(0),
     permission: text().notNull(),
   },
+);
+
+// Latest known invalidation per reference. A wildcard covers pre-index
+// history and operations whose dependency closure is not certified.
+export const conversationScopeMarks = sqliteTable('conversation_scope_marks', {
+  reference: text().primaryKey().notNull(),
+  sequence: integer().notNull(),
+});
+
+export const conversationLiveReplies = sqliteTable(
+  'conversation_live_replies',
+  {
+    viewer: text().notNull(),
+    sourceId: text('source_id').notNull(),
+    messageId: text('message_id').notNull(),
+    sequence: integer().notNull(),
+    change: text({ enum: ['new', 'edited', 'access-changed'] }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.viewer, t.sourceId, t.messageId] }),
+    index('conversation_reply_order').on(t.sequence, t.messageId),
+  ],
+);
+
+export const conversationRefreshCuts = sqliteTable(
+  'conversation_refresh_cuts',
+  {
+    viewer: text().primaryKey().notNull(),
+    sourceId: text('source_id').notNull(),
+    target: integer(),
+    queuedThrough: integer('queued_through').notNull(),
+    closeAt: integer('close_at').notNull(),
+    releaseModels: integer('release_models', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+  },
+);
+
+export const conversationModelBacklog = sqliteTable(
+  'conversation_model_backlog',
+  {
+    viewer: text().notNull(),
+    sourceId: text('source_id').notNull(),
+    address: text().notNull(),
+    retired: integer({ mode: 'boolean' }).notNull(),
+    reshaped: integer({ mode: 'boolean' }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.viewer, t.sourceId, t.address] })],
 );
 
 export const conversationProjectedRows = sqliteTable(

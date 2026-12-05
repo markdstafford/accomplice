@@ -239,6 +239,13 @@
       "when": 1796506076089,
       "tag": "0033_ai_settlement_and_ambiguity",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "6",
+      "when": 1796508130296,
+      "tag": "0034_conversation_cut_obligations",
+      "breakpoints": true
     }
   ]
 }

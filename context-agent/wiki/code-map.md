@@ -416,6 +416,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   lookup, cut inheritance and placement. `identity/` owns shared continuation, anchored
   evidence edges, and before/after history. `maintenance.ts` owns seed/reflow checkpoints.
 - `visibility/replay.ts` owns ordered historical retirement and current structural replay;
+  `visibility/cuts.ts` pins finite refresh cuts and persists their non-sliding deadlines.
+  Refresh prepares the legacy reducer against committed storage and fences its writes
+  by binding, ledger head, and previous projection position. This is not yet staged replay.
   `visibility/properties.ts` owns the five rule projections and their dependency index.
   `links/` admits direct citations and maintains proof on source changes. The package's
   `schema/` exports tables to the store migration glob. Migration 0013 adds formation;
@@ -425,6 +428,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `conversation.membership.changed`, `conversation.merged`, `conversation.split`,
   `conversation.link.changed`, and `conversation.visibility.changed`.
   Durable `conversations.reflow` and `conversations.refresh` jobs use identifier-only work.
+  The live-reply job reads committed obligations instead of replaying in message intake;
+  the model-drain job enumerates coalesced deferred observer work after an eligible close.
   Slack liveness updates health without writing conversation history. The source issue hook
   in `live/intake.ts` reports real permission loss separately.
 - `apps/service/src/conversation-http.ts` admits the writer result under the publication
@@ -671,8 +676,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   Slack-to-broker-to-API path. See the [operating notes](conversations.md#generated-properties).
 
 Initial Slack message pages mark their transaction in `CommonRecords`. Placement
-records the marker in its history delta; the debounced `conversations.refresh`
-job and foreground replay reconcile generated work from that suffix. The separate
+records the marker in its history delta. `conversations.refresh` publishes structural
+changes for finite cuts; a source access park or import completion can release deferred
+model work. The separate
 `conversations.grouping.refresh` job handles grouping unit discovery and vectors.
 
 ## Conversation lifecycle
@@ -713,10 +719,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
   scope. Visibility needs a projected row and an authorized non-deleted member;
   title fallback also requires an available original and selects only its text.
   Origin-only checkpoint hydration does not notify model observers.
-  Topic actions reject with `topic_conflict` while the committed projection lags
-  the ledger. Once current, `projectedConversationScope` resolves the exact
-  address or its latest retirement cohort through indexed, permission-filtered
-  membership without replaying or loading the projection. Topic reads can use
+  Topic and Attention actions can use a lagging projection when `actionScopeCovered`
+  certifies the indexed scope against dirty places and the conservative global mark.
+  `projectedConversationScope` resolves the exact address or its latest retirement
+  cohort through indexed, permission-filtered membership without replaying. Reads can use
   the same indexed lookup during lag and reprove row support before publication.
   Production conversation detail resolves the same committed index, rechecks
   retained merge proofs and looks up linked endpoint placement by message ID.

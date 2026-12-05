@@ -324,6 +324,13 @@ function fixture(
       lifecycle?.reconcile(tx, change);
       attention.reconcile(tx, change);
     },
+    reconcileStructure: (tx, change) =>
+      attention.reconcileStructure(tx, change),
+    reconcileModel(tx, change) {
+      lifecycle?.reconcile(tx, change);
+      attention.reconcileModel(tx, change);
+    },
+    modelCutReady: (tx) => attention.historyFinished(tx),
     project: (tx, address) => lifecycle?.project(tx, address) ?? {},
     projectAsks: (tx, address) => attention.project(tx, address),
     wakeSource(tx, sourceId) {
@@ -910,8 +917,11 @@ test('a live reply check settles while history generation is parked', async () =
       })
       .run(),
   );
+  w.beforeDispatch(() => {
+    expect(w.read(address)).toMatchObject({ state: 'set', checking: true });
+    w.beforeDispatch(undefined);
+  });
   w.post('CASK', 2_000, 'Five customers', viewer, 1_000);
-  expect(w.read(address)).toMatchObject({ state: 'set', checking: true });
   await timers();
   expect(w.read(address)).toMatchObject({
     state: 'empty',
@@ -1119,12 +1129,12 @@ test('a check uses live capacity, parks at dispatch without spending an attempt,
     w.beforeDispatch(undefined);
   });
   const id = w.post('CASK', 2_000, 'Five customers', viewer, 1_000);
+  await timers(1);
   expect(w.read(address)).toMatchObject({
     state: 'set',
     checking: true,
     value: before.value,
   });
-  await timers(1);
   const held = w.askJobs().find(({ type }) => type === 'attention.asks.check');
   expect(held).toMatchObject({
     state: 'blocked',
@@ -1223,9 +1233,11 @@ test('a newer own reply supersedes a running check without clearing its marker',
   const w = fixture();
   const { address, first } = await seedRow(w);
   const release = Promise.withResolvers<void>();
+  const successor = Promise.withResolvers<void>();
   let oldReply: string;
   w.model(async (turn) => {
     if (turn.triggeringReply === oldReply) await release.promise;
+    else if (turn.triggeringReply) await successor.promise;
     return judgment(turn);
   });
   try {
@@ -1233,11 +1245,13 @@ test('a newer own reply supersedes a running check without clearing its marker',
     await timers(1);
     expect(w.calls.at(-1)?.triggeringReply).toBe(oldReply);
     const newer = w.post('CASK', 3_000, 'Which customer group?', viewer, 1_000);
+    release.resolve();
+    await timers(2);
     expect(w.inspect()).toMatchObject([
       { pending_generation: 2, trigger_id: newer },
     ]);
     expect(w.read(address)).toMatchObject({ checking: true, value: [first] });
-    release.resolve();
+    successor.resolve();
     await timers(2);
     expect(w.calls.at(-1)?.triggeringReply).toBe(newer);
     expect(w.read(address)).toMatchObject({
@@ -1248,6 +1262,7 @@ test('a newer own reply supersedes a running check without clearing its marker',
     });
   } finally {
     release.resolve();
+    successor.resolve();
   }
 });
 
@@ -1307,11 +1322,14 @@ test('separate asks remain stable through clarification, reminders, selective ha
   expect(w.calls[0]?.manager).toBe(explain?.asker.itemId);
   expect(original.headlineAskId).toBe(explain?.id);
 
-  w.post('CTICKET', 2_000, 'Which customer group?', viewer, 1_000);
-  expect(w.read(address)).toMatchObject({
-    checking: true,
-    value: [explain, timing],
+  w.beforeDispatch(() => {
+    expect(w.read(address)).toMatchObject({
+      checking: true,
+      value: [explain, timing],
+    });
+    w.beforeDispatch(undefined);
   });
+  w.post('CTICKET', 2_000, 'Which customer group?', viewer, 1_000);
   await timers(1);
   expect(w.read(address)).toMatchObject({
     checking: false,
@@ -1611,11 +1629,14 @@ test('formal manager DM leaves To do only after admitted clearance; no policy mo
       oldestAskSince: epoch + 1_000,
     },
   ]);
-  w.post('DM', 1_500, 'Which launch date should I use?', viewer, 1_000);
-  expect(w.detail(address)).toMatchObject({
-    attention: 'input',
-    checking: true,
+  w.beforeDispatch(() => {
+    expect(w.detail(address)).toMatchObject({
+      attention: 'input',
+      checking: true,
+    });
+    w.beforeDispatch(undefined);
   });
+  w.post('DM', 1_500, 'Which launch date should I use?', viewer, 1_000);
   await timers(100);
   expect(w.detail(address)).toMatchObject({
     attention: 'input',
@@ -1628,6 +1649,7 @@ test('formal manager DM leaves To do only after admitted clearance; no policy mo
       : judgment(input),
   );
   w.post('DM', 2_000, 'Five customers', viewer, 1_000);
+  await timers(1);
   expect(w.detail(address)).toMatchObject({
     attention: 'input',
     importance: 'high',
@@ -2291,11 +2313,14 @@ test('a live reply judgment runs while bulk history and model work are in the ba
       })
       .run(),
   );
-  w.post('CASK', 2_000, 'Five customers', viewer, 1_000);
-  expect(w.detail(address)).toMatchObject({
-    attention: 'input',
-    checking: true,
+  w.beforeDispatch(() => {
+    expect(w.detail(address)).toMatchObject({
+      attention: 'input',
+      checking: true,
+    });
+    w.beforeDispatch(undefined);
   });
+  w.post('CASK', 2_000, 'Five customers', viewer, 1_000);
   await timers(100);
   expect(w.detail(address)).toMatchObject({
     attention: 'watch',

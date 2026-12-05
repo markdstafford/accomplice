@@ -180,16 +180,27 @@ the old harness verdicts; none of those fixture lines count as check evidence.
 
 ### #87 partial build evidence
 
-On the sandboxed arm64 Mac with the pinned Node and pnpm, the latest
-`pnpm verify` passed static/unit in 50.8 s with warm dependency and Nx caches.
-Browser, common integration, and native-mac did not complete because this
-sandbox denies IPv4 loopback binds. Packaging was selected and blocked by the
-local host policy. These are not hosted CI timings.
+On the sandboxed arm64 Mac with the pinned Node and pnpm, build round 2
+`pnpm verify` passed static/unit in 57.49 s with warm dependency and Nx caches.
+Browser (0.02 s), common integration (0.00 s), and native-mac (0.40 s) were
+selected but blocked by IPv4 loopback policy. Packaging (0.02 s) was selected
+and blocked by host packaging policy. The blocked durations are time to report
+or partially run a group, not passing times or hosted runner samples.
 
-The injected emitted-service held-page regression ran separately (5.25 s for
+In build round 1, the injected emitted-service held-page regression ran separately (5.25 s for
 the Vitest invocation). The emitted job-inventory, 1,000-key outage,
 five-rejection, and invalid-output cases also passed in a focused invocation
 (15.72 s). Neither run replaces the full integration group.
+
+In build round 2, the focused Ask, history-held service, and worker inventory
+integration files passed together (58 tests in 25.13 s). The held-page case
+checks nonempty Browse against the first committed history-page timestamp and
+checks real Settings, First Run, and Done requests without a storage retry.
+The held-page and 12-place import tests passed together in 61.79 s. The latter
+sends SIGTERM with a pending history page, checks that the real service lock is
+released in under five seconds, and compares resumed history with an
+uninterrupted import. This is a Slack page-cursor test, not the staged replay
+subcursor, 1,500-conversation writer-hold, or scheduled load fixture.
 
 No new hosted load slice or scheduled matrix is enabled in this partial build;
 ordinary Mac verification still selects the existing history tests. The

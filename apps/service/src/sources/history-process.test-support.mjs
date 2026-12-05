@@ -15,10 +15,12 @@ import { buildApp } from '../../dist/app.js';
 import { DatabaseWorker } from '../../dist/database-client.js';
 import { ManagedSecrets } from '../../dist/managed-secrets.js';
 import { AiHttp } from '../../dist/ai-http.js';
+import { AttentionHttp } from '../../dist/attention-http.js';
 import { attentionLive } from '../../dist/attention-live.js';
 import { PublicationPermit } from '../../dist/live/permit.js';
 import { LiveProviders } from '../../dist/live/providers.js';
 import { LiveTransport } from '../../dist/live/transport.js';
+import { acquireLocks } from '../../dist/lock.js';
 import { readSettings } from '../../dist/settings.js';
 import { SourceCoordinator } from '../../dist/sources/coordinator.js';
 
@@ -47,6 +49,7 @@ class FixtureKeychain {
 
 process.once('message', async (input) => {
   const { filename, bearer, hold, appId, participants } = input;
+  const release = acquireLocks(dirname(filename), dirname(filename));
   const providers = new Map();
   let next = 0;
   const fetchFromFixture = (input, init) =>
@@ -156,6 +159,7 @@ process.once('message', async (input) => {
     sources,
     secrets,
     ai,
+    attention: new AttentionHttp(reader, permit, worker),
     live,
     now: Date.now,
     accessSecret: Buffer.from(bearer, 'base64url'),
@@ -163,21 +167,29 @@ process.once('message', async (input) => {
     version: 'test',
     logger: { level: 'silent' },
   });
+  let draining;
+  function stop() {
+    return (draining ??= (async () => {
+      sources.beginDrain();
+      secrets.beginDrain();
+      await app.close();
+      ai.close();
+      reader.close();
+      await sources.close();
+      await secrets.close();
+      await worker.close();
+      release();
+      process.disconnect();
+    })());
+  }
+  process.once('SIGTERM', () => void stop().catch(() => process.exit(1)));
   process.on('message', async (message) => {
     try {
       if (message.op === 'provider') {
         providers.get(message.id)?.(message.response);
         providers.delete(message.id);
       } else if (message.op === 'stop') {
-        sources.beginDrain();
-        secrets.beginDrain();
-        await app.close();
-        ai.close();
-        reader.close();
-        await sources.close();
-        await secrets.close();
-        await worker.close();
-        process.disconnect();
+        await stop();
       } else if (message.op === 'originals') {
         const value = await worker.fetchSlackOriginals(message.request);
         process.send({ kind: 'result', id: message.id, value });

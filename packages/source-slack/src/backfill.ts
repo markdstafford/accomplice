@@ -125,8 +125,19 @@ export class SlackBackfill {
         change.kind === 'source-gate' &&
         !change.held &&
         slackAccessOpen(tx.db, change.sourceId, this.session.now())
-      )
+      ) {
+        tx.db
+          .update(slackHistoryRuns)
+          .set({ accessBlocked: false })
+          .where(
+            and(
+              eq(slackHistoryRuns.sourceId, change.sourceId),
+              eq(slackHistoryRuns.accessBlocked, true),
+            ),
+          )
+          .run();
         this.jobs.unblock(tx, historyAccess(change.sourceId));
+      }
     });
     jobs.registerRecovery((tx) => {
       const record = readSlackSource(tx.db);
@@ -281,10 +292,36 @@ export class SlackBackfill {
     if (!loaded.binding) return blocked(repair);
     const { page, run, binding } = loaded;
     if (run.sourceId !== binding.record.id) return blocked(repair);
+    const parkAccess = () => {
+      if (isCoverage(page))
+        this.session.database.transaction((tx) => {
+          if (
+            !this.jobs.ownsAttempt(tx, ctx.job) ||
+            !current(tx.db) ||
+            this.session.binding(tx.db)?.record.id !== run.sourceId ||
+            slackAccessOpen(tx.db, run.sourceId, this.session.now())
+          )
+            return;
+          const marked = tx.db
+            .update(slackHistoryRuns)
+            .set({ accessBlocked: true })
+            .where(
+              and(
+                eq(slackHistoryRuns.id, run.id),
+                eq(slackHistoryRuns.accessBlocked, false),
+                sql`${slackHistoryRuns.phase} <> 'done'`,
+              ),
+            )
+            .run();
+          if (marked.changes)
+            this.records.historyAccessBlocked(tx, run.sourceId);
+        });
+      return blocked(historyAccess(run.sourceId));
+    };
     if (
       !ctx.read((db) => slackAccessOpen(db, run.sourceId, this.session.now()))
     )
-      return blocked(historyAccess(run.sourceId));
+      return parkAccess();
     const place = { sourceId: run.sourceId, identifier: page.place };
     const viewer = binding.record.identity.slackUserId;
     const checkpoint = (db: ReadDatabase) =>
@@ -332,7 +369,7 @@ export class SlackBackfill {
       if (readiness.pending) {
         if (readiness.binding?.record.id !== run.sourceId)
           return blocked(repair);
-        if (!readiness.open) return blocked(historyAccess(run.sourceId));
+        if (!readiness.open) return parkAccess();
       }
       // The binding, access epoch, or checkpoint changed in flight. Re-capture
       // from the current page once; the old observation cannot publish.
@@ -406,6 +443,17 @@ export class SlackBackfill {
             );
           this.#limit(tx, run, page, 'source-restriction');
         } else if (outcome.kind === 'page') {
+          if (isCoverage(page))
+            tx.db
+              .update(slackHistoryRuns)
+              .set({ accessBlocked: false })
+              .where(
+                and(
+                  eq(slackHistoryRuns.id, run.id),
+                  eq(slackHistoryRuns.accessBlocked, true),
+                ),
+              )
+              .run();
           this.#commitPage(tx, run, page, outcome.page, mapping);
           this.session.afterCommit(tx, {
             code: 'page-committed',

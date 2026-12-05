@@ -43,6 +43,8 @@ import {
   conversationProjectedMembers,
   conversationProjectedRows,
   conversationProjectionGeneration,
+  conversationRefreshCuts,
+  conversationLiveReplies,
   conversationMembership,
   conversationUnits,
 } from './schema/conversations.js';
@@ -1071,7 +1073,9 @@ test('a restarted writer advances both projections from the durable replay basis
         expect.stringContaining(
           'order by "conversation_history"."sequence" desc limit ?',
         ),
-        expect.stringContaining('where "conversation_history"."sequence" > ?'),
+        expect.stringContaining(
+          '"conversation_history"."sequence" > ? and "conversation_history"."sequence" <= ?',
+        ),
       ]);
     } finally {
       prepare.mockRestore();
@@ -2455,7 +2459,7 @@ test('live author and place-access changes only schedule discovery for affected 
 });
 
 test.each([false, true])(
-  'an unchanged grouping pair wakes only for its route (running successor = %s)',
+  'an unchanged grouping pair wakes only for its route (enqueue before park = %s)',
   async (successor) => {
     vi.useFakeTimers();
     const clock: WorkerClock = {
@@ -2480,7 +2484,7 @@ test.each([false, true])(
     const judge: GroupingJudge = async (...args) => {
       revisions.push(args[3].inputFingerprint);
       if (ready) return decide(...args);
-      if (successor) await gate;
+      await gate;
       return blocked(reason);
     };
     const f = groupingFixture(judge, undefined, undefined, clock);
@@ -2513,10 +2517,8 @@ test.each([false, true])(
       expect(work.key).toBe(key);
       expect(work.revision).toBeTruthy();
       expect(revisions).toEqual([work.revision]);
-      if (successor) {
-        expect(
-          attempts().find(({ state }) => state === 'running'),
-        ).toMatchObject({ key, claims: 1 });
+      expect(attempts()).toMatchObject([{ key, state: 'running', claims: 1 }]);
+      const sameKeyTrigger = () =>
         f.db.transaction((tx) =>
           f.jobs.enqueue(tx, {
             type: 'conversations.grouping.judge',
@@ -2524,6 +2526,12 @@ test.each([false, true])(
             payload: work.operands,
           }),
         );
+      if (successor) {
+        sameKeyTrigger();
+        expect(attempts()).toMatchObject([
+          { key, state: 'running', claims: 1 },
+          { key, state: 'pending', claims: 0 },
+        ]);
       }
       release();
       await vi.advanceTimersByTimeAsync(1000);
@@ -2548,6 +2556,11 @@ test.each([false, true])(
           claims: successor ? 0 : 1,
         },
       ]);
+      if (!successor) {
+        sameKeyTrigger();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(attempts()).toEqual(parked);
+      }
       f.db.transaction((tx) => f.jobs.unblock(tx, 'needs-setup:route:summary'));
       await vi.advanceTimersByTimeAsync(1000);
       expect(attempts()).toEqual(parked);
@@ -3663,6 +3676,206 @@ test.each(['hold', 'expiry'] as const)(
   },
 );
 
+function activeHistory(
+  f: ReturnType<typeof fixture>,
+  sourceId = 'test-source',
+) {
+  f.db.transaction((tx) =>
+    tx.db
+      .insert(slackHistoryRuns)
+      .values({
+        id: 'cut-fixture',
+        sourceId,
+        from: 0,
+        to: 10,
+        depth: 30,
+        phase: 'history',
+        window: 0,
+        windowTo: 10,
+        discoveryComplete: true,
+      })
+      .run(),
+  );
+}
+function writeHistory(
+  f: ReturnType<typeof fixture>,
+  row: z.input<typeof messageInput>,
+) {
+  return f.db.transaction((tx) => {
+    f.records.markHistoryPage(tx);
+    return f.records.message(tx, row, Date.now(), viewer).id;
+  });
+}
+
+test('ordinary history debt does not fence a certified other place or slide a cut deadline', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(10_000);
+  const f = fixture(
+    ':memory:',
+    true,
+    true,
+    Date.now,
+    undefined,
+    undefined,
+    undefined,
+    {
+      ...model(vi.fn()),
+      modelConfigured: () => false,
+    },
+  );
+  f.channel('KEEP');
+  f.channel('HISTORY');
+  const keep = f.write(message('KEEP', '1.000001'));
+  const local = f.write(message('HISTORY', '1.000001'));
+  const keepAddress = f.address(keep);
+  const otherAddress = f.address(local);
+  const projected = () =>
+    f.db.read((db) =>
+      db.select().from(conversationProjectionGeneration).get()!,
+    );
+  const cut = () =>
+    f.db.read((db) => db.select().from(conversationRefreshCuts).get());
+  activeHistory(f);
+  f.jobs.start();
+  try {
+    const before = projected().position;
+    writeHistory(f, message('HISTORY', '2.000001', '1.000001'));
+    const first = cut()!;
+    expect(first).toMatchObject({ closeAt: 12_000, target: null });
+    const scope = (address: string) =>
+      f.db.transaction((tx) =>
+        f.conversations.currentScope(tx, address, viewer),
+      );
+    expect(scope(keepAddress)).toMatchObject({
+      kind: 'row',
+      scope: { messageIds: [keep] },
+    });
+    expect(scope(otherAddress)).toEqual({ kind: 'catching_up' });
+    expect(projected().position).toBe(before);
+    await vi.advanceTimersByTimeAsync(1000);
+    writeHistory(f, message('HISTORY', '3.000001', '1.000001'));
+    expect(cut()).toMatchObject({ closeAt: first.closeAt, target: null });
+    expect(cut()!.queuedThrough).toBeGreaterThan(first.queuedThrough);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(projected().position).toBe(before);
+    await vi.advanceTimersByTimeAsync(2);
+    expect(projected().position).toBeGreaterThan(before);
+    expect(scope(otherAddress)).toMatchObject({ kind: 'row' });
+    expect(cut()).toBeUndefined();
+  } finally {
+    const stop = f.jobs.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    await stop;
+    vi.useRealTimers();
+  }
+});
+
+test('a live own reply commits its obligation rather than replaying in the intake transaction', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(10_000);
+  const f = fixture(
+    ':memory:',
+    true,
+    true,
+    Date.now,
+    undefined,
+    undefined,
+    undefined,
+    {
+      ...model(vi.fn()),
+      modelConfigured: () => false,
+    },
+  );
+  const replies: string[] = [];
+  f.conversations.observeProjection({
+    reconcile(_tx, changes) {
+      for (const event of changes.acceptedMessages ?? [])
+        if (event.live && event.replyContentChanged) replies.push(event.id);
+    },
+    project: () => ({}),
+    admitNewMessages() {},
+    seed() {},
+    wakeSource() {},
+  });
+  f.channel('THREAD');
+  f.write(message('THREAD', '1.000001'));
+  replies.length = 0;
+  activeHistory(f);
+  const position = () =>
+    f.db.read(
+      (db) =>
+        db.select().from(conversationProjectionGeneration).get()!.position,
+    );
+  const obligations = () =>
+    f.db.read((db) => db.select().from(conversationLiveReplies).all());
+  const reply = (at: string) =>
+    f.write({ ...message('THREAD', at, '1.000001'), author: identity(viewer) });
+  f.jobs.start();
+  try {
+    const before = position();
+    const id = reply('2.000001');
+    expect(obligations()).toMatchObject([{ messageId: id, viewer }]);
+    expect(position()).toBe(before);
+    expect(replies).toEqual([]);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(position()).toBeGreaterThan(before);
+    expect(obligations()).toEqual([]);
+    expect(replies).toEqual([id]);
+    reply('3.000001');
+    f.access('THREAD', false, 100);
+    await vi.advanceTimersByTimeAsync(20);
+    expect(obligations()).toEqual([]);
+    expect(replies).toEqual([id]);
+  } finally {
+    const stop = f.jobs.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    await stop;
+    vi.useRealTimers();
+  }
+});
+
+test('an access-blocked import releases committed model work without finishing history', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(10_000);
+  const calls = vi.fn((task: string) =>
+    task === summaryTask ? { summary: 'Blocked history' } : shortOutput,
+  );
+  const f = fixture(
+    ':memory:',
+    true,
+    true,
+    Date.now,
+    undefined,
+    undefined,
+    undefined,
+    model(calls),
+  );
+  f.channel('HISTORY');
+  activeHistory(f);
+  writeHistory(f, message('HISTORY', '1.000001'));
+  f.jobs.start();
+  try {
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(calls).not.toHaveBeenCalled();
+    f.db.transaction((tx) => {
+      tx.db.update(slackHistoryRuns).set({ accessBlocked: true }).run();
+      f.records.historyAccessBlocked(tx, 'test-source');
+    });
+    await vi.advanceTimersByTimeAsync(2_001 + generatedTuning.pauseMs + 10);
+    expect(calls).toHaveBeenCalledTimes(2);
+    expect(
+      f.db.read((db) => db.select().from(slackHistoryRuns).get()!.phase),
+    ).toBe('history');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(calls).toHaveBeenCalledTimes(2);
+  } finally {
+    const stop = f.jobs.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    await stop;
+    vi.useRealTimers();
+  }
+});
+
 test('history pages can publish a Browse prefix but defer generation to the quiet refresh', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(10_000);
@@ -3743,13 +3956,13 @@ test('history pages can publish a Browse prefix but defer generation to the quie
           sql`SELECT state FROM jobs WHERE type = 'conversations.refresh' AND state IN ('pending','running','blocked')`,
         ),
       ),
-    ).toEqual([{ state: 'blocked' }]);
+    ).toEqual([{ state: 'pending' }]);
     f.db.transaction((tx) => {
       tx.db.update(slackHistoryRuns).set({ phase: 'done' }).run();
       f.records.historyFinished(tx);
     });
     await vi.advanceTimersByTimeAsync(1_999);
-    expect(readJobs()).toBe(0);
+    expect(calls).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(2);
     expect(projectedRows()).toHaveLength(1);
     expect(readJobs()).toBe(2);

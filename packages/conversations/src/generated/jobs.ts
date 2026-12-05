@@ -278,6 +278,23 @@ export class GeneratedJobs {
     }
   }
 
+  /** Scope proofs must exist before structural consumers can admit actions,
+   * even when no model job may claim the cut yet. */
+  admitStructure(
+    tx: DatabaseTransaction,
+    changed: ReadonlySet<string>,
+    retired: ReadonlySet<string>,
+  ) {
+    const binding = installation(tx.db);
+    if (!binding) return;
+    this.#source(tx, binding.sourceId);
+    for (const address of retired)
+      this.properties.materialAccessLost(tx, [rowMaterial(rowItemId(address))]);
+    for (const address of changed)
+      if (!retired.has(address))
+        this.#row(tx, address, binding.sourceId, false);
+  }
+
   /** Changes are sourced from current projected identities, never saved addresses. */
   reconcile(
     tx: DatabaseTransaction,
@@ -397,6 +414,8 @@ export class GeneratedJobs {
   }
 
   async #generate(job: JobContext, task: GeneratedTask, address: string) {
+    const importHold = job.read(this.importHold);
+    if (importHold) return blocked(importHold);
     const itemId = rowItemId(address);
     const writer = this.#writers[task];
     let capture;
@@ -468,7 +487,8 @@ export class GeneratedJobs {
         recipe.messagesRead,
         recipe.placeIds,
       ]),
-      dispatchBlock: (db) => dispatchBlock(db, binding.sourceId),
+      dispatchBlock: (db) =>
+        dispatchBlock(db, binding.sourceId) ?? this.importHold(db),
       accessIntact: (db) => {
         const live = installation(db);
         return (

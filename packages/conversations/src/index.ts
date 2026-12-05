@@ -59,6 +59,11 @@ export {
   currentConversationPage,
   currentConversationPlace,
   currentConversationHistoryImport,
+  conversationHistoryModelHold,
+  holdConversationHistoryModels,
+  conversationLiveReplyHold,
+  hasPendingOwnReply,
   captureConversationPermission,
   type ConversationBinding,
+  type ActionScopeTarget,
 } from './visibility/read-port.js';

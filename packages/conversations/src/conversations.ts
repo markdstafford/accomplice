@@ -1,4 +1,4 @@
-import { eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, sql } from 'drizzle-orm';
 import {
   readSlackSource,
   placeAccessEvidence,
@@ -17,7 +17,7 @@ import {
   type Properties,
 } from '@accomplice/properties';
 import { z } from 'zod';
-import { blocked, continueWith, type Jobs } from '@accomplice/jobs';
+import { blocked, continueWith, defer, type Jobs } from '@accomplice/jobs';
 import type {
   ApplicationDatabase,
   ConfigurationStore,
@@ -54,6 +54,8 @@ import {
   conversationHistoryMembers,
   conversationMembership,
   conversationReplay,
+  conversationLiveReplies as liveReplies,
+  conversationModelBacklog as modelBacklog,
 } from './schema/conversations.js';
 import { placeKey, compareKey } from './units/partition.js';
 import {
@@ -64,10 +66,15 @@ import {
 } from './visibility/properties.js';
 import {
   destinations,
+  commitReplay,
+  prepareReplay,
   project,
   projectionLedgerHead,
   projectionPosition,
+  replayNeedsHydration,
+  actionPosition,
   type Row,
+  type ProjectionChanges,
   type VisibleRowTransfer,
   type VisibleGrowth,
 } from './visibility/replay.js';
@@ -76,15 +83,31 @@ import { generatedProjection } from './generated/projection.js';
 import {
   currentConversationBinding,
   currentConversationHistoryImport as importing,
+  currentConversationHistoryAccepting as acceptingHistory,
+  holdConversationHistoryModels,
+  conversationHistoryModelHold as importInProgress,
+  conversationLiveReplyHold,
   currentConversationPage,
   conversationProjectionHold,
   currentConversationMessages,
   currentConversationRow,
   currentConversationAddress,
+  currentConversationMessage,
+  conversationMessageAuthor,
   projectedRetirementDestinations,
   projectedScopeLookup,
   projectedConversationScope,
+  actionScopeCovered,
+  type ActionScopeTarget,
 } from './visibility/read-port.js';
+import {
+  closeCut,
+  cutCapacity,
+  cutWindowMs,
+  finishCut,
+  refreshCut,
+  requestCut,
+} from './visibility/cuts.js';
 
 export interface ConversationScope {
   readonly address: string;
@@ -99,9 +122,36 @@ export class ConversationUnavailable extends Error {
 
 const refresh = 'conversations.refresh';
 const refreshKey = refresh + ':installation';
-const importInProgress = 'conversations-history-import';
+const refreshObligation = { type: refresh, key: refreshKey, payload: {} };
 // Let the import's final receipts and immediate Originals requests settle.
 const importQuietMs = 2_000;
+const replyType = 'conversations.live-reply';
+const replyObligation = {
+  type: replyType,
+  key: replyType + ':installation',
+  payload: {},
+};
+const replySeed = 'conversation-live-reply-seed';
+type ReplayCapture = {
+  sourceId: string;
+  viewer: string;
+  base: number;
+  head: number;
+  plan: ReturnType<typeof prepareReplay>;
+};
+const models = 'conversations.model-drain';
+const modelObligation = {
+  type: models,
+  key: models + ':installation',
+  payload: {},
+};
+const nextOwnReply = (db: ReadDatabase) =>
+  db
+    .select()
+    .from(liveReplies)
+    .orderBy(liveReplies.sequence, liveReplies.messageId)
+    .limit(1)
+    .get();
 const guards = {
   accessIntact: () => true,
   inputsUnchanged: () => true,
@@ -119,6 +169,9 @@ export interface AcceptedConversationMessage {
 export interface ConversationProjectionObserver {
   /** Browse can consume the first import prefix without admitting model work. */
   observeImportPrefix?: boolean;
+  reconcileStructure?: ConversationProjectionObserver['reconcile'];
+  reconcileModel?: ConversationProjectionObserver['reconcile'];
+  modelCutReady?(tx: DatabaseTransaction): void;
   reconcile(
     tx: DatabaseTransaction,
     changes: {
@@ -163,15 +216,22 @@ export class Conversations {
   }
 
   prepareProjection(tx: DatabaseTransaction, viewer: string) {
-    if (importing(tx.db)) return false;
-    return this.prepareActionScope(tx, viewer);
+    return !acceptingHistory(tx.db) && this.prepareActionScope(tx, viewer);
   }
 
-  /** A fresh action must see all placement already committed, even while
-   * background refresh defers projection during a history import. */
-  prepareActionScope(tx: DatabaseTransaction, viewer: string) {
+  prepareActionScope(
+    tx: DatabaseTransaction,
+    viewer: string,
+    target?: ActionScopeTarget,
+  ) {
     if (!this.#maintenance.state(tx.db)?.seeded) return false;
-    return projectionPosition(tx.db, viewer) === projectionLedgerHead(tx.db);
+    const binding = currentConversationBinding(tx.db);
+    if (!binding || binding.viewer !== viewer) return false;
+    const position = actionPosition(tx.db, viewer);
+    return (
+      position === projectionLedgerHead(tx.db) ||
+      (!!target && actionScopeCovered(tx.db, binding, position, target))
+    );
   }
 
   readonly #generation = new WeakMap<
@@ -188,6 +248,7 @@ export class Conversations {
     }
   >();
   readonly #dirty = new WeakSet<DatabaseTransaction>();
+  readonly #releaseModels = new WeakSet<DatabaseTransaction>();
   constructor(
     private db: ApplicationDatabase,
     private jobs: Jobs,
@@ -225,6 +286,7 @@ export class Conversations {
       (tx, topology, imported) => this.#schedule(tx, topology, imported),
       (tx, ids) => this.grouping?.unitsDirty(tx, ids),
       (tx) => {
+        this.jobs.unblock(tx, replySeed);
         this.grouping?.seed(tx);
         this.#generated?.seed(tx);
         for (const observer of this.#observers) observer.seed(tx);
@@ -238,32 +300,94 @@ export class Conversations {
       onLeaseExpired: 'reclaim',
       debounceMs: 250,
       maxWaitMs: 2_000,
+      timing(db) {
+        const binding = currentConversationBinding(db);
+        const cut = binding && refreshCut(db, binding);
+        return cut && cut.target !== null
+          ? { debounceMs: 0, maxWaitMs: 0 }
+          : { debounceMs: 250, maxWaitMs: 2_000 };
+      },
       handler: (ctx) => {
-        const early = !!this.#generated && ctx.read(importing);
-        const live = ctx.read((db) => readSlackSource(db));
-        if (
-          early &&
-          live &&
-          ctx.read((db) => {
-            const binding = currentConversationBinding(db);
-            return (
-              binding && currentConversationPage(db, binding, '', 1).length > 0
-            );
-          })
-        )
-          return blocked(importInProgress);
-        ctx.commitIfCurrent(guards, (tx) => {
-          if (!this.#maintenance.state(tx.db)?.seeded) return;
-          const source = readSlackSource(tx.db);
-          if (!source) return;
-          const viewer = source.identity.slackUserId;
-          const rows = this.#project(tx, viewer, 100, early);
-          const after = projectionPosition(tx.db, viewer);
-          const head = projectionLedgerHead(tx.db);
-          if (!early && after === head)
-            this.jobs.unblock(tx, conversationProjectionHold);
-          if ((!early || !rows.length) && after < head) return continueWith({});
+        const deadline = ctx.read((db) => {
+          const binding = currentConversationBinding(db);
+          const cut = binding && refreshCut(db, binding);
+          return cut?.target === null && acceptingHistory(db) ? cut.closeAt : 0;
         });
+        if (deadline > this.now()) return defer(deadline);
+        ctx.signal.throwIfAborted();
+        const prepared = ctx.read((db) => {
+          const binding = currentConversationBinding(db);
+          if (!binding || !this.#maintenance.state(db)?.seeded) return;
+          const cut = refreshCut(db, binding);
+          const through =
+            cut?.target ?? cut?.queuedThrough ?? projectionLedgerHead(db);
+          return this.#captureReplay(db, through);
+        });
+        ctx.signal.throwIfAborted();
+        ctx.commitIfCurrent(
+          {
+            ...guards,
+            notSuperseded: (db) =>
+              !prepared || this.#replayCurrent(db, prepared),
+          },
+          (tx) => this.#refresh(tx, prepared?.plan),
+        );
+      },
+    });
+    jobs.defineJobType({
+      type: replyType,
+      payload: z.strictObject({}),
+      priorityClass: 'live',
+      retry: { kind: 'safe', maxAttempts: 5, baseDelayMs: 1000 },
+      onLeaseExpired: 'reclaim',
+      debounceMs: 0,
+      maxWaitMs: 0,
+      handler: (ctx) => {
+        if (!ctx.read((db) => this.#maintenance.state(db)?.seeded))
+          return blocked(replySeed);
+        ctx.signal.throwIfAborted();
+        const prepared = ctx.read((db) => {
+          const pending = nextOwnReply(db);
+          const binding = currentConversationBinding(db);
+          if (
+            pending &&
+            binding?.sourceId === pending.sourceId &&
+            binding.viewer === pending.viewer &&
+            projectionPosition(db, binding.viewer) < pending.sequence
+          )
+            return this.#captureReplay(db, pending.sequence);
+        });
+        ctx.signal.throwIfAborted();
+        ctx.commitIfCurrent(
+          {
+            ...guards,
+            notSuperseded: (db) =>
+              !prepared || this.#replayCurrent(db, prepared),
+          },
+          (tx) => this.#deliverOwnReply(tx, prepared?.plan),
+        );
+      },
+    });
+    jobs.defineJobType({
+      type: models,
+      payload: z.strictObject({}),
+      priorityClass: 'background',
+      retry: { kind: 'safe', maxAttempts: 5, baseDelayMs: 1000 },
+      onLeaseExpired: 'reclaim',
+      debounceMs: 0,
+      maxWaitMs: 0,
+      handler: (ctx) => {
+        const reason = ctx.read((db) => {
+          if (holdConversationHistoryModels(db)) return importInProgress;
+          const binding = currentConversationBinding(db);
+          if (
+            binding &&
+            actionPosition(db, binding.viewer) !== projectionLedgerHead(db)
+          )
+            return conversationProjectionHold;
+        });
+        if (reason) return blocked(reason);
+        ctx.commitIfCurrent(guards, (tx) => this.#drainModels(tx));
       },
     });
     if (generated)
@@ -273,7 +397,8 @@ export class Conversations {
         properties,
         authors,
         (tx, viewer) => this.prepareProjection(tx, viewer),
-        (db) => (importing(db) ? importInProgress : undefined),
+        (db) =>
+          holdConversationHistoryModels(db) ? importInProgress : undefined,
         generated,
       );
     records.onProjectionChange((tx, change) => this.#change(tx, change));
@@ -285,14 +410,24 @@ export class Conversations {
 
   initialize(): void {
     this.#maintenance.initialize();
-    this.jobs.registerRecovery((tx) => this.resumeProjection(tx));
+    this.jobs.registerRecovery((tx) => {
+      this.resumeProjection(tx);
+      if (
+        nextOwnReply(tx.db) &&
+        !this.jobs.hasObligation(tx, replyObligation.key)
+      )
+        this.jobs.enqueue(tx, replyObligation);
+      this.#scheduleModels(tx);
+    });
   }
 
   resumeProjection(tx: DatabaseTransaction): void {
     const binding = currentConversationBinding(tx.db);
     if (
       binding &&
-      projectionPosition(tx.db, binding.viewer) < projectionLedgerHead(tx.db)
+      (refreshCut(tx.db, binding) ||
+        replayNeedsHydration(tx.db, binding.viewer) ||
+        projectionPosition(tx.db, binding.viewer) < projectionLedgerHead(tx.db))
     )
       this.#schedule(tx, false, true);
   }
@@ -381,24 +516,54 @@ export class Conversations {
               break;
             }
           }
-        // Keep the live reply check atomic with the message that triggered
-        // it. Imported pages never enter this path; they still use refresh.
-        const acceptedOwnReply = () =>
-          [...state.acceptedMessages.values()].some((message) => {
-            if (!message.live || !message.replyContentChanged) return false;
-            const author = tx.db
-              .select({ author: sourceMessages.author })
-              .from(sourceMessages)
-              .where(eq(sourceMessages.id, message.id))
-              .get()?.author;
-            return (
-              author?.sourceId === source.id && author.identifier === viewer
-            );
-          });
+        const binding = currentConversationBinding(tx.db);
+        let acceptedOwnReply = false;
+        for (const message of state.acceptedMessages.values()) {
+          if (
+            !binding ||
+            !message.live ||
+            !message.replyContentChanged ||
+            message.change === 'deleted'
+          )
+            continue;
+          const author = conversationMessageAuthor(tx.db, binding, message.id);
+          if (
+            author?.sourceId !== binding.sourceId ||
+            author.identifier !== viewer
+          )
+            continue;
+          const row = {
+            viewer,
+            sourceId: binding.sourceId,
+            messageId: message.id,
+            sequence: projectionLedgerHead(tx.db),
+            change: message.change,
+          };
+          tx.db
+            .insert(liveReplies)
+            .values(row)
+            .onConflictDoUpdate({
+              target: [
+                liveReplies.viewer,
+                liveReplies.sourceId,
+                liveReplies.messageId,
+              ],
+              set: row,
+            })
+            .run();
+          acceptedOwnReply = true;
+          state.acceptedMessages.delete(message.id);
+        }
+        if (
+          acceptedOwnReply &&
+          !this.jobs.hasObligation(tx, replyObligation.key)
+        )
+          this.jobs.enqueue(tx, replyObligation);
         if (
           topology &&
           !permissions.size &&
-          (!importing(tx.db) || acceptedOwnReply())
+          !importing(tx.db) &&
+          !acceptedOwnReply
         )
           project(
             tx,
@@ -453,17 +618,260 @@ export class Conversations {
     return changes;
   }
 
+  #deliverOwnReply(
+    tx: DatabaseTransaction,
+    plan?: ReturnType<typeof prepareReplay>,
+  ) {
+    const pending = nextOwnReply(tx.db);
+    if (!pending) return;
+    const binding = currentConversationBinding(tx.db);
+    if (
+      binding?.sourceId === pending.sourceId &&
+      binding.viewer === pending.viewer
+    ) {
+      const author = conversationMessageAuthor(
+        tx.db,
+        binding,
+        pending.messageId,
+      );
+      if (
+        author?.sourceId === binding.sourceId &&
+        author.identifier === binding.viewer
+      ) {
+        if (projectionPosition(tx.db, binding.viewer) < pending.sequence) {
+          this.#project(
+            tx,
+            binding.viewer,
+            100,
+            importing(tx.db),
+            pending.sequence,
+            plan,
+          );
+          if (projectionPosition(tx.db, binding.viewer) < pending.sequence)
+            return continueWith({});
+        }
+        const message = currentConversationMessage(
+          tx.db,
+          binding,
+          pending.messageId,
+        );
+        if (message && !message.deleted && !message.missing) {
+          // A newer intersecting placement may have displaced this address.
+          // Leave the reply durable; recapture the scope at the next checkpoint.
+          if (
+            !this.prepareActionScope(tx, binding.viewer, {
+              addresses: [message.address],
+              messages: [message.id],
+            })
+          ) {
+            tx.db
+              .update(liveReplies)
+              .set({ sequence: projectionLedgerHead(tx.db) })
+              .where(
+                and(
+                  eq(liveReplies.viewer, pending.viewer),
+                  eq(liveReplies.sourceId, pending.sourceId),
+                  eq(liveReplies.messageId, pending.messageId),
+                ),
+              )
+              .run();
+            return continueWith({});
+          }
+          const changed = new Set([message.address]);
+          for (const observer of this.#observers)
+            observer.reconcile(tx, {
+              changed,
+              asksChanged: changed,
+              retired: new Set(),
+              permissions: new Set(),
+              reshaped: new Set(),
+              acceptedMessages: [
+                {
+                  id: message.id,
+                  change: pending.change,
+                  live: true,
+                  replyContentChanged: true,
+                },
+              ],
+            });
+        }
+      }
+    }
+    tx.db
+      .delete(liveReplies)
+      .where(
+        and(
+          eq(liveReplies.viewer, pending.viewer),
+          eq(liveReplies.sourceId, pending.sourceId),
+          eq(liveReplies.messageId, pending.messageId),
+        ),
+      )
+      .run();
+    if (nextOwnReply(tx.db)) return continueWith({});
+    this.jobs.unblock(tx, conversationLiveReplyHold);
+  }
+
   #schedule(tx: DatabaseTransaction, topology = true, imported = false): void {
     const changes = imported ? undefined : this.#collect(tx);
     if (changes && topology) changes.topology = true;
     if (this.#dirty.has(tx)) return;
     this.#dirty.add(tx);
-    if (imported && this.jobs.hasObligation(tx, refreshKey)) return;
-    this.jobs.enqueue(tx, {
-      type: refresh,
-      key: refreshKey,
-      payload: {},
-    });
+    if (imported || importing(tx.db)) {
+      this.db.beforeCommit(tx, () => {
+        const binding = currentConversationBinding(tx.db);
+        if (!binding) return;
+        const through = projectionLedgerHead(tx.db);
+        const position = projectionPosition(tx.db, binding.viewer);
+        const bootstrap = !currentConversationPage(tx.db, binding, '', 1)
+          .length;
+        const wait =
+          acceptingHistory(tx.db) &&
+          !bootstrap &&
+          through - position < cutCapacity;
+        const cut = requestCut(
+          tx,
+          binding,
+          through,
+          this.now() + (wait ? cutWindowMs : 0),
+          this.#releaseModels.has(tx),
+        );
+        if (cut.target === null || !this.jobs.hasObligation(tx, refreshKey))
+          this.jobs.enqueueAt(
+            tx,
+            refreshObligation,
+            cut.target === null ? cut.closeAt : this.now(),
+          );
+      });
+    } else this.jobs.enqueue(tx, refreshObligation);
+  }
+
+  #captureReplay(db: ReadDatabase, through: number): ReplayCapture | undefined {
+    const binding = currentConversationBinding(db);
+    if (!binding) return;
+    return {
+      sourceId: binding.sourceId,
+      viewer: binding.viewer,
+      base: projectionPosition(db, binding.viewer),
+      head: projectionLedgerHead(db),
+      plan: prepareReplay(
+        db,
+        binding.viewer,
+        cutCapacity,
+        through,
+        !!this.#generated,
+      ),
+    };
+  }
+
+  #replayCurrent(db: ReadDatabase, captured: ReplayCapture) {
+    const binding = currentConversationBinding(db);
+    return (
+      !!binding &&
+      binding.sourceId === captured.sourceId &&
+      binding.viewer === captured.viewer &&
+      projectionPosition(db, binding.viewer) === captured.base &&
+      projectionLedgerHead(db) === captured.head
+    );
+  }
+
+  #refresh(tx: DatabaseTransaction, plan?: ReturnType<typeof prepareReplay>) {
+    if (!this.#maintenance.state(tx.db)?.seeded) return;
+    const binding = currentConversationBinding(tx.db);
+    if (!binding) return;
+    const { viewer } = binding;
+    const head = projectionLedgerHead(tx.db);
+    const early = !!this.#generated && acceptingHistory(tx.db);
+    const cut = closeCut(
+      tx,
+      refreshCut(tx.db, binding) ??
+        requestCut(tx, binding, head, this.now(), this.#releaseModels.has(tx)),
+    );
+    const target = cut.target!;
+    this.#project(tx, viewer, cutCapacity, early, target, plan);
+    const position = projectionPosition(tx.db, viewer);
+    if (position < target) return continueWith({});
+    const next = finishCut(tx, cut);
+    if (next) {
+      this.jobs.enqueueAt(
+        tx,
+        refreshObligation,
+        early ? next.closeAt : this.now(),
+      );
+      return;
+    }
+    if (!early) {
+      if (position >= head) this.jobs.unblock(tx, conversationProjectionHold);
+      if (cut.releaseModels) {
+        this.jobs.unblock(tx, importInProgress, importQuietMs);
+        this.#generated?.seed(tx);
+        for (const observer of this.#observers) observer.modelCutReady?.(tx);
+      }
+      this.#scheduleModels(
+        tx,
+        cut.releaseModels ? this.now() + importQuietMs : undefined,
+      );
+    }
+    if (position < head) return continueWith({});
+  }
+
+  #scheduleModels(tx: DatabaseTransaction, at?: number) {
+    if (
+      !this.jobs.hasObligation(tx, modelObligation.key) &&
+      tx.db
+        .select({ address: modelBacklog.address })
+        .from(modelBacklog)
+        .limit(1)
+        .get()
+    )
+      if (at === undefined) this.jobs.enqueue(tx, modelObligation);
+      else this.jobs.enqueueAt(tx, modelObligation, at);
+  }
+
+  #drainModels(tx: DatabaseTransaction) {
+    const started = process.threadCpuUsage();
+    const binding = currentConversationBinding(tx.db);
+    const batch = tx.db
+      .select()
+      .from(modelBacklog)
+      .orderBy(modelBacklog.viewer, modelBacklog.sourceId, modelBacklog.address)
+      .limit(32)
+      .all();
+    for (const [i, pending] of batch.entries()) {
+      const cpu = process.threadCpuUsage(started);
+      if (i && cpu.user + cpu.system >= 20_000) return continueWith({});
+      const { viewer, sourceId, address } = pending;
+      if (binding?.viewer === viewer && binding.sourceId === sourceId) {
+        const retired =
+          pending.retired || !currentConversationRow(tx.db, binding, address);
+        const changed = new Set(retired ? [] : [address]);
+        const dropped = new Set(retired ? [address] : []);
+        const reshaped = new Set(pending.reshaped ? [address] : []);
+        this.#generated?.reconcile(tx, changed, dropped, new Set());
+        for (const observer of this.#observers) {
+          if (observer.observeImportPrefix) continue;
+          const reconcile = observer.reconcileModel ?? observer.reconcile;
+          reconcile.call(observer, tx, {
+            changed,
+            asksChanged: changed,
+            retired: dropped,
+            reshaped,
+            permissions: new Set<string>(),
+            deferRefresh: true,
+          });
+        }
+      }
+      tx.db
+        .delete(modelBacklog)
+        .where(
+          and(
+            eq(modelBacklog.viewer, viewer),
+            eq(modelBacklog.sourceId, sourceId),
+            eq(modelBacklog.address, address),
+          ),
+        )
+        .run();
+    }
+    if (batch.length === 32) return continueWith({});
   }
 
   #change(tx: DatabaseTransaction, input: RecordProjectionChange): void {
@@ -597,9 +1005,9 @@ export class Conversations {
         break;
       }
       case 'history-finished':
+      case 'history-access-blocked':
         if (this.#generated) {
-          this.jobs.unblock(tx, importInProgress, importQuietMs);
-          this.#generated.seed(tx);
+          this.#releaseModels.add(tx);
           this.#schedule(tx, false, true);
         }
         break;
@@ -717,33 +1125,82 @@ export class Conversations {
     viewer: string,
     pageSize?: number,
     early = false,
+    cutoff?: number,
+    plan?: ReturnType<typeof prepareReplay>,
   ): Row[] {
     const generated = this.#generated;
-    if (!generated) return project(tx, viewer, undefined, pageSize);
-    return project(
-      tx,
-      viewer,
+    const publish = (onChange?: ProjectionChanges) =>
+      plan
+        ? commitReplay(tx, plan, onChange)
+        : project(tx, viewer, onChange, pageSize, cutoff);
+    if (!generated) return publish();
+    return publish(
       (changed, retired, imported, reshaped, transfers, growth) => {
         const touched = new Set([
           ...changed.map(({ id }) => id),
           ...generated.forMessages(tx.db, viewer, imported),
         ]);
         const dropped = new Set(retired.map(({ id }) => id));
-        if (!early) generated.reconcile(tx, touched, dropped, new Set());
-        for (const observer of this.#observers)
-          if (!early || observer.observeImportPrefix)
-            observer.reconcile(tx, {
-              changed: touched,
-              asksChanged: touched,
-              retired: dropped,
-              reshaped,
-              permissions: new Set(),
-              deferRefresh: true,
-              transfers,
-              growth,
-            });
+        const binding = currentConversationBinding(tx.db);
+        const deferModels =
+          early ||
+          !!(
+            binding &&
+            tx.db
+              .select({ address: modelBacklog.address })
+              .from(modelBacklog)
+              .where(
+                and(
+                  eq(modelBacklog.viewer, viewer),
+                  eq(modelBacklog.sourceId, binding.sourceId),
+                ),
+              )
+              .limit(1)
+              .get()
+          );
+        if (deferModels && binding) {
+          generated.admitStructure(tx, touched, dropped);
+          for (const address of new Set([...touched, ...dropped])) {
+            const pending = {
+              viewer,
+              sourceId: binding.sourceId,
+              address,
+              retired: dropped.has(address),
+              reshaped: reshaped.has(address),
+            };
+            tx.db
+              .insert(modelBacklog)
+              .values(pending)
+              .onConflictDoUpdate({
+                target: [
+                  modelBacklog.viewer,
+                  modelBacklog.sourceId,
+                  modelBacklog.address,
+                ],
+                set: {
+                  retired: pending.retired,
+                  reshaped: sql`${modelBacklog.reshaped} OR ${Number(pending.reshaped)}`,
+                },
+              })
+              .run();
+          }
+        } else generated.reconcile(tx, touched, dropped, new Set());
+        const changes = {
+          changed: touched,
+          asksChanged: touched,
+          retired: dropped,
+          reshaped,
+          permissions: new Set<string>(),
+          deferRefresh: true,
+          transfers,
+          growth,
+        };
+        for (const observer of this.#observers) {
+          if (!deferModels || observer.observeImportPrefix)
+            observer.reconcile(tx, changes);
+          else observer.reconcileStructure?.(tx, changes);
+        }
       },
-      pageSize,
     );
   }
 
@@ -1074,7 +1531,10 @@ export class Conversations {
       if (binding?.viewer !== viewer) return { kind: 'not_found' } as const;
       // Reads can use the last covering placement. The caller still proves
       // the row's current permission and support before publishing it.
-      if (intent === 'read' || this.prepareActionScope(tx, viewer))
+      if (
+        intent === 'read' ||
+        this.prepareActionScope(tx, viewer, { addresses: [address] })
+      )
         return projectedConversationScope(tx.db, binding, address);
       return { kind: 'catching_up' } as const;
     }

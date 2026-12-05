@@ -5,7 +5,9 @@ import type { ConversationAsks, Ask } from '@accomplice/contract';
 import {
   captureConversationPermission,
   currentConversationBinding,
-  currentConversationHistoryImport,
+  holdConversationHistoryModels,
+  conversationLiveReplyHold,
+  hasPendingOwnReply,
   currentConversationRow,
   currentConversationPage,
   currentConversationAddress,
@@ -227,8 +229,7 @@ export class Attention {
       retry,
       onLeaseExpired: 'reclaim',
       handler: (job, { after }) => {
-        if (job.read(currentConversationHistoryImport))
-          return blocked(heldImport);
+        if (job.read(holdConversationHistoryModels)) return blocked(heldImport);
         // Give projection and its observer a separate commit before enumerating.
         const ready = database.transaction((tx) => {
           const binding = currentConversationBinding(tx.db);
@@ -526,22 +527,19 @@ export class Attention {
       this.#startCheck(tx, owner, trigger, false);
   }
 
-  reconcile(
+  reconcile(tx: DatabaseTransaction, changes: Changes) {
+    this.reconcileStructure(tx, changes);
+    this.reconcileModel(tx, changes);
+  }
+
+  reconcileStructure(
     tx: DatabaseTransaction,
-    {
-      asksChanged,
-      retired,
-      reshaped,
-      transfers,
-      acceptedMessages,
-      permissions,
-      deferRefresh,
-    }: Changes,
+    { retired, reshaped, transfers }: Changes,
   ) {
+    if (!retired.size && !reshaped.size && !transfers?.length) return;
     const binding = currentConversationBinding(tx.db);
     if (!binding) return; // Stored permission loss is handled by materialLost.
     this.#ensureProfile(tx, binding.viewer);
-    const touched = new Set(asksChanged);
     for (const transfer of transfers ?? []) {
       for (const ask of introducedIn(
         tx.db,
@@ -603,7 +601,6 @@ export class Attention {
           .run();
         continue;
       }
-      touched.add(address);
     }
     // A topology reset never carries old wording (which may depend on sibling
     // messages) into the next model input. Retain identity by introduction.
@@ -656,6 +653,25 @@ export class Attention {
         }
       }
     }
+  }
+
+  reconcileModel(
+    tx: DatabaseTransaction,
+    {
+      asksChanged,
+      retired,
+      reshaped,
+      acceptedMessages,
+      permissions,
+      deferRefresh,
+    }: Changes,
+  ) {
+    const binding = currentConversationBinding(tx.db);
+    if (!binding) return;
+    this.#ensureProfile(tx, binding.viewer);
+    const touched = new Set(
+      [...asksChanged, ...reshaped].filter((address) => !retired.has(address)),
+    );
     if (permissions.has(binding.sourceId)) this.seed(tx);
     if (deferRefresh && touched.size) {
       // Replay can surface a whole imported suffix at once. Start the cursor
@@ -1041,7 +1057,9 @@ export class Attention {
       const dispatchBlock = dispatchFor(binding);
       const hold = dispatchBlock(tx.db);
       if (hold) return { hold };
-      if (mode === 'generate' && currentConversationHistoryImport(tx.db))
+      if (hasPendingOwnReply(tx.db, binding, address))
+        return { hold: conversationLiveReplyHold };
+      if (mode === 'generate' && holdConversationHistoryModels(tx.db))
         return { hold: heldImport };
       const item = ref(address);
       const prior = this.properties.readValue(tx, item, slot);
@@ -1158,7 +1176,13 @@ export class Attention {
     };
     const guards: Guards = {
       inputFingerprint: capturedFingerprint,
-      dispatchBlock: dispatchFor(binding),
+      dispatchBlock: (db) =>
+        dispatchFor(binding)(db) ??
+        (hasPendingOwnReply(db, binding, address)
+          ? conversationLiveReplyHold
+          : mode === 'generate' && holdConversationHistoryModels(db)
+            ? heldImport
+            : undefined),
       accessIntact: (db) => {
         const live = currentConversationBinding(db);
         return (
@@ -1171,6 +1195,7 @@ export class Attention {
         );
       },
       notSuperseded: (db) => {
+        if (hasPendingOwnReply(db, binding, address)) return false;
         const current = rowState(db, binding.viewer, address);
         if (
           !current ||
@@ -1317,6 +1342,8 @@ export class Attention {
       this.options.onOutcome?.(publication);
       if (publication === 'committed-current') return;
     }
+    if (job.read((db) => hasPendingOwnReply(db, binding, address)))
+      return this.#park(conversationLiveReplyHold);
     this.database.transaction((tx) => {
       const live = currentConversationBinding(tx.db);
       if (

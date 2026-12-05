@@ -162,7 +162,10 @@ async function start({
       {
         ...(fixtureClock && { clock: fixtureClock.clock }),
         measureWriterTurns: (type) =>
-          type === 'conversations.refresh' || type === 'views.reconcile',
+          type === 'conversations.refresh' ||
+          type === 'conversations.live-reply' ||
+          type === 'conversations.model-drain' ||
+          type === 'views.reconcile',
         ...(composition === 'development' &&
           jobInventoryFixture && {
             reportRegistrations: true,
@@ -534,7 +537,8 @@ async function start({
             },
           }),
         prepare: (tx, viewer) => formation.prepareProjection(tx, viewer),
-        prepareAction: (tx, viewer) => formation.prepareActionScope(tx, viewer),
+        prepareAction: (tx, viewer, target) =>
+          formation.prepareActionScope(tx, viewer, target),
         author: (snapshot, author, viewer) =>
           participants.visibleAuthor(snapshot, author, viewer),
         profile: (snapshot, binding) =>
@@ -634,11 +638,21 @@ async function start({
         lifecycle.reconcile(tx, changes);
         asks.reconcile(tx, changes);
       },
+      reconcileStructure(tx, changes) {
+        asks.reconcileStructure(tx, changes);
+      },
+      reconcileModel(tx, changes) {
+        lifecycle.reconcile(tx, changes);
+        asks.reconcileModel(tx, changes);
+      },
       project: (tx, address) => lifecycle.project(tx, address),
       projectAsks: (tx, address) => asks.project(tx, address),
       seed(tx) {
         lifecycle.seed(tx);
         asks.projectionReady(tx);
+      },
+      modelCutReady(tx) {
+        asks.historyFinished(tx);
       },
       wakeSource(tx, sourceId) {
         lifecycle.wakeSource(tx, sourceId);
@@ -648,10 +662,6 @@ async function start({
     records.onProjectionChange((tx, change) => {
       if (change.kind === 'message' && change.change === 'new')
         judgments.actions.acceptMessage(tx, change.id);
-      if (change.kind === 'history-finished') {
-        asks.historyFinished(tx);
-        judgments.historyFinished(tx);
-      }
       if (
         change.kind !== 'evidence' ||
         (change.fact.factKey !== 'participant-manager' &&

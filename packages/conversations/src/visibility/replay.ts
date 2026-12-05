@@ -541,30 +541,14 @@ export type ProjectionChanges = (
   growth: readonly VisibleGrowth[],
 ) => void;
 
-function cacheProjection(
-  tx: DatabaseTransaction,
-  viewer: string,
-  position: number,
-  permission: string,
+function planCache(
+  before: Row[],
   rows: Row[],
-  onChange?: ProjectionChanges,
-  imported: readonly string[] = [],
-  growthBasis?: { position: number; state: Facts },
-): void {
-  const db = tx.db;
-  // Keep independent lineages in place, even when another lineage is dirty.
-  const existing = new Map(
-    projectionCache(db, viewer).map((row) => [row.id, row]),
-  );
-  const growth = growthBasis
-    ? growthSince(
-        db,
-        growthBasis.position,
-        growthBasis.state,
-        [...existing.values()],
-        rows,
-      )
-    : [];
+  imported: readonly string[],
+  growth: VisibleGrowth[],
+) {
+  const existing = new Map(before.map((row) => [row.id, row]));
+  const origins: { messageId: string; origin: string | null }[] = [];
   const changed = rows.filter((row) => {
     const before = existing.get(row.id);
     if (!before) return true;
@@ -578,57 +562,11 @@ function cacheProjection(
     for (const messageId of row.members) {
       const origin = row.mergeOrigins?.[messageId] ?? null;
       if (origin !== (before.mergeOrigins?.[messageId] ?? null))
-        db.update(conversationProjectedMembers)
-          .set({ mergeOrigin: origin })
-          .where(
-            and(
-              eq(conversationProjectedMembers.viewer, viewer),
-              eq(conversationProjectedMembers.messageId, messageId),
-            ),
-          )
-          .run();
+        origins.push({ messageId, origin });
     }
     existing.delete(row.id);
     return false;
   });
-  for (const { id } of existing.values()) {
-    db.delete(conversationProjectedMembers)
-      .where(
-        and(
-          eq(conversationProjectedMembers.viewer, viewer),
-          eq(conversationProjectedMembers.address, id),
-        ),
-      )
-      .run();
-    db.delete(conversationProjectedRows)
-      .where(
-        and(
-          eq(conversationProjectedRows.viewer, viewer),
-          eq(conversationProjectedRows.address, id),
-        ),
-      )
-      .run();
-  }
-  for (const row of changed) {
-    db.insert(conversationProjectedRows)
-      .values({
-        viewer,
-        address: row.id,
-        born: row.born,
-        explanations: row.explanations,
-      })
-      .run();
-    for (const [ordinal, messageId] of row.members.entries())
-      db.insert(conversationProjectedMembers)
-        .values({
-          viewer,
-          messageId,
-          address: row.id,
-          ordinal,
-          mergeOrigin: row.mergeOrigins?.[messageId] ?? null,
-        })
-        .run();
-  }
   const active = new Set(changed.map((row) => row.id));
   // A visible move between projected cohorts is a topology change, not
   // an append or a permission-only removal. Include any surviving row.
@@ -668,15 +606,87 @@ function cacheProjection(
       for (const transfer of group) transfer.fullRetirement = true;
     }
   }
-  onChange?.(
+  return {
+    existing,
     changed,
-    [...existing.values()].filter((row) => !active.has(row.id)),
+    origins,
     imported,
     reshaped,
     transfers,
     growth,
-  );
-  const generation = { viewer, position, permission };
+    retired: [...existing.values()].filter((row) => !active.has(row.id)),
+  };
+}
+
+function cacheProjection(
+  tx: DatabaseTransaction,
+  viewer: string,
+  position: number,
+  permission: string,
+  cache: ReturnType<typeof planCache>,
+  onChange?: ProjectionChanges,
+): void {
+  const db = tx.db;
+  const {
+    existing,
+    changed,
+    origins,
+    imported,
+    reshaped,
+    transfers,
+    growth,
+    retired,
+  } = cache;
+  for (const { messageId, origin } of origins)
+    db.update(conversationProjectedMembers)
+      .set({ mergeOrigin: origin })
+      .where(
+        and(
+          eq(conversationProjectedMembers.viewer, viewer),
+          eq(conversationProjectedMembers.messageId, messageId),
+        ),
+      )
+      .run();
+  for (const { id } of existing.values()) {
+    db.delete(conversationProjectedMembers)
+      .where(
+        and(
+          eq(conversationProjectedMembers.viewer, viewer),
+          eq(conversationProjectedMembers.address, id),
+        ),
+      )
+      .run();
+    db.delete(conversationProjectedRows)
+      .where(
+        and(
+          eq(conversationProjectedRows.viewer, viewer),
+          eq(conversationProjectedRows.address, id),
+        ),
+      )
+      .run();
+  }
+  for (const row of changed) {
+    db.insert(conversationProjectedRows)
+      .values({
+        viewer,
+        address: row.id,
+        born: row.born,
+        explanations: row.explanations,
+      })
+      .run();
+    for (const [ordinal, messageId] of row.members.entries())
+      db.insert(conversationProjectedMembers)
+        .values({
+          viewer,
+          messageId,
+          address: row.id,
+          ordinal,
+          mergeOrigin: row.mergeOrigins?.[messageId] ?? null,
+        })
+        .run();
+  }
+  onChange?.(changed, retired, imported, reshaped, transfers, growth);
+  const generation = { viewer, position, actionPosition: position, permission };
   db.insert(conversationProjectionGeneration)
     .values(generation)
     .onConflictDoUpdate({
@@ -708,6 +718,25 @@ export function projectionPosition(db: ReadDatabase, viewer: string): number {
       .get()?.position ?? 0
   );
 }
+export function actionPosition(db: ReadDatabase, viewer: string): number {
+  return (
+    db
+      .select({ position: conversationProjectionGeneration.actionPosition })
+      .from(conversationProjectionGeneration)
+      .where(eq(conversationProjectionGeneration.viewer, viewer))
+      .get()?.position ?? 0
+  );
+}
+export function replayNeedsHydration(db: ReadDatabase, viewer: string) {
+  const generation = db
+    .select({ permission: conversationProjectionGeneration.permission })
+    .from(conversationProjectionGeneration)
+    .where(eq(conversationProjectionGeneration.viewer, viewer))
+    .get();
+  // A pre-hash permission marker is a request to repair the legacy cache,
+  // even when its committed position already equals the ledger head.
+  return !!generation && !/^[a-f0-9]{64}$/.test(generation.permission);
+}
 export function projectionLedgerHead(db: ReadDatabase): number {
   return (
     db
@@ -719,13 +748,25 @@ export function projectionLedgerHead(db: ReadDatabase): number {
   );
 }
 
-export function project(
-  tx: DatabaseTransaction,
+type PlannedReplay = {
+  viewer: string;
+  rows: Row[];
+  freezes?: { position: number; row: Row }[];
+  checkpoint?: typeof conversationReplay.$inferInsert;
+  projection?: {
+    position: number;
+    permission: string;
+    edits: ReturnType<typeof planCache>;
+  };
+};
+
+export function prepareReplay(
+  db: ReadDatabase,
   viewer: string,
-  onChange?: ProjectionChanges,
   pageSize?: number,
-): Row[] {
-  const db = tx.db;
+  cutoff?: number,
+  notify = false,
+): PlannedReplay {
   // Cache hits are fenced by the ledger and current stored permissions.
   // A connector hold or expired heartbeat does not change the row cohort.
   let head = projectionLedgerHead(db);
@@ -773,13 +814,14 @@ export function project(
       .from(conversationReplay)
       .where(checkpointKey)
       .get()?.position ?? 0;
-  if (position === head && !connected) return [];
+  if (cutoff !== undefined) head = Math.max(position, Math.min(head, cutoff));
+  if (position === head && !connected) return { viewer, rows: [] };
   if (
     position === head &&
     generation?.position === head &&
     generation.permission === permission
   )
-    return projectionCache(db, viewer);
+    return { viewer, rows: projectionCache(db, viewer) };
 
   const checkpoint = db
     .select()
@@ -804,7 +846,12 @@ export function project(
   const suffixQuery = db
     .select()
     .from(conversationHistory)
-    .where(gt(conversationHistory.sequence, position))
+    .where(
+      and(
+        gt(conversationHistory.sequence, position),
+        lte(conversationHistory.sequence, head),
+      ),
+    )
     .orderBy(conversationHistory.sequence);
   const suffix =
     pageSize === undefined
@@ -827,6 +874,7 @@ export function project(
     ...readPrefix(),
     ...suffix.slice(0, count),
   ];
+  const freezes: NonNullable<PlannedReplay['freezes']> = [];
   const chunkStarted = process.threadCpuUsage();
   for (const [index, operation] of suffix.entries()) {
     if (pageSize !== undefined && index > 0) {
@@ -860,8 +908,10 @@ export function project(
     }
     const active = new Set(transition.after.map((row) => row.id));
     for (const row of transition.before)
-      if (!active.has(row.id)) freeze(tx, viewer, operation.sequence, row);
+      if (!active.has(row.id))
+        freezes.push({ position: operation.sequence, row });
   }
+  const prepared: PlannedReplay = { viewer, rows: [], freezes };
   if (!checkpoint?.basis || legacyBasis || legacyOrigins || position !== head) {
     const rows = projected.all().map(({ id, born, members, mergeOrigins }) => ({
       id,
@@ -870,18 +920,11 @@ export function project(
       mergeOrigins: mergeOrigins ?? {},
     }));
     const basis = storeBasis(state);
-    const next = { viewer, position: head, rows, basis };
-    db.insert(conversationReplay)
-      .values(next)
-      .onConflictDoUpdate({
-        target: conversationReplay.viewer,
-        set: next,
-      })
-      .run();
+    prepared.checkpoint = { viewer, position: head, rows, basis };
   }
   // Preserve the last cohort across a binding loss; it is never readable
   // until permissions are restored and the projection is reconciled.
-  if (!connected) return [];
+  if (!connected) return prepared;
 
   // Current permissions are read independently of the historical replay.
   const readable = (fact: VisibleFact) =>
@@ -894,6 +937,7 @@ export function project(
       access.get(
         placeKey({ sourceId: fact.sourceId, placeId: fact.placeId }),
       ) === true);
+  const before = projectionCache(db, viewer);
   const rows =
     (generation?.permission === permission &&
     generation.position === position &&
@@ -901,30 +945,74 @@ export function project(
       ? advanceProjection(
           suffix,
           restore(checkpoint.basis),
-          projectionCache(db, viewer),
+          before,
           state,
           viewer,
           readable,
         )
       : undefined) ??
     replay(through(suffix.length), state, viewer, readable).all();
-  cacheProjection(
-    tx,
-    viewer,
-    head,
-    permission,
+  const imported = notify
+    ? suffix.flatMap(({ kind, delta }) =>
+        kind !== 'placement' && delta.imported
+          ? (delta.facts ?? []).map(({ id }) => id)
+          : [],
+      )
+    : [];
+  const growth = notify
+    ? growthSince(db, generation?.position ?? 0, state, before, rows)
+    : [];
+  return {
+    ...prepared,
     rows,
+    projection: {
+      position: head,
+      permission,
+      edits: planCache(before, rows, imported, growth),
+    },
+  };
+}
+
+export function commitReplay(
+  tx: DatabaseTransaction,
+  plan: PlannedReplay,
+  onChange?: ProjectionChanges,
+): Row[] {
+  for (const { position, row } of plan.freezes ?? [])
+    freeze(tx, plan.viewer, position, row);
+  if (plan.checkpoint)
+    tx.db
+      .insert(conversationReplay)
+      .values(plan.checkpoint)
+      .onConflictDoUpdate({
+        target: conversationReplay.viewer,
+        set: plan.checkpoint,
+      })
+      .run();
+  if (plan.projection)
+    cacheProjection(
+      tx,
+      plan.viewer,
+      plan.projection.position,
+      plan.projection.permission,
+      plan.projection.edits,
+      onChange,
+    );
+  return plan.rows;
+}
+
+export function project(
+  tx: DatabaseTransaction,
+  viewer: string,
+  onChange?: ProjectionChanges,
+  pageSize?: number,
+  cutoff?: number,
+): Row[] {
+  return commitReplay(
+    tx,
+    prepareReplay(tx.db, viewer, pageSize, cutoff, !!onChange),
     onChange,
-    onChange
-      ? suffix.flatMap(({ kind, delta }) =>
-          kind !== 'placement' && delta.imported
-            ? (delta.facts ?? []).map(({ id }) => id)
-            : [],
-        )
-      : [],
-    onChange ? { position: generation?.position ?? 0, state } : undefined,
   );
-  return rows;
 }
 
 export function destinations(

@@ -22,13 +22,14 @@ import {
 import {
   currentConversationBinding,
   conversationProjectionHold,
-  currentConversationHistoryImport,
+  holdConversationHistoryModels,
   currentConversationMessage,
   currentConversationPlace,
   currentConversationPage,
   currentConversationRow,
   rowItemId,
   type ConversationBinding,
+  type ActionScopeTarget,
   type ConversationProjectionObserver,
 } from '@accomplice/conversations';
 import {
@@ -221,7 +222,11 @@ export interface JudgmentOptions extends SignalsPort {
     page: { after: string; limit: number },
   ): readonly string[];
   prepare(tx: DatabaseTransaction, viewer: string): boolean;
-  prepareAction?(tx: DatabaseTransaction, viewer: string): boolean;
+  prepareAction?(
+    tx: DatabaseTransaction,
+    viewer: string,
+    target: ActionScopeTarget,
+  ): boolean;
   generate(
     job: JobContext,
     prompt: string,
@@ -1283,6 +1288,14 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     tx: DatabaseTransaction,
     changes: Parameters<ConversationProjectionObserver['reconcile']>[1],
   ) {
+    this.reconcileStructure(tx, changes);
+    this.reconcileModel(tx, changes);
+  }
+
+  reconcileStructure(
+    tx: DatabaseTransaction,
+    changes: Parameters<ConversationProjectionObserver['reconcile']>[1],
+  ) {
     const binding = currentConversationBinding(tx.db);
     if (!binding) return;
     const byRow = new Map<string, Set<string>>();
@@ -1327,6 +1340,16 @@ export class AttentionJudgments implements ConversationProjectionObserver {
           .where(rowScope(projections, binding, itemId))
           .run();
       }
+    }
+  }
+
+  reconcileModel(
+    tx: DatabaseTransaction,
+    changes: Parameters<ConversationProjectionObserver['reconcile']>[1],
+  ) {
+    if (!currentConversationBinding(tx.db)) return;
+    for (const address of changes.changed) {
+      if (changes.retired.has(address)) continue;
       this.#queue(
         tx,
         address,
@@ -1343,7 +1366,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     this.jobs.unblock(tx, hold(sourceId));
   }
 
-  historyFinished(tx: DatabaseTransaction) {
+  modelCutReady(tx: DatabaseTransaction) {
     this.jobs.unblock(tx, historyHold);
     this.seed(tx);
   }
@@ -1740,7 +1763,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
   async #unstructured(job: JobContext, address: string, live: boolean) {
     const current = this.database.transaction((tx) => {
       if (!this.jobs.ownsAttempt(tx, job.job)) return;
-      if (!live && currentConversationHistoryImport(tx.db))
+      if (!live && holdConversationHistoryModels(tx.db))
         return { hold: historyHold };
       const snapshot = this.#capture(tx, address);
       if (!snapshot) return;
@@ -1841,7 +1864,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
           recipe && this.properties.materialSnapshotCurrent(db, recipeSupport),
       dispatchBlock: (db) => {
         if (!binding.dispatchAllowed(db)) return hold(binding.sourceId);
-        if (!live && currentConversationHistoryImport(db)) return historyHold;
+        if (!live && holdConversationHistoryModels(db)) return historyHold;
         if (resolveTask(db, task).status !== 'ready') return blockedRoute(task);
         const marker = this.properties.readValue(
           db,

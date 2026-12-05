@@ -12,6 +12,7 @@ import {
   currentConversationMessage,
   currentConversationScopeMember,
   rowItemId,
+  type ActionScopeTarget,
   type ConversationBinding,
 } from '@accomplice/conversations';
 import type { Properties } from '@accomplice/properties';
@@ -61,7 +62,11 @@ export class AttentionActions {
     private properties: Properties,
     private port: {
       now(): number;
-      prepare(tx: DatabaseTransaction, viewer: string): boolean;
+      prepare(
+        tx: DatabaseTransaction,
+        viewer: string,
+        target: ActionScopeTarget,
+      ): boolean;
       changed(tx: DatabaseTransaction, itemId: string): number;
       observed(tx: DatabaseTransaction, outcome: string): void;
       project(
@@ -83,8 +88,6 @@ export class AttentionActions {
     };
     const binding = currentConversationBinding(tx.db);
     if (!binding) return fail('not_found');
-    if (!this.port.prepare(tx, binding.viewer))
-      return fail('attention_scope_changed');
     const scopeFor = (id: string) =>
       captureScope(tx, this.properties, binding, id);
     const { route, body } = command;
@@ -115,6 +118,13 @@ export class AttentionActions {
         if (status === 'active') footprint.push(messageId);
       }
       if (!addresses.size) return fail('not_found');
+      if (
+        !this.port.prepare(tx, binding.viewer, {
+          addresses: [...addresses].map((itemId) => itemId.slice(2)),
+          messages: members.map(({ messageId }) => messageId),
+        })
+      )
+        return fail('attention_scope_changed');
       if (stale) return fail('attention_undo_conflict');
       scopes = [];
       for (const itemId of [...addresses].sort()) {
@@ -131,6 +141,12 @@ export class AttentionActions {
         scopes.push(scope);
       }
     } else {
+      if (
+        !this.port.prepare(tx, binding.viewer, {
+          addresses: [command.params.id.slice(2)],
+        })
+      )
+        return fail('attention_scope_changed');
       const scope = scopeFor(command.params.id);
       if (!scope) return fail('not_found');
       if (scopeVersion(tx.db, binding, scope) !== command.body.scopeVersion)

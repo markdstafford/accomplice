@@ -572,12 +572,6 @@ test('browse and setup stay usable during a held history import page', async () 
   f.slack.history.workspace = syntheticHistory();
   const client = await launchHistory(f, true);
   connected((await client.request(tokens, 'POST', pair)).body);
-  await waitFor(() => client.held, fixtureState('the held history page'));
-  expect((await client.list())[0]?.health.history).toMatchObject({
-    status: 'loading',
-    total: 12,
-    completed: 0,
-  });
   // Probe the real browse snapshot and setup routes while background
   // history work still owns a live page and its durable checkpoint.
   const snapshot = await waitFor(
@@ -598,6 +592,23 @@ test('browse and setup stay usable during a held history import page', async () 
       deadlineMs: 5_000,
     },
   );
+  const loadedAt = process.hrtime.bigint();
+  const firstPage = client.historyEvents.find(
+    ({ code, method, rows }) =>
+      code === 'page-committed' &&
+      method === 'conversations.history' &&
+      (rows ?? 0) > 0,
+  );
+  expect(firstPage?.committedAtNs).toBeDefined();
+  expect(
+    Number(loadedAt - BigInt(firstPage!.committedAtNs!)) / 1_000_000,
+  ).toBeLessThanOrEqual(5_000);
+  await waitFor(() => client.held, fixtureState('the held history page'));
+  expect((await client.list())[0]?.health.history).toMatchObject({
+    status: 'loading',
+    total: 12,
+    completed: 0,
+  });
   expect(snapshot.items.length).toBeGreaterThan(0);
   expect(snapshot.catchingUp).toBe(true);
   expect(client.writerTurns).toContainEqual(
@@ -622,6 +633,16 @@ test('browse and setup stay usable during a held history import page', async () 
   expect(health).toMatchObject({ status: 'ready', database: 'ok' });
   expect(onboarding.steps.length).toBeGreaterThan(0);
   expect(directory.views.some(({ key }) => key === 'all')).toBe(true);
+  const actionable = snapshot.items.find(({ action }) => action !== undefined);
+  expect(actionable).toBeDefined();
+  const actionStart = performance.now();
+  const done = await client.sdk.markItemDone({
+    params: { id: actionable!.itemRef.id },
+    body: { scopeVersion: actionable!.action!.scopeVersion },
+    signal: AbortSignal.timeout(5_000),
+  });
+  expect(done.items[0]?.itemId).toBe(actionable!.itemRef.id);
+  expect(performance.now() - actionStart).toBeLessThanOrEqual(5_000);
   const route = routes.items.find(({ task }) => task === 'attention')!;
   expect(
     await client.sdk.updateAiRoute({
@@ -631,6 +652,7 @@ test('browse and setup stay usable during a held history import page', async () 
     }),
   ).toMatchObject({ profileId: 'stronger' });
   expect((await client.list())[0]?.health.history.status).toBe('loading');
+  expect(client.storageUnavailable).toEqual([]);
   await client.stop();
 });
 

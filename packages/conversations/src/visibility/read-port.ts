@@ -4,10 +4,12 @@ import {
   eq,
   exists,
   gt,
+  inArray,
   isNull,
   placeholder,
   sql,
 } from 'drizzle-orm';
+import { alias } from 'drizzle-orm/sqlite-core';
 import {
   placeMaterial,
   readSlackSource,
@@ -26,10 +28,15 @@ import {
   conversationAddresses as retired,
   conversationHistory,
   conversationHistoryMembers,
+  conversationLiveReplies as liveReplies,
+  conversationMembership,
   conversationProjectedMembers as members,
   conversationProjectedRows as rows,
+  conversationScopeMarks as scopeMarks,
 } from '../schema/conversations.js';
 import { rowItemId, rowMaterial } from './properties.js';
+import { uncertifiedScope } from '../identity/storage.js';
+import { refreshCut } from './cuts.js';
 
 export interface ConversationBinding {
   viewer: string;
@@ -37,6 +44,147 @@ export interface ConversationBinding {
   dispatchAllowed(db: ReadDatabase): boolean;
 }
 export const conversationProjectionHold = 'conversation-projection';
+export const conversationHistoryModelHold = 'conversations-history-import';
+export const conversationLiveReplyHold = 'conversation-live-reply-placement';
+
+const candidate = alias(conversationMembership, 'live_reply_candidate');
+
+/** Conservatively fence a model result when a committed own reply can belong
+ * to its row but is not yet present in the serving placement. */
+export function hasPendingOwnReply(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  address: string,
+) {
+  if (
+    !db
+      .select({ id: liveReplies.messageId })
+      .from(liveReplies)
+      .where(
+        and(
+          eq(liveReplies.viewer, binding.viewer),
+          eq(liveReplies.sourceId, binding.sourceId),
+        ),
+      )
+      .limit(1)
+      .get()
+  )
+    return false;
+  return !!db
+    .select({ id: liveReplies.messageId })
+    .from(members)
+    .innerJoin(
+      conversationMembership,
+      eq(conversationMembership.messageId, members.messageId),
+    )
+    .innerJoin(
+      candidate,
+      eq(candidate.conversationId, conversationMembership.conversationId),
+    )
+    .innerJoin(
+      liveReplies,
+      and(
+        eq(liveReplies.messageId, candidate.messageId),
+        eq(liveReplies.viewer, binding.viewer),
+        eq(liveReplies.sourceId, binding.sourceId),
+      ),
+    )
+    .where(
+      and(eq(members.viewer, binding.viewer), eq(members.address, address)),
+    )
+    .limit(1)
+    .get();
+}
+
+export type ActionScopeTarget = {
+  addresses: readonly string[];
+  /** Undo includes removed members that no longer contribute an address. */
+  messages?: readonly string[];
+};
+
+/** Certify selected placement paths without scanning intervening operations.
+ * A retirement alias includes its own cohort as well as every resolved row. */
+export function actionScopeCovered(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  position: number,
+  target: ActionScopeTarget,
+) {
+  const wildcard = db
+    .select({ reference: scopeMarks.reference })
+    .from(scopeMarks)
+    .where(
+      and(
+        eq(scopeMarks.reference, uncertifiedScope),
+        gt(scopeMarks.sequence, position),
+      ),
+    )
+    .get();
+  if (wildcard || !position || !target.addresses.length) return false;
+  const match = sql`${scopeMarks.reference} = json_array(${sourceMessages.sourceId}, ${sourceMessages.placeId}) AND ${scopeMarks.sequence} > ${position}`;
+  const addresses = new Set(target.addresses);
+  for (const address of target.addresses) {
+    if (currentConversationRow(db, binding, address)) continue;
+    const destinations = projectedRetirementDestinations(db, binding, address);
+    if (!destinations.length) return false;
+    for (const row of destinations) addresses.add(row.address);
+    if (
+      db
+        .select({ id: retiredMembers.messageId })
+        .from(retired)
+        .innerJoin(
+          retiredMembers,
+          and(
+            eq(retiredMembers.viewer, retired.viewer),
+            eq(retiredMembers.address, retired.address),
+            eq(retiredMembers.position, retired.retired),
+          ),
+        )
+        .innerJoin(
+          sourceMessages,
+          eq(sourceMessages.id, retiredMembers.messageId),
+        )
+        .innerJoin(scopeMarks, match)
+        .where(
+          and(eq(retired.viewer, binding.viewer), eq(retired.address, address)),
+        )
+        .limit(1)
+        .get()
+    )
+      return false;
+  }
+  for (const address of addresses)
+    if (
+      db
+        .select({ id: members.messageId })
+        .from(members)
+        .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
+        .innerJoin(scopeMarks, match)
+        .where(
+          and(eq(members.viewer, binding.viewer), eq(members.address, address)),
+        )
+        .limit(1)
+        .get()
+    )
+      return false;
+  for (let offset = 0; offset < (target.messages?.length ?? 0); offset += 100)
+    if (
+      db
+        .select({ id: sourceMessages.id })
+        .from(sourceMessages)
+        .innerJoin(scopeMarks, match)
+        .where(
+          inArray(
+            sourceMessages.id,
+            target.messages!.slice(offset, offset + 100),
+          ),
+        )
+        .limit(1)
+        .get()
+    )
+      return false;
+  return true;
+}
 
 export function currentConversationBinding(
   db: ReadDatabase,
@@ -50,15 +198,30 @@ export function currentConversationBinding(
     dispatchAllowed: (db) => slackModelOpen(db, sourceId),
   };
 }
-export function currentConversationHistoryImport(db: ReadDatabase): boolean {
+function currentHistory(db: ReadDatabase) {
   const source = readSlackSource(db);
-  if (source?.status !== 'connected') return false;
-  const phase = db
-    .select({ phase: slackHistoryRuns.phase })
+  if (source?.status !== 'connected') return;
+  return db
+    .select({
+      phase: slackHistoryRuns.phase,
+      accessBlocked: slackHistoryRuns.accessBlocked,
+    })
     .from(slackHistoryRuns)
     .where(eq(slackHistoryRuns.sourceId, source.id))
-    .get()?.phase;
-  return phase !== undefined && phase !== 'done';
+    .get();
+}
+export function currentConversationHistoryImport(db: ReadDatabase): boolean {
+  const run = currentHistory(db);
+  return !!run && run.phase !== 'done';
+}
+export function currentConversationHistoryAccepting(db: ReadDatabase): boolean {
+  const run = currentHistory(db);
+  return !!run && run.phase !== 'done' && !run.accessBlocked;
+}
+export function holdConversationHistoryModels(db: ReadDatabase): boolean {
+  if (currentConversationHistoryAccepting(db)) return true;
+  const binding = currentConversationBinding(db);
+  return !!binding && refreshCut(db, binding)?.releaseModels === true;
 }
 
 export function currentConversationRow(

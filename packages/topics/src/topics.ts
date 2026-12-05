@@ -2,7 +2,11 @@ import { createHash, randomUUID } from 'node:crypto';
 import { and, eq, isNull, inArray } from 'drizzle-orm';
 import { z } from 'zod';
 import type { TopicBasis } from '@accomplice/contract';
-import { conversationProjectionHold } from '@accomplice/conversations';
+import {
+  conversationHistoryModelHold,
+  conversationProjectionHold,
+  holdConversationHistoryModels,
+} from '@accomplice/conversations';
 import type {
   AuthorLookup,
   ConversationScope,
@@ -1008,6 +1012,8 @@ export class Topics implements ConversationProjectionObserver {
       job.commitIfCurrent(ready, () => {});
       return;
     }
+    if (job.read(holdConversationHistoryModels))
+      return blocked(conversationHistoryModelHold);
     const snapshot = this.database.transaction((tx) => {
       if (!this.jobs.ownsAttempt(tx, job.job)) return;
       const live = binding(tx.db);
@@ -1028,7 +1034,9 @@ export class Topics implements ConversationProjectionObserver {
       inputFingerprint: snapshot.fingerprint,
       dispatchBlock: (db: ReadDatabase) =>
         slackModelOpen(db, snapshot.live.sourceId)
-          ? undefined
+          ? holdConversationHistoryModels(db)
+            ? conversationHistoryModelHold
+            : undefined
           : held(snapshot.live.sourceId),
       accessIntact: (db: ReadDatabase) => {
         const live = binding(db);

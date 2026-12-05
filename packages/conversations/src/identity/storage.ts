@@ -10,8 +10,10 @@ import {
   conversationMergeEdges,
   conversationMergeEdgeAnchors,
   conversationMergeEdgeSupport,
+  conversationScopeMarks,
   conversations,
 } from '../schema/conversations.js';
+import { groupingCuts } from '../schema/grouping.js';
 import type {
   Delta,
   Edge,
@@ -20,7 +22,44 @@ import type {
   ProofMaterial,
 } from '../visibility/facts.js';
 import type { Assignment, PartIdentity } from './components.js';
-import { grouped } from '../units/partition.js';
+import { grouped, placeKey } from '../units/partition.js';
+
+export const uncertifiedScope = '@all';
+
+function markScope(tx: DatabaseTransaction, operation: Operation) {
+  const { reason, kind, delta, sequence } = operation;
+  if (kind === 'link') return;
+  const local =
+    (reason === 'structural' ||
+      reason === 'message-version' ||
+      reason === 'place-access') &&
+    !tx.db
+      .select({ id: conversationMergeEdges.id })
+      .from(conversationMergeEdges)
+      .where(sql`${conversationMergeEdges.closed} IS NULL`)
+      .limit(1)
+      .get() &&
+    !tx.db.select({ id: groupingCuts.id }).from(groupingCuts).limit(1).get();
+  // Plain placement is reduced within a place. Without a replay certificate,
+  // don't assume that a join/cut or an unindexed proof only affects its anchors.
+  const references = local
+    ? new Set([
+        ...(delta.tuning ? [delta.tuning.key] : []),
+        ...(delta.access ?? []).map(({ key }) => key),
+        ...(delta.facts ?? []).map(placeKey),
+      ])
+    : new Set([uncertifiedScope]);
+  if (!references.size) references.add(uncertifiedScope);
+  for (const reference of references)
+    tx.db
+      .insert(conversationScopeMarks)
+      .values({ reference, sequence })
+      .onConflictDoUpdate({
+        target: conversationScopeMarks.reference,
+        set: { sequence },
+      })
+      .run();
+}
 
 const event = {
   placement: 'conversation.membership.changed',
@@ -86,6 +125,7 @@ export function recordOperation(
     })
     .returning()
     .get();
+  markScope(tx, operation);
   return operation;
 }
 

@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import {
   captureProof,
+  conversationHistoryModelHold,
+  holdConversationHistoryModels,
   rowMaterial,
   type AuthorLookup,
 } from '@accomplice/conversations';
@@ -99,6 +101,8 @@ export function registerOutcomeJob(
       if (!current || !live || !jobs.ownsAttempt(tx, job.job)) return;
       if (!slackModelOpen(tx.db, live.sourceId))
         return { kind: 'held', reason: sourceHold(live.sourceId) } as const;
+      if (holdConversationHistoryModels(tx.db))
+        return { kind: 'held', reason: conversationHistoryModelHold } as const;
       const basis = permitted(
         tx,
         properties,
@@ -181,7 +185,9 @@ export function registerOutcomeJob(
       ]),
       dispatchBlock: (db: ReadDatabase) =>
         slackModelOpen(db, live.sourceId)
-          ? undefined
+          ? holdConversationHistoryModels(db)
+            ? conversationHistoryModelHold
+            : undefined
           : sourceHold(live.sourceId),
       accessIntact: (db: ReadDatabase) => {
         const current = binding(db);

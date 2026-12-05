@@ -29,6 +29,9 @@ export const slackHistoryRuns = sqliteTable('slack_history_run', {
   to: integer('to_ms').notNull(),
   depth: integer().notNull(),
   phase: text({ enum: runPhase }).notNull(),
+  accessBlocked: integer('access_blocked', { mode: 'boolean' })
+    .notNull()
+    .default(false),
   window: integer('window_ms').notNull(),
   windowTo: integer('window_to_ms').notNull(),
   discoveryComplete: integer('discovery_complete', {

@@ -16,6 +16,10 @@ import type {
   ProofMaterial,
   ReplayBasis,
 } from '../visibility/facts.js';
+import type {
+  DeltaCursor,
+  DeltaPartValue,
+} from '../visibility/operation-parts.js';
 
 export const conversationHistory = sqliteTable('conversation_history', {
   sequence: integer().primaryKey({ autoIncrement: true }),
@@ -31,6 +35,35 @@ export const conversationHistory = sqliteTable('conversation_history', {
   judgment: text(),
   delta: text({ mode: 'json' }).$type<Delta>().notNull(),
 });
+
+export const conversationOperationParts = sqliteTable(
+  'conversation_operation_parts',
+  {
+    sequence: integer()
+      .notNull()
+      .references(() => conversationHistory.sequence),
+    kind: text().notNull(),
+    // Stable byte key in the immutable operation payload. The path names the
+    // logical array element, edge/proof witness or cohort member it contains.
+    offset: integer().notNull(),
+    path: text({ mode: 'json' }).$type<(number | string)[]>().notNull(),
+    value: text({ mode: 'json' }).$type<DeltaPartValue>().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.sequence, t.kind, t.offset] }),
+    index('conversation_operation_part_order').on(t.sequence, t.offset),
+  ],
+);
+
+export const conversationOperationConversion = sqliteTable(
+  'conversation_operation_conversion',
+  {
+    key: integer().primaryKey(),
+    completed: integer().notNull(),
+    operation: integer(),
+    cursor: text({ mode: 'json' }).$type<DeltaCursor>().notNull(),
+  },
+);
 
 export const conversations = sqliteTable('conversations', {
   id: text().primaryKey().notNull(),
@@ -357,8 +390,20 @@ export const conversationModelBacklog = sqliteTable(
     address: text().notNull(),
     retired: integer({ mode: 'boolean' }).notNull(),
     reshaped: integer({ mode: 'boolean' }).notNull(),
+    consumerAfter: text('consumer_after').notNull().default(''),
   },
   (t) => [primaryKey({ columns: [t.viewer, t.sourceId, t.address] })],
+);
+
+export const conversationStructuralCheckpoint = sqliteTable(
+  'conversation_structural_checkpoint',
+  {
+    viewer: text().notNull(),
+    sourceId: text('source_id').notNull(),
+    consumer: text().notNull(),
+    through: integer().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.viewer, t.sourceId, t.consumer] })],
 );
 
 export const conversationProjectedRows = sqliteTable(

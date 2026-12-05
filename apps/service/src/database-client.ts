@@ -363,10 +363,21 @@ export class DatabaseWorker
   }
 
   async conversationFixture(
-    command: ConversationFixture,
+    command: Exclude<ConversationFixture, { kind: 'history-admission' }>,
   ): Promise<string | string[] | null> {
     return (await this.#call({ op: 'conversation_fixture', command })) as
       string | string[] | null;
+  }
+
+  async setHistoryAdmissionFixture(
+    admission: 'active' | 'paused' | 'cancelled',
+  ): Promise<boolean> {
+    return (
+      (await this.#call({
+        op: 'conversation_fixture',
+        command: { kind: 'history-admission', admission },
+      })) === true
+    );
   }
 
   async conversation(

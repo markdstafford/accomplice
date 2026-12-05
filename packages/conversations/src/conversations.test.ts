@@ -45,6 +45,8 @@ import {
   conversationProjectionGeneration,
   conversationRefreshCuts,
   conversationLiveReplies,
+  conversationModelBacklog,
+  conversationStructuralCheckpoint,
   conversationMembership,
   conversationUnits,
 } from './schema/conversations.js';
@@ -3235,6 +3237,8 @@ test('access loss clears all consumed results and search and fences an in-flight
     f.access('PRIVATE', false, 4);
     const promptCount = prompts.length;
     revise('4.000001', 'classified private text that must never be sent');
+    // The historical eligibility repair is a separate refresh turn now.
+    await vi.advanceTimersByTimeAsync(251);
     await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
     expect(prompts.slice(promptCount)).toHaveLength(2);
     expect(
@@ -3518,6 +3522,12 @@ test('generated provenance keeps proof-only witnesses internal but still withdra
     );
 
     f.access('PROOF', false, 2);
+    expect(
+      f.db.transaction((tx) =>
+        f.conversations.readInstallation(tx, address, true),
+      ),
+    ).toMatchObject({ kind: 'not_found' });
+    await vi.advanceTimersByTimeAsync(251);
     expect(generatedSlots(f, address).summary).toEqual({
       state: 'pending',
       stale: false,
@@ -3707,6 +3717,25 @@ function writeHistory(
   });
 }
 
+function forbidReplay(
+  tx: Parameters<Parameters<ApplicationDatabase['transaction']>[0]>[0],
+) {
+  const { $client } = tx.db as typeof tx.db & {
+    $client: { prepare(query: string): unknown };
+  };
+  const prepare = $client.prepare.bind($client);
+  // Queries for the ledger sequence or the persisted action/frontier metadata
+  // are allowed. Neither of the two reducer inputs may be read on this path.
+  $client.prepare = (query) => {
+    if (
+      /^select .*"delta".*from "conversation_history"/i.test(query) ||
+      /^select .*"(rows|basis)".*from "conversation_replay"/i.test(query)
+    )
+      throw new Error('Unexpected synchronous replay: ' + query);
+    return prepare(query);
+  };
+}
+
 test('ordinary history debt does not fence a certified other place or slide a cut deadline', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(10_000);
@@ -3729,6 +3758,17 @@ test('ordinary history debt does not fence a certified other place or slide a cu
   const local = f.write(message('HISTORY', '1.000001'));
   const keepAddress = f.address(keep);
   const otherAddress = f.address(local);
+  const structural = vi.fn();
+  f.conversations.observeProjection('structural-fixture', {
+    observeImportPrefix: true,
+    reconcile: structural,
+    admitNewMessages() {},
+    project: () => ({}),
+    wakeSource() {},
+    seed() {},
+  });
+  const observed = () =>
+    f.db.read((db) => db.select().from(conversationStructuralCheckpoint).get());
   const projected = () =>
     f.db.read((db) =>
       db.select().from(conversationProjectionGeneration).get()!,
@@ -3742,6 +3782,30 @@ test('ordinary history debt does not fence a certified other place or slide a cu
     writeHistory(f, message('HISTORY', '2.000001', '1.000001'));
     const first = cut()!;
     expect(first).toMatchObject({ closeAt: 12_000, target: null });
+    const beforeStructural = observed()?.through ?? 0;
+    structural.mockClear();
+    f.db.transaction((tx) => {
+      forbidReplay(tx);
+      expect(f.conversations.prepareProjection(tx, viewer)).toBe(false);
+      expect(
+        f.conversations.prepareActionScope(tx, viewer, {
+          addresses: [keepAddress],
+        }),
+      ).toBe(true);
+      expect(
+        f.conversations.prepareActionScope(tx, viewer, {
+          addresses: [otherAddress],
+        }),
+      ).toBe(false);
+      expect(f.conversations.materializeViewRules(tx, keepAddress)).toBe(true);
+      const binding = currentConversationBinding(tx.db)!;
+      expect(
+        currentConversationViewLookups(tx.db, binding).visible(keepAddress),
+      ).toBe(true);
+      expect(
+        f.conversations.readInstallation(tx, keepAddress, true),
+      ).toMatchObject({ kind: 'row' });
+    });
     const scope = (address: string) =>
       f.db.transaction((tx) =>
         f.conversations.currentScope(tx, address, viewer),
@@ -3758,9 +3822,15 @@ test('ordinary history debt does not fence a certified other place or slide a cu
     expect(cut()!.queuedThrough).toBeGreaterThan(first.queuedThrough);
     await vi.advanceTimersByTimeAsync(999);
     expect(projected().position).toBe(before);
+    expect(observed()?.through ?? 0).toBe(beforeStructural);
     await vi.advanceTimersByTimeAsync(2);
     expect(projected().position).toBeGreaterThan(before);
     expect(scope(otherAddress)).toMatchObject({ kind: 'row' });
+    expect(observed()).toMatchObject({
+      consumer: 'structural-fixture',
+      through: projected().position,
+    });
+    expect(structural).toHaveBeenCalledTimes(1);
     expect(cut()).toBeUndefined();
   } finally {
     const stop = f.jobs.stop();
@@ -3787,7 +3857,7 @@ test('a live own reply commits its obligation rather than replaying in the intak
     },
   );
   const replies: string[] = [];
-  f.conversations.observeProjection({
+  f.conversations.observeProjection('reply-spy', {
     reconcile(_tx, changes) {
       for (const event of changes.acceptedMessages ?? [])
         if (event.live && event.replyContentChanged) replies.push(event.id);
@@ -3809,7 +3879,15 @@ test('a live own reply commits its obligation rather than replaying in the intak
   const obligations = () =>
     f.db.read((db) => db.select().from(conversationLiveReplies).all());
   const reply = (at: string) =>
-    f.write({ ...message('THREAD', at, '1.000001'), author: identity(viewer) });
+    f.db.transaction((tx) => {
+      forbidReplay(tx);
+      return f.records.message(
+        tx,
+        { ...message('THREAD', at, '1.000001'), author: identity(viewer) },
+        Date.now(),
+        viewer,
+      ).id;
+    });
   f.jobs.start();
   try {
     const before = position();
@@ -3872,6 +3950,110 @@ test('an access-blocked import releases committed model work without finishing h
     const stop = f.jobs.stop();
     await vi.advanceTimersByTimeAsync(1);
     await stop;
+    vi.useRealTimers();
+  }
+});
+
+test('a paused cut resumes model drain after its last committed consumer', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(10_000);
+  const dir = mkdtempSync(join(tmpdir(), 'conversation-model-cursors-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'db');
+  const options = { ...model(vi.fn()), modelConfigured: () => false };
+  const names = Array.from(
+    { length: 40 },
+    (_, index) => 'reader-' + String(index).padStart(2, '0'),
+  );
+  const open = (install: boolean) =>
+    fixture(
+      path,
+      install,
+      true,
+      Date.now,
+      undefined,
+      undefined,
+      undefined,
+      options,
+    );
+  const installObservers = (f: ReturnType<typeof fixture>, fail: boolean) => {
+    for (const name of names)
+      f.conversations.observeProjection(name, {
+        reconcile() {},
+        reconcileModel(tx, { changed }) {
+          if (!changed.size) return;
+          if (fail && name === 'reader-35')
+            throw new Error('Fixture model observer failed');
+          tx.db.run(
+            sql`INSERT INTO test_model_observers(name) VALUES (${name})`,
+          );
+        },
+        admitNewMessages() {},
+        seed() {},
+        wakeSource() {},
+        project: () => ({}),
+      });
+  };
+  const observed = (f: ReturnType<typeof fixture>) =>
+    f.db.read((db) =>
+      db
+        .all<{ name: string }>(
+          sql`SELECT name FROM test_model_observers ORDER BY name`,
+        )
+        .map(({ name }) => name),
+    );
+  const first = open(true);
+  const stop = async (f: ReturnType<typeof fixture>) => {
+    const stopped = f.jobs.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    await stopped;
+  };
+  try {
+    first.db.transaction((tx) =>
+      tx.db.run(sql`CREATE TABLE test_model_observers(name TEXT PRIMARY KEY)`),
+    );
+    first.channel('HISTORY');
+    activeHistory(first);
+    writeHistory(first, message('HISTORY', '1.000001'));
+    installObservers(first, true);
+    first.jobs.start();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(observed(first)).toEqual([]);
+    first.db.transaction((tx) => {
+      tx.db
+        .update(slackHistoryRuns)
+        .set({ admission: 'paused', admissionRevision: 1 })
+        .run();
+      first.records.historyAdmissionStopped(tx, 'test-source');
+    });
+    await vi.advanceTimersByTimeAsync(2_500);
+    const prefix = observed(first);
+    expect(prefix.length).toBeGreaterThan(0);
+    expect(prefix.length).toBeLessThan(names.length);
+    expect(prefix).toEqual(names.slice(0, prefix.length));
+    expect(
+      first.db.read(
+        (db) => db.select().from(conversationModelBacklog).get()?.consumerAfter,
+      ),
+    ).toBe(prefix.at(-1));
+    await stop(first);
+    cleanup.pop()!();
+    const restarted = open(false);
+    installObservers(restarted, false);
+    restarted.jobs.start();
+    try {
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(observed(restarted)).toEqual(names);
+      expect(
+        restarted.db.read((db) =>
+          db.select().from(conversationModelBacklog).all(),
+        ),
+      ).toEqual([]);
+    } finally {
+      await stop(restarted);
+    }
+  } finally {
+    await stop(first);
     vi.useRealTimers();
   }
 });

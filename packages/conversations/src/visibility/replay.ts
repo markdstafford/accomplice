@@ -13,7 +13,8 @@ import {
   PropertyAccessError,
 } from '@accomplice/properties';
 import { messageIdOf, messageRef } from '../identity/proof.js';
-import type { Operation } from '../identity/storage.js';
+import type { Operation as LedgerOperation } from '../identity/storage.js';
+import { readConvertedDeltas, restoreDelta } from './operation-parts.js';
 import {
   conversationAddressMembers,
   conversationAddresses,
@@ -40,6 +41,8 @@ import type {
   SupportFact,
   VisibleFact,
 } from './facts.js';
+
+type Operation = Pick<LedgerOperation, 'sequence' | 'id' | 'kind' | 'delta'>;
 
 interface Facts {
   messages: Map<string, MessageFact>;
@@ -760,12 +763,15 @@ type PlannedReplay = {
   };
 };
 
+class RequiresHistoricalReplay extends Error {}
+
 export function prepareReplay(
   db: ReadDatabase,
   viewer: string,
   pageSize?: number,
   cutoff?: number,
   notify = false,
+  policy: 'legacy' | 'converted' | 'suffix-only' = 'legacy',
 ): PlannedReplay {
   // Cache hits are fenced by the ledger and current stored permissions.
   // A connector hold or expired heartbeat does not change the row cohort.
@@ -833,18 +839,39 @@ export function prepareReplay(
   const legacyBasis = !!checkpoint?.basis && 'gates' in checkpoint.basis;
   const legacyOrigins = !!checkpoint?.rows.some((row) => !row.mergeOrigins);
   let prefix: Operation[] | undefined;
-  const readPrefix = () =>
-    (prefix ??=
-      position === 0
-        ? []
-        : db
-            .select()
-            .from(conversationHistory)
-            .where(lte(conversationHistory.sequence, position))
-            .orderBy(conversationHistory.sequence)
-            .all());
+  const operationKey = {
+    id: conversationHistory.id,
+    sequence: conversationHistory.sequence,
+    kind: conversationHistory.kind,
+  };
+  const legacyOperation = { ...operationKey, delta: conversationHistory.delta };
+  function historicalPrefix(): Operation[] {
+    if (!position) return [];
+    if (policy === 'suffix-only') throw new RequiresHistoricalReplay();
+    const before = lte(conversationHistory.sequence, position);
+    const converted =
+      policy === 'converted' && readConvertedDeltas(db, 0, position);
+    if (converted)
+      return db
+        .select(operationKey)
+        .from(conversationHistory)
+        .where(before)
+        .orderBy(conversationHistory.sequence)
+        .all()
+        .map((operation) => ({
+          ...operation,
+          delta: restoreDelta(converted.get(operation.sequence) ?? []),
+        }));
+    return db
+      .select(legacyOperation)
+      .from(conversationHistory)
+      .where(before)
+      .orderBy(conversationHistory.sequence)
+      .all();
+  }
+  const readPrefix = () => (prefix ??= historicalPrefix());
   const suffixQuery = db
-    .select()
+    .select(legacyOperation)
     .from(conversationHistory)
     .where(
       and(
@@ -1013,6 +1040,28 @@ export function project(
     prepareReplay(tx.db, viewer, pageSize, cutoff, !!onChange),
     onChange,
   );
+}
+
+/** Preserve eager handling of small local changes, never replay old
+ * operations in intake if a change requires historical eligibility repair. */
+export function projectSuffix(
+  tx: DatabaseTransaction,
+  viewer: string,
+  onChange: ProjectionChanges,
+): void {
+  try {
+    const plan = prepareReplay(
+      tx.db,
+      viewer,
+      100,
+      undefined,
+      true,
+      'suffix-only',
+    );
+    commitReplay(tx, plan, onChange);
+  } catch (error) {
+    if (!(error instanceof RequiresHistoricalReplay)) throw error;
+  }
 }
 
 export function destinations(

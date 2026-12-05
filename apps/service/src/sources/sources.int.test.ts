@@ -17,6 +17,7 @@ import {
   fixtureState,
   launchHistory,
   syntheticHistory,
+  query,
 } from './sources.test-support.js';
 
 test('strict guarded routes, staged setup, safe receipt replay, and guarded forgetting', async () => {
@@ -654,6 +655,60 @@ test('browse and setup stay usable during a held history import page', async () 
   expect((await client.list())[0]?.health.history.status).toBe('loading');
   expect(client.storageUnavailable).toEqual([]);
   await client.stop();
+});
+
+test('pausing and cancelling a held history run preserves only its accepted prefix across restart', async () => {
+  const f = await fixture(true);
+  f.slack.history.workspace = syntheticHistory();
+  const client = await launchHistory(f, true);
+  connected((await client.request(tokens, 'POST', pair)).body);
+  const held = await waitFor(
+    () => client.held,
+    fixtureState('a fetched history page held before acceptance'),
+  );
+  const rows = () =>
+    query<{ n: number }>(
+      f.filename,
+      'SELECT count(*) AS n FROM source_messages',
+    );
+  expect(await client.setHistoryAdmission('paused')).toBe(true);
+  const paused = rows();
+  expect(paused[0]!.n).toBeGreaterThan(0);
+  const descriptor = () =>
+    query(
+      f.filename,
+      `SELECT state FROM slack_history_page WHERE place_id = ? AND cursor = ?`,
+      held.channel,
+      held.cursor,
+    );
+  expect(descriptor()).toEqual([{ state: 'pending' }]);
+  expect(await client.setHistoryAdmission('cancelled')).toBe(true);
+  await waitFor(
+    () =>
+      descriptor().some(
+        (row) => (row as { state: string }).state === 'cancelled',
+      ) || undefined,
+    fixtureState('discard the unaccepted page'),
+  );
+  expect(rows()).toEqual(paused);
+  expect((await client.list())[0]?.health.history.status).toBe('limited');
+  const read = await waitFor(async () => {
+    try {
+      return await client.sdk.getViewSnapshot({
+        params: { viewId: 'local-all' },
+      });
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== 'view_catching_up')
+        throw error;
+    }
+  }, fixtureState('Browse serves the preserved prefix'));
+  expect(read.items.length).toBeGreaterThan(0);
+  await client.stop();
+  const restarted = await launchHistory(f);
+  expect(await restarted.setHistoryAdmission('active')).toBe(false);
+  expect((await restarted.list())[0]?.health.history.status).toBe('limited');
+  expect(rows()).toEqual(paused);
+  await restarted.stop();
 });
 
 test('configured lifecycle and asks park during a source hold and each resume once', async () => {

@@ -205,6 +205,7 @@ function currentHistory(db: ReadDatabase) {
     .select({
       phase: slackHistoryRuns.phase,
       accessBlocked: slackHistoryRuns.accessBlocked,
+      admission: slackHistoryRuns.admission,
     })
     .from(slackHistoryRuns)
     .where(eq(slackHistoryRuns.sourceId, source.id))
@@ -212,11 +213,16 @@ function currentHistory(db: ReadDatabase) {
 }
 export function currentConversationHistoryImport(db: ReadDatabase): boolean {
   const run = currentHistory(db);
-  return !!run && run.phase !== 'done';
+  return !!run && run.phase !== 'done' && run.admission !== 'cancelled';
 }
 export function currentConversationHistoryAccepting(db: ReadDatabase): boolean {
   const run = currentHistory(db);
-  return !!run && run.phase !== 'done' && !run.accessBlocked;
+  return (
+    !!run &&
+    run.phase !== 'done' &&
+    run.admission === 'active' &&
+    !run.accessBlocked
+  );
 }
 export function holdConversationHistoryModels(db: ReadDatabase): boolean {
   if (currentConversationHistoryAccepting(db)) return true;
@@ -265,13 +271,38 @@ const messageFields = {
   placeId: sourceMessages.placeId,
   mentions: sourceMessages.mentions,
 };
-function placePermission(binding: ConversationBinding) {
+type ScopeOwner = Pick<ConversationBinding, 'sourceId' | 'viewer'>;
+
+function placePermission(binding: ScopeOwner) {
   return and(
     eq(sourcePlaceAccess.sourceId, binding.sourceId),
     eq(sourcePlaceAccess.place, sourceMessages.placeId),
     eq(sourcePlaceAccess.viewer, binding.viewer),
     eq(sourcePlaceAccess.visible, true),
   );
+}
+
+/** A retained row is not itself authority after a membership withdrawal. */
+export function currentConversationHasReadableMember(
+  db: ReadDatabase,
+  binding: ScopeOwner,
+  address: string,
+) {
+  return !!db
+    .select({ id: members.messageId })
+    .from(members)
+    .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
+    .innerJoin(sourcePlaceAccess, placePermission(binding))
+    .where(
+      and(
+        eq(members.viewer, binding.viewer),
+        eq(members.address, address),
+        eq(sourceMessages.sourceId, binding.sourceId),
+        eq(sourceMessages.deleted, false),
+      ),
+    )
+    .limit(1)
+    .get();
 }
 
 /** Resolve an exact owner or the current destinations of a retired cohort

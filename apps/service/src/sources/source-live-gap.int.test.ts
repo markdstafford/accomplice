@@ -1,5 +1,11 @@
 import { slackTime } from '@accomplice/source-slack';
+import { ApplicationDatabase } from '@accomplice/store';
 import { expect, test } from 'vitest';
+import { waitFor } from '../wait-for.test-support.js';
+import {
+  groupingTransport,
+  installGroupingRoute,
+} from '../grouping.test-support.js';
 import {
   query,
   liveTestTimeoutMs,
@@ -10,6 +16,140 @@ import {
   pause,
 } from './sources.test-support.js';
 import { liveGapFixture, gapMessage } from './source-live-gap.test-support.js';
+
+test.each([false, true])(
+  'an actual access barrier owns the model wait (membership withdrawn: %s)',
+  async (withdrawn) => {
+    const f = await liveGapFixture();
+    const id = f.rows[0]!.id;
+    const address = query<{ address: string }>(
+      f.filename,
+      'SELECT address FROM conversation_projected_members WHERE message_id=?',
+      id,
+    )[0]!.address;
+    const store = new ApplicationDatabase(f.filename);
+    try {
+      store.transaction((tx) => installGroupingRoute(tx));
+    } finally {
+      store.close();
+    }
+    const workspace = f.slack.history.workspace!;
+    workspace.messages.set(f.place, [f.candidate]);
+    if (withdrawn) workspace.places.splice(0);
+    const barrier = pause();
+    let captured = false;
+    let calls = 0;
+    const fake = groupingTransport(() => {
+      throw new Error('No grouping candidates');
+    });
+    const client = await f.restart({
+      live: true,
+      history: true,
+      conversations: true,
+      async generatedProvider(input, init) {
+        const data = String(init?.body);
+        if (data.includes('Evaluate the latest evidence')) calls++;
+        if (data.includes('Conversation task conversation-summary'))
+          return Response.json({
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: { content: '{"summary":"Fixture summary"}' },
+              },
+            ],
+            usage: { prompt_tokens: 12, completion_tokens: 4 },
+          });
+        return fake(input, init);
+      },
+      async afterRead(request, _slot, signal) {
+        if (request.method !== 'users.conversations' || captured) return;
+        captured = true;
+        await barrier.read(signal);
+      },
+    });
+    try {
+      await hello(client);
+      await until('the real gap access scan is held', () => captured);
+      const identity = (identifier: string) => ({
+        sourceId: f.saved.id,
+        identifier,
+      });
+      const edited = slackTime(Date.now());
+      const text = 'Current model input while the gap is held';
+      await client.database.conversationFixture({
+        kind: 'grouping-inputs',
+        messages: [
+          {
+            ...identity(f.rows[0]!.identifier),
+            place: identity(f.place),
+            author: identity('UCOLLEAGUE'),
+            timestamp: f.stamp,
+            sourceTime: Math.trunc(Number(f.stamp) * 1_000),
+            link: null,
+            markup: { text, mentions: [], links: [], references: [] },
+            sourceVersion: { kind: 'edited', edited },
+          },
+        ],
+      });
+      workspace.messages.set(f.place, [{ ts: f.stamp, text }]);
+      const readJobs = () =>
+        query<{
+          id: number;
+          state: string;
+          blocker: string | null;
+          claims: number;
+        }>(
+          f.filename,
+          `SELECT j.id, j.state, j.blocked_reason AS blocker, count(a.id) AS claims
+      FROM jobs j LEFT JOIN job_attempts a ON a.job_id=j.id
+      WHERE j.key=? GROUP BY j.id ORDER BY j.id`,
+          'lifecycle.evidence:' + address,
+        );
+      await client.database.advanceConversationFixtureClock(8_000);
+      const parked = await waitFor(
+        () =>
+          readJobs().find(
+            ({ state, blocker }) =>
+              state === 'blocked' &&
+              blocker === 'lifecycle-source-held:' + f.saved.id,
+          ),
+        {
+          description: 'one evidence job parks for the committed source hold',
+          deadlineMs: 5_000,
+          intervalMs: 20,
+        },
+      );
+      await client.database.advanceConversationFixtureClock(8_000);
+      expect(readJobs().find(({ id }) => id === parked.id)).toEqual(parked);
+      expect(calls).toBe(0);
+      barrier.release();
+      await liveAgain(client);
+      await client.database.advanceConversationFixtureClock(20_000);
+      await until('the exact parked job settles after the access barrier', () =>
+        readJobs().some(
+          ({ id, state }) => id === parked.id && state === 'done',
+        ),
+      );
+      if (withdrawn) {
+        expect(
+          (await client.request('/v1/conversations/' + address)).status,
+        ).toBe(404);
+        expect(calls).toBe(0);
+      } else {
+        expect(readJobs().find(({ id }) => id === parked.id)?.claims).toBe(
+          parked.claims + 1,
+        );
+        expect(calls).toBe(1);
+      }
+      await client.database.advanceConversationFixtureClock(60_000);
+      expect(readJobs().some(({ state }) => state === 'blocked')).toBe(false);
+      expect(calls).toBe(withdrawn ? 0 : 1);
+    } finally {
+      barrier.release();
+    }
+  },
+  liveTestTimeoutMs,
+);
 
 test.each(['partial', 'permission-denied', 'rate-limited'] as const)(
   'a %s history traversal cannot prove absence',

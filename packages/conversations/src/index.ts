@@ -50,6 +50,7 @@ export {
   conversationMessageAuthor,
   conversationIntroductionPosition,
   currentConversationRow,
+  currentConversationHasReadableMember,
   currentConversationMessages,
   currentConversationViewLookups,
   currentConversationScopeMember,

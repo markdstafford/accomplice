@@ -153,7 +153,7 @@ function fixture(
     author: () => undefined,
     fetchOriginal: fetch,
   });
-  formation.observeProjection(lifecycle);
+  formation.observeProjection('lifecycle', lifecycle);
   formation.initialize();
   properties.seal();
   if (!options.existing)

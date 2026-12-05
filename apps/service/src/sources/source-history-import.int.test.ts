@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
+import { ApplicationDatabase } from '@accomplice/store';
+import { sql } from 'drizzle-orm';
 import { expect, test, vi } from 'vitest';
 import { acquireLocks, LockContended } from '../lock.js';
 import { waitFor } from '../wait-for.test-support.js';
@@ -15,6 +17,78 @@ import {
   waitForHistory,
   launchHistory,
 } from './sources.test-support.js';
+
+test('SIGTERM preserves an emitted worker operation-part cursor inside a large legacy delta', async () => {
+  const f = await fixture(true);
+  const left = Array.from(
+    { length: 10_000 },
+    (_, index) => 'source-message-' + index,
+  );
+  const delta = JSON.stringify({
+    opened: [{ id: 'legacy-edge', left, right: ['root'], proof: [] }],
+  });
+  const edit = (fn: Parameters<ApplicationDatabase['transaction']>[0]) => {
+    const db = new ApplicationDatabase(f.filename);
+    try {
+      db.transaction(fn);
+    } finally {
+      db.close();
+    }
+  };
+  edit((tx) => {
+    tx.db.run(sql`INSERT INTO conversation_history
+      (id, log_position, time, kind, reason, affected, support, delta)
+      VALUES ('legacy-merge', 1, 1, 'merge', 'fixture', '[]', '[]', ${delta})`);
+    // The insert is allowed; the next atomic step rolls back. Remove this
+    // fixture fault only with the service no longer owning the data lock.
+    tx.db
+      .run(sql`CREATE TRIGGER hold_normalization BEFORE UPDATE ON conversation_operation_conversion
+      BEGIN SELECT RAISE(ABORT, 'fixture holds operation conversion after one commit'); END`);
+  });
+  const process = await launchHistory(f);
+  const checkpoint = () =>
+    query<{ completed: number; operation: number | null; cursor: string }>(
+      f.filename,
+      'SELECT completed, operation, cursor FROM conversation_operation_conversion',
+    )[0];
+  const first = await waitFor(
+    checkpoint,
+    fixtureState('the committed normalization subcursor'),
+  );
+  expect(first).toMatchObject({ completed: 0, operation: 1 });
+  expect(Number(JSON.parse(first.cursor).offset)).toBeGreaterThan(0);
+  const parts = () =>
+    query<{ offset: number; value: string }>(
+      f.filename,
+      "SELECT offset, value FROM conversation_operation_parts WHERE sequence=1 AND kind='opened' ORDER BY offset",
+    );
+  const prefix = parts();
+  expect(prefix.length).toBeGreaterThan(0);
+  expect(prefix.length).toBeLessThanOrEqual(100);
+  const directory = dirname(f.filename);
+  const started = performance.now();
+  await process.stop('SIGTERM');
+  acquireLocks(directory, directory)();
+  expect(performance.now() - started).toBeLessThan(5_000);
+  expect(checkpoint()).toEqual(first);
+  edit((tx) => tx.db.run(sql`DROP TRIGGER hold_normalization`));
+  const restarted = await launchHistory(f);
+  try {
+    await waitFor(
+      () => checkpoint()?.completed === 1 || undefined,
+      fixtureState('normalization completes from the saved offset'),
+    );
+    const final = parts();
+    expect(final.slice(0, prefix.length)).toEqual(prefix);
+    const members = query<{ anchor: string }>(
+      f.filename,
+      "SELECT json_extract(value, '$.value') AS anchor FROM conversation_operation_parts WHERE sequence=1 AND kind='opened' AND json_extract(path, '$[1]')='left' AND json_array_length(path)=3 ORDER BY offset",
+    );
+    expect(members.map(({ anchor }) => anchor)).toEqual(left);
+  } finally {
+    await restarted.stop();
+  }
+});
 
 test('emitted service imports the 12-place workspace newest first, resumes the exact held page, and retrieves originals', async () => {
   const f = await fixture(true, { unmigrated: true });

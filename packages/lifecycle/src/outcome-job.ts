@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   captureProof,
+  currentConversationHasReadableMember,
   conversationHistoryModelHold,
   holdConversationHistoryModels,
   rowMaterial,
@@ -98,7 +99,13 @@ export function registerOutcomeJob(
     const capture = database.transaction((tx) => {
       const live = binding(tx.db);
       const current = live && row(tx.db, live.viewer, address);
-      if (!current || !live || !jobs.ownsAttempt(tx, job.job)) return;
+      if (
+        !current ||
+        !live ||
+        !jobs.ownsAttempt(tx, job.job) ||
+        !currentConversationHasReadableMember(tx.db, live, address)
+      )
+        return;
       if (!slackModelOpen(tx.db, live.sourceId))
         return { kind: 'held', reason: sourceHold(live.sourceId) } as const;
       if (holdConversationHistoryModels(tx.db))
@@ -195,6 +202,7 @@ export function registerOutcomeJob(
           current?.sourceId === live.sourceId &&
           current.viewer === live.viewer &&
           !!row(db, live.viewer, address) &&
+          currentConversationHasReadableMember(db, current, address) &&
           (fences(db, address)?.topology ?? 0) === topology &&
           properties.materialSnapshotAccessible(db, [...support, ...upstream], {
             lastKnown: true,

@@ -29,6 +29,10 @@ export const slackHistoryRuns = sqliteTable('slack_history_run', {
   to: integer('to_ms').notNull(),
   depth: integer().notNull(),
   phase: text({ enum: runPhase }).notNull(),
+  admission: text({ enum: ['active', 'paused', 'cancelled'] })
+    .notNull()
+    .default('active'),
+  admissionRevision: integer('admission_revision').notNull().default(0),
   accessBlocked: integer('access_blocked', { mode: 'boolean' })
     .notNull()
     .default(false),
@@ -73,7 +77,7 @@ export const slackHistoryPages = sqliteTable(
     resets: integer().notNull().default(0),
     jobId: integer('job_id'),
     createdAt: integer('created_at_ms').notNull(),
-    state: text({ enum: ['pending', 'covered', 'limited'] })
+    state: text({ enum: ['pending', 'covered', 'limited', 'cancelled'] })
       .notNull()
       .default('pending'),
     rootSeen: integer('root_seen', { mode: 'boolean' })

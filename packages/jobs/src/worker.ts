@@ -168,8 +168,22 @@ export class Jobs {
     tx: DatabaseTransaction,
     owner: string | { type: string },
     id: number,
+    options: { abortRunning?: boolean } = {},
   ): void {
     this.#queue.retireHandler(tx, owner, id);
+    if (!options.abortRunning) return;
+    const retired = [...this.#active.values()].find(
+      ({ claim }) =>
+        claim.id === id &&
+        claim.executionMode === 'handler' &&
+        (typeof owner === 'string'
+          ? claim.key === owner
+          : claim.type === owner.type),
+    );
+    if (retired)
+      this.#queue.database.afterCommit(tx, () =>
+        this.#abort(retired, this.#clock.now(), false),
+      );
   }
 
   ensureDue(

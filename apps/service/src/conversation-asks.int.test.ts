@@ -317,7 +317,7 @@ function fixture(
           },
         })
       : undefined;
-  formation.observeProjection({
+  formation.observeProjection('asks', {
     admitNewMessages: (tx, ids, reshaped) =>
       lifecycle?.admitNewMessages(tx, ids, reshaped),
     reconcile(tx, change) {
@@ -410,7 +410,7 @@ function fixture(
         };
       },
     });
-    formation.observeProjection(judgments);
+    formation.observeProjection('attention', judgments);
     records.onProjectionChange((tx, change) => {
       if (change.kind === 'message' && change.change === 'new')
         judgments?.actions.acceptMessage(tx, change.id);
@@ -1534,6 +1534,7 @@ test('merge and split transfer identities by introduction; first discovery after
   const second = w.post('COTHER', 1_500, 'Request: Pick the release day');
   // The second row has not run generation yet.
   w.merge(root, second);
+  await timers(251); // The historical merge may publish in the refresh turn.
   await timers();
   const merged = w.read(w.address(root));
   if (merged.state !== 'set') throw new Error('Expected a settled merge');
@@ -2651,6 +2652,7 @@ test('a private join cannot widen choices, replay or last open when access is lo
   expect(
     w.db.read((db) => attentionActionReadable(db, joinedAction.actionId)),
   ).toBe(false);
+  await timers(251); // Denial is immediate; publishing the separate rows is not.
   expect(w.extended(addressA)).toMatchObject({
     activeChoice: { actionId: mute.actionId },
     suppressed: true,

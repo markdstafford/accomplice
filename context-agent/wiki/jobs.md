@@ -162,7 +162,7 @@ Registration parity alone is not execution coverage for the import matrix.
 | Registered type | Waits for; wake or next trigger |
 | --- | --- |
 | `store.retention` | Maintenance clock; startup or bounded prune continuation. |
-| `slack.history-page` | Repaired binding, source read access and method floor; binding/access commit, deadline or committed next page. |
+| `slack.history-page` | Active admission, repaired binding, source read access and method floor; binding/access commit, deadline or committed next page. Pause/cancel retires the leased page before aborting its provider read. |
 | `slack.history-reconcile` | Staged history checkpoint; backfill queues a bounded sweep and continuation. |
 | `slack.participant-directory` | User binding, pacing or refresh deadline; binding repair, deadline or next directory page. |
 | `slack.live-access` | Trusted current session and method floor; usable session, staged evidence, real gap or scan continuation. |
@@ -174,6 +174,7 @@ Registration parity alone is not execution coverage for the import matrix.
 | `participants.reply-expiry` | Reply deadline; updated reply ledger or clock. |
 | `conversations.reflow` | Structural source/config work; seed, topology change or continuation. |
 | `conversations.refresh` | Seeded topology and eligible history; first permitted page, committed history, ordered prefix continuation or import finish for remaining bulk work. |
+| `conversations.normalize` | Immutable operation ledger; committed append, startup recovery or a bounded operation-part continuation. |
 | `conversations.live-reply` | Durable accepted own reply, seeded topology and a covering checked scope; live lane, seed wake or replay continuation. |
 | `conversations.model-drain` | Replay cut has covered pending work and Slack history is no longer accepting pages; matching cut wake or bounded row continuation. |
 | `conversations.grouping.seed` | Seeded units; startup/seed or page continuation. |
@@ -194,10 +195,10 @@ Registration parity alone is not execution coverage for the import matrix.
 | `attention.judge.drain` | Dirty scope or address backlog; producer and bounded continuation. |
 | `attention.sweep` | Current route/policy generation and safe projection; config/seed, projection readiness or continuation. Runtime pause is not a route change. |
 | `attention.unstructured` | Model, current formal judgment and asks/check state; formal inputs, ask/check result or matching readiness. |
-| `attention.unstructured.background` | Same plus import completion; `history-finished` or matching readiness. |
+| `attention.unstructured.background` | Same plus a model-eligible cut; the cut owner or a matching readiness transition. |
 | `attention.asks.generate` | Model and no active check taking precedence; changed recipe, check settlement or matching readiness. |
 | `attention.asks.check` | Model and current pending reply; accepted reply, check recovery or matching readiness. |
-| `attention.asks.seed` | Import complete and usable projection; history/projection readiness, setup/seed or continuation. |
+| `attention.asks.seed` | Model-eligible cut and usable projection; cut/projection readiness, setup/seed or continuation. |
 | `topics.scan` | Active topics and usable projection; roster, mapping, setup, projection readiness or continuation. |
 | `topics.assign` | Model and current candidates/evidence; conversation/roster/vector change or matching readiness. |
 | `embed` | Storage, space and current material; startup/space readiness or input change. Remote jobs also use endpoint/input waits. |

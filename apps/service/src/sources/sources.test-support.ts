@@ -637,8 +637,10 @@ async function launchHistory(
     () =>
       Promise.race([
         ready.then(() => true),
-        exited.then(() => {
-          throw new Error('History fixture exited before startup');
+        exited.then(([code, signal]) => {
+          throw new Error(
+            `History fixture exited before startup (${code ?? signal}): ${captured}`,
+          );
         }),
       ]),
     fixtureState('the emitted history worker to start'),
@@ -704,6 +706,9 @@ async function launchHistory(
     historyEvents,
     writerTurns,
     storageUnavailable,
+    setHistoryAdmission(admission: 'active' | 'paused' | 'cancelled') {
+      return exchange({ op: 'history-admission', admission });
+    },
     holdProfileReply(user: string) {
       if (profileGate) throw new Error('Profile reply gate already armed');
       const captured = Promise.withResolvers<void>();

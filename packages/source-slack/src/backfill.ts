@@ -1,7 +1,13 @@
 import type { SlackDirectory } from './directory.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, eq, isNotNull, isNull, or, sql } from 'drizzle-orm';
-import { blocked, defer, type JobContext, type Jobs } from '@accomplice/jobs';
+import {
+  blocked,
+  continueWith,
+  defer,
+  type JobContext,
+  type Jobs,
+} from '@accomplice/jobs';
 import {
   canReadPlace,
   compareTime,
@@ -115,7 +121,11 @@ export class SlackBackfill {
           },
           (tx) => {
             const record = readSlackSource(tx.db);
-            if (record?.id === id) this.reconcile(tx, record);
+            if (record?.id !== id) return;
+            const run = openRun(tx.db, id);
+            if (run?.admission === 'cancelled') {
+              if (this.#discard(tx, run)) return continueWith({ id });
+            } else this.reconcile(tx, record);
           },
         );
       },
@@ -185,12 +195,96 @@ export class SlackBackfill {
     bots: ReadonlySet<string>,
   ) {
     const run = openRun(tx.db, record.id);
-    if (!run || !bots.size) return;
+    if (!run || run.admission === 'cancelled' || !bots.size) return;
     let added = false;
     for (const root of bots)
       added =
         this.#obligation(tx, { runId: run.id, phase: 'bot', root }) || added;
     if (added) this.#scheduleSweep(tx, record.id);
+  }
+  /** Coverage control is private to the connector. The revision fences an
+   * observation already in flight, including a pause/resume before it returns. */
+  setAdmission(
+    tx: DatabaseTransaction,
+    sourceId: string,
+    admission: Run['admission'],
+  ): boolean {
+    const record = readSlackSource(tx.db);
+    if (record?.id !== sourceId || record.status !== 'connected') return false;
+    const run = openRun(tx.db, sourceId);
+    if (
+      !run ||
+      run.phase === 'done' ||
+      run.admission === 'cancelled' ||
+      run.admission === admission
+    )
+      return false;
+    tx.db
+      .update(slackHistoryRuns)
+      .set({ admission, admissionRevision: run.admissionRevision + 1 })
+      .where(eq(slackHistoryRuns.id, run.id))
+      .run();
+    if (admission === 'active') {
+      this.reconcile(tx, record);
+      return true;
+    }
+    // The pump has at most `batch` admitted page descriptors. Clear their
+    // exact job leases now; pause retains the saved cursor for a later resume.
+    for (const page of tx.db
+      .select()
+      .from(slackHistoryPages)
+      .where(and(forRun(run), pending, isNotNull(slackHistoryPages.jobId)))
+      .limit(batch)
+      .all()) {
+      this.jobs.retireHandler(tx, { type: pageType }, page.jobId!, {
+        abortRunning: true,
+      });
+      this.#setPage(tx, page, { jobId: null, generation: page.generation + 1 });
+    }
+    this.records.historyAdmissionStopped(tx, sourceId);
+    if (admission === 'cancelled') {
+      const health = readHealth(tx.db, sourceId)!;
+      writeSourceHealth(
+        tx,
+        sourceId,
+        {
+          ...health,
+          history: {
+            status: 'limited',
+            limits: [
+              {
+                changeKind: 'Slack history',
+                description: 'The remaining history import was cancelled.',
+              },
+            ],
+          },
+        },
+        this.session.now(),
+      );
+      this.#scheduleSweep(tx, sourceId, this.session.now());
+    }
+    return true;
+  }
+
+  #discard(tx: DatabaseTransaction, run: Run) {
+    const pages = tx.db
+      .select({ id: slackHistoryPages.id, jobId: slackHistoryPages.jobId })
+      .from(slackHistoryPages)
+      .where(and(forRun(run), pending))
+      .limit(32)
+      .all();
+    for (const page of pages) {
+      if (page.jobId !== null)
+        this.jobs.retireHandler(tx, { type: pageType }, page.jobId, {
+          abortRunning: true,
+        });
+      tx.db
+        .update(slackHistoryPages)
+        .set({ jobId: null, state: 'cancelled' })
+        .where(eq(slackHistoryPages.id, page.id))
+        .run();
+    }
+    return pages.length === 32;
   }
   #obligation(
     tx: DatabaseTransaction,
@@ -291,13 +385,14 @@ export class SlackBackfill {
     }
     if (!loaded.binding) return blocked(repair);
     const { page, run, binding } = loaded;
+    if (run.admission !== 'active') return;
     if (run.sourceId !== binding.record.id) return blocked(repair);
     const parkAccess = () => {
       if (isCoverage(page))
         this.session.database.transaction((tx) => {
           if (
             !this.jobs.ownsAttempt(tx, ctx.job) ||
-            !current(tx.db) ||
+            !checkpoint(tx.db) ||
             this.session.binding(tx.db)?.record.id !== run.sourceId ||
             slackAccessOpen(tx.db, run.sourceId, this.session.now())
           )
@@ -318,14 +413,20 @@ export class SlackBackfill {
         });
       return blocked(historyAccess(run.sourceId));
     };
+    const checkpoint = (db: ReadDatabase) => {
+      if (current(db)?.cursor !== page.cursor) return false;
+      const latest = runById(db, run.id);
+      return (
+        latest?.admission === 'active' &&
+        latest.admissionRevision === run.admissionRevision
+      );
+    };
     if (
       !ctx.read((db) => slackAccessOpen(db, run.sourceId, this.session.now()))
     )
       return parkAccess();
     const place = { sourceId: run.sourceId, identifier: page.place };
     const viewer = binding.record.identity.slackUserId;
-    const checkpoint = (db: ReadDatabase) =>
-      current(db)?.cursor === page.cursor;
     const admitted = page.place
       ? ctx.read((db) => placeAccessEvidence(db, place, viewer)?.epoch)
       : undefined;
@@ -362,7 +463,7 @@ export class SlackBackfill {
     );
     if (result.kind === 'blocked') {
       const readiness = ctx.read((db) => ({
-        pending: !!current(db),
+        pending: checkpoint(db),
         binding: this.session.binding(db),
         open: slackAccessOpen(db, run.sourceId, this.session.now()),
       }));
@@ -659,6 +760,7 @@ export class SlackBackfill {
     );
   }
   #pump(tx: DatabaseTransaction, run: Run, record: SourceRecord) {
+    const coverageWasComplete = run.phase === 'done';
     // Bulk-create only the place/window descriptors. Admission keeps active jobs bounded.
     for (let steps = 0; steps < 4 && run.phase !== 'done'; steps++) {
       if (run.phase === 'history') {
@@ -753,10 +855,18 @@ export class SlackBackfill {
       for (const page of rows) this.#enqueue(tx, page);
     }
     this.#health(tx, run, record);
+    if (!coverageWasComplete && run.phase === 'done')
+      this.records.historyFinished(tx);
   }
   reconcile(tx: DatabaseTransaction, record: SourceRecord) {
     const run = openRun(tx.db, record.id);
     if (!run) return;
+    if (run.admission === 'cancelled') {
+      if (this.hasWork(tx.db, run.id))
+        this.#scheduleSweep(tx, record.id, this.session.now());
+      return;
+    }
+    if (run.admission === 'paused') return;
     const rows = tx.db
       .select()
       .from(slackHistoryPages)
@@ -791,11 +901,15 @@ export class SlackBackfill {
       this.#scheduleSweep(tx, record.id);
     }
   }
-  #scheduleSweep(tx: DatabaseTransaction, id: string) {
+  #scheduleSweep(
+    tx: DatabaseTransaction,
+    id: string,
+    due = this.session.now() + Math.max(25, Math.ceil(60_000 / this.speed)),
+  ) {
     this.jobs.enqueueAt(
       tx,
       { type: sweepType, key: `${sweepType}:${id}`, payload: { id } },
-      this.session.now() + Math.max(25, Math.ceil(60_000 / this.speed)),
+      due,
     );
   }
   hasWork(db: ReadDatabase, runId: string) {
@@ -804,7 +918,11 @@ export class SlackBackfill {
         .select({ id: slackHistoryPages.id })
         .from(slackHistoryPages)
         .where(and(eq(slackHistoryPages.runId, runId), pending))
-        .get() || runById(db, runId)?.phase !== 'done'
+        .get() ||
+      (() => {
+        const run = runById(db, runId);
+        return !!run && run.phase !== 'done' && run.admission === 'active';
+      })()
     );
   }
   #health(tx: DatabaseTransaction, run: Run, record: SourceRecord) {
@@ -854,7 +972,6 @@ export class SlackBackfill {
       if (run.phase === 'done')
         this.initialDiscovery?.(tx, readSlackSource(tx.db)!);
     }
-    if (run.phase === 'done') this.records.historyFinished(tx);
     refreshDelay(tx, record, at);
   }
 }

@@ -416,9 +416,13 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   lookup, cut inheritance and placement. `identity/` owns shared continuation, anchored
   evidence edges, and before/after history. `maintenance.ts` owns seed/reflow checkpoints.
 - `visibility/replay.ts` owns ordered historical retirement and current structural replay;
-  `visibility/cuts.ts` pins finite refresh cuts and persists their non-sliding deadlines.
-  Refresh prepares the legacy reducer against committed storage and fences its writes
-  by binding, ledger head, and previous projection position. This is not yet staged replay.
+  `visibility/cuts.ts` commits the fixed target in a separate refresh turn before
+  projection planning and persists the non-sliding deadline.
+  `visibility/operation-parts.ts` converts immutable JSON deltas from bounded byte
+  slices into facts, edge anchors, witnesses and cohorts. It stores the last complete
+  sequence and an in-operation scan cursor and resumes from it after a restart.
+  Refresh can read the converted historical prefix, but still feeds the legacy reducer
+  and writes a whole checkpoint; the converted index is not a serving generation.
   `visibility/properties.ts` owns the five rule projections and their dependency index.
   `links/` admits direct citations and maintains proof on source changes. The package's
   `schema/` exports tables to the store migration glob. Migration 0013 adds formation;
@@ -429,7 +433,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `conversation.link.changed`, and `conversation.visibility.changed`.
   Durable `conversations.reflow` and `conversations.refresh` jobs use identifier-only work.
   The live-reply job reads committed obligations instead of replaying in message intake;
-  the model-drain job enumerates coalesced deferred observer work after an eligible close.
+  the model-drain job checkpoints each named model consumer on the coalesced address
+  before moving to the next one. Slack backfill owns a fenced private admission state:
+  pausing preserves cursors, cancellation retires page leases and discards queued pages,
+  while a service stop leaves the run resumable.
   Slack liveness updates health without writing conversation history. The source issue hook
   in `live/intake.ts` reports real permission loss separately.
 - `apps/service/src/conversation-http.ts` admits the writer result under the publication

@@ -87,6 +87,7 @@ process.once('message', async (input) => {
     fetchFromFixture,
   );
   let held = false;
+  const releasePage = Promise.withResolvers();
   const permit = new PublicationPermit();
   const worker = new DatabaseWorker(
     {
@@ -94,6 +95,7 @@ process.once('message', async (input) => {
       composition: 'development',
       publicationGate: permit.buffer,
       slackHistoryTestSpeed: 1000,
+      conversationFixture: true,
       ...(participants ? { syntheticParticipantDirectory: true } : {}),
     },
     () => process.exit(1),
@@ -113,9 +115,13 @@ process.once('message', async (input) => {
       ) {
         held = true;
         process.send({ kind: 'held', request });
-        await new Promise((resolve) =>
-          signal.addEventListener('abort', resolve, { once: true }),
-        );
+        const abort = releasePage.resolve;
+        signal.addEventListener('abort', abort, { once: true });
+        try {
+          await releasePage.promise;
+        } finally {
+          signal.removeEventListener('abort', abort);
+        }
       }
       return result;
     },
@@ -192,6 +198,12 @@ process.once('message', async (input) => {
         await stop();
       } else if (message.op === 'originals') {
         const value = await worker.fetchSlackOriginals(message.request);
+        process.send({ kind: 'result', id: message.id, value });
+      } else if (message.op === 'history-admission') {
+        const value = await worker.setHistoryAdmissionFixture(
+          message.admission,
+        );
+        releasePage.resolve();
         process.send({ kind: 'result', id: message.id, value });
       } else if (message.op === 'request') {
         const result = await app.inject({

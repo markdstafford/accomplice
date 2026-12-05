@@ -202,6 +202,17 @@ released in under five seconds, and compares resumed history with an
 uninterrupted import. This is a Slack page-cursor test, not the staged replay
 subcursor, 1,500-conversation writer-hold, or scheduled load fixture.
 
+Build round 3 `pnpm verify` passed static/unit in 74.07 s. Browser (0.02 s),
+common integration (0.00 s), and native-mac (0.40 s) were blocked by IPv4 loopback
+policy; packaging (0.02 s) was blocked by host policy. These are local results.
+The five affected service integration files passed together (70 tests in 94.13 s).
+Nine selected cases also passed in 19.24 s, including pause/cancel before page
+acceptance, matching model wake or retirement at a real Slack access barrier, and
+SIGTERM during normalization of a legacy delta with 10,000 anchors. The latter
+preserves and resumes the committed byte cursor and checks the full ordered anchor
+list. It does not interrupt the placement reducer, run a 1,500-conversation import,
+or assert the production replay writer-hold ceiling.
+
 No new hosted load slice or scheduled matrix is enabled in this partial build;
 ordinary Mac verification still selects the existing history tests. The
 matched baseline/candidate timings for all four Linux shards, the five PR

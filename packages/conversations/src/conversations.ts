@@ -56,6 +56,7 @@ import {
   conversationReplay,
   conversationLiveReplies as liveReplies,
   conversationModelBacklog as modelBacklog,
+  conversationStructuralCheckpoint as structuralCheckpoint,
 } from './schema/conversations.js';
 import { placeKey, compareKey } from './units/partition.js';
 import {
@@ -69,6 +70,7 @@ import {
   commitReplay,
   prepareReplay,
   project,
+  projectSuffix,
   projectionLedgerHead,
   projectionPosition,
   replayNeedsHydration,
@@ -79,6 +81,10 @@ import {
   type VisibleGrowth,
 } from './visibility/replay.js';
 import { GeneratedJobs, type GeneratedOptions } from './generated/jobs.js';
+import {
+  registerOperationConversion,
+  scheduleOperationConversion,
+} from './visibility/operation-parts.js';
 import { generatedProjection } from './generated/projection.js';
 import {
   currentConversationBinding,
@@ -208,11 +214,23 @@ export class Conversations {
   readonly grouping?: OutcomeGrouping;
   readonly #generated?: GeneratedJobs;
   #observers: ConversationProjectionObserver[] = [];
+  #structuralConsumers = new Set<string>();
+  #modelObservers = new Map<string, ConversationProjectionObserver>();
 
-  observeProjection(observer: ConversationProjectionObserver) {
-    if (!this.#generated || this.#observers.includes(observer))
+  observeProjection(name: string, observer: ConversationProjectionObserver) {
+    if (
+      !this.#generated ||
+      this.#observers.includes(observer) ||
+      name === '' ||
+      name === 'generated' ||
+      this.#modelObservers.has(name) ||
+      this.#structuralConsumers.has(name)
+    )
       throw new Error('Expected a new observer on the generated projection');
     this.#observers.push(observer);
+    if (!observer.observeImportPrefix) this.#modelObservers.set(name, observer);
+    if (observer.observeImportPrefix || observer.reconcileStructure)
+      this.#structuralConsumers.add(name);
   }
 
   prepareProjection(tx: DatabaseTransaction, viewer: string) {
@@ -261,6 +279,14 @@ export class Conversations {
     generated?: GeneratedOptions,
   ) {
     for (const kind of conversationEvents) db.changeLog.registerKind(kind, {});
+    registerOperationConversion(jobs);
+    const queued = new WeakSet<DatabaseTransaction>();
+    db.changeLog.onRecord((tx, entry) => {
+      if (entry.subjectKind !== 'conversation-operation' || queued.has(tx))
+        return;
+      queued.add(tx);
+      db.beforeCommit(tx, () => scheduleOperationConversion(jobs, tx));
+    });
     this.#projection = new ConversationProperties(properties, authors);
     if (grouping)
       this.grouping = new OutcomeGrouping(
@@ -308,29 +334,62 @@ export class Conversations {
           : { debounceMs: 250, maxWaitMs: 2_000 };
       },
       handler: (ctx) => {
-        const deadline = ctx.read((db) => {
-          const binding = currentConversationBinding(db);
-          const cut = binding && refreshCut(db, binding);
-          return cut?.target === null && acceptingHistory(db) ? cut.closeAt : 0;
-        });
-        if (deadline > this.now()) return defer(deadline);
-        ctx.signal.throwIfAborted();
-        const prepared = ctx.read((db) => {
+        const state = ctx.read((db) => {
           const binding = currentConversationBinding(db);
           if (!binding || !this.#maintenance.state(db)?.seeded) return;
           const cut = refreshCut(db, binding);
-          const through =
-            cut?.target ?? cut?.queuedThrough ?? projectionLedgerHead(db);
-          return this.#captureReplay(db, through);
+          return {
+            binding,
+            cut,
+            deadline:
+              cut?.target === null && acceptingHistory(db) ? cut.closeAt : 0,
+          };
         });
+        if (!state) return;
+        if (state.deadline > this.now()) return defer(state.deadline);
+        if (state.cut?.target == null) {
+          // Persist the immutable upper bound before computing a projection.
+          // A crash or an ordinary append cannot move a closing cut's target.
+          ctx.commitIfCurrent(
+            {
+              ...guards,
+              accessIntact: (db) => {
+                const current = currentConversationBinding(db);
+                return (
+                  current?.viewer === state.binding.viewer &&
+                  current.sourceId === state.binding.sourceId
+                );
+              },
+            },
+            (tx) => {
+              closeCut(
+                tx,
+                refreshCut(tx.db, state.binding) ??
+                  requestCut(
+                    tx,
+                    state.binding,
+                    projectionLedgerHead(tx.db),
+                    this.now(),
+                  ),
+              );
+              return continueWith({});
+            },
+          );
+          return;
+        }
         ctx.signal.throwIfAborted();
+        const target = state.cut.target;
+        const prepared = ctx.read((db) => this.#captureReplay(db, target));
+        ctx.signal.throwIfAborted();
+        if (!prepared) return;
         ctx.commitIfCurrent(
           {
             ...guards,
             notSuperseded: (db) =>
-              !prepared || this.#replayCurrent(db, prepared),
+              refreshCut(db, state.binding)?.target === target &&
+              this.#replayCurrent(db, prepared),
           },
-          (tx) => this.#refresh(tx, prepared?.plan),
+          (tx) => this.#refresh(tx, prepared.plan),
         );
       },
     });
@@ -565,7 +624,7 @@ export class Conversations {
           !importing(tx.db) &&
           !acceptedOwnReply
         )
-          project(
+          projectSuffix(
             tx,
             viewer,
             (after, removed, imported, moves, rowTransfers, rowGrowth) => {
@@ -759,6 +818,7 @@ export class Conversations {
         cutCapacity,
         through,
         !!this.#generated,
+        'converted',
       ),
     };
   }
@@ -774,21 +834,37 @@ export class Conversations {
     );
   }
 
-  #refresh(tx: DatabaseTransaction, plan?: ReturnType<typeof prepareReplay>) {
+  #refresh(tx: DatabaseTransaction, plan: ReturnType<typeof prepareReplay>) {
     if (!this.#maintenance.state(tx.db)?.seeded) return;
     const binding = currentConversationBinding(tx.db);
     if (!binding) return;
     const { viewer } = binding;
     const head = projectionLedgerHead(tx.db);
     const early = !!this.#generated && acceptingHistory(tx.db);
-    const cut = closeCut(
-      tx,
-      refreshCut(tx.db, binding) ??
-        requestCut(tx, binding, head, this.now(), this.#releaseModels.has(tx)),
-    );
-    const target = cut.target!;
+    const cut = refreshCut(tx.db, binding);
+    const target = cut?.target;
+    if (!cut || target == null) return;
     this.#project(tx, viewer, cutCapacity, early, target, plan);
     const position = projectionPosition(tx.db, viewer);
+    for (const consumer of this.#structuralConsumers)
+      tx.db
+        .insert(structuralCheckpoint)
+        .values({
+          viewer,
+          sourceId: binding.sourceId,
+          consumer,
+          through: position,
+        })
+        .onConflictDoUpdate({
+          target: [
+            structuralCheckpoint.viewer,
+            structuralCheckpoint.sourceId,
+            structuralCheckpoint.consumer,
+          ],
+          set: { through: position },
+          setWhere: sql`${structuralCheckpoint.through} < ${position}`,
+        })
+        .run();
     if (position < target) return continueWith({});
     const next = finishCut(tx, cut);
     if (next) {
@@ -830,25 +906,43 @@ export class Conversations {
   #drainModels(tx: DatabaseTransaction) {
     const started = process.threadCpuUsage();
     const binding = currentConversationBinding(tx.db);
-    const batch = tx.db
-      .select()
-      .from(modelBacklog)
-      .orderBy(modelBacklog.viewer, modelBacklog.sourceId, modelBacklog.address)
-      .limit(32)
-      .all();
-    for (const [i, pending] of batch.entries()) {
+    const consumers = ['generated', ...this.#modelObservers.keys()].sort();
+    for (let i = 0; i < 32; i++) {
       const cpu = process.threadCpuUsage(started);
       if (i && cpu.user + cpu.system >= 20_000) return continueWith({});
+      const pending = tx.db
+        .select()
+        .from(modelBacklog)
+        .orderBy(
+          modelBacklog.viewer,
+          modelBacklog.sourceId,
+          modelBacklog.address,
+        )
+        .limit(1)
+        .get();
+      if (!pending) return;
       const { viewer, sourceId, address } = pending;
-      if (binding?.viewer === viewer && binding.sourceId === sourceId) {
+      const key = and(
+        eq(modelBacklog.viewer, viewer),
+        eq(modelBacklog.sourceId, sourceId),
+        eq(modelBacklog.address, address),
+      );
+      const next = consumers.findIndex((id) => id > pending.consumerAfter);
+      const consumer = consumers[next];
+      if (
+        consumer &&
+        binding?.viewer === viewer &&
+        binding.sourceId === sourceId
+      ) {
         const retired =
           pending.retired || !currentConversationRow(tx.db, binding, address);
         const changed = new Set(retired ? [] : [address]);
         const dropped = new Set(retired ? [address] : []);
         const reshaped = new Set(pending.reshaped ? [address] : []);
-        this.#generated?.reconcile(tx, changed, dropped, new Set());
-        for (const observer of this.#observers) {
-          if (observer.observeImportPrefix) continue;
+        if (consumer === 'generated')
+          this.#generated?.reconcile(tx, changed, dropped, new Set());
+        else {
+          const observer = this.#modelObservers.get(consumer)!;
           const reconcile = observer.reconcileModel ?? observer.reconcile;
           reconcile.call(observer, tx, {
             changed,
@@ -859,19 +953,18 @@ export class Conversations {
             deferRefresh: true,
           });
         }
+        if (next + 1 < consumers.length) {
+          tx.db
+            .update(modelBacklog)
+            .set({ consumerAfter: consumer })
+            .where(key)
+            .run();
+          continue;
+        }
       }
-      tx.db
-        .delete(modelBacklog)
-        .where(
-          and(
-            eq(modelBacklog.viewer, viewer),
-            eq(modelBacklog.sourceId, sourceId),
-            eq(modelBacklog.address, address),
-          ),
-        )
-        .run();
+      tx.db.delete(modelBacklog).where(key).run();
     }
-    if (batch.length === 32) return continueWith({});
+    return continueWith({});
   }
 
   #change(tx: DatabaseTransaction, input: RecordProjectionChange): void {
@@ -1006,6 +1099,12 @@ export class Conversations {
       }
       case 'history-finished':
       case 'history-access-blocked':
+      case 'history-admission-stopped':
+        if (
+          'sourceId' in input &&
+          currentConversationBinding(tx.db)?.sourceId !== input.sourceId
+        )
+          break;
         if (this.#generated) {
           this.#releaseModels.add(tx);
           this.#schedule(tx, false, true);
@@ -1180,6 +1279,7 @@ export class Conversations {
                 set: {
                   retired: pending.retired,
                   reshaped: sql`${modelBacklog.reshaped} OR ${Number(pending.reshaped)}`,
+                  consumerAfter: '',
                 },
               })
               .run();

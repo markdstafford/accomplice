@@ -141,6 +141,7 @@ export interface DatabaseStartup {
 
 export type ConversationFixture =
   | { kind: 'address'; messageId: string }
+  | { kind: 'history-admission'; admission: 'active' | 'paused' | 'cancelled' }
   | { kind: 'topic-gate'; held: boolean }
   | { kind: 'topic-binding'; viewer: string }
   | { kind: 'topic-signals'; address: string }

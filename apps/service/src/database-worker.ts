@@ -163,6 +163,7 @@ async function start({
         ...(fixtureClock && { clock: fixtureClock.clock }),
         measureWriterTurns: (type) =>
           type === 'conversations.refresh' ||
+          type === 'conversations.normalize' ||
           type === 'conversations.live-reply' ||
           type === 'conversations.model-drain' ||
           type === 'views.reconcile',
@@ -631,33 +632,24 @@ async function start({
         },
       },
     ));
-    formation.observeProjection({
+    formation.observeProjection('lifecycle', {
       admitNewMessages: (tx, ids, reshaped) =>
         lifecycle.admitNewMessages(tx, ids, reshaped),
-      reconcile(tx, changes) {
-        lifecycle.reconcile(tx, changes);
-        asks.reconcile(tx, changes);
-      },
-      reconcileStructure(tx, changes) {
-        asks.reconcileStructure(tx, changes);
-      },
-      reconcileModel(tx, changes) {
-        lifecycle.reconcile(tx, changes);
-        asks.reconcileModel(tx, changes);
-      },
+      reconcile: (tx, changes) => lifecycle.reconcile(tx, changes),
       project: (tx, address) => lifecycle.project(tx, address),
+      seed: (tx) => lifecycle.seed(tx),
+      wakeSource: (tx, sourceId) => lifecycle.wakeSource(tx, sourceId),
+    });
+    formation.observeProjection('asks', {
+      admitNewMessages() {},
+      reconcile: (tx, changes) => asks.reconcile(tx, changes),
+      reconcileStructure: (tx, changes) => asks.reconcileStructure(tx, changes),
+      reconcileModel: (tx, changes) => asks.reconcileModel(tx, changes),
+      project: () => ({}),
       projectAsks: (tx, address) => asks.project(tx, address),
-      seed(tx) {
-        lifecycle.seed(tx);
-        asks.projectionReady(tx);
-      },
-      modelCutReady(tx) {
-        asks.historyFinished(tx);
-      },
-      wakeSource(tx, sourceId) {
-        lifecycle.wakeSource(tx, sourceId);
-        asks.wakeSource(tx, sourceId);
-      },
+      seed: (tx) => asks.projectionReady(tx),
+      modelCutReady: (tx) => asks.historyFinished(tx),
+      wakeSource: (tx, sourceId) => asks.wakeSource(tx, sourceId),
     });
     records.onProjectionChange((tx, change) => {
       if (change.kind === 'message' && change.change === 'new')
@@ -697,8 +689,8 @@ async function start({
         }
       }
     });
-    formation.observeProjection(topics);
-    formation.observeProjection(judgments);
+    formation.observeProjection('topics', topics);
+    formation.observeProjection('attention', judgments);
     properties.onValueChanged(
       'participant',
       'relationship',
@@ -1077,6 +1069,14 @@ async function start({
                     source.identity.slackUserId,
                   ) ?? null)
                 : null;
+            } else if (command.kind === 'history-admission') {
+              value = db.transaction((tx) => {
+                const record = readSlackSource(tx.db);
+                return (
+                  !!record &&
+                  !!history?.setAdmission(tx, record.id, command.admission)
+                );
+              });
             } else if (command.kind === 'grouping-inputs') {
               value = db.transaction((tx) => {
                 const source = readSlackSource(tx.db);

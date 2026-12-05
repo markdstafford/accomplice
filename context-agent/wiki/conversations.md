@@ -62,6 +62,23 @@ operations use a conservative global mark. The current refresh still runs the
 legacy reducer and does not reserve action-page credits or switch between staged
 placement generations.
 
+Migration 0035 separates Slack history admission (`active`, `paused`, `cancelled`)
+from coverage phase. Advancing the admission revision fences observations already
+in flight. A pause or cancellation closes the committed observer cut, not the Slack
+coverage claim; cancellation reports limited coverage and discards the remainder.
+Do not use cancellation to stop the service: SIGTERM must leave the cursor resumable.
+Model backlog rows save the last acknowledged stable consumer name. Renaming or
+adding a consumer before that cursor requires an explicit reseed or migration.
+The same migration saves the structural consumers' last applied sequence atomically
+with each refresh publication. This is a sequence acknowledgement, not a separate
+staged structural replay cursor; those consumers still apply in the publication turn.
+
+Migration 0035 also stores ordered semantic parts of immutable operation deltas. The
+normalizer reads byte slices since byte offsets stay stable across Unicode, and
+commits parts, the cursor, and any continuation together. History can contain a
+partially normalized operation; consumers only read through the completed marker.
+Intake can apply a short suffix but defers historical eligibility repair to refresh.
+
 ## Read contract
 
 `GET /v1/conversations/:address` uses the existing installation bearer and

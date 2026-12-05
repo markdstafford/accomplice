@@ -97,7 +97,7 @@ export function attachConversationViews(
     )
       writer.sourceChanged(tx);
   });
-  formation.observeProjection({
+  formation.observeProjection('views', {
     observeImportPrefix: true,
     reconcile(tx, changes) {
       if (

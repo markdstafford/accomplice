@@ -50,6 +50,10 @@
 - For snapshot 503s, check the preceding `snapshot_work_budget_exceeded` or
   `snapshot_unsafe_projection` diagnostic. Both fail closed under the existing
   contract and differ from permit admission failure or SQLite unavailability.
+  The cold Browse prefix during held history can spend most of its 25 ms CPU budget
+  rendering rows. `view-reads.ts` validates JSON payloads with the existing view property
+  schema, and Properties reuses scoped lookup statements. Neither change skips evidence
+  checks or retries a 503 as catch-up.
 - Only development composition with `ACCOMPLICE_DEV_FIXTURES=1` has the scratch
   provider and its mutations. Tests can inject an independent generic provider
   into emitted boot without exposing any production registration path.

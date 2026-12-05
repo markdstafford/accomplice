@@ -1344,6 +1344,13 @@ function readSlotValue(
   }
   const name = canReadSlotMaterial(db, addr, baseOnly, ignoreSourceGate);
   if (!name) return withdrawn();
+  if (name === 'missing')
+    return {
+      state: 'pending',
+      pendingReason: 'never-computed',
+      stale: false,
+      provenance: null,
+    };
   const snapshot = load(db, addr, name);
   const slot = snapshot[name]!;
   if (slot.state.state === 'pending')

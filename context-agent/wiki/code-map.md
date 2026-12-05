@@ -284,12 +284,14 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 
 - `packages/properties/src/definitions.ts` owns item and property registration, key encoding, kind
   schemas, view capabilities, and grouping. `evidence.ts` owns provenance schemas, material
-  clocks, access checks, and read sets.
+  clocks, access checks, and read sets. Material lookups reuse a prepared statement per
+  scoped database, not cached evidence; each lookup still reads current data in that scope.
 - `properties.ts` owns guarded effective/computed reads and search in caller-provided snapshots,
   authored and source writes, material reports, one-hop freshness, withdrawal/gain, and atomic
   events and reactions. `storage.ts`
   owns scoped SQLite snapshots, slot replacement, the effective content comparison, indexed
-  dependency lookups, cleanup of unregistered snapshots, and cycle detection.
+  dependency lookups, cleanup of unregistered snapshots, and cycle detection. Its scoped
+  slot-header statements detect absent values without a second lookup for the payload.
 - `computers.ts` binds definitions to durable jobs and supplies the scoped read context and
   three publication guards. `tuning.ts` owns model debounce and maximum wait.
 - `schema/properties.ts` defines the tables discovered by the store migration glob.

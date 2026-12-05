@@ -24,7 +24,6 @@ import { conversationTopicProperty, topicMaterial } from '@accomplice/topics';
 import { participantViewMaterial } from '@accomplice/participants';
 import { readConfiguration, type ReadDatabase } from '@accomplice/store';
 import { viewProperty, type ViewDefinition } from '@accomplice/contract';
-import { z } from 'zod';
 import {
   conversationCatalog,
   groupItems,
@@ -276,10 +275,10 @@ export function viewProperties(
   names: readonly string[],
   value: (property: string) => ViewValue,
 ) {
-  return names
-    .map((property) => {
-      const v = value(property);
-      return v.state === 'pending'
+  return names.map((property) => {
+    const v = value(property);
+    return viewProperty.parse(
+      v.state === 'pending'
         ? { property, state: v.state }
         : v.state === 'empty'
           ? { property, state: v.state, stale: v.stale }
@@ -287,10 +286,10 @@ export function viewProperties(
               property,
               state: v.state,
               stale: v.stale,
-              value: z.json().parse(v.value),
-            };
-    })
-    .map((property) => viewProperty.parse(property));
+              value: v.value,
+            },
+    );
+  });
 }
 export function titleFor(
   ports: ReturnType<typeof conversationViewReads>,

@@ -10,6 +10,7 @@ import { Jobs } from '@accomplice/jobs';
 import { ApplicationDatabase } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
 import { describe, expect, test } from 'vitest';
+import { z } from 'zod';
 import { installGroupingRoute } from './grouping.test-support.js';
 import { AiRuntime, callBasis } from './ai-runtime.js';
 import type { CallRequest } from './ai-jobs.js';
@@ -92,7 +93,37 @@ function fixture() {
       );
     });
   }
-  return { db, driver, request, target, admit, settle, health, budgets, probe };
+  const park = (id: number, reason: string) =>
+    db.transaction((tx) =>
+      tx.db.run(sql`INSERT INTO jobs (
+        id, type, key, payload, state, blocked_reason, priority_class,
+        base_priority, run_after, first_triggered_at, max_wait_until,
+        last_trigger_seq, not_before, created_at, updated_at, execution_mode
+      ) VALUES (${id}, 'fixture.model', ${'fixture.model:' + id}, '{}',
+        'blocked', ${reason}, 'background', 0, 0, 0, 0, ${id}, 0, 0, 0,
+        'handler')`),
+    );
+  const states = () =>
+    db.read((r) =>
+      r.all<{ id: number; state: string }>(
+        sql`SELECT id, state FROM jobs WHERE type = 'fixture.model' ORDER BY id`,
+      ),
+    );
+  return {
+    db,
+    jobs,
+    driver,
+    request,
+    target,
+    revision,
+    admit,
+    settle,
+    health,
+    budgets,
+    probe,
+    park,
+    states,
+  };
 }
 
 describe('writer-owned model spending', () => {
@@ -254,6 +285,63 @@ describe('writer-owned model spending', () => {
         f.db.read((db) => f.driver.block(db, f.target, changed.basis)),
       ).toBeUndefined();
     } finally {
+      f.db.close();
+    }
+  });
+
+  test('a route change releases work held only by uncertain legacy spend', () => {
+    const f = fixture();
+    try {
+      const stopped = f.request(1);
+      f.settle(f.admit(stopped), stopped, 10, {
+        usable: false,
+        invalid: 'truncated',
+      });
+      f.park(101, 'ai-failed-input:legacy-without-budget');
+      f.park(102, 'ai-failed-input:' + stopped.basis!.logicalKey);
+      f.park(103, 'ai-endpoint-paused:unrelated');
+      // Another task's route changed: budget-backed stops stay parked.
+      f.db.transaction((tx) =>
+        f.driver.routeChanged(tx, 'embedding', 'other:1'),
+      );
+      expect(f.states()).toEqual([
+        { id: 101, state: 'pending' },
+        { id: 102, state: 'blocked' },
+        { id: 103, state: 'blocked' },
+      ]);
+    } finally {
+      f.db.close();
+    }
+  });
+
+  test('restart releases endpoint waits that no committed pause will wake', async () => {
+    const f = fixture();
+    try {
+      const bad = f.request(1);
+      f.settle(f.admit(bad), bad, 10, {
+        usable: false,
+        failure: failure('server-error', 503),
+      });
+      const paused = f.health()!;
+      expect(paused.state).toBe('paused');
+      f.park(101, 'ai-endpoint-paused:' + paused.endpointId);
+      f.park(102, 'ai-endpoint-paused:never-paused');
+      f.jobs.defineJobType({
+        type: 'fixture.model',
+        payload: z.strictObject({}),
+        handler: () => {},
+        onLeaseExpired: 'reclaim',
+        retry: { kind: 'safe', maxAttempts: 4, baseDelayMs: 100 },
+        priorityClass: 'background',
+        debounceMs: 0,
+        maxWaitMs: 0,
+      });
+      f.jobs.start();
+      const [held, released] = f.states();
+      expect(held).toEqual({ id: 101, state: 'blocked' });
+      expect(released?.state).not.toBe('blocked');
+    } finally {
+      await f.jobs.stop();
       f.db.close();
     }
   });

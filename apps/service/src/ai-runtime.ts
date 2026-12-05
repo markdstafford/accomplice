@@ -19,7 +19,6 @@ import {
 } from '@accomplice/ai';
 import { and, eq, sql } from 'drizzle-orm';
 import {
-  blocked,
   defer,
   modelInputKey,
   modelInputWait,
@@ -187,6 +186,17 @@ export class AiRuntime {
       .all();
     for (const key of new Set(stopped.map(({ logicalKey }) => logicalKey)))
       this.jobs.wakeChangedModelRoute(tx, inputWait(key));
+    // A job held only by uncertain legacy spend has no budget row to find it
+    // by. The hold is scoped to the retired revision, so let it reselect.
+    const held = tx.db.all<{ reason: string }>(sql`
+      SELECT DISTINCT blocked_reason AS reason FROM jobs
+      WHERE state = 'blocked' AND blocked_reason LIKE ${inputWait('') + '%'}
+        AND NOT EXISTS (
+          SELECT 1 FROM ai_input_budgets b
+          WHERE ${inputWait('')} || b.logical_key = jobs.blocked_reason
+        )
+    `);
+    for (const { reason } of held) this.jobs.wakeChangedModelRoute(tx, reason);
   }
 
   streakFull(
@@ -564,8 +574,9 @@ export class AiRuntime {
           ctx.commitIfCurrent(guards, (tx) => this.#retire(tx, captured));
           return;
         }
+        // Never park the probe on the reason only it can wake.
         if (this.#unsettled.has(probe.endpointId))
-          return blocked(endpointWait(probe.endpointId));
+          return defer(this.now() + initialDelay);
         const inference: Inference =
           captured.operation === 'embedding'
             ? { kind: 'embedding', inputs: ['Accomplice connectivity check.'] }
@@ -612,6 +623,18 @@ export class AiRuntime {
       for (const row of paused)
         if (!this.jobs.hasObligation(tx, probeKey(row.endpointId)))
           this.schedule(tx, row);
+      // The fail-closed set does not survive a restart, and a guard can park
+      // work without a committed pause. Without a pause no probe will wake
+      // these waits, so release them once here.
+      const pausedWaits = new Set(
+        paused.map((row) => endpointWait(row.endpointId)),
+      );
+      const endpointWaits = tx.db.all<{ reason: string }>(sql`
+        SELECT DISTINCT blocked_reason AS reason FROM jobs
+        WHERE state = 'blocked' AND blocked_reason LIKE ${endpointWait('') + '%'}
+      `);
+      for (const { reason } of endpointWaits)
+        if (!pausedWaits.has(reason)) this.jobs.unblock(tx, reason);
       const duplicateWaits = tx.db.all<{ reason: string }>(sql`
         SELECT DISTINCT blocked_reason AS reason FROM jobs
         WHERE state = 'blocked' AND blocked_reason LIKE 'ai-input-in-flight:%'

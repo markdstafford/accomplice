@@ -366,6 +366,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   and ephemeral ack handles. database-worker.ts installs the boot hold and
   registers the live and recovery jobs before lease recovery. It owns the
   opt-in Slack fault fixture's temporary triggers.
+  Restart recovery uses the last durable live confirmation as its start anchor;
+  the initial history cutoff is only a fallback before any live confirmation.
 - packages/sources/src/schema/slack-live.ts defines live and catch-up state.
   Migration 0012_slack_live.sql installs the new tables and binds existing
   source material to source and place visibility without changing property
@@ -646,6 +648,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `conversation-http.ts` permit, contract, and SDK select strict decoders for
   legacy and opt-in readers; both keep last-known permitted content during a hold.
   `conversation-clock.ts` advances emitted-worker job timing, not Slack liveness.
+  Live replies by the bound viewer still publish placement in their intake
+  transaction during a history import so the reply check can see them.
 - `packages/conversations/src/generated/recipe.test.ts` tests wire bounds and
   validation. `conversations.test.ts` covers fake-clock coalescing, staleness, access
   and search. `apps/service/src/sources/source-generated.int.test.ts` checks the emitted

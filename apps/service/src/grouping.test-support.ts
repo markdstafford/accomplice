@@ -171,8 +171,21 @@ export function groupingTransport(
             },
       );
     }
-    if (topics && prompt.startsWith('Judge whether the conversation'))
-      return reply(await topics(JSON.parse(prompt.split('\n').at(-1)!)));
+    if (prompt.startsWith('Judge whether the conversation')) {
+      const turn = JSON.parse(prompt.split('\n').at(-1)!) as TopicTurn;
+      return reply(
+        topics
+          ? await topics(turn)
+          : {
+              judgments: turn.topics.map(({ id }) => ({
+                topicId: id,
+                belongs: false,
+                reason: 'Unrelated',
+                supportingMessageIds: [],
+              })),
+            },
+      );
+    }
     if (prompt.startsWith('Evaluate the latest evidence'))
       return reply(
         outcome
@@ -231,34 +244,19 @@ export function scriptedGrouping(
   invalidFirst = false,
 ): AiFetch {
   let calls = 0;
-  return async (input, init) => {
-    const url = new URL(input instanceof Request ? input.url : String(input));
-    if (!url.pathname.endsWith('/chat/completions'))
-      throw new Error('Unexpected fixture endpoint');
-    const data = JSON.parse(String(init?.body)) as {
-      messages: { role: string; content: string }[];
-    };
-    const prompt = data.messages.find(
-      (message) => message.role === 'user',
-    )!.content;
-    if (!prompt.startsWith('grouping-pair:v1'))
-      throw new Error('Unexpected grouping prompt');
-    const ids = [...prompt.matchAll(/"id":"([^"]+)","text":/gu)].map(
-      (match) => match[1]!,
-    );
+  // Other tasks sharing the healthy endpoint still get fixture responses.
+  // Throwing for them would simulate an endpoint-wide transport outage.
+  return groupingTransport((turn) => {
+    if (turn.kind !== 'pair') throw new Error('Unexpected grouping prompt');
     visit();
-    const content = JSON.stringify({
+    return {
       relation: 'same',
       confidence: 'high',
       reason: 'Scripted common outcome',
       supportingMessageIds: [
-        ids[0],
-        invalidFirst && calls++ === 0 ? 'unknown' : ids.at(-1),
+        turn.left[0]!.id,
+        invalidFirst && calls++ === 0 ? 'unknown' : turn.right.at(-1)!.id,
       ],
-    });
-    return Response.json({
-      choices: [{ finish_reason: 'stop', message: { content } }],
-      usage: { prompt_tokens: 12, completion_tokens: 4 },
-    });
-  };
+    };
+  });
 }

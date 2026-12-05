@@ -197,7 +197,18 @@ test('the maintenance usage migration retains job usage and rejects inconsistent
   db.migrate();
   expect(() => db.assertCurrentSchema()).not.toThrow();
   expect(sortedUsage()).toEqual([
-    { ...(prior as object), attempt_kind: 'job' },
+    {
+      ...(prior as object),
+      attempt_kind: 'job',
+      effective_output_limit: null,
+      failure_class: null,
+      failure_detail: null,
+      http_status: null,
+      invalid_output_reason: null,
+      provider_error_code: null,
+      reasoning_output_tokens: null,
+      retry_after_ms: null,
+    },
   ]);
   const insert = (jobId: number | null, kind: string) =>
     db.transaction(({ db: tx }) =>

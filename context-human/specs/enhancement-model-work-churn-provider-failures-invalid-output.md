@@ -177,6 +177,8 @@ Use mixed upgrade fixtures: duplicate dead predecessors, current successor, acce
 
 #### Interactive-read starvation
 
+**Deferred to #87:** The chunked replay rewrite and its interactive-read acceptance checks are out of scope for this run.
+
 `conversations.refresh:installation` calls `#project` within `commitIfCurrent`. `visibility/replay.ts` reads the full suffix, can replay a prefix after access or eligibility changes, and serializes the checkpoint and reconciles observers in the same writer turn. A long synchronous callback blocks reads, lease renewal and shutdown; expiry rolls it back and the next attempt can repeat it. The incident timings and `rejected-lease` fit this path; the logs do not identify the dominant phase. Extending the lease does not fix starvation.
 
 - Stage indexed facts, memberships, and changed addresses outside serving state, using a durable per-viewer generation and cursor. Page history by sequence and fan-out by indexed keys; split even a single large operation, full-prefix rebuild, or observer batch. Start with at most 100 records per chunk and stop starting work at 20 ms of writer CPU; split steps that overshoot the fixture's 50 ms writer-hold budget. Checkpoint and continue atomically. No whole-history serialization or full observer sweep in the final commit.
@@ -185,6 +187,8 @@ Use mixed upgrade fixtures: duplicate dead predecessors, current successor, acce
 - Measure replay phase and checkpoint progress, writer/permit wait and hold, and reader CPU separately. On SIGTERM stop admission, cancel provider work, finish or roll back the current bounded chunk, and release the lock. Reproduce a large suffix and permission/eligibility rebuild, send SIGTERM mid-replay, and verify restart resumes the last commit.
 
 #### Job inventory and shared load harness
+
+**Deferred to #87:** The three-mode shared import harness is out of scope for this run. Keep the standalone inventory-parity, 1,000-key outage, and five-rejection escalation tests.
 
 This inventory covers production registrations at `14517c8` plus the two additions. `Model` means current access and exact inputs, setup, any applicable explicit-gap hold, and the endpoint or input waits above. An empty or ineligible obligation does not poll. Time boundaries are real scheduled occurrences. A paged scanner that encounters unready projection keeps a scoped wait or is explicitly re-seeded on promotion.
 
@@ -306,12 +310,12 @@ Rejected alternatives: a longer freshness window still turns delayed checkpoints
       - [ ] All 1,000 retired reasons disappear after dependencies drain; restart and wake-before-park lose no live wake.
     - **Dependencies**: None
 - [ ] **Story: Keep reads responsive during import and refresh**
-  - [ ] **Task: Chunk replay and observer publication**
+  - [ ] **Task: Chunk replay and observer publication** — Deferred to #87
     - **Description**: Replace whole replay with indexed stages, short fenced commits, bounded fan-out and coherent promotion; remove inline whole-replay callers.
     - **Acceptance criteria**:
       - [ ] The long refresh regression stays within the writer budget, preserves row and access semantics, and drains on SIGTERM with restartable progress.
     - **Dependencies**: None
-  - [ ] **Task: Bound committed reads and first safe Browse promotion**
+  - [ ] **Task: Bound committed reads and first safe Browse promotion** — Deferred to #87
     - **Description**: Publish a bounded authorized prefix during import and keep Settings and first run independent of convergence.
     - **Acceptance criteria**:
       - [ ] First Browse promotion meets the first-eligible-page deadline; post-promotion cold and warm Browse meet five seconds, Settings and first run meet two, and no busy checkpoint returns `storage_unavailable`.
@@ -322,7 +326,7 @@ Rejected alternatives: a longer freshness window still turns delayed checkpoints
     - **Acceptance criteria**:
       - [ ] Every fixture row has a disposition; eligible work re-drives once, accepted results cause no duplicate calls, and unknown or ambiguous cases have a review or hold reason.
     - **Dependencies**: Task: Persist and prune per-input budgets; Task: Stabilize Slack access and catch-up checkpoints; Task: Chunk replay and observer publication
-  - [ ] **Task: Run the shared import matrix and enforce inventory parity**
+  - [ ] **Task: Run the shared import matrix and enforce inventory parity** — Shared matrix deferred to #87; retain the standalone inventory parity test.
     - **Description**: Add registration-driven coverage, update jobs, code map, and storage/API notes in the build commits, and run `pnpm verify` before reporting build completion.
     - **Acceptance criteria**:
       - [ ] All three import modes meet claim, quiet, cost and read bounds; a missing registration, wait, or executable scenario fails coverage.

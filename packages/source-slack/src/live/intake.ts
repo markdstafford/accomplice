@@ -252,7 +252,7 @@ export class SlackIntake {
       state,
       'service restarted',
       this.session.now(),
-      initial?.to,
+      state.confirmed ?? initial?.to,
     );
   }
   changed(

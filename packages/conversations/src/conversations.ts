@@ -378,7 +378,25 @@ export class Conversations {
               break;
             }
           }
-        if (topology && !importing(tx.db) && !permissions.size)
+        // Keep the live reply check atomic with the message that triggered
+        // it. Imported pages never enter this path; they still use refresh.
+        const acceptedOwnReply = () =>
+          [...state.acceptedMessages.values()].some((message) => {
+            if (!message.live || !message.replyContentChanged) return false;
+            const author = tx.db
+              .select({ author: sourceMessages.author })
+              .from(sourceMessages)
+              .where(eq(sourceMessages.id, message.id))
+              .get()?.author;
+            return (
+              author?.sourceId === source.id && author.identifier === viewer
+            );
+          });
+        if (
+          topology &&
+          !permissions.size &&
+          (!importing(tx.db) || acceptedOwnReply())
+        )
           project(
             tx,
             viewer,

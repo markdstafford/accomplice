@@ -1,6 +1,7 @@
 import {
   embeddingCall,
   languageCall,
+  languageOutputNeeds,
   ProviderFailure,
   type AiFetch,
 } from '@accomplice/ai';
@@ -90,15 +91,24 @@ export function broker(
       if (inference.kind === 'language') {
         const { outputLimit } = inference;
         const settings = revision.settings;
+        const defaultGrouping =
+          request.task === 'grouping-judge' &&
+          revision.target.kind === 'remote' &&
+          revision.target.protocol === 'openai-compatible' &&
+          !('dimension' in settings) &&
+          settings.maxOutputTokens === undefined;
+        const cap =
+          outputLimit ??
+          (defaultGrouping ? languageOutputNeeds['grouping-judge'] : undefined);
         const effective =
-          outputLimit !== undefined && !('dimension' in settings)
+          cap !== undefined && !('dimension' in settings)
             ? {
                 ...revision,
                 settings: {
                   ...settings,
                   maxOutputTokens: Math.min(
-                    settings.maxOutputTokens || outputLimit,
-                    outputLimit,
+                    settings.maxOutputTokens ?? cap,
+                    cap,
                   ),
                 },
               }
@@ -108,7 +118,9 @@ export function broker(
           key,
           inference.prompt,
           inference.jsonSchema,
-          signal,
+          request.probe
+            ? AbortSignal.any([signal, AbortSignal.timeout(10_000)])
+            : signal,
           fetchPort,
           nativeSchema,
         );
@@ -117,6 +129,7 @@ export function broker(
           finishedAtMs: Date.now(),
           body: safeBody(value.text, key),
           tokens: value.tokens,
+          diagnostics: value.diagnostics,
           ...(value.reported &&
             !(key && value.reported.currency.includes(key)) && {
               charge: value.reported,
@@ -127,7 +140,9 @@ export function broker(
         revision,
         key,
         inference.inputs,
-        signal,
+        request.probe
+          ? AbortSignal.any([signal, AbortSignal.timeout(10_000)])
+          : signal,
         fetchPort,
       );
       return {
@@ -135,16 +150,19 @@ export function broker(
         finishedAtMs: Date.now(),
         body: value.value,
         tokens: value.tokens,
+        diagnostics: value.diagnostics,
         ...(value.reported &&
           !(key && value.reported.currency.includes(key)) && {
             charge: value.reported,
           }),
       };
     } catch (error) {
+      if (signal.aborted) return { status: 'stopped' };
       const failure = error instanceof ProviderFailure ? error : undefined;
       return {
         status: 'failure',
         finishedAtMs: Date.now(),
+        ...(failure?.diagnostics && { diagnostics: failure.diagnostics }),
         ...(failure?.retryAfterMs !== undefined && {
           retryAfterMs: failure.retryAfterMs,
         }),

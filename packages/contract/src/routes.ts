@@ -86,6 +86,7 @@ export const errors = {
   payload_too_large: [413, 'Payload too large'],
   unknown_namespace: [404, 'Unknown configuration namespace'],
   storage_unavailable: [503, 'Storage unavailable'],
+  view_catching_up: [409, 'Still catching up'],
   internal_error: [500, 'Internal error'],
   idempotency_key_reused: [409, 'Idempotency key was reused'],
   idempotency_in_progress: [409, 'Action is in progress'],
@@ -248,7 +249,7 @@ export const routes = {
     path: '/v1/views/:viewId/snapshot',
     params: viewIdParams,
     responses: { 200: json(viewSnapshot) },
-    errors: ['not_found'],
+    errors: ['not_found', 'view_catching_up'],
   }),
   stream: endpoint({
     operationId: 'stream',
@@ -339,7 +340,7 @@ export const routes = {
     operationId: 'listAiEndpoints',
     method: 'GET',
     path: '/v1/ai/endpoints',
-    responses: { 200: json(ai.aiItems(ai.aiEndpoint)) },
+    responses: { 200: json(ai.aiItems(ai.aiEndpointRead)) },
   }),
   createAiEndpoint: endpoint({
     operationId: 'createAiEndpoint',
@@ -407,13 +408,13 @@ export const routes = {
     operationId: 'listAiRoutes',
     method: 'GET',
     path: '/v1/ai/routes',
-    responses: { 200: json(ai.aiItems(ai.aiRoute)) },
+    responses: { 200: json(ai.aiItems(ai.aiRouteRead)) },
   }),
   listAiReadiness: endpoint({
     operationId: 'listAiReadiness',
     method: 'GET',
     path: '/v1/ai/readiness',
-    responses: { 200: json(ai.aiItems(ai.aiReadiness)) },
+    responses: { 200: json(ai.aiItems(ai.aiReadinessRead)) },
   }),
   updateAiRoute: endpoint({
     operationId: 'updateAiRoute',

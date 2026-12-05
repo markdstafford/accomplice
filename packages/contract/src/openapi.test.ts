@@ -108,6 +108,20 @@ test('checks nested and resolved request/response schemas, variants and released
   );
 });
 
+test('admits only the approved catch-up response on the released snapshot route', () => {
+  const after = projectOpenApi('released');
+  const before = structuredClone(after);
+  const path = '/v1/views/{viewId}/snapshot';
+  delete before.paths[path]!.get!.responses['409'];
+  expect(checkCompatibility(before, after)).toEqual([]);
+  after.components.schemas.getViewSnapshot_409_error!.properties!.error!.properties!.code!.enum!.push(
+    'unapproved-conflict',
+  );
+  expect(checkCompatibility(before, after)).toEqual([
+    'GET /v1/views/{viewId}/snapshot: added unknown response status 409',
+  ]);
+});
+
 test('every released and development mutation declares the retry contract', () => {
   const current = projectOpenApi('full');
   for (const methods of Object.values(current.paths)) {

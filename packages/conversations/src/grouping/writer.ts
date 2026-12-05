@@ -9,10 +9,10 @@ import {
 } from '@accomplice/jobs';
 import type { MaterialEvidence, Properties } from '@accomplice/properties';
 import {
-  canReadPlace,
+  canReadCommittedPlace,
   readSlackSource,
   recordReferenceInput,
-  slackAccessOpen,
+  slackModelOpen,
   sourceAccounts,
   sourceEvidence,
   sourceMessages,
@@ -183,7 +183,7 @@ const groupingHold = (db: ReadDatabase) => {
   const source = readSlackSource(db);
   return source?.status === 'connected' &&
     !source.health.accessIssue &&
-    !slackAccessOpen(db, source.id)
+    !slackModelOpen(db, source.id)
     ? heldGrouping(source.id)
     : undefined;
 };
@@ -701,8 +701,11 @@ export class OutcomeGrouping {
           .set({ state: 'dirty' })
           .where(eq(groupingWork.key, work.key))
           .run();
-      if (work.kind !== 'split' || reconsiderSplit)
+      if (work.kind !== 'split' || reconsiderSplit) {
+        if (work.kind !== 'similarity' && !options.denied)
+          this.jobs.wakeChangedModelInput(tx, work.key);
         this.#enqueue(tx, work.operands);
+      }
     }
   }
 
@@ -1278,7 +1281,7 @@ export class OutcomeGrouping {
           ORDER BY s.source_time_ms, s.id LIMIT ${pageSize}`);
         for (const candidate of rows) {
           if (
-            !canReadPlace(
+            !canReadCommittedPlace(
               db,
               { sourceId: candidate.sourceId, identifier: candidate.placeId },
               viewer,
@@ -1583,7 +1586,7 @@ export class OutcomeGrouping {
       ctx,
       prompt.input,
       pairDecision,
-      guards,
+      { ...guards, inputFingerprint: snapshot.revision },
       o,
       (value) => validatePair(value, prompt.left, prompt.right),
     );
@@ -1691,7 +1694,7 @@ export class OutcomeGrouping {
               !!row &&
               row.deleted &&
               row.sourceVersion.kind !== 'inferred-deleted' &&
-              canReadPlace(
+              canReadCommittedPlace(
                 db,
                 { sourceId: row.sourceId, identifier: row.placeId },
                 viewer,
@@ -1700,7 +1703,7 @@ export class OutcomeGrouping {
           }
           return (
             (!!messageIdOf(s.materialRef) ||
-              !!metadataScope(db, s.materialRef, viewer)) &&
+              !!metadataScope(db, s.materialRef, viewer, true)) &&
             now.accessEpoch === s.accessEpoch &&
             now.visibilityEpoch === s.visibilityEpoch &&
             now.sourceGateGeneration === s.sourceGateGeneration
@@ -1732,12 +1735,12 @@ export class OutcomeGrouping {
               .get();
             return (
               !!fact?.current &&
-              (!metadataScope(db, ref, viewer) || !capture(db, ref))
+              (!metadataScope(db, ref, viewer, true) || !capture(db, ref))
             );
           }
           return (
             !ref.startsWith('participant-view:') &&
-            (!metadataScope(db, ref, viewer) || !capture(db, ref))
+            (!metadataScope(db, ref, viewer, true) || !capture(db, ref))
           );
         }
         const m = db
@@ -1748,7 +1751,7 @@ export class OutcomeGrouping {
         return (
           !!m &&
           (m.sourceVersion.kind === 'inferred-deleted' ||
-            !canReadPlace(
+            !canReadCommittedPlace(
               db,
               { sourceId: m.sourceId, identifier: m.placeId },
               viewer,
@@ -1995,7 +1998,7 @@ export class OutcomeGrouping {
       ctx,
       input.prompt,
       splitDecision,
-      guards,
+      { ...guards, inputFingerprint: revision },
       o,
       (value) => validateSplit(value, ids),
     );
@@ -2211,7 +2214,7 @@ export class OutcomeGrouping {
       rows.some(
         (m) =>
           m.sourceVersion.kind === 'inferred-deleted' ||
-          !canReadPlace(
+          !canReadCommittedPlace(
             db,
             { sourceId: m.sourceId, identifier: m.placeId },
             viewer,
@@ -2299,7 +2302,7 @@ export class OutcomeGrouping {
       ctx,
       prompt,
       splitDecision,
-      guards,
+      { ...guards, inputFingerprint: revision },
       o,
       exact,
     );

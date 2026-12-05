@@ -12,13 +12,14 @@ import {
   type DatabaseTransaction,
 } from '@accomplice/store';
 import { z } from 'zod';
+import { pruneAiState } from './ai-recover-dead.js';
 import type { JobFixture } from './job-fixture.js';
 
 export function composeJobs(
   database: ApplicationDatabase,
   log: (event: JobEvent) => void,
   fixture?: JobFixture,
-  options: Pick<JobsOptions, 'clock' | 'tuning'> = {},
+  options: Pick<JobsOptions, 'clock' | 'tuning' | 'reportRegistrations'> = {},
   receiptRetentionMs = defaultReceiptRetentionMs,
   maintainSecretMetadata?: (tx: DatabaseTransaction, limit: number) => boolean,
 ): Jobs {
@@ -59,9 +60,14 @@ export function composeJobs(
           tx,
           jobs.tuning.retentionBatch,
         );
+        const moreWakes = jobs.pruneRetiredWakes(
+          tx,
+          jobs.tuning.retentionBatch,
+        );
+        const moreAi = pruneAiState(tx, jobs.tuning.retentionBatch, jobs);
         jobs.scheduleRetention(
           tx,
-          more || moreReceipts || moreSecrets
+          more || moreReceipts || moreSecrets || moreWakes || moreAi
             ? at
             : at + jobs.tuning.maintenanceMs,
         );

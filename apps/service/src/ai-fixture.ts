@@ -9,11 +9,14 @@ const guards: DomainGuards = {
   notSuperseded: () => true,
   inputsUnchanged: () => true,
 };
-export function registerAiFixture(jobs: Jobs, ai: AiJobs, seed: boolean) {
+export function registerAiFixture(jobs: Jobs, ai: AiJobs, count: number) {
+  const keyFor = (id: string) => type + ':' + id;
+  if (!Number.isInteger(count) || count < 0 || count > 1000)
+    throw new RangeError('Invalid synthetic AI fixture count');
   jobs.defineJobType({
     type,
     payload: z.strictObject({ id: z.string() }),
-    keyFor: ({ id }) => type + ':' + id,
+    keyFor: ({ id }) => keyFor(id),
     debounceMs: 0,
     maxWaitMs: 0,
     priorityClass: 'normal',
@@ -44,12 +47,14 @@ export function registerAiFixture(jobs: Jobs, ai: AiJobs, seed: boolean) {
     tx.db.run(
       sql`CREATE TABLE IF NOT EXISTS fixture_ai_triggers (id TEXT PRIMARY KEY)`,
     );
-    if (
-      seed &&
-      tx.db.run(
-        sql`INSERT INTO fixture_ai_triggers VALUES ('one') ON CONFLICT DO NOTHING`,
-      ).changes
-    )
-      jobs.enqueue(tx, { type, key: type + ':one', payload: { id: 'one' } });
+    for (let index = 0; index < count; index++) {
+      const id = index === 0 ? 'one' : String(index + 1);
+      if (
+        tx.db.run(
+          sql`INSERT INTO fixture_ai_triggers VALUES (${id}) ON CONFLICT DO NOTHING`,
+        ).changes
+      )
+        jobs.enqueue(tx, { type, key: keyFor(id), payload: { id } });
+    }
   });
 }

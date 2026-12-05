@@ -30,7 +30,6 @@ import {
   type OutcomeModelDetails,
   captureGate,
   materialGate,
-  gateOpen,
   captureProperty,
   direct,
   externalClock,
@@ -630,13 +629,7 @@ export class Properties {
       .values(row)
       .onConflictDoUpdate({ target: materialSourceGates.sourceId, set: row })
       .run();
-    // Renewing a never-closed gate changes only freshness, not access.
-    const now = Date.now();
-    const mono = Number(process.hrtime.bigint() / 1_000_000n);
-    return (
-      (prior?.held ?? false) !== held ||
-      gateOpen(prior, now, mono) !== gateOpen(row, now, mono)
-    );
+    return (prior?.held ?? false) !== held;
   }
   bindSourceMaterial(
     tx: DatabaseTransaction,
@@ -1351,6 +1344,13 @@ function readSlotValue(
   }
   const name = canReadSlotMaterial(db, addr, baseOnly, ignoreSourceGate);
   if (!name) return withdrawn();
+  if (name === 'missing')
+    return {
+      state: 'pending',
+      pendingReason: 'never-computed',
+      stale: false,
+      provenance: null,
+    };
   const snapshot = load(db, addr, name);
   const slot = snapshot[name]!;
   if (slot.state.state === 'pending')

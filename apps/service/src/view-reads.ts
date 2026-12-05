@@ -4,11 +4,9 @@ import {
   currentConversationBinding,
   currentConversationMessage,
   currentConversationMessages,
-  firstCurrentConversationMessage,
   currentConversationPage,
   currentConversationPlace,
-  currentConversationRow,
-  hasCurrentConversationMessage,
+  currentConversationViewLookups,
   rowMaterial,
   conversationGeneratedProperties,
   conversationRuleProperties,
@@ -24,7 +22,6 @@ import { conversationTopicProperty, topicMaterial } from '@accomplice/topics';
 import { participantViewMaterial } from '@accomplice/participants';
 import { readConfiguration, type ReadDatabase } from '@accomplice/store';
 import { viewProperty, type ViewDefinition } from '@accomplice/contract';
-import { z } from 'zod';
 import {
   conversationCatalog,
   groupItems,
@@ -78,15 +75,14 @@ const referenceNames = new Map(
 );
 export function conversationViewReads(db: ReadDatabase) {
   const binding = currentConversationBinding(db);
+  const lookups = binding && currentConversationViewLookups(db, binding);
   const visibilityCache = new Map<string, boolean>();
   const visible = ({ itemKind, itemId }: ItemRef) => {
-    if (itemKind !== 'conversation' || !validRow.test(itemId) || !binding)
+    if (itemKind !== 'conversation' || !validRow.test(itemId) || !lookups)
       return false;
     const cached = visibilityCache.get(itemId);
     if (cached !== undefined) return cached;
-    const permitted =
-      !!currentConversationRow(db, binding, itemId.slice(2)) &&
-      hasCurrentConversationMessage(db, binding, itemId.slice(2));
+    const permitted = lookups.visible(itemId.slice(2));
     visibilityCache.set(itemId, permitted);
     return permitted;
   };
@@ -187,10 +183,7 @@ export function conversationViewReads(db: ReadDatabase) {
     cache.set(id, found);
     return found;
   };
-  const first = (id: string) =>
-    binding
-      ? firstCurrentConversationMessage(db, binding, id.slice(2))
-      : undefined;
+  const firstText = (id: string) => lookups?.firstText(id.slice(2));
   const witness = (id: string) =>
     binding && currentConversationMessage(db, binding, id);
   const referenceName = (ref: ItemRef) => {
@@ -212,7 +205,7 @@ export function conversationViewReads(db: ReadDatabase) {
     read,
     messages,
     place,
-    first,
+    firstText,
     witness,
     referenceName,
   };
@@ -276,10 +269,10 @@ export function viewProperties(
   names: readonly string[],
   value: (property: string) => ViewValue,
 ) {
-  return names
-    .map((property) => {
-      const v = value(property);
-      return v.state === 'pending'
+  return names.map((property) => {
+    const v = value(property);
+    return viewProperty.parse(
+      v.state === 'pending'
         ? { property, state: v.state }
         : v.state === 'empty'
           ? { property, state: v.state, stale: v.stale }
@@ -287,10 +280,10 @@ export function viewProperties(
               property,
               state: v.state,
               stale: v.stale,
-              value: z.json().parse(v.value),
-            };
-    })
-    .map((property) => viewProperty.parse(property));
+              value: v.value,
+            },
+    );
+  });
 }
 export function titleFor(
   ports: ReturnType<typeof conversationViewReads>,
@@ -300,7 +293,7 @@ export function titleFor(
   const title = value('title');
   if (title.state === 'set' && typeof title.value === 'string')
     return title.value;
-  const text = ports.first(itemId)?.text?.trim();
+  const text = ports.firstText(itemId)?.trim();
   return text ? text.replace(/\s+/g, ' ').slice(0, 100) : 'Conversation';
 }
 export function viewRow(

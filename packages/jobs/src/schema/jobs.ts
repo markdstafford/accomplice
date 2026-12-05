@@ -31,6 +31,7 @@ export const jobRows = sqliteTable(
     attempts: integer().notNull().default(0),
     currentAttemptId: text('current_attempt_id'),
     leaseExpiresAt: integer('lease_expires_at'),
+    claimWakeSeq: integer('claim_wake_seq'),
     blockedReason: text('blocked_reason'),
     lastError: text('last_error'),
     executionMode: text('execution_mode', {
@@ -75,9 +76,16 @@ export const jobRows = sqliteTable(
     index('jobs_running_expiry')
       .on(t.leaseExpiresAt)
       .where(sql`${t.state} = 'running'`),
+    index('jobs_running_wake_seq')
+      .on(t.claimWakeSeq)
+      .where(sql`${t.state} = 'running'`),
     index('jobs_block_reason')
       .on(t.blockedReason)
       .where(sql`${t.state} = 'blocked'`),
+    index('jobs_history_key').on(t.key, t.id),
+    index('jobs_dead_audit')
+      .on(t.id)
+      .where(sql`${t.state} = 'dead'`),
   ],
 );
 
@@ -103,8 +111,17 @@ export const attemptRows = sqliteTable(
 );
 
 // A claim's sequence is only a watermark; only this reason's transition wakes it.
-export const jobWakeRows = sqliteTable('job_wakes', {
-  reason: text().primaryKey(),
-  seq: integer().notNull(),
-  readyAt: integer('ready_at').notNull(),
-});
+export const jobWakeRows = sqliteTable(
+  'job_wakes',
+  {
+    reason: text().primaryKey(),
+    seq: integer().notNull(),
+    readyAt: integer('ready_at').notNull(),
+    retired: integer({ mode: 'boolean' }).notNull().default(false),
+  },
+  (t) => [
+    index('job_wakes_retired_seq')
+      .on(t.seq)
+      .where(sql`${t.retired} = 1`),
+  ],
+);

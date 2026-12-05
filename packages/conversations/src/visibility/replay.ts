@@ -699,21 +699,36 @@ function currentSupport(db: ReadDatabase, fact: SupportFact) {
   }
 }
 
-export function project(
-  tx: DatabaseTransaction,
-  viewer: string,
-  onChange?: ProjectionChanges,
-): Row[] {
-  const db = tx.db;
-  // Cache hits are fenced by the ledger and current stored permissions.
-  // A connector hold or expired heartbeat does not change the row cohort.
-  const head =
+export function projectionPosition(db: ReadDatabase, viewer: string): number {
+  return (
+    db
+      .select({ position: conversationProjectionGeneration.position })
+      .from(conversationProjectionGeneration)
+      .where(eq(conversationProjectionGeneration.viewer, viewer))
+      .get()?.position ?? 0
+  );
+}
+export function projectionLedgerHead(db: ReadDatabase): number {
+  return (
     db
       .select({ position: conversationHistory.sequence })
       .from(conversationHistory)
       .orderBy(desc(conversationHistory.sequence))
       .limit(1)
-      .get()?.position ?? 0;
+      .get()?.position ?? 0
+  );
+}
+
+export function project(
+  tx: DatabaseTransaction,
+  viewer: string,
+  onChange?: ProjectionChanges,
+  pageSize?: number,
+): Row[] {
+  const db = tx.db;
+  // Cache hits are fenced by the ledger and current stored permissions.
+  // A connector hold or expired heartbeat does not change the row cohort.
+  let head = projectionLedgerHead(db);
   const source = readSlackSource(db);
   const connected =
     source?.status === 'connected' && !source.health.accessIssue;
@@ -786,12 +801,16 @@ export function project(
             .where(lte(conversationHistory.sequence, position))
             .orderBy(conversationHistory.sequence)
             .all());
-  const suffix = db
+  const suffixQuery = db
     .select()
     .from(conversationHistory)
     .where(gt(conversationHistory.sequence, position))
-    .orderBy(conversationHistory.sequence)
-    .all();
+    .orderBy(conversationHistory.sequence);
+  const suffix =
+    pageSize === undefined
+      ? suffixQuery.all()
+      : suffixQuery.limit(pageSize).all();
+  if (pageSize !== undefined) head = suffix.at(-1)?.sequence ?? position;
   const state = restore(checkpoint?.basis);
   if (!checkpoint?.basis) {
     // One-time hydration of a checkpoint written before the basis was stored.
@@ -808,7 +827,16 @@ export function project(
     ...readPrefix(),
     ...suffix.slice(0, count),
   ];
+  const chunkStarted = process.threadCpuUsage();
   for (const [index, operation] of suffix.entries()) {
+    if (pageSize !== undefined && index > 0) {
+      const elapsed = process.threadCpuUsage(chunkStarted);
+      if (elapsed.user + elapsed.system > 20_000) {
+        suffix.splice(index);
+        head = suffix.at(-1)!.sequence;
+        break;
+      }
+    }
     const { delta } = operation;
     const accessTransition = delta.access?.some((row) => row.viewer === viewer);
     const eligibilityTransition = changesPastEligibility(state, delta);

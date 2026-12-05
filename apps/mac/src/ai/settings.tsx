@@ -37,7 +37,64 @@ const allSections = [
   'Usage',
 ] as const;
 type Section = (typeof allSections)[number];
-type Route = RouteOutput<'updateAiRoute'>;
+type Route = RouteOutput<'listAiRoutes'>['items'][number];
+const pauseCopy: Record<NonNullable<Route['runtime']>['failureClass'], string> =
+  {
+    unauthorized:
+      'The provider rejected these credentials. Check the API key and its access.',
+    quota:
+      "The provider rejected requests because of quota or billing. Check your provider's spend limit and available quota.",
+    'rate-limited':
+      'The provider is limiting requests. Accomplice will retry automatically.',
+    'server-error':
+      'The provider reported a server error. Accomplice will retry automatically.',
+    network:
+      "Accomplice couldn't reach the provider. Check your connection and the endpoint address.",
+    'provider-rejected':
+      'The provider rejected inference requests. Accomplice will check again automatically.',
+  };
+
+function RuntimeNotice({
+  runtime,
+}: {
+  runtime: NonNullable<Route['runtime']>;
+}) {
+  return (
+    <div role="status">
+      <p>Model work paused</p>
+      <p>{pauseCopy[runtime.failureClass]}</p>
+      <p>
+        {runtime.state === 'checking'
+          ? 'Checking…'
+          : runtime.nextCheckAtMs === null
+            ? 'Waiting for the next check.'
+            : 'Next check: ' +
+              new Date(runtime.nextCheckAtMs).toLocaleTimeString()}
+      </p>
+    </div>
+  );
+}
+
+function OutputWarning({
+  task,
+  warning,
+}: {
+  task: Route['task'];
+  warning: NonNullable<Route['outputWarning']>;
+}) {
+  const format = new Intl.NumberFormat('en-US');
+  return (
+    <p>
+      {taskLabels[task]}: Output limit {format.format(warning.limit)} is below
+      the {format.format(warning.needed)} this task needs. Answers may be cut
+      off.{warning.reasoningCounts && ' Reasoning counts against the limit.'}
+      {warning.truncatedCalls > 0 &&
+        ' Truncated calls since this revision was saved: ' +
+          format.format(warning.truncatedCalls) +
+          '.'}
+    </p>
+  );
+}
 type RouteEdit = {
   task: Route['task'];
   profileId: string;
@@ -110,8 +167,8 @@ export function AiSettings({
     {
       queryKey: ['ai', session?.id, 'settings'],
       enabled: healthy && !!client,
-      refetchInterval: 5000,
-      refetchIntervalInBackground: true,
+      refetchInterval: 1000,
+      refetchOnWindowFocus: 'always',
       retry: false,
       queryFn: ({ signal }) =>
         retryContentRead(
@@ -252,7 +309,7 @@ export function AiSettings({
   }, [languageReady, reportReady]);
   function editReason(route: Route, profile: Profile) {
     if (
-      endpointReasons.has(route.reason) &&
+      (route.runtime || endpointReasons.has(route.reason)) &&
       profile.current.target.kind === 'remote'
     ) {
       setEditor({
@@ -402,12 +459,30 @@ export function AiSettings({
                                 }))}
                             />
                           </SettingsControl>
-                          <p>
-                            {stateLabels[route.status]}
-                            {route.reason
-                              ? ': ' + reasonLabels[route.reason]
-                              : ''}
-                          </p>
+                          {route.runtime ? (
+                            <>
+                              <RuntimeNotice runtime={route.runtime} />
+                              <Button
+                                type="button"
+                                onClick={() => editReason(route, profile)}
+                              >
+                                Edit endpoint
+                              </Button>
+                            </>
+                          ) : (
+                            <p>
+                              {stateLabels[route.status]}
+                              {route.reason
+                                ? ': ' + reasonLabels[route.reason]
+                                : ''}
+                            </p>
+                          )}
+                          {route.outputWarning && (
+                            <OutputWarning
+                              task={task}
+                              warning={route.outputWarning}
+                            />
+                          )}
                           {task === 'embedding' && (
                             <EmbeddingStatus
                               status={
@@ -425,7 +500,8 @@ export function AiSettings({
                               }
                             />
                           )}
-                          {route.reason &&
+                          {!route.runtime &&
+                            route.reason &&
                             route.reason !== 'runtime-unavailable' &&
                             route.reason !== 'model-file-missing' && (
                               <Button
@@ -459,6 +535,17 @@ export function AiSettings({
                       {profile.current.revisionNumber} ·{' '}
                       {stateLabels[profile.check.status]}
                     </div>
+                    {data.routes.map(
+                      (route) =>
+                        route.profileId === profile.id &&
+                        route.outputWarning && (
+                          <OutputWarning
+                            key={route.task}
+                            task={route.task}
+                            warning={route.outputWarning}
+                          />
+                        ),
+                    )}
                     <div>
                       Target:{' '}
                       {profile.current.target.kind === 'local'
@@ -510,19 +597,25 @@ export function AiSettings({
                         (c) => c.id === endpoint.credentialId,
                       )?.name ?? 'No credential'}
                     </div>
-                    <div>
-                      Connection: {endpoint.check.status}
-                      {endpoint.check.reason
-                        ? ' — ' + reasonLabels[endpoint.check.reason]
-                        : ''}
-                      {endpoint.check.checkedAt !== null && (
-                        <>
-                          {' '}
-                          ·{' '}
-                          {new Date(endpoint.check.checkedAt).toLocaleString()}
-                        </>
-                      )}
-                    </div>
+                    {endpoint.runtime ? (
+                      <RuntimeNotice runtime={endpoint.runtime} />
+                    ) : (
+                      <div>
+                        Connection: {endpoint.check.status}
+                        {endpoint.check.reason
+                          ? ' — ' + reasonLabels[endpoint.check.reason]
+                          : ''}
+                        {endpoint.check.checkedAt !== null && (
+                          <>
+                            {' '}
+                            ·{' '}
+                            {new Date(
+                              endpoint.check.checkedAt,
+                            ).toLocaleString()}
+                          </>
+                        )}
+                      </div>
+                    )}
                   </DetailListItem>
                 ))}
               </DetailList>

@@ -16,7 +16,7 @@ import type {
   ModelDetails,
   Properties,
 } from '@accomplice/properties';
-import { slackAccessOpen } from '@accomplice/sources';
+import { slackModelOpen } from '@accomplice/sources';
 import type {
   ApplicationDatabase,
   ConfigurationStore,
@@ -97,7 +97,7 @@ export function registerOutcomeJob(
       const live = binding(tx.db);
       const current = live && row(tx.db, live.viewer, address);
       if (!current || !live || !jobs.ownsAttempt(tx, job.job)) return;
-      if (!slackAccessOpen(tx.db, live.sourceId))
+      if (!slackModelOpen(tx.db, live.sourceId))
         return { kind: 'held', reason: sourceHold(live.sourceId) } as const;
       const basis = permitted(
         tx,
@@ -135,6 +135,26 @@ export function registerOutcomeJob(
         prior.state === 'set' ? evidenceSchema.parse(prior.value) : undefined,
         text,
       );
+      const outcomeVersion =
+        text === undefined
+          ? undefined
+          : outcome!.value.provenance?.valueVersion;
+      const accepted =
+        prior.provenance?.origin === 'model'
+          ? prior.provenance.details
+          : undefined;
+      if (
+        prior.state === 'set' &&
+        !prior.stale &&
+        accepted &&
+        'inputsRead' in accepted &&
+        'promptVersion' in accepted &&
+        accepted.promptVersion === recipeVersion &&
+        ('outcomeVersion' in accepted ? accepted.outcomeVersion : undefined) ===
+          outcomeVersion &&
+        JSON.stringify(accepted.inputsRead) === JSON.stringify(recipe.inputs)
+      )
+        return;
       return {
         kind: 'captured' as const,
         live,
@@ -142,10 +162,7 @@ export function registerOutcomeJob(
         topology: fences(tx.db, address)?.topology ?? 0,
         support: unique([...basis, ...recipe.support]),
         upstream: text === undefined ? [] : outcome!.support,
-        outcomeVersion:
-          text === undefined
-            ? undefined
-            : outcome!.value.provenance?.valueVersion,
+        outcomeVersion,
       };
     });
     if (!capture) {
@@ -157,8 +174,13 @@ export function registerOutcomeJob(
       capture;
     const seq = job.job.lastTriggerSeq;
     const guards = {
+      inputFingerprint: JSON.stringify([
+        recipeVersion,
+        recipe.inputs,
+        outcomeVersion,
+      ]),
       dispatchBlock: (db: ReadDatabase) =>
-        slackAccessOpen(db, live.sourceId)
+        slackModelOpen(db, live.sourceId)
           ? undefined
           : sourceHold(live.sourceId),
       accessIntact: (db: ReadDatabase) => {

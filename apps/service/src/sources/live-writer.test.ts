@@ -9,6 +9,8 @@ import {
   readSlackSource,
   registerSourceChanges,
   slackEventReceipts,
+  slackLiveState,
+  slackModelOpen,
   writeSlackConnection,
   writeSourceHealth,
 } from '@accomplice/sources';
@@ -16,7 +18,7 @@ import { SlackIntake, SlackSession } from '@accomplice/source-slack';
 
 const retention = 30 * 86_400_000;
 
-test('detects sleep with no disconnect, survives replay across restart, and rejects unseen expired events', () => {
+test('a delayed checkpoint does not open a gap; a transport break preserves receipt and generation fences', () => {
   const db = new ApplicationDatabase(':memory:');
   db.migrate();
   registerSourceChanges(db);
@@ -81,11 +83,44 @@ test('detects sleep with no disconnect, survives replay across restart, and reje
       },
     ]);
     const heldAt = db.changeLog.head();
+    const before = db.read((d) => d.select().from(slackLiveState).get())!;
+    // Writer observes an hour of IPC lag, but the socket still has a known
+    // continuous coverage point. The absence of a fresh persisted checkpoint
+    // is not evidence of a coverage break.
     wall += 60 * 60_000;
     mono += 60 * 60_000;
-    expect(intake.execute({ ...admitted, kind: 'tick' })).toEqual({
-      kind: 'gap',
-    });
+    expect(
+      intake.execute({ ...admitted, kind: 'tick', point: { wall, mono } }),
+    ).toEqual({ kind: 'ok' });
+    expect(db.read((d) => d.select().from(slackLiveState).get())).toMatchObject(
+      {
+        accessGeneration: before.accessGeneration,
+        connectionGeneration: before.connectionGeneration,
+      },
+    );
+    expect(db.read((d) => slackModelOpen(d, sourceId))).toBe(true);
+    expect(
+      intake.execute({
+        ...admitted,
+        kind: 'gap',
+        reason: 'Mac woke',
+        boundary: wall,
+      }),
+    ).toEqual({ kind: 'gap' });
+    expect(
+      intake.execute({
+        ...admitted,
+        kind: 'gap',
+        reason: 'Mac woke',
+        boundary: wall,
+      }),
+    ).toEqual({ kind: 'obsolete' });
+    expect(db.read((d) => d.select().from(slackLiveState).get())).toMatchObject(
+      {
+        accessGeneration: before.accessGeneration + 1,
+        connectionGeneration: before.connectionGeneration,
+      },
+    );
     expect(db.read((d) => readSlackSource(d)!.health)).toMatchObject({
       accessCheckPending: true,
       live: { status: 'behind' },

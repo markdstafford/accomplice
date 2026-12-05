@@ -111,7 +111,11 @@ export async function checkProvider(
             : 'unverified',
       };
     } catch (error) {
-      const failure = safeFailure(error, true);
+      const failure = safeFailure(
+        error,
+        { protocol: endpoint.protocol, credential: key },
+        true,
+      );
       connection = {
         status: 'invalid',
         reason: failure.reason,
@@ -208,7 +212,20 @@ export async function languageCall(
           signal,
         );
   } catch (error) {
-    throw safeFailure(error, false, revision.model);
+    throw safeFailure(error, {
+      protocol: target.protocol,
+      model: revision.model,
+      credential: key,
+      requestValues: [
+        prompt,
+        JSON.stringify(schema),
+        revision.id,
+        revision.profileId,
+        target.endpointId,
+        target.baseAddress,
+        target.credentialId ?? '',
+      ],
+    });
   }
 }
 
@@ -233,7 +250,19 @@ export async function embeddingCall(
       signal,
     );
   } catch (error) {
-    throw safeFailure(error, false, revision.model);
+    throw safeFailure(error, {
+      protocol: target.protocol,
+      model: revision.model,
+      credential: key,
+      requestValues: [
+        ...inputs,
+        revision.id,
+        revision.profileId,
+        target.endpointId,
+        target.baseAddress,
+        target.credentialId ?? '',
+      ],
+    });
   }
 }
 

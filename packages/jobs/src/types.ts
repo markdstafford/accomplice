@@ -13,6 +13,8 @@ export type Publication =
   | 'rejected-access'
   | 'rejected-superseded';
 export interface DomainGuards {
+  /** Content-free or transient recipe basis; only an opaque digest is persisted by AI. */
+  inputFingerprint?: string;
   accessIntact(db: ReadDatabase): boolean;
   notSuperseded(db: ReadDatabase): boolean;
   inputsUnchanged(db: ReadDatabase): boolean;
@@ -107,6 +109,8 @@ export interface Enqueue {
   key: string;
   payload: unknown;
   priority?: number;
+  /** The producer's payload includes the exact input fingerprint, not a clock or generic trigger. */
+  wakeOnInputChange?: boolean;
 }
 export interface WorkerClock {
   now(): number;
@@ -132,6 +136,17 @@ export interface JobEvent {
   /** Stable dependency identifier, never payload or provider text. */
   reason?: string;
   durationMs?: number;
+  count?: number;
+  modelCall?: {
+    id: string;
+    failureClass?: string;
+    httpStatus?: number | null;
+    providerErrorCode?: string | null;
+    retryAfterMs?: number | null;
+    invalidOutputReason?: string;
+    effectiveOutputLimit?: number | null;
+    reasoningOutputTokens?: number | null;
+  };
 }
 export const systemClock: WorkerClock = {
   now: Date.now,

@@ -16,10 +16,10 @@ sleeps often, and the owner pays for every call. A model call has to buy a chang
   permission or full-scan path. (#17)
 - Seeds, upgrades, `history-finished`, and reconnects only reach rows with no evaluation yet. A
   backfill or upgrade replay must not report a row as changed when only new bookkeeping differs. (#18 merge origins)
-- The Slack source gate is liveness, not permission. A hold, reopen, or expired heartbeat only
-  parks dispatch: use `dispatchBlock`, park on the source-hold reason, and resume with `wakeSource`.
-  Never withdraw, mark stale, regenerate, re-enqueue, or count a failed attempt because of the
-  gate. Reads keep last-known permitted content during a hold. ([#61](https://github.com/markdstafford/accomplice/issues/61))
+- Only a recorded Slack coverage break parks model dispatch. A heartbeat checkpoint,
+  expiry, or recovery of freshness is not an input, an invalidation, or a model wake.
+  Release the explicit gap wait when the current access barrier commits. Keep the
+  freshness checks for operations that read Slack itself, including original fetches.
 - Withdraw only on real permission signals: place-access loss, a retired row, a source access issue
   (revoked token or removed scope), or a disconnect or identity change. These withdraw immediately,
   even during a hold.
@@ -27,9 +27,9 @@ sleeps often, and the owner pays for every call. A model call has to buy a chang
   (a user's own reply) is never held behind an import. (#64, #18)
 - Retries are for transient failures. Do not re-enqueue a terminal failure on every seed pass while
   its inputs are unchanged.
-- Test every model feature for zero calls: an unchanged input, an unrelated record edit, and a gate
-  hold then reopen each leave values, jobs, and the change-log head unchanged and make zero model
-  calls. Real access loss during a hold still withdraws.
+- Test every model feature for zero calls: an unchanged input, an unrelated record edit, and an expired
+  heartbeat and its next confirmation leave model values and obligations unchanged. Releasing an
+  explicit gap wakes only jobs parked for its barrier. Real access loss during a hold still withdraws.
 
 - Park on a scoped dependency, not a polling interval. Repeated triggers coalesce into one
   waiting handler and do not wake it. If a newer accepted ledger or recipe needs a higher

@@ -62,3 +62,10 @@
   from an inspector connection while the writer runs.
   The gap-held test pauses only the staging disposition transaction; the
   scoped-only test pauses the independent membership request instead.
+
+The transport observes validated hello, real frames and pongs, not timer-generated
+coverage. It closes on an observation/clock discontinuity and carries the last
+covered time into the fenced gap command. Writer checkpoint delay alone does not
+open a gap. A connection generation names a trusted coverage epoch; handover
+preserves it while continuity holds. The access generation changes on an actual
+break. `slack.live-access:<sourceId>` resumes the scan's persisted phase and cursor.

@@ -61,6 +61,8 @@ export interface JobsOptions {
   syntheticInternalTypes?: readonly string[];
   /** Test composition only: hold initial claims until explicitly released. */
   holdClaims?: boolean;
+  /** Test composition only: report the sealed type registry on the job event channel. */
+  reportRegistrations?: true;
 }
 
 export class Jobs {
@@ -192,6 +194,9 @@ export class Jobs {
   status(db: ReadDatabase, id: number): Row['state'] | undefined {
     return this.#queue.status(db, id);
   }
+  historicalType(row: Pick<Row, 'type' | 'key' | 'payload'>) {
+    return this.#queue.historicalType(row);
+  }
   /** Schedule a registered absolute recurrence without postponing an existing wake-up. */
   enqueueAt(tx: DatabaseTransaction, input: Enqueue, at: number): number {
     if (!Number.isSafeInteger(at) || at < 0)
@@ -220,6 +225,24 @@ export class Jobs {
   unblock(tx: DatabaseTransaction, reason: string, delayMs = 0): void {
     this.#queue.unblock(tx, reason, delayMs);
   }
+  /** A newer recipe basis can reselect the route; unrelated wakes preserve its pin. */
+  wakeChangedModelInput(
+    tx: DatabaseTransaction,
+    key: string,
+    canonicalKey = key,
+  ): void {
+    this.#queue.wakeChangedModelInput(tx, key, canonicalKey);
+  }
+  wakeChangedModelRoute(tx: DatabaseTransaction, reason: string): void {
+    this.#queue.unblock(tx, reason, 0, false, true);
+  }
+  /** Final wake for an owner whose identity cannot be reused. */
+  retireWake(tx: DatabaseTransaction, reason: string): void {
+    this.#queue.unblock(tx, reason, 0, true);
+  }
+  pruneRetiredWakes(tx: DatabaseTransaction, limit: number): boolean {
+    return this.#queue.pruneRetiredWakes(tx, limit);
+  }
   /** @internal Service-owned retention is the only absolute recurrence in this slice. */
   scheduleRetention(tx: DatabaseTransaction, at: number, seed = false): void {
     this.#queue.maintenance(tx, at, seed);
@@ -228,6 +251,9 @@ export class Jobs {
   start(): void {
     if (this.#state !== 'new') throw new Error('Worker already started');
     this.#queue.recover();
+    if (this.options.reportRegistrations)
+      for (const type of this.#queue.registeredTypes())
+        this.#log({ event: 'worker', outcome: 'registered', type });
     this.#state = 'running';
     this.#log({ event: 'worker', outcome: 'started' });
     this.#arm(this.#clock.now());

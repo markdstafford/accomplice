@@ -239,6 +239,22 @@ const references = {
   correctable: true,
 } as const;
 
+test('repeated material lookups in one scope see current versions and permissions', () => {
+  const h = fixture();
+  h.allow(owner, record);
+  h.tx((tx) => {
+    expect(h.p.captureMaterial(tx, owner).observedVersion).toBe(1);
+    h.p.materialChanged(tx, owner, 2);
+    expect(h.p.captureMaterial(tx, owner).observedVersion).toBe(2);
+    expect(h.p.captureMaterial(tx, record).observedVersion).toBe(1);
+    h.p.materialAccessLost(tx, [owner]);
+    expect(() => h.p.captureMaterial(tx, owner)).toThrow(
+      'Property access denied',
+    );
+    expect(h.p.captureMaterial(tx, record).observedVersion).toBe(1);
+  });
+});
+
 test('effective values, computed explanations, and search share a read-only snapshot', () => {
   const h = fixture();
   h.define(source);

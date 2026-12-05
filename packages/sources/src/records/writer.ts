@@ -2,7 +2,7 @@ import { isDeepStrictEqual as equal } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Enqueue, Jobs } from '@accomplice/jobs';
-import type { Properties } from '@accomplice/properties';
+import { materialSourceHeld, type Properties } from '@accomplice/properties';
 import type {
   ApplicationDatabase,
   DatabaseTransaction,
@@ -182,6 +182,26 @@ export function canReadPlace(
     getPlaceAccess(db, place, viewer)?.visible === true
   );
 }
+/** Model work uses committed permission and only waits on an explicit coverage break. */
+export function slackModelOpen(db: ReadDatabase, sourceId: string): boolean {
+  return (
+    !materialSourceHeld(db, sourceId) &&
+    !db
+      .select({ held: slackLiveState.held })
+      .from(slackLiveState)
+      .where(eq(slackLiveState.sourceId, sourceId))
+      .get()?.held
+  );
+}
+
+export function canReadCommittedPlace(
+  db: ReadDatabase,
+  place: RecordIdentity,
+  viewer: string,
+): boolean {
+  return getPlaceAccess(db, place, viewer)?.visible === true;
+}
+
 export const monotonicMilliseconds = () =>
   Number(process.hrtime.bigint() / 1_000_000n);
 export function slackAccessOpen(
@@ -474,8 +494,10 @@ export class CommonRecords {
       validatedMono,
       validatedAt === null ? null : validatedAt + 20_000,
     );
-    if (changed)
+    if (changed) {
+      if (!held) this.jobs.unblock(tx, 'slack-live-session:' + sourceId);
       this.#project(tx, { kind: 'source-gate', sourceId, held, validatedAt });
+    }
   }
   onChange(
     kind: Kind,

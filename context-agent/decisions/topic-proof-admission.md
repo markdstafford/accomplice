@@ -16,8 +16,7 @@ winner at read time instead of using the publication deduplication marker as mem
 - Exact visible-row vectors share the unit recipe but use a reserved input ID prefix so a
   grouping vector cannot accidentally stand in for a visible row.
 
-**Constraints:** Model admission checks Slack liveness as a dispatch fence; reads check stored
-permissions. Stream delivery carries only invalidations, and HTTP response admission shares
+**Constraints:** Model admission is parked only by a recorded Slack gap until its access barrier finishes. Heartbeat freshness does not change model admission or results; reads check stored permissions. Stream delivery carries only invalidations, and HTTP response admission shares
 the writer's publication permit. Replay for a Topics-only subscription advances over Slack health
 records without treating their gate-sensitive reset marker as a withdrawal. Stored permission
 changes publish topic-specific invalidations in the writer transaction; other replay fences still
@@ -45,3 +44,18 @@ They can refresh a mapping label without invalidating a judgment. Conversation o
 place-only changes separately from actual row content or topology changes.
 
 **Rejected:** Rejudging every row after a source sync — unchanged questions are not new work.
+
+## Action scope versus catch-up
+
+**Decision:** A scoped topic action uses the current projection's keyed membership or returns
+the existing retryable `topic_conflict` without a write or receipt.
+
+**Rationale:** Replaying a backlog inside the action's writer transaction holds up unrelated
+work. Reading the previous generation without a fence can accept a choice against the wrong
+owner, even when every member is still permitted.
+
+**Constraints:** Check the ledger position and bound viewer first; resolve at most one current
+destination through the latest retirement cohort and current permissions. Stored choice replay
+still uses its durable evidence, not the supplied address.
+
+**Rejected:** Replaying the ledger synchronously to discover the owner on demand.

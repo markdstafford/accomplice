@@ -483,7 +483,7 @@ export function EndpointEditor({
             });
           }}
         >
-          Test saved endpoint
+          Check configuration
         </Button>
       )}
       {test && (

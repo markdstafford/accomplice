@@ -127,3 +127,9 @@ and orphan recovery after restart. Verify that the stage deadline returns
 `503` without killing a fenced helper or activating its slot. Verify that
 SQLite, worker messages, and logs never contain the synthetic credential.
 Use the disposable macOS GUI suite to verify native activation and bearer reuse.
+
+Migrations 0030–0032 add private model outcomes, endpoint runtime and input budgets,
+indexed running-claim wake watermarks, Slack scan retry deadlines, and the versioned
+dead-work audit. The Slack data migration retires legacy nonce access jobs without
+erasing scans or attempts. It releases old freshness-only model waits before
+workers start and preserves waits on a recorded gap.

@@ -1045,6 +1045,16 @@
               }
             }
           },
+          "409": {
+            "description": "Error reply",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/getViewSnapshot_409_error"
+                }
+              }
+            }
+          },
           "413": {
             "description": "Error reply",
             "content": {
@@ -13147,6 +13157,9 @@
             "minLength": 1,
             "maxLength": 256
           },
+          "catchingUp": {
+            "type": "boolean"
+          },
           "directory": {
             "type": "object",
             "properties": {
@@ -13730,6 +13743,32 @@
                 "type": "string",
                 "enum": [
                   "not_found"
+                ]
+              },
+              "message": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "code",
+              "message"
+            ]
+          }
+        },
+        "required": [
+          "error"
+        ]
+      },
+      "getViewSnapshot_409_error": {
+        "type": "object",
+        "properties": {
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string",
+                "enum": [
+                  "view_catching_up"
                 ]
               },
               "message": {
@@ -17791,6 +17830,60 @@
                     "checkedAt"
                   ],
                   "additionalProperties": false
+                },
+                "runtime": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "paused",
+                            "checking"
+                          ]
+                        },
+                        "failureClass": {
+                          "type": "string",
+                          "enum": [
+                            "quota",
+                            "unauthorized",
+                            "rate-limited",
+                            "server-error",
+                            "network",
+                            "provider-rejected"
+                          ]
+                        },
+                        "sinceMs": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "nextCheckAtMs": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "state",
+                        "failureClass",
+                        "sinceMs",
+                        "nextCheckAtMs"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -17801,7 +17894,8 @@
                 "id",
                 "name",
                 "version",
-                "check"
+                "check",
+                "runtime"
               ],
               "additionalProperties": false
             }
@@ -21848,6 +21942,97 @@
                   "type": "integer",
                   "exclusiveMinimum": 0,
                   "maximum": 9007199254740991
+                },
+                "runtime": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "paused",
+                            "checking"
+                          ]
+                        },
+                        "failureClass": {
+                          "type": "string",
+                          "enum": [
+                            "quota",
+                            "unauthorized",
+                            "rate-limited",
+                            "server-error",
+                            "network",
+                            "provider-rejected"
+                          ]
+                        },
+                        "sinceMs": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "nextCheckAtMs": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "state",
+                        "failureClass",
+                        "sinceMs",
+                        "nextCheckAtMs"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "outputWarning": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "limit": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "needed": {
+                          "type": "integer",
+                          "exclusiveMinimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "reasoningCounts": {
+                          "type": "boolean"
+                        },
+                        "truncatedCalls": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "limit",
+                        "needed",
+                        "reasoningCounts",
+                        "truncatedCalls"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -21856,7 +22041,9 @@
                 "task",
                 "profileId",
                 "revisionId",
-                "version"
+                "version",
+                "runtime",
+                "outputWarning"
               ],
               "additionalProperties": false
             }
@@ -22075,12 +22262,67 @@
                     "attention",
                     "embedding"
                   ]
+                },
+                "runtime": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "state": {
+                          "type": "string",
+                          "enum": [
+                            "paused",
+                            "checking"
+                          ]
+                        },
+                        "failureClass": {
+                          "type": "string",
+                          "enum": [
+                            "quota",
+                            "unauthorized",
+                            "rate-limited",
+                            "server-error",
+                            "network",
+                            "provider-rejected"
+                          ]
+                        },
+                        "sinceMs": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        },
+                        "nextCheckAtMs": {
+                          "anyOf": [
+                            {
+                              "type": "integer",
+                              "minimum": 0,
+                              "maximum": 9007199254740991
+                            },
+                            {
+                              "type": "null"
+                            }
+                          ]
+                        }
+                      },
+                      "required": [
+                        "state",
+                        "failureClass",
+                        "sinceMs",
+                        "nextCheckAtMs"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
                 "status",
                 "reason",
-                "task"
+                "task",
+                "runtime"
               ],
               "additionalProperties": false
             }

@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import type { Destination, Settings } from '../config.js';
 import { count, reportedCost } from '../rates.js';
 import { secureFetch, type AiFetch } from './transport.js';
+import type { OutputDiagnostics } from '../outcomes.js';
 
 export function anthropic(
   destination: Destination,
@@ -40,21 +41,43 @@ export async function messages(
     },
     { signal },
   );
-  const usage = response.usage;
+  const usage = response?.usage;
   const split = usage?.cache_creation;
   // The published rates cover the standard 5-minute cache write only.
   const cacheWrite =
     split && split.ephemeral_1h_input_tokens > 0
       ? null
       : count(usage?.cache_creation_input_tokens);
+  const stop = response?.stop_reason;
+  const content = response?.content;
+  const text = Array.isArray(content)
+    ? content
+        .flatMap((block) =>
+          block?.type === 'text' && typeof block.text === 'string'
+            ? [block.text]
+            : [],
+        )
+        .join('')
+    : null;
+  const diagnostics: OutputDiagnostics = {
+    invalidOutputReason:
+      stop === 'refusal'
+        ? 'refusal'
+        : stop === 'max_tokens'
+          ? 'truncated'
+          : content != null && !Array.isArray(content)
+            ? 'schema-mismatch'
+            : !text?.trim()
+              ? 'empty'
+              : stop !== 'end_turn' && stop !== 'stop_sequence'
+                ? 'schema-mismatch'
+                : null,
+    effectiveOutputLimit: settings.maxOutputTokens ?? 4096,
+    reasoningOutputTokens: null,
+  };
   return {
-    text:
-      response.stop_reason === 'end_turn'
-        ? response.content
-            .filter((block) => block.type === 'text')
-            .map((block) => block.text)
-            .join('')
-        : null,
+    text: diagnostics.invalidOutputReason === null ? text : null,
+    diagnostics,
     tokens: {
       input: count(usage?.input_tokens),
       output: count(usage?.output_tokens),
@@ -62,7 +85,8 @@ export async function messages(
       cacheWrite,
     },
     reported: reportedCost(
-      (response as unknown as { reported_cost?: unknown }).reported_cost,
+      (response as unknown as { reported_cost?: unknown } | null)
+        ?.reported_cost,
     ),
   };
 }

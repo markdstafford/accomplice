@@ -103,7 +103,7 @@ export class AiHttp {
       query.kind === 'profiles' ||
       query.kind === 'endpoints'
     )
-      await this.reconcile();
+      void this.reconcile().catch(() => {});
     if (
       this.permit &&
       query.kind !== 'embeddings-status' &&

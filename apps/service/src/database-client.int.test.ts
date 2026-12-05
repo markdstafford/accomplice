@@ -10,7 +10,13 @@ import {
 } from '@accomplice/contract';
 import { actionIdentity, type MutationRequest } from './actions.js';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Sqlite from 'better-sqlite3';
@@ -32,6 +38,72 @@ const entry = new URL('../dist/database-client.js', import.meta.url).href;
 const { DatabaseWorker } = (await import(
   /* @vite-ignore */ entry
 )) as typeof import('./database-client.js');
+
+test('the job inventory names match the sealed emitted worker registrations', async () => {
+  const inventory = readFileSync(
+    new URL('../../../context-agent/wiki/jobs.md', import.meta.url),
+    'utf8',
+  );
+  const [production, fixtures] = inventory
+    .split('## Expected production registrations\n')[1]!
+    .split('Fixture-only registration names:');
+  const names = (text: string) =>
+    [...text.matchAll(/`([a-z][a-z0-9.-]*)`/g)].map(([, name]) => name!);
+  const productionTypes = production!
+    .trim()
+    .split('\n')
+    .slice(2)
+    .map((line) => {
+      const match = /^\| `([a-z][a-z0-9.-]*)` \| .+ \|$/.exec(line);
+      expect(match, line).not.toBeNull();
+      return match![1]!;
+    });
+  const fixtureTypes = names(fixtures!);
+  const root = mkdtempSync(join(tmpdir(), 'accomplice-job-inventory-'));
+  const actualFixtures: string[] = [];
+  try {
+    for (const [jobFixture, ownFixture] of [
+      [undefined, undefined],
+      ['resume', 'fixture.refresh'],
+      ['resume-properties', 'property.fixture.number'],
+      ['resume-ai', 'fixture.grouping-judge'],
+    ] as const) {
+      const actual: string[] = [];
+      const history = vi.fn(async () => {
+        throw new Error('An empty worker must not call Slack');
+      });
+      const worker = new DatabaseWorker(
+        {
+          filename: join(root, `${jobFixture ?? 'production'}.sqlite`),
+          composition: 'development',
+          slackLive: {},
+          ...(jobFixture && { jobFixture }),
+          jobInventoryFixture: true,
+        },
+        () => {},
+        (event) => {
+          if (event.event === 'worker' && event.outcome === 'registered')
+            actual.push(event.type!);
+        },
+        undefined,
+        history,
+      );
+      try {
+        expect(await worker.ready).toBeUndefined();
+        expect(actual.sort()).toEqual(
+          [...productionTypes, ...(ownFixture ? [ownFixture] : [])].sort(),
+        );
+        if (ownFixture) actualFixtures.push(ownFixture);
+        expect(history).not.toHaveBeenCalled();
+      } finally {
+        await worker.close();
+      }
+    }
+    expect(actualFixtures.sort()).toEqual(fixtureTypes.sort());
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('the ready service reads committed views before embeddings start', async () => {
   const root = mkdtempSync(join(tmpdir(), 'accomplice-worker-'));

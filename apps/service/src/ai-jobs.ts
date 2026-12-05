@@ -2,6 +2,10 @@ import { randomUUID } from 'node:crypto';
 import {
   blockedRoute,
   blockedSpace,
+  type BasisReference,
+  type FailureDiagnostics,
+  type InvalidOutputReason,
+  type OutputDiagnostics,
   dispatchTarget,
   findPin,
   finishCall,
@@ -9,6 +13,7 @@ import {
   provenance,
   reconcileMissing,
   rejectGeneration,
+  resolveTask,
   revisionById,
   selectRevision,
   startCall,
@@ -23,6 +28,7 @@ import {
   ProviderRetryAfter,
   type DomainGuards,
   type JobContext,
+  type JobEvent,
   type Jobs,
 } from '@accomplice/jobs';
 import type {
@@ -31,12 +37,13 @@ import type {
   ReadDatabase,
 } from '@accomplice/store';
 import { z } from 'zod';
+import { AiRuntime, callBasis, type Admission } from './ai-runtime.js';
 
 type Job = JobContext['job'];
 type AiGuards = DomainGuards & {
   dispatchBlock?(db: ReadDatabase): string | undefined;
 };
-type Inference =
+export type Inference =
   | {
       kind: 'language';
       prompt: string;
@@ -50,6 +57,8 @@ export type DispatchIdentity = {
   task: Task;
   revisionId: string;
   spaceId?: string;
+  basis?: BasisReference;
+  probe?: { endpointId: string; generation: number };
 };
 export type CallRequest = DispatchIdentity & { inference: Inference };
 type Missing = { id: string; version: number };
@@ -84,11 +93,13 @@ export type CallResult =
       body: string | number[][] | null;
       tokens: Tokens;
       charge?: Charge;
+      diagnostics?: OutputDiagnostics;
     }
   | {
       status: 'failure';
       finishedAtMs: number;
       retryAfterMs?: number;
+      diagnostics?: FailureDiagnostics;
       rejected?: {
         reason: Reason;
         endpointVersion: number;
@@ -120,31 +131,79 @@ function currentTarget(
 }
 
 export class AiDispatchWriter {
-  readonly #guards = new Map<string, AiGuards>();
+  readonly #requests = new Map<
+    string,
+    {
+      guards: AiGuards;
+      request: CallRequest;
+      admission: Admission | undefined;
+      basisWait: string | undefined;
+    }
+  >();
+  readonly runtime: AiRuntime;
   constructor(
     private readonly database: ApplicationDatabase,
     private readonly jobs: Jobs,
     private readonly readinessChanged?: (tx: DatabaseTransaction) => void,
-  ) {}
+    readonly workNow = Date.now,
+  ) {
+    this.runtime = new AiRuntime(jobs, workNow);
+  }
   async dispatch(
     request: CallRequest,
     signal: AbortSignal,
     guards: AiGuards,
     call: CallPort,
+    settle?: (result: CallResult, admission?: Admission) => CallResult,
   ) {
-    this.#guards.set(request.id, guards);
+    const state = {
+      request,
+      guards,
+      admission: undefined as Admission | undefined,
+      basisWait: undefined as string | undefined,
+    };
+    this.#requests.set(request.id, state);
     try {
-      return await call(request, signal);
+      const result = await call(request, signal);
+      try {
+        return settle ? settle(result, state.admission) : result;
+      } catch (error) {
+        if (state.admission)
+          this.runtime.failClosed(state.admission.target.endpoint.id);
+        if (request.probe) this.runtime.failClosed(request.probe.endpointId);
+        throw error;
+      }
     } finally {
-      this.#guards.delete(request.id);
+      this.#requests.delete(request.id);
+      if (state.basisWait) {
+        try {
+          this.database.transaction((tx) =>
+            this.jobs.retireWake(tx, state.basisWait!),
+          );
+        } catch {
+          if (state.admission)
+            this.runtime.failClosed(state.admission.target.endpoint.id);
+        }
+      }
     }
   }
   inspect(request: DispatchIdentity): CallObservation {
     return this.database.readCommitted((db) => {
-      const current = currentTarget(db, request);
+      const current = request.probe
+        ? this.runtime.probeTarget(db, request.probe)
+        : currentTarget(db, request);
       if (!current) return { status: 'recheck' };
       if (current.target.kind === 'withdrawn') return { status: 'withdrawn' };
       if (current.target.kind === 'local') return { status: 'stopped' };
+      if (current.revision.id !== request.revisionId)
+        return { status: 'recheck' };
+      const reason =
+        !request.probe &&
+        this.runtime.block(db, current.target, request.basis, {
+          key: request.job.key,
+          revisionId: request.revisionId,
+        });
+      if (reason) return { status: 'blocked', reason };
       const { endpoint, credential, nativeSchema } = current.target;
       return {
         status: 'inspect',
@@ -166,19 +225,15 @@ export class AiDispatchWriter {
   begin({ request, observed }: BeginCall): CallObservation {
     return this.database.transaction((tx) => {
       if (!this.jobs.ownsAttempt(tx, request.job)) return { status: 'stopped' };
-      const guards = this.#guards.get(request.id);
-      if (!guards) return { status: 'stopped' };
+      const state = this.#requests.get(request.id);
+      if (!state || state.admission) return { status: 'stopped' };
+      const { guards } = state;
       if (
         !this.database.read(
           (db) =>
             guards.accessIntact(db) &&
             guards.notSuperseded(db) &&
-            (!(
-              request.spaceId ||
-              request.task === 'grouping-judge' ||
-              request.task === 'topic-assignment'
-            ) ||
-              guards.inputsUnchanged(db)),
+            guards.inputsUnchanged(db),
         )
       )
         return { status: 'restricted' };
@@ -188,9 +243,12 @@ export class AiDispatchWriter {
       );
       if (blockedReason) return { status: 'blocked', reason: blockedReason };
 
-      const current = currentTarget(tx.db, request);
+      const probe =
+        request.probe && this.runtime.probeTarget(tx.db, request.probe);
+      const current = request.probe ? probe : currentTarget(tx.db, request);
       if (!current) return { status: 'recheck' };
-      const { resolution, target, revision } = current;
+      const { target, revision } = current;
+      if (revision.id !== request.revisionId) return { status: 'recheck' };
       if (target.kind === 'withdrawn') return { status: 'withdrawn' };
       if (target.kind === 'local') return { status: 'stopped' };
       if (
@@ -198,13 +256,47 @@ export class AiDispatchWriter {
         (target.credential?.version ?? null) !== observed.credentialVersion
       )
         return { status: 'recheck' };
+      const reason =
+        !probe &&
+        this.runtime.block(tx.db, target, state.request.basis, {
+          key: request.job.key,
+          revisionId: request.revisionId,
+        });
+      if (reason) return { status: 'blocked', reason };
+      if (!probe) {
+        const activeBasis =
+          state.request.basis &&
+          [...this.#requests.values()].find(
+            (other) =>
+              other !== state &&
+              other.admission?.basis?.id === state.request.basis?.id,
+          );
+        if (activeBasis && activeBasis.admission) {
+          const wait = 'ai-input-in-flight:' + activeBasis.request.id;
+          activeBasis.basisWait = wait;
+          return { status: 'blocked', reason: wait };
+        }
+        const inFlight = [...this.#requests.values()].filter(
+          (other) =>
+            other !== state &&
+            other.admission?.target.endpoint.id === target.endpoint.id &&
+            other.request.inference.kind === state.request.inference.kind,
+        ).length;
+        const full = this.runtime.streakFull(
+          tx.db,
+          target,
+          state.request.inference.kind,
+          inFlight,
+        );
+        if (full) return { status: 'blocked', reason: full };
+      }
       const now = Date.now();
       if (!target.endpoint.allowInsecureLoopback && !observed.keyPresent) {
         const missing = target.credential && {
           id: target.credential.id,
           version: target.credential.version,
         };
-        if (!resolution.pinned && missing) {
+        if ('resolution' in current && !current.resolution.pinned && missing) {
           reconcileMissing(tx, missing.id, missing.version, now, (task) =>
             this.jobs.unblock(tx, blockedRoute(task)),
           );
@@ -212,18 +304,27 @@ export class AiDispatchWriter {
         }
         return { status: 'withdrawn', ...(missing && { missing }) };
       }
-      pinExecution(tx.db, request.job, request.task, revision.id, now);
+      if (probe && !this.runtime.beginProbe(tx, probe, this.workNow()))
+        return { status: 'recheck' };
+      const admission = this.runtime.reserve(tx, state.request, target);
+      if (!probe)
+        pinExecution(tx.db, request.job, request.task, revision.id, now);
       startCall(
         tx.db,
         {
           id: request.id,
-          jobId: request.job.id,
+          ...(probe
+            ? { attemptKind: 'probe' as const, jobId: null }
+            : { jobId: request.job.id }),
           attemptId: request.job.attemptId,
           task: request.task,
           revision,
         },
         now,
       );
+      this.database.afterCommit(tx, () => {
+        state.admission = admission;
+      });
       return { status: 'dispatch' };
     });
   }
@@ -238,7 +339,128 @@ export class AiJobs {
     private readonly call: CallPort,
     private readonly dispatch: AiDispatchWriter,
     private readonly readinessChanged?: (tx: DatabaseTransaction) => void,
-  ) {}
+    private readonly log?: (event: JobEvent) => void,
+  ) {
+    dispatch.runtime.register((ctx, request, guards) =>
+      this.#runProbe(ctx, request, guards),
+    );
+  }
+
+  async #runProbe(ctx: JobContext, request: CallRequest, guards: DomainGuards) {
+    const revision = ctx.read((db) => revisionById(db, request.revisionId));
+    if (revision?.target.kind !== 'remote') return;
+    const destination = this.#destination(revision.target.endpointId);
+    await ctx.call(destination, (signal) =>
+      this.dispatch.dispatch(request, signal, guards, this.call, (result) => {
+        if (result.status !== 'response' && result.status !== 'failure')
+          return result;
+        let valid = false;
+        if (
+          result.status === 'response' &&
+          !result.diagnostics?.invalidOutputReason
+        ) {
+          if (request.inference.kind === 'embedding')
+            valid = Array.isArray(result.body);
+          else {
+            try {
+              valid = z
+                .strictObject({ ok: z.literal(true) })
+                .safeParse(
+                  JSON.parse(
+                    typeof result.body === 'string' ? result.body : 'null',
+                  ),
+                ).success;
+            } catch {
+              /* Never persist provider text. */
+            }
+          }
+        }
+        this.database.transaction((tx) => {
+          finishCall(
+            tx.db,
+            {
+              id: request.id,
+              jobId: null,
+              attemptKind: 'probe',
+              attemptId: request.job.attemptId,
+              task: request.task,
+              revision,
+            },
+            result.finishedAtMs,
+            result.status === 'failure'
+              ? 'failed'
+              : valid
+                ? 'success'
+                : 'invalid-output',
+            result.status === 'response' ? result.tokens : undefined,
+            result.status === 'response' ? result.charge : undefined,
+            result.status === 'response'
+              ? {
+                  ...result.diagnostics,
+                  invalidOutputReason: valid
+                    ? null
+                    : (result.diagnostics?.invalidOutputReason ??
+                      'schema-mismatch'),
+                }
+              : result.diagnostics,
+          );
+          if (!signal.aborted && this.jobs.ownsAttempt(tx, request.job))
+            this.dispatch.runtime.finishProbe(
+              tx,
+              request.probe!,
+              revision.id,
+              this.dispatch.workNow(),
+              valid,
+              result.status === 'failure' ? result.diagnostics : undefined,
+            );
+          this.#logOutcome(
+            tx,
+            request,
+            valid ? 'success' : 'probe-failed',
+            result.status === 'failure' ? result.diagnostics : undefined,
+            result.status === 'response'
+              ? (result.diagnostics?.invalidOutputReason ?? undefined)
+              : undefined,
+          );
+        });
+        return result;
+      }),
+    );
+  }
+
+  #logOutcome(
+    tx: DatabaseTransaction,
+    request: DispatchIdentity,
+    outcome: string,
+    failure?: FailureDiagnostics,
+    invalid?: InvalidOutputReason,
+  ) {
+    if (!this.log) return;
+    this.database.afterCommit(tx, () =>
+      this.log?.({
+        event: 'worker',
+        type: request.probe ? 'ai.endpoint.probe' : 'ai.inference',
+        jobId: request.job.id,
+        attemptId: request.job.attemptId,
+        outcome,
+        modelCall: {
+          id: request.id,
+          ...failure,
+          ...(invalid && { invalidOutputReason: invalid }),
+        },
+      }),
+    );
+  }
+
+  #destination(endpointId: string) {
+    const destination = 'ai:' + endpointId;
+    this.jobs.ensureDestination(destination, {
+      burst: 2,
+      ratePerSecond: 2,
+      maxInFlight: 2,
+    });
+    return destination;
+  }
 
   generateStructured<T>(
     ctx: JobContext,
@@ -332,18 +554,35 @@ export class AiJobs {
         return this.#refreshSelection(ctx, guards, payload);
       if (revision.target.kind !== 'remote')
         return { kind: 'blocked', reason: blockedReason } as const;
-      const destination = 'ai:' + revision.target.endpointId;
-      this.jobs.ensureDestination(destination, {
-        burst: 2,
-        ratePerSecond: 2,
-        maxInFlight: 2,
+      const basis = callBasis(
+        ctx.job,
+        task,
+        revision.id,
+        inference,
+        spaceId,
+        guards.inputFingerprint,
+      );
+      const runtimeBlock = ctx.read((db) => {
+        const target = dispatchTarget(db, revision);
+        if (target.kind === 'remote')
+          return this.dispatch.runtime.block(db, target, basis, {
+            key: ctx.job.key,
+            revisionId: revision.id,
+          });
       });
+      if (runtimeBlock)
+        return { kind: 'blocked', reason: runtimeBlock } as const;
+      const destination = this.#destination(revision.target.endpointId);
       const response = await ctx.call(destination, async (signal) => {
+        let parsed: { value: T } | undefined;
+        let invalidReason: InvalidOutputReason | undefined;
+        let settledReason: string | undefined;
         const request = {
           id: randomUUID(),
           job: ctx.job,
           task,
           revisionId: revision.id,
+          basis,
           ...(spaceId && { spaceId }),
           inference:
             inference.kind === 'language' && invalid > 0
@@ -360,51 +599,128 @@ export class AiJobs {
           signal,
           guards,
           this.call,
-        );
-        if (result.status !== 'response' && result.status !== 'failure')
-          return result;
-        const parsed =
-          result.status === 'response' ? parse(result.body) : undefined;
-        this.database.transaction((tx) => {
-          const call = {
-            id: request.id,
-            jobId: ctx.job.id,
-            attemptId: ctx.job.attemptId,
-            task,
-            revision,
-          };
-          if (result.status === 'response')
-            finishCall(
-              tx.db,
-              call,
-              result.finishedAtMs,
-              parsed ? 'success' : 'invalid-output',
-              result.tokens,
-              result.charge,
-            );
-          else {
-            finishCall(tx.db, call, result.finishedAtMs, 'failed');
-            if (result.rejected)
-              rejectGeneration(
+          (result, admission) => {
+            if (result.status !== 'response' && result.status !== 'failure')
+              return result;
+            if (result.status === 'response') {
+              invalidReason =
+                result.diagnostics?.invalidOutputReason ?? undefined;
+              if (!invalidReason) parsed = parse(result.body);
+              if (!parsed && !invalidReason)
+                invalidReason =
+                  typeof result.body === 'string' && !result.body.trim()
+                    ? 'empty'
+                    : 'schema-mismatch';
+            }
+            this.database.transaction((tx) => {
+              const call = {
+                id: request.id,
+                jobId: ctx.job.id,
+                attemptId: ctx.job.attemptId,
+                task,
+                revision,
+              };
+              const settled =
+                admission &&
+                this.dispatch.runtime.settle(
+                  tx,
+                  admission,
+                  request,
+                  revision,
+                  this.dispatch.workNow(),
+                  {
+                    usable: !!parsed,
+                    failure:
+                      result.status === 'failure'
+                        ? result.diagnostics
+                        : undefined,
+                    invalid: invalidReason,
+                    obsolete:
+                      signal.aborted || !this.jobs.ownsAttempt(tx, request.job),
+                  },
+                );
+              settledReason = settled?.reason;
+              this.#logOutcome(
                 tx,
-                revision.id,
-                result.rejected.endpointVersion,
-                result.rejected.credentialVersion,
-                {
-                  status: 'invalid',
-                  reason: result.rejected.reason,
-                  checkedAt: result.finishedAtMs,
-                },
-                (current) => this.jobs.unblock(tx, blockedRoute(current)),
+                request,
+                settledReason?.startsWith('ai-endpoint-paused:')
+                  ? 'endpoint-paused'
+                  : settledReason?.startsWith('ai-failed-input:')
+                    ? 'input-stopped'
+                    : result.status === 'failure'
+                      ? 'failed'
+                      : parsed
+                        ? 'success'
+                        : 'invalid-output',
+                settled?.failure ??
+                  (result.status === 'failure'
+                    ? result.diagnostics
+                    : undefined),
+                invalidReason,
               );
-            this.readinessChanged?.(tx);
-          }
-        });
+              if (result.status === 'response') {
+                finishCall(
+                  tx.db,
+                  call,
+                  result.finishedAtMs,
+                  parsed ? 'success' : 'invalid-output',
+                  result.tokens,
+                  result.charge,
+                  {
+                    ...result.diagnostics,
+                    invalidOutputReason: invalidReason ?? null,
+                  },
+                );
+              } else {
+                finishCall(
+                  tx.db,
+                  call,
+                  result.finishedAtMs,
+                  'failed',
+                  undefined,
+                  undefined,
+                  {
+                    ...result.diagnostics,
+                    ...settled?.failure,
+                    ...(settled?.repeat && {
+                      failureDetail: 'repeat-after-healthy-probe',
+                    }),
+                  },
+                );
+                if (
+                  result.rejected &&
+                  !signal.aborted &&
+                  this.jobs.ownsAttempt(tx, request.job)
+                ) {
+                  rejectGeneration(
+                    tx,
+                    revision.id,
+                    result.rejected.endpointVersion,
+                    result.rejected.credentialVersion,
+                    {
+                      status: 'invalid',
+                      reason: result.rejected.reason,
+                      checkedAt: result.finishedAtMs,
+                    },
+                    (current) => this.jobs.unblock(tx, blockedRoute(current)),
+                  );
+                  this.readinessChanged?.(tx);
+                }
+              }
+            });
+            return result;
+          },
+        );
+        if (settledReason)
+          return { status: 'blocked', reason: settledReason } as const;
         if (result.status === 'failure') {
+          if (result.rejected)
+            return { status: 'blocked', reason: blockedReason } as const;
           if (result.retryAfterMs !== undefined)
-            throw new ProviderRetryAfter(Math.round(result.retryAfterMs));
+            throw new ProviderRetryAfter(result.retryAfterMs);
           throw new Error('AI inference failed');
         }
+        if (result.status !== 'response') return result;
         return { status: 'checked' as const, parsed };
       });
       if (response.status === 'recheck') {
@@ -432,8 +748,18 @@ export class AiJobs {
         }
         return { kind: 'blocked', reason: blockedReason } as const;
       }
-      if (response.status === 'blocked')
+      if (response.status === 'blocked') {
+        if (
+          response.reason.startsWith('ai-failed-input:') &&
+          !spaceId &&
+          ctx.read((db) => {
+            const current = resolveTask(db, task).revision;
+            return !!current && current.id !== revision.id;
+          })
+        )
+          return this.#refreshSelection(ctx, guards, payload);
         return { kind: 'blocked', reason: response.reason } as const;
+      }
       if (response.status === 'stopped') throw new Error('AI claim stopped');
       if (response.status === 'restricted') {
         if (this.#finishRestricted(ctx, guards))

@@ -7,6 +7,7 @@ import {
   writeSlackConnection,
   writeSourceHealth,
   sourceMessages,
+  sourcePlaceAccess,
   sourceAccounts,
   slackLiveState,
   slackHistoryRuns,
@@ -28,6 +29,8 @@ import { afterEach, expect, test, vi } from 'vitest';
 import type { z } from 'zod';
 import {
   Conversations,
+  currentConversationBinding,
+  currentConversationViewLookups,
   InvalidConversationOperation,
   registerConversationTuning,
   type GroupingJudge,
@@ -660,6 +663,38 @@ test('explicit tombstones retain their structure, never text or old edit activit
         messageCount: { value: 2 },
       },
     },
+  });
+});
+
+test('view lookups distinguish row visibility from readable fallback text', () => {
+  const f = fixture();
+  f.channel('A');
+  const id = f.write(message('A', '1.000000'));
+  const address = f.address(id);
+  f.db.transaction(({ db }) => {
+    const lookups = currentConversationViewLookups(
+      db,
+      currentConversationBinding(db)!,
+    );
+    expect(lookups.visible(address)).toBe(true);
+    expect(lookups.firstText(address)).toBe('synthetic');
+
+    // A missing original can still prove visibility, but must not supply a
+    // title. Mutate the proof inputs without refreshing the projection.
+    const markMissing = (originalMissing: boolean) =>
+      db
+        .update(sourceMessages)
+        .set({ originalMissing })
+        .where(eq(sourceMessages.id, id))
+        .run();
+    markMissing(true);
+    expect(lookups.visible(address)).toBe(true);
+    expect(lookups.firstText(address)).toBeUndefined();
+    markMissing(false);
+
+    db.update(sourcePlaceAccess).set({ visible: false }).run();
+    expect(lookups.visible(address)).toBe(false);
+    expect(lookups.firstText(address)).toBeUndefined();
   });
 });
 
@@ -3495,6 +3530,14 @@ test.each(['hold', 'expiry'] as const)(
       await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
       const parked = jobs().slice(-2);
       expect(parked).toHaveLength(2);
+      if (offline === 'expiry') {
+        expect(parked.every(({ state }) => state === 'done')).toBe(true);
+        expect(calls).toHaveBeenCalledTimes(4);
+        gate();
+        await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+        expect(calls).toHaveBeenCalledTimes(4);
+        return;
+      }
       expect(
         parked.every(
           ({ state, blocked_reason }) =>
@@ -3523,7 +3566,7 @@ test.each(['hold', 'expiry'] as const)(
   },
 );
 
-test('history pages defer generated topology and scheduling to the quiet refresh', async () => {
+test('history pages can publish a Browse prefix but defer generation to the quiet refresh', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(10_000);
   const calls = vi.fn((task: string) =>
@@ -3595,7 +3638,7 @@ test('history pages defer generated topology and scheduling to the quiet refresh
       );
     });
     await vi.advanceTimersByTimeAsync(251);
-    expect(projectedRows()).toHaveLength(0);
+    expect(projectedRows()).toHaveLength(1);
     expect(readJobs()).toBe(0);
     expect(
       f.db.read((db) =>
@@ -3616,6 +3659,15 @@ test('history pages defer generated topology and scheduling to the quiet refresh
     await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
     expect(calls).toHaveBeenCalledTimes(2);
 
+    const address = projectedRows()[0]!.address;
+    const scope = () =>
+      f.db.transaction((tx) =>
+        f.conversations.currentScope(tx, address, viewer),
+      );
+    expect(scope()).toMatchObject({
+      kind: 'row',
+      scope: { address, messageIds: expect.arrayContaining([id]) },
+    });
     f.db.transaction((tx) => {
       f.records.markHistoryPage(tx);
       f.records.message(
@@ -3630,11 +3682,20 @@ test('history pages defer generated topology and scheduling to the quiet refresh
       );
     });
     expect(readJobs()).toBe(2);
+    const marker = () =>
+      f.db.read(
+        (db) =>
+          db.select().from(conversationProjectionGeneration).get()!.position,
+      );
+    const before = marker();
+    expect(scope()).toEqual({ kind: 'catching_up' });
+    expect(marker()).toBe(before);
     await vi.advanceTimersByTimeAsync(251);
+    expect(marker()).toBeGreaterThan(before);
+    expect(scope()).toMatchObject({ kind: 'row', scope: { address } });
     expect(readJobs()).toBe(4);
     await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
     expect(calls).toHaveBeenCalledTimes(4);
-    const address = f.address(id);
     expect(generatedSlots(f, address).summary).toMatchObject({
       state: 'set',
       stale: false,

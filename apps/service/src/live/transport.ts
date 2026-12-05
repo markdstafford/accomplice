@@ -1,3 +1,4 @@
+import { currentConversationHistoryImport } from '@accomplice/conversations';
 import type { FastifyReply } from 'fastify';
 import { routes } from '@accomplice/contract';
 import { readLogHead, type CommittedReader } from '@accomplice/store';
@@ -38,6 +39,8 @@ function sendHeaders(reply: FastifyReply, contentType: string): void {
     'Content-Type': contentType,
   });
 }
+
+export class ViewCatchingUp extends Error {}
 
 export class LiveTransport {
   readonly #listeners = new Set<() => void>();
@@ -104,13 +107,18 @@ export class LiveTransport {
         const check = budget(start, this.workNow);
         const prepared = this.reader.readCommitted((db) => {
           const { databaseId, head } = readLogHead(db);
-          if (!this.providers.isReady(db, new Set([viewId])))
+          const catchingUp =
+            viewId === 'local-all' && currentConversationHistoryImport(db);
+          if (!this.providers.isReady(db, new Set([viewId]))) {
+            if (viewId === 'local-all') throw new ViewCatchingUp();
             throw new UnsafeProjection();
+          }
           const scope = this.providers.read(db, check);
           const items = scope.snapshot(viewId).filter(({ itemRef }) => {
             check();
             return scope.visible(itemRef);
           });
+          if (catchingUp && !items.length) throw new ViewCatchingUp();
           const groups = scope.groups(viewId);
           const snapshot = routes.getViewSnapshot.responses[200].schema.parse({
             viewId,
@@ -118,6 +126,7 @@ export class LiveTransport {
             ...(groups ? { groups } : {}),
             count: items.length,
             marker: encodeMarker(databaseId, head),
+            ...(catchingUp && { catchingUp }),
             ...(this.providers.hasDirectory(viewId)
               ? { directory: scope.directory(viewId) }
               : {}),

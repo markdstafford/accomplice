@@ -45,15 +45,15 @@ export { componentOf } from './identity/grouping.js';
 
 export {
   currentConversationBinding,
+  conversationProjectionHold,
   conversationHistoryPosition,
   conversationMessageAuthor,
   conversationIntroductionPosition,
   currentConversationRow,
   currentConversationMessages,
-  firstCurrentConversationMessage,
+  currentConversationViewLookups,
   currentConversationScopeMember,
   currentConversationScopeMessages,
-  hasCurrentConversationMessage,
   currentConversationMessage,
   currentConversationAddress,
   currentConversationPage,

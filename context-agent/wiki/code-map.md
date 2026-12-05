@@ -284,12 +284,14 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 
 - `packages/properties/src/definitions.ts` owns item and property registration, key encoding, kind
   schemas, view capabilities, and grouping. `evidence.ts` owns provenance schemas, material
-  clocks, access checks, and read sets.
+  clocks, access checks, and read sets. Material lookups reuse a prepared statement per
+  scoped database, not cached evidence; each lookup still reads current data in that scope.
 - `properties.ts` owns guarded effective/computed reads and search in caller-provided snapshots,
   authored and source writes, material reports, one-hop freshness, withdrawal/gain, and atomic
   events and reactions. `storage.ts`
   owns scoped SQLite snapshots, slot replacement, the effective content comparison, indexed
-  dependency lookups, cleanup of unregistered snapshots, and cycle detection.
+  dependency lookups, cleanup of unregistered snapshots, and cycle detection. Its scoped
+  slot-header statements detect absent values without a second lookup for the payload.
 - `computers.ts` binds definitions to durable jobs and supplies the scoped read context and
   three publication guards. `tuning.ts` owns model debounce and maximum wait.
 - `schema/properties.ts` defines the tables discovered by the store migration glob.
@@ -366,6 +368,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   and ephemeral ack handles. database-worker.ts installs the boot hold and
   registers the live and recovery jobs before lease recovery. It owns the
   opt-in Slack fault fixture's temporary triggers.
+  Restart recovery uses the last durable live confirmation as its start anchor;
+  the initial history cutoff is only a fallback before any live confirmation.
 - packages/sources/src/schema/slack-live.ts defines live and catch-up state.
   Migration 0012_slack_live.sql installs the new tables and binds existing
   source material to source and place visibility without changing property
@@ -377,6 +381,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `apps/service/src/sources/live-mapping.test.ts` and `live-retention.test.ts`.
   `source-live*.int.test.ts` drives the emitted worker through access holds,
   paging failures, absence inference, staged promotion, and restart.
+  `model-freshness.test.ts` drives the writer and broker in process: two generated recipes
+  per row, 100 parked jobs per case, and independent Slack and Jobs clocks. An access page
+  held across heartbeat updates must schedule its successor using the latest committed
+  confirmation, not the confirmation captured when the page was requested.
 
 ## Participants
 
@@ -462,6 +470,14 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 
 ## AI configuration and Settings
 
+- `apps/service/src/ai-runtime.ts` owns writer-side pauses, input budgets and
+  `ai.endpoint.probe`. `ai-recover-dead.ts` owns the private versioned audit,
+  conservative upgrade spending gate and bounded AI retention.
+- `packages/ai/src/outcomes.ts` defines the closed diagnostic fields; the adapter
+  transport sanitizes codes and captures stop evidence before the broker crosses IPC.
+- `apps/service/src/live/transport.ts` returns a typed catch-up response for
+  Browse until a safe snapshot exists. Refresh can promote a short ordered prefix
+  during import; the legacy whole-prefix eligibility rebuild is still in `visibility/replay.ts`.
 - `packages/ai/src/tasks.ts` and `defaults.ts` own the task catalog and seed
   parity. `schema.ts` is re-exported under the migration glob; additive
   migration 0006 installs immutable revisions, private credential references,
@@ -483,6 +499,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `ai-jobs.ts` uses queue admission, lease-fenced start and withdrawal handoffs.
   `ai-worker-port.ts` and `ai-broker.ts` keep the credential-bearing network
   call in the Keychain-owning process. `ai-fixture.ts` is test-only composition.
+  `ai-process.int.test.ts` uses it to check shared pauses and probe backoff at
+  1,000 parked keys and streak recovery after five distinct bare 400s. The
+  private fixture clock changes scheduling, not usage timestamps or Slack access.
 - `packages/contract/src/ai/` defines wire schemas; the SDK projects methods
   from the catalog. Credential writes do not automatically retry a lost
   response; replay requires the original action key and re-entered key.
@@ -635,6 +654,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `conversation-http.ts` permit, contract, and SDK select strict decoders for
   legacy and opt-in readers; both keep last-known permitted content during a hold.
   `conversation-clock.ts` advances emitted-worker job timing, not Slack liveness.
+  Live replies by the bound viewer still publish placement in their intake
+  transaction during a history import so the reply check can see them.
 - `packages/conversations/src/generated/recipe.test.ts` tests wire bounds and
   validation. `conversations.test.ts` covers fake-clock coalescing, staleness, access
   and search. `apps/service/src/sources/source-generated.int.test.ts` checks the emitted
@@ -679,7 +700,14 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - Conversations owns the viewer row and its topology. `visibility/read-port.ts` exposes
   last-known readable messages and permission capture. `visibility/replay.ts` records
   merge origins and supplies visible transfers by introduction, never by saved alias.
+  The view port prepares keyed visibility and title lookups once per database
+  scope. Visibility needs a projected row and an authorized non-deleted member;
+  title fallback also requires an available original and selects only its text.
   Origin-only checkpoint hydration does not notify model observers.
+  Topic actions reject with `topic_conflict` while the committed projection lags
+  the ledger. Once current, `projectedConversationScope` resolves the exact
+  address or its latest retirement cohort through indexed, permission-filtered
+  membership without replaying or loading the projection. Detail reads still use replay.
 - `apps/service/src/database-worker.ts` composes one Conversations observer for Lifecycle
   and Attention, supplies the Participants profile, and calls the AI broker. The `asks`
   recipe in `packages/ai/src/tasks.ts` uses the existing `attention` route. Properties

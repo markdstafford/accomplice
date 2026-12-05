@@ -8,6 +8,8 @@ import {
   readUsage,
   readinessReasons,
   recoverAi,
+  sameDestination,
+  snapshot,
   observeCredentialPresence,
   type CredentialPresence,
   tasks,
@@ -36,6 +38,7 @@ import {
 } from '@accomplice/store';
 import type { Jobs } from '@accomplice/jobs';
 import { canonical, errorReply } from './actions.js';
+import type { AiRuntime } from './ai-runtime.js';
 
 export type AiEditRequest = {
   action: ActionIdentity;
@@ -70,6 +73,7 @@ export class AiWriter {
     readonly jobs: Jobs,
     private readonly embeddingsStatus: (db: ReadDatabase) => unknown,
     private readonly readinessChanged?: (tx: DatabaseTransaction) => void,
+    private readonly runtime?: AiRuntime,
   ) {
     database.changeLog.registerKind('ai.readiness.changed', {
       task: tasks,
@@ -224,6 +228,55 @@ export class AiWriter {
               at,
               this.unblock(tx),
             );
+            if (plan.endpoint) {
+              const previous = plan.current.endpoints.find(
+                (row) => row.id === plan.endpoint?.id,
+              );
+              this.runtime?.configurationChanged(
+                tx,
+                plan.endpoint,
+                plan.state.credentials.find(
+                  (row) => row.id === plan.endpoint?.credentialId,
+                ),
+                !!previous && sameDestination(previous, plan.endpoint),
+              );
+            }
+            if (edit.kind === 'credential' && plan.credential)
+              for (const endpoint of plan.state.endpoints)
+                if (endpoint.credentialId === plan.credential.id)
+                  this.runtime?.configurationChanged(
+                    tx,
+                    endpoint,
+                    plan.credential,
+                    !edit.stage,
+                  );
+            if (
+              this.runtime &&
+              (edit.kind === 'route' || plan.revisions.length)
+            ) {
+              const after = snapshot(tx.db);
+              for (const priorRoute of plan.current.routes) {
+                const next = after.routes.find(
+                  (row) => row.task === priorRoute.task,
+                );
+                const before = plan.current.profiles.find(
+                  (row) => row.id === priorRoute.profileId,
+                );
+                const current = after.profiles.find(
+                  (row) => row.id === next?.profileId,
+                );
+                if (
+                  before &&
+                  current &&
+                  before.currentRevisionId !== current.currentRevisionId
+                )
+                  this.runtime.routeChanged(
+                    tx,
+                    priorRoute.task,
+                    before.currentRevisionId,
+                  );
+              }
+            }
             this.readinessChanged?.(tx);
             const created = [
               'createAiCredential',

@@ -16,7 +16,7 @@ import {
 } from '@accomplice/store';
 import {
   readSlackSource,
-  slackAccessOpen,
+  slackModelOpen,
   sourceMessages,
   sourcePlaceAccess,
   sourcePlaces,
@@ -74,7 +74,7 @@ type DispatchGuards = DomainGuards & {
 };
 const heldReason = (sourceId: string) => 'conversation-source-held:' + sourceId;
 const dispatchBlock = (db: ReadDatabase, sourceId: string) =>
-  slackAccessOpen(db, sourceId) ? undefined : heldReason(sourceId);
+  slackModelOpen(db, sourceId) ? undefined : heldReason(sourceId);
 
 export interface GeneratedOptions {
   modelConfigured?(tx: DatabaseTransaction, task: GeneratedTask): boolean;
@@ -177,11 +177,15 @@ export class GeneratedJobs {
       handler: (job, { after }) => {
         const reason = job.read(this.importHold);
         if (reason) return blocked(reason);
+        const waiting = this.db.transaction((tx) => {
+          const binding = installation(tx.db);
+          return !!binding && !this.projectionReady(tx, binding.viewer);
+        });
+        if (waiting) return blocked('conversation-projection');
         job.commitIfCurrent(guards, (tx) => {
           const binding = installation(tx.db);
           if (!binding) return;
           const { viewer, sourceId } = binding;
-          if (!this.projectionReady(tx, viewer)) return;
           this.#source(tx, sourceId);
           const batch = tx.db
             .select({ id: rows.address })
@@ -225,6 +229,8 @@ export class GeneratedJobs {
     revision?: number,
   ) {
     if (this.options.modelConfigured?.(tx, task) === false) return;
+    if (revision !== undefined)
+      this.jobs.wakeChangedModelInput(tx, keys(task, address));
     this.jobs.enqueue(tx, {
       type: type(task),
       key: keys(task, address),
@@ -413,12 +419,34 @@ export class GeneratedJobs {
           sourceId,
           viewer,
         );
-        if (recipe) return { kind: 'captured', binding, recipe } as const;
+        if (recipe) {
+          const item = { itemKind: 'conversation', itemId };
+          if (
+            generatedNames[task].every((name) => {
+              const accepted = this.properties.readValue(tx, item, name);
+              const details =
+                accepted.provenance?.origin === 'model'
+                  ? accepted.provenance.details
+                  : null;
+              return (
+                accepted.state !== 'pending' &&
+                !accepted.stale &&
+                details &&
+                'messagesRead' in details &&
+                'promptVersion' in details &&
+                details.promptVersion === recipe.version &&
+                JSON.stringify(details.messagesRead) ===
+                  JSON.stringify(recipe.messagesRead)
+              );
+            })
+          )
+            return;
+          return { kind: 'captured', binding, recipe } as const;
+        }
       });
     } catch (error) {
       if (!(error instanceof PropertyAccessError)) throw error;
-      // The heartbeat can expire during recipe capture. Keep the original
-      // obligation parked rather than treating that as a permission loss.
+      // An explicit gap is a dispatch hold, not a permission withdrawal.
       const reason = job.read((db) => {
         const live = installation(db);
         return live && dispatchBlock(db, live.sourceId);
@@ -435,6 +463,11 @@ export class GeneratedJobs {
     const { binding, recipe } = capture;
     const seq = job.job.lastTriggerSeq;
     const fence: DispatchGuards = {
+      inputFingerprint: JSON.stringify([
+        recipe.version,
+        recipe.messagesRead,
+        recipe.placeIds,
+      ]),
       dispatchBlock: (db) => dispatchBlock(db, binding.sourceId),
       accessIntact: (db) => {
         const live = installation(db);

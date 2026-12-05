@@ -1,6 +1,15 @@
 import { isAccessible } from './evidence.js';
 import type { ReadDatabase, WriteDatabase } from '@accomplice/store';
-import { and, eq, exists, getTableColumns, ne, or, sql } from 'drizzle-orm';
+import {
+  and,
+  eq,
+  exists,
+  getTableColumns,
+  ne,
+  or,
+  placeholder,
+  sql,
+} from 'drizzle-orm';
 import {
   propertyKey,
   type Definitions,
@@ -181,17 +190,11 @@ function slotData(
   };
 }
 
-// Test support before fetching JSON content. The effective correction can
-// remain visible if it is independently supported.
-export function canReadSlotMaterial(
+function prepareSlotHeader(
   db: ReadDatabase,
-  addr: Address,
-  baseOnly: boolean,
-  ignoreSourceGate: boolean,
-): SlotName | undefined {
-  const { def, item } = addr;
-  const table = def.scope === 'shared' ? sharedValues : personalValues;
-  const row = db
+  table: typeof sharedValues | typeof personalValues,
+) {
+  return db
     .select({
       version: table.valueVersion,
       corrected: sql<number>`${table === personalValues ? sql`${personalValues.userSetAt} IS NOT NULL` : sql`0`}`,
@@ -199,13 +202,42 @@ export function canReadSlotMaterial(
     .from(table)
     .where(
       and(
-        eq(table.itemKind, item.itemKind),
-        eq(table.itemId, item.itemId),
-        eq(table.name, def.name),
+        eq(table.itemKind, placeholder('itemKind')),
+        eq(table.itemId, placeholder('itemId')),
+        eq(table.name, placeholder('name')),
       ),
     )
-    .get();
-  if (!row) return 'base';
+    .prepare();
+}
+const slotHeaders = new WeakMap<
+  ReadDatabase,
+  Partial<Record<Address['def']['scope'], ReturnType<typeof prepareSlotHeader>>>
+>();
+
+// Test support before fetching JSON content. The effective correction can
+// remain visible if it is independently supported.
+export function canReadSlotMaterial(
+  db: ReadDatabase,
+  addr: Address,
+  baseOnly: boolean,
+  ignoreSourceGate: boolean,
+): SlotName | 'missing' | undefined {
+  const { def, item } = addr;
+  let headers = slotHeaders.get(db);
+  if (!headers) {
+    headers = {};
+    slotHeaders.set(db, headers);
+  }
+  const header = (headers[def.scope] ??= prepareSlotHeader(
+    db,
+    def.scope === 'shared' ? sharedValues : personalValues,
+  ));
+  const row = header.get({
+    itemKind: item.itemKind,
+    itemId: item.itemId,
+    name: def.name,
+  });
+  if (!row) return 'missing';
   const slot = !baseOnly && row.corrected ? 'correction' : 'base';
   const support = db
     .select()

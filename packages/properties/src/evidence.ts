@@ -1,5 +1,5 @@
 import type { ReadDatabase, WriteDatabase } from '@accomplice/store';
-import { eq } from 'drizzle-orm';
+import { eq, placeholder } from 'drizzle-orm';
 import { z } from 'zod';
 import { externalRef, externalRefSchema } from './definitions.js';
 import { materialRows, materialSourceGates } from './schema/properties.js';
@@ -96,15 +96,29 @@ export class PropertyAccessError extends Error {
     super('Property access denied');
   }
 }
+function materialLookup(db: ReadDatabase) {
+  return db
+    .select()
+    .from(materialRows)
+    .where(eq(materialRows.materialRef, placeholder('ref')))
+    .prepare();
+}
+// A snapshot checks many property values and often revisits the same material.
+// Reuse the statement within the database scope, never the rows or access results.
+const materialLookups = new WeakMap<
+  ReadDatabase,
+  ReturnType<typeof materialLookup>
+>();
 export function getMaterial(
   db: ReadDatabase,
   ref: string,
 ): Material | undefined {
-  return db
-    .select()
-    .from(materialRows)
-    .where(eq(materialRows.materialRef, ref))
-    .get();
+  let lookup = materialLookups.get(db);
+  if (!lookup) {
+    lookup = materialLookup(db);
+    materialLookups.set(db, lookup);
+  }
+  return lookup.get({ ref });
 }
 export function putMaterial(db: WriteDatabase, row: Material): void {
   db.insert(materialRows)
@@ -140,6 +154,13 @@ export function externalClock(db: ReadDatabase, ref: string): Material {
     }
   );
 }
+export function materialSourceHeld(
+  db: ReadDatabase,
+  sourceId: string,
+): boolean {
+  return materialGate(db, sourceId)?.held ?? false;
+}
+
 export function materialGate(db: ReadDatabase, sourceId: string | null) {
   if (sourceId === null) return;
   return db
@@ -227,7 +248,7 @@ export function isAccessible(
       entry.observedVersion === 0 &&
       entry.accessEpoch === 0
     );
-  const gate = materialGate(db, row.sourceId);
+  const gate = trustedWrite ? undefined : materialGate(db, row.sourceId);
   const parent = visibility(db, row);
   return (
     (trustedWrite ||

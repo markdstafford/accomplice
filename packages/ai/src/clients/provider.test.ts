@@ -138,7 +138,7 @@ test.each(['anthropic-messages', 'openai-compatible'] as const)(
       [302, false, 'unreachable'],
       [429, false, 'unreachable'],
       [502, false, 'unreachable'],
-      [403, true, 'unauthorized'],
+      [403, false, 'unauthorized'],
     ] as const) {
       const transport = vi.fn<typeof fetch>(async () =>
         Response.json(
@@ -453,3 +453,154 @@ test('provider thinking and per-level effort facts override the fallback in both
     }),
   ).toMatchObject({ status: 'invalid', reason: 'invalid-settings' });
 });
+
+test.each([
+  [402, null, 'quota'],
+  [400, 'insufficient_quota', 'quota'],
+  [422, 'billing_hard_limit_reached', 'quota'],
+  [401, null, 'unauthorized'],
+  [429, null, 'rate-limited'],
+  [503, null, 'server-error'],
+  [400, null, 'request-rejected'],
+  [422, 'gateway_unknown-code', 'request-rejected'],
+  [408, null, 'provider-rejected'],
+  [409, null, 'provider-rejected'],
+  [413, null, 'provider-rejected'],
+  [413, 'context_length_exceeded', 'request-rejected'],
+] as const)(
+  'classifies HTTP %s with %s using ordered evidence',
+  async (status, code, failureClass) => {
+    const fetch = vi.fn(async () =>
+      Response.json(
+        {
+          error: {
+            code,
+            message: 'Cannot accept ' + key,
+            type: 'insufficient_quota',
+          },
+        },
+        { status, headers: { 'retry-after': '180' } },
+      ),
+    );
+    const response = languageCall(
+      revision('openai-compatible'),
+      key,
+      'synthetic',
+      jsonSchema,
+      signal,
+      fetch,
+    );
+    await expect(response).rejects.toMatchObject({
+      diagnostics: {
+        httpStatus: status,
+        failureClass,
+        providerErrorCode: code,
+        retryAfterMs: 180_000,
+      },
+    });
+    await expect(response).rejects.not.toThrow(key);
+    expect(fetch).toHaveBeenCalledOnce();
+  },
+);
+
+test.each([
+  'input-fragment',
+  key,
+  'https://private.test/path',
+  'aaaaaaaaaaaaaaaaaaaa123456789012345678',
+  'sk-gateway-secret',
+  'gpt-4.1',
+  'test-endpoint',
+])(
+  'drops a rejected diagnostic candidate without retaining message text',
+  async (code) => {
+    await expect(
+      languageCall(
+        revision('openai-compatible'),
+        key,
+        'Synthetic input-fragment',
+        jsonSchema,
+        signal,
+        async () =>
+          Response.json(
+            { error: { code, message: 'insufficient_quota' } },
+            { status: 422 },
+          ),
+      ),
+    ).rejects.toMatchObject({
+      diagnostics: {
+        failureClass: 'request-rejected',
+        providerErrorCode: null,
+        retryAfterMs: null,
+      },
+    });
+  },
+);
+
+test('classifies Anthropic types and transport errors without a response', async () => {
+  const r = revision('anthropic-messages');
+  await expect(
+    languageCall(r, key, 'Synthetic', jsonSchema, signal, async () =>
+      Response.json(
+        { type: 'error', error: { type: 'rate_limit_error', message: key } },
+        {
+          status: 400,
+          headers: {
+            'retry-after': new Date(Date.now() + 300_000).toUTCString(),
+          },
+        },
+      ),
+    ),
+  ).rejects.toMatchObject({
+    diagnostics: {
+      failureClass: 'rate-limited',
+      providerErrorCode: 'rate_limit_error',
+    },
+  });
+  await expect(
+    languageCall(r, key, 'Synthetic', jsonSchema, signal, async () => {
+      throw new Error('Synthetic network failure ' + key);
+    }),
+  ).rejects.toMatchObject({
+    diagnostics: { failureClass: 'network', httpStatus: null },
+  });
+});
+
+test.each([
+  ['length', null, '', 'truncated'],
+  ['length', 'policy refusal', '', 'refusal'],
+  ['content_filter', null, 'text', 'refusal'],
+  ['stop', null, '  ', 'empty'],
+  ['stop', null, '{"wrong": true}', null],
+] as const)(
+  'keeps %s stop evidence distinct from output length',
+  async (finish_reason, refusal, content, reason) => {
+    const response = await languageCall(
+      revision('openai-compatible'),
+      key,
+      'Synthetic',
+      jsonSchema,
+      signal,
+      async () =>
+        Response.json({
+          choices: [{ finish_reason, message: { content, refusal } }],
+          usage: {
+            prompt_tokens: 8,
+            completion_tokens: 120,
+            completion_tokens_details: { reasoning_tokens: 100 },
+          },
+          reported_cost: { amount_millionths: 23, currency: 'USD' },
+        }),
+    );
+    expect(response).toMatchObject({
+      text: reason === null ? content : null,
+      diagnostics: {
+        invalidOutputReason: reason,
+        effectiveOutputLimit: 120,
+        reasoningOutputTokens: 100,
+      },
+      tokens: { output: 120 },
+      reported: { amount: 23, currency: 'USD' },
+    });
+  },
+);

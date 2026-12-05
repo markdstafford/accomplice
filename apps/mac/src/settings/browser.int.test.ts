@@ -213,7 +213,7 @@ test('in-place AI validation, suggestion selection and skip retain independent f
     await tab(page, 'Endpoints and credentials').click();
     await button(page, 'Anthropic').click();
     for (const succeed of [false, true]) {
-      await button(page, 'Test saved endpoint').click();
+      await button(page, 'Check configuration').click();
       await page.waitForFunction(() => 'finishSave' in window);
       await page.evaluate(
         (success) =>

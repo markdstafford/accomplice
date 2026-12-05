@@ -21,6 +21,7 @@ import {
 } from '@accomplice/contract';
 import {
   currentConversationBinding,
+  conversationProjectionHold,
   currentConversationHistoryImport,
   currentConversationMessage,
   currentConversationPlace,
@@ -575,6 +576,13 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       retry,
       onLeaseExpired: 'reclaim',
       handler: (job, { viewer }) => {
+        const waiting = this.database.transaction(
+          (tx) =>
+            currentConversationBinding(tx.db)?.viewer === viewer &&
+            getRefresh(tx.db, viewer)?.sweeping &&
+            !this.options.prepare(tx, viewer),
+        );
+        if (waiting) return blocked(conversationProjectionHold);
         job.commitIfCurrent(
           {
             accessIntact: (db) =>
@@ -585,12 +593,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
           (tx) => {
             const binding = currentConversationBinding(tx.db);
             const cursor = getRefresh(tx.db, viewer);
-            if (
-              !binding ||
-              !cursor?.sweeping ||
-              !this.options.prepare(tx, viewer)
-            )
-              return;
+            if (!binding || !cursor?.sweeping) return;
             const page = currentConversationPage(
               tx.db,
               binding,
@@ -1714,7 +1717,14 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       !setup &&
       signals.asks !== null &&
       prior?.manifest?.semantic !== recipe
-    )
+    ) {
+      this.jobs.wakeChangedModelInput(
+        tx,
+        jobKey(bulkModel, address),
+        jobKey(model, address),
+      );
+      if (!this.jobs.hasObligation(tx, jobKey(bulkModel, address)))
+        this.jobs.wakeChangedModelInput(tx, jobKey(model, address));
       this.#modelQueue(
         tx,
         address,
@@ -1724,6 +1734,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
           prior.routeGeneration !== routeGeneration ||
           prior.policyVersion !== defaultPolicy.version,
       );
+    }
   }
 
   async #unstructured(job: JobContext, address: string, live: boolean) {
@@ -1813,6 +1824,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       recipeSupport,
     } = current;
     const guards: ModelGuards = {
+      inputFingerprint: fingerprint(defaultPolicy, '', input),
       accessIntact: (db) =>
         currentConversationBinding(db)?.viewer === binding.viewer &&
         currentConversationRow(db, binding, address)?.born === topology &&

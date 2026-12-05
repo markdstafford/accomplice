@@ -228,6 +228,8 @@ export class Embeddings {
         ctx.commitIfCurrent(maintenance, (tx) => {
           if (this.#rebuilds.cleanup(tx, payload.spaceId))
             return continueWith(payload);
+          if (row?.status === 'retired' || row?.status === 'discarded')
+            this.jobs.retireWake(tx, blockedSpace(payload.spaceId));
           this.database.afterCommit(tx, () => this.wake());
           return undefined;
         });
@@ -317,7 +319,9 @@ export class Embeddings {
       // or replay it when a model is usable rather than parking every input.
       // A serving space has no rebuild cursor; keep its normal obligations.
       if (space.status === 'building' && !this.#usable.has(space.id)) continue;
-      this.jobs.enqueue(tx, jobFor(space.id, ref));
+      const job = jobFor(space.id, ref);
+      if (action === 'upsert') this.jobs.wakeChangedModelInput(tx, job.key);
+      this.jobs.enqueue(tx, job);
     }
     return position;
   }
@@ -606,6 +610,9 @@ export class Embeddings {
     const version = (read: CurrentInput) =>
       read.status === 'permitted' ? read.version : null;
     const guards: DomainGuards = {
+      ...(input.status === 'permitted' && {
+        inputFingerprint: String(input.version),
+      }),
       accessIntact,
       notSuperseded: (db) => {
         const destination = revision && spaceMembership(db, revision.id);
@@ -623,6 +630,22 @@ export class Embeddings {
     let result: Float32Array | null = null;
     let dimension = 0;
     if (input.status === 'permitted') {
+      if (
+        ctx.read((db) => {
+          const accepted = this.#storage.get(db, spaceId, payload);
+          return !!accepted && this.#storage.eligible(db, accepted);
+        })
+      ) {
+        ctx.commitIfCurrent(guards, (tx, { stale }) => {
+          if (
+            !stale &&
+            this.#rebuilds.published(tx, spaceId, payload, ctx.job.id)
+          )
+            this.jobs.ensureDue(tx, rebuildFor(spaceId));
+        });
+        this.#refreshReservation();
+        return;
+      }
       if (!revision || !this.#storage.vectorEnabled) {
         this.options.log?.('profile-blocked');
         return blocked(blockedSpace(spaceId));

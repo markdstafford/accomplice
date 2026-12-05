@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { and, eq, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
@@ -43,9 +43,13 @@ const reconcileReady = '@reconcile-ready';
 const cleared = {
   currentAttemptId: null,
   leaseExpiresAt: null,
+  claimWakeSeq: null,
   blockedReason: null,
 };
 export const due = (row: Row): number => Math.max(row.runAfter, row.notBefore);
+export const modelInputKey = (key: string) =>
+  createHash('sha256').update(key).digest('base64url');
+export const modelInputWait = (id: string) => 'ai-failed-input:' + id;
 
 export class Queue {
   readonly #types = new Map<string, JobType>();
@@ -121,6 +125,10 @@ export class Queue {
     return type;
   }
 
+  registeredTypes(): Iterable<string> {
+    return this.#types.keys();
+  }
+
   #parse(type: JobType, input: unknown): unknown {
     z.json().parse(input);
     const value = type.payload.parse(input);
@@ -157,6 +165,21 @@ export class Queue {
     const parsed = this.#parse(definition, JSON.parse(row.payload));
     this.#validateKey(definition, row.key, parsed);
     return parsed;
+  }
+
+  historicalType(row: Pick<Row, 'type' | 'key' | 'payload'>) {
+    const definition = this.#types.get(row.type);
+    if (!definition) return 'unknown-type';
+    try {
+      this.#validateKey(
+        definition,
+        row.key,
+        this.#parse(definition, JSON.parse(row.payload)),
+      );
+      return 'known';
+    } catch {
+      return 'invalid-payload';
+    }
   }
 
   registerRecovery(fn: Recovery): void {
@@ -274,7 +297,20 @@ export class Queue {
       key,
       this.#parse(definition, JSON.parse(payload)),
     );
-    const existing = this.#waitingHandler(tx, key);
+    let existing = this.#waitingHandler(tx, key);
+    if (input.wakeOnInputChange) {
+      const current =
+        existing ??
+        tx.db
+          .select()
+          .from(jobRows)
+          .where(and(eq(jobRows.key, key), sql`${jobRows.state} = 'running'`))
+          .get();
+      if (current?.type === type && current.payload !== payload) {
+        this.wakeChangedModelInput(tx, key);
+        existing = this.#waitingHandler(tx, key);
+      }
+    }
     if (
       (existing && existing.type !== type) ||
       // Only arbitrary policies can collide with another running or blocked type.
@@ -512,9 +548,23 @@ export class Queue {
       .get()?.state;
   }
 
-  unblock(tx: DatabaseTransaction, reason: string, delayMs = 0): void {
+  unblock(
+    tx: DatabaseTransaction,
+    reason: string,
+    delayMs = 0,
+    retired = false,
+    reselect = false,
+  ): void {
     this.database.requireTransaction(tx);
     if (!opaque.test(reason)) throw new TypeError('Invalid block reason');
+    if (
+      tx.db
+        .select({ retired: jobWakeRows.retired })
+        .from(jobWakeRows)
+        .where(eq(jobWakeRows.reason, reason))
+        .get()?.retired
+    )
+      return;
     const now = this.now();
     const readyAt = now + delayMs;
     if (
@@ -531,10 +581,10 @@ export class Queue {
     );
     tx.db
       .insert(jobWakeRows)
-      .values({ reason, seq: previous + 1, readyAt })
+      .values({ reason, seq: previous + 1, readyAt, retired })
       .onConflictDoUpdate({
         target: jobWakeRows.reason,
-        set: { seq: previous + 1, readyAt },
+        set: { seq: previous + 1, readyAt, retired },
       })
       .run();
     const rows = tx.db
@@ -548,7 +598,11 @@ export class Queue {
       )
       .orderBy(jobRows.id)
       .all();
-    for (const row of rows)
+    for (const row of rows) {
+      if (reselect) {
+        row.lastTriggerSeq = this.#sequence(tx);
+        this.#update(tx, row.id, { lastTriggerSeq: row.lastTriggerSeq }, now);
+      }
       this.#requeue(
         tx,
         row,
@@ -558,6 +612,54 @@ export class Queue {
         row.attempts,
         row.lastError,
       );
+    }
+  }
+
+  pruneRetiredWakes(tx: DatabaseTransaction, limit: number): boolean {
+    this.database.requireTransaction(tx);
+    // A running lease created before this migration has no persisted
+    // watermark. Treat it as zero until recovery fences that claim.
+    const minimum = tx.db
+      .select({ seq: jobRows.claimWakeSeq })
+      .from(jobRows)
+      .where(sql`${jobRows.state} = 'running'`)
+      .orderBy(jobRows.claimWakeSeq)
+      .limit(1)
+      .get();
+    const watermark = minimum ? (minimum.seq ?? 0) : this.#unblockSequence(tx);
+    const keys = tx.db
+      .select({ reason: jobWakeRows.reason })
+      .from(jobWakeRows)
+      .where(
+        sql`${jobWakeRows.retired} = 1 AND ${jobWakeRows.seq} <= ${watermark}
+        AND NOT EXISTS (SELECT 1 FROM ${jobRows}
+          WHERE ${jobRows.state} = 'blocked'
+          AND ${jobRows.blockedReason} = ${jobWakeRows.reason})`,
+      )
+      .orderBy(jobWakeRows.seq)
+      .limit(limit);
+    return (
+      tx.db
+        .delete(jobWakeRows)
+        .where(sql`${jobWakeRows.reason} IN (${keys})`)
+        .run().changes === limit
+    );
+  }
+
+  wakeChangedModelInput(
+    tx: DatabaseTransaction,
+    key: string,
+    canonicalKey = key,
+  ) {
+    const reason = modelInputWait(modelInputKey(canonicalKey));
+    const waiting = this.#waitingHandler(tx, key);
+    const running = tx.db
+      .select({ id: jobRows.id })
+      .from(jobRows)
+      .where(and(eq(jobRows.key, key), sql`${jobRows.state} = 'running'`))
+      .get();
+    if (waiting?.blockedReason === reason || running)
+      this.unblock(tx, reason, 0, false, true);
   }
 
   recover(): void {
@@ -686,17 +788,19 @@ export class Queue {
       const currentAttemptId = randomUUID();
       const leaseExpiresAt = now + this.tuning.leaseMs;
       const attempts = row.attempts + (row.executionMode === 'handler' ? 1 : 0);
+      const unblockSeq = this.#unblockSequence(tx);
       const values = {
         ...cleared,
         state: 'running' as const,
         currentAttemptId,
         leaseExpiresAt,
+        claimWakeSeq: unblockSeq,
         attempts,
       };
       const claim = {
         ...row,
         ...values,
-        unblockSeq: this.#unblockSequence(tx),
+        unblockSeq,
       };
       this.#update(tx, id, values, now);
       tx.db

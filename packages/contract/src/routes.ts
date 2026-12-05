@@ -374,7 +374,7 @@ export const routes = {
     operationId: 'listAiProfiles',
     method: 'GET',
     path: '/v1/ai/profiles',
-    responses: { 200: json(ai.aiItems(ai.aiProfile)) },
+    responses: { 200: json(ai.aiItems(ai.aiProfileRead)) },
   }),
   createAiProfile: endpoint({
     operationId: 'createAiProfile',

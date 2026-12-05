@@ -19,7 +19,11 @@ import {
   type Target,
 } from './config.js';
 import { tasks } from './tasks.js';
-import { failureClasses, invalidOutputReasons } from './outcomes.js';
+import {
+  failureClasses,
+  invalidOutputReasons,
+  runtimeFailureClasses,
+} from './outcomes.js';
 
 const kinds = ['language', 'embedding'] as const;
 export const spaceStatuses = [
@@ -143,6 +147,7 @@ export const aiProfileRevisions = sqliteTable(
     unique().on(t.profileId, t.revisionNumber),
     unique().on(t.profileId, t.id),
     index('ai_revision_endpoint').on(t.endpointId),
+    index('ai_revision_model').on(t.model, t.createdAtMs, t.id),
     check('ai_revision_number', sql`${t.revisionNumber} >= 1`),
     check('ai_revision_target_json', validJson(t.target)),
     check('ai_revision_settings_json', validJson(t.settings)),
@@ -330,7 +335,7 @@ export const aiEndpointRuntime = sqliteTable(
     credentialVersion: integer('credential_version'),
     generation: integer().notNull(),
     state: text({ enum: ['ready', 'paused', 'checking'] }).notNull(),
-    failureClass: text('failure_class', { enum: failureClasses }),
+    failureClass: text('failure_class', { enum: runtimeFailureClasses }),
     httpStatus: integer('http_status'),
     providerErrorCode: text('provider_error_code'),
     sinceMs: integer('since_ms'),
@@ -351,7 +356,10 @@ export const aiEndpointRuntime = sqliteTable(
       'ai_runtime_state',
       enumCheck(t.state, ['ready', 'paused', 'checking']),
     ),
-    check('ai_runtime_failure', enumCheck(t.failureClass, failureClasses)),
+    check(
+      'ai_runtime_failure',
+      enumCheck(t.failureClass, runtimeFailureClasses),
+    ),
     check('ai_runtime_task', enumCheck(t.task, tasks)),
     check('ai_runtime_operation', enumCheck(t.operation, operations)),
   ],
@@ -362,6 +370,59 @@ const stopReasons = [
   'request-rejected',
   'budget-held',
 ] as const;
+const ambiguityStates = ['waiting', 'allowed', 'spent', 'terminal'] as const;
+
+export const aiCallIntents = sqliteTable(
+  'ai_call_intents',
+  {
+    callId: text('call_id').primaryKey(),
+    endpointId: text('endpoint_id').notNull(),
+    endpointVersion: integer('endpoint_version').notNull(),
+    credentialVersion: integer('credential_version'),
+    binding: text().notNull(),
+    generation: integer().notNull(),
+    revisionId: text('revision_id').notNull(),
+    task: text({ enum: tasks }).notNull(),
+    operation: text({ enum: operations }).notNull(),
+    basisId: text('basis_id'),
+    deadlineMs: integer('deadline_ms').notNull(),
+    recheckAtMs: integer('recheck_at_ms'),
+    headroomWait: integer('headroom_wait', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+  },
+  (t) => [
+    index('ai_call_deadline').on(t.deadlineMs, t.callId),
+    index('ai_call_basis').on(t.basisId, t.deadlineMs, t.callId),
+    index('ai_call_binding_deadline').on(
+      t.binding,
+      t.operation,
+      t.deadlineMs,
+      t.callId,
+    ),
+    index('ai_call_endpoint_recheck')
+      .on(t.endpointId, t.recheckAtMs)
+      .where(sql`${t.recheckAtMs} IS NOT NULL`),
+    check('ai_call_task', enumCheck(t.task, tasks)),
+    check('ai_call_operation', enumCheck(t.operation, operations)),
+  ],
+);
+
+export const aiLegacyHolds = sqliteTable(
+  'ai_legacy_holds',
+  {
+    logicalKey: text('logical_key').notNull(),
+    jobKey: text('job_key').notNull(),
+    jobId: integer('job_id').notNull(),
+    task: text({ enum: tasks }).notNull(),
+    revisionId: text('revision_id').notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.revisionId, t.task, t.logicalKey, t.jobKey] }),
+    index('ai_legacy_hold_job_revision').on(t.jobKey, t.revisionId),
+    check('ai_legacy_hold_task', enumCheck(t.task, tasks)),
+  ],
+);
 export const aiInputBudgets = sqliteTable(
   'ai_input_budgets',
   {
@@ -375,17 +436,40 @@ export const aiInputBudgets = sqliteTable(
     stop: text({ enum: stopReasons }),
     recoveryBinding: text('recovery_binding'),
     recoveryGeneration: integer('recovery_generation'),
+    ambiguousFailures: integer('ambiguous_failures').notNull().default(0),
+    ambiguity: text({ enum: ambiguityStates }),
+    ambiguityBinding: text('ambiguity_binding'),
+    ambiguityOperation: text('ambiguity_operation', { enum: operations }),
+    ambiguityAfter: integer('ambiguity_after'),
   },
   (t) => [
     check('ai_input_task', enumCheck(t.task, tasks)),
     check('ai_input_stop', enumCheck(t.stop, stopReasons)),
     check(
       'ai_input_reservations',
-      sql`typeof(${t.reservations}) = 'integer' AND ${t.reservations} BETWEEN 0 AND 2`,
+      sql`typeof(${t.reservations}) = 'integer' AND ${t.reservations} BETWEEN 0 AND 3`,
+    ),
+    check('ai_input_ambiguity', enumCheck(t.ambiguity, ambiguityStates)),
+    check(
+      'ai_input_ambiguity_operation',
+      enumCheck(t.ambiguityOperation, operations),
     ),
     index('ai_input_logical_key').on(t.logicalKey),
     index('ai_input_revision').on(t.revisionId),
     index('ai_input_space').on(t.spaceId),
     index('ai_input_recovery_binding').on(t.recoveryBinding),
+    index('ai_input_ambiguity_wait').on(
+      t.ambiguityBinding,
+      t.ambiguityOperation,
+      t.ambiguity,
+      t.ambiguityAfter,
+      t.id,
+    ),
+    index('ai_input_ambiguity_counts').on(
+      t.revisionId,
+      t.task,
+      t.ambiguity,
+      t.logicalKey,
+    ),
   ],
 );

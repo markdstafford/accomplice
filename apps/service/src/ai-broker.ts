@@ -86,8 +86,19 @@ export function broker(
     if (begun.status === 'inspect')
       throw new Error('Unexpected dispatch reply');
     if (begun.status !== 'dispatch') return begun;
+    if (signal.aborted)
+      return {
+        status: 'failure',
+        finishedAtMs: Date.now(),
+        diagnostics: {
+          failureClass: 'network',
+          httpStatus: null,
+          providerErrorCode: null,
+          retryAfterMs: null,
+          noSend: 'cancelled-before-send',
+        },
+      };
     try {
-      signal.throwIfAborted();
       if (inference.kind === 'language') {
         const { outputLimit } = inference;
         const settings = revision.settings;
@@ -157,8 +168,8 @@ export function broker(
           }),
       };
     } catch (error) {
-      if (signal.aborted) return { status: 'stopped' };
       const failure = error instanceof ProviderFailure ? error : undefined;
+      if (signal.aborted && !failure?.diagnostics) return { status: 'stopped' };
       return {
         status: 'failure',
         finishedAtMs: Date.now(),

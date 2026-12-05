@@ -94,7 +94,10 @@ process.once('message', async (input) => {
       ...(participants ? { syntheticParticipantDirectory: true } : {}),
     },
     () => process.exit(1),
-    undefined,
+    (event) => {
+      if (hold && event.writerTurn)
+        process.send({ kind: 'writer-turn', event });
+    },
     undefined,
     async (request, slot, signal) => {
       const result = await read(request, slot, signal);

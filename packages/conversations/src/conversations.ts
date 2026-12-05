@@ -80,6 +80,9 @@ import {
   conversationProjectionHold,
   currentConversationMessages,
   currentConversationRow,
+  currentConversationAddress,
+  projectedRetirementDestinations,
+  projectedScopeLookup,
   projectedConversationScope,
 } from './visibility/read-port.js';
 
@@ -842,8 +845,61 @@ export class Conversations {
     lifecycle = false,
     asks = false,
   ) {
-    const rows = this.#current(tx, viewer);
-    const found = destinations(tx.db, address, viewer, rows);
+    const binding = this.#generated && currentConversationBinding(tx.db);
+    if (this.#generated && !binding) return { kind: 'not_found' } as const;
+    let found: Row[];
+    let addressOf: (messageId: string) => string | undefined;
+    if (binding) {
+      if (binding.viewer !== viewer) return { kind: 'not_found' } as const;
+      const scope = projectedScopeLookup(tx.db, binding);
+      const admitted = new Map<string, Row | undefined>();
+      const readRow = (address: string) => {
+        if (!admitted.has(address)) {
+          const placement = currentConversationRow(tx.db, binding, address);
+          const current = placement && scope(address);
+          let row: Row | undefined;
+          if (
+            placement &&
+            current &&
+            placement.explanations.every((bundle) =>
+              bundle.every(
+                (proof) =>
+                  !!captureProof(tx, this.properties, viewer, proof, true),
+              ),
+            )
+          ) {
+            row = {
+              id: address,
+              born: placement.born,
+              members: [...current.messageIds],
+              explanations: placement.explanations,
+            };
+          }
+          admitted.set(address, row);
+        }
+        return admitted.get(address);
+      };
+      const exact = readRow(address);
+      if (!exact && currentConversationRow(tx.db, binding, address))
+        return { kind: 'not_found' } as const;
+      found = exact
+        ? [exact]
+        : projectedRetirementDestinations(tx.db, binding, address).flatMap(
+            ({ address }) => readRow(address) ?? [],
+          );
+      addressOf = (messageId) => {
+        const current = currentConversationAddress(tx.db, binding, messageId);
+        if (current && readRow(current)?.members.includes(messageId))
+          return current;
+      };
+    } else {
+      const rows = this.#current(tx, viewer);
+      found = destinations(tx.db, address, viewer, rows);
+      const membership = new Map(
+        rows.flatMap((row) => row.members.map((id) => [id, row.id] as const)),
+      );
+      addressOf = (messageId) => membership.get(messageId);
+    }
     if (!found.length) return { kind: 'not_found' } as const;
     if (found.length > 1) {
       const choices = found
@@ -857,7 +913,7 @@ export class Conversations {
     const row = found[0]!;
     const messages = this.#messages(tx, row);
     const properties = this.#publishRules(tx, row, messages, viewer);
-    const links = visibleLinks(tx, row, rows, viewer, this.properties);
+    const links = visibleLinks(tx, row, addressOf, viewer, this.properties);
     const mergeExplanations = row.explanations.map((bundle) => ({
       support: bundle.flatMap((input) => {
         const captured = captureProof(tx, this.properties, viewer, input, true);
@@ -1016,9 +1072,11 @@ export class Conversations {
     if (this.#generated) {
       const binding = currentConversationBinding(tx.db);
       if (binding?.viewer !== viewer) return { kind: 'not_found' } as const;
-      if (this.prepareActionScope(tx, viewer))
+      // Reads can use the last covering placement. The caller still proves
+      // the row's current permission and support before publishing it.
+      if (intent === 'read' || this.prepareActionScope(tx, viewer))
         return projectedConversationScope(tx.db, binding, address);
-      if (intent === 'action') return { kind: 'catching_up' } as const;
+      return { kind: 'catching_up' } as const;
     }
     const rows = this.#current(tx, viewer);
     const found = destinations(tx.db, address, viewer, rows);

@@ -11,12 +11,13 @@ export * from './readiness.js';
 export * from './embedding-space.js';
 export * from './provider.js';
 export * from './outcomes.js';
-export * from './outcomes.js';
 export * from './usage.js';
 export type { Charge, Tokens } from './rates.js';
 export * from './resolution.js';
 export {
   aiProfileRevisions,
+  aiCallIntents,
+  aiLegacyHolds,
   aiEndpointRuntime,
   aiInputBudgets,
   type BasisReference,

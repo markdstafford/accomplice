@@ -23,6 +23,61 @@ function sse(source: {
   });
 }
 
+test('replacement view catch-up does not enter the transport reconnect loop', async () => {
+  vi.useFakeTimers();
+  try {
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        sse({
+          start(c) {
+            c.enqueue(
+              encode({
+                type: 'snapshot-required',
+                position: 42,
+                reason: 'too-old',
+              }),
+            );
+          },
+        }),
+      )
+      .mockResolvedValueOnce(error('view_catching_up', 409))
+      .mockResolvedValueOnce(error('view_catching_up', 409))
+      .mockResolvedValueOnce(json(snapshot))
+      .mockResolvedValueOnce(
+        sse({
+          start(c) {
+            c.enqueue(encode(caught));
+          },
+        }),
+      );
+    const states: string[] = [];
+    const client = createClient({ baseUrl: base, secret: 'synthetic', fetch });
+    const handle = client.openViewStream({
+      views: ['fixture'],
+      marker: start,
+      onEvent() {},
+      onState(state) {
+        states.push(state.status);
+      },
+    });
+    try {
+      await vi.advanceTimersByTimeAsync(350);
+      expect(handle.marker).toBeUndefined();
+      expect(states.slice(-2)).toEqual(['catching-up', 'catching-up']);
+      await vi.advanceTimersByTimeAsync(250);
+      expect(states.at(-1)).toBe('live');
+      expect(handle.marker).toBe(end);
+      expect(fetch).toHaveBeenCalledTimes(5);
+    } finally {
+      handle.close();
+      await handle.completion;
+    }
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('REST retries ambiguous failures with one identity and content, validates replies and reports known errors', async () => {
   vi.useFakeTimers();
   try {

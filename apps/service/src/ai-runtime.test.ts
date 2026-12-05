@@ -1,18 +1,26 @@
 import {
   aiEndpointRuntime,
+  aiCallIntents,
   aiInputBudgets,
   dispatchTarget,
   resolveTask,
+  finishCall,
+  readConfiguration,
+  startCall,
   type FailureClass,
   type FailureDiagnostics,
 } from '@accomplice/ai';
-import { Jobs } from '@accomplice/jobs';
+import { Jobs, type WorkerClock } from '@accomplice/jobs';
 import { ApplicationDatabase } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
-import { describe, expect, test } from 'vitest';
+import { describe, expect, test, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 import { z } from 'zod';
 import { installGroupingRoute } from './grouping.test-support.js';
-import { AiRuntime, callBasis } from './ai-runtime.js';
+import { AiRuntime, callBasis, terminalBudget } from './ai-runtime.js';
+import { AiSettlements } from './ai-settlements.js';
 import type { CallRequest } from './ai-jobs.js';
 import { pruneAiState } from './ai-recover-dead.js';
 
@@ -27,17 +35,17 @@ const failure = (
   retryAfterMs,
 });
 
-function fixture() {
-  const db = new ApplicationDatabase(':memory:');
+function fixture(file = ':memory:', clock?: WorkerClock) {
+  const db = new ApplicationDatabase(file);
   db.migrate();
   db.transaction((tx) => installGroupingRoute(tx));
   const revision = db.read((r) => resolveTask(r, 'grouping-judge').revision);
   if (!revision) throw new Error('Missing fixture revision');
   const target = db.read((r) => dispatchTarget(r, revision));
   if (target.kind !== 'remote') throw new Error('Missing fixture target');
-  const jobs = new Jobs(db);
+  const jobs = new Jobs(db, clock ? { clock } : {});
   const runtime = () => {
-    const driver = new AiRuntime(jobs);
+    const driver = new AiRuntime(jobs, clock?.now);
     driver.register(async () => {});
     return driver;
   };
@@ -127,6 +135,280 @@ function fixture() {
 }
 
 describe('writer-owned model spending', () => {
+  test.each([false, true])(
+    'a restarted settlement expires without inference or reading a late result (obsolete = %s)',
+    async (obsolete) => {
+      const dir = mkdtempSync(join(tmpdir(), 'settlements-'));
+      const file = join(dir, 'test.db');
+      let now = Date.now();
+      const clock: WorkerClock = {
+        now: () => now,
+        timer(ms, run) {
+          const id = setTimeout(run, ms);
+          return () => clearTimeout(id);
+        },
+      };
+      const f = fixture(file, clock);
+      const calls = new AiSettlements(f.db, f.jobs, f.driver, clock.now);
+      calls.register();
+      const request = f.request(1);
+      const admission = f.db.transaction((tx) => {
+        const value = f.driver.reserve(tx, request, f.target);
+        startCall(
+          tx.db,
+          {
+            id: request.id,
+            attemptId: request.job.attemptId,
+            attemptKind: 'probe',
+            jobId: null,
+            task: request.task,
+            revision: f.revision,
+          },
+          now,
+        );
+        calls.begin(tx, request, value);
+        if (obsolete)
+          tx.db.run(
+            sql`UPDATE ai_endpoints SET version = version + 1 WHERE id = ${f.target.endpoint.id}`,
+          );
+        return value;
+      });
+      f.db.close();
+      const db = new ApplicationDatabase(file);
+      const jobs = new Jobs(db, { clock });
+      const inference = vi.fn();
+      const driver = new AiRuntime(jobs, clock.now);
+      driver.register(inference);
+      const resumed = new AiSettlements(db, jobs, driver, clock.now);
+      resumed.register();
+      try {
+        expect(
+          db.read((reader) => resumed.block(reader, admission.binding)),
+        ).toMatch(/^ai-settlement-unconfirmed:/);
+        now += 65_000;
+        jobs.start();
+        await vi.waitFor(() =>
+          expect(
+            db.read((reader) => reader.select().from(aiCallIntents).all()),
+          ).toEqual([]),
+        );
+        expect(
+          db.read((reader) =>
+            reader.get(
+              sql`SELECT outcome FROM ai_usage WHERE id = ${request.id}`,
+            ),
+          ),
+        ).toEqual({ outcome: 'indeterminate' });
+        expect(
+          db.read((reader) => reader.select().from(aiInputBudgets).get()),
+        ).toMatchObject({ reservations: 1, ambiguousFailures: 1 });
+        const runtime = db.read((reader) =>
+          reader.select().from(aiEndpointRuntime).get(),
+        );
+        if (obsolete) expect(runtime).toBeUndefined();
+        else
+          expect(runtime).toMatchObject({
+            state: 'paused',
+            failureClass: 'settlement-unconfirmed',
+          });
+        const late = vi.fn();
+        expect(
+          await resumed.settle(
+            request.id,
+            admission,
+            new AbortController().signal,
+            late,
+          ),
+        ).toBe(false);
+        expect(late).not.toHaveBeenCalled();
+        expect(inference).not.toHaveBeenCalled();
+      } finally {
+        await jobs.stop();
+        db.close();
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+  test('two unsent periods do not spend either reservation', () => {
+    const f = fixture();
+    try {
+      const req = f.request(1);
+      for (const noSend of ['dns', 'connect-refused'] as const) {
+        f.settle(f.admit(req), req, 100, {
+          usable: false,
+          failure: {
+            failureClass: 'network',
+            httpStatus: null,
+            providerErrorCode: null,
+            retryAfterMs: null,
+            noSend,
+          },
+        });
+        expect(f.budgets()).toEqual([]);
+        f.probe(true, f.health()!.nextCheckAtMs!);
+        expect(
+          f.db.read((db) => f.driver.block(db, f.target, req.basis)),
+        ).toBeUndefined();
+      }
+    } finally {
+      f.db.close();
+    }
+  });
+
+  test('a matching probe releases only one extra attempt on an exact ambiguous basis', async () => {
+    const f = fixture();
+    try {
+      const req = f.request(1);
+      const bad = failure('server-error', 503);
+      f.settle(f.admit(req), req, 100, { usable: false, failure: bad });
+      f.probe(true, f.health()!.nextCheckAtMs!);
+      const held = f.settle(f.admit(req), req, 20_000, {
+        usable: false,
+        failure: bad,
+      });
+      expect(held.reason).toBe('ai-ambiguous-input:' + req.basis!.id);
+      expect(f.budgets()).toMatchObject([
+        { ambiguity: 'waiting', reservations: 2 },
+      ]);
+      expect(
+        f.db.read((db) => readConfiguration(db, { kind: 'routes' })),
+      ).toMatchObject({
+        items: expect.arrayContaining([
+          expect.objectContaining({
+            task: req.task,
+            ambiguousInputs: { waiting: 1, stopped: 0 },
+          }),
+        ]),
+      });
+      f.probe(true, f.health()!.nextCheckAtMs!);
+      f.jobs.start();
+      await vi.waitFor(() =>
+        expect(f.budgets()).toMatchObject([
+          { ambiguity: 'allowed', reservations: 2 },
+        ]),
+      );
+      expect(
+        f.db.read((db) => f.driver.block(db, f.target, req.basis)),
+      ).toBeUndefined();
+      const third = f.admit(req);
+      expect(third.recoveryAllowance).toBe(true);
+      expect(
+        f.settle(third, req, 100_000, { usable: false, failure: bad }).reason,
+      ).toBe(terminalBudget);
+      expect(f.budgets()).toMatchObject([
+        { ambiguity: 'terminal', reservations: 3 },
+      ]);
+      expect(
+        f.db.read((db) => readConfiguration(db, { kind: 'readiness' })),
+      ).toMatchObject({
+        items: expect.arrayContaining([
+          expect.objectContaining({
+            task: req.task,
+            ambiguousInputs: { waiting: 0, stopped: 1 },
+          }),
+        ]),
+      });
+      f.probe(true, f.health()!.nextCheckAtMs!);
+      expect(f.db.read((db) => f.driver.block(db, f.target, req.basis))).toBe(
+        terminalBudget,
+      );
+    } finally {
+      await f.jobs.stop();
+      f.db.close();
+    }
+  });
+
+  test('settlement recheck rolls back usage and wakes together without a second admission', async () => {
+    const f = fixture();
+    try {
+      const settlements = new AiSettlements(f.db, f.jobs, f.driver, Date.now);
+      settlements.register();
+      const request = f.request(1);
+      const call = {
+        id: request.id,
+        attemptId: request.job.attemptId,
+        attemptKind: 'probe' as const,
+        jobId: null,
+        task: request.task,
+        revision: f.revision,
+      };
+      const admission = f.db.transaction((tx) => {
+        const value = f.driver.reserve(tx, request, f.target);
+        startCall(tx.db, call, 1);
+        settlements.begin(tx, request, value);
+        return value;
+      });
+      const reason = f.db.transaction((tx) => {
+        const [owner] = settlements.headroomOwners(
+          tx.db,
+          admission.binding,
+          'language',
+        );
+        return settlements.park(tx, owner!);
+      });
+      f.park(101, reason);
+      f.park(102, 'ai-call-in-flight:unrelated');
+      const retire = f.jobs.retireWake.bind(f.jobs);
+      vi.spyOn(f.jobs, 'retireWake').mockImplementationOnce((tx, reason) => {
+        retire(tx, reason);
+        throw new Error('Synthetic rollback after writing wake');
+      });
+      const write = vi.fn(() => {});
+      const result = settlements.settle(
+        request.id,
+        admission,
+        new AbortController().signal,
+        (tx) => {
+          write();
+          finishCall(tx.db, call, 2, 'success');
+        },
+      );
+      expect(f.states()).toEqual([
+        { id: 101, state: 'blocked' },
+        { id: 102, state: 'blocked' },
+      ]);
+      expect(
+        f.db.read((db) => readConfiguration(db, { kind: 'endpoints' })),
+      ).toMatchObject({
+        items: expect.arrayContaining([
+          expect.objectContaining({
+            id: f.target.endpoint.id,
+            runtime: {
+              state: 'paused',
+              failureClass: 'settlement-unconfirmed',
+              sinceMs: expect.any(Number),
+              nextCheckAtMs: expect.any(Number),
+            },
+          }),
+        ]),
+      });
+      expect(await result).toBe(true);
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(f.db.read((db) => db.select().from(aiCallIntents).all())).toEqual(
+        [],
+      );
+      expect(
+        f.db.read((db) =>
+          db.get(sql`SELECT outcome FROM ai_usage WHERE id = ${request.id}`),
+        ),
+      ).toEqual({ outcome: 'success' });
+      expect(f.states()).toEqual([
+        { id: 101, state: 'pending' },
+        { id: 102, state: 'blocked' },
+      ]);
+      expect(
+        await settlements.settle(
+          request.id,
+          admission,
+          new AbortController().signal,
+          write,
+        ),
+      ).toBe(false);
+      expect(write).toHaveBeenCalledTimes(2);
+    } finally {
+      f.db.close();
+    }
+  });
   test('settles usage dependencies against the first pause and retains the floor across failures and flap', () => {
     const f = fixture();
     try {
@@ -289,27 +571,42 @@ describe('writer-owned model spending', () => {
     }
   });
 
-  test('a route change releases work held only by uncertain legacy spend', () => {
+  test('a material route change releases only matching known legacy holds', async () => {
     const f = fixture();
     try {
-      const stopped = f.request(1);
-      f.settle(f.admit(stopped), stopped, 10, {
-        usable: false,
-        invalid: 'truncated',
+      f.park(101, 'ai-failed-input:legacy-matching');
+      f.park(102, 'ai-failed-input:legacy-other-task');
+      f.park(103, 'unrelated-dependency');
+      f.jobs.defineJobType({
+        type: 'fixture.model',
+        payload: z.strictObject({}),
+        handler: () => {},
+        onLeaseExpired: 'reclaim',
+        retry: { kind: 'safe', maxAttempts: 4, baseDelayMs: 100 },
+        priorityClass: 'background',
+        debounceMs: 0,
+        maxWaitMs: 0,
       });
-      f.park(101, 'ai-failed-input:legacy-without-budget');
-      f.park(102, 'ai-failed-input:' + stopped.basis!.logicalKey);
-      f.park(103, 'ai-endpoint-paused:unrelated');
-      // Another task's route changed: budget-backed stops stay parked.
-      f.db.transaction((tx) =>
-        f.driver.routeChanged(tx, 'embedding', 'other:1'),
-      );
-      expect(f.states()).toEqual([
-        { id: 101, state: 'pending' },
+      f.db.transaction((tx) => {
+        tx.db
+          .run(sql`INSERT INTO ai_legacy_holds (logical_key, job_key, job_id, task, revision_id)
+          VALUES ('legacy-matching', 'fixture.model:101', 1, 'grouping-judge', ${f.revision.id}),
+                 ('legacy-other-task', 'fixture.model:102', 2, 'attention', ${f.revision.id})`);
+        f.driver.routeChanged(tx, 'grouping-judge', f.revision.id);
+        expect(f.states().every(({ state }) => state === 'blocked')).toBe(true);
+        tx.db.run(
+          sql`UPDATE ai_routes SET profile_id = 'stronger' WHERE task = 'grouping-judge'`,
+        );
+        f.driver.routeChanged(tx, 'grouping-judge', f.revision.id);
+      });
+      f.jobs.start();
+      await vi.waitFor(() => expect(f.states()[0]?.state).not.toBe('blocked'));
+      expect(f.states().slice(1)).toEqual([
         { id: 102, state: 'blocked' },
         { id: 103, state: 'blocked' },
       ]);
     } finally {
+      await f.jobs.stop();
       f.db.close();
     }
   });

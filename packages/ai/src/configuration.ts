@@ -1,4 +1,13 @@
-import { eq, desc, and, lt, sql, count } from 'drizzle-orm';
+import {
+  eq,
+  desc,
+  and,
+  lt,
+  sql,
+  count,
+  countDistinct,
+  inArray,
+} from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import {
   ConfigError,
@@ -24,6 +33,9 @@ import {
   aiRoutes,
   aiTargetChecks,
   aiUsage,
+  aiCallIntents,
+  aiInputBudgets,
+  aiLegacyHolds,
   aiEndpointRuntime,
   embeddingSpaces,
 } from './schema.js';
@@ -145,6 +157,25 @@ export function revisionById(db: AiReader, id: string) {
     .get();
   return row && parseRevision(row);
 }
+export const effectiveAiRequest = (revision: Revision) =>
+  JSON.stringify([
+    revision.model,
+    revision.settings,
+    revision.target.kind === 'remote'
+      ? [revision.target.protocol, revision.target.baseAddress]
+      : revision.target,
+  ]);
+
+export function equivalentAiRevisions(db: AiReader, revision: Revision) {
+  const material = effectiveAiRequest(revision);
+  return db
+    .select()
+    .from(aiProfileRevisions)
+    .where(eq(aiProfileRevisions.model, revision.model))
+    .orderBy(aiProfileRevisions.createdAtMs, aiProfileRevisions.id)
+    .all()
+    .filter((row) => effectiveAiRequest(parseRevision(row)) === material);
+}
 function required<T>(value: T | undefined): T {
   if (value === undefined) throw new ConfigError('not_found');
   return value;
@@ -260,16 +291,58 @@ function safeProfile(state: Snapshot, row: Profile) {
   };
 }
 
-function runtimeFor(db: AiReader, state: Snapshot, endpointId: string | null) {
+export type SettlementStatus = (
+  endpointId: string,
+  endpointVersion: number,
+  credentialVersion: number | null,
+) => { sinceMs: number; nextCheckAtMs: number } | undefined;
+
+function runtimeFor(
+  db: AiReader,
+  state: Snapshot,
+  endpointId: string | null,
+  settlementStatus?: SettlementStatus,
+) {
   const endpoint =
     endpointId === null ? undefined : find(state.endpoints, endpointId);
   if (!endpoint) return null;
   const credential = find(state.credentials, endpoint.credentialId ?? '');
+  const pending = settlementStatus?.(
+    endpoint.id,
+    endpoint.version,
+    credential?.version ?? null,
+  );
+  if (pending)
+    return {
+      state: 'paused',
+      failureClass: 'settlement-unconfirmed',
+      ...pending,
+    } as const;
   const row = db
     .select()
     .from(aiEndpointRuntime)
     .where(eq(aiEndpointRuntime.endpointId, endpoint.id))
     .get();
+  const recheck = db
+    .select({ at: aiCallIntents.recheckAtMs })
+    .from(aiCallIntents)
+    .where(
+      and(
+        eq(aiCallIntents.endpointId, endpoint.id),
+        sql`${aiCallIntents.recheckAtMs} IS NOT NULL`,
+        eq(aiCallIntents.endpointVersion, endpoint.version),
+        sql`${aiCallIntents.credentialVersion} IS ${credential?.version ?? null}`,
+      ),
+    )
+    .orderBy(aiCallIntents.recheckAtMs)
+    .get()?.at;
+  if (recheck != null)
+    return {
+      state: 'paused',
+      failureClass: 'settlement-unconfirmed',
+      sinceMs: Math.min(recheck, Date.now()),
+      nextCheckAtMs: recheck,
+    } as const;
   if (
     !row ||
     row.state === 'ready' ||
@@ -287,6 +360,50 @@ function runtimeFor(db: AiReader, state: Snapshot, endpointId: string | null) {
   };
 }
 
+function ambiguityCounts(db: AiReader, revision: Revision, task: Task) {
+  const totals = db
+    .select({
+      state: aiInputBudgets.ambiguity,
+      total: countDistinct(aiInputBudgets.logicalKey),
+    })
+    .from(aiInputBudgets)
+    .where(
+      and(
+        inArray(
+          aiInputBudgets.revisionId,
+          equivalentAiRevisions(db, revision).map(({ id }) => id),
+        ),
+        eq(aiInputBudgets.task, task),
+        inArray(aiInputBudgets.ambiguity, ['waiting', 'terminal']),
+      ),
+    )
+    .groupBy(aiInputBudgets.ambiguity)
+    .all();
+  return {
+    waiting: totals.find(({ state }) => state === 'waiting')?.total ?? 0,
+    stopped: totals.find(({ state }) => state === 'terminal')?.total ?? 0,
+  };
+}
+
+function legacyHolds(db: AiReader, revision: Revision) {
+  return (
+    db
+      .select({ total: countDistinct(aiLegacyHolds.logicalKey) })
+      .from(aiLegacyHolds)
+      .where(
+        and(
+          inArray(
+            aiLegacyHolds.revisionId,
+            equivalentAiRevisions(db, revision).map(({ id }) => id),
+          ),
+          sql`NOT EXISTS (SELECT 1 FROM jobs j WHERE j.key = ${aiLegacyHolds.jobKey}
+        AND j.id > ${aiLegacyHolds.jobId} AND j.state = 'done' AND j.last_error IS NULL)`,
+        ),
+      )
+      .get()?.total ?? 0
+  );
+}
+
 export type Read =
   | {
       kind:
@@ -298,7 +415,11 @@ export type Read =
         | 'spaces';
     }
   | { kind: 'history'; id: string; beforeRevision?: number; limit?: number };
-export function readConfiguration(db: AiReader, read: Read): unknown {
+export function readConfiguration(
+  db: AiReader,
+  read: Read,
+  settlementStatus?: SettlementStatus,
+): unknown {
   if (read.kind === 'spaces') {
     return {
       items: db
@@ -322,11 +443,16 @@ export function readConfiguration(db: AiReader, read: Read): unknown {
       return {
         items: state.endpoints.map((endpoint) => ({
           ...safeEndpoint(endpoint),
-          runtime: runtimeFor(db, state, endpoint.id),
+          runtime: runtimeFor(db, state, endpoint.id, settlementStatus),
         })),
       };
     case 'profiles':
-      return { items: state.profiles.map((row) => safeProfile(state, row)) };
+      return {
+        items: state.profiles.map((row) => ({
+          ...safeProfile(state, row),
+          legacyBillingHeld: legacyHolds(db, requiredRevision(state, row.id)),
+        })),
+      };
     case 'routes':
       return {
         items: tasks.map((task) => {
@@ -362,7 +488,13 @@ export function readConfiguration(db: AiReader, read: Read): unknown {
               : null;
           return {
             ...route,
-            runtime: runtimeFor(db, state, revision.endpointId),
+            runtime: runtimeFor(
+              db,
+              state,
+              revision.endpointId,
+              settlementStatus,
+            ),
+            ambiguousInputs: ambiguityCounts(db, revision, task),
             outputWarning,
           };
         }),
@@ -371,6 +503,7 @@ export function readConfiguration(db: AiReader, read: Read): unknown {
       return {
         items: tasks.map((task) => {
           const { status, reason, profileId } = routeFor(state, task);
+          const revision = requiredRevision(state, profileId);
           return {
             task,
             status,
@@ -378,8 +511,10 @@ export function readConfiguration(db: AiReader, read: Read): unknown {
             runtime: runtimeFor(
               db,
               state,
-              requiredRevision(state, profileId).endpointId,
+              revision.endpointId,
+              settlementStatus,
             ),
+            ambiguousInputs: ambiguityCounts(db, revision, task),
           };
         }),
       };
@@ -764,7 +899,12 @@ export function recoverAi(tx: AiTransaction, now: number, unblock: Unblock) {
       amount: null,
       currency: null,
     })
-    .where(eq(aiUsage.outcome, 'started'))
+    .where(
+      and(
+        eq(aiUsage.outcome, 'started'),
+        sql`NOT EXISTS (SELECT 1 FROM ${aiCallIntents} WHERE ${aiCallIntents.callId} = ${aiUsage.id})`,
+      ),
+    )
     .run();
   notifyReadiness(tx, before, snapshot(tx.db), unblock);
 }

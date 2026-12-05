@@ -13,6 +13,45 @@ import type { Endpoint, Revision } from '../configuration.js';
 const jsonSchema = z.toJSONSchema(z.strictObject({ same: z.boolean() }));
 const signal = new AbortController().signal;
 const key = 'test-provider-secret';
+
+test.each(['openai-compatible', 'anthropic-messages'] as const)(
+  '%s preserves only typed pre-send transport evidence',
+  async (protocol) => {
+    const r = revision(protocol);
+    for (const [code, syscall, proof] of [
+      ['ENOTFOUND', 'getaddrinfo', 'dns'],
+      ['ECONNREFUSED', 'connect', 'connect-refused'],
+      ['CERT_HAS_EXPIRED', undefined, 'tls-handshake'],
+      ['ECONNRESET', 'read', undefined],
+      ['ETIMEDOUT', 'connect', undefined],
+      ['ECONNREFUSED', 'read', undefined],
+    ] as const) {
+      const fetcher = vi.fn<typeof fetch>(async () => {
+        const cause = Object.assign(new Error('private system details'), {
+          code,
+          syscall,
+        });
+        throw new TypeError('fetch failed', { cause });
+      });
+      const call = languageCall(
+        r,
+        key,
+        'synthetic',
+        jsonSchema,
+        signal,
+        fetcher,
+      );
+      await expect(call).rejects.toMatchObject({
+        diagnostics: { failureClass: 'network', httpStatus: null },
+      });
+      const error = await call.catch((error: unknown) => error);
+      expect(error).toBeInstanceOf(ProviderFailure);
+      expect((error as ProviderFailure).diagnostics?.noSend).toBe(proof);
+      expect(JSON.stringify(error)).not.toContain('private system details');
+      expect(fetcher).toHaveBeenCalledOnce();
+    }
+  },
+);
 function revision(protocol: Endpoint['protocol']): Revision {
   return {
     id: 'r1',

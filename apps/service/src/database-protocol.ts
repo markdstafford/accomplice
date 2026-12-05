@@ -1,6 +1,8 @@
 import type { ViewPatch } from '@accomplice/contract';
 import type { AttentionCommand } from '@accomplice/attention';
 import type { TopicResponse } from './topics-http.js';
+import type { SettlementTransition } from './ai-settlements.js';
+import type { SettlementStatus } from '@accomplice/ai';
 import type { TopicRequest } from './topics-writer.js';
 import type { ConversationSelector } from '@accomplice/contract';
 import type {
@@ -85,6 +87,7 @@ export interface ConversationRead {
 }
 
 export interface AiDatabase {
+  settlementStatus?: SettlementStatus;
   aiRead(read: AiRead): Promise<ContractReply>;
   aiPrepare(request: AiEditRequest): Promise<AiPrepared>;
   aiCommit(commit: AiCommit): Promise<ContractReply>;
@@ -232,6 +235,7 @@ export type Response =
   | { type: 'ready' }
   | { type: 'ai_call'; request: CallRequest }
   | { type: 'ai_cancel'; callId: string }
+  | { type: 'ai_settlement'; transition: SettlementTransition }
   | { type: 'head' }
   | { type: 'writer_wait'; ms: number }
   | { type: 'gate_timeout' }

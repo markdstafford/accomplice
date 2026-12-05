@@ -1,11 +1,13 @@
 import { eq, sql } from 'drizzle-orm';
 import {
   continueWith,
+  modelInputKey,
   modelInputWait,
   type DomainGuards,
   type JobEvent,
   type Jobs,
 } from '@accomplice/jobs';
+import { aiLegacyHolds, tasks, type Task } from '@accomplice/ai';
 import type {
   ApplicationDatabase,
   ReadDatabase,
@@ -22,11 +24,77 @@ const page = 100;
 type Dead = { id: number; type: string; key: string; payload: string };
 const guards: DomainGuards = {
   accessIntact: () => true,
-  notSuperseded: (db) => !checkpoint(db)?.complete,
+  notSuperseded: (db) => {
+    const state = checkpoint(db);
+    return !!state && (!state.complete || state.legacyCursor < state.through);
+  },
   inputsUnchanged: () => true,
 };
 const checkpoint = (db: ReadDatabase) =>
   db.select().from(aiDeadAudit).where(eq(aiDeadAudit.version, version)).get();
+export const legacyIndexReady = 'ai-legacy-hold-index';
+const uncertain = sql`(
+  outcome IN ('started', 'indeterminate', 'success', 'invalid-output')
+  OR cost_kind <> 'reported' OR amount_millionths IS NULL OR amount_millionths <> 0
+)`;
+const logical = (key: string) =>
+  modelInputKey(
+    key.replace(
+      /^attention\.unstructured\.background:/,
+      'attention.unstructured:',
+    ),
+  );
+
+function indexHolds(
+  tx: DatabaseTransaction,
+  state: NonNullable<ReturnType<typeof checkpoint>>,
+) {
+  const rows = tx.db.all<{ id: number; key: string }>(sql`
+    SELECT id, key FROM jobs WHERE state = 'dead'
+      AND id > ${state.legacyCursor} AND id <= ${state.through}
+    ORDER BY id LIMIT ${page}
+  `);
+  for (const row of rows) {
+    const inputs = tx.db.all<{ task: Task; revisionId: string }>(sql`
+      SELECT DISTINCT task, profile_revision_id AS revisionId
+      FROM ai_usage WHERE job_id = ${row.id} AND ${uncertain}
+    `);
+    for (const input of inputs) {
+      if (!tasks.includes(input.task)) continue;
+      const values = {
+        ...input,
+        logicalKey: logical(row.key),
+        jobKey: row.key,
+        jobId: row.id,
+      };
+      tx.db
+        .insert(aiLegacyHolds)
+        .values(values)
+        .onConflictDoUpdate({
+          target: [
+            aiLegacyHolds.revisionId,
+            aiLegacyHolds.task,
+            aiLegacyHolds.logicalKey,
+            aiLegacyHolds.jobKey,
+          ],
+          set: { jobId: row.id },
+        })
+        .run();
+    }
+  }
+  const legacyCursor = rows.length < page ? state.through : rows.at(-1)!.id;
+  tx.db
+    .update(aiDeadAudit)
+    .set({ legacyCursor })
+    .where(eq(aiDeadAudit.version, version))
+    .run();
+  return legacyCursor === state.through;
+}
+
+export function legacyIndexComplete(db: ReadDatabase) {
+  const state = checkpoint(db);
+  return !state || state.legacyCursor >= state.through;
+}
 
 // The old usage ledger does not identify an exact recipe basis or prove that
 // a missing usage counter meant zero cost. Do not replay a saved job payload.
@@ -58,10 +126,7 @@ function classify(
     return { outcome: 'domain-recovery', reason: 'slack-checkpoint-owner' };
   if (
     db.get(sql`
-    SELECT 1 FROM ai_usage WHERE job_id = ${dead.id} AND (
-      outcome IN ('started', 'indeterminate', 'success', 'invalid-output')
-      OR cost_kind <> 'reported' OR amount_millionths IS NULL OR amount_millionths <> 0
-    ) LIMIT 1
+    SELECT 1 FROM ai_usage WHERE job_id = ${dead.id} AND ${uncertain} LIMIT 1
   `)
   )
     return { outcome: 'budget-held', reason: 'unproven-model-billing' };
@@ -88,6 +153,12 @@ export function registerDeadAudit(
       ctx.commitIfCurrent(guards, (tx) => {
         const state = checkpoint(tx.db);
         if (!state) return;
+        if (state.legacyCursor < state.through) {
+          if (!indexHolds(tx, state)) return continueWith({});
+          jobs.unblock(tx, legacyIndexReady);
+          if (!state.complete) return continueWith({});
+          return;
+        }
         const rows = tx.db.all<Dead>(sql`
           SELECT id, type, key, payload FROM jobs
           WHERE state = 'dead' AND id > ${state.cursor} AND id <= ${state.through}
@@ -141,7 +212,11 @@ export function registerDeadAudit(
   });
   jobs.registerRecovery((tx) => {
     const state = checkpoint(tx.db);
-    if (state && !state.complete && !jobs.hasObligation(tx, key))
+    if (
+      state &&
+      (!state.complete || state.legacyCursor < state.through) &&
+      !jobs.hasObligation(tx, key)
+    )
       jobs.enqueue(tx, obligation);
   });
 }
@@ -156,13 +231,15 @@ export function legacyModelSpendUncertain(
 ): boolean {
   const state = checkpoint(db);
   if (!state?.through) return false;
+  if (state.legacyCursor >= state.through)
+    return !!db.get(sql`
+      SELECT 1 FROM ai_legacy_holds WHERE job_key = ${jobKey}
+      AND revision_id = ${revisionId} LIMIT 1
+    `);
   return !!db.get(sql`
     SELECT 1 FROM jobs j JOIN ai_usage u ON u.job_id = j.id
       WHERE j.key = ${jobKey} AND j.id <= ${state.through} AND j.state = 'dead'
-      AND u.profile_revision_id = ${revisionId} AND (
-        u.outcome IN ('started', 'indeterminate', 'success', 'invalid-output')
-        OR u.cost_kind <> 'reported' OR u.amount_millionths IS NULL OR u.amount_millionths <> 0
-      )
+      AND u.profile_revision_id = ${revisionId} AND ${uncertain}
       LIMIT 1
   `);
 }

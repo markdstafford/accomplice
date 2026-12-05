@@ -77,3 +77,60 @@ test('closed SDK callbacks and old credentials cannot change the acknowledged ca
   view.clear();
   expect(close).toHaveBeenCalledTimes(2);
 });
+
+test('replacement catch-up clears the old view without reporting lost transport', async () => {
+  const store = createClientCache();
+  const view = new LiveView('scratch', store);
+  const fixture = new Fixture();
+  const lifecycle = { lost: vi.fn(), resnapshot: vi.fn(), failed: vi.fn() };
+  let open!: (options: OpenViewStreamOptions) => void;
+  const started = new Promise<OpenViewStreamOptions>((resolve) => {
+    open = resolve;
+  });
+  view.follow(
+    {
+      id: 1,
+      client: {
+        ...createClient({ baseUrl: origin, secret, fetch: fixture.fetch }),
+        getViewSnapshot: async () => snapshot([row('1', 1, 'Before rebuild')]),
+        openViewStream(options) {
+          open(options);
+          return {
+            marker: options.marker,
+            completion: new Promise(() => {}),
+            close: vi.fn(),
+          };
+        },
+      },
+    },
+    new AbortController().signal,
+    lifecycle,
+  );
+  try {
+    const stream = await started;
+    await stream.onEvent(caught(1));
+    await stream.onState({ status: 'live', heldBack: false });
+    expect(view.presentation.get().status).toBe('live');
+    await stream.onState({
+      status: 'snapshot-required',
+      heldBack: true,
+      reason: 'not-replayable',
+    });
+    await stream.onState({ status: 'connecting', heldBack: true });
+    await stream.onState({ status: 'catching-up', heldBack: true });
+    expect(view.presentation.get().status).toBe('catching-up');
+    expect(view.getCommitted()).toBeUndefined();
+    expect(lifecycle.lost).not.toHaveBeenCalled();
+    expect(lifecycle.failed).not.toHaveBeenCalled();
+    await stream.onState({
+      status: 'reconciling',
+      heldBack: true,
+      replacementSnapshot: snapshot([row('2', 1, 'After rebuild')]),
+    });
+    await stream.onEvent(caught(2));
+    await stream.onState({ status: 'live', heldBack: false });
+    expect(view.getCommitted()?.items).toEqual([row('2', 1, 'After rebuild')]);
+  } finally {
+    view.clear();
+  }
+});

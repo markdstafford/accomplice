@@ -63,6 +63,8 @@ export interface JobsOptions {
   holdClaims?: boolean;
   /** Test composition only: report the sealed type registry on the job event channel. */
   reportRegistrations?: true;
+  /** Private diagnostics; excludes scheduler and permit wait from writer hold. */
+  measureWriterTurns?: (type: string) => boolean;
 }
 
 export class Jobs {
@@ -104,6 +106,7 @@ export class Jobs {
       (event) => this.#log(event),
       options.random ?? Math.random,
       new Set([retentionType, ...(options.syntheticInternalTypes ?? [])]),
+      options.measureWriterTurns,
     );
   }
 

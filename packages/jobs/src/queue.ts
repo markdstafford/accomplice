@@ -7,6 +7,7 @@ import {
   type ApplicationDatabase,
   type DatabaseTransaction,
   type ReadDatabase,
+  type WriterTurn,
 } from '@accomplice/store';
 import { attemptRows, jobRows, jobWakeRows } from './schema/jobs.js';
 import { priorityClasses, type Tuning } from './tuning.js';
@@ -65,6 +66,7 @@ export class Queue {
     readonly log: (event: JobEvent) => void,
     private readonly random: () => number,
     private readonly internalTypes: ReadonlySet<string>,
+    private readonly measureWriterTurns?: (type: string) => boolean,
   ) {}
 
   define<P>(definition: JobType<P>): void {
@@ -1138,6 +1140,18 @@ export class Queue {
     guards: Parameters<JobContext['commitIfCurrent']>[0],
     write: Parameters<JobContext['commitIfCurrent']>[1],
   ): Publication {
+    const measure = this.measureWriterTurns?.(claim.type)
+      ? (turn: WriterTurn) =>
+          this.log({
+            event: 'worker',
+            type: claim.type,
+            key: claim.key,
+            jobId: claim.id,
+            attemptId: claim.currentAttemptId,
+            outcome: 'writer-turn',
+            writerTurn: turn,
+          })
+      : undefined;
     const publish = () =>
       this.database.transaction((tx): Publication => {
         const row = this.#owns(tx, claim, this.now());
@@ -1213,7 +1227,7 @@ export class Queue {
         this.#terminal(tx, row, now, 'done', outcome);
         this.#signal(tx, 'commit', row, outcome);
         return outcome;
-      });
+      }, measure);
     let outcome: Publication;
     try {
       outcome = publish();
@@ -1230,7 +1244,7 @@ export class Queue {
         this.#terminal(tx, row, now, 'done', rejection);
         this.#signal(tx, 'commit', row, rejection);
         return true;
-      });
+      }, measure);
       if (!recorded) outcome = 'rejected-lease';
     }
     if (outcome === 'rejected-lease')

@@ -349,14 +349,11 @@ export function retireLinkProof(
 export function visibleLinks(
   tx: DatabaseTransaction,
   row: Row,
-  rows: Row[],
+  addressOf: (messageId: string) => string | undefined,
   viewer: string,
   properties: Properties,
 ) {
   const db = tx.db;
-  const membership = new Map(
-    rows.flatMap((r) => r.members.map((id) => [id, r.id] as const)),
-  );
   const links = db
     .select()
     .from(conversationLinks)
@@ -375,8 +372,8 @@ export function visibleLinks(
     { kind: Kind; address: string; support: MaterialEvidence[] }
   >();
   for (const link of links) {
-    const from = membership.get(link.from);
-    const to = membership.get(link.to);
+    const from = addressOf(link.from);
+    const to = addressOf(link.to);
     if (
       !from ||
       !to ||

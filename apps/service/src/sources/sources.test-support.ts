@@ -1,4 +1,5 @@
 import { createClient } from '@accomplice/sdk';
+import type { JobEvent } from '@accomplice/jobs';
 import { randomUUID } from 'node:crypto';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
@@ -530,11 +531,13 @@ async function launchHistory(
     (event: { value?: unknown; failed?: boolean }) => void
   >();
   const historyEvents: SlackHistoryEvent[] = [];
+  const writerTurns: JobEvent[] = [];
   let profileGate:
     { user: string; captured: () => void; released: Promise<void> } | undefined;
   type Event =
     | { kind: 'ready' }
     | { kind: 'history-event'; event: SlackHistoryEvent }
+    | { kind: 'writer-turn'; event: JobEvent }
     | {
         kind: 'held';
         request: Extract<SlackReadRequest, { method: 'conversations.history' }>;
@@ -548,6 +551,9 @@ async function launchHistory(
         break;
       case 'history-event':
         historyEvents.push(message.event);
+        break;
+      case 'writer-turn':
+        writerTurns.push(message.event);
         break;
       case 'held':
         signalHeld(message.request);
@@ -689,6 +695,7 @@ async function launchHistory(
   return {
     held,
     historyEvents,
+    writerTurns,
     holdProfileReply(user: string) {
       if (profileGate) throw new Error('Profile reply gate already armed');
       const captured = Promise.withResolvers<void>();

@@ -2,6 +2,7 @@ import type {
   DatabaseTransaction,
   ReadDatabase,
   Synchronous,
+  WriterTurn,
 } from '@accomplice/store';
 import type { z } from 'zod';
 import type { PriorityClass } from './tuning.js';
@@ -137,6 +138,7 @@ export interface JobEvent {
   reason?: string;
   durationMs?: number;
   count?: number;
+  writerTurn?: WriterTurn;
   modelCall?: {
     id: string;
     failureClass?: string;

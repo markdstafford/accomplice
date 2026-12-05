@@ -131,8 +131,20 @@ that claim's sequence. Use it as a domain guard rather than as a clock.
 - `ai.endpoint.probe` waits for the persisted endpoint deadline. Binding retirement
   fences an obsolete probe; generation-matched usable inference wakes the shared
   endpoint reason once.
+- `ai.settlement.recheck` owns the oldest durable remote call intent. A normal
+  call settles usage and removes its intent in one transaction. Headroom and
+  duplicate-basis waits target the particular admitted call, not endpoint
+  health. A final wake carries the normal claim watermark.
+- `ai.ambiguity.recover` pages exact bases stopped on ambiguous spend after a
+  usable probe on the same binding and operation. The granted allowance is
+  consumed at admission, not at settlement.
 - `ai.recover-dead` pages the migration's job-ID high-water mark without waiting for
-  AI. It records one private disposition per row and never replays a saved payload.
+  AI. Migration 0033 adds an independent legacy-hold cursor to revisit the same
+  fixed high-water mark after an older audit. It indexes unknown spend by logical
+  key, task and profile revision; neither pass replays a saved payload.
+- `ai.route.release` pages the prior revision's indexed waits after a material
+  route change. A cosmetic edit doesn't run this drain. If the legacy audit's
+  hold index is not complete, index completion owns the wake.
 - `slack.live-access` has a source-keyed handler. The scan owns its checkpoint and
   fences; the socket checkpoint affects Slack RPCs, not model waits. Original fetching
   parks on the Slack session reason. Only an explicit coverage break parks inference.
@@ -193,6 +205,9 @@ Registration parity alone is not execution coverage for the import matrix.
 | `views.reconcile` | Dirty view inputs and safe projection; view/source/property change or projection promotion. |
 | `views.calendar` | Calendar boundary; zone/date-dependent view change and clock. |
 | `ai.endpoint.probe` | Current binding and persisted deadline; timer/recovery or binding change. |
+| `ai.ambiguity.recover` | Verified binding and operation; matching probe or bounded continuation. |
+| `ai.settlement.recheck` | Unresolved remote call intent; cancellation horizon, restart repair or bounded continuation. |
+| `ai.route.release` | Material task route change; indexed prior revision or matching legacy-index completion. |
 | `ai.recover-dead` | Versioned upgrade audit; startup or bounded continuation. Uncertain billing is held for review. |
 
 Fixture-only registration names: `fixture.refresh`, `property.fixture.number`, and `fixture.grouping-judge`.

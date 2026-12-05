@@ -1316,6 +1316,10 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
             revisionId: 'fast:1',
             version: 1,
             runtime: paused && task === 'grouping-judge' ? runtime : null,
+            ambiguousInputs:
+              paused && task === 'grouping-judge'
+                ? { waiting: 2, stopped: 3 }
+                : { waiting: 0, stopped: 0 },
             outputWarning:
               paused && task === 'grouping-judge'
                 ? {
@@ -1334,6 +1338,7 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
             revisionId: 'local:1',
             version: 1,
             runtime: null,
+            ambiguousInputs: { waiting: 0, stopped: 0 },
             outputWarning: null,
             status: 'invalid',
             reason: 'runtime-unavailable',
@@ -1345,7 +1350,12 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
       return json(language, 201);
     }
     if (path === '/v1/ai/profiles')
-      return json({ items: [language, embedding, anotherSpace] });
+      return json({
+        items: [language, embedding, anotherSpace].map((profile) => ({
+          ...profile,
+          legacyBillingHeld: paused && profile.id === 'fast' ? 2 : 0,
+        })),
+      });
     if (path === '/v1/ai/endpoints')
       return json({
         items: [{ ...endpoint, runtime: paused ? runtime : null }],
@@ -1486,6 +1496,12 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
   );
   expect(document.body.textContent).toContain(
     'Truncated calls since this revision was saved: 3',
+  );
+  expect(document.body.textContent).toContain(
+    '2 inputs are waiting for this endpoint to recover.',
+  );
+  expect(document.body.textContent).toContain(
+    '3 inputs stopped after requests whose billing couldn’t be confirmed.',
   );
   paused = false;
   await tick(1050);

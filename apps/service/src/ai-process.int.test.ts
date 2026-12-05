@@ -837,7 +837,12 @@ test('endpoint and route writes reject invalid configuration and seed replay pre
     (await restarted.client.listAiRoutes({})).items.find(
       (route) => route.task === 'attention',
     ),
-  ).toEqual({ ...changed, runtime: null, outputWarning: null });
+  ).toEqual({
+    ...changed,
+    runtime: null,
+    outputWarning: null,
+    ambiguousInputs: { waiting: 0, stopped: 0 },
+  });
   expect(
     (await history(restarted.client, 'stronger')).items.map((row) => row.id),
   ).toEqual([profile.current.id, 'stronger:1']);

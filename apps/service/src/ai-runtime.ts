@@ -1,8 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   aiEndpointRuntime,
+  aiCallIntents,
   aiInputBudgets,
   dispatchTarget,
+  effectiveAiRequest,
+  equivalentAiRevisions,
   resolveTask,
   revisionById,
   embeddingRevisionUsable,
@@ -17,9 +20,10 @@ import {
   type Revision,
   type Task,
 } from '@accomplice/ai';
-import { and, eq, sql } from 'drizzle-orm';
+import { and, eq, lt, sql } from 'drizzle-orm';
 import {
   defer,
+  continueWith,
   modelInputKey,
   modelInputWait,
   type DomainGuards,
@@ -29,7 +33,12 @@ import {
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import { z } from 'zod';
 import type { CallRequest, Inference } from './ai-jobs.js';
-import { legacyModelSpendUncertain } from './ai-recover-dead.js';
+import {
+  legacyIndexComplete,
+  legacyIndexReady,
+  legacyModelSpendUncertain,
+} from './ai-recover-dead.js';
+import { blocked } from '@accomplice/jobs';
 
 type Remote = Extract<ReturnType<typeof dispatchTarget>, { kind: 'remote' }>;
 type Runtime = typeof aiEndpointRuntime.$inferSelect;
@@ -41,9 +50,18 @@ export type Admission = {
   generation: number;
   basis: BasisReference | undefined;
   repeat: boolean;
+  recoveryAllowance: boolean;
 };
 const probeType = 'ai.endpoint.probe';
 const probeKey = (id: string) => probeType + ':' + id;
+const recoverType = 'ai.ambiguity.recover';
+const releaseType = 'ai.route.release';
+const releaseKey = (task: Task, revision: string) =>
+  releaseType + ':' + task + ':' + revision;
+const recoverKey = (binding: string, operation: Operation) =>
+  recoverType + ':' + binding + ':' + operation;
+const ambiguityWait = (id: string) => 'ai-ambiguous-input:' + id;
+export const terminalBudget = 'ai-terminal-budget';
 const endpointWait = (id: string) => 'ai-endpoint-paused:' + id;
 const inputWait = modelInputWait;
 const initialDelay = 15_000;
@@ -76,6 +94,45 @@ export function callBasis(
       inference,
     ]),
   };
+}
+
+export function effectiveCallBasis(
+  db: ReadDatabase,
+  job: JobContext['job'],
+  task: Task,
+  revision: Revision,
+  inference: Inference,
+  spaceId?: string,
+  fingerprint?: string,
+): BasisReference {
+  const candidates = equivalentAiRevisions(db, revision).map(({ id }) =>
+    callBasis(job, task, id, inference, spaceId, fingerprint),
+  );
+  let chosen: BasisReference | undefined;
+  let strength = -1;
+  for (const candidate of candidates) {
+    const prior = budget(db, candidate.id);
+    if (!prior) continue;
+    const score =
+      prior.ambiguity === 'terminal' ? 10 : prior.stop ? 5 : prior.reservations;
+    if (score > strength) {
+      chosen = candidate;
+      strength = score;
+    }
+  }
+  return (
+    chosen ??
+    candidates[0] ??
+    callBasis(job, task, revision.id, inference, spaceId, fingerprint)
+  );
+}
+
+function configuredRevision(db: ReadDatabase, task: Task) {
+  const state = snapshot(db);
+  const profileId = state.routes.find(
+    (route) => route.task === task,
+  )?.profileId;
+  return state.revisions.find((revision) => revision.profileId === profileId);
 }
 
 function runtime(db: ReadDatabase, id: string) {
@@ -117,7 +174,12 @@ function budget(db: ReadDatabase, id: string) {
     .get();
 }
 function writeBudget(tx: DatabaseTransaction, row: Budget) {
-  if (!row.reservations && !row.stop && !row.recoveryBinding) {
+  if (
+    !row.reservations &&
+    !row.stop &&
+    !row.recoveryBinding &&
+    !row.ambiguity
+  ) {
     tx.db.delete(aiInputBudgets).where(eq(aiInputBudgets.id, row.id)).run();
     return;
   }
@@ -128,17 +190,20 @@ function writeBudget(tx: DatabaseTransaction, row: Budget) {
     .run();
 }
 function knownFree(failure: FailureDiagnostics | undefined) {
-  // A connection error, interrupted call, ambiguous 5xx etc. never releases
-  // the reservation. A rejected request's pre-inference status can.
-  return [400, 401, 402, 403, 404, 413, 422, 429].includes(
-    failure?.httpStatus ?? 0,
+  return (
+    !!failure?.noSend ||
+    [400, 401, 402, 403, 404, 413, 422, 429].includes(failure?.httpStatus ?? 0)
   );
 }
 const endpointFailure = (result: FailureDiagnostics) =>
   result.failureClass !== 'configuration' &&
   result.failureClass !== 'request-rejected';
 
-function newRow(admission: Admission, task: Task, revision: Revision): Runtime {
+function newRow(
+  admission: Pick<Admission, 'target' | 'binding' | 'generation'>,
+  task: Task,
+  revision: Revision,
+): Runtime {
   return {
     endpointId: admission.target.endpoint.id,
     endpointVersion: admission.target.endpoint.version,
@@ -163,40 +228,107 @@ function newRow(admission: Admission, task: Task, revision: Revision): Runtime {
 }
 
 export class AiRuntime {
-  readonly #unsettled = new Set<string>();
   constructor(
     private readonly jobs: Jobs,
     private readonly now = Date.now,
   ) {}
 
-  failClosed(endpointId: string) {
-    this.#unsettled.add(endpointId);
+  binding(db: ReadDatabase, target: Remote) {
+    return bindingOf(target, activeRuntime(db, target));
+  }
+
+  settlementUnconfirmed(
+    tx: DatabaseTransaction,
+    intent: typeof aiCallIntents.$inferSelect,
+  ) {
+    const revision = revisionById(tx.db, intent.revisionId);
+    if (!revision) return;
+    const target = dispatchTarget(tx.db, revision);
+    if (target.kind !== 'remote') return;
+    const row = activeRuntime(tx.db, target);
+    if (
+      bindingOf(target, row) !== intent.binding ||
+      (row?.generation ?? 0) !== intent.generation
+    )
+      return;
+    const state =
+      row ??
+      newRow(
+        { target, binding: intent.binding, generation: 0 },
+        intent.task,
+        revision,
+      );
+    this.#pauseForProof(
+      tx,
+      state,
+      {
+        revisionId: intent.revisionId,
+        operation: intent.operation,
+        task: intent.task,
+      },
+      'settlement-unconfirmed',
+      this.now(),
+    );
+  }
+
+  #pauseForProof(
+    tx: DatabaseTransaction,
+    state: Runtime,
+    scope: Pick<Runtime, 'revisionId' | 'operation' | 'task'>,
+    failureClass: Runtime['failureClass'],
+    now: number,
+  ) {
+    const paused: Runtime = {
+      ...state,
+      ...scope,
+      generation: state.generation + 1,
+      state: 'paused',
+      failureClass,
+      httpStatus: null,
+      providerErrorCode: null,
+      sinceMs: now,
+      lastFailureMs: now,
+      nextCheckAtMs: now + initialDelay,
+      delayMs: initialDelay,
+      trigger: null,
+      streaks: null,
+    };
+    writeRuntime(tx, paused);
+    this.schedule(tx, paused);
+  }
+
+  interrupted(
+    tx: DatabaseTransaction,
+    intent: typeof aiCallIntents.$inferSelect,
+  ) {
+    const prior = intent.basisId && budget(tx.db, intent.basisId);
+    if (prior) {
+      const row = runtime(tx.db, intent.endpointId);
+      this.#recordAmbiguity(
+        prior,
+        intent.binding,
+        intent.operation,
+        row?.binding === intent.binding ? row.generation : intent.generation,
+      );
+      writeBudget(tx, prior);
+    }
+    this.settlementUnconfirmed(tx, intent);
   }
 
   routeChanged(tx: DatabaseTransaction, task: Task, retiredRevision: string) {
-    const stopped = tx.db
-      .select({ logicalKey: aiInputBudgets.logicalKey })
-      .from(aiInputBudgets)
-      .where(
-        and(
-          eq(aiInputBudgets.task, task),
-          eq(aiInputBudgets.revisionId, retiredRevision),
-        ),
-      )
-      .all();
-    for (const key of new Set(stopped.map(({ logicalKey }) => logicalKey)))
-      this.jobs.wakeChangedModelRoute(tx, inputWait(key));
-    // A job held only by uncertain legacy spend has no budget row to find it
-    // by. The hold is scoped to the retired revision, so let it reselect.
-    const held = tx.db.all<{ reason: string }>(sql`
-      SELECT DISTINCT blocked_reason AS reason FROM jobs
-      WHERE state = 'blocked' AND blocked_reason LIKE ${inputWait('') + '%'}
-        AND NOT EXISTS (
-          SELECT 1 FROM ai_input_budgets b
-          WHERE ${inputWait('')} || b.logical_key = jobs.blocked_reason
-        )
-    `);
-    for (const { reason } of held) this.jobs.wakeChangedModelRoute(tx, reason);
+    const before = revisionById(tx.db, retiredRevision);
+    const after = configuredRevision(tx.db, task);
+    if (
+      !before ||
+      !after ||
+      effectiveAiRequest(before) === effectiveAiRequest(after)
+    )
+      return;
+    this.jobs.enqueue(tx, {
+      type: releaseType,
+      key: releaseKey(task, retiredRevision),
+      payload: { task, retiredRevision, after: '' },
+    });
   }
 
   streakFull(
@@ -206,9 +338,7 @@ export class AiRuntime {
     inFlight: number,
   ) {
     const count = activeRuntime(db, target)?.streaks?.[operation]?.length ?? 0;
-    return count >= 3 && count + inFlight >= 5
-      ? endpointWait(target.endpoint.id)
-      : undefined;
+    return count >= 3 && count + inFlight >= 5;
   }
 
   block(
@@ -218,22 +348,41 @@ export class AiRuntime {
     history?: { key: string; revisionId: string },
   ) {
     const row = activeRuntime(db, target);
-    if (
-      (row && row.state !== 'ready') ||
-      this.#unsettled.has(target.endpoint.id)
-    )
-      return endpointWait(target.endpoint.id);
+    const currentBinding = bindingOf(target, row);
     if (basis) {
       const prior = budget(db, basis.id);
       if (
+        prior?.ambiguity === 'terminal' ||
+        (prior?.ambiguity === 'spent' && !prior.stop) ||
+        (prior?.ambiguity === 'allowed' &&
+          prior.ambiguityBinding !== currentBinding) ||
+        (!prior?.stop && !prior?.ambiguity && (prior?.reservations ?? 0) >= 2)
+      )
+        return terminalBudget;
+      if (
+        prior?.ambiguity === 'waiting' &&
+        prior.ambiguityBinding === currentBinding
+      )
+        return ambiguityWait(prior.id);
+      if (row && row.state !== 'ready') return endpointWait(target.endpoint.id);
+      if (prior?.ambiguity === 'waiting') return terminalBudget;
+      if (
         prior?.stop ||
-        (prior?.reservations ?? 0) >= 2 ||
         (!prior &&
           history &&
-          legacyModelSpendUncertain(db, history.key, history.revisionId))
+          (() => {
+            const revision = revisionById(db, history.revisionId);
+            return (
+              revision &&
+              equivalentAiRevisions(db, revision).some(({ id }) =>
+                legacyModelSpendUncertain(db, history.key, id),
+              )
+            );
+          })())
       )
         return inputWait(basis.logicalKey);
-    }
+    } else if (row && row.state !== 'ready')
+      return endpointWait(target.endpoint.id);
   }
 
   reserve(tx: DatabaseTransaction, request: CallRequest, target: Remote) {
@@ -242,8 +391,10 @@ export class AiRuntime {
     const generation = row?.generation ?? 0;
     const basis = request.basis;
     let repeat = false;
+    let recoveryAllowance = false;
     if (basis) {
       const prior = budget(tx.db, basis.id);
+      recoveryAllowance = prior?.ambiguity === 'allowed';
       repeat =
         prior?.recoveryBinding === binding &&
         prior.recoveryGeneration !== null &&
@@ -259,9 +410,37 @@ export class AiRuntime {
         recoveryBinding: prior?.recoveryBinding === binding ? binding : null,
         recoveryGeneration:
           prior?.recoveryBinding === binding ? prior.recoveryGeneration : null,
+        ambiguousFailures: prior?.ambiguousFailures ?? 0,
+        ambiguity: recoveryAllowance ? 'spent' : (prior?.ambiguity ?? null),
+        ambiguityBinding: prior?.ambiguityBinding ?? null,
+        ambiguityOperation: prior?.ambiguityOperation ?? null,
+        ambiguityAfter: prior?.ambiguityAfter ?? null,
       });
     }
-    return { target, binding, generation, basis, repeat } satisfies Admission;
+    return {
+      target,
+      binding,
+      generation,
+      basis,
+      repeat,
+      recoveryAllowance,
+    } satisfies Admission;
+  }
+
+  #recordAmbiguity(
+    prior: Budget,
+    binding: string,
+    operation: Operation,
+    generation: number,
+  ) {
+    prior.ambiguousFailures++;
+    if (prior.ambiguity === 'spent') prior.ambiguity = 'terminal';
+    else if (prior.ambiguousFailures >= 2) {
+      prior.ambiguity = 'waiting';
+      prior.ambiguityBinding = binding;
+      prior.ambiguityOperation = operation;
+      prior.ambiguityAfter = generation;
+    }
   }
 
   settle(
@@ -295,7 +474,23 @@ export class AiRuntime {
       repeat = true;
     }
     if (prior) {
-      if (knownFree(failure)) prior.reservations--;
+      if (knownFree(failure)) {
+        prior.reservations--;
+        if (admission.recoveryAllowance) prior.ambiguity = 'allowed';
+      } else if (!outcome.usable && !outcome.invalid) {
+        this.#recordAmbiguity(
+          prior,
+          admission.binding,
+          operation,
+          row?.generation ?? admission.generation,
+        );
+        failure ??= {
+          failureClass: 'network',
+          httpStatus: null,
+          providerErrorCode: null,
+          retryAfterMs: null,
+        };
+      }
       if (failure?.failureClass === 'request-rejected')
         prior.stop = 'request-rejected';
       else if (
@@ -308,19 +503,49 @@ export class AiRuntime {
         prior.stop = outcome.invalid;
       writeBudget(tx, prior);
     }
-    let reason = prior?.stop && basis ? inputWait(basis.logicalKey) : undefined;
+    if (
+      prior?.ambiguity === 'waiting' &&
+      sameBinding &&
+      (row?.state ?? 'ready') === 'ready' &&
+      (!current || outcome.obsolete)
+    ) {
+      // A sibling may settle after a probe already restored readiness. That
+      // earlier probe cannot grant an allowance for a stop it never saw.
+      this.#pauseForProof(
+        tx,
+        row ?? newRow(admission, request.task, revision),
+        { revisionId: revision.id, operation, task: request.task },
+        failure?.failureClass ?? 'network',
+        now,
+      );
+    }
+    if (prior?.ambiguity === 'waiting' && !sameBinding) {
+      // The old provider binding can no longer supply the required proof.
+      prior.ambiguity = 'terminal';
+      writeBudget(tx, prior);
+    }
+    let reason =
+      prior?.ambiguity === 'terminal'
+        ? terminalBudget
+        : prior?.ambiguity === 'waiting'
+          ? ambiguityWait(prior.id)
+          : prior?.stop && basis
+            ? inputWait(basis.logicalKey)
+            : undefined;
     if (outcome.obsolete) return { failure, repeat, reason };
     if (!current || (row && row.state !== 'ready')) {
-      if (!outcome.usable && sameBinding && row && row.state !== 'ready')
+      if (
+        !reason &&
+        !outcome.usable &&
+        sameBinding &&
+        row &&
+        row.state !== 'ready'
+      )
         reason = endpointWait(endpointId);
       return { failure, repeat, reason };
     }
     if (outcome.usable) {
-      if (row?.streaks) {
-        writeRuntime(tx, { ...row, streaks: null });
-        if (Object.values(row.streaks).some((streak) => streak.length >= 3))
-          this.jobs.unblock(tx, endpointWait(endpointId));
-      }
+      if (row?.streaks) writeRuntime(tx, { ...row, streaks: null });
       return { failure, repeat, reason };
     }
     if (!failure) return { failure, repeat, reason };
@@ -336,8 +561,6 @@ export class AiRuntime {
     const escalated = !!grow && streak.length === 4;
     if (!endpointFailure(failure) && !escalated) {
       if (grow) writeRuntime(tx, state);
-      else if (streak.length >= 3)
-        this.jobs.unblock(tx, endpointWait(endpointId));
       return { failure, repeat, reason };
     }
     const carried =
@@ -372,7 +595,8 @@ export class AiRuntime {
       : null;
     writeRuntime(tx, state);
     this.schedule(tx, state);
-    reason = endpointWait(endpointId);
+    if (!reason || reason.startsWith('ai-failed-input:'))
+      reason = endpointWait(endpointId);
     return { failure, repeat, reason };
   }
 
@@ -397,6 +621,20 @@ export class AiRuntime {
       .delete(aiEndpointRuntime)
       .where(eq(aiEndpointRuntime.endpointId, row.endpointId))
       .run();
+    for (const operation of ['language', 'embedding'] as const) {
+      const scope = {
+        binding: row.binding,
+        operation,
+        generation: Number.MAX_SAFE_INTEGER,
+        retired: true,
+      };
+      if (this.#waitingForProbe(tx.db, scope).get())
+        this.jobs.enqueue(tx, {
+          type: recoverType,
+          key: recoverKey(row.binding, operation),
+          payload: scope,
+        });
+    }
   }
 
   configurationChanged(
@@ -524,6 +762,68 @@ export class AiRuntime {
     });
     this.jobs.unblock(tx, endpointWait(row.endpointId));
     this.jobs.retireUnclaimed(tx, probeKey(row.endpointId));
+    const scope = {
+      binding: row.binding,
+      operation: row.operation,
+      generation: row.generation,
+    };
+    if (this.#waitingForProbe(tx.db, scope).get())
+      this.jobs.enqueue(tx, {
+        type: recoverType,
+        key: recoverKey(row.binding, row.operation),
+        payload: scope,
+      });
+    // An endpoint can share a destination between language and embeddings.
+    // A usable language probe is not proof that embeddings can be billed
+    // safely, or vice versa. Give the other operation its own single-flight probe.
+    const operation = row.operation === 'language' ? 'embedding' : 'language';
+    const next = this.#waitingForProbe(tx.db, {
+      binding: row.binding,
+      operation,
+      generation: Number.MAX_SAFE_INTEGER,
+    }).get();
+    if (next) {
+      const paused: Runtime = {
+        ...row,
+        state: 'paused',
+        operation,
+        task: next.task,
+        revisionId: next.revisionId,
+        failureClass: 'network',
+        httpStatus: null,
+        providerErrorCode: null,
+        sinceMs: now,
+        nextCheckAtMs: now + initialDelay,
+        delayMs: initialDelay,
+        trigger: null,
+        streaks: null,
+        recoveredAtMs: now,
+      };
+      writeRuntime(tx, paused);
+      this.schedule(tx, paused);
+    }
+  }
+
+  #waitingForProbe(
+    db: ReadDatabase,
+    {
+      binding,
+      operation,
+      generation,
+    }: { binding: string; operation: Operation; generation: number },
+  ) {
+    return db
+      .select()
+      .from(aiInputBudgets)
+      .where(
+        and(
+          eq(aiInputBudgets.ambiguity, 'waiting'),
+          eq(aiInputBudgets.ambiguityBinding, binding),
+          eq(aiInputBudgets.ambiguityOperation, operation),
+          lt(aiInputBudgets.ambiguityAfter, generation),
+        ),
+      )
+      .orderBy(aiInputBudgets.ambiguityAfter, aiInputBudgets.id);
   }
 
   register(
@@ -533,6 +833,108 @@ export class AiRuntime {
       guards: DomainGuards,
     ) => Promise<void>,
   ) {
+    this.jobs.defineJobType({
+      type: releaseType,
+      keyFor: ({ task, retiredRevision }) => releaseKey(task, retiredRevision),
+      payload: z.strictObject({
+        task: z.enum(tasks),
+        retiredRevision: z.string().min(1),
+        after: z.string(),
+        ambiguity: z.boolean().optional(),
+      }),
+      retry: { kind: 'safe', maxAttempts: 5, baseDelayMs: 1000 },
+      onLeaseExpired: 'reclaim',
+      priorityClass: 'background',
+      debounceMs: 0,
+      maxWaitMs: 0,
+      handler: (ctx, scope) => {
+        if (!ctx.read(legacyIndexComplete)) return blocked(legacyIndexReady);
+        const current = (db: ReadDatabase) => {
+          const before = revisionById(db, scope.retiredRevision);
+          const after = configuredRevision(db, scope.task);
+          return (
+            !!before &&
+            !!after &&
+            effectiveAiRequest(before) !== effectiveAiRequest(after)
+          );
+        };
+        ctx.commitIfCurrent(
+          {
+            accessIntact: current,
+            notSuperseded: current,
+            inputsUnchanged: current,
+          },
+          (tx) => {
+            const page = scope.ambiguity
+              ? tx.db.all<{ cursor: string }>(sql`
+              SELECT id AS cursor FROM ai_input_budgets WHERE revision_id = ${scope.retiredRevision}
+                AND task = ${scope.task} AND ambiguity = 'waiting' AND id > ${scope.after}
+              ORDER BY id LIMIT 32
+            `)
+              : tx.db.all<{ cursor: string }>(sql`
+              SELECT logical_key AS cursor FROM ai_input_budgets WHERE revision_id = ${scope.retiredRevision}
+                AND task = ${scope.task} AND logical_key > ${scope.after} AND stop IS NOT NULL
+              UNION
+              SELECT logical_key FROM ai_legacy_holds WHERE revision_id = ${scope.retiredRevision}
+                AND task = ${scope.task} AND logical_key > ${scope.after}
+              ORDER BY cursor LIMIT 32
+            `);
+            for (const { cursor } of page)
+              this.jobs.wakeChangedModelRoute(
+                tx,
+                scope.ambiguity ? ambiguityWait(cursor) : inputWait(cursor),
+              );
+            if (page.length === 32)
+              return continueWith({ ...scope, after: page.at(-1)!.cursor });
+            if (!scope.ambiguity)
+              return continueWith({ ...scope, ambiguity: true, after: '' });
+          },
+        );
+      },
+    });
+    this.jobs.defineJobType({
+      type: recoverType,
+      keyFor: ({ binding, operation }) => recoverKey(binding, operation),
+      payload: z.strictObject({
+        binding: z.string().min(1),
+        operation: z.enum(['embedding', 'language']),
+        generation: z.int().positive(),
+        retired: z.boolean().optional(),
+      }),
+      retry: { kind: 'safe', maxAttempts: 5, baseDelayMs: 1000 },
+      onLeaseExpired: 'reclaim',
+      priorityClass: 'background',
+      debounceMs: 0,
+      maxWaitMs: 0,
+      handler: (ctx, scope) => {
+        const current = (db: ReadDatabase) => {
+          const row = db.get<{ generation: number }>(sql`
+            SELECT generation FROM ai_endpoint_runtime WHERE binding = ${scope.binding} LIMIT 1
+          `);
+          return scope.retired
+            ? !row
+            : !!row && row.generation >= scope.generation;
+        };
+        ctx.commitIfCurrent(
+          {
+            accessIntact: current,
+            notSuperseded: current,
+            inputsUnchanged: current,
+          },
+          (tx) => {
+            const page = this.#waitingForProbe(tx.db, scope).limit(32).all();
+            for (const prior of page) {
+              writeBudget(tx, {
+                ...prior,
+                ambiguity: scope.retired ? 'terminal' : 'allowed',
+              });
+              this.jobs.retireWake(tx, ambiguityWait(prior.id));
+            }
+            if (page.length === 32) return continueWith(scope);
+          },
+        );
+      },
+    });
     this.jobs.defineJobType({
       type: probeType,
       payload: z.strictObject({
@@ -574,9 +976,6 @@ export class AiRuntime {
           ctx.commitIfCurrent(guards, (tx) => this.#retire(tx, captured));
           return;
         }
-        // Never park the probe on the reason only it can wake.
-        if (this.#unsettled.has(probe.endpointId))
-          return defer(this.now() + initialDelay);
         const inference: Inference =
           captured.operation === 'embedding'
             ? { kind: 'embedding', inputs: ['Accomplice connectivity check.'] }

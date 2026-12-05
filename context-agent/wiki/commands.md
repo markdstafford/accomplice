@@ -178,6 +178,25 @@ Ref-free `--all` passed static-unit, browser and integration in 15.5 min; native
 during tool preparation and host packaging remained disabled. Fixture output polluted
 the old harness verdicts; none of those fixture lines count as check evidence.
 
+### #87 partial build evidence
+
+On the sandboxed arm64 Mac with the pinned Node and pnpm, the latest
+`pnpm verify` passed static/unit in 50.8 s with warm dependency and Nx caches.
+Browser, common integration, and native-mac did not complete because this
+sandbox denies IPv4 loopback binds. Packaging was selected and blocked by the
+local host policy. These are not hosted CI timings.
+
+The injected emitted-service held-page regression ran separately (5.25 s for
+the Vitest invocation). The emitted job-inventory, 1,000-key outage,
+five-rejection, and invalid-output cases also passed in a focused invocation
+(15.72 s). Neither run replaces the full integration group.
+
+No new hosted load slice or scheduled matrix is enabled in this partial build;
+ordinary Mac verification still selects the existing history tests. The
+matched baseline/candidate timings for all four Linux shards, the five PR
+critical-path runs, and the scheduled per-mode and side-scenario timings are
+unmeasured. The +30 s slice and 600 s critical-path limits are not verified.
+
 ### Measure on the owner's Mac (reviewer)
 
 Prepare four commits in a disposable checkout, with no real account data. Each revision

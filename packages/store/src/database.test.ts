@@ -10,8 +10,35 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Sqlite from 'better-sqlite3';
 import { sql } from 'drizzle-orm';
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { ApplicationDatabase } from './database.js';
+
+test('writer measurement excludes permit wait and includes release on commit and rollback', () => {
+  vi.useFakeTimers({ toFake: ['performance'] });
+  const measured = new ApplicationDatabase(':memory:', Date.now, {
+    beforeWrite() {
+      vi.advanceTimersByTime(11);
+      return () => vi.advanceTimersByTime(7);
+    },
+  });
+  try {
+    const report = vi.fn();
+    measured.transaction(() => vi.advanceTimersByTime(19), report);
+    expect(() =>
+      measured.transaction(() => {
+        vi.advanceTimersByTime(4);
+        throw new Error('Synthetic rollback');
+      }, report),
+    ).toThrow('Synthetic rollback');
+    expect(report.mock.calls).toEqual([
+      [{ waitMs: 11, holdMs: 26, cpuMs: expect.any(Number), committed: true }],
+      [{ waitMs: 11, holdMs: 11, cpuMs: expect.any(Number), committed: false }],
+    ]);
+  } finally {
+    measured.close();
+    vi.useRealTimers();
+  }
+});
 
 let dir: string;
 let db: ApplicationDatabase;

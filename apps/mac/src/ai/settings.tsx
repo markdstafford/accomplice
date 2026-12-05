@@ -52,6 +52,8 @@ const pauseCopy: Record<NonNullable<Route['runtime']>['failureClass'], string> =
       "Accomplice couldn't reach the provider. Check your connection and the endpoint address.",
     'provider-rejected':
       'The provider rejected inference requests. Accomplice will check again automatically.',
+    'settlement-unconfirmed':
+      'Model work paused while Accomplice checks an interrupted request.',
   };
 
 function RuntimeNotice({
@@ -462,12 +464,15 @@ export function AiSettings({
                           {route.runtime ? (
                             <>
                               <RuntimeNotice runtime={route.runtime} />
-                              <Button
-                                type="button"
-                                onClick={() => editReason(route, profile)}
-                              >
-                                Edit endpoint
-                              </Button>
+                              {route.runtime.failureClass !==
+                                'settlement-unconfirmed' && (
+                                <Button
+                                  type="button"
+                                  onClick={() => editReason(route, profile)}
+                                >
+                                  Edit endpoint
+                                </Button>
+                              )}
                             </>
                           ) : (
                             <p>
@@ -482,6 +487,27 @@ export function AiSettings({
                               task={task}
                               warning={route.outputWarning}
                             />
+                          )}
+                          {route.ambiguousInputs.waiting > 0 && (
+                            <p role="status">
+                              {route.ambiguousInputs.waiting}{' '}
+                              {route.ambiguousInputs.waiting === 1
+                                ? 'input is waiting'
+                                : 'inputs are waiting'}{' '}
+                              for this endpoint to recover.
+                            </p>
+                          )}
+                          {route.ambiguousInputs.stopped > 0 && (
+                            <p role="status">
+                              {route.ambiguousInputs.stopped}{' '}
+                              {route.ambiguousInputs.stopped === 1
+                                ? 'input'
+                                : 'inputs'}{' '}
+                              stopped after requests whose billing couldn’t be
+                              confirmed. Changing the model or its request
+                              settings, or routing this task to a different
+                              model, lets Accomplice evaluate them again.
+                            </p>
                           )}
                           {task === 'embedding' && (
                             <EmbeddingStatus
@@ -545,6 +571,17 @@ export function AiSettings({
                             warning={route.outputWarning}
                           />
                         ),
+                    )}
+                    {profile.legacyBillingHeld > 0 && (
+                      <p role="status">
+                        {profile.legacyBillingHeld}{' '}
+                        {profile.legacyBillingHeld === 1
+                          ? 'input is'
+                          : 'inputs are'}{' '}
+                        held because earlier billing is unknown. Changing this
+                        profile’s model or request settings releases them for
+                        re-evaluation.
+                      </p>
                     )}
                     <div>
                       Target:{' '}

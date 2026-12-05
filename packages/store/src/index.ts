@@ -13,6 +13,7 @@ export type {
   ReadDatabase,
   Synchronous,
   WriteDatabase,
+  WriterTurn,
 } from './database.js';
 export type { ChangeEntry, ChangeRow } from './change-log.js';
 export {

@@ -96,6 +96,7 @@ export const aiRuntime = z.strictObject({
     'server-error',
     'network',
     'provider-rejected',
+    'settlement-unconfirmed',
   ]),
   sinceMs: time,
   nextCheckAtMs: time.nullable(),
@@ -203,11 +204,14 @@ export const aiRoute = aiReadiness.extend({
   revisionId: id,
   version,
 });
+const ambiguousInputs = z.strictObject({ waiting: time, stopped: time });
 export const aiReadinessRead = aiReadiness.extend({
   runtime: aiRuntime.nullable(),
+  ambiguousInputs,
 });
 export const aiRouteRead = aiRoute.extend({
   runtime: aiRuntime.nullable(),
+  ambiguousInputs,
   outputWarning: z
     .strictObject({
       limit: version,
@@ -226,6 +230,7 @@ export const aiProfile = z.strictObject({
     modelVerified: z.boolean(),
   }),
 });
+export const aiProfileRead = aiProfile.extend({ legacyBillingHeld: time });
 export const updateRouteBody = z.strictObject({
   profileId: id,
   expectedVersion: version,

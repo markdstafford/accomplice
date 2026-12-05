@@ -72,6 +72,7 @@ export function createSettingsFixture(
     status: firstRun && task !== 'embedding' ? 'needs-setup' : 'ready',
     reason: firstRun && task !== 'embedding' ? 'unchecked' : null,
     runtime: null,
+    ambiguousInputs: { waiting: 0, stopped: 0 },
     outputWarning: null,
   }));
   const menus = new Map<string, () => void>();
@@ -298,7 +299,7 @@ export function createSettingsFixture(
               target: language.current.target,
             },
           },
-        ],
+        ].map((profile) => ({ ...profile, legacyBillingHeld: 0 })),
       });
     if (path === '/v1/ai/endpoints')
       return json({

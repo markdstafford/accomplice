@@ -27,6 +27,7 @@ import type { SourceState, SourceWrite } from './sources/state.js';
 import type { ContractReply } from '@accomplice/contract';
 import type { MutationRequest } from './actions.js';
 import type { JobEvent } from '@accomplice/jobs';
+import type { SettlementTransition } from './ai-settlements.js';
 import type {
   SlackHistoryEvent,
   LiveCommand,
@@ -87,6 +88,10 @@ export class DatabaseWorker
   #nextId = 0;
   #broker: CallPort | undefined;
   readonly #calls = new Map<string, AbortController>();
+  readonly #settlements = new Map<
+    string,
+    Extract<SettlementTransition, { state: 'unconfirmed' }>
+  >();
   readonly #brokerReady: Promise<void>;
   #brokerSettle!: () => void;
 
@@ -126,6 +131,15 @@ export class DatabaseWorker
             break;
           case 'ai_cancel':
             this.#calls.get(response.callId)?.abort();
+            break;
+          case 'ai_settlement':
+            if (response.transition.state === 'resolved')
+              this.#settlements.delete(response.transition.callId);
+            else
+              this.#settlements.set(
+                response.transition.callId,
+                response.transition,
+              );
             break;
           case 'head':
             live?.wake();
@@ -406,4 +420,23 @@ export class DatabaseWorker
     if ((await this.#exited) !== 0)
       throw new Error('Database worker failed to close');
   }
+
+  settlementStatus = (
+    endpointId: string,
+    endpointVersion: number,
+    credentialVersion: number | null,
+  ) => {
+    let next: { sinceMs: number; nextCheckAtMs: number } | undefined;
+    for (const entry of this.#settlements.values()) {
+      if (
+        entry.endpointId !== endpointId ||
+        entry.endpointVersion !== endpointVersion ||
+        entry.credentialVersion !== credentialVersion ||
+        (next && next.nextCheckAtMs <= entry.nextCheckAtMs)
+      )
+        continue;
+      next = { sinceMs: entry.sinceMs, nextCheckAtMs: entry.nextCheckAtMs };
+    }
+    return next;
+  };
 }

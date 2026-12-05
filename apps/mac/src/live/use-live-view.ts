@@ -148,27 +148,34 @@ export class LiveView {
     let live = false;
     let reconciled = false;
     try {
-      const snapshot = () =>
-        retryContentRead(signal, async (attempt) => {
-          for (;;) {
-            try {
-              return await session.client.getViewSnapshot({
+      const catchingUp = () => {
+        if (this.presentation.get().status === 'catching-up') return;
+        this.#hold();
+        this.#remove();
+        this.presentation.set({ status: 'catching-up' });
+      };
+      const snapshot = async () => {
+        for (;;) {
+          try {
+            return await retryContentRead(signal, (attempt) =>
+              session.client.getViewSnapshot({
                 params: { viewId: this.viewId },
                 signal: attempt,
-              });
-            } catch (error) {
-              if (
-                !current() ||
-                attempt.aborted ||
-                !(error instanceof ApiError) ||
-                error.code !== 'view_catching_up'
-              )
-                throw error;
-              this.presentation.set({ status: 'catching-up' });
-              await delay(250, attempt);
-            }
+              }),
+            );
+          } catch (error) {
+            if (
+              !current() ||
+              signal.aborted ||
+              !(error instanceof ApiError) ||
+              error.code !== 'view_catching_up'
+            )
+              throw error;
+            catchingUp();
+            await delay(250, signal);
           }
-        });
+        }
+      };
       let starting = this.#get();
       if (!starting) {
         try {
@@ -195,16 +202,24 @@ export class LiveView {
         onState: (state: ViewStreamState) => {
           if (!current()) return;
           if (state.heldBack) {
+            if (state.status === 'catching-up') {
+              catchingUp();
+              return;
+            }
             const lost = state.status === 'connecting' && connecting;
             if (state.status === 'connecting') connecting = true;
             const wasLive = live;
             live = false;
             reconciled = false;
             this.#hold();
-            if (state.status === 'snapshot-required') this.#remove();
+            if (state.status === 'snapshot-required') {
+              connecting = false;
+              this.#remove();
+            }
             if (state.status === 'reconciling' && state.replacementSnapshot)
               this.#snapshot(state.replacementSnapshot);
-            if (lost || wasLive) lifecycle.lost();
+            if (lost || (wasLive && state.status !== 'snapshot-required'))
+              lifecycle.lost();
             if (state.status === 'snapshot-required')
               lifecycle.resnapshot(state.reason);
           } else {

@@ -19,6 +19,7 @@ import {
 
 export type ViewStreamState =
   | { status: 'connecting'; heldBack: true }
+  | { status: 'catching-up'; heldBack: true }
   | {
       status: 'reconciling';
       heldBack: true;
@@ -279,14 +280,15 @@ export function openViewStream(
             continue;
           }
           if (
-            !isTemporary(error) &&
-            !(
-              checkpoint === undefined &&
-              error instanceof ApiError &&
-              error.code === 'view_catching_up'
-            )
-          )
-            throw error;
+            checkpoint === undefined &&
+            error instanceof ApiError &&
+            error.code === 'view_catching_up'
+          ) {
+            await state({ status: 'catching-up', heldBack: true });
+            await delay(250, signal);
+            continue;
+          }
+          if (!isTemporary(error)) throw error;
           await connecting();
           await backoff();
         }

@@ -17,6 +17,7 @@ export const aiDeadAudit = sqliteTable('ai_dead_audit', {
   cursor: integer().notNull().default(0),
   population: integer().notNull().default(0),
   complete: integer({ mode: 'boolean' }).notNull().default(false),
+  legacyCursor: integer('legacy_cursor').notNull().default(0),
 });
 export const aiDeadDispositions = sqliteTable(
   'ai_dead_dispositions',

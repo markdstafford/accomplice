@@ -600,20 +600,32 @@ test('browse and setup stay usable during a held history import page', async () 
   );
   expect(snapshot.items.length).toBeGreaterThan(0);
   expect(snapshot.catchingUp).toBe(true);
-  const boundedRead = () => ({ signal: AbortSignal.timeout(5_000) });
+  expect(client.writerTurns).toContainEqual(
+    expect.objectContaining({
+      type: 'conversations.refresh',
+      writerTurn: expect.objectContaining({
+        waitMs: expect.any(Number),
+        holdMs: expect.any(Number),
+        cpuMs: expect.any(Number),
+      }),
+    }),
+  );
+  const boundedRead = () => ({ signal: AbortSignal.timeout(2_000) });
+  const setupStart = performance.now();
   const [health, onboarding, directory, routes] = await Promise.all([
     client.sdk.health(boundedRead()),
     client.sdk.getOnboarding(boundedRead()),
     client.sdk.listViews(boundedRead()),
     client.sdk.listAiRoutes(boundedRead()),
   ]);
+  expect(performance.now() - setupStart).toBeLessThanOrEqual(2_000);
   expect(health).toMatchObject({ status: 'ready', database: 'ok' });
   expect(onboarding.steps.length).toBeGreaterThan(0);
   expect(directory.views.some(({ key }) => key === 'all')).toBe(true);
   const route = routes.items.find(({ task }) => task === 'attention')!;
   expect(
     await client.sdk.updateAiRoute({
-      ...boundedRead(),
+      signal: AbortSignal.timeout(5_000),
       params: { task: 'attention' },
       body: { profileId: 'stronger', expectedVersion: route.version },
     }),

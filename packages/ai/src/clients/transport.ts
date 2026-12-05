@@ -22,6 +22,44 @@ function record(value: unknown): Record<string, unknown> {
     : {};
 }
 
+type NoSend = NonNullable<FailureDiagnostics['noSend']>;
+class UnsentRequest extends Error {
+  constructor(readonly proof: NoSend) {
+    super('Inference request not sent');
+  }
+}
+
+function connectionProof(error: unknown): NoSend | undefined {
+  const failure = record(error);
+  if (failure instanceof AggregateError) {
+    // Autoselection can try several socket addresses. Every failed attempt
+    // must independently establish that it did not send an HTTP request.
+    const proofs = failure.errors.map(connectionProof);
+    if (proofs.length && proofs.every((proof) => proof !== undefined))
+      return proofs[0];
+    return;
+  }
+  const { code, syscall } = failure;
+  if (
+    syscall === 'getaddrinfo' &&
+    (code === 'ENOTFOUND' || code === 'EAI_AGAIN')
+  )
+    return 'dns';
+  if (syscall === 'connect' && code === 'ECONNREFUSED')
+    return 'connect-refused';
+  // Certificate verification happens during the handshake. Do not treat
+  // connection resets, TLS alerts, timeouts or generic EPROTO as unsent.
+  if (
+    code === 'ERR_TLS_CERT_ALTNAME_INVALID' ||
+    code === 'CERT_HAS_EXPIRED' ||
+    code === 'DEPTH_ZERO_SELF_SIGNED_CERT' ||
+    code === 'SELF_SIGNED_CERT_IN_CHAIN' ||
+    code === 'UNABLE_TO_VERIFY_LEAF_SIGNATURE' ||
+    code === 'UNABLE_TO_GET_ISSUER_CERT_LOCALLY'
+  )
+    return 'tls-handshake';
+}
+
 function explicitRejection(
   code: string | null,
   parameter: unknown,
@@ -142,6 +180,13 @@ export function safeFailure(
 ): ProviderFailure {
   if (error instanceof ProviderFailure) return error;
   const outer = record(error);
+  const cause = outer.cause;
+  const noSend =
+    error instanceof UnsentRequest
+      ? error.proof
+      : cause instanceof UnsentRequest
+        ? cause.proof
+        : undefined;
   const payload = record(outer.error);
   const inner = record(payload.error ?? payload);
   const raw =
@@ -172,7 +217,8 @@ export function safeFailure(
           : status !== null && status >= 500
             ? 'server-error'
             : status === null &&
-                (error instanceof OpenAI.APIConnectionError ||
+                (noSend ||
+                  error instanceof OpenAI.APIConnectionError ||
                   error instanceof Anthropic.APIConnectionError)
               ? 'network'
               : explicit
@@ -204,6 +250,7 @@ export function safeFailure(
       httpStatus: status,
       providerErrorCode: code,
       retryAfterMs: floor,
+      ...(noSend && { noSend }),
     },
   );
 }
@@ -264,6 +311,10 @@ export function secureFetch(
       headers,
       credentials: 'omit',
       redirect: 'manual',
+    }).catch((error: unknown) => {
+      const proof = connectionProof(record(error).cause ?? error);
+      if (proof) throw new UnsentRequest(proof);
+      throw error;
     });
     if (response.status >= 300 && response.status < 400) {
       await response.body?.cancel();

@@ -25,6 +25,12 @@ export interface DatabaseTransaction {
   readonly db: WriteDatabase;
   recordChange(entry: ChangeEntry): number;
 }
+export type WriterTurn = {
+  waitMs: number;
+  holdMs: number;
+  cpuMs: number;
+  committed: boolean;
+};
 interface Scope {
   tx: DatabaseTransaction;
   before: Set<() => void>;
@@ -124,7 +130,10 @@ export class ApplicationDatabase {
     this.#scope!.rollbackOnly = true;
   }
 
-  transaction<T>(fn: (tx: DatabaseTransaction) => Synchronous<T>): T {
+  transaction<T>(
+    fn: (tx: DatabaseTransaction) => Synchronous<T>,
+    measure?: (turn: WriterTurn) => void,
+  ): T {
     if (this.options.readonly || this.#closed || this.#scope || this.#reading)
       throw new Error('Cannot start a closed or nested write transaction');
     assertSynchronousCallback(fn);
@@ -160,7 +169,11 @@ export class ApplicationDatabase {
       db: scopedDb,
     };
     let result: T;
+    let committed = false;
+    const requested = measure ? performance.now() : 0;
     const release = this.options.beforeWrite?.();
+    const started = measure ? performance.now() : 0;
+    const cpu = measure ? process.threadCpuUsage() : undefined;
     this.#scope = scope;
     try {
       // Reserve the write lock before inspecting state; a WAL read snapshot
@@ -198,9 +211,24 @@ export class ApplicationDatabase {
         return value;
       });
       result = write.immediate();
+      committed = true;
     } finally {
       this.#scope = undefined;
       release?.();
+      if (measure && cpu) {
+        const holdMs = performance.now() - started;
+        const spent = process.threadCpuUsage(cpu);
+        try {
+          measure({
+            waitMs: started - requested,
+            holdMs,
+            cpuMs: (spent.user + spent.system) / 1000,
+            committed,
+          });
+        } catch {
+          // Measurement must not alter the storage or publication result.
+        }
+      }
     }
 
     this.#notifications.push(

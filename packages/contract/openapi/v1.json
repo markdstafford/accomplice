@@ -17851,7 +17851,8 @@
                             "rate-limited",
                             "server-error",
                             "network",
-                            "provider-rejected"
+                            "provider-rejected",
+                            "settlement-unconfirmed"
                           ]
                         },
                         "sinceMs": {
@@ -19604,13 +19605,19 @@
                     "modelVerified"
                   ],
                   "additionalProperties": false
+                },
+                "legacyBillingHeld": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
                 }
               },
               "required": [
                 "id",
                 "kind",
                 "current",
-                "check"
+                "check",
+                "legacyBillingHeld"
               ],
               "additionalProperties": false
             }
@@ -21963,7 +21970,8 @@
                             "rate-limited",
                             "server-error",
                             "network",
-                            "provider-rejected"
+                            "provider-rejected",
+                            "settlement-unconfirmed"
                           ]
                         },
                         "sinceMs": {
@@ -21996,6 +22004,26 @@
                       "type": "null"
                     }
                   ]
+                },
+                "ambiguousInputs": {
+                  "type": "object",
+                  "properties": {
+                    "waiting": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "stopped": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "waiting",
+                    "stopped"
+                  ],
+                  "additionalProperties": false
                 },
                 "outputWarning": {
                   "anyOf": [
@@ -22043,6 +22071,7 @@
                 "revisionId",
                 "version",
                 "runtime",
+                "ambiguousInputs",
                 "outputWarning"
               ],
               "additionalProperties": false
@@ -22283,7 +22312,8 @@
                             "rate-limited",
                             "server-error",
                             "network",
-                            "provider-rejected"
+                            "provider-rejected",
+                            "settlement-unconfirmed"
                           ]
                         },
                         "sinceMs": {
@@ -22316,13 +22346,34 @@
                       "type": "null"
                     }
                   ]
+                },
+                "ambiguousInputs": {
+                  "type": "object",
+                  "properties": {
+                    "waiting": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    },
+                    "stopped": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "waiting",
+                    "stopped"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [
                 "status",
                 "reason",
                 "task",
-                "runtime"
+                "runtime",
+                "ambiguousInputs"
               ],
               "additionalProperties": false
             }

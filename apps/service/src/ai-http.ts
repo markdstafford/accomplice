@@ -112,7 +112,9 @@ export class AiHttp {
       try {
         return await this.permit.run(() => ({
           status: 200 as const,
-          body: this.reader.readCommitted((db) => readConfiguration(db, query)),
+          body: this.reader.readCommitted((db) =>
+            readConfiguration(db, query, this.db.settlementStatus),
+          ),
         }));
       } catch (error) {
         if (error instanceof ConfigError) return errorReply(error.code);

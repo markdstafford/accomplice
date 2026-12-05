@@ -1,4 +1,4 @@
-import { blocked, Jobs } from '@accomplice/jobs';
+import { blocked, Jobs, type WorkerClock } from '@accomplice/jobs';
 import { Properties, readMaterialEvidence } from '@accomplice/properties';
 import {
   CommonRecords,
@@ -59,6 +59,7 @@ import type { AuthorLookup } from './visibility/properties.js';
 import type { GeneratedOptions } from './generated/jobs.js';
 import { shortTask, summaryTask } from './generated/definitions.js';
 import { generatedTuning } from './tuning.js';
+import { workKey } from './candidates/signals.js';
 
 const viewer = 'U1';
 const version = (sequence: number) => ({ kind: 'snapshot', sequence }) as const;
@@ -81,6 +82,7 @@ function fixture(
   vectors?: GroupingVectors,
   authors: AuthorLookup = () => undefined,
   generated?: GeneratedOptions,
+  jobClock?: WorkerClock,
 ) {
   const db = new ApplicationDatabase(file);
   db.migrate();
@@ -88,17 +90,19 @@ function fixture(
   cleanup.push(() => db.close());
   const jobs = new Jobs(
     db,
-    generated
-      ? {
-          clock: {
-            now: () => Date.now(),
-            timer(ms, fn) {
-              const handle = setTimeout(fn, ms);
-              return () => clearTimeout(handle);
+    jobClock
+      ? { clock: jobClock, tuning: { sharedSlots: 1 } }
+      : generated
+        ? {
+            clock: {
+              now: () => Date.now(),
+              timer(ms, fn) {
+                const handle = setTimeout(fn, ms);
+                return () => clearTimeout(handle);
+              },
             },
-          },
-        }
-      : {},
+          }
+        : {},
   );
   const properties = new Properties(db, jobs);
   const records = new CommonRecords(db, properties, jobs);
@@ -1130,8 +1134,19 @@ function groupingFixture(
   judge: GroupingJudge,
   vectors?: GroupingVectors,
   authors?: AuthorLookup,
+  jobClock?: WorkerClock,
 ) {
-  const f = fixture(':memory:', true, true, Date.now, judge, vectors, authors);
+  const f = fixture(
+    ':memory:',
+    true,
+    true,
+    jobClock?.now ?? Date.now,
+    judge,
+    vectors,
+    authors,
+    undefined,
+    jobClock,
+  );
   f.db.transaction((tx) => {
     for (const name of ['groupingQuietMs', 'groupingMaxWaitMs']) {
       expect(
@@ -2439,54 +2454,136 @@ test('live author and place-access changes only schedule discovery for affected 
   }
 });
 
-test('an unchanged grouping pair waits for its own route and dispatches once', async () => {
-  const reason = 'needs-setup:route:grouping-judge';
-  let ready = false;
-  let calls = 0;
-  const decide = scripted((_prompt, ids) => {
-    calls++;
-    return same(ids);
-  });
-  const judge: GroupingJudge = async (...args) =>
-    ready ? decide(...args) : blocked(reason);
-  const f = groupingFixture(judge);
-  f.channel('A');
-  f.channel('B');
-  f.write(message('A', '1.000000'));
-  f.write(citing('B', '2.000000', 'A/1.000000'));
-  const pair = () =>
-    f.db.read((db) =>
-      db.all<{ id: number; state: string; claims: number }>(sql`
-    SELECT j.id, j.state, count(a.id) AS claims FROM jobs j
-    LEFT JOIN job_attempts a ON a.job_id = j.id
-    WHERE j.type = 'conversations.grouping.judge' AND json_extract(j.payload, '$.kind') = 'pair'
-    GROUP BY j.id ORDER BY j.id
-  `),
-    );
-  f.jobs.start();
-  try {
-    await vi.waitFor(() =>
-      expect(pair()).toEqual([
-        { id: expect.any(Number), state: 'blocked', claims: 1 },
-      ]),
-    );
-    const parked = pair();
-    f.db.transaction((tx) => {
-      f.jobs.unblock(tx, 'needs-setup:route:summary');
-      f.conversations.authorsChanged(tx, [identity('author')]);
+test.each([false, true])(
+  'an unchanged grouping pair wakes only for its route (running successor = %s)',
+  async (successor) => {
+    vi.useFakeTimers();
+    const clock: WorkerClock = {
+      now: Date.now,
+      timer(ms, fn) {
+        const handle = setTimeout(fn, ms);
+        return () => clearTimeout(handle);
+      },
+    };
+    const reason = 'needs-setup:route:grouping-judge';
+    let ready = false;
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
     });
-    await groupingIdle(f);
-    expect(pair()).toEqual(parked);
-    expect(calls).toBe(0);
-    ready = true;
-    f.db.transaction((tx) => f.jobs.unblock(tx, reason));
-    await groupingIdle(f);
-    expect(pair()[0]).toEqual({ id: parked[0]!.id, state: 'done', claims: 2 });
-    expect(calls).toBe(1);
-  } finally {
-    await f.jobs.stop();
-  }
-});
+    const revisions: (string | undefined)[] = [];
+    const decide = scripted((_prompt, ids) => {
+      calls++;
+      return same(ids);
+    });
+    const judge: GroupingJudge = async (...args) => {
+      revisions.push(args[3].inputFingerprint);
+      if (ready) return decide(...args);
+      if (successor) await gate;
+      return blocked(reason);
+    };
+    const f = groupingFixture(judge, undefined, undefined, clock);
+    f.channel('A');
+    f.channel('B');
+    f.write(message('A', '1.000000'));
+    f.write(citing('B', '2.000000', 'A/1.000000'));
+    const attempts = () =>
+      f.db.read((db) =>
+        db.all<{
+          key: string;
+          state: string;
+          reason: string | null;
+          outcome: string | null;
+          claims: number;
+        }>(sql`
+          SELECT j.key, j.state, j.blocked_reason AS reason, j.last_error AS outcome, count(a.id) AS claims
+          FROM jobs j LEFT JOIN job_attempts a ON a.job_id = j.id
+          WHERE j.type = 'conversations.grouping.judge' AND json_extract(j.payload, '$.kind') = 'pair'
+          GROUP BY j.id ORDER BY j.id
+        `),
+      );
+    f.jobs.start();
+    try {
+      await vi.advanceTimersByTimeAsync(1000);
+      const [work] = pairWorks(f);
+      if (work?.operands.kind !== 'pair')
+        throw new Error('Missing grouping pair');
+      const key = workKey('pair', ...work.operands.parts);
+      expect(work.key).toBe(key);
+      expect(work.revision).toBeTruthy();
+      expect(revisions).toEqual([work.revision]);
+      if (successor) {
+        expect(
+          attempts().find(({ state }) => state === 'running'),
+        ).toMatchObject({ key, claims: 1 });
+        f.db.transaction((tx) =>
+          f.jobs.enqueue(tx, {
+            type: 'conversations.grouping.judge',
+            key,
+            payload: work.operands,
+          }),
+        );
+      }
+      release();
+      await vi.advanceTimersByTimeAsync(1000);
+      const parked = attempts();
+      expect(parked).toEqual([
+        ...(successor
+          ? [
+              {
+                key,
+                state: 'done',
+                reason: null,
+                outcome: 'coalesced',
+                claims: 1,
+              },
+            ]
+          : []),
+        {
+          key,
+          state: 'blocked',
+          reason,
+          outcome: null,
+          claims: successor ? 0 : 1,
+        },
+      ]);
+      f.db.transaction((tx) => f.jobs.unblock(tx, 'needs-setup:route:summary'));
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(attempts()).toEqual(parked);
+      expect(revisions).toEqual([work.revision]);
+      expect(calls).toBe(0);
+      ready = true;
+      f.db.transaction((tx) => f.jobs.unblock(tx, reason));
+      await vi.advanceTimersByTimeAsync(1000);
+      const finished = attempts();
+      expect(
+        finished.every((row) => row.key === key && row.state === 'done'),
+      ).toBe(true);
+      expect(finished.reduce((sum, row) => sum + row.claims, 0)).toBe(2);
+      expect(revisions).toEqual([work.revision, work.revision]);
+      expect(calls).toBe(1);
+      expect(pairWorks(f)).toMatchObject([
+        { key, revision: work.revision, state: 'judged', generation: 1 },
+      ]);
+      expect(
+        f.db.read((db) =>
+          db
+            .select()
+            .from(groupingJudgments)
+            .where(eq(groupingJudgments.kind, 'pair'))
+            .all(),
+        ),
+      ).toHaveLength(1);
+    } finally {
+      release();
+      const stopping = f.jobs.stop();
+      await vi.advanceTimersByTimeAsync(3_000);
+      await stopping;
+      vi.useRealTimers();
+    }
+  },
+);
 
 test('recurrence does not resolve unrelated authors when a similarity pair is reconsidered', async () => {
   let ready = false,
@@ -3689,6 +3786,18 @@ test('history pages can publish a Browse prefix but defer generation to the quie
       );
     const before = marker();
     expect(scope()).toEqual({ kind: 'catching_up' });
+    expect(
+      f.db.transaction((tx) =>
+        f.conversations.currentScope(tx, address, viewer, 'read'),
+      ),
+    ).toMatchObject({
+      kind: 'row',
+      scope: { address, messageIds: expect.arrayContaining([id]) },
+    });
+    expect(f.read(address)).toMatchObject({
+      kind: 'row',
+      row: { visibleMessageIds: expect.arrayContaining([id]) },
+    });
     expect(marker()).toBe(before);
     await vi.advanceTimersByTimeAsync(251);
     expect(marker()).toBeGreaterThan(before);
@@ -3703,6 +3812,10 @@ test('history pages can publish a Browse prefix but defer generation to the quie
         messagesRead: expect.arrayContaining([{ id, version: 2 }]),
       },
     });
+    f.access('HISTORY', false, 100);
+    const afterRevocation = marker();
+    expect(f.read(address)).toEqual({ kind: 'not_found' });
+    expect(marker()).toBe(afterRevocation);
   } finally {
     const stopped = f.jobs.stop();
     await vi.advanceTimersByTimeAsync(1);

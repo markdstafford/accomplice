@@ -470,14 +470,23 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 
 ## AI configuration and Settings
 
-- `apps/service/src/ai-runtime.ts` owns writer-side pauses, input budgets and
-  `ai.endpoint.probe`. `ai-recover-dead.ts` owns the private versioned audit,
-  conservative upgrade spending gate and bounded AI retention.
+- `apps/service/src/ai-runtime.ts` owns writer-side pauses, exact input budgets,
+  `ai.endpoint.probe`, paged ambiguity recovery and material-route wake jobs.
+  `ai-settlements.ts` inserts call intents before the broker transmits, retries
+  settlement transactions and resolves call-owned headroom waits. The intent
+  deadline job is the fallback when the original result cannot be recovered.
+  Migration 0033 installs those intents, stop states and legacy-hold indexes.
+  `ai-recover-dead.ts` owns the private audit, index backfill, upgrade spending
+  gate and bounded AI retention.
 - `packages/ai/src/outcomes.ts` defines the closed diagnostic fields; the adapter
   transport sanitizes codes and captures stop evidence before the broker crosses IPC.
 - `apps/service/src/live/transport.ts` returns a typed catch-up response for
   Browse until a safe snapshot exists. Refresh can promote a short ordered prefix
   during import; the legacy whole-prefix eligibility rebuild is still in `visibility/replay.ts`.
+  During snapshot replacement, SDK `stream.ts` reports catch-up separately from
+  reconnect; the Mac live view discards the unsafe checkpoint without changing
+  connection readiness. Jobs publication diagnostics report actual wall holds,
+  CPU and permit wait for Conversations refresh and Views reconciliation.
 - `packages/ai/src/tasks.ts` and `defaults.ts` own the task catalog and seed
   parity. `schema.ts` is re-exported under the migration glob; additive
   migration 0006 installs immutable revisions, private credential references,
@@ -707,7 +716,11 @@ job and foreground replay reconcile generated work from that suffix. The separat
   Topic actions reject with `topic_conflict` while the committed projection lags
   the ledger. Once current, `projectedConversationScope` resolves the exact
   address or its latest retirement cohort through indexed, permission-filtered
-  membership without replaying or loading the projection. Detail reads still use replay.
+  membership without replaying or loading the projection. Topic reads can use
+  the same indexed lookup during lag and reprove row support before publication.
+  Production conversation detail resolves the same committed index, rechecks
+  retained merge proofs and looks up linked endpoint placement by message ID.
+  The standalone reducer fixtures can still resolve detail through legacy replay.
 - `apps/service/src/database-worker.ts` composes one Conversations observer for Lifecycle
   and Attention, supplies the Participants profile, and calls the AI broker. The `asks`
   recipe in `packages/ai/src/tasks.ts` uses the existing `attention` route. Properties

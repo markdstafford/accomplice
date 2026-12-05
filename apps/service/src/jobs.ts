@@ -19,7 +19,10 @@ export function composeJobs(
   database: ApplicationDatabase,
   log: (event: JobEvent) => void,
   fixture?: JobFixture,
-  options: Pick<JobsOptions, 'clock' | 'tuning' | 'reportRegistrations'> = {},
+  options: Pick<
+    JobsOptions,
+    'clock' | 'tuning' | 'reportRegistrations' | 'measureWriterTurns'
+  > = {},
   receiptRetentionMs = defaultReceiptRetentionMs,
   maintainSecretMetadata?: (tx: DatabaseTransaction, limit: number) => boolean,
 ): Jobs {

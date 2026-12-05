@@ -119,28 +119,50 @@ export function projectedConversationScope(
   binding: ConversationBinding,
   address: string,
 ) {
-  const visible = and(
-    eq(members.viewer, binding.viewer),
-    eq(sourceMessages.sourceId, binding.sourceId),
-    sql`json_extract(${sourceMessages.sourceVersion}, '$.kind') <> 'inferred-deleted'`,
-  );
-  const exact = (address: string) => {
+  const resolve = projectedScopeLookup(db, binding);
+  const current = resolve(address);
+  if (current) return { kind: 'row', scope: current } as const;
+  const destinations = projectedRetirementDestinations(db, binding, address, 2);
+  if (destinations.length > 1) return { kind: 'ambiguous' } as const;
+  const target = destinations[0] && resolve(destinations[0].address);
+  return target
+    ? ({ kind: 'row', scope: target } as const)
+    : ({ kind: 'not_found' } as const);
+}
+
+export function projectedScopeLookup(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+) {
+  return (address: string) => {
     const messageIds = db
       .select({ id: members.messageId })
       .from(members)
       .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
       .innerJoin(sourcePlaceAccess, placePermission(binding))
-      .where(and(visible, eq(members.address, address)))
+      .where(and(projectedMembership(binding), eq(members.address, address)))
       .orderBy(members.ordinal)
       .all()
       .map(({ id }) => id);
     if (messageIds.length)
       return Object.freeze({ address, messageIds: Object.freeze(messageIds) });
   };
-  const current = exact(address);
-  if (current) return { kind: 'row', scope: current } as const;
+}
 
-  const destinations = db
+const projectedMembership = (binding: ConversationBinding) =>
+  and(
+    eq(members.viewer, binding.viewer),
+    eq(sourceMessages.sourceId, binding.sourceId),
+    sql`json_extract(${sourceMessages.sourceVersion}, '$.kind') <> 'inferred-deleted'`,
+  );
+
+export function projectedRetirementDestinations(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  address: string,
+  limit?: number,
+) {
+  const query = db
     .select({ address: members.address })
     .from(retired)
     .innerJoin(
@@ -162,21 +184,13 @@ export function projectedConversationScope(
     .innerJoin(sourcePlaceAccess, placePermission(binding))
     .where(
       and(
-        visible,
+        projectedMembership(binding),
         eq(retired.viewer, binding.viewer),
         eq(retired.address, address),
       ),
     )
-    .groupBy(members.address)
-    .limit(2)
-    .all();
-  // An action needs an exact single destination. Do not enumerate split
-  // choices or read their memberships just to return the conflict.
-  if (destinations.length > 1) return { kind: 'ambiguous' } as const;
-  const target = destinations[0] && exact(destinations[0].address);
-  return target
-    ? ({ kind: 'row', scope: target } as const)
-    : ({ kind: 'not_found' } as const);
+    .groupBy(members.address);
+  return limit === undefined ? query.all() : query.limit(limit).all();
 }
 
 function readableMessages(db: ReadDatabase, binding: ConversationBinding) {

@@ -161,6 +161,8 @@ async function start({
       jobFixture,
       {
         ...(fixtureClock && { clock: fixtureClock.clock }),
+        measureWriterTurns: (type) =>
+          type === 'conversations.refresh' || type === 'views.reconcile',
         ...(composition === 'development' &&
           jobInventoryFixture && {
             reportRegistrations: true,
@@ -216,6 +218,7 @@ async function start({
       jobs,
       readiness,
       fixtureClock?.clock.now,
+      (transition) => send({ type: 'ai_settlement', transition }),
     );
     const calls = new AiJobs(
       db,

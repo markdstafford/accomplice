@@ -166,3 +166,14 @@ export function recoverMaintenanceCalls(db: AiWriter) {
     )
     .run();
 }
+
+export function markCallIndeterminate(
+  db: AiWriter,
+  callId: string,
+  now: number,
+) {
+  db.update(aiUsage)
+    .set({ outcome: 'indeterminate', finishedAtMs: now })
+    .where(and(eq(aiUsage.id, callId), eq(aiUsage.outcome, 'started')))
+    .run();
+}

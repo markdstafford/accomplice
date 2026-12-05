@@ -700,6 +700,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - Conversations owns the viewer row and its topology. `visibility/read-port.ts` exposes
   last-known readable messages and permission capture. `visibility/replay.ts` records
   merge origins and supplies visible transfers by introduction, never by saved alias.
+  The view port prepares keyed visibility and title lookups once per database
+  scope. Visibility needs a projected row and an authorized non-deleted member;
+  title fallback also requires an available original and selects only its text.
   Origin-only checkpoint hydration does not notify model observers.
   Topic actions reject with `topic_conflict` while the committed projection lags
   the ledger. Once current, `projectedConversationScope` resolves the exact

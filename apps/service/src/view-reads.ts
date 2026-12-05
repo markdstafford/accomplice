@@ -4,11 +4,9 @@ import {
   currentConversationBinding,
   currentConversationMessage,
   currentConversationMessages,
-  firstCurrentConversationMessage,
   currentConversationPage,
   currentConversationPlace,
-  currentConversationRow,
-  hasCurrentConversationMessage,
+  currentConversationViewLookups,
   rowMaterial,
   conversationGeneratedProperties,
   conversationRuleProperties,
@@ -77,15 +75,14 @@ const referenceNames = new Map(
 );
 export function conversationViewReads(db: ReadDatabase) {
   const binding = currentConversationBinding(db);
+  const lookups = binding && currentConversationViewLookups(db, binding);
   const visibilityCache = new Map<string, boolean>();
   const visible = ({ itemKind, itemId }: ItemRef) => {
-    if (itemKind !== 'conversation' || !validRow.test(itemId) || !binding)
+    if (itemKind !== 'conversation' || !validRow.test(itemId) || !lookups)
       return false;
     const cached = visibilityCache.get(itemId);
     if (cached !== undefined) return cached;
-    const permitted =
-      !!currentConversationRow(db, binding, itemId.slice(2)) &&
-      hasCurrentConversationMessage(db, binding, itemId.slice(2));
+    const permitted = lookups.visible(itemId.slice(2));
     visibilityCache.set(itemId, permitted);
     return permitted;
   };
@@ -186,10 +183,7 @@ export function conversationViewReads(db: ReadDatabase) {
     cache.set(id, found);
     return found;
   };
-  const first = (id: string) =>
-    binding
-      ? firstCurrentConversationMessage(db, binding, id.slice(2))
-      : undefined;
+  const firstText = (id: string) => lookups?.firstText(id.slice(2));
   const witness = (id: string) =>
     binding && currentConversationMessage(db, binding, id);
   const referenceName = (ref: ItemRef) => {
@@ -211,7 +205,7 @@ export function conversationViewReads(db: ReadDatabase) {
     read,
     messages,
     place,
-    first,
+    firstText,
     witness,
     referenceName,
   };
@@ -299,7 +293,7 @@ export function titleFor(
   const title = value('title');
   if (title.state === 'set' && typeof title.value === 'string')
     return title.value;
-  const text = ports.first(itemId)?.text?.trim();
+  const text = ports.firstText(itemId)?.trim();
   return text ? text.replace(/\s+/g, ' ').slice(0, 100) : 'Conversation';
 }
 export function viewRow(

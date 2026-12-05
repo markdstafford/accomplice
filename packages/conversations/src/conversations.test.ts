@@ -7,6 +7,7 @@ import {
   writeSlackConnection,
   writeSourceHealth,
   sourceMessages,
+  sourcePlaceAccess,
   sourceAccounts,
   slackLiveState,
   slackHistoryRuns,
@@ -28,6 +29,8 @@ import { afterEach, expect, test, vi } from 'vitest';
 import type { z } from 'zod';
 import {
   Conversations,
+  currentConversationBinding,
+  currentConversationViewLookups,
   InvalidConversationOperation,
   registerConversationTuning,
   type GroupingJudge,
@@ -660,6 +663,38 @@ test('explicit tombstones retain their structure, never text or old edit activit
         messageCount: { value: 2 },
       },
     },
+  });
+});
+
+test('view lookups distinguish row visibility from readable fallback text', () => {
+  const f = fixture();
+  f.channel('A');
+  const id = f.write(message('A', '1.000000'));
+  const address = f.address(id);
+  f.db.transaction(({ db }) => {
+    const lookups = currentConversationViewLookups(
+      db,
+      currentConversationBinding(db)!,
+    );
+    expect(lookups.visible(address)).toBe(true);
+    expect(lookups.firstText(address)).toBe('synthetic');
+
+    // A missing original can still prove visibility, but must not supply a
+    // title. Mutate the proof inputs without refreshing the projection.
+    const markMissing = (originalMissing: boolean) =>
+      db
+        .update(sourceMessages)
+        .set({ originalMissing })
+        .where(eq(sourceMessages.id, id))
+        .run();
+    markMissing(true);
+    expect(lookups.visible(address)).toBe(true);
+    expect(lookups.firstText(address)).toBeUndefined();
+    markMissing(false);
+
+    db.update(sourcePlaceAccess).set({ visible: false }).run();
+    expect(lookups.visible(address)).toBe(false);
+    expect(lookups.firstText(address)).toBeUndefined();
   });
 });
 

@@ -1,4 +1,13 @@
-import { and, desc, eq, gt, isNull, sql } from 'drizzle-orm';
+import {
+  and,
+  desc,
+  eq,
+  exists,
+  gt,
+  isNull,
+  placeholder,
+  sql,
+} from 'drizzle-orm';
 import {
   placeMaterial,
   readSlackSource,
@@ -242,23 +251,49 @@ export function currentConversationMessages(
     .map((message) => describe(binding, message));
 }
 
-export function firstCurrentConversationMessage(
+/** Reuse the indexed lookups, not their results, within one view read scope. */
+export function currentConversationViewLookups(
   db: ReadDatabase,
   binding: ConversationBinding,
-  address: string,
 ) {
-  return readableMessages(db, binding)
+  const address = placeholder('address');
+  const current = and(
+    eq(members.viewer, binding.viewer),
+    eq(sourceMessages.sourceId, binding.sourceId),
+    eq(members.address, address),
+    eq(sourceMessages.deleted, false),
+  );
+  const placeAccess = placePermission(binding);
+  const permittedMessage = db
+    .select({ found: sql<number>`1` })
+    .from(members)
+    .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
+    .innerJoin(sourcePlaceAccess, placeAccess)
+    .where(current);
+  const visibleRow = db
+    .select({ found: sql<number>`1` })
+    .from(rows)
     .where(
       and(
-        eq(members.viewer, binding.viewer),
-        eq(sourceMessages.sourceId, binding.sourceId),
-        eq(members.address, address),
-        eq(sourceMessages.deleted, false),
-        eq(sourceMessages.originalMissing, false),
+        eq(rows.viewer, binding.viewer),
+        eq(rows.address, address),
+        exists(permittedMessage),
       ),
     )
+    .prepare();
+  const firstReadableText = db
+    .select({ text: sourceMessages.text })
+    .from(members)
+    .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
+    .innerJoin(sourcePlaceAccess, placeAccess)
+    .where(and(current, eq(sourceMessages.originalMissing, false)))
     .orderBy(members.ordinal)
-    .get();
+    .limit(1)
+    .prepare();
+  return {
+    visible: (address: string) => visibleRow.get({ address }) !== undefined,
+    firstText: (address: string) => firstReadableText.get({ address })?.text,
+  };
 }
 
 /** An authorized tombstone may outlive its placement. Unlike an inaccessible
@@ -374,24 +409,6 @@ export function currentConversationPlace(
           identifier,
         ),
         eq(sourcePlaces.removed, false),
-      ),
-    )
-    .get();
-}
-
-/** A live invalidation has no body, but its row identity still needs a visible placement. */
-export function hasCurrentConversationMessage(
-  db: ReadDatabase,
-  binding: ConversationBinding,
-  address: string,
-) {
-  return !!readableMessages(db, binding)
-    .where(
-      and(
-        eq(members.viewer, binding.viewer),
-        eq(sourceMessages.sourceId, binding.sourceId),
-        eq(members.address, address),
-        eq(sourceMessages.deleted, false),
       ),
     )
     .get();

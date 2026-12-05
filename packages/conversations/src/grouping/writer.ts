@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, gt, inArray, lte, sql } from 'drizzle-orm';
 import {
+  blocked,
   continueWith,
   type DomainGuards,
   type JobContext,
@@ -11,6 +12,7 @@ import {
   canReadPlace,
   readSlackSource,
   recordReferenceInput,
+  slackAccessOpen,
   sourceAccounts,
   sourceEvidence,
   sourceMessages,
@@ -176,6 +178,15 @@ const run = {
   debounceMs: 0,
   maxWaitMs: 0,
 } as const;
+const heldGrouping = (sourceId: string) => 'grouping-source-held:' + sourceId;
+const groupingHold = (db: ReadDatabase) => {
+  const source = readSlackSource(db);
+  return source?.status === 'connected' &&
+    !source.health.accessIssue &&
+    !slackAccessOpen(db, source.id)
+    ? heldGrouping(source.id)
+    : undefined;
+};
 type Work = typeof groupingWork.$inferSelect;
 const keyOf = (o: GroupingOperands) =>
   o.kind === 'pair'
@@ -255,6 +266,8 @@ export class OutcomeGrouping {
       maxWaitMs: refreshMaxWaitMs,
       payload: z.strictObject({}),
       handler: (ctx) => {
+        const hold = ctx.read(groupingHold);
+        if (hold) return blocked(hold);
         ctx.commitIfCurrent(idle, (tx) => {
           const page = tx.db
             .select()
@@ -279,9 +292,7 @@ export class OutcomeGrouping {
       ...run,
       type: discoverJob,
       // Candidate search is catch-up work. After an import it runs for every
-      // unit, and in the normal class it held back other background jobs
-      // (the participant directory, embeddings) until it finished. A judgment
-      // it queues is still normal-class work.
+      // unit; it must share admission with directory and embedding work.
       priorityClass: 'background',
       debounceMs: 100,
       maxWaitMs: 500,
@@ -290,6 +301,8 @@ export class OutcomeGrouping {
         after: z.string().optional(),
       }),
       handler: (ctx, input) => {
+        const hold = ctx.read(groupingHold);
+        if (hold) return blocked(hold);
         ctx.commitIfCurrent(idle, (tx) => this.#discover(tx, input.id));
       },
     });
@@ -323,6 +336,7 @@ export class OutcomeGrouping {
     jobs.defineJobType({
       ...run,
       type: judgeJob,
+      priorityClass: 'background',
       payload: operands.refine((o) => o.kind !== 'similarity'),
       keyFor: (o) => keyOf(o),
       debounceMs: defaultGrouping.groupingQuietMs,
@@ -335,6 +349,8 @@ export class OutcomeGrouping {
         };
       },
       handler: async (ctx, input) => {
+        const hold = ctx.read(groupingHold);
+        if (hold) return blocked(hold);
         if (input.kind === 'pair') return this.#pair(ctx, input);
         if (input.kind === 'split')
           return input.cut
@@ -690,6 +706,30 @@ export class OutcomeGrouping {
     }
   }
 
+  wakeSource(tx: DatabaseTransaction, sourceId: string) {
+    this.jobs.unblock(tx, heldGrouping(sourceId));
+    this.#recurrence.clear();
+    // A proof captured before the hold may have failed its publication fence.
+    // Reconsider only dirty proofs; unchanged parts don't need a source scan.
+    const dependency = accessRef(sourceId);
+    if (
+      tx.db
+        .select({ key: groupingSupport.key })
+        .from(groupingSupport)
+        .innerJoin(groupingWork, eq(groupingWork.key, groupingSupport.key))
+        .where(
+          and(
+            eq(groupingSupport.ref, dependency),
+            eq(groupingWork.state, 'dirty'),
+            eq(groupingWork.kind, 'pair'),
+          ),
+        )
+        .limit(1)
+        .get()
+    )
+      this.#queueScope(tx, { source: sourceId, dependency, dirtyOnly: true });
+  }
+
   accessChanged(
     tx: DatabaseTransaction,
     place: { sourceId: string; identifier?: string },
@@ -715,7 +755,11 @@ export class OutcomeGrouping {
       source: place.sourceId,
       ...(place.identifier !== undefined && { place: place.identifier }),
     };
-    if (visible) this.#queueScope(tx, scope);
+    if (visible) {
+      this.#queueScope(tx, scope);
+      if (place.identifier === undefined && !groupingHold(tx.db))
+        this.jobs.unblock(tx, heldGrouping(place.sourceId));
+    }
     if (visible || viewerOf(tx.db)) {
       this.#queueScope(tx, {
         ...scope,
@@ -822,6 +866,10 @@ export class OutcomeGrouping {
   ) {
     const affectedStarts = new Set<string>();
     const viewer = viewerOf(tx.db);
+    if (!viewer && groupingHold(tx.db)) {
+      this.unitsDirty(tx, ids);
+      return;
+    }
     for (const id of new Set(ids)) {
       const current = unitParts(tx.db, id);
       const prior = tx.db
@@ -1117,7 +1165,14 @@ export class OutcomeGrouping {
     let cut = false;
     for (const other of slice) {
       const pair = { kind: 'pair' as const, parts: pairOf(id, other) };
-      const exists = this.#work(tx.db, keyOf(pair));
+      const key = keyOf(pair);
+      const exists = this.#work(tx.db, key);
+      // A waiting pair will capture the latest evidence on admission. In
+      // particular, an unevaluated parked pair is not new scan work.
+      if (exists && this.jobs.hasObligation(tx, key, false)) {
+        last = other;
+        continue;
+      }
       // A window neighbor below the threshold, with no work yet, has no
       // signal to admit.
       if (!exists && near && !page.explicit.has(other) && !near.has(other)) {

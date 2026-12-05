@@ -129,6 +129,8 @@ export interface JobEvent {
   key?: string;
   attemptId?: string;
   outcome: string;
+  /** Stable dependency identifier, never payload or provider text. */
+  reason?: string;
   durationMs?: number;
 }
 export const systemClock: WorkerClock = {

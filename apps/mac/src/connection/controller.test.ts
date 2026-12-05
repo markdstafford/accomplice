@@ -77,7 +77,7 @@ test('Keychain can wait past both deadlines and ignores Retry until it settles',
 
   access.resolve({ baseUrl: origin, secret });
   await tick();
-  expect(phase()).toBe('reconnecting');
+  expect(phase()).toBe('ready');
   expect(service.calls[0]?.url.pathname).toBe('/health');
   expect(new Headers(service.calls[0]?.init.headers).get('authorization')).toBe(
     'Bearer ' + secret,
@@ -143,7 +143,7 @@ test.each(['reopen', 'wake'])(
   },
 );
 
-test('waits for first-start Keychain creation, requests one kickstart, and gates until catch-up', async () => {
+test('waits for first-start Keychain creation and requests one kickstart', async () => {
   const service = new Fixture();
   const title = 'Private startup title';
   const marker = 'private-startup-checkpoint';
@@ -162,7 +162,7 @@ test('waits for first-start Keychain creation, requests one kickstart, and gates
   await tick(100);
   expect(phase()).toBe('starting');
   await tick(200);
-  expect(phase()).toBe('reconnecting');
+  expect(phase()).toBe('ready');
   service.streams[0]!.send(caught(1));
   await tick();
   expect(phase()).toBe('ready');
@@ -287,7 +287,7 @@ test.each([true, false])(
   },
 );
 
-test('a 401 reread pauses but does not reset the remaining catch-up budget', async () => {
+test('a 401 reread pauses the startup deadline until authenticated health succeeds', async () => {
   const service = new Fixture();
   const denied = deferred<Response>();
   const access = deferred<ConnectionInfo>();
@@ -308,15 +308,15 @@ test('a 401 reread pauses but does not reset the remaining catch-up budget', asy
   expect(log).not.toHaveBeenCalled();
 
   access.resolve({ baseUrl: origin, secret: changedSecret });
-  await tick(attemptMs - spent - 1);
-  expect(phase()).toBe('reconnecting');
+  await tick(attemptMs);
+  expect(phase()).toBe('ready');
   expect(service.streams).toHaveLength(1);
-  await tick(1);
-  expect(phase()).toBe('unavailable');
-  expect(service.streams[0]?.signal.aborted).toBe(true);
+  expect(service.streams[0]?.signal.aborted).toBe(false);
   expect(service.info).toHaveBeenCalledTimes(2);
   expect(service.start).not.toHaveBeenCalled();
-  expect(log.mock.calls).toEqual([[{ code: 'deadline-exceeded' }]]);
+  expect(log.mock.calls).toEqual([
+    [{ code: 'ready', elapsedMs: expect.any(Number) }],
+  ]);
 });
 
 test('403 and malformed replies are terminal, not missing-registration probes', async () => {
@@ -336,25 +336,38 @@ test('403 and malformed replies are terminal, not missing-registration probes', 
   expect(service.start).not.toHaveBeenCalled();
 });
 
-test('catch-up is part of the attempt deadline and Retry aborts stale subscriptions', async () => {
+test('a refused or timed-out first snapshot retries past the connection deadline while health stays ready', async () => {
   const service = new Fixture();
-  const { controller, phase, log } = setup(service);
-  await tick();
-  const previous = service.streams[0]!;
+  const delayed = deferred<Response>();
+  let ready = false;
+  service.readView = vi
+    .fn()
+    .mockReturnValueOnce(delayed.promise)
+    .mockImplementation(() =>
+      ready
+        ? json(snapshot([row('new', 1, 'Ready conversation')], 'replacement'))
+        : failure(503, 'storage_unavailable'),
+    );
+  const { phase, view, log } = setup(service);
+  await tick(4_999);
+  expect(service.readView).toHaveBeenCalledTimes(1);
   await tick(attemptMs);
-  expect(phase()).toBe('unavailable');
-  expect(previous.signal.aborted).toBe(true);
-  expect(log.mock.calls).toEqual([[{ code: 'deadline-exceeded' }]]);
-  controller.retry();
-  await tick();
-  service.streams[1]!.send(caught(2));
-  await tick();
   expect(phase()).toBe('ready');
-  controller.close();
-  expect(service.streams[1]!.signal.aborted).toBe(true);
+  expect(view.presentation.get().status).toBe('held');
+  expect(service.streams).toHaveLength(0);
+  expect(service.readView).toHaveBeenCalled();
+  expect(log.mock.calls.map(([event]) => event.code)).toEqual(['ready']);
+  ready = true;
+  await tick(2_001);
+  service.streams[0]!.send(caught(2));
+  await tick();
+  delayed.resolve(json(snapshot([row('old', 1, 'Old conversation')], 'stale')));
+  expect(view.getCommitted()?.items).toEqual([
+    row('new', 1, 'Ready conversation'),
+  ]);
 });
 
-test('logs one recovery and only the approved reason when a ready view must resnapshot', async () => {
+test('keeps healthy transport and logs only the approved reason when a view must resnapshot', async () => {
   const service = new Fixture();
   const { phase, log } = setup(service);
   await tick();
@@ -374,15 +387,11 @@ test('logs one recovery and only the approved reason when a ready view must resn
     reason: 'too-old',
   });
   await tick(100);
-  expect(phase()).toBe('reconnecting');
+  expect(phase()).toBe('ready');
   service.streams[1]!.send(caught(3));
   await tick();
   expect(phase()).toBe('ready');
-  expect(log.mock.calls).toEqual([
-    [{ code: 'reconnect' }],
-    [{ code: 'resnapshot', reason: 'too-old' }],
-    [{ code: 'ready', elapsedMs: expect.any(Number) }],
-  ]);
+  expect(log.mock.calls).toEqual([[{ code: 'resnapshot', reason: 'too-old' }]]);
   const output = JSON.stringify(log.mock.calls);
   for (const privateValue of [secret, 'First', title, marker, nextMarker])
     expect(output).not.toContain(privateValue);
@@ -475,7 +484,7 @@ test.each(['/v1/views/scratch/snapshot', '/v1/stream'])(
     else service.openStream = () => failure(403, 'forbidden');
     const { controller, phase } = setup(service);
     await tick(500);
-    expect(phase()).toBe('unavailable');
+    expect(phase()).toBe('ready');
     expect(controller.state.get().failure).toBe('view');
     expect(
       service.calls.filter(({ url }) => url.pathname === '/health'),
@@ -494,12 +503,13 @@ test('a caught-up without a healthy service is still withheld until health recov
   service.readHealth = () => health('ready', 'unavailable');
   service.streams[0]!.end();
   await tick(110);
-  service.streams[1]!.send(caught(3));
-  await tick(150);
+  expect(service.streams).toHaveLength(1);
   expect(phase()).toBe('reconnecting');
   service.readHealth = () => health();
   await tick(500);
   expect(phase()).toBe('ready');
+  service.streams[1]!.send(caught(3));
+  await tick();
 });
 
 test.each([

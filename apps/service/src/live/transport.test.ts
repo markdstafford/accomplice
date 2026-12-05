@@ -155,6 +155,37 @@ test('backpressure closes the socket without admitting subsequent content', asyn
   );
 });
 
+test('wall-clock delay is diagnosed but does not spend the snapshot CPU budget', async () => {
+  const saved = performance.now();
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(saved);
+  try {
+    const delayed: CommittedReader = {
+      readCommitted(fn) {
+        const result = reader.readCommitted(fn);
+        clock.mockReturnValue(saved + 100);
+        return result;
+      },
+      close: () => reader.close(),
+    };
+    transport = new LiveTransport(
+      delayed,
+      new PublicationPermit(),
+      new LiveProviders([scratchProvider]),
+      2,
+      log,
+    );
+    const snapshot = new SocketResponse();
+    await transport.snapshot('scratch', snapshot.reply());
+    expect(snapshot.bytes).toHaveLength(1);
+    expect(log.debug).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'snapshot_admitted', holdMs: 100 }),
+      'snapshot publication',
+    );
+  } finally {
+    clock.mockRestore();
+  }
+});
+
 test('a snapshot reaching the work deadline emits no bytes', async () => {
   let now = 0;
   const delayed: CommittedReader = {

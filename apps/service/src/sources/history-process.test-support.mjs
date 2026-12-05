@@ -6,10 +6,19 @@ import {
   createSlackReadTransport,
   createSlackValidator,
 } from '@accomplice/source-slack';
-import { MemorySecretStore } from '@accomplice/store';
+import {
+  MemorySecretStore,
+  openCommittedReader,
+  readLogHead,
+} from '@accomplice/store';
 import { buildApp } from '../../dist/app.js';
 import { DatabaseWorker } from '../../dist/database-client.js';
 import { ManagedSecrets } from '../../dist/managed-secrets.js';
+import { AiHttp } from '../../dist/ai-http.js';
+import { attentionLive } from '../../dist/attention-live.js';
+import { PublicationPermit } from '../../dist/live/permit.js';
+import { LiveProviders } from '../../dist/live/providers.js';
+import { LiveTransport } from '../../dist/live/transport.js';
 import { readSettings } from '../../dist/settings.js';
 import { SourceCoordinator } from '../../dist/sources/coordinator.js';
 
@@ -75,10 +84,12 @@ process.once('message', async (input) => {
     fetchFromFixture,
   );
   let held = false;
+  const permit = new PublicationPermit();
   const worker = new DatabaseWorker(
     {
       filename,
       composition: 'development',
+      publicationGate: permit.buffer,
       slackHistoryTestSpeed: 1000,
       ...(participants ? { syntheticParticipantDirectory: true } : {}),
     },
@@ -125,11 +136,24 @@ process.once('message', async (input) => {
     () => {},
   );
   const settings = readSettings({});
+  const reader = openCommittedReader(filename);
+  const ai = new AiHttp(worker, secrets, reader, undefined, permit);
+  const live = new LiveTransport(
+    reader,
+    permit,
+    new LiveProviders([attentionLive]),
+    settings.replayLimit,
+    { debug() {}, warn() {} },
+  );
   const app = buildApp({
     settings,
     database: worker,
+    probeDatabase: () =>
+      worker.running && Boolean(reader.readCommitted(readLogHead)),
     sources,
     secrets,
+    ai,
+    live,
     now: Date.now,
     accessSecret: Buffer.from(bearer, 'base64url'),
     lifecycle: { status: 'ready' },
@@ -145,6 +169,8 @@ process.once('message', async (input) => {
         sources.beginDrain();
         secrets.beginDrain();
         await app.close();
+        ai.close();
+        reader.close();
         await sources.close();
         await secrets.close();
         await worker.close();

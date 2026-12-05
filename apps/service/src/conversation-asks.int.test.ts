@@ -1266,6 +1266,12 @@ test('setup blocks pending results; a terminal check failure only clears its own
     attempts: 0,
     blocked_reason: 'fixture-ai-needs-setup:attention',
   });
+  const parked = w.askJobs();
+  const head = w.head();
+  await timers(30_000);
+  expect(w.askJobs()).toEqual(parked);
+  expect(w.head()).toBe(head);
+  expect(w.calls).toEqual([]);
   w.setup(false);
   await timers(1);
   const before = w.read(address);

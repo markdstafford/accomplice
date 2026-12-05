@@ -28,8 +28,7 @@ export function registerAiFixture(jobs: Jobs, ai: AiJobs, seed: boolean) {
         guards,
         payload,
       );
-      if (result.kind === 'blocked' || result.kind === 'deferred')
-        return result;
+      if (result.kind === 'blocked') return result;
       if (result.kind === 'result')
         ctx.commitIfCurrent(guards, (tx) => {
           tx.db.run(

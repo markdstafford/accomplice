@@ -555,7 +555,7 @@ export class Conversations {
         // A gate transition is a connector health event, not a row mutation.
         // Wake only work already parked for this source.
         if (!input.held && slackAccessOpen(tx.db, input.sourceId)) {
-          this.grouping?.accessChanged(tx, { sourceId: input.sourceId }, true);
+          this.grouping?.wakeSource(tx, input.sourceId);
           this.#generated?.wakeSource(tx, input.sourceId);
           for (const observer of this.#observers)
             observer.wakeSource(tx, input.sourceId);

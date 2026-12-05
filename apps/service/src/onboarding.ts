@@ -100,8 +100,25 @@ export class SetupWriter {
     switch (input.route) {
       case 'getSlackSetupProgress':
         return ok(this.db.readCommitted(readChecklist));
-      case 'getOnboarding':
-        return this.db.transaction((tx) => ok(this.#reconcile(tx, input.now)));
+      case 'getOnboarding': {
+        const state = this.db.readCommitted((db) => {
+          if (
+            !db
+              .select({ key: onboardingState.installationKey })
+              .from(onboardingState)
+              .where(eq(onboardingState.installationKey, installationKey))
+              .get()
+          )
+            return;
+          const current = this.#read(db);
+          return this.#readySteps(db, current, input.now).length
+            ? undefined
+            : current;
+        });
+        return state
+          ? ok(state)
+          : this.db.transaction((tx) => ok(this.#reconcile(tx, input.now)));
+      }
       case 'putSlackSetupProgress': {
         const result = this.#action(input, (tx) => {
           const prior = readChecklist(tx.db);
@@ -197,6 +214,16 @@ export class SetupWriter {
     };
   }
 
+  #readySteps(db: ReadDatabase, current: Onboarding, now: number) {
+    return current.steps.filter(
+      ({ id, status, applicable }) =>
+        status === 'pending' &&
+        applicable &&
+        ((id === 'connect-slack' && this.slackReady(db, now)) ||
+          (id === 'ai-setup' && this.aiReady(db))),
+    );
+  }
+
   #reconcile(tx: DatabaseTransaction, now: number): Onboarding {
     const initialized = tx.db
       .insert(onboardingState)
@@ -216,18 +243,9 @@ export class SetupWriter {
         .run();
     }
     const current = this.#read(tx.db);
-    let changed = false;
-    for (const { id, status, applicable } of current.steps) {
-      if (status !== 'pending' || !applicable) continue;
-      if (
-        (id === 'connect-slack' && this.slackReady(tx.db, now)) ||
-        (id === 'ai-setup' && this.aiReady(tx.db))
-      ) {
-        this.#status(tx, id, 'completed');
-        changed = true;
-      }
-    }
-    return changed ? this.#read(tx.db) : current;
+    const ready = this.#readySteps(tx.db, current, now);
+    for (const { id } of ready) this.#status(tx, id, 'completed');
+    return ready.length ? this.#read(tx.db) : current;
   }
 
   #act(

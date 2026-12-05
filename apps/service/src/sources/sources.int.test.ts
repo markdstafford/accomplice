@@ -1,8 +1,12 @@
+import { ApiError } from '@accomplice/sdk';
 import Sqlite from 'better-sqlite3';
 import { ApplicationDatabase } from '@accomplice/store';
 import { lockSourceIdentity } from '@accomplice/sources';
 import { requiredUserScopes } from '@accomplice/source-slack';
 import { expect, test, vi } from 'vitest';
+import { pairAnswer } from '../grouping.test-support.js';
+import { waitFor } from '../wait-for.test-support.js';
+import { outcomeWalkthrough } from './source-outcome.test-support.js';
 import {
   pair,
   fixture,
@@ -10,6 +14,9 @@ import {
   route,
   connected,
   coordinatorWait,
+  fixtureState,
+  launchHistory,
+  syntheticHistory,
 } from './sources.test-support.js';
 
 test('strict guarded routes, staged setup, safe receipt replay, and guarded forgetting', async () => {
@@ -558,4 +565,140 @@ test('an invalid second activation rolls the writer back even after binding the 
     Object.values(pair).sort(),
   );
   await f.inspect();
+});
+
+test('browse and setup stay usable during a held history import page', async () => {
+  const f = await fixture(true);
+  f.slack.history.workspace = syntheticHistory();
+  const client = await launchHistory(f, true);
+  connected((await client.request(tokens, 'POST', pair)).body);
+  await waitFor(() => client.held, fixtureState('the held history page'));
+  expect((await client.list())[0]?.health.history).toMatchObject({
+    status: 'loading',
+    total: 12,
+    completed: 0,
+  });
+  // Probe the real browse snapshot and setup routes while background
+  // history work still owns a live page and its durable checkpoint.
+  const snapshot = await waitFor(async () => {
+    try {
+      return await client.sdk.getViewSnapshot({
+        params: { viewId: 'local-all' },
+        signal: AbortSignal.timeout(5_000),
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.code === 'storage_unavailable')
+        return;
+      throw error;
+    }
+  }, fixtureState('Browse all conversations during history import'));
+  expect(snapshot.viewId).toBe('local-all');
+  expect(snapshot.marker).toBeTruthy();
+  const boundedRead = () => ({ signal: AbortSignal.timeout(5_000) });
+  const [health, onboarding, directory, routes] = await Promise.all([
+    client.sdk.health(boundedRead()),
+    client.sdk.getOnboarding(boundedRead()),
+    client.sdk.listViews(boundedRead()),
+    client.sdk.listAiRoutes(boundedRead()),
+  ]);
+  expect(health).toMatchObject({ status: 'ready', database: 'ok' });
+  expect(onboarding.steps.length).toBeGreaterThan(0);
+  expect(directory.views.some(({ key }) => key === 'all')).toBe(true);
+  const route = routes.items.find(({ task }) => task === 'attention')!;
+  expect(
+    await client.sdk.updateAiRoute({
+      ...boundedRead(),
+      params: { task: 'attention' },
+      body: { profileId: 'stronger', expectedVersion: route.version },
+    }),
+  ).toMatchObject({ profileId: 'stronger' });
+  expect((await client.list())[0]?.health.history.status).toBe('loading');
+  await client.stop();
+});
+
+test('configured lifecycle and asks park during a source hold and each resume once', async () => {
+  let evidenceCalls = 0;
+  let askCalls = 0;
+  const w = await outcomeWalkthrough(
+    (turn) =>
+      turn.kind === 'pair'
+        ? pairAnswer(turn, 'neither')
+        : {
+            segments: [
+              {
+                messageIds: turn.messages.map(({ id }) => id),
+                outcome: 'Rollout',
+              },
+            ],
+          },
+    undefined,
+    () => {
+      evidenceCalls++;
+      return { verdict: 'unsettled', witnesses: [], reason: 'Still open' };
+    },
+    undefined,
+    undefined,
+    [],
+    () => {
+      askCalls++;
+      return { outstanding: [], handled: [] };
+    },
+  );
+  await w.places([['CPARK', 'channel']]);
+  const root = w.post('CPARK', 0, 'Can we limit the rollout?');
+  await w.send({ messages: [root] });
+  await w.advanceWork(12_000);
+  await w.wait(
+    'the configured model evaluated both recipes',
+    () => (evidenceCalls > 0 && askCalls > 0) || undefined,
+  );
+  const modelCalls = [evidenceCalls, askCalls];
+
+  await w.holdTopics(true);
+  await w.send({
+    messages: [
+      w.post('CPARK', 200, 'What about five customers?', { parent: root }),
+    ],
+  });
+  await w.advanceWork(20_000);
+  const parked = () =>
+    w.rows<{ key: string; blocker: string; claims: number; state: string }>(`
+    SELECT j.key, j.blocked_reason AS blocker, j.state, count(a.id) AS claims
+    FROM jobs j LEFT JOIN job_attempts a ON a.job_id = j.id
+    WHERE j.type IN ('lifecycle.evidence', 'attention.asks.generate')
+    GROUP BY j.id ORDER BY j.id
+  `);
+  await w.wait(
+    'both jobs parked on the source',
+    () =>
+      parked().filter(({ state }) => state === 'blocked').length === 2 ||
+      undefined,
+  );
+  const before = parked();
+  expect(before.filter(({ state }) => state === 'blocked')).toEqual([
+    expect.objectContaining({
+      blocker: expect.stringContaining('held:'),
+      claims: 1,
+    }),
+    expect.objectContaining({
+      blocker: expect.stringContaining('held:'),
+      claims: 1,
+    }),
+  ]);
+  await w.advanceWork(30_000);
+  expect(parked()).toEqual(before);
+  expect([evidenceCalls, askCalls]).toEqual(modelCalls);
+  await w.holdTopics(false);
+  await w.advanceWork(15_000);
+  await w.wait(
+    'both model recipes resumed once',
+    () =>
+      (evidenceCalls === modelCalls[0]! + 1 &&
+        askCalls === modelCalls[1]! + 1) ||
+      undefined,
+  );
+  await w.advanceWork(30_000);
+  expect([evidenceCalls, askCalls]).toEqual(
+    modelCalls.map((count) => count + 1),
+  );
 });

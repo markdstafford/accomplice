@@ -61,6 +61,11 @@ export const jobRows = sqliteTable(
     uniqueIndex('jobs_pending_key')
       .on(t.key)
       .where(sql`${t.state} = 'pending'`),
+    uniqueIndex('jobs_waiting_handler_key')
+      .on(t.key)
+      .where(
+        sql`${t.executionMode} = 'handler' AND ${t.state} IN ('pending', 'blocked')`,
+      ),
     uniqueIndex('jobs_running_key')
       .on(t.key)
       .where(sql`${t.state} = 'running'`),
@@ -96,3 +101,10 @@ export const attemptRows = sqliteTable(
     index('job_attempts_job_history').on(t.jobId, t.started),
   ],
 );
+
+// A claim's sequence is only a watermark; only this reason's transition wakes it.
+export const jobWakeRows = sqliteTable('job_wakes', {
+  reason: text().primaryKey(),
+  seq: integer().notNull(),
+  readyAt: integer('ready_at').notNull(),
+});

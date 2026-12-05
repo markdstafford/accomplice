@@ -89,6 +89,17 @@ const seed = 'attention.asks.seed';
 const seedKey = seed + ':installation';
 const addressSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const rowPayload = z.strictObject({ address: addressSchema });
+const generatePayload = rowPayload.extend({
+  // A parked generation still needs a fresh trigger sequence if an explicit
+  // reply check publishes a newer ledger before the prerequisite is ready.
+  basis: z
+    .tuple([
+      z.int().nonnegative(),
+      z.int().nonnegative(),
+      z.int().nonnegative(),
+    ])
+    .optional(),
+});
 const checkPayload = rowPayload.extend({ generation: z.int().positive() });
 const idle: DomainGuards = {
   accessIntact: () => true,
@@ -100,6 +111,7 @@ const heldSource = (sourceId: string) => 'attention-source-held:' + sourceId;
 const dispatchFor = (binding: ConversationBinding) => (db: ReadDatabase) =>
   binding.dispatchAllowed(db) ? undefined : heldSource(binding.sourceId);
 const heldCheck = (address: string) => 'attention-check-active:' + address;
+const heldProjection = 'attention-asks-projection';
 const heldImport = 'attention-history-import';
 const profileClock = (viewer: string) => 'attention-profile:' + viewer;
 const work = (type: typeof generate | typeof check, address: string) => ({
@@ -174,7 +186,7 @@ export class Attention {
     database.changeLog.registerKind('attention.ask.changed', { askId: 'id' });
     jobs.defineJobType({
       type: generate,
-      payload: rowPayload,
+      payload: generatePayload,
       keyFor: ({ address }) => work(generate, address).key,
       debounceMs: asksTiming.pauseMs,
       maxWaitMs: asksTiming.maxWaitMs,
@@ -223,7 +235,7 @@ export class Attention {
           return !!binding && options.prepareProjection(tx, binding.viewer);
         });
         if (!ready && job.read(currentConversationBinding))
-          return { kind: 'deferred', until: this.#now() + 1_000 };
+          return blocked(heldProjection);
         job.commitIfCurrent(idle, (tx) => {
           const binding = currentConversationBinding(tx.db);
           if (!binding || !ready) return;
@@ -321,13 +333,17 @@ export class Attention {
 
   seed(tx: DatabaseTransaction, restart = false) {
     if (this.options.modelConfigured?.(tx) === false) return;
-    if (restart) this.jobs.retireUnclaimed(tx, seedKey, true);
     if (restart || !this.jobs.hasObligation(tx, seedKey))
       this.jobs.enqueue(tx, {
         type: seed,
         key: seedKey,
         payload: { after: '' },
       });
+  }
+
+  projectionReady(tx: DatabaseTransaction) {
+    this.jobs.unblock(tx, heldProjection);
+    this.seed(tx);
   }
 
   historyFinished(tx: DatabaseTransaction) {
@@ -355,9 +371,28 @@ export class Attention {
   #refresh(tx: DatabaseTransaction, address: string, force = false) {
     if (this.options.modelConfigured?.(tx) === false) return;
     const request = work(generate, address);
-    if (force) this.jobs.retireUnclaimed(tx, request.key, true);
-    if (force || !this.jobs.hasObligation(tx, request.key))
-      this.jobs.enqueue(tx, request);
+    if (!force && this.jobs.hasObligation(tx, request.key)) return;
+    const binding = currentConversationBinding(tx.db);
+    const owner = binding && rowState(tx.db, binding.viewer, address);
+    this.jobs.enqueue(
+      tx,
+      !owner || !binding
+        ? request
+        : {
+            ...request,
+            payload: {
+              address,
+              basis: [
+                owner.inputRevision,
+                owner.acceptedSequence,
+                this.properties.materialVersion(
+                  tx.db,
+                  profileClock(binding.viewer),
+                ) ?? 0,
+              ],
+            },
+          },
+    );
   }
 
   #captureInput(

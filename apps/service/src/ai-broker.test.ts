@@ -5,7 +5,7 @@ import { broker, type DispatchDatabase } from './ai-broker.js';
 import { StorageUnavailable } from './database-client.js';
 import { installGroupingRoute } from './grouping.test-support.js';
 
-test('temporary credential failure defers before dispatch or reserving usage', async () => {
+test('temporary credential failure reports scoped readiness before dispatch or usage', async () => {
   const db = new ApplicationDatabase(':memory:');
   try {
     db.migrate();
@@ -33,7 +33,8 @@ test('temporary credential failure defers before dispatch or reserving usage', a
       .mockRejectedValueOnce(new StorageUnavailable())
       .mockResolvedValueOnce('synthetic-key-not-for-a-provider');
     const fetch = vi.fn();
-    const call = broker({ aiInspect, aiBegin }, { readAi }, fetch);
+    const unavailable = vi.fn(async () => {});
+    const call = broker({ aiInspect, aiBegin }, { readAi }, fetch, unavailable);
     const request = {
       id: 'fixture-call',
       task: 'attention',
@@ -50,8 +51,13 @@ test('temporary credential failure defers before dispatch or reserving usage', a
 
     expect(await call(request, signal)).toEqual({
       status: 'credential-unavailable',
+      credential: { id: 'fixture-key', version: 1 },
     });
     expect(aiBegin).not.toHaveBeenCalled();
+    expect(unavailable).toHaveBeenCalledExactlyOnceWith({
+      id: 'fixture-key',
+      version: 1,
+    });
     expect(await call(request, signal)).toEqual({ status: 'stopped' });
     expect(aiBegin).toHaveBeenCalledOnce();
     expect(aiBegin).toHaveBeenCalledWith(

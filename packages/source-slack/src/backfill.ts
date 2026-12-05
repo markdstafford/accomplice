@@ -44,6 +44,7 @@ import {
 const day = 86_400_000;
 const pageType = 'slack.history-page';
 const sweepType = 'slack.history-reconcile';
+const historyAccess = (id: string) => 'slack-history-access:' + id;
 const repair = 'slack.history-access';
 // Keep Slack page handlers below the shared admission budget even while a
 // single method is slow. Unadmitted descriptors remain durable in SQLite.
@@ -118,6 +119,14 @@ export class SlackBackfill {
           },
         );
       },
+    });
+    this.records.onProjectionChange((tx, change) => {
+      if (
+        change.kind === 'source-gate' &&
+        !change.held &&
+        slackAccessOpen(tx.db, change.sourceId, this.session.now())
+      )
+        this.jobs.unblock(tx, historyAccess(change.sourceId));
     });
     jobs.registerRecovery((tx) => {
       const record = readSlackSource(tx.db);
@@ -258,13 +267,24 @@ export class SlackBackfill {
         binding: this.session.binding(db),
       };
     });
-    if (!loaded?.binding) return blocked(repair);
+    if (!loaded) {
+      ctx.commitIfCurrent(
+        {
+          accessIntact: () => true,
+          notSuperseded: (db) => !current(db),
+          inputsUnchanged: () => true,
+        },
+        () => {},
+      );
+      return;
+    }
+    if (!loaded.binding) return blocked(repair);
     const { page, run, binding } = loaded;
     if (run.sourceId !== binding.record.id) return blocked(repair);
     if (
       !ctx.read((db) => slackAccessOpen(db, run.sourceId, this.session.now()))
     )
-      return defer(this.session.now() + 500);
+      return blocked(historyAccess(run.sourceId));
     const place = { sourceId: run.sourceId, identifier: page.place };
     const viewer = binding.record.identity.slackUserId;
     const checkpoint = (db: ReadDatabase) =>
@@ -304,9 +324,31 @@ export class SlackBackfill {
         access(db),
     );
     if (result.kind === 'blocked') {
-      return ctx.read((db) => this.session.binding(db))
-        ? defer(this.session.now() + 500)
-        : blocked(repair);
+      const readiness = ctx.read((db) => ({
+        pending: !!current(db),
+        binding: this.session.binding(db),
+        open: slackAccessOpen(db, run.sourceId, this.session.now()),
+      }));
+      if (readiness.pending) {
+        if (readiness.binding?.record.id !== run.sourceId)
+          return blocked(repair);
+        if (!readiness.open) return blocked(historyAccess(run.sourceId));
+      }
+      // The binding, access epoch, or checkpoint changed in flight. Re-capture
+      // from the current page once; the old observation cannot publish.
+      ctx.commitIfCurrent(
+        {
+          accessIntact: (db) =>
+            this.session.binding(db)?.record.id === run.sourceId,
+          notSuperseded: checkpoint,
+          inputsUnchanged: () => true,
+        },
+        (tx) => {
+          const latest = current(tx.db);
+          if (latest) this.#enqueue(tx, latest);
+        },
+      );
+      return;
     }
     if (result.kind === 'wait')
       return defer(Math.max(result.until, this.session.now() + 100));

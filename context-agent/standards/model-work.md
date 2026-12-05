@@ -31,6 +31,12 @@ sleeps often, and the owner pays for every call. A model call has to buy a chang
   hold then reopen each leave values, jobs, and the change-log head unchanged and make zero model
   calls. Real access loss during a hold still withdraws.
 
+- Park on a scoped dependency, not a polling interval. Repeated triggers coalesce into one
+  waiting handler and do not wake it. If a newer accepted ledger or recipe needs a higher
+  trigger sequence, include its non-content revision in the trigger payload. Wake the reason
+  in the same transaction that proves readiness. Keep provider and maintenance deadlines
+  separate. See [jobs](../wiki/jobs.md). (#83)
+
 ## Admission and catch-up
 
 - Keep source write transactions cheap. Record the inputs, visibility and required fences
@@ -42,3 +48,5 @@ sleeps often, and the owner pays for every call. A model call has to buy a chang
   rule-based results and check authorization and readiness again at dispatch. A configured
   route with a temporary hold is different from a missing route; do not discard durable
   pending replies or serving-index work in that case.
+- A seed restart resets the cursor, not its readiness wait. If the seed is parked,
+  keep it parked until the matching dependency wakes it.

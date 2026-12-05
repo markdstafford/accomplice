@@ -3,6 +3,25 @@
 > How agents navigate the codebase. Keep this current: whenever you add, move, or significantly
 > change a module, update the relevant section in the same change.
 
+## Parking and interactive reads
+
+- `packages/jobs/src/queue.ts` and migration `0029_job_parking.sql` enforce a single
+  waiting handler (pending or parked) per key, independent of an active lease and of
+  reconcile-only work. `job_wakes` records scoped transitions for claim/finalize races.
+- Slack history, live access, and recovery wait for the binding/session/gap-drain signals
+  from `packages/source-slack/src/{backfill,live/intake,catch-up/recovery}.ts`, not per-page
+  polling. AI transport parks unknown Keychain presence; `ai-http.ts` revalidates once for
+  the service and publishes readiness through the writer.
+- `apps/service/src/live/transport.ts` budgets reader-thread CPU separately from the
+  permit's wall-clock wait. The snapshot and its directory share current permissions
+  through `attention-live.ts`; clocks do not relax projection or access fences.
+  `boot.ts` admits a committed metadata probe for health without waiting for writer
+  RPC, but still fails health if the owner is stopped. Settled onboarding queries
+  use a committed read, and AI configuration reads enter the publication permit.
+- `apps/mac/src/connection/controller.ts` ends startup on authenticated health. The
+  view has an independent lifetime and backoff (`live/use-live-view.ts`, SDK `stream.ts`).
+  The shell announces catch-up without treating delayed content as a service failure.
+
 ## Workspace verification
 
 - `tools/verify/verify.mjs` dispatches the stable registry in `groups.mjs`. The same group
@@ -176,6 +195,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `src/secret-metadata.ts` owns slot, binding and cleanup queries and receipt
   scopes; `src/schema/secrets.ts` defines their tables. `src/secrets.ts` and
   `src/keychain-helper.m` own the memory and native adapters and private slot fence.
+- [Background work and read admission audit](background-work-audit.md) traces #83 across jobs,
+  fan-out, publication admission, and Mac reconnect behavior.
 - `packages/jobs/src/schema/jobs.ts` defines durable jobs and attempts discovered by the store
   migration glob. `queue.ts` owns registration, SQLite transitions, compatibility, and publication
   guards and exact payload-derived keys. `worker.ts` owns the local key gate, slot/admission scheduling,

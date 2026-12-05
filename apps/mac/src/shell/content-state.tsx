@@ -49,29 +49,27 @@ export function contentState(state: ConnectionState, view: ViewPresentation) {
       detail: 'Background work is off. Your data was kept.',
       action: 'background',
     } as const;
-  if (state.phase === 'not-installed' || state.phase === 'unavailable') {
-    return state.failure === 'view'
-      ? ({
-          kind: 'error',
-          serviceDown: false,
-          title: 'Couldn’t load this view',
-          detail:
-            'Accomplice is reachable, but this view couldn’t load. No rows are shown.',
-        } as const)
-      : ({
-          kind: 'error',
-          serviceDown: true,
-          title: messages[state.phase],
-          detail:
-            state.guidance ??
-            'No items are shown while the service is unavailable.',
-        } as const);
-  }
+  if (state.failure === 'view')
+    return {
+      kind: 'error',
+      serviceDown: false,
+      title: 'Couldn’t load this view',
+      detail:
+        'Accomplice is reachable, but this view couldn’t load. No rows are shown.',
+    } as const;
+  if (state.phase === 'not-installed' || state.phase === 'unavailable')
+    return {
+      kind: 'error',
+      serviceDown: true,
+      title: messages[state.phase],
+      detail:
+        state.guidance ??
+        'No items are shown while the service is unavailable.',
+    } as const;
   if (state.phase !== 'ready' || !state.healthy || view.status === 'held')
     return {
       kind: 'loading',
-      message:
-        state.phase === 'ready' ? messages.reconnecting : messages[state.phase],
+      message: state.healthy ? 'Catching up…' : messages[state.phase],
     } as const;
   if (view.status === 'absent')
     return {

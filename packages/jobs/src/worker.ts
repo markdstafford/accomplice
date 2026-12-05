@@ -159,8 +159,12 @@ export class Jobs {
     this.#queue.retireUnclaimed(tx, key, blockedOnly);
   }
 
-  retireHandler(tx: DatabaseTransaction, key: string, id: number): void {
-    this.#queue.retireHandler(tx, key, id);
+  retireHandler(
+    tx: DatabaseTransaction,
+    owner: string | { type: string },
+    id: number,
+  ): void {
+    this.#queue.retireHandler(tx, owner, id);
   }
 
   ensureDue(

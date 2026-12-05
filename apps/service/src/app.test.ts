@@ -335,6 +335,16 @@ test('persists configuration and returns presence only, with fixed non-reflectin
   expect((await request('/health')).json().status).toBe('ready');
 });
 
+test('health uses the committed probe without joining the writer mailbox', async () => {
+  deps.lifecycle.status = 'ready';
+  const writer = vi.spyOn(deps.database, 'probe');
+  deps.probeDatabase = () => true;
+  expect((await request('/health')).json().database).toBe('ok');
+  deps.probeDatabase = () => false;
+  expect((await request('/health')).statusCode).toBe(503);
+  expect(writer).not.toHaveBeenCalled();
+});
+
 test('validates action identity, reserves concurrent work, and replays the validated result', async () => {
   deps.lifecycle.status = 'ready';
   const url = '/v1/config/dev.test/key';

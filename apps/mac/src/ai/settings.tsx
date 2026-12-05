@@ -1,3 +1,4 @@
+import { retryContentRead } from '../connection/async.js';
 import { useQuery, type QueryClient } from '@tanstack/react-query';
 import {
   Button,
@@ -112,20 +113,26 @@ export function AiSettings({
       refetchInterval: 5000,
       refetchIntervalInBackground: true,
       retry: false,
-      queryFn: async ({ signal }) => {
-        const [routes, profiles, endpoints, credentials] = await Promise.all([
-          client!.listAiRoutes({ signal }),
-          client!.listAiProfiles({ signal }),
-          client!.listAiEndpoints({ signal }),
-          client!.listAiCredentials({ signal }),
-        ]);
-        return {
-          routes: routes.items,
-          profiles: profiles.items,
-          endpoints: endpoints.items,
-          credentials: credentials.items,
-        };
-      },
+      queryFn: ({ signal }) =>
+        retryContentRead(
+          signal,
+          async (signal) => {
+            const [routes, profiles, endpoints, credentials] =
+              await Promise.all([
+                client!.listAiRoutes({ signal }),
+                client!.listAiProfiles({ signal }),
+                client!.listAiEndpoints({ signal }),
+                client!.listAiCredentials({ signal }),
+              ]);
+            return {
+              routes: routes.items,
+              profiles: profiles.items,
+              endpoints: endpoints.items,
+              credentials: credentials.items,
+            };
+          },
+          2,
+        ),
     },
     cache,
   );

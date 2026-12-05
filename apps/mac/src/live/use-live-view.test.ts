@@ -36,7 +36,6 @@ test('closed SDK callbacks and old credentials cannot change the acknowledged ca
     },
   });
   const lifecycle = {
-    changed: vi.fn(),
     lost: vi.fn(),
     resnapshot: vi.fn(),
     failed: vi.fn(),

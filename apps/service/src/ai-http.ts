@@ -5,6 +5,8 @@ import {
 import { randomUUID } from 'node:crypto';
 import {
   checkProvider,
+  ConfigError,
+  readConfiguration,
   snapshot,
   type AiFetch,
   type Edit,
@@ -21,15 +23,44 @@ import {
 import type { AiDatabase } from './database-protocol.js';
 import type { AiRead } from './ai-writer.js';
 import type { Input } from './http-contract.js';
+import type { PublicationPermit } from './live/permit.js';
 import type { ManagedSecrets } from './managed-secrets.js';
 
 export class AiHttp {
   #reconciliation?: Promise<void> | undefined;
+  #timer: ReturnType<typeof setTimeout> | undefined;
+  #closed = false;
+  #delay = 1_000;
+
+  close() {
+    this.#closed = true;
+    clearTimeout(this.#timer);
+  }
+
+  async credentialUnavailable(observation: { id: string; version: number }) {
+    if (this.#closed) return;
+    await this.db.aiObserveCredential({
+      ...observation,
+      presence: 'unavailable',
+    });
+    this.#recheckLater();
+  }
+
+  #recheckLater() {
+    if (this.#closed || this.#timer) return;
+    this.#timer = setTimeout(() => {
+      this.#timer = undefined;
+      this.#delay = Math.min(this.#delay * 2, 30_000);
+      void this.reconcile().catch(() => this.#recheckLater());
+    }, this.#delay);
+    this.#timer.unref();
+  }
   constructor(
     private readonly db: AiDatabase,
     private readonly secrets: ManagedSecrets,
     private readonly reader: CommittedReader,
     private readonly fetchPort?: AiFetch,
+    private readonly permit?: PublicationPermit,
   ) {}
 
   reconcile() {
@@ -38,13 +69,17 @@ export class AiHttp {
     }));
   }
   async #reconcile() {
+    if (this.#closed) return;
     const credentials = this.reader.readCommitted((db) =>
       snapshot(db).credentials.filter(
         (c) => c.keyPresent || c.status === 'invalid',
       ),
     );
+    let unavailable = false;
     for (const credential of credentials) {
       const presence = await this.secrets.aiPresence(credential.secretRef);
+      unavailable ||= presence === 'unavailable';
+      if (this.#closed) return;
       if (
         (presence === 'present' && !credential.keyPresent) ||
         (presence === 'unavailable' && credential.keyPresent) ||
@@ -56,6 +91,8 @@ export class AiHttp {
           presence,
         });
     }
+    if (unavailable) this.#recheckLater();
+    else if (!this.#timer) this.#delay = 1_000;
   }
   async read(query: AiRead) {
     if (
@@ -67,6 +104,21 @@ export class AiHttp {
       query.kind === 'endpoints'
     )
       await this.reconcile();
+    if (
+      this.permit &&
+      query.kind !== 'embeddings-status' &&
+      query.kind !== 'usage'
+    ) {
+      try {
+        return await this.permit.run(() => ({
+          status: 200 as const,
+          body: this.reader.readCommitted((db) => readConfiguration(db, query)),
+        }));
+      } catch (error) {
+        if (error instanceof ConfigError) return errorReply(error.code);
+        throw error;
+      }
+    }
     return this.db.aiRead(query);
   }
   async mutate(

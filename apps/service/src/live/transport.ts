@@ -17,6 +17,11 @@ interface Log {
 }
 const heartbeatMs = 15_000;
 const maxWorkMs = 25;
+
+function readerCpuMs() {
+  const { user, system } = process.threadCpuUsage();
+  return (user + system) / 1000;
+}
 function budget(start: number, now: () => number) {
   return () => {
     if (now() - start >= maxWorkMs) throw new WorkBudgetExceeded();
@@ -46,7 +51,7 @@ export class LiveTransport {
     private readonly replayLimit: number,
     private readonly log: Log,
     private readonly heartbeatInterval = heartbeatMs,
-    private readonly workNow: () => number = () => performance.now(),
+    private readonly workNow: () => number = readerCpuMs,
   ) {}
 
   has(view: string) {
@@ -90,9 +95,11 @@ export class LiveTransport {
   }
   async snapshot(viewId: string, reply: FastifyReply): Promise<void> {
     try {
+      const requestedAt = performance.now();
       const admission = await this.permit.run(() => {
         if (this.#closed) throw new PublicationUnavailable();
         if (!checkAdmission(reply)) return;
+        const admittedAt = performance.now();
         const start = this.workNow();
         const check = budget(start, this.workNow);
         const prepared = this.reader.readCommitted((db) => {
@@ -112,7 +119,7 @@ export class LiveTransport {
             count: items.length,
             marker: encodeMarker(databaseId, head),
             ...(this.providers.hasDirectory(viewId)
-              ? { directory: this.providers.directory(db, check) }
+              ? { directory: scope.directory(viewId) }
               : {}),
           });
           return {
@@ -135,6 +142,8 @@ export class LiveTransport {
         return {
           code: 'snapshot_admitted',
           workMs: this.workNow() - start,
+          waitMs: admittedAt - requestedAt,
+          holdMs: performance.now() - admittedAt,
           ...layout,
         };
       });

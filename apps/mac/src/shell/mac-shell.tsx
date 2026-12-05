@@ -46,6 +46,7 @@ import {
   shortcutAction,
   type ShortcutOverrides,
   type ViewPatch,
+  type ViewDirectory,
   type ItemRef,
 } from '@accomplice/contract';
 import type { Commands } from '../keyboard/dispatch.js';
@@ -60,6 +61,7 @@ const geometry = shellGeometry;
 export function MacShell({
   connection,
   view,
+  heldDirectory,
   selectView,
   viewIdentity,
   openSource,
@@ -86,6 +88,7 @@ export function MacShell({
 }: {
   connection: ConnectionState;
   view: ViewPresentation;
+  heldDirectory?: ViewDirectory['views'] | undefined;
   selectView?: (id: string) => void;
   viewIdentity?: string;
   openSource?: ((url: string) => Promise<void>) | undefined;
@@ -114,7 +117,7 @@ export function MacShell({
   const stacked = width <= geometry.stackAt;
   const state = contentState(connection, view);
   const directory =
-    view.status === 'live' ? view.projection.directory?.views : undefined;
+    view.status === 'live' ? view.projection.directory?.views : heldDirectory;
   const preset =
     view.status === 'live'
       ? directory?.find((p) => p.definition.id === view.viewId)
@@ -257,7 +260,7 @@ export function MacShell({
     focusContent,
     modal: settingsActive || !!triage,
     popoverOpen: showWarning && warningOpen,
-    live: !!preset,
+    live: !!directory,
     selected: browse ? 'browse' : viewIdentity,
     directory,
     onView: (id) => {

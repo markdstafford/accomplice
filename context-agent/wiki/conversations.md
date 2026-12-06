@@ -104,12 +104,25 @@ completed graph operations. Provisional versions at a later logical sequence
 remain private even after part of that operation commits.
 
 A normal warm action miss captures its indexed dirty through-position and waits
-without the writer or publication permit. The owning frontier commit can wake
-it; binding and permission loss cancel readiness, and the original action token
-is rechecked in the receipt transaction. This wait does not enforce page credit
-reservation. A complex dirty marker or a missed checkpoint can still prevent
-scope admission.
+without holding the writer or publication permit. History-source updates mark
+old and new merge anchor places and external proof references. Action reads
+traverse these dependencies from the requested live and retired cohorts, not
+the ledger gap. Closed merge anchors are retained because withdrawn proof can
+change historical lineage. Active model-cut cases keep the conservative fence
+until their own reverse index exists. The action frontier supplies the wake;
+binding, scope and the original token are rechecked for the receipt.
 
+Migration 0038 adds one private fetched message page per active Slack history
+run. Acceptance rechecks the provider binding, admission revision, cursor,
+generation, and place grant. It commits one debt marker for the accepted page
+if its ledger sequence advances. While that marker is ahead of the action
+frontier the next staged page parks, and the covering action commit removes
+the marker and wakes the parked job. Debt pulls the replay cut forward rather
+than adding a two-second debounce per accepted page. Pause and cancellation
+discard staged bytes, not accepted history. The private response is not yet
+a prepared action root, and the one-page cap does not prove a 16-turn cap.
+Preparing that root requires stable identities for provisional source messages
+and operations; the raw observations alone cannot certify the remaining work.
 
 ## Read contract
 

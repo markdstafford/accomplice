@@ -379,7 +379,6 @@ async function start({
           };
         },
       },
-      replay.prepare,
       replay.stage,
     ));
     const lifecycle = new Lifecycle(db, properties, jobs, config, records, {
@@ -848,6 +847,12 @@ async function start({
         },
         slackHistoryTestSpeed,
         directory,
+        {
+          waiting: (db, page) => formation.historyPageWaiting(db, page),
+          accepting: (tx) => formation.historyPageAccepting(tx),
+          accepted: (tx, page, before) =>
+            formation.historyPageAccepted(tx, page, before),
+        },
       );
     const intake =
       slackLive &&

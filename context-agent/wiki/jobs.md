@@ -162,7 +162,7 @@ Registration parity alone is not execution coverage for the import matrix.
 | Registered type | Waits for; wake or next trigger |
 | --- | --- |
 | `store.retention` | Maintenance clock; startup or bounded prune continuation. |
-| `slack.history-page` | Active admission, repaired binding, source read access and method floor; binding/access commit, deadline or committed next page. Pause/cancel retires the leased page before aborting its provider read. |
+| `slack.history-page` | Durable page descriptor and admission/authority fences; fetch, private page-stage continuation, covering conversation action frontier, or exact source recovery. |
 | `slack.history-reconcile` | Staged history checkpoint; backfill queues a bounded sweep and continuation. |
 | `slack.participant-directory` | User binding, pacing or refresh deadline; binding repair, deadline or next directory page. |
 | `slack.live-access` | Trusted current session and method floor; usable session, staged evidence, real gap or scan continuation. |

@@ -37,6 +37,18 @@ export const conversationViewerHead = sqliteTable('conversation_viewer_head', {
   activeBuild: integer('active_build'),
 });
 
+/** Accepted message page still owed to the action frontier. */
+export const conversationHistoryPageDebt = sqliteTable(
+  'conversation_history_page_debt',
+  {
+    viewer: text().notNull(),
+    sourceId: text('source_id').notNull(),
+    pageId: text('page_id').notNull(),
+    through: integer().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.viewer, t.sourceId] })],
+);
+
 export const replayPhases = [
   'scan',
   'historical-prefix',

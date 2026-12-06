@@ -63,3 +63,39 @@ test('a versioned checkpoint splits large cohorts and proofs without changing hi
     unpackReplayState(checkpoint.viewer, checkpoint.position, parts),
   ).toEqual(checkpoint);
 });
+
+test('inserting a new address does not rewrite surviving historical placement records', () => {
+  const checkpoint: Parameters<typeof packReplayState>[0] = {
+    viewer: 'U1',
+    position: 7,
+    rows: [
+      { id: 'later', born: 2, members: ['m-1'], mergeOrigins: { 'm-1': 'op' } },
+    ],
+    basis: {
+      messages: [],
+      proofs: [],
+      neighborhoods: [],
+      access: [],
+      proofRefs: [],
+      edges: [],
+    },
+  };
+  const before = [...packReplayState(checkpoint)];
+  const added = {
+    ...checkpoint,
+    position: 8,
+    rows: [{ id: 'earlier', born: 8, members: ['m-2'] }, ...checkpoint.rows],
+  };
+  const next = [...packReplayState(added)];
+  expect(next.filter((row) => JSON.parse(row.key)[0] === 'later')).toEqual(
+    before,
+  );
+  expect(unpackReplayState('U1', 8, next)).toMatchObject({ rows: added.rows });
+  const oldNumericPaths = before.map((row) => ({
+    ...row,
+    value: { ...row.value, path: [0, ...row.value.path.slice(1)] },
+  }));
+  expect(unpackReplayState('U1', 7, oldNumericPaths)).toMatchObject({
+    rows: checkpoint.rows,
+  });
+});

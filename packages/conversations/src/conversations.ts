@@ -64,6 +64,7 @@ import {
   conversationModelBacklog as modelBacklog,
   conversationStructuralCheckpoint as structuralCheckpoint,
 } from './schema/conversations.js';
+import { conversationHistoryPageDebt as historyDebt } from './schema/replay.js';
 import { placeKey, compareKey } from './units/partition.js';
 import {
   authorKey,
@@ -86,7 +87,6 @@ import {
   actionPosition,
   type Row,
   type ProjectionChanges,
-  type ReplayPlanner,
   type ReplayPreparation,
   type VisibleRowTransfer,
   type VisibleGrowth,
@@ -166,6 +166,14 @@ const refresh = 'conversations.refresh';
 const refreshKey = refresh + ':installation';
 const refreshObligation = { type: refresh, key: refreshKey, payload: {} };
 // Let the import's final receipts and immediate Originals requests settle.
+const historyFrontierHold = (sourceId: string) =>
+  'conversation-history-frontier:' + sourceId;
+type HistoryPageIdentity = {
+  viewer: string;
+  sourceId: string;
+  pageId: string;
+  checkpoint: number;
+};
 const importQuietMs = 2_000;
 const replyType = 'conversations.live-reply';
 const replyObligation = {
@@ -431,7 +439,6 @@ export class Conversations {
     private now = Date.now,
     grouping?: { judge: GroupingJudge; vectors?: GroupingVectors },
     generated?: GeneratedOptions,
-    private replayPlanner?: ReplayPlanner,
     private stagePlanner?: ReplayStagePlanner,
   ) {
     for (const kind of conversationEvents) db.changeLog.registerKind(kind, {});
@@ -562,9 +569,7 @@ export class Conversations {
           );
         const request = ctx.read((db) => this.#captureReplay(db, target));
         if (!request) return;
-        const plan = this.replayPlanner
-          ? await this.replayPlanner(request, 'refresh', ctx.signal)
-          : ctx.read((db) => prepareReplaySnapshot(db, request));
+        const plan = ctx.read((db) => prepareReplaySnapshot(db, request));
         ctx.signal.throwIfAborted();
         if (!plan || !ctx.read((db) => preparedBaseCurrent(db, request)))
           return defer(this.now());
@@ -643,10 +648,7 @@ export class Conversations {
             return this.#captureReplay(db, pending.sequence);
         });
         const plan =
-          request &&
-          (this.replayPlanner
-            ? await this.replayPlanner(request, 'reply', ctx.signal)
-            : ctx.read((db) => prepareReplaySnapshot(db, request)));
+          request && ctx.read((db) => prepareReplaySnapshot(db, request));
         ctx.signal.throwIfAborted();
         if (
           request &&
@@ -1011,6 +1013,77 @@ export class Conversations {
     this.jobs.unblock(tx, conversationLiveReplyHold);
   }
 
+  #historyPageDebt(
+    db: ReadDatabase,
+    { viewer, sourceId }: Pick<HistoryPageIdentity, 'viewer' | 'sourceId'>,
+  ) {
+    return db
+      .select()
+      .from(historyDebt)
+      .where(
+        and(eq(historyDebt.viewer, viewer), eq(historyDebt.sourceId, sourceId)),
+      )
+      .get();
+  }
+
+  historyPageWaiting(db: ReadDatabase, scope: HistoryPageIdentity) {
+    const debt = this.#historyPageDebt(db, scope);
+    if (debt && debt.through > actionPosition(db, scope.viewer))
+      return historyFrontierHold(scope.sourceId);
+  }
+
+  historyPageAccepting(tx: DatabaseTransaction) {
+    return projectionLedgerHead(tx.db);
+  }
+
+  historyPageAccepted(
+    tx: DatabaseTransaction,
+    page: HistoryPageIdentity,
+    before: number,
+  ) {
+    const through = projectionLedgerHead(tx.db);
+    if (through === before || actionPosition(tx.db, page.viewer) >= through)
+      return;
+    const debt = this.#historyPageDebt(tx.db, page);
+    if (debt && debt.through > actionPosition(tx.db, page.viewer))
+      throw new Error(
+        'Accepted history page while its predecessor still owes action scope',
+      );
+    const marker = {
+      viewer: page.viewer,
+      sourceId: page.sourceId,
+      pageId: page.pageId + ':' + page.checkpoint,
+      through,
+    };
+    tx.db
+      .insert(historyDebt)
+      .values(marker)
+      .onConflictDoUpdate({
+        target: [historyDebt.viewer, historyDebt.sourceId],
+        set: marker,
+      })
+      .run();
+  }
+
+  #releaseHistoryPage(
+    tx: DatabaseTransaction,
+    binding: ConversationBinding,
+    through: number,
+  ) {
+    const debt = this.#historyPageDebt(tx.db, binding);
+    if (!debt || debt.through > through) return;
+    tx.db
+      .delete(historyDebt)
+      .where(
+        and(
+          eq(historyDebt.viewer, debt.viewer),
+          eq(historyDebt.sourceId, debt.sourceId),
+        ),
+      )
+      .run();
+    this.jobs.unblock(tx, historyFrontierHold(binding.sourceId));
+  }
+
   #schedule(tx: DatabaseTransaction, topology = true, imported = false): void {
     const changes = imported ? undefined : this.#collect(tx);
     if (changes && topology) changes.topology = true;
@@ -1024,10 +1097,12 @@ export class Conversations {
         const position = projectionPosition(tx.db, binding.viewer);
         const bootstrap = !currentConversationPage(tx.db, binding, '', 1)
           .length;
+        const debt = this.#historyPageDebt(tx.db, binding);
         const wait =
           imported &&
           acceptingHistory(tx.db) &&
           !bootstrap &&
+          !debt &&
           through - position < cutCapacity;
         const cut = requestCut(
           tx,
@@ -1039,7 +1114,12 @@ export class Conversations {
         if (cut.target === null || !this.jobs.hasObligation(tx, refreshKey))
           this.jobs.enqueueAt(
             tx,
-            refreshObligation,
+            debt
+              ? {
+                  ...refreshObligation,
+                  priority: this.jobs.tuning.maxBasePriority,
+                }
+              : refreshObligation,
             cut.target === null ? cut.closeAt : this.now(),
           );
       });
@@ -1173,15 +1253,21 @@ export class Conversations {
         serving && head.position >= target && head.authority === state.revision;
       ctx.commitIfCurrent(guardCut, (tx) => {
         if (serving && viewerHead(tx.db, viewer)?.serving === head.serving) {
-          // Apply one observer obligation under the serving generation and
-          // current read fences. Acknowledgement is rolled back with effects.
-          const next = nextReplayTransition(tx.db, head);
-          if (next) {
+          // Apply an ordered small batch under the serving generation and
+          // current read fences. Acknowledgements roll back with the effects.
+          const observerStarted = process.threadCpuUsage();
+          let applied = 0;
+          for (; applied < 8; applied++) {
+            const elapsed = process.threadCpuUsage(observerStarted);
+            if (applied && elapsed.user + elapsed.system >= 10_000) break;
+            const next = nextReplayTransition(tx.db, head);
+            if (!next) break;
             this.#applyReplayTransition(tx, binding, head, next);
             acknowledgeReplayTransition(tx, head, next);
-            return continueWith({});
           }
+          if (applied) return continueWith({});
           if (alreadyServesCut && advanceReplayActionPosition(tx, head)) {
+            this.#releaseHistoryPage(tx, binding, head.position);
             if (head.actionPosition !== head.position) {
               this.jobs.unblock(tx, replyFrontier);
               if (this.#actionFrontierListeners.size)
@@ -1670,6 +1756,10 @@ export class Conversations {
     cutoff?: number,
     plan?: ReturnType<typeof prepareReplay>,
   ): Row[] {
+    if (this.stagePlanner)
+      throw new Error(
+        'Legacy replay is not available in the emitted conversation worker',
+      );
     const onChange: ProjectionChanges | undefined = this.#generated
       ? (...args) => this.#notifyProjection(tx, viewer, early, ...args)
       : undefined;

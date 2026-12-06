@@ -739,6 +739,34 @@ These are not hosted measurements.
 Hosted baseline/candidate and nightly per-mode timings are **unmeasured**.
 The +30 s slice and <600 s critical path cannot be accepted on local samples.
 
+### #87 history page admission
+
+Focused fake Slack subprocess checks (no TCP listener or paid provider):
+```sh
+pnpm --filter @accomplice/service exec vitest run --config ../../vitest.config.ts --project integration src/sources/source-history-import.int.test.ts -t 'one accepted page'
+```
+
+A local run measured 6.03 s for restart and cancellation. The restart keeps
+the parked private response and accepts it after the covering action commit
+without another provider fetch for that cursor. The cancellation case asserts
+that the staged response disappears without moving accepted history. These
+are not the hosted interactive slice or the three-mode matrix.
+
+The local emitted selection covering the two 12-place import paths, held-page
+read/action, private-stage restart/cancel, and the two replay SIGTERM cases
+passed seven tests in 309.96 s. The resumed and uninterrupted imports each
+met the test's existing 180 s coverage deadline. During implementation the
+unbatched page-gated version exceeded that unchanged deadline; the final
+local result uses stable row paths, bounded reducer and observer batches,
+proof-free suffix reuse, and small-batch incremental view updates. This was
+not an isolated 12-place timing or a matched hosted comparison. The extra
+arm64 import-budget opt-in was not run.
+
+The current 1,500-conversation/10,000-message focused writer check took
+8.01 s locally: all 1,241 attributed turns passed. The longest held the
+writer for 14.719 ms, with 11.525 ms thread CPU and less than 0.001 ms
+pre-acquisition wait.
+
 ### Scratch shell smoke checks
 
 Use the unsigned bundle above on a desktop that allows AppKit and WebView to launch.

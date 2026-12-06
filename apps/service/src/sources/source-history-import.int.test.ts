@@ -350,6 +350,122 @@ test.each(['suffix', 'eligibility-prefix'] as const)(
   30_000,
 );
 
+test.each(['restart', 'cancel'] as const)(
+  'one accepted page fences the next private message page until %s',
+  async (disposition) => {
+    const f = await fixture(true);
+    f.slack.history.workspace = syntheticHistory();
+    const edit = (fn: Parameters<ApplicationDatabase['transaction']>[0]) => {
+      const db = new ApplicationDatabase(f.filename);
+      try {
+        db.transaction(fn);
+      } finally {
+        db.close();
+      }
+    };
+    edit((tx) =>
+      tx.db.run(sql`CREATE TRIGGER hold_page_action_frontier
+      BEFORE UPDATE OF action_position ON conversation_viewer_head
+      WHEN NEW.action_position > OLD.action_position
+      BEGIN SELECT RAISE(ABORT, 'fixture holds the accepted page frontier'); END`),
+    );
+    const process = await launchHistory(f);
+    connected((await process.request(tokens, 'POST', pair)).body);
+    const staged = () =>
+      query<{
+        pageId: string;
+        checkpoint: string;
+        observation: number;
+        method: string;
+        place: string;
+        cursor: string;
+      }>(
+        f.filename,
+        `SELECT s.page_id AS pageId,s.page_id || ':' || s.generation AS checkpoint,s.observation,s.cursor,
+         json_extract(s.response,'$.method') AS method,p.place_id AS place
+       FROM slack_history_staged_page s
+       JOIN slack_history_page p ON p.id=s.page_id
+       JOIN jobs j ON j.id=p.job_id AND j.state='blocked'
+       WHERE j.blocked_reason GLOB 'conversation-history-frontier:*'`,
+      )[0];
+    const first = await waitFor(
+      staged,
+      fixtureState('second message page is parked on the owning frontier'),
+    );
+    const debt = query<{ pageId: string; through: number; frontier: number }>(
+      f.filename,
+      `SELECT d.page_id AS pageId,d.through,coalesce(h.action_position,0) AS frontier
+       FROM conversation_history_page_debt d
+       LEFT JOIN conversation_viewer_head h ON h.viewer=d.viewer AND h.source_id=d.source_id`,
+    );
+    expect(debt).toHaveLength(1);
+    expect(debt[0]!.pageId).not.toBe(first.checkpoint);
+    expect(debt[0]!.through).toBeGreaterThan(debt[0]!.frontier);
+    const rows = () =>
+      query<{ n: number }>(
+        f.filename,
+        'SELECT count(*) AS n FROM source_messages',
+      )[0]!.n;
+    const committed = rows();
+    expect(committed).toBeGreaterThan(0);
+    expect(
+      query(
+        f.filename,
+        'SELECT state,cursor FROM slack_history_page WHERE id=?',
+        first.pageId,
+      ),
+    ).toEqual([{ state: 'pending', cursor: first.cursor }]);
+    if (disposition === 'cancel') {
+      expect(await process.setHistoryAdmission('cancelled')).toBe(true);
+      expect(
+        query(f.filename, 'SELECT page_id FROM slack_history_staged_page'),
+      ).toEqual([]);
+      expect(rows()).toBe(committed);
+      await process.stop();
+      return;
+    }
+    const calls = () =>
+      f.slack.historyCalls.filter(
+        ({ method, params }) =>
+          method === first.method &&
+          params.channel === first.place &&
+          (params.cursor ?? '') === first.cursor,
+      ).length;
+    const fetched = calls();
+    expect(fetched).toBeGreaterThan(0);
+    await process.stop('SIGTERM');
+    expect(staged()).toEqual(first);
+    expect(rows()).toBe(committed);
+    edit((tx) => tx.db.run(sql`DROP TRIGGER hold_page_action_frontier`));
+    const resumed = await launchHistory(f);
+    try {
+      await waitFor(() => {
+        const page = query<{ state: string; cursor: string }>(
+          f.filename,
+          'SELECT state,cursor FROM slack_history_page WHERE id=?',
+          first.pageId,
+        )[0];
+        return page &&
+          (page.state !== 'pending' || page.cursor !== first.cursor)
+          ? page
+          : undefined;
+      }, fixtureState('the persisted staged page is accepted after the frontier wake'));
+      expect(rows()).toBeGreaterThan(committed);
+      expect(calls()).toBe(fetched);
+      expect(
+        query(
+          f.filename,
+          'SELECT observation FROM slack_history_staged_page WHERE observation=?',
+          first.observation,
+        ),
+      ).toEqual([]);
+    } finally {
+      await resumed.stop();
+    }
+  },
+  30_000,
+);
+
 test('emitted service imports the 12-place workspace newest first, resumes the exact held page, and retrieves originals', async () => {
   const f = await fixture(true, { unmigrated: true });
   const workspace = (f.slack.history.workspace = syntheticHistory());

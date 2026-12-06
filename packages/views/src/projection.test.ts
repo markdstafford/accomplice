@@ -150,6 +150,64 @@ test('the writer settles one item with multiple occurrences, including after a p
   }
 });
 
+test('a small dirty batch reorders changed rows without rereading all installed properties', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const db = new ApplicationDatabase(':memory:');
+  db.migrate();
+  const jobs = new Jobs(db, { clock });
+  const rows = Array.from({ length: 80 }, (_, index) => ({
+    itemKind: 'conversation',
+    itemId: 'r-' + index,
+  }));
+  const times = new Map(
+    rows.map(({ itemId }, index) => [itemId, 1000 + index]),
+  );
+  const read = vi.fn((ref: ItemRef) => ({
+    ref,
+    suppressed: false,
+    choice: null,
+    value: (name: string) =>
+      name === 'lastActivityAt'
+        ? known(times.get(ref.itemId)!)
+        : name === 'attention'
+          ? known('input')
+          : pending(),
+  }));
+  const writer = new ViewProjectionWriter(db, jobs, {
+    catalog,
+    refs: () => rows,
+    read: () => ({ visible: () => true, read }),
+  });
+  jobs.start();
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    expect(db.read((db) => viewSettled(db, viewOwner))).toBe(true);
+    read.mockClear();
+    db.transaction((tx) => {
+      times.set('r-0', 2000);
+      times.set('r-1', 2001);
+      writer.changed(tx, 'r-0', false, false);
+      writer.changed(tx, 'r-1', false, false);
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(db.read((db) => viewSettled(db, viewOwner))).toBe(true);
+    expect(
+      db.read((db) =>
+        viewMembers(db, 'local-all')
+          .slice(0, 4)
+          .map(({ itemId }) => itemId),
+      ),
+    ).toEqual(['r-1', 'r-0', 'r-79', 'r-78']);
+    expect(
+      new Set(read.mock.calls.map(([ref]) => ref.itemId)).size,
+    ).toBeLessThan(rows.length / 2);
+  } finally {
+    await stop(jobs);
+    db.close();
+    vi.useRealTimers();
+  }
+});
+
 test('a durable calendar job moves date groups at local midnight and recomputes after an offline day', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   const folder = mkdtempSync(join(tmpdir(), 'grouped-views-calendar-'));

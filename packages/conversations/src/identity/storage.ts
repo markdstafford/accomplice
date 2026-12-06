@@ -23,33 +23,72 @@ import type {
 } from '../visibility/facts.js';
 import type { Assignment, PartIdentity } from './components.js';
 import { grouped, placeKey } from '../units/partition.js';
+import { messageRef } from './proof.js';
 
 export const uncertifiedScope = '@all';
 
+export const actionProofKey = (reference: string) => 'proof:' + reference;
+
 function markScope(tx: DatabaseTransaction, operation: Operation) {
-  const { reason, kind, delta, sequence } = operation;
+  const { kind, delta, sequence } = operation;
   if (kind === 'link') return;
-  const local =
-    (reason === 'structural' ||
-      reason === 'message-version' ||
-      reason === 'place-access') &&
-    !tx.db
-      .select({ id: conversationMergeEdges.id })
-      .from(conversationMergeEdges)
-      .where(sql`${conversationMergeEdges.closed} IS NULL`)
-      .limit(1)
-      .get() &&
-    !tx.db.select({ id: groupingCuts.id }).from(groupingCuts).limit(1).get();
-  // Plain placement is reduced within a place. Without a replay certificate,
-  // don't assume that a join/cut or an unindexed proof only affects its anchors.
-  const references = local
-    ? new Set([
-        ...(delta.tuning ? [delta.tuning.key] : []),
-        ...(delta.access ?? []).map(({ key }) => key),
-        ...(delta.facts ?? []).map(placeKey),
-      ])
-    : new Set([uncertifiedScope]);
-  if (!references.size) references.add(uncertifiedScope);
+  const references = new Set([
+    ...(delta.tuning ? [delta.tuning.key] : []),
+    ...(delta.access ?? []).map(({ key }) => key),
+    ...(delta.facts ?? []).flatMap((fact) => [
+      placeKey(fact),
+      actionProofKey(messageRef(fact.id)),
+    ]),
+    ...(delta.proofs ?? []).map(({ ref }) => actionProofKey(ref)),
+    ...(delta.removedProofs ?? []).map(actionProofKey),
+  ]);
+  const anchors = [
+    ...new Set([
+      ...(delta.opened ?? []).flatMap(({ left, right }) => [...left, ...right]),
+    ]),
+  ];
+  for (let i = 0; i < anchors.length; i += 100)
+    for (const row of tx.db
+      .selectDistinct({
+        sourceId: sourceMessages.sourceId,
+        placeId: sourceMessages.placeId,
+      })
+      .from(sourceMessages)
+      .where(inArray(sourceMessages.id, anchors.slice(i, i + 100)))
+      .all())
+      references.add(placeKey(row));
+
+  const closed = delta.closed ?? [];
+  for (let i = 0; i < closed.length; i += 100)
+    for (const row of tx.db
+      .selectDistinct({
+        sourceId: sourceMessages.sourceId,
+        placeId: sourceMessages.placeId,
+      })
+      .from(conversationMergeEdgeAnchors)
+      .innerJoin(
+        sourceMessages,
+        eq(sourceMessages.id, conversationMergeEdgeAnchors.messageId),
+      )
+      .where(
+        inArray(conversationMergeEdgeAnchors.edgeId, closed.slice(i, i + 100)),
+      )
+      .all())
+      references.add(placeKey(row));
+
+  // Model-cut evidence is not represented by the edge anchor index. Keep
+  // the conservative authority fence until that reverse index is available.
+  if (
+    !references.size ||
+    delta.modelCuts?.length ||
+    delta.withdrawnCuts?.length ||
+    ((delta.access?.length ||
+      delta.facts?.length ||
+      delta.proofs?.length ||
+      delta.removedProofs?.length) &&
+      tx.db.select({ id: groupingCuts.id }).from(groupingCuts).limit(1).get())
+  )
+    references.add(uncertifiedScope);
   for (const reference of references)
     tx.db
       .insert(conversationScopeMarks)

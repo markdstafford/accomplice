@@ -37,13 +37,14 @@ import {
 import { refreshDelay, registerPacing } from './pacing.js';
 import type { SlackPage, SlackReadRequest } from './read.js';
 import { placeOrder } from './live/state.js';
-import { SlackSession } from './session.js';
+import { SlackSession, type SlackBinding } from './session.js';
 import {
   slackCursorHistory,
   slackHistoryLimits,
   slackHistoryPages,
   slackHistoryPlaces,
   slackHistoryRuns,
+  slackHistoryStagedPages as stagedPages,
   slackCatchUpRuns,
 } from '@accomplice/sources';
 
@@ -52,6 +53,7 @@ const pageType = 'slack.history-page';
 const sweepType = 'slack.history-reconcile';
 const historyAccess = (id: string) => 'slack-history-access:' + id;
 const repair = 'slack.history-access';
+const stagedSlot = (runId: string) => 'slack-history-staged-slot:' + runId;
 // Keep Slack page handlers below the shared admission budget even while a
 // single method is slow. Unadmitted descriptors remain durable in SQLite.
 const batch = 8;
@@ -79,6 +81,40 @@ const forRun = (run: Run) => eq(slackHistoryPages.runId, run.id);
 const isCoverage = (page: Page) =>
   page.phase !== 'directory' && page.phase !== 'bot';
 
+type HistoryPageIdentity = {
+  sourceId: string;
+  viewer: string;
+  pageId: string;
+  checkpoint: number;
+};
+export interface HistoryPageAdmission {
+  waiting(db: ReadDatabase, page: HistoryPageIdentity): string | undefined;
+  accepting(tx: DatabaseTransaction): number;
+  accepted(
+    tx: DatabaseTransaction,
+    page: HistoryPageIdentity,
+    before: number,
+  ): void;
+}
+const messagePage = (page: Page) =>
+  page.phase === 'history' || page.phase === 'thread';
+const stagedPage = (db: ReadDatabase, runId: string) =>
+  db.select().from(stagedPages).where(eq(stagedPages.runId, runId)).get();
+const stagedBinding = (binding: SlackBinding) =>
+  createHash('sha256')
+    .update(
+      JSON.stringify([
+        binding.record.id,
+        binding.record.identity.workspaceId,
+        binding.record.identity.appId,
+        binding.record.identity.slackUserId,
+        binding.slot,
+        binding.accessGeneration,
+        binding.membershipFence,
+      ]),
+    )
+    .digest('hex');
+
 export const backfillDays = z.int().min(30);
 export class SlackBackfill {
   initialDiscovery?: (tx: DatabaseTransaction, record: SourceRecord) => void;
@@ -89,6 +125,7 @@ export class SlackBackfill {
     readonly depth: (db: ReadDatabase) => number,
     private readonly speed = 1,
     private readonly directory?: SlackDirectory,
+    private readonly admission?: HistoryPageAdmission,
   ) {
     registerPacing(jobs, speed);
     jobs.defineJobType({
@@ -228,6 +265,7 @@ export class SlackBackfill {
       this.reconcile(tx, record);
       return true;
     }
+    this.#removeStaged(tx, run.id);
     // The pump has at most `batch` admitted page descriptors. Clear their
     // exact job leases now; pause retains the saved cursor for a later resume.
     for (const page of tx.db
@@ -266,7 +304,21 @@ export class SlackBackfill {
     return true;
   }
 
+  #removeStaged(tx: DatabaseTransaction, runId: string, pageId?: string) {
+    const removed = tx.db
+      .delete(stagedPages)
+      .where(
+        and(
+          eq(stagedPages.runId, runId),
+          pageId === undefined ? undefined : eq(stagedPages.pageId, pageId),
+        ),
+      )
+      .run();
+    if (removed.changes) this.jobs.unblock(tx, stagedSlot(runId));
+  }
+
   #discard(tx: DatabaseTransaction, run: Run) {
+    this.#removeStaged(tx, run.id);
     const pages = tx.db
       .select({ id: slackHistoryPages.id, jobId: slackHistoryPages.jobId })
       .from(slackHistoryPages)
@@ -445,9 +497,75 @@ export class SlackBackfill {
     };
     if (!ctx.read(access)) {
       ctx.commitIfCurrent(guards, (tx) => {
+        this.#removeStaged(tx, run.id, page.id);
         this.#limit(tx, run, page, 'source-restriction');
         advance(tx);
       });
+      return;
+    }
+    const identity = {
+      sourceId: run.sourceId,
+      viewer,
+      pageId: page.id,
+      checkpoint: page.generation,
+    };
+    const stage =
+      this.admission && messagePage(page)
+        ? ctx.read((db) => stagedPage(db, run.id))
+        : undefined;
+    if (stage) {
+      // An older installation may have had multiple coverage leases queued
+      // before this run adopted single-page staging. They cannot displace
+      // the payload owned by the first page.
+      if (stage.pageId !== page.id) return blocked(stagedSlot(run.id));
+      const fresh = (db: ReadDatabase) =>
+        stage.pageId === page.id &&
+        stage.generation === page.generation &&
+        stage.cursor === page.cursor &&
+        stage.admissionRevision === run.admissionRevision &&
+        stage.binding === stagedBinding(binding) &&
+        stage.accessEpoch === (admitted ?? null) &&
+        stagedPage(db, run.id)?.observation === stage.observation;
+      if (!ctx.read(fresh)) {
+        ctx.commitIfCurrent(guards, (tx) => {
+          this.#removeStaged(tx, run.id, page.id);
+          this.#enqueue(tx, page);
+        });
+        return;
+      }
+      const waiting = ctx.read((db) => this.admission?.waiting(db, identity));
+      if (waiting) return blocked(waiting);
+      const response = stage.response as SlackPage;
+      if (response.method !== this.#request(run, page, binding.record).method)
+        throw new Error('Mismatched staged Slack history method');
+      ctx.commitIfCurrent(
+        {
+          ...guards,
+          accessIntact: (db) => guards.accessIntact(db) && access(db),
+          notSuperseded: (db) =>
+            checkpoint(db) &&
+            fresh(db) &&
+            !this.admission?.waiting(db, identity),
+        },
+        (tx) => {
+          const previous = this.admission!.accepting(tx);
+          this.#acceptPage(
+            tx,
+            run,
+            page,
+            response,
+            {
+              sourceId: run.sourceId,
+              identity: binding.record.identity,
+              sequence: stage.observation,
+            },
+            stage.fetchedAt,
+          );
+          this.admission!.accepted(tx, identity, previous);
+          this.#removeStaged(tx, run.id, page.id);
+          advance(tx);
+        },
+      );
       return;
     }
     const request = this.#request(run, page, binding.record);
@@ -509,6 +627,13 @@ export class SlackBackfill {
     };
     if (outcome.kind === 'page' && outcome.page.method !== request.method)
       throw new Error('Slack page method mismatch');
+    if (
+      outcome.kind === 'page' &&
+      this.admission &&
+      messagePage(page) &&
+      ctx.read((db) => !!stagedPage(db, run.id))
+    )
+      return blocked(stagedSlot(run.id));
     ctx.commitIfCurrent(
       {
         ...guards,
@@ -544,28 +669,57 @@ export class SlackBackfill {
             );
           this.#limit(tx, run, page, 'source-restriction');
         } else if (outcome.kind === 'page') {
-          if (isCoverage(page))
+          if (this.admission && messagePage(page)) {
             tx.db
-              .update(slackHistoryRuns)
-              .set({ accessBlocked: false })
-              .where(
-                and(
-                  eq(slackHistoryRuns.id, run.id),
-                  eq(slackHistoryRuns.accessBlocked, true),
-                ),
-              )
+              .insert(stagedPages)
+              .values({
+                runId: run.id,
+                pageId: page.id,
+                generation: page.generation,
+                cursor: page.cursor,
+                admissionRevision: run.admissionRevision,
+                binding: stagedBinding(binding),
+                accessEpoch: admitted ?? null,
+                observation: sequence,
+                response: outcome.page,
+                fetchedAt: before,
+              })
               .run();
-          this.#commitPage(tx, run, page, outcome.page, mapping);
-          this.session.afterCommit(tx, {
-            code: 'page-committed',
-            method: request.method,
-            rows: 'rows' in outcome.page ? outcome.page.rows.length : 1,
-            durationMs: this.session.now() - before,
-          });
+            this.#enqueue(tx, page);
+            return;
+          }
+          this.#acceptPage(tx, run, page, outcome.page, mapping, before);
         }
         advance(tx);
       },
     );
+  }
+  #acceptPage(
+    tx: DatabaseTransaction,
+    run: Run,
+    page: Page,
+    response: SlackPage,
+    mapping: MappingContext,
+    before: number,
+  ) {
+    if (isCoverage(page))
+      tx.db
+        .update(slackHistoryRuns)
+        .set({ accessBlocked: false })
+        .where(
+          and(
+            eq(slackHistoryRuns.id, run.id),
+            eq(slackHistoryRuns.accessBlocked, true),
+          ),
+        )
+        .run();
+    this.#commitPage(tx, run, page, response, mapping);
+    this.session.afterCommit(tx, {
+      code: 'page-committed',
+      method: response.method,
+      rows: 'rows' in response ? response.rows.length : 1,
+      durationMs: this.session.now() - before,
+    });
   }
   #commitPage(
     tx: DatabaseTransaction,
@@ -839,18 +993,41 @@ export class SlackBackfill {
       eq(slackHistoryPages.phase, 'bot'),
     );
     const active = tx.db
-      .select({ count: sql<number>`count(*)` })
+      .select({
+        count: sql<number>`count(*)`,
+        messages: sql<number>`count(CASE WHEN ${slackHistoryPages.phase} IN ('history','thread') THEN 1 END)`,
+      })
       .from(slackHistoryPages)
       .where(and(forRun(run), pending, isNotNull(slackHistoryPages.jobId)))
-      .get()!.count;
-    if (active < batch) {
+      .get()!;
+    let remaining = batch - active.count;
+    const ready = and(
+      forRun(run),
+      pending,
+      isNull(slackHistoryPages.jobId),
+      eligible,
+    );
+    const messagePhase = sql`${slackHistoryPages.phase} IN ('history','thread')`;
+    if (remaining > 0 && this.admission && !active.messages) {
+      const next = tx.db
+        .select()
+        .from(slackHistoryPages)
+        .where(and(ready, messagePhase))
+        .limit(1)
+        .get();
+      if (next) {
+        this.#enqueue(tx, next);
+        remaining--;
+      }
+    }
+    if (remaining > 0) {
       const rows = tx.db
         .select()
         .from(slackHistoryPages)
         .where(
-          and(forRun(run), pending, isNull(slackHistoryPages.jobId), eligible),
+          and(ready, this.admission ? sql`NOT (${messagePhase})` : undefined),
         )
-        .limit(batch - active)
+        .limit(remaining)
         .all();
       for (const page of rows) this.#enqueue(tx, page);
     }
@@ -875,12 +1052,15 @@ export class SlackBackfill {
       .all();
     for (const page of rows) {
       const status = this.jobs.status(tx.db, page.jobId!);
-      if (status === 'dead') this.#limit(tx, run, page, 'import-failed');
-      else if (status === 'done' || status === undefined)
-        this.#setPage(tx, page, {
-          jobId: null,
-          generation: page.generation + 1,
-        });
+      if (status === 'dead' || status === 'done' || status === undefined) {
+        this.#removeStaged(tx, run.id, page.id);
+        if (status === 'dead') this.#limit(tx, run, page, 'import-failed');
+        else
+          this.#setPage(tx, page, {
+            jobId: null,
+            generation: page.generation + 1,
+          });
+      }
     }
     this.#pump(tx, run, record);
     if (this.hasWork(tx.db, run.id)) {

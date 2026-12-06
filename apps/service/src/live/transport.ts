@@ -1,4 +1,7 @@
-import { currentConversationHistoryImport } from '@accomplice/conversations';
+import {
+  currentConversationHistoryImport,
+  currentConversationHistoryOwesScope,
+} from '@accomplice/conversations';
 import type { FastifyReply } from 'fastify';
 import { routes } from '@accomplice/contract';
 import { readLogHead, type CommittedReader } from '@accomplice/store';
@@ -108,7 +111,9 @@ export class LiveTransport {
         const prepared = this.reader.readCommitted((db) => {
           const { databaseId, head } = readLogHead(db);
           const catchingUp =
-            viewId === 'local-all' && currentConversationHistoryImport(db);
+            viewId === 'local-all' &&
+            (currentConversationHistoryImport(db) ||
+              currentConversationHistoryOwesScope(db));
           if (!this.providers.isReady(db, new Set([viewId]))) {
             if (viewId === 'local-all') throw new ViewCatchingUp();
             throw new UnsafeProjection();

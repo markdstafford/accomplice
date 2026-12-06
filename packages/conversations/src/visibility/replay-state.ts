@@ -134,25 +134,30 @@ export function* packReplayState(
       }
     }
   }
-  for (const [i, row] of rows.entries()) {
-    yield record('rows', [row.id, 0], [i], { container: 'object' });
-    yield record('rows', [row.id, 'id'], [i, 'id'], { value: row.id });
-    yield record('rows', [row.id, 'born'], [i, 'born'], { value: row.born });
-    yield record('rows', [row.id, 'members'], [i, 'members'], {
+  // A new address can sort between any two installed addresses. Use its
+  // natural key in the serialized path so that append does not rewrite
+  // every later row in the copy-on-write basis.
+  for (const row of rows) {
+    yield record('rows', [row.id, 0], [row.id], { container: 'object' });
+    yield record('rows', [row.id, 'id'], [row.id, 'id'], { value: row.id });
+    yield record('rows', [row.id, 'born'], [row.id, 'born'], {
+      value: row.born,
+    });
+    yield record('rows', [row.id, 'members'], [row.id, 'members'], {
       container: 'array',
     });
     for (const [j, id] of row.members.entries())
-      yield record('rows', [row.id, 'members', id], [i, 'members', j], {
+      yield record('rows', [row.id, 'members', id], [row.id, 'members', j], {
         value: id,
       });
-    yield record('rows', [row.id, 'mergeOrigins'], [i, 'mergeOrigins'], {
+    yield record('rows', [row.id, 'mergeOrigins'], [row.id, 'mergeOrigins'], {
       container: 'object',
     });
     for (const [id, origin] of Object.entries(row.mergeOrigins ?? {}))
       yield record(
         'rows',
         [row.id, 'mergeOrigins', id],
-        [i, 'mergeOrigins', id],
+        [row.id, 'mergeOrigins', id],
         { value: origin },
       );
   }
@@ -164,7 +169,10 @@ export function unpackReplayState(
   records: Iterable<Pick<StateRecord, 'kind' | 'value'>>,
 ): Checkpoint {
   const parsed = Object.fromEntries(
-    stateKinds.map((kind) => [kind, [] as unknown[]]),
+    stateKinds.map((kind) => [
+      kind,
+      kind === 'rows' ? (Object.create(null) as Record<string, unknown>) : [],
+    ]),
   );
   // Child records can sort before their parents by natural ID. Allocate the
   // known container type from the next path component, preserving any parts
@@ -203,7 +211,9 @@ export function unpackReplayState(
   return {
     viewer,
     position,
-    rows: rows as unknown as Checkpoint['rows'],
+    // Generation 0037 and earlier used numeric paths. Numeric object keys
+    // preserve that old ordering when opening an installed checkpoint.
+    rows: Object.values(rows!) as Checkpoint['rows'],
     basis: basis as unknown as ReplayBasis,
   };
 }

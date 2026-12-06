@@ -43,6 +43,7 @@ type CursorState = {
   forceServing: boolean;
   seed?: true;
   incremental?: true;
+  reuseHistorical?: true;
 };
 const startState: CursorState = {
   lane: initialHistoricalLane,
@@ -72,17 +73,21 @@ const topology = ({ delta }: Operation) =>
 
 /** Plan one logical operation or phase boundary. Before-and-after draft
  * versions coexist while a large operation's output is partially committed. */
-export function createStagedReducer(db: ReadDatabase, build: ReplayBuild) {
+export function createStagedReducer(
+  db: ReadDatabase,
+  build: ReplayBuild,
+  prior?: PlannedReplay,
+) {
   const { viewer, basePosition, target } = build;
   const base = replayBase(db, viewer);
-  const checkpoint = base.checkpoint();
+  const checkpoint = prior?.checkpoint ?? base.checkpoint();
   const legacy =
     (!!checkpoint?.basis && 'gates' in checkpoint.basis) ||
     !!checkpoint?.rows.some((row) => !row.mergeOrigins) ||
     basePosition !== base.position;
   const original =
     checkpoint?.rows.map((row) => ({ ...row, explanations: [] })) ?? [];
-  const before = projectionCache(db, viewer);
+  const before = prior?.rows ?? projectionCache(db, viewer);
   const permissionSnapshot = projectionAuthority(db, viewer);
   const facts = new Map<string, { through: number; state: Facts }>();
   const indexes = new Map<number, { through: number; rows: RowIndex }>();
@@ -151,6 +156,36 @@ export function createStagedReducer(db: ReadDatabase, build: ReplayBuild) {
     return edit;
   }
 
+  function sameProofFreeProjection(snapshot: ReadDatabase) {
+    const state = factsAt(snapshot, 'outer', target, true);
+    if (
+      state.proofRefs.size ||
+      state.edges.size ||
+      state.cuts.size ||
+      original.length !== before.length
+    )
+      return false;
+    const readable = currentReplayReader(snapshot, permissionSnapshot);
+    for (const fact of state.messages.values()) {
+      if (readAt(state, fact) !== readable(fact)) return false;
+    }
+    const shown = new Map(before.map((row) => [row.id, row]));
+    return original.every((row) => {
+      const prior = shown.get(row.id);
+      return (
+        prior &&
+        prior.born === row.born &&
+        !prior.explanations.length &&
+        prior.members.length === row.members.length &&
+        row.members.every(
+          (id, index) =>
+            prior.members[index] === id &&
+            prior.mergeOrigins?.[id] === row.mergeOrigins?.[id],
+        )
+      );
+    });
+  }
+
   function step(snapshot: ReadDatabase, active: ReplayBuild): Step {
     const state = reducerCursor(active);
     const move = (
@@ -209,6 +244,18 @@ export function createStagedReducer(db: ReadDatabase, build: ReplayBuild) {
           base.generation.position === basePosition &&
           base.staged?.authority === build.authority &&
           !!checkpoint?.basis;
+        if (incremental && sameProofFreeProjection(snapshot))
+          // An unchanged authority, identical base, and no proof-dependent
+          // topology give the serving suffix exactly the lineage reduction
+          // already checkpointed by the outer scan.
+          return go(
+            move(
+              'stage',
+              'placement-output',
+              { ...state, reuseHistorical: true, through: target },
+              { operation: null, historicalCutoff: null },
+            ),
+          );
         return go(
           move(
             'reduce',
@@ -235,7 +282,7 @@ export function createStagedReducer(db: ReadDatabase, build: ReplayBuild) {
             {
               ...state,
               through: 0,
-              forceServing: state.forceServing || eligibility,
+              forceServing: true,
             },
             {
               operation: operation.sequence,
@@ -395,13 +442,6 @@ export function createStagedReducer(db: ReadDatabase, build: ReplayBuild) {
   ): PlannedReplay {
     const cursor = reducerCursor(active);
     const state = factsAt(snapshot, 'outer', target, true);
-    const rows = index(
-      snapshot,
-      servingLane,
-      target,
-      state,
-      cursor.incremental ? before : [],
-    ).all();
     const historical = index(
       snapshot,
       cursor.lane,
@@ -409,6 +449,15 @@ export function createStagedReducer(db: ReadDatabase, build: ReplayBuild) {
       state,
       cursor.lane === initialHistoricalLane ? original : [],
     ).all();
+    const rows = cursor.reuseHistorical
+      ? historical
+      : index(
+          snapshot,
+          servingLane,
+          target,
+          state,
+          cursor.incremental ? before : [],
+        ).all();
     // Stable ordinals across replacement readers, independent of Map insertion order.
     rows.sort((a, b) => compareKey(a.id, b.id));
     historical.sort((a, b) => compareKey(a.id, b.id));

@@ -4,7 +4,6 @@ import {
   eq,
   exists,
   gt,
-  inArray,
   isNull,
   placeholder,
   sql,
@@ -28,16 +27,16 @@ import {
   conversationHistoryMembers,
   conversationLiveReplies as liveReplies,
   conversationMembership,
-  conversationScopeMarks as scopeMarks,
 } from '../schema/conversations.js';
 import {
+  conversationHistoryPageDebt as historyDebt,
   conversationServingMembers as members,
   conversationServingRows as rows,
   conversationServingRetirements as retired,
   conversationServingRetiredMembers as retiredMembers,
 } from '../schema/replay.js';
 import { rowItemId, rowMaterial } from './properties.js';
-import { uncertifiedScope } from '../identity/storage.js';
+import { actionDependencyThrough } from './scope-dependencies.js';
 import { refreshCut } from './cuts.js';
 
 export interface ConversationBinding {
@@ -112,79 +111,21 @@ export function actionScopeThrough(
   position: number,
   target: ActionScopeTarget,
 ) {
-  const wildcard = db
-    .select({ sequence: scopeMarks.sequence })
-    .from(scopeMarks)
-    .where(
-      and(
-        eq(scopeMarks.reference, uncertifiedScope),
-        gt(scopeMarks.sequence, position),
-      ),
-    )
-    .get();
   if (!target.addresses.length) return;
-  let through = Math.max(position, wildcard?.sequence ?? 0);
-  const mark = { sequence: sql<number | null>`max(${scopeMarks.sequence})` };
-  const match = sql`${scopeMarks.reference} = json_array(${sourceMessages.sourceId}, ${sourceMessages.placeId}) AND ${scopeMarks.sequence} > ${position}`;
   const addresses = new Set(target.addresses);
+  const aliases: string[] = [];
   for (const address of target.addresses) {
     if (currentConversationRow(db, binding, address)) continue;
     const destinations = projectedRetirementDestinations(db, binding, address);
     if (!destinations.length) return;
+    aliases.push(address);
     for (const row of destinations) addresses.add(row.address);
-    through = Math.max(
-      through,
-      db
-        .select(mark)
-        .from(retired)
-        .innerJoin(
-          retiredMembers,
-          and(
-            eq(retiredMembers.viewer, retired.viewer),
-            eq(retiredMembers.address, retired.address),
-            eq(retiredMembers.position, retired.retired),
-          ),
-        )
-        .innerJoin(
-          sourceMessages,
-          eq(sourceMessages.id, retiredMembers.messageId),
-        )
-        .innerJoin(scopeMarks, match)
-        .where(
-          and(eq(retired.viewer, binding.viewer), eq(retired.address, address)),
-        )
-        .get()?.sequence ?? 0,
-    );
   }
-  for (const address of addresses)
-    through = Math.max(
-      through,
-      db
-        .select(mark)
-        .from(members)
-        .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
-        .innerJoin(scopeMarks, match)
-        .where(
-          and(eq(members.viewer, binding.viewer), eq(members.address, address)),
-        )
-        .get()?.sequence ?? 0,
-    );
-  for (let offset = 0; offset < (target.messages?.length ?? 0); offset += 100)
-    through = Math.max(
-      through,
-      db
-        .select(mark)
-        .from(sourceMessages)
-        .innerJoin(scopeMarks, match)
-        .where(
-          inArray(
-            sourceMessages.id,
-            target.messages!.slice(offset, offset + 100),
-          ),
-        )
-        .get()?.sequence ?? 0,
-    );
-  return through;
+  return actionDependencyThrough(db, binding.viewer, position, {
+    addresses: [...addresses],
+    aliases,
+    messages: target.messages ?? [],
+  });
 }
 
 export function actionScopeCovered(
@@ -227,6 +168,22 @@ function currentHistory(db: ReadDatabase) {
 export function currentConversationHistoryImport(db: ReadDatabase): boolean {
   const run = currentHistory(db);
   return !!run && run.phase !== 'done' && run.admission !== 'cancelled';
+}
+export function currentConversationHistoryOwesScope(db: ReadDatabase): boolean {
+  const binding = currentConversationBinding(db);
+  return !!(
+    binding &&
+    db
+      .select({ through: historyDebt.through })
+      .from(historyDebt)
+      .where(
+        and(
+          eq(historyDebt.viewer, binding.viewer),
+          eq(historyDebt.sourceId, binding.sourceId),
+        ),
+      )
+      .get()
+  );
 }
 export function currentConversationHistoryAccepting(db: ReadDatabase): boolean {
   const run = currentHistory(db);

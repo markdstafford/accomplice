@@ -582,11 +582,19 @@ export class ViewProjectionWriter {
       let next: Member[];
       if (!rebuild && !dirty.length) {
         next = before;
-      } else if (ordinary) {
-        const target = { itemKind: 'conversation', itemId: ordinary };
-        const admitted = member(view, target, cached, this.ports.catalog);
-        next = before.filter(({ itemId }) => itemId !== ordinary);
-        if (admitted) {
+      } else if (!rebuild && dirty.length <= 16) {
+        // A bounded accepted cut usually changes a few rows. Re-evaluating
+        // every survivor's properties for such a cut makes import cost
+        // proportional to the whole installation on every page.
+        next = before.filter(({ itemId }) => !dirtyIds.has(itemId));
+        if (!ordinary && next.some((existing) => !cached.visible(existing))) {
+          this.sourceChanged(tx);
+          return;
+        }
+        for (const { itemId } of dirty) {
+          const target = { itemKind: 'conversation', itemId };
+          const admitted = member(view, target, cached, this.ports.catalog);
+          if (!admitted) continue;
           let low = 0;
           let high = next.length;
           while (low < high) {

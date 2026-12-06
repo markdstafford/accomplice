@@ -166,7 +166,6 @@ function fixture(
         clock,
         judge && { judge, ...(vectors && { vectors }) },
         generated,
-        undefined,
         staged &&
           (async (request) => {
             if (staged.beforePage) await staged.beforePage(request);
@@ -1232,6 +1231,46 @@ test.runIf(process.env.ACCOMPLICE_TEST_REPLAY_WRITER === '1')(
   30_000,
 );
 
+test('lagging action scope certifies disconnected rows across a merge and its proof withdrawal', () => {
+  const f = fixture();
+  for (const place of ['LEFT', 'RIGHT', 'PROOF', 'OUTSIDE']) f.channel(place);
+  const left = f.write(message('LEFT', '1.000000'));
+  const right = f.write(message('RIGHT', '2.000000'));
+  const proof = f.write(message('PROOF', '3.000000'));
+  const outside = f.write(message('OUTSIDE', '4.000000'));
+  const leftAddress = f.address(left);
+  const rightAddress = f.address(right);
+  const unaffected = f.address(outside);
+  const check = (...addresses: string[]) =>
+    f.db.transaction((tx) => {
+      forbidReplay(tx);
+      return f.conversations.prepareActionScope(tx, viewer, { addresses });
+    });
+  const li = f.conversation(left);
+  const ri = f.conversation(right);
+  f.conversations.merge(
+    [li, ri],
+    [
+      {
+        left: li,
+        right: ri,
+        bundles: f.proof(proof),
+      },
+    ],
+  );
+  expect(check(unaffected)).toBe(true);
+  expect(check(leftAddress)).toBe(false);
+  expect(check(rightAddress, unaffected)).toBe(false);
+  const merged = f.address(left);
+  expect(f.address(right)).toBe(merged);
+
+  // The witness has no member in either input. Its permission change must
+  // still fence the merged address, but not the disconnected row.
+  f.access('PROOF', false, 2);
+  expect(check(merged)).toBe(false);
+  expect(check(unaffected)).toBe(true);
+});
+
 test('a warm registered generation serves exact unchanged scope while an invalidated draft is replaced', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(10_000);
@@ -1264,6 +1303,7 @@ test('a warm registered generation serves exact unchanged scope while an invalid
   const toWithdraw = old.address(hiddenMessage);
   old.db.transaction((tx) => tx.db.delete(conversationViewerHead).run());
   cleanup.pop()!();
+  const phases: string[] = [];
   let entered: number | undefined;
   let resume!: () => void;
   const barrier = new Promise<void>((resolve) => {
@@ -1284,6 +1324,7 @@ test('a warm registered generation serves exact unchanged scope while an invalid
     undefined,
     {
       beforePage({ build }) {
+        phases.push(build.phase);
         if (entered === undefined) {
           entered = build.id;
           return barrier;
@@ -1343,6 +1384,7 @@ test('a warm registered generation serves exact unchanged scope while an invalid
     expect(visibility(toWithdraw)).toBe(false);
     expect(f.address(publicMessage)).toBe(retained);
 
+    phases.length = 0;
     activeHistory(f);
     writeHistory(f, message('OPEN', '3000.000000'));
     const required = f.db.read(projectionLedgerHead);
@@ -1373,6 +1415,9 @@ test('a warm registered generation serves exact unchanged scope while an invalid
     });
     await vi.advanceTimersByTimeAsync(3000);
     await expect(covered).resolves.toBe(true);
+    expect(phases).toContain('scan');
+    expect(phases).toContain('stage');
+    expect(phases).not.toContain('reduce');
   } finally {
     resume();
     const stopped = f.jobs.stop();

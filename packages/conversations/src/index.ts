@@ -75,6 +75,7 @@ export {
   currentConversationPage,
   currentConversationPlace,
   currentConversationHistoryImport,
+  currentConversationHistoryOwesScope,
   conversationHistoryModelHold,
   holdConversationHistoryModels,
   conversationLiveReplyHold,

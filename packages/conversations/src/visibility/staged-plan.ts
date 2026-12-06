@@ -25,77 +25,169 @@ export type ReplayStagePlanner = (
 
 type Step = ReturnType<ReturnType<typeof createStagedReducer>['step']>;
 
+const cursorKey = (cursor: ReplayCursor) =>
+  JSON.stringify([
+    cursor.phase,
+    cursor.completed,
+    cursor.operation,
+    cursor.historicalCutoff,
+    cursor.substep,
+    cursor.after,
+  ]);
+
+type PreparedBatch = {
+  origin: string;
+  page: ReplayStagePage;
+};
+type ReaderCache = {
+  id: number;
+  reducer: ReturnType<typeof createStagedReducer>;
+  pending?: { key: string; step: Step };
+  prepared?: PreparedBatch;
+  prior?: PlannedReplay;
+  result?: PlannedReplay;
+};
+
+function planStep(
+  db: ReadDatabase,
+  build: ReplayBuild,
+  notify: boolean,
+  cache: ReaderCache,
+) {
+  const state = reducerCursor(build);
+  const key = JSON.stringify([
+    build.phase,
+    build.completed,
+    build.historicalCutoff,
+    state.lane,
+    state.through,
+  ]);
+  if (cache.pending?.key !== key) {
+    let step: Step;
+    if (build.phase === 'stage') {
+      const plan = cache.reducer.plan(db, build, notify);
+      step = {
+        records: [...stageReplayRecords(db, plan, cache.prior)],
+        partial: {
+          phase: build.phase,
+          completed: build.completed,
+          operation: build.operation,
+          historicalCutoff: build.historicalCutoff,
+          substep: build.substep,
+          after: build.after,
+        },
+        finish: {
+          phase: 'ready',
+          completed: build.target,
+          operation: null,
+          historicalCutoff: null,
+          substep: '',
+          after: '',
+        },
+      };
+      cache.result = plan;
+    } else {
+      step = cache.reducer.step(db, build);
+    }
+    cache.pending = { key, step };
+  }
+  if (
+    !Number.isSafeInteger(state.offset) ||
+    state.offset < 0 ||
+    state.offset > cache.pending.step.records.length
+  )
+    throw new Error('Invalid replay output cursor');
+  return { ...cache.pending.step, state };
+}
+
+function planBatch(
+  db: ReadDatabase,
+  origin: ReplayBuild,
+  notify: boolean,
+  cache: ReaderCache,
+): ReplayStagePage {
+  const work: ReplayStagePage['work'] = [];
+  const started = process.threadCpuUsage();
+  let build = origin;
+  for (let turns = 0; ; turns++) {
+    const { records, finish, partial, state } = planStep(
+      db,
+      build,
+      notify,
+      cache,
+    );
+    const after = state.offset;
+    const page = records.slice(after, after + replayStepRecords - work.length);
+    for (const [i, record] of page.entries()) {
+      const offset = after + i + 1;
+      work.push({
+        record,
+        next:
+          offset === records.length
+            ? finish
+            : { ...partial, after: JSON.stringify({ ...state, offset }) },
+      });
+    }
+    if (after + page.length < records.length) return { work };
+
+    // The last material record can also commit a following empty operation.
+    // If a writer yields before that record, neither cursor becomes durable.
+    if (!page.length && work.length) work.at(-1)!.next = finish;
+    const elapsed = process.threadCpuUsage(started);
+    if (
+      work.length >= replayStepRecords ||
+      finish.phase !== origin.phase ||
+      (origin.phase !== 'scan' &&
+        !(origin.phase === 'reduce' && state.incremental)) ||
+      turns === 7 ||
+      elapsed.user + elapsed.system >= 10_000
+    )
+      return work.length ? { work } : { work, empty: finish };
+    build = { ...build, ...finish };
+  }
+}
+
 export function createReplayStageReader() {
-  let cache:
-    | {
-        id: number;
-        reducer: ReturnType<typeof createStagedReducer>;
-        pending?: { key: string; step: Step };
-      }
-    | undefined;
+  let cache: ReaderCache | undefined;
   return (
     db: ReadDatabase,
     { build, notify }: ReplayStageRequest,
   ): ReplayStagePage | undefined => {
     if (!replayBuildCurrent(db, build)) return;
-    if (cache?.id !== build.id)
-      cache = { id: build.id, reducer: createStagedReducer(db, build) };
-    const state = reducerCursor(build);
-    const after = state.offset;
-    const key = JSON.stringify([
-      build.phase,
-      build.completed,
-      build.historicalCutoff,
-      state.lane,
-      state.through,
-    ]);
-    if (cache.pending?.key !== key) {
-      let step: Step;
-      if (build.phase === 'stage') {
-        const plan = cache.reducer.plan(db, build, notify);
-        step = {
-          records: [...stageReplayRecords(db, plan)],
-          partial: {
-            phase: build.phase,
-            completed: build.completed,
-            operation: build.operation,
-            historicalCutoff: build.historicalCutoff,
-            substep: build.substep,
-            after: build.after,
-          },
-          finish: {
-            phase: 'ready',
-            completed: build.target,
-            operation: null,
-            historicalCutoff: null,
-            substep: '',
-            after: '',
-          },
-        };
-      } else {
-        step = cache.reducer.step(db, build);
-      }
-      cache.pending = { key, step };
+    if (cache?.id !== build.id) {
+      // A speculative result is reusable only after SQLite names that
+      // precise generation as the new build's committed base.
+      const prior = cache?.id === build.base ? cache.result : undefined;
+      cache = {
+        id: build.id,
+        reducer: createStagedReducer(db, build, prior),
+        ...(prior && { prior }),
+      };
     }
-    const { records, finish, partial } = cache.pending.step;
-    if (!Number.isSafeInteger(after) || after < 0 || after > records.length)
-      throw new Error('Invalid replay output cursor');
-    const page = records.slice(after, after + replayStepRecords);
-    // Writer measures its own CPU and may stop before the end of this page.
-    // Persist the ordinal after the last record actually installed.
-    return {
-      work: page.map((record, i) => ({
-        record,
-        next:
-          after + i + 1 === records.length
-            ? finish
-            : {
-                ...partial,
-                after: JSON.stringify({ ...state, offset: after + i + 1 }),
-              },
-      })),
-      ...(!page.length && { empty: finish }),
-    };
+    try {
+      const current = cursorKey(build);
+      const prepared = cache.prepared;
+      if (prepared) {
+        const { page } = prepared;
+        if (current === prepared.origin) return page;
+        const offset = page.work.findIndex(
+          ({ next }) => cursorKey(next) === current,
+        );
+        // The SQLite writer may have stopped early at its CPU limit. Use
+        // the already planned tail, not the speculative in-memory reducer.
+        if (offset >= 0 && offset + 1 < page.work.length)
+          return { work: page.work.slice(offset + 1) };
+        const finish = page.work.at(-1)?.next ?? page.empty;
+        if (!finish || cursorKey(finish) !== current)
+          cache = { id: build.id, reducer: createStagedReducer(db, build) };
+      }
+      const page = planBatch(db, build, notify, cache);
+      cache.prepared = { origin: current, page };
+      return page;
+    } catch (error) {
+      cache = undefined;
+      throw error;
+    }
   };
 }
 
@@ -107,17 +199,22 @@ export function createReplayStageReader() {
 export function* stageReplayRecords(
   db: ReadDatabase,
   plan: PlannedReplay,
+  prior?: PlannedReplay,
 ): Generator<ReplayRecord> {
   const { viewer, projection, checkpoint } = plan;
   if (checkpoint?.basis) {
     const base = viewerHead(db, viewer);
+    const knownBasis = prior?.checkpoint;
+    const knownRecords = knownBasis?.basis
+      ? packReplayState({ ...knownBasis, basis: knownBasis.basis })
+      : base?.serving
+        ? readReplayState(db, viewer, base.serving, base.origin)
+        : [];
     const known = new Map(
-      base?.serving
-        ? Array.from(
-            readReplayState(db, viewer, base.serving, base.origin),
-            (row) => [JSON.stringify([row.kind, row.key]), row] as const,
-          )
-        : [],
+      Array.from(
+        knownRecords,
+        (row) => [JSON.stringify([row.kind, row.key]), row] as const,
+      ),
     );
     for (const row of packReplayState({
       ...checkpoint,

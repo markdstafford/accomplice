@@ -424,7 +424,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   Migration 0036 and `schema/replay.ts` add viewer heads, fixed-target builds, version
   intervals and serving views. `visibility/replay-store.ts` registers the installed
   generation zero, commits paged draft records and fences promotion and reclamation.
-  `replay-state.ts` pages the historic basis. `staged-reducer.ts` advances one
+  `replay-state.ts` pages the historic basis and keys row paths by address so
+  a newly sorted address cannot rewrite every unchanged successor. `staged-reducer.ts` advances one
   logical operation or boundary against a fixed cut, including separate
   historical-prefix, retirement comparison, and serving passes.
   `replay-workspace.ts` reads and diffs private per-member and per-witness
@@ -432,8 +433,14 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   ordinal let a replacement reader resume without re-running completed graph
   operations. A large component's graph calculation still runs on the reader.
   `staged-plan.ts` sends bounded writes to refresh, which flips the pointer,
-  drains structural obligations and advances the action frontier. The emitted
+  drains structural obligations and advances the action frontier. Successive
+  ordinary reducer operations may share a bounded output page, with a cursor
+  after each committed record. The emitted
   action path can wait on that frontier outside the writer.
+  A proof-free suffix can reuse the historical reduction only with identical
+  authority and serving base. The emitted reader can reuse a cached result
+  only once SQLite points to that exact generation. Small view-dirty batches
+  reinsert changed members without reading every survivor's properties.
   `visibility/properties.ts` owns the five rule projections and their dependency index.
   `links/` admits direct citations and maintains proof on source changes. The package's
   `schema/` exports tables to the store migration glob. Migration 0013 adds formation;
@@ -447,9 +454,15 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   The live-reply job waits on the production refresh frontier instead of replaying
   in message intake or writing a competing generation;
   the model-drain job checkpoints each named model consumer on the coalesced address
-  before moving to the next one. Slack backfill owns a fenced private admission state:
-  pausing preserves cursors, cancellation retires page leases and discards queued pages,
-  while a service stop leaves the run resumable.
+  before moving to the next one. In the emitted service, Slack backfill
+  privately stages one fetched message page per run (0038) and only accepts
+  after any prior accepted page reaches the action frontier. Source/membership
+  and resume fences live in `source-slack/src/backfill.ts`; the action owner
+  records and releases the accepted-page debt in `conversations.ts`.
+  `visibility/scope-dependencies.ts` resolves the indexed historical
+  merge-anchor/proof graph from a requested address's live and retired cohort.
+  Pause/cancel infer no coverage from a staged payload. SIGTERM retains a
+  resumable matching stage.
   Slack liveness updates health without writing conversation history. The source issue hook
   in `live/intake.ts` reports real permission loss separately.
 - `apps/service/src/conversation-http.ts` admits the writer result under the publication

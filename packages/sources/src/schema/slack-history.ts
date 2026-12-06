@@ -92,6 +92,29 @@ export const slackHistoryPages = sqliteTable(
       .where(sql`${t.state} = 'pending'`),
   ],
 );
+/** One privately fetched message page per run. A staged response neither
+ * updates history coverage nor exposes source records. */
+export const slackHistoryStagedPages = sqliteTable(
+  'slack_history_staged_page',
+  {
+    runId: text('run_id')
+      .primaryKey()
+      .notNull()
+      .references(() => slackHistoryRuns.id),
+    pageId: text('page_id')
+      .notNull()
+      .references(() => slackHistoryPages.id),
+    generation: integer().notNull(),
+    cursor: text().notNull(),
+    admissionRevision: integer('admission_revision').notNull(),
+    binding: text().notNull(),
+    accessEpoch: integer('access_epoch'),
+    observation: integer().notNull(),
+    response: text({ mode: 'json' }).$type<object>().notNull(),
+    fetchedAt: integer('fetched_at').notNull(),
+  },
+);
+
 export const slackCursorHistory = sqliteTable(
   'slack_history_cursor',
   {

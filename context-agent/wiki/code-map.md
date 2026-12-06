@@ -181,6 +181,10 @@ by private workspace manifests. This is inferred package metadata, not a configu
   budget and logs why a snapshot could not be published. The partial-replay test
   and other loopback correctness tests inject a fixed work clock through `boot.ts`
   and `process-launcher.test-support.mjs`, without changing permit timing.
+  Flat Browse uses `viewMemberPage` on the persisted ordinal index.
+  Each slice uses the existing reader budget; a changed committed head
+  discards the private buffer before any socket write. See
+  [paged publication](../decisions/browse-paged-publication.md).
   `apps/service/src/dev/scratch/` supplies
   fixture-only effects and the projection. `tools/service/scratch/` demonstrates
   the SDK. See [live views](live-stream.md).
@@ -451,6 +455,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   authority and serving base. The emitted reader can reuse a cached result
   only once SQLite points to that exact generation. Small view-dirty batches
   reinsert changed members without reading every survivor's properties.
+  They batch the permission witness probes and enqueue one reconcile
+  obligation for the whole dirty transaction.
   `visibility/properties.ts` owns the five rule projections and their dependency index.
   `links/` admits direct citations and maintains proof on source changes. The package's
   `schema/` exports tables to the store migration glob. Migration 0013 adds formation;

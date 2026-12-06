@@ -6,6 +6,7 @@ import {
   openCommittedReader,
   readLogHead,
   type CommittedReader,
+  type ReadDatabase,
 } from '@accomplice/store';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -214,6 +215,99 @@ test('a snapshot reaching the work deadline emits no bytes', async () => {
     { code: 'snapshot_work_budget_exceeded' },
     'snapshot not admitted',
   );
+});
+
+test('indexed snapshot pages are discarded as a unit when the committed head changes', async () => {
+  vi.useRealTimers();
+  let attempts = 0;
+  const released = vi.fn();
+  const provider = {
+    ...scratchProvider,
+    pagedSnapshot(db: ReadDatabase) {
+      const attempt = ++attempts;
+      const head = readLogHead(db).head;
+      const items: string[] = [];
+      return {
+        items,
+        directory: { views: [] },
+        readPage() {
+          items.push(
+            JSON.stringify({
+              itemRef: { kind: 'scratch', id: String(items.length) },
+              fields: { title: 'head ' + head },
+            }),
+          );
+          if (attempt === 1) {
+            // Commit between reader turns, never from inside the read.
+            setImmediate(() => {
+              writer.transaction((tx) =>
+                mutateScratch(tx, {
+                  route: 'setScratchTitle',
+                  params: { id: 'one' },
+                  body: { title: 'replacement' },
+                }),
+              );
+              released();
+            });
+          }
+          return items.length === 2;
+        },
+      };
+    },
+  };
+  transport = new LiveTransport(
+    reader,
+    new PublicationPermit(),
+    new LiveProviders([provider]),
+    2,
+    log,
+  );
+  const response = new SocketResponse();
+  await transport.snapshot('scratch', response.reply());
+  expect(released).toHaveBeenCalledTimes(1);
+  expect(attempts).toBe(2);
+  const expected = writer.read(readLogHead).head;
+  const snapshot = JSON.parse(response.bytes[0]!);
+  expect(decodeMarker(snapshot.marker)?.position).toBe(expected);
+  expect(snapshot.count).toBe(2);
+  expect(
+    snapshot.items.map(
+      ({ fields }: { fields: { title: string } }) => fields.title,
+    ),
+  ).toEqual(['head ' + expected, 'head ' + expected]);
+});
+
+test('the snapshot CPU guard also fails closed on a later indexed page', async () => {
+  vi.useRealTimers();
+  let cpu = 0;
+  let pages = 0;
+  transport = new LiveTransport(
+    reader,
+    new PublicationPermit(),
+    new LiveProviders([
+      {
+        ...scratchProvider,
+        pagedSnapshot: () => ({
+          items: [],
+          directory: { views: [] },
+          readPage() {
+            if (++pages === 2) cpu = 25;
+            return pages === 2;
+          },
+        }),
+      },
+    ]),
+    2,
+    log,
+    undefined,
+    () => cpu,
+  );
+  const response = new SocketResponse();
+  await expect(transport.snapshot('scratch', response.reply())).rejects.toThrow(
+    PublicationUnavailable,
+  );
+  expect(pages).toBe(2);
+  expect(response.bytes).toEqual([]);
 });
 
 test('expiry before socket admission rejects the entire replay and requires a snapshot', async () => {

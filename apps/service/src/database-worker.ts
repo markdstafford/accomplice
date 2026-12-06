@@ -45,6 +45,7 @@ import {
   Conversations,
   ConversationUnavailable,
   conversationOutputBudget,
+  currentConversationRetainsLegacy,
 } from '@accomplice/conversations';
 import { Participants } from '@accomplice/participants';
 import { performParticipantAction } from './participant-http.js';
@@ -381,6 +382,14 @@ async function start({
       },
       replay.stage,
     ));
+    // Startup sweeps would republish a coherent #86 installation row by row
+    // while its retained views are being served. The sealed conversion cut
+    // wakes these bulk seeds; addressed actions and live observers do not use
+    // this gate.
+    const prepareBulkModelProjection: typeof formation.prepareModelProjection =
+      (tx, viewer) =>
+        !currentConversationRetainsLegacy(tx.db) &&
+        formation.prepareModelProjection(tx, viewer);
     const lifecycle = new Lifecycle(db, properties, jobs, config, records, {
       now: fixtureClock?.clock.now ?? Date.now,
       priority: () => jobs.tuning.minBasePriority,
@@ -388,8 +397,7 @@ async function start({
         participants.visibleAuthor(snapshot, author, viewer),
       generatedOutcome: true,
       modelConfigured: (tx) => canSchedule(tx, outcomeEvidenceTask),
-      prepareProjection: (tx, viewer) =>
-        formation.prepareModelProjection(tx, viewer),
+      prepareProjection: prepareBulkModelProjection,
       reconsider: (tx, messageId) => {
         const component = componentOf(tx.db, messageId);
         if (component)
@@ -540,7 +548,7 @@ async function start({
               ...(durationMs === undefined ? {} : { durationMs }),
             },
           }),
-        prepare: (tx, viewer) => formation.prepareModelProjection(tx, viewer),
+        prepare: prepareBulkModelProjection,
         prepareAction: (tx, viewer, target) =>
           formation.prepareActionScope(tx, viewer, target),
         author: (snapshot, author, viewer) =>
@@ -790,8 +798,8 @@ async function start({
       )
         asks.profileChanged(tx, viewer);
     });
-    const viewWriter = attachConversationViews(db, jobs, formation, records);
     formation.initialize();
+    const viewWriter = attachConversationViews(db, jobs, formation, records);
     registerDeadAudit(
       db,
       jobs,

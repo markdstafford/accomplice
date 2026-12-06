@@ -1402,6 +1402,13 @@ test('a warm registered generation serves exact unchanged scope while an invalid
         currentConversationBinding(db)!,
       ).visible(address),
     );
+  const areVisible = (...addresses: string[]) =>
+    f.db.read((db) =>
+      currentConversationViewLookups(
+        db,
+        currentConversationBinding(db)!,
+      ).allVisible(addresses),
+    );
   try {
     f.jobs.start();
     await vi.advanceTimersByTimeAsync(600);
@@ -1413,6 +1420,7 @@ test('a warm registered generation serves exact unchanged scope while an invalid
     });
     expect(visibility(retained)).toBe(true);
     expect(visibility(toWithdraw)).toBe(true);
+    expect(areVisible(retained, toWithdraw, retained)).toBe(true);
     expect(
       f.db.transaction((tx) => {
         forbidReplay(tx);
@@ -1424,6 +1432,8 @@ test('a warm registered generation serves exact unchanged scope while an invalid
     });
     f.access('REVOKED', false, 2);
     expect(visibility(toWithdraw)).toBe(false);
+    expect(areVisible(retained, toWithdraw)).toBe(false);
+    expect(areVisible(retained)).toBe(true);
     expect(visibility(retained)).toBe(true);
     expect(
       f.db.transaction((tx) => {

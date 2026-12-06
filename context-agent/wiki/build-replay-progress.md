@@ -6,7 +6,7 @@
 | --- | --- |
 | Add replay storage and upgrade cursors | Built. Migration 0036 keeps generation zero serving when authorized. Migration 0037 adds private reducer lanes and separate outer, nested and intra-operation output cursors. Earlier unpublished output-only drafts are reclaimed without moving the serving marker. |
 | Split ordered replay and fence promotion | Partly built. Production refresh commits normalized operations and retirement pages in order, including resumable nested eligibility and final serving passes. Writer pages and pointer flip remain lease- and authority-fenced. The 1,500-conversation/10,000-message wall-hold test passes locally. A single large component can still require one reader-side graph calculation; graph internals and large observer cohorts need finer substeps. |
-| Serve safe generations during bootstrap and rebuild | Partly built. Warm registration now precedes startup readiness. The scaled authenticated cold upgrade passes typed loading/no-receipt, 30 s promotion and post-promotion Browse/action checks. A retained warm action passes, but full warm Browse hits the unchanged 25 ms snapshot CPU guard. Scaled warm/cold rebuild with concurrent invalidation remains open. |
+| Serve safe generations during bootstrap and rebuild | Partly built. Scaled authenticated warm and cold upgrade checks pass locally. Warm Browse assembles authorized indexed pages without loosening the per-turn 25 ms CPU guard, keeping generation zero and serving all 1,500 rows with conversion held. Scaled warm/cold authority rebuild after a concurrent invalidation remains open. |
 | Reserve action scope before accepting history debt | Partly built. Migration 0038 fences one private and one accepted page. Migration 0039 indexes installed and new model-cut dependencies; ordinary inserts can certify disconnected neighborhoods inside a place. A direct action can use a promoted row after its structural acknowledgement without waiting for other rows. A warm waiter can open its cut before debounce and temporarily lend the exact refresh and normalization keys live priority. Oversized-page prepared roots, the 16-turn reservation, complex same-place graph certification, and the fixture's 125 ms and maximum-debt assertions remain open. |
 | Seal finite observer cuts and admit live replies | Partly built. Existing staged structural acknowledgements, model-release-on-stop and own-reply waits remain in use. The full backlogged boundary and heavy observer coverage is not complete. |
 | Verify shutdown and checkpoint resume | Built for the focused replay fixture. Emitted SIGTERM tests stop inside committed suffix and nested eligibility operations, reacquire the lock in under five seconds, and resume the same build. Final placement, IDs, merge origins and retirement cohorts match the legacy oracle through grant, revoke, merge and split. The tests are not the shared large-load matrix. |
@@ -79,13 +79,43 @@ Each cut still performs some work proportional to the retained state
 reconciliation). This is a code-path diagnosis, not a host timing profile;
 none of those costs are claimed removed in this regression pass.
 
-The known-failing opt-in warm Browse test was removed. The cold check remains
-opt-in as required for the load fixture. Warm Browse's 25 ms CPU failure
-remains a product gap, not a passing or quarantined test. No new work on
-action credits, the three-mode harness, or CI routing was started.
+At that commit the known-failing warm test had been removed. The next pass
+restores it with a populated, settled installation and the same availability
+limits. Both upgrade checks remain opt-in for the load fixture.
 
 Local verification: seven focused Conversations tests and the ACL cadence
 test passed. `pnpm verify --only static-unit` passed in 61.335 s, including
 format, migrations, OpenAPI, lint, typecheck, and units. Integration was not
 run in the sandbox as directed; browser, native, and packaging were not
 selected for this pass. No new migration was needed.
+
+## Retained Browse and import overhead
+
+Flat Browse now renders bounded pages of the persisted placement index.
+Each page rechecks current permission. If a commit changes the captured
+head, all rendered data is discarded before any socket bytes are sent. The
+read CPU ceiling is unchanged for each turn; grouped snapshots use the
+existing proof path. Sustained head churn and the scaled concurrent
+authority-rebuild scenarios have not been certified.
+
+The warm fixture installs the #86 oracle checkpoint and its saved flat
+View index directly, then holds private conversion. The 5 s read/action
+deadlines start at upgrade readiness. The warm test asserts all 1,500
+Browse rows and a successful receipt; the cold case still checks typed
+catch-up, no premature receipt, and 30 s promotion. Neither case uses an
+external provider. Retrying the initial paged implementation exposed
+startup publication churn from the bulk lifecycle seed and the attention
+policy sweep, which now wait for the conversion cut. This does not gate
+live callbacks or exact-scope actions.
+Both focused emitted upgrade cases passed locally in 10.31 s including
+fixture setup and shutdown; the availability assertions use their own
+5 s and 30 s deadlines.
+
+Dirty view batches now use one durable reconcile obligation and batched
+survivor permission probes. The unchanged 12-place resume test passed
+locally in 312.26 s with other checks running; that does not establish a
+throughput improvement or a matched hosted comparison. The page-acceptance
+serialization and remaining history replay cost are not removed. No change
+to action-credit reservation, the three-mode harness, or CI routing. The 27
+prior host integration failures still require a host rerun; narrow sandbox
+emitted checks are not that run.

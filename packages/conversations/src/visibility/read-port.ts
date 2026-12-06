@@ -4,6 +4,7 @@ import {
   eq,
   exists,
   gt,
+  inArray,
   isNull,
   placeholder,
   sql,
@@ -200,6 +201,19 @@ export function currentConversationBootstrapping(db: ReadDatabase): boolean {
     .from(conversationHistory)
     .limit(1)
     .get();
+}
+
+/** Startup registered this bridge only after checking the installed
+ * checkpoint's binding and authority. It can reuse saved view placements. */
+export function currentConversationRetainsLegacy(db: ReadDatabase): boolean {
+  const binding = currentConversationBinding(db);
+  if (!binding) return false;
+  const head = viewerHead(db, binding.viewer);
+  return (
+    head?.sourceId === binding.sourceId &&
+    head.retainsLegacy &&
+    head.serving === 0
+  );
 }
 export function currentConversationHistoryAccepting(db: ReadDatabase): boolean {
   const run = currentHistory(db);
@@ -451,19 +465,21 @@ export function currentConversationViewLookups(
   binding: ConversationBinding,
 ) {
   const address = placeholder('address');
-  const current = and(
-    eq(members.viewer, binding.viewer),
-    eq(sourceMessages.sourceId, binding.sourceId),
-    eq(members.address, address),
-    eq(sourceMessages.deleted, false),
-  );
+  const current = (at: typeof address | typeof rows.address) =>
+    and(
+      eq(members.viewer, binding.viewer),
+      eq(sourceMessages.sourceId, binding.sourceId),
+      eq(members.address, at),
+      eq(sourceMessages.deleted, false),
+    );
   const placeAccess = placePermission(binding);
-  const permittedMessage = db
-    .select({ found: sql<number>`1` })
-    .from(members)
-    .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
-    .innerJoin(sourcePlaceAccess, placeAccess)
-    .where(current);
+  const permittedMessage = (at: typeof address | typeof rows.address) =>
+    db
+      .select({ found: sql<number>`1` })
+      .from(members)
+      .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
+      .innerJoin(sourcePlaceAccess, placeAccess)
+      .where(current(at));
   const visibleRow = db
     .select({ found: sql<number>`1` })
     .from(rows)
@@ -471,7 +487,7 @@ export function currentConversationViewLookups(
       and(
         eq(rows.viewer, binding.viewer),
         eq(rows.address, address),
-        exists(permittedMessage),
+        exists(permittedMessage(address)),
       ),
     )
     .prepare();
@@ -480,12 +496,32 @@ export function currentConversationViewLookups(
     .from(members)
     .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
     .innerJoin(sourcePlaceAccess, placeAccess)
-    .where(and(current, eq(sourceMessages.originalMissing, false)))
+    .where(and(current(address), eq(sourceMessages.originalMissing, false)))
     .orderBy(members.ordinal)
     .limit(1)
     .prepare();
   return {
     visible: (address: string) => visibleRow.get({ address }) !== undefined,
+    allVisible(addresses: readonly string[]) {
+      // The per-page survivor check has the same witness as a single read.
+      // Batch indexed address probes instead of crossing JS/SQLite for each row.
+      for (let i = 0; i < addresses.length; i += 64) {
+        const page = addresses.slice(i, i + 64);
+        const found = db
+          .select({ address: rows.address })
+          .from(rows)
+          .where(
+            and(
+              eq(rows.viewer, binding.viewer),
+              inArray(rows.address, page),
+              exists(permittedMessage(rows.address)),
+            ),
+          )
+          .all();
+        if (found.length !== new Set(page).size) return false;
+      }
+      return true;
+    },
     firstText: (address: string) => firstReadableText.get({ address })?.text,
   };
 }

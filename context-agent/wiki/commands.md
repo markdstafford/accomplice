@@ -776,14 +776,21 @@ ACCOMPLICE_TEST_REPLAY_AVAILABILITY=1 pnpm --filter @accomplice/service exec vit
 This opt-in test uses a fake-only emitted service, authenticated SDK, SQLite
 file, and 12-place, 1,500-conversation, 10,000-message installation. It is not
 run in ordinary Mac verification, and is not the three-mode import matrix.
-The prior local two-case run took 10.81 s. Cold upgrade passed (8.56 s for the test,
-including seed/start/stop): typed Browse catch-up, no receipt for the early
-action, promotion within 30 s, and a subsequent nonempty Browse and valid
-action under 5 s each. The warm action passed with conversion held, but
-warm Browse correctly failed the test: 503 with
-`snapshot_work_budget_exceeded`. The known-failing warm case was removed,
-not left behind the opt-in. The 25 ms guard was not changed. Full warm
-Browse, scaled authority rebuild and maximum accepted debt are not verified.
+The restored warm and cold cases passed together locally in 10.31 s,
+including setup and shutdown. Warm setup installs a #86 checkpoint, saved
+View placements and permission proofs before startup. Warm Browse returns
+all 1,500 rows while conversion is held, and a valid action commits. Cold
+verifies typed Browse catch-up, no receipt for the early action, promotion
+in under 30 s, and subsequent Browse and action under 5 s each. The reader
+still enforces 25 ms on every guarded snapshot page and on final admission.
+This does not measure scaled authority rebuild, maximum accepted debt or
+the full matrix.
+
+The unchanged 12-place emitted import/resume case passed locally in
+312.26 s with other checks running; this is not a matched before/after
+throughput sample. `pnpm verify --only static-unit` passed in 70.252 s during
+this pass, with focused snapshot tests and Service lint/typecheck for the
+final changes. The 13 reported host integration files were not rerun.
 
 A separate local run of held-page setup, private page restart/cancel, and
 both replay SIGTERM cases passed in 19.48 s. The isolated writer-hold

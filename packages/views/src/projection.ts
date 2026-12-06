@@ -1,4 +1,4 @@
-import { and, eq, asc, sql } from 'drizzle-orm';
+import { and, eq, gt, asc, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Jobs } from '@accomplice/jobs';
 import type {
@@ -59,6 +59,19 @@ export const viewMembers = (db: ReadDatabase, viewId: string) =>
     .from(membership)
     .where(eq(membership.viewId, viewId))
     .orderBy(asc(membership.ordinal))
+    .all();
+export const viewMemberPage = (
+  db: ReadDatabase,
+  viewId: string,
+  after: number,
+  limit: number,
+) =>
+  db
+    .select()
+    .from(membership)
+    .where(and(eq(membership.viewId, viewId), gt(membership.ordinal, after)))
+    .orderBy(asc(membership.ordinal))
+    .limit(limit)
     .all();
 export function groupedPlacements(db: ReadDatabase, viewId: string) {
   const placements = db
@@ -159,6 +172,7 @@ export function placementDiff(
 interface Ports {
   catalog: Catalog;
   read(db: ReadDatabase): ViewReadPort;
+  retainAtStartup?(db: ReadDatabase): boolean;
   refs(db: ReadDatabase): Iterable<ItemRef>;
   prepareGroups?(
     tx: DatabaseTransaction,
@@ -280,7 +294,11 @@ export class ViewProjectionWriter {
           .onConflictDoNothing()
           .run();
       }
-      this.#rebuild(tx, false);
+      if (
+        !this.ports.retainAtStartup?.(tx.db) ||
+        !viewSettled(tx.db, viewOwner)
+      )
+        this.#rebuild(tx, false);
       this.#scheduleBoundary(tx);
     });
   }
@@ -459,20 +477,31 @@ export class ViewProjectionWriter {
               });
           }
         }
-        for (const [ref, opened] of pending!) {
+        const dirty = [...pending!];
+        if (dirty.length) {
           tx.db
             .update(projectionState)
             .set({ input: sql`${projectionState.input} + 1` })
             .run();
-          tx.db
-            .insert(dirtyViewRefs)
-            .values({ itemId: ref, opened })
-            .onConflictDoUpdate({
-              target: dirtyViewRefs.itemId,
-              set: { opened: sql`${dirtyViewRefs.opened} OR excluded.opened` },
-            })
-            .run();
-          this.#enqueue(tx, { ref });
+          for (let offset = 0; offset < dirty.length; offset += 100)
+            tx.db
+              .insert(dirtyViewRefs)
+              .values(
+                dirty.slice(offset, offset + 100).map(([itemId, opened]) => ({
+                  itemId,
+                  opened,
+                })),
+              )
+              .onConflictDoUpdate({
+                target: dirtyViewRefs.itemId,
+                set: {
+                  opened: sql`${dirtyViewRefs.opened} OR excluded.opened`,
+                },
+              })
+              .run();
+          // Reconcile already drains the whole dirty set. Don't create
+          // a claim for every member of an acknowledged batch.
+          this.#enqueue(tx, dirty.length === 1 ? { ref: dirty[0]![0] } : {});
         }
       });
     }
@@ -557,6 +586,7 @@ export class ViewProjectionWriter {
     const values = new Map<string, ReturnType<ViewReadPort['read']>>();
     const cached: ViewReadPort = {
       visible: port.visible,
+      ...(port.allVisible && { allVisible: port.allVisible }),
       read: (ref) => {
         const id = key(ref);
         const item = values.get(id) ?? port.read(ref);
@@ -587,7 +617,10 @@ export class ViewProjectionWriter {
         // every survivor's properties for such a cut makes import cost
         // proportional to the whole installation on every page.
         next = before.filter(({ itemId }) => !dirtyIds.has(itemId));
-        if (!ordinary && next.some((existing) => !cached.visible(existing))) {
+        if (
+          !ordinary &&
+          !(cached.allVisible?.(next) ?? next.every(cached.visible))
+        ) {
           this.sourceChanged(tx);
           return;
         }

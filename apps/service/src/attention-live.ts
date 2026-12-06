@@ -1,4 +1,5 @@
 import {
+  viewRow as wireViewRow,
   type ItemRef,
   type ViewDirectory,
   type StreamEvent,
@@ -12,11 +13,13 @@ import {
   viewGroupsChanged,
   viewIds,
   viewMember,
+  viewMemberPage,
   viewMembers,
   viewOwner,
   viewSettled,
 } from '@accomplice/views';
 import type { ChangeRow, ReadDatabase } from '@accomplice/store';
+import { currentConversationBinding } from '@accomplice/conversations';
 import {
   authorizedGroups,
   conversationViewReads,
@@ -27,6 +30,7 @@ import {
   UnsafeProjection,
   type CheckBudget,
   type LiveProvider,
+  type PagedSnapshot,
 } from './live/providers.js';
 
 const judgmentChange = 'attention.judgment.changed';
@@ -62,12 +66,91 @@ function viewDirectory(
   };
 }
 
+const snapshotPageSize = 8;
+
+function pagedBrowse(
+  db: ReadDatabase,
+  viewId: string,
+): PagedSnapshot | undefined {
+  const binding = currentConversationBinding(db);
+  // Custom grouping depends on complete, re-proven group projections. Keep
+  // that path unchanged; the common ungrouped All view has a stable ordinal.
+  if (
+    viewId !== 'local-all' ||
+    !binding ||
+    !viewMemberPage(db, viewId, -1, 1).length
+  )
+    return;
+  const saved = savedViews(db, viewOwner);
+  const directory: ViewDirectory = {
+    views: viewIds.map((id) => {
+      const view = saved.find((row) => row.id === id);
+      if (!view?.builtinKey) throw new UnsafeProjection();
+      return {
+        key: view.builtinKey,
+        definition: savedDefinition(view),
+        catalog,
+        counts: { total: 0, unread: 0 },
+      };
+    }),
+  };
+  const selected = directory.views.find(
+    ({ definition }) => definition.id === viewId,
+  )?.definition;
+  if (
+    !selected ||
+    selected.group ||
+    (selected.filter && !viewSettled(db, viewOwner))
+  )
+    return;
+  const items: string[] = [];
+  let index = 0;
+  let after = -1;
+  return {
+    items,
+    directory,
+    readPage(db, check) {
+      const current = currentConversationBinding(db);
+      if (
+        current?.sourceId !== binding.sourceId ||
+        current.viewer !== binding.viewer
+      )
+        throw new UnsafeProjection();
+      const { definition, counts } = directory.views[index]!;
+      const page = viewMemberPage(db, definition.id, after, snapshotPageSize);
+      const ports = conversationViewReads(db);
+      const allVisible = ports.allVisible(page);
+      for (const ref of page) {
+        check();
+        // Retained placements may contain a freshly withdrawn member.
+        // Re-prove each row and count only rows authorized at this head.
+        if (!allVisible && !ports.visible(ref)) continue;
+        counts.total++;
+        if (ref.unread) counts.unread++;
+        if (definition.id === viewId)
+          items.push(
+            JSON.stringify(
+              wireViewRow.parse(viewRow(ports, definition, ref, ref.unread)),
+            ),
+          );
+      }
+      if (page.length === snapshotPageSize) after = page.at(-1)!.ordinal;
+      else {
+        index++;
+        after = -1;
+      }
+      return index === directory.views.length;
+    },
+  };
+}
+
 /** The conversation provider owns placements and invalidations, even off view. */
 export const attentionLive: LiveProvider = {
   kind: 'conversation',
   views: viewIds,
   ready: (db) => viewSettled(db, viewOwner),
   directory: viewDirectory,
+  pagedSnapshot: pagedBrowse,
   read(db, check) {
     const ports = conversationViewReads(db);
     const isVisible = (id: string) =>

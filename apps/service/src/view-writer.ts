@@ -2,6 +2,7 @@ import type { ApplicationDatabase } from '@accomplice/store';
 import type { Jobs } from '@accomplice/jobs';
 import {
   conversationRuleProperties,
+  currentConversationRetainsLegacy,
   type Conversations,
 } from '@accomplice/conversations';
 import type { CommonRecords } from '@accomplice/sources';
@@ -33,6 +34,7 @@ export function attachConversationViews(
   const writer = new ViewProjectionWriter(db, jobs, {
     catalog: liveCatalog,
     read: conversationViewReads,
+    retainAtStartup: currentConversationRetainsLegacy,
     refs: visibleConversationRefs,
     zone: viewTimeZone,
     prepareGroups(tx, property, refs, reads) {

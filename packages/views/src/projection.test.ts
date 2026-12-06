@@ -154,7 +154,14 @@ test('a small dirty batch reorders changed rows without rereading all installed 
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   const db = new ApplicationDatabase(':memory:');
   db.migrate();
-  const jobs = new Jobs(db, { clock });
+  const claims: string[] = [];
+  const jobs = new Jobs(db, {
+    clock,
+    log: (event) => {
+      if (event.event === 'claim' && event.key?.startsWith('views.reconcile:'))
+        claims.push(event.key);
+    },
+  });
   const rows = Array.from({ length: 80 }, (_, index) => ({
     itemKind: 'conversation',
     itemId: 'r-' + index,
@@ -182,6 +189,7 @@ test('a small dirty batch reorders changed rows without rereading all installed 
   try {
     await vi.advanceTimersByTimeAsync(100);
     expect(db.read((db) => viewSettled(db, viewOwner))).toBe(true);
+    claims.length = 0;
     read.mockClear();
     db.transaction((tx) => {
       times.set('r-0', 2000);
@@ -190,6 +198,7 @@ test('a small dirty batch reorders changed rows without rereading all installed 
       writer.changed(tx, 'r-1', false, false);
     });
     await vi.advanceTimersByTimeAsync(100);
+    expect(claims).toEqual(['views.reconcile:local:build']);
     expect(db.read((db) => viewSettled(db, viewOwner))).toBe(true);
     expect(
       db.read((db) =>

@@ -91,6 +91,20 @@ export function conversationViewReads(db: ReadDatabase) {
     const source = readSlackSource(db);
     return source?.status !== 'connected' || !source.health.accessIssue;
   };
+  const allVisible = (refs: readonly ItemRef[]) => {
+    if (!refs.length) return true;
+    if (!lookups) return false;
+    const addresses: string[] = [];
+    for (const { itemKind, itemId } of refs) {
+      if (itemKind !== 'conversation' || !validRow.test(itemId)) return false;
+      const permitted = visibilityCache.get(itemId);
+      if (permitted === false) return false;
+      if (permitted === undefined) addresses.push(itemId.slice(2));
+    }
+    if (!lookups.allVisible(addresses)) return false;
+    for (const address of addresses) visibilityCache.set('r-' + address, true);
+    return true;
+  };
   const messages = (itemId: string) =>
     binding
       ? currentConversationMessages(db, binding, itemId.slice(2)).filter(
@@ -201,6 +215,7 @@ export function conversationViewReads(db: ReadDatabase) {
   };
   return {
     visible,
+    allVisible,
     accessUnavailable,
     read,
     messages,

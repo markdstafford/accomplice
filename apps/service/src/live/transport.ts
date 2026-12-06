@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import {
   currentConversationBootstrapping,
   currentConversationHistoryImport,
@@ -22,6 +23,10 @@ interface Log {
 }
 const heartbeatMs = 15_000;
 const maxWorkMs = 25;
+const snapshotAssemblyMs = 4_000;
+const snapshotHeader = routes.getViewSnapshot.responses[200].schema.omit({
+  items: true,
+});
 
 function readerCpuMs() {
   const { user, system } = process.threadCpuUsage();
@@ -103,6 +108,11 @@ export class LiveTransport {
   async snapshot(viewId: string, reply: FastifyReply): Promise<void> {
     try {
       const requestedAt = performance.now();
+      if (
+        this.providers.supportsPagedSnapshot(viewId) &&
+        (await this.#pagedSnapshot(viewId, reply, requestedAt))
+      )
+        return;
       const admission = await this.permit.run(() => {
         if (this.#closed) throw new PublicationUnavailable();
         if (!checkAdmission(reply)) return;
@@ -182,6 +192,113 @@ export class LiveTransport {
         throw new PublicationUnavailable();
       }
       throw error;
+    }
+  }
+
+  /** Only ordinal pages are read while holding the permit. A change of head
+   * discards the entire attempt; no old page survives to socket admission. */
+  async #pagedSnapshot(
+    viewId: string,
+    reply: FastifyReply,
+    requestedAt: number,
+  ) {
+    const deadline = requestedAt + snapshotAssemblyMs;
+    const checkDeadline = () => {
+      if (performance.now() < deadline) return;
+      this.log.warn(
+        { code: 'snapshot_assembly_deadline' },
+        'snapshot not admitted',
+      );
+      throw new PublicationUnavailable();
+    };
+    for (;;) {
+      checkDeadline();
+      const initial = await this.permit.run(() => {
+        if (this.#closed) throw new PublicationUnavailable();
+        if (!checkAdmission(reply)) return 'closed' as const;
+        const check = budget(this.workNow(), this.workNow);
+        const initial = this.reader.readCommitted((db) => {
+          // The provider can use retained flat placements, but never while
+          // the current binding has no safe serving generation.
+          if (viewId === 'local-all' && currentConversationBootstrapping(db))
+            return;
+          const plan = this.providers.pagedSnapshot(db, viewId);
+          if (!plan) return;
+          return {
+            ...readLogHead(db),
+            plan,
+            catchingUp:
+              currentConversationHistoryImport(db) ||
+              currentConversationHistoryOwesScope(db),
+          };
+        });
+        check();
+        return initial;
+      });
+      if (initial === 'closed') return true;
+      if (!initial) return false;
+      const { plan, head, databaseId, catchingUp } = initial;
+      let pages = 0;
+      let maxPageCpuMs = 0;
+      for (;;) {
+        // Give change notifications and other HTTP work a turn between pages.
+        await setImmediate();
+        checkDeadline();
+        const outcome = await this.permit.run(() => {
+          if (this.#closed) throw new PublicationUnavailable();
+          if (!checkAdmission(reply)) return 'closed' as const;
+          const start = this.workNow();
+          const check = budget(start, this.workNow);
+          const state = this.reader.readCommitted((db) => {
+            const current = readLogHead(db);
+            if (
+              current.head !== head ||
+              current.databaseId !== databaseId ||
+              (viewId === 'local-all' && currentConversationBootstrapping(db))
+            )
+              return 'changed' as const;
+            return plan.readPage(db, check) ? 'complete' : 'more';
+          });
+          check();
+          if (state === 'complete') {
+            if (catchingUp && !plan.items.length) throw new ViewCatchingUp();
+            const metadata = JSON.stringify(
+              snapshotHeader.parse({
+                viewId,
+                count: plan.items.length,
+                marker: encodeMarker(databaseId, head),
+                ...(catchingUp && { catchingUp }),
+                directory: plan.directory,
+              }),
+            );
+            const body =
+              metadata.slice(0, -1) +
+              ',"items":[' +
+              plan.items.join(',') +
+              ']}';
+            check();
+            sendHeaders(reply, 'application/json; charset=utf-8');
+            reply.raw.end(body);
+          }
+          maxPageCpuMs = Math.max(maxPageCpuMs, this.workNow() - start);
+          return state;
+        });
+        if (outcome === 'changed') break;
+        if (outcome === 'closed') return true;
+        pages++;
+        if (outcome === 'complete') {
+          this.log.debug(
+            {
+              code: 'snapshot_admitted',
+              pages,
+              maxPageCpuMs,
+              elapsedMs: performance.now() - requestedAt,
+            },
+            'snapshot publication',
+          );
+          return true;
+        }
+      }
     }
   }
 

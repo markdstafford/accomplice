@@ -28,6 +28,14 @@ type OrdinaryEvent = Extract<
 >;
 export type CheckBudget = () => void;
 
+/** One response, built from indexed pages of an unchanged committed head. */
+export interface PagedSnapshot {
+  /** Render at most one page. False means more pages remain. */
+  readPage(db: ReadDatabase, check: CheckBudget): boolean;
+  readonly items: readonly string[];
+  readonly directory: ViewDirectory;
+}
+
 export interface ViewProjection {
   snapshot(): readonly ViewRow[];
   groups?(): readonly ViewGroup[] | undefined;
@@ -48,6 +56,7 @@ export interface LiveProvider {
   kind: string;
   ready?(db: ReadDatabase): boolean;
   directory?(db: ReadDatabase, check: CheckBudget): ViewDirectory;
+  pagedSnapshot?(db: ReadDatabase, viewId: string): PagedSnapshot | undefined;
   views: readonly string[];
   read(
     db: ReadDatabase,
@@ -83,6 +92,12 @@ export class LiveProviders {
 
   hasDirectory(viewId: string) {
     return !!this.#views.get(viewId)?.directory;
+  }
+  supportsPagedSnapshot(viewId: string) {
+    return !!this.#views.get(viewId)?.pagedSnapshot;
+  }
+  pagedSnapshot(db: ReadDatabase, viewId: string) {
+    return this.#views.get(viewId)?.pagedSnapshot?.(db, viewId);
   }
   directory(db: ReadDatabase, check: CheckBudget) {
     return this.#kinds.get('conversation')?.directory?.(db, check);

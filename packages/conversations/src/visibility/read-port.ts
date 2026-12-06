@@ -38,6 +38,7 @@ import {
 import { rowItemId, rowMaterial } from './properties.js';
 import { actionDependencyThrough } from './scope-dependencies.js';
 import { refreshCut } from './cuts.js';
+import { viewerHead } from './replay-store.js';
 
 export interface ConversationBinding {
   viewer: string;
@@ -184,6 +185,21 @@ export function currentConversationHistoryOwesScope(db: ReadDatabase): boolean {
       )
       .get()
   );
+}
+
+/** Distinguish a safe empty view from a generation that has never been
+ * authorized for the current binding. This check reads no reducer data. */
+export function currentConversationBootstrapping(db: ReadDatabase): boolean {
+  const binding = currentConversationBinding(db);
+  if (!binding) return false;
+  const head = viewerHead(db, binding.viewer);
+  if (head?.sourceId === binding.sourceId)
+    return !head.retainsLegacy && head.serving === 0;
+  return !!db
+    .select({ sequence: conversationHistory.sequence })
+    .from(conversationHistory)
+    .limit(1)
+    .get();
 }
 export function currentConversationHistoryAccepting(db: ReadDatabase): boolean {
   const run = currentHistory(db);

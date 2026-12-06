@@ -269,6 +269,7 @@ function prepare(db: ReadDatabase) {
 
 const type = 'conversations.normalize';
 const work = { type, key: type + ':ledger', payload: {} };
+export const normalizeReplayKey = work.key;
 
 export function registerOperationConversion(jobs: Jobs) {
   jobs.defineJobType({

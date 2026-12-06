@@ -96,6 +96,7 @@ import {
   acknowledgeReplayTransition,
   activeReplayBuild,
   advanceReplayActionPosition,
+  addressedReplayStructureReady,
   beginReplayBuild,
   commitReplayPage,
   invalidateReplayAuthority,
@@ -113,6 +114,7 @@ import {
 } from './visibility/replay-store.js';
 import { GeneratedJobs, type GeneratedOptions } from './generated/jobs.js';
 import {
+  normalizeReplayKey,
   operationPartsReady,
   registerOperationConversion,
   scheduleOperationConversion,
@@ -301,9 +303,22 @@ export class Conversations {
     const binding = currentConversationBinding(db);
     if (!binding || binding.viewer !== viewer) return false;
     const position = actionPosition(db, viewer);
-    return (
-      position === projectionLedgerHead(db) ||
-      (!!target && actionScopeCovered(db, binding, position, target))
+    if (position === projectionLedgerHead(db)) return true;
+    if (!target) return false;
+    if (actionScopeCovered(db, binding, position, target)) return true;
+    // A promoted coherent root may still be draining structural changes.
+    // Do not wait for unrelated rows once the direct request's effects have
+    // been acknowledged. Undo and retired aliases use the normal frontier.
+    if (target.messages?.length || !target.addresses.length) return false;
+    const head = viewerHead(db, viewer);
+    return !!(
+      head?.sourceId === binding.sourceId &&
+      head.position > position &&
+      target.addresses.every((address) =>
+        currentConversationRow(db, binding, address),
+      ) &&
+      actionScopeCovered(db, binding, head.position, target) &&
+      addressedReplayStructureReady(db, head, target.addresses)
     );
   }
 
@@ -323,7 +338,6 @@ export class Conversations {
     )
       return;
     const cut = refreshCut(db, binding);
-    if (!cut) return;
     if (
       target.addresses.some(
         (address) =>
@@ -334,10 +348,15 @@ export class Conversations {
     const dirty = actionScopeThrough(db, binding, head.actionPosition, target);
     const through = Math.max(dirty ?? 0, head.position);
     if (head.actionPosition >= through) return;
-    if (cut.target === null) {
+    if (cut?.target == null) {
       // A live waiter can pull in an open cut's deadline; refresh still
       // owns reducing and publishing that fixed cut.
-      requestCut(tx, binding, cut.queuedThrough, this.now());
+      requestCut(
+        tx,
+        binding,
+        Math.max(cut?.queuedThrough ?? 0, through),
+        this.now(),
+      );
       this.jobs.enqueueAt(
         tx,
         {
@@ -364,8 +383,13 @@ export class Conversations {
     if (signal.aborted) return false;
     const deadline = AbortSignal.timeout(2_000);
     return new Promise((resolve, reject) => {
+      const releasePriority = this.jobs.prioritizeInteractive([
+        refreshKey,
+        normalizeReplayKey,
+      ]);
       const cleanup = () => {
         unsubscribe();
+        releasePriority();
         this.#actionFrontierListeners.delete(check);
         deadline.removeEventListener('abort', stop);
         signal.removeEventListener('abort', stop);
@@ -706,6 +730,24 @@ export class Conversations {
 
   initialize(): void {
     this.#maintenance.initialize();
+    // Establish the generation-zero bridge before startup reports ready.
+    // The read checks current binding and place authority, not the old blob.
+    if (this.stagePlanner) {
+      const retained = this.db.read((db) => {
+        const binding = currentConversationBinding(db);
+        if (!binding) return;
+        const marker = captureRetainedGeneration(
+          db,
+          binding.viewer,
+          binding.sourceId,
+        );
+        if (marker) return { binding, marker };
+      });
+      if (retained)
+        this.db.transaction((tx) =>
+          registerRetainedGeneration(tx, retained.binding, retained.marker),
+        );
+    }
     this.jobs.registerRecovery((tx) => {
       this.resumeProjection(tx);
       if (
@@ -719,11 +761,13 @@ export class Conversations {
 
   resumeProjection(tx: DatabaseTransaction): void {
     const binding = currentConversationBinding(tx.db);
+    const head = binding && viewerHead(tx.db, binding.viewer);
     if (
       binding &&
       (refreshCut(tx.db, binding) ||
         replayNeedsHydration(tx.db, binding.viewer) ||
-        (!viewerHead(tx.db, binding.viewer) &&
+        (!head?.serving &&
+          head?.retainsLegacy !== false &&
           !!readLegacyMarker(tx.db, binding.viewer)) ||
         projectionPosition(tx.db, binding.viewer) < projectionLedgerHead(tx.db))
     )
@@ -1265,15 +1309,15 @@ export class Conversations {
             this.#applyReplayTransition(tx, binding, head, next);
             acknowledgeReplayTransition(tx, head, next);
           }
-          if (applied) return continueWith({});
+          if (applied) {
+            this.#wakeActionWaiters(tx);
+            return continueWith({});
+          }
           if (alreadyServesCut && advanceReplayActionPosition(tx, head)) {
             this.#releaseHistoryPage(tx, binding, head.position);
             if (head.actionPosition !== head.position) {
               this.jobs.unblock(tx, replyFrontier);
-              if (this.#actionFrontierListeners.size)
-                this.db.afterCommit(tx, () => {
-                  for (const wake of this.#actionFrontierListeners) wake();
-                });
+              this.#wakeActionWaiters(tx);
             }
             if (reclaimOldReplayIntervals(tx, viewer)) return continueWith({});
             return this.#finishRefresh(tx, binding);
@@ -1324,6 +1368,13 @@ export class Conversations {
       commitReplayPage(tx, build, page.work, page.empty);
       return continueWith({});
     });
+  }
+
+  #wakeActionWaiters(tx: DatabaseTransaction) {
+    if (this.#actionFrontierListeners.size)
+      this.db.afterCommit(tx, () => {
+        for (const wake of this.#actionFrontierListeners) wake();
+      });
   }
 
   #applyReplayTransition(

@@ -553,12 +553,14 @@ async function launchHistory(
   >();
   const historyEvents: SlackHistoryEvent[] = [];
   const writerTurns: JobEvent[] = [];
+  const snapshotWarnings: string[] = [];
   let profileGate:
     { user: string; captured: () => void; released: Promise<void> } | undefined;
   type Event =
     | { kind: 'ready' }
     | { kind: 'history-event'; event: SlackHistoryEvent }
     | { kind: 'writer-turn'; event: JobEvent }
+    | { kind: 'snapshot-warning'; code: string }
     | {
         kind: 'held';
         request: Extract<SlackReadRequest, { method: 'conversations.history' }>;
@@ -575,6 +577,9 @@ async function launchHistory(
         break;
       case 'writer-turn':
         writerTurns.push(message.event);
+        break;
+      case 'snapshot-warning':
+        snapshotWarnings.push(message.code);
         break;
       case 'held':
         signalHeld(message.request);
@@ -726,6 +731,7 @@ async function launchHistory(
     held,
     historyEvents,
     writerTurns,
+    snapshotWarnings,
     storageUnavailable,
     setHistoryAdmission(admission: 'active' | 'paused' | 'cancelled') {
       return exchange({ op: 'history-admission', admission });

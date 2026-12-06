@@ -1034,6 +1034,60 @@ test('reserved live admission and slots work under shared admission pressure', a
   ]);
 });
 
+test('an interactive prerequisite borrows the live lane while shared admission is full', async () => {
+  const h = harness({ tuning: { sharedSlots: 1, sharedAdmission: 2 } });
+  const remote = gate();
+  const writer = gate();
+  const turns: number[] = [];
+  h.jobs.defineDestination('slow', {
+    ratePerSecond: 1,
+    burst: 1,
+    maxInFlight: 1,
+  });
+  h.define(
+    async (ctx, { version }) => {
+      if (version === 1) await ctx.call('slow', () => remote.promise);
+      else await writer.promise;
+      done(ctx);
+    },
+    { type: 'slow', priorityClass: 'normal' },
+  );
+  h.define(
+    (ctx, { version }) => {
+      turns.push(h.clock.now());
+      ctx.commitIfCurrent(noDomainGuards, () => {
+        if (version < 16) return continueWith({ version: version + 1 });
+      });
+    },
+    { priorityClass: 'background' },
+  );
+  h.jobs.start();
+  h.queue(1, 'slow', 'remote');
+  await h.clock.to();
+  h.queue(2, 'slow', 'slot');
+  await h.clock.to();
+  h.queue(1);
+  h.queue(16, 'fixture', 'unrelated');
+  await h.clock.to();
+  expect(turns).toEqual([]);
+  const releaseFirst = h.jobs.prioritizeInteractive(['fixture:one']);
+  const releaseLast = h.jobs.prioritizeInteractive(['fixture:one']);
+  releaseFirst();
+  const start = h.clock.now();
+  await h.clock.to(start + 125 * 16);
+  expect(turns).toHaveLength(16);
+  for (const [i, at] of turns.entries())
+    expect(at - (turns[i - 1] ?? start)).toBeLessThanOrEqual(125);
+  releaseLast();
+  h.queue(16);
+  await h.clock.to();
+  expect(turns).toHaveLength(16);
+  writer.release();
+  remote.release();
+  await h.clock.to();
+  expect(turns).toHaveLength(18);
+});
+
 test.each(['live', 'normal'] as const)(
   'uncapped aging bounds eligible background under fresh %s load',
   async (load) => {

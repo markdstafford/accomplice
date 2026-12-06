@@ -57,6 +57,7 @@ import {
 } from './schema/conversations.js';
 import { grouped } from './units/partition.js';
 import { conversationEvents } from './identity/storage.js';
+import { applyModelCut, withdrawModelCut } from './identity/grouping.js';
 import { readTuning } from './tuning.js';
 import {
   groupingWork,
@@ -1231,6 +1232,24 @@ test.runIf(process.env.ACCOMPLICE_TEST_REPLAY_WRITER === '1')(
   30_000,
 );
 
+test('ordinary history inserts only fence the impacted neighborhood of the same place', () => {
+  const f = fixture();
+  f.channel('SAME');
+  const recent = f.write(message('SAME', '20000.000000'));
+  const older = f.write(message('SAME', '1.000000'));
+  const affected = f.address(recent);
+  const unchanged = f.address(older);
+  writeHistory(f, message('SAME', '20001.000000'));
+  const ready = (...addresses: string[]) =>
+    f.db.transaction((tx) => {
+      forbidReplay(tx);
+      return f.conversations.prepareActionScope(tx, viewer, { addresses });
+    });
+  expect(ready(unchanged)).toBe(true);
+  expect(ready(affected)).toBe(false);
+  expect(ready(affected, unchanged)).toBe(false);
+});
+
 test('lagging action scope certifies disconnected rows across a merge and its proof withdrawal', () => {
   const f = fixture();
   for (const place of ['LEFT', 'RIGHT', 'PROOF', 'OUTSIDE']) f.channel(place);
@@ -1269,6 +1288,49 @@ test('lagging action scope certifies disconnected rows across a merge and its pr
   f.access('PROOF', false, 2);
   expect(check(merged)).toBe(false);
   expect(check(unaffected)).toBe(true);
+});
+
+test('lagging action scope checks a model cut and its external proof without fencing other places', () => {
+  const f = fixture();
+  for (const place of ['CUT', 'WITNESS', 'OUTSIDE']) f.channel(place);
+  const first = f.write(message('CUT', '1.000000'));
+  const second = f.write(message('CUT', '2.000000'));
+  const witness = f.write(message('WITNESS', '3.000000'));
+  const outside = f.write(message('OUTSIDE', '4.000000'));
+  const before = f.address(first);
+  const unrelated = f.address(outside);
+  const proof = f.proof(witness)[0]!;
+  const current = (...addresses: string[]) =>
+    f.db.transaction((tx) => {
+      forbidReplay(tx);
+      return f.conversations.prepareActionScope(tx, viewer, { addresses });
+    });
+  const cut = f.db.transaction((tx) =>
+    applyModelCut(
+      tx,
+      f.properties,
+      viewer,
+      f.conversation(first),
+      [[first], [second]],
+      proof,
+      now(),
+      'test-cut',
+      [first, second],
+    ),
+  );
+  expect(current(before)).toBe(false);
+  expect(current(unrelated)).toBe(true);
+  const left = f.address(first);
+  const right = f.address(second);
+  expect(left).not.toBe(right);
+  expect(current(left, right)).toBe(true);
+  f.access('WITNESS', false, 2);
+  expect(current(left)).toBe(false);
+  expect(current(right, unrelated)).toBe(false);
+  expect(current(unrelated)).toBe(true);
+  f.db.transaction((tx) => withdrawModelCut(tx, cut, now()));
+  expect(current(left)).toBe(false);
+  expect(current(unrelated)).toBe(true);
 });
 
 test('a warm registered generation serves exact unchanged scope while an invalidated draft is replaced', async () => {
@@ -1384,9 +1446,30 @@ test('a warm registered generation serves exact unchanged scope while an invalid
     expect(visibility(toWithdraw)).toBe(false);
     expect(f.address(publicMessage)).toBe(retained);
 
+    // A normal live append has not opened a cut yet. A targeted warm action
+    // supplies its own cut rather than returning catch-up during debounce.
+    f.write(message('OPEN', '1.500000'));
+    const liveRequired = f.db.read(projectionLedgerHead);
+    const liveWait = f.db.transaction((tx) => {
+      forbidReplay(tx);
+      expect(tx.db.select().from(conversationRefreshCuts).all()).toEqual([]);
+      return f.conversations.pendingActionScope(
+        tx,
+        currentConversationBinding(tx.db)!,
+        { addresses: [retained] },
+      );
+    });
+    expect(liveWait).toMatchObject({ through: liveRequired });
+    const liveReady = f.conversations.waitForActionScope(
+      liveWait!,
+      new AbortController().signal,
+    );
+    await vi.advanceTimersByTimeAsync(250);
+    await expect(liveReady).resolves.toBe(true);
+
     phases.length = 0;
     activeHistory(f);
-    writeHistory(f, message('OPEN', '3000.000000'));
+    writeHistory(f, message('OPEN', '2.000000'));
     const required = f.db.read(projectionLedgerHead);
     writeHistory(f, message('UNRELATED', '3000.000000'));
     expect(f.db.read(projectionLedgerHead)).toBeGreaterThan(required);

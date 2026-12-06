@@ -435,8 +435,12 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `staged-plan.ts` sends bounded writes to refresh, which flips the pointer,
   drains structural obligations and advances the action frontier. Successive
   ordinary reducer operations may share a bounded output page, with a cursor
-  after each committed record. The emitted
-  action path can wait on that frontier outside the writer.
+  after each committed record. The emitted action path can wait on that
+  frontier outside the writer and publication permit. An active action waiter
+  lends live scheduling priority to exactly the refresh and normalization keys
+  via `Jobs.prioritizeInteractive`; it does not create a second refresh job,
+  make blocked work runnable, or bypass pacing. Startup registers a coherent
+  legacy bridge before reporting storage readiness.
   A proof-free suffix can reuse the historical reduction only with identical
   authority and serving base. The emitted reader can reuse a cached result
   only once SQLite points to that exact generation. Small view-dirty batches
@@ -753,7 +757,12 @@ model work. The separate
   title fallback also requires an available original and selects only its text.
   Origin-only checkpoint hydration does not notify model observers.
   Topic and Attention actions can use a lagging projection when `actionScopeCovered`
-  certifies the indexed scope against dirty places and the conservative global mark.
+  certifies scope against indexed operation marks. `scope-dependencies.ts` follows
+  current members and retirement cohorts, historical merge anchors, and current
+  cut proof leaves. Migration 0039 seeds cut dependencies from active grouping
+  owners without scanning ledger blobs. Bounded ordinary insert footprints
+  distinguish disconnected neighborhoods within one place. Larger and complex
+  placement paths still conservatively mark their scoped places.
   `projectedConversationScope` resolves the exact address or its latest retirement
   cohort through indexed, permission-filtered membership without replaying. Reads can use
   the same indexed lookup during lag and reprove row support before publication.

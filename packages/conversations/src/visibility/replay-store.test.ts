@@ -23,7 +23,10 @@ import {
 import { sql } from 'drizzle-orm';
 import { expect, test, vi } from 'vitest';
 import { z } from 'zod';
-import { conversationHistory } from '../schema/conversations.js';
+import {
+  conversationCutScope,
+  conversationHistory,
+} from '../schema/conversations.js';
 import {
   conversationServingMembers,
   conversationServingRetirements,
@@ -35,10 +38,13 @@ import {
 import { captureRetainedGeneration } from './replay.js';
 import {
   abandonReplayBuild,
+  acknowledgeReplayTransition,
   activeReplayBuild,
+  addressedReplayStructureReady,
   beginReplayBuild,
   commitReplayPage,
   invalidateReplayAuthority,
+  nextReplayTransition,
   promoteReplayBuild,
   reclaimAbandonedReplay,
   reclaimOldReplayIntervals,
@@ -111,12 +117,12 @@ function installLegacy(tx: DatabaseTransaction) {
   );
 }
 
-function migration86(directory: string) {
+function copyMigrationsThrough(directory: string, last: number) {
   const input = new URL('../../../store/migrations/', import.meta.url);
   const journal = JSON.parse(
     readFileSync(new URL('meta/_journal.json', input), 'utf8'),
   ) as { entries: { idx: number; tag: string }[] };
-  const entries = journal.entries.filter(({ idx }) => idx <= 32);
+  const entries = journal.entries.filter(({ idx }) => idx <= last);
   mkdirSync(join(directory, 'meta'), { recursive: true });
   writeFileSync(
     join(directory, 'meta', '_journal.json'),
@@ -125,6 +131,53 @@ function migration86(directory: string) {
   for (const { tag } of entries)
     copyFileSync(new URL(tag + '.sql', input), join(directory, tag + '.sql'));
 }
+
+test('upgrade indexes the installed cut owner, not the historical replay blob', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'cut-scope-upgrade-'));
+  const db = new ApplicationDatabase(join(directory, 'db'));
+  try {
+    copyMigrationsThrough(join(directory, 'old'), 38);
+    db.migrate(join(directory, 'old'));
+    registerSourceChanges(db);
+    db.transaction((tx) => {
+      bind(tx);
+      tx.db.run(sql`INSERT INTO source_messages
+        (id,source_id,identifier,source_version,material_version,place_id,
+         timestamp,source_time_ms,mentions,links,reactions,attachment_names,deleted)
+        VALUES ('member',${binding.sourceId},'1','{}',1,'C1','1.000000',1000,
+          '[]','[]','[]','[]',0)`);
+      tx.db.run(sql`INSERT INTO conversation_grouping_cuts VALUES
+        ('cut','["member"]','[["member"]]')`);
+      tx.db.run(sql`INSERT INTO conversation_grouping_work
+        (work_key,kind,operands,generation,state,raw,admitted,guards)
+        VALUES ('owner','split','{"kind":"split","conversation":"row","cut":"cut"}',
+          1,'judged','[]','[]','[]')`);
+      tx.db.run(
+        sql`INSERT INTO conversation_grouping_effects VALUES ('owner','cut','cut')`,
+      );
+      tx.db.run(sql`INSERT INTO conversation_grouping_support
+        (work_key,role,material_ref,observed_version)
+        VALUES ('owner','proof','source-message:witness',1),
+               ('owner','input','source-message:unrelated',1)`);
+      append(tx, 1);
+      tx.db.run(sql`UPDATE conversation_history SET delta='not a replay blob'`);
+    });
+    db.migrate();
+    expect(
+      db.read((read) => read.select().from(conversationCutScope).all()),
+    ).toEqual([
+      { cut: 'cut', role: 'proof', reference: 'source-message:witness' },
+      {
+        cut: 'cut',
+        role: 'anchor',
+        reference: JSON.stringify([binding.sourceId, 'C1']),
+      },
+    ]);
+  } finally {
+    db.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 function ready(build: ReplayBuild) {
   return {
@@ -141,6 +194,65 @@ const oldRemoved: ReplayRecord = {
   kind: 'row',
   row: { address: 'old', born: 1, explanations: [], removed: true },
 };
+
+test('a placed address is action-ready while other addresses still drain after transfer', () => {
+  const db = new ApplicationDatabase(':memory:');
+  try {
+    db.migrate();
+    registerSourceChanges(db);
+    db.transaction((tx) => {
+      bind(tx);
+      append(tx, 1);
+      const build = beginReplayBuild(tx, binding, 1, true)!;
+      const transition = (
+        address: string,
+        kind: 'transfer' | 'placement',
+      ): ReplayRecord => ({
+        kind: 'transition',
+        row: {
+          consumer: 'structure',
+          address,
+          kind,
+          key: (kind === 'transfer' ? '0:' : '2:') + address,
+          sequence: build.target,
+          members: [],
+        },
+      });
+      commitReplayPage(
+        tx,
+        build,
+        [
+          transition('later', 'transfer'),
+          transition('first', 'placement'),
+          transition('later', 'placement'),
+        ].map((record) => ({ record, next: ready(build) })),
+      );
+      expect(
+        promoteReplayBuild(tx, activeReplayBuild(tx.db, binding.viewer)!),
+      ).toBe(true);
+      const head = viewerHead(tx.db, binding.viewer)!;
+      const ack = () =>
+        acknowledgeReplayTransition(
+          tx,
+          head,
+          nextReplayTransition(tx.db, head)!,
+        );
+      expect(head.actionPosition).toBe(0);
+      expect(addressedReplayStructureReady(tx.db, head, ['first'])).toBe(false);
+      ack();
+      expect(addressedReplayStructureReady(tx.db, head, ['first'])).toBe(false);
+      ack();
+      expect(addressedReplayStructureReady(tx.db, head, ['first'])).toBe(true);
+      expect(
+        addressedReplayStructureReady(tx.db, head, ['first', 'later']),
+      ).toBe(false);
+      invalidateReplayAuthority(tx, binding.sourceId);
+      expect(addressedReplayStructureReady(tx.db, head, ['first'])).toBe(false);
+    });
+  } finally {
+    db.close();
+  }
+});
 const changed: ReplayRecord[] = [
   oldRemoved,
   { kind: 'row', row: { address: 'new', born: 2, explanations: [] } },
@@ -203,7 +315,7 @@ test('registers an installed warm marker without reading its replay blob, and ke
   const filename = join(directory, 'db.sqlite');
   let db = new ApplicationDatabase(filename);
   try {
-    migration86(join(directory, 'old'));
+    copyMigrationsThrough(join(directory, 'old'), 32);
     db.migrate(join(directory, 'old'));
     registerSourceChanges(db);
     db.transaction(installLegacy);

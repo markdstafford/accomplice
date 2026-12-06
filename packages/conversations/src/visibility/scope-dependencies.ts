@@ -6,6 +6,7 @@ import {
 } from '@accomplice/sources';
 import { sql } from 'drizzle-orm';
 import {
+  conversationCutScope as cuts,
   conversationMergeEdgeAnchors as anchors,
   conversationMergeEdgeSupport as support,
   conversationScopeMarks as marks,
@@ -38,33 +39,50 @@ export function actionDependencyThrough(
   const messages = JSON.stringify(seeds.messages);
   return (
     db.get<{ sequence: number | null }>(sql`
-    WITH RECURSIVE scope_place(source_id, place_id) AS (
-      SELECT m.source_id,m.place_id FROM json_each(${addresses}) ids
+    WITH RECURSIVE scope_message(id) AS (
+      SELECT p.message_id FROM json_each(${addresses}) ids
       JOIN ${members} p ON p.viewer=${viewer} AND p.address=ids.value
-      JOIN ${sourceMessages} m ON m.id=p.message_id
       UNION
-      SELECT m.source_id,m.place_id FROM json_each(${aliases}) ids
+      SELECT old.message_id FROM json_each(${aliases}) ids
       JOIN ${retired} r ON r.viewer=${viewer} AND r.address=ids.value
       JOIN ${retiredMembers} old ON old.viewer=r.viewer AND old.address=r.address AND old.position=r.retired
-      JOIN ${sourceMessages} m ON m.id=old.message_id
       UNION
-      SELECT m.source_id,m.place_id FROM json_each(${messages}) ids
-      JOIN ${sourceMessages} m ON m.id=ids.value
+      SELECT ids.value FROM json_each(${messages}) ids
+    ), scope_place(source_id, place_id) AS (
+      SELECT m.source_id,m.place_id FROM scope_message ids
+      JOIN ${sourceMessages} m ON m.id=ids.id
       UNION
       SELECT n.source_id,n.place_id FROM scope_place p
       CROSS JOIN ${sourceMessages} m ON m.source_id=p.source_id AND m.place_id=p.place_id
       JOIN ${anchors} a ON a.message_id=m.id
       JOIN ${anchors} other ON other.edge_id=a.edge_id
       JOIN ${sourceMessages} n ON n.id=other.message_id
-    ), scope_proof(ref) AS (
-      SELECT DISTINCT w.ref FROM scope_place p
+    ), scope_cut(id) AS (
+      SELECT DISTINCT c.cut FROM scope_place p
+      JOIN ${cuts} c ON c.role='anchor' AND c.reference=json_array(p.source_id,p.place_id)
+    ), scope_edge(id) AS (
+      SELECT DISTINCT a.edge_id FROM scope_place p
       CROSS JOIN ${sourceMessages} m ON m.source_id=p.source_id AND m.place_id=p.place_id
       JOIN ${anchors} a ON a.message_id=m.id
-      JOIN ${support} w ON w.edge_id=a.edge_id
+    ), scope_proof(ref) AS (
+      SELECT w.ref FROM scope_edge a
+      JOIN ${support} w ON w.edge_id=a.id
+      UNION
+      SELECT w.reference FROM scope_cut c
+      JOIN ${cuts} w ON w.cut=c.id AND w.role='proof'
     ), dependency(ref) AS (
       SELECT ${uncertifiedScope}
       UNION ALL
       SELECT json_array(source_id,place_id) FROM scope_place
+      UNION ALL
+      SELECT 'member:'||id FROM scope_message
+      UNION ALL
+      -- Raw and viewer neighborhoods may differ across merges or cuts. Keep
+      -- the structural invalidation for their whole reachable place graph.
+      SELECT 'placement:'||json_array(source_id,place_id) FROM scope_place
+      WHERE EXISTS (SELECT 1 FROM scope_edge) OR EXISTS (SELECT 1 FROM scope_cut)
+      UNION ALL
+      SELECT 'cut:'||id FROM scope_cut
       UNION ALL
       SELECT 'proof:'||ref FROM scope_proof
       UNION ALL

@@ -457,6 +457,38 @@ export function nextReplayTransition(db: ReadDatabase, head: Serving) {
     .get();
 }
 
+/** Every structural row in a promoted build carries its fixed cut sequence.
+ * The transfer/retirement prefix must finish first (a transfer can affect
+ * both its source and destination). After that, each direct row has its own
+ * keyed placement acknowledgement. */
+export function addressedReplayStructureReady(
+  db: ReadDatabase,
+  head: Head,
+  addresses: readonly string[],
+) {
+  if (!head.serving || head.authority !== replayAuthority(db, head.sourceId))
+    return false;
+  const first = nextReplayTransition(db, head);
+  if (first && (first.kind !== 'placement' || first.sequence !== head.position))
+    return false;
+  for (const address of addresses)
+    if (
+      db
+        .select({ key: transitions.key })
+        .from(transitions)
+        .where(
+          and(
+            transitionKey(head, 'structure'),
+            eq(transitions.address, address),
+          ),
+        )
+        .limit(1)
+        .get()
+    )
+      return false;
+  return true;
+}
+
 export function replayGrowth(db: ReadDatabase, head: Serving, address: string) {
   return db
     .select({ members: transitions.members })

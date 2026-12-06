@@ -399,6 +399,17 @@ export function place(
         .map(([id]) => id),
     );
     const structural = changedGroups.length > 0 || tuningChanged;
+    // Edits can move a root out of a thread and create an adjoining run
+    // outside this insertion neighborhood. Certify the narrow footprint
+    // only for an ordinary new message and cap the inline index writes.
+    const localScope =
+      !tuningChanged &&
+      changedMessage &&
+      !prior.has(changedMessage.id) &&
+      !changedMessage.deleted &&
+      messages.size <= 100
+        ? messages.keys()
+        : undefined;
     const operation = recordOperation(
       tx,
       structural ? 'placement' : 'visibility',
@@ -412,6 +423,9 @@ export function place(
           ? { tuning: { key: placeKey({ sourceId, placeId }), value: tuning } }
           : {}),
       },
+      [],
+      null,
+      localScope,
     );
     if (changedGroups.length || tuningChanged)
       invalidate(tx, [placeKey({ sourceId, placeId }), ...audit]);

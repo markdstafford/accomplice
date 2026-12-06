@@ -767,6 +767,29 @@ The current 1,500-conversation/10,000-message focused writer check took
 writer for 14.719 ms, with 11.525 ms thread CPU and less than 0.001 ms
 pre-acquisition wait.
 
+### #87 authenticated upgrade availability
+
+```sh
+ACCOMPLICE_TEST_REPLAY_AVAILABILITY=1 pnpm --filter @accomplice/service exec vitest run --config ../../vitest.config.ts --project integration src/sources/replay-availability.int.test.ts
+```
+
+This opt-in test uses a fake-only emitted service, authenticated SDK, SQLite
+file, and 12-place, 1,500-conversation, 10,000-message installation. It is not
+run in ordinary Mac verification, and is not the three-mode import matrix.
+The local two-case run took 10.81 s. Cold upgrade passed (8.56 s for the test,
+including seed/start/stop): typed Browse catch-up, no receipt for the early
+action, promotion within 30 s, and a subsequent nonempty Browse and valid
+action under 5 s each. The warm action passed with conversion held, but
+warm Browse correctly failed the test: 503 with
+`snapshot_work_budget_exceeded`. The 25 ms guard was not changed. The
+fixture has not verified scaled authority rebuild or maximum accepted debt.
+
+A separate local run of held-page setup, private page restart/cancel, and
+both replay SIGTERM cases passed in 19.48 s. The isolated writer-hold
+regression took 7.72 s: 1,241 turns, longest hold 17.987 ms, thread CPU
+3.346 ms, and under 0.001 ms pre-acquisition wait for that hold. Hosted PR
+and nightly costs remain unmeasured; the full slice and matrix are not routed.
+
 ### Scratch shell smoke checks
 
 Use the unsigned bundle above on a desktop that allows AppKit and WebView to launch.

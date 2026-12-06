@@ -4,6 +4,7 @@ import type { MaterialEvidence } from '@accomplice/properties';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import { sourceMessages } from '@accomplice/sources';
 import {
+  conversationCutScope as cutScope,
   conversationHistory,
   conversationHistoryMembers,
   conversationMembership,
@@ -23,25 +24,85 @@ import type {
 } from '../visibility/facts.js';
 import type { Assignment, PartIdentity } from './components.js';
 import { grouped, placeKey } from '../units/partition.js';
+import { cuts } from '../units/boundaries.js';
 import { messageRef } from './proof.js';
 
 export const uncertifiedScope = '@all';
 
 export const actionProofKey = (reference: string) => 'proof:' + reference;
+const actionCutKey = (id: string) => 'cut:' + id;
 
-function markScope(tx: DatabaseTransaction, operation: Operation) {
+/** Keep the cut's anchor places through withdrawal so a retained row can
+ * discover the withdrawal mark. Proofs follow the current authority only. */
+function markCutScope(tx: DatabaseTransaction, delta: Delta) {
+  const revised = new Set(delta.withdrawnCuts ?? []);
+  for (const cut of delta.modelCuts ?? []) {
+    revised.add(cut.id);
+    const anchor = (reference: string) => ({
+      cut: cut.id,
+      role: 'anchor' as const,
+      reference,
+    });
+    const places = new Set(
+      (delta.facts ?? []).flatMap((item) =>
+        cuts(item.part).some(([label]) => label.startsWith(cut.id + ':'))
+          ? [placeKey(item)]
+          : [],
+      ),
+    );
+    const ids = [...new Set(cut.cohort)];
+    for (let i = 0; i < ids.length; i += 100) {
+      const members = tx.db
+        .selectDistinct({
+          sourceId: sourceMessages.sourceId,
+          placeId: sourceMessages.placeId,
+        })
+        .from(sourceMessages)
+        .where(inArray(sourceMessages.id, ids.slice(i, i + 100)))
+        .all();
+      for (const member of members) places.add(placeKey(member));
+    }
+    for (const place of places)
+      tx.db.insert(cutScope).values(anchor(place)).onConflictDoNothing().run();
+  }
+  for (const id of revised)
+    tx.db
+      .delete(cutScope)
+      .where(and(eq(cutScope.cut, id), eq(cutScope.role, 'proof')))
+      .run();
+  for (const cut of delta.modelCuts ?? [])
+    for (const ref of new Set(
+      cut.proof.flat().map((proof) => proof.materialRef),
+    ))
+      tx.db
+        .insert(cutScope)
+        .values({ cut: cut.id, role: 'proof', reference: ref })
+        .onConflictDoNothing()
+        .run();
+  return revised;
+}
+
+function markScope(
+  tx: DatabaseTransaction,
+  operation: Operation,
+  localMembers?: Iterable<string>,
+) {
   const { kind, delta, sequence } = operation;
   if (kind === 'link') return;
+  const revised = markCutScope(tx, delta);
   const references = new Set([
     ...(delta.tuning ? [delta.tuning.key] : []),
     ...(delta.access ?? []).map(({ key }) => key),
     ...(delta.facts ?? []).flatMap((fact) => [
-      placeKey(fact),
+      (localMembers ? 'placement:' : '') + placeKey(fact),
       actionProofKey(messageRef(fact.id)),
     ]),
     ...(delta.proofs ?? []).map(({ ref }) => actionProofKey(ref)),
     ...(delta.removedProofs ?? []).map(actionProofKey),
+    ...[...revised].map(actionCutKey),
   ]);
+  if (localMembers)
+    for (const id of localMembers) references.add('member:' + id);
   const anchors = [
     ...new Set([
       ...(delta.opened ?? []).flatMap(({ left, right }) => [...left, ...right]),
@@ -76,17 +137,19 @@ function markScope(tx: DatabaseTransaction, operation: Operation) {
       .all())
       references.add(placeKey(row));
 
-  // Model-cut evidence is not represented by the edge anchor index. Keep
-  // the conservative authority fence until that reverse index is available.
+  // A cut written before its dependency index was installed is not evidence
+  // of an unchanged scope. Preserve the guard for those legacy cuts only.
   if (
     !references.size ||
-    delta.modelCuts?.length ||
-    delta.withdrawnCuts?.length ||
-    ((delta.access?.length ||
+    ((revised.size ||
+      delta.access?.length ||
       delta.facts?.length ||
       delta.proofs?.length ||
       delta.removedProofs?.length) &&
-      tx.db.select({ id: groupingCuts.id }).from(groupingCuts).limit(1).get())
+      tx.db.get(sql`SELECT 1 FROM ${groupingCuts} c
+        WHERE NOT EXISTS (
+          SELECT 1 FROM ${cutScope} s WHERE s.cut=c.id AND s.role='anchor'
+        ) LIMIT 1`))
   )
     references.add(uncertifiedScope);
   for (const reference of references)
@@ -140,6 +203,9 @@ export function recordOperation(
   delta: Delta,
   support: MaterialEvidence[] = [],
   judgment: string | null = null,
+  /** Old and new members from the exact raw structural neighborhood. Only
+   * the placement owner can certify this footprint at intake. */
+  localMembers?: Iterable<string>,
 ): Operation {
   const id = randomUUID();
   const logPosition = tx.recordChange({
@@ -164,7 +230,7 @@ export function recordOperation(
     })
     .returning()
     .get();
-  markScope(tx, operation);
+  markScope(tx, operation, localMembers);
   return operation;
 }
 

@@ -353,6 +353,19 @@ export const conversationScopeMarks = sqliteTable('conversation_scope_marks', {
   sequence: integer().notNull(),
 });
 
+export const conversationCutScope = sqliteTable(
+  'conversation_cut_scope',
+  {
+    cut: text().notNull(),
+    role: text({ enum: ['anchor', 'proof'] }).notNull(),
+    reference: text().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.cut, t.role, t.reference] }),
+    index('conversation_cut_scope_anchor').on(t.role, t.reference, t.cut),
+  ],
+);
+
 export const conversationLiveReplies = sqliteTable(
   'conversation_live_replies',
   {

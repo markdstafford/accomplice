@@ -1,4 +1,5 @@
 import {
+  currentConversationBootstrapping,
   currentConversationHistoryImport,
   currentConversationHistoryOwesScope,
 } from '@accomplice/conversations';
@@ -110,6 +111,8 @@ export class LiveTransport {
         const check = budget(start, this.workNow);
         const prepared = this.reader.readCommitted((db) => {
           const { databaseId, head } = readLogHead(db);
+          if (viewId === 'local-all' && currentConversationBootstrapping(db))
+            throw new ViewCatchingUp();
           const catchingUp =
             viewId === 'local-all' &&
             (currentConversationHistoryImport(db) ||

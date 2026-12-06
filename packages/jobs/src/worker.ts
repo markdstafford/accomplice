@@ -73,6 +73,7 @@ export class Jobs {
   readonly #clock: WorkerClock;
   readonly #destinations: Destinations;
   readonly #active = new Map<string, Active>();
+  readonly #interactive = new Map<string, number>();
   #state: 'new' | 'running' | 'stopping' | 'stopped' | 'failed' = 'new';
   #reserveBackground?: (
     candidate: Readonly<{ type: string; key: string }>,
@@ -144,6 +145,30 @@ export class Jobs {
   }
   registerRecovery(fn: (tx: DatabaseTransaction) => void): void {
     this.#queue.registerRecovery(fn);
+  }
+  /**
+   * Lend live admission to already-due, exact prerequisite keys while an
+   * interactive caller is waiting outside the writer. Respects blocked
+   * dependencies, not-before times and the existing worker concurrency.
+   * The caller must release the loan when it stops waiting.
+   */
+  prioritizeInteractive(keys: readonly string[]): () => void {
+    const unique = new Set(keys);
+    for (const key of unique)
+      this.#interactive.set(key, (this.#interactive.get(key) ?? 0) + 1);
+    this.#arm(this.#clock.now());
+    return () => {
+      for (const key of unique) {
+        const count = this.#interactive.get(key)!;
+        if (count === 1) this.#interactive.delete(key);
+        else this.#interactive.set(key, count - 1);
+      }
+      unique.clear();
+    };
+  }
+
+  #canUseLive(row: Row) {
+    return row.priorityClass === 'live' || this.#interactive.has(row.key);
   }
   enqueue(tx: DatabaseTransaction, input: Enqueue): number {
     return this.#queue.enqueue(tx, input);
@@ -435,7 +460,7 @@ export class Jobs {
         for (const active of this.#active.values()) {
           if (
             active.runnableAt !== undefined &&
-            (lane === 'shared' || active.claim.priorityClass === 'live')
+            (lane === 'shared' || this.#canUseLive(active.claim))
           )
             candidates.push({
               row: active.claim,
@@ -446,7 +471,7 @@ export class Jobs {
         for (const row of rows) {
           if (
             this.#active.has(row.key) ||
-            (lane === 'live' && row.priorityClass !== 'live')
+            (lane === 'live' && !this.#canUseLive(row))
           )
             continue;
           const admission = this.#admission(row);
@@ -460,13 +485,19 @@ export class Jobs {
           row.basePriority +
           Math.floor(Math.max(0, now - at) / this.tuning.agingStepMs);
         candidates.sort(
-          (a, b) => score(b) - score(a) || a.at - b.at || a.row.id - b.row.id,
+          (a, b) =>
+            Number(this.#interactive.has(b.row.key)) -
+              Number(this.#interactive.has(a.row.key)) ||
+            score(b) - score(a) ||
+            a.at - b.at ||
+            a.row.id - b.row.id,
         );
         let first = candidates[0];
         if (!first) break;
         let yieldToReplay = false;
         if (
           first.row.priorityClass === 'background' &&
+          !this.#interactive.has(first.row.key) &&
           this.#reserveBackground &&
           !candidates.some(({ row }) => row.priorityClass !== 'background')
         ) {
@@ -535,7 +566,7 @@ export class Jobs {
     )
       return 'shared';
     if (
-      row.priorityClass === 'live' &&
+      this.#canUseLive(row) &&
       active.filter((job) => job.admission === 'live').length <
         this.tuning.liveAdmission
     )

@@ -161,7 +161,12 @@ process.once('message', async (input) => {
     permit,
     new LiveProviders([attentionLive]),
     settings.replayLimit,
-    { debug() {}, warn() {} },
+    {
+      debug() {},
+      warn({ code }) {
+        process.send({ kind: 'snapshot-warning', code });
+      },
+    },
   );
   const app = buildApp({
     settings,

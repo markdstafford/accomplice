@@ -247,6 +247,9 @@ test.each(['suffix', 'eligibility-prefix'] as const)(
       offset: expect.any(Number),
     });
     const identity = 'no-receipt-while-bootstrap-is-private';
+    await expect(
+      child.sdk.getViewSnapshot({ params: { viewId: 'local-all' } }),
+    ).rejects.toMatchObject({ code: 'view_catching_up' });
     const item = 'r-' + oracle!.rows[0]!.id;
     const action = await child.request(
       '/v1/items/' + item + '/done',

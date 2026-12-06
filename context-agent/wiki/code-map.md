@@ -424,15 +424,16 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   Migration 0036 and `schema/replay.ts` add viewer heads, fixed-target builds, version
   intervals and serving views. `visibility/replay-store.ts` registers the installed
   generation zero, commits paged draft records and fences promotion and reclamation.
-  `replay-state.ts` pages and encodes historic basis records. The emitted service
-  uses `apps/service/src/replay-planner{,-worker}.ts` to stream normalized inputs
-  by sequence on a committed reader, and `staged-plan.ts` converts the result
-  into bounded output pages. Refresh stores each committed output ordinal and
-  promotes by pointer flip. A fresh planner can reconstruct that output after
-  restart. The graph reducer and nested authority passes still compute on the
-  reader as whole operations; the cursor does not checkpoint that computation.
-  Structural transfer and row obligations drain from the promoted generation
-  before refresh advances its action position and completes the cut.
+  `replay-state.ts` pages the historic basis. `staged-reducer.ts` advances one
+  logical operation or boundary against a fixed cut, including separate
+  historical-prefix, retirement comparison, and serving passes.
+  `replay-workspace.ts` reads and diffs private per-member and per-witness
+  placements (migration 0037); its committed lane/sequence and output
+  ordinal let a replacement reader resume without re-running completed graph
+  operations. A large component's graph calculation still runs on the reader.
+  `staged-plan.ts` sends bounded writes to refresh, which flips the pointer,
+  drains structural obligations and advances the action frontier. The emitted
+  action path can wait on that frontier outside the writer.
   `visibility/properties.ts` owns the five rule projections and their dependency index.
   `links/` admits direct citations and maintains proof on source changes. The package's
   `schema/` exports tables to the store migration glob. Migration 0013 adds formation;
@@ -506,7 +507,7 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   transport sanitizes codes and captures stop evidence before the broker crosses IPC.
 - `apps/service/src/live/transport.ts` returns a typed catch-up response for
   Browse until a safe snapshot exists. Refresh promotes fixed cuts during import;
-  exceptional authority replay still computes the eligible prefix on its reader.
+  exceptional authority replay checkpoints the nested prefix on its reader.
   During snapshot replacement, SDK `stream.ts` reports catch-up separately from
   reconnect; the Mac live view discards the unsafe checkpoint without changing
   connection readiness. Jobs publication diagnostics report actual wall holds,

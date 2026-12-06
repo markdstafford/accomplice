@@ -101,7 +101,7 @@ test('the isolated planner reads a fixed committed cut while the writer can comm
   }
 });
 
-test('the emitted reader resumes a fixed placement-output cursor after replacement', async () => {
+test('the emitted reader resumes a fixed historical-prefix cursor after replacement', async () => {
   const path = mkdtempSync(join(tmpdir(), 'accomplice-staged-reader-'));
   const filename = join(path, 'data.sqlite');
   const db = new ApplicationDatabase(filename);
@@ -141,12 +141,20 @@ test('the emitted reader resumes a fixed placement-output cursor after replaceme
         (${owner.sourceId},'channel',${owner.viewer},1,'{"kind":"snapshot","sequence":1}')`);
       tx.db
         .run(sql`INSERT INTO conversation_history (sequence,id,time,log_position,kind,reason,affected,support,delta)
-        VALUES (1,'placement',1,1,'placement','fixture','[]','[]','{}')`);
+        VALUES
+          (1,'allow',1,1,'visibility','fixture','[]','[]','{}'),
+          (2,'placement',2,2,'placement','fixture','[]','[]','{}'),
+          (3,'withdraw',3,3,'visibility','fixture','[]','[]','{}')`);
       tx.db.run(
-        sql`INSERT INTO conversation_operation_conversion VALUES (1,1,NULL,'{"offset":0,"frames":[]}')`,
+        sql`INSERT INTO conversation_operation_conversion VALUES (1,3,NULL,'{"offset":0,"frames":[]}')`,
       );
       tx.db.run(sql`INSERT INTO conversation_operation_parts
-        VALUES (1,'facts',1,'[]','{"kind":"container","container":"array"}')`);
+        VALUES
+          (1,'access',1,'[]','{"kind":"container","container":"array"}'),
+          (1,'access',2,'[0]',${JSON.stringify({ kind: 'value', value: { key: JSON.stringify([owner.sourceId, 'channel']), viewer: owner.viewer, visible: true } })}),
+          (2,'facts',1,'[]','{"kind":"container","container":"array"}'),
+          (3,'access',1,'[]','{"kind":"container","container":"array"}'),
+          (3,'access',2,'[0]',${JSON.stringify({ kind: 'value', value: { key: JSON.stringify([owner.sourceId, 'different']), viewer: owner.viewer, visible: false } })})`);
       for (let i = 0; i < 125; i++) {
         const id = 'message-' + i;
         const value = JSON.stringify({
@@ -164,31 +172,64 @@ test('the emitted reader resumes a fixed placement-output cursor after replaceme
           },
         });
         tx.db.run(sql`INSERT INTO conversation_operation_parts
-          VALUES (1,'facts',${i + 2},${JSON.stringify([i])},${value})`);
+          VALUES (2,'facts',${i + 2},${JSON.stringify([i])},${value})`);
       }
       tx.db.run(sql`INSERT INTO conversation_replay_build
-        VALUES (1,${owner.viewer},${owner.sourceId},0,0,0,1,1,'scan',0,NULL,NULL,'','',0)`);
+        VALUES (1,${owner.viewer},${owner.sourceId},0,0,0,1,3,'scan',0,NULL,NULL,'','',0)`);
       tx.db.run(sql`INSERT INTO conversation_viewer_head
         VALUES (${owner.viewer},${owner.sourceId},0,0,0,0,0,0,0,1)`);
     });
-    const first = await planner.stage(
-      { build: readBuild(), notify: false },
-      input,
-    );
-    expect(first?.records).toHaveLength(100);
-    expect(first?.done).toBe(false);
+    const apply = (
+      page: NonNullable<Awaited<ReturnType<typeof planner.stage>>>,
+    ) => {
+      db.transaction((tx) => {
+        for (const { record } of page.work) {
+          if (record.kind !== 'workspace')
+            throw new Error('Expected private replay workspace');
+          const { lane, start, key, value } = record.row;
+          tx.db.run(sql`INSERT INTO conversation_replay_workspace
+            (viewer,build,lane,key,from_sequence,value)
+            VALUES (${owner.viewer},1,${lane},${key},${start},${JSON.stringify(value)})`);
+        }
+        const next = page.work.at(-1)?.next ?? page.empty!;
+        tx.db.run(sql`UPDATE conversation_replay_build SET
+          phase=${next.phase}, completed=${next.completed}, operation=${next.operation},
+          historical_cutoff=${next.historicalCutoff}, after=${next.after},
+          substep=${next.substep}, revision=revision+1`);
+      });
+    };
+    const nextPage = () =>
+      planner.stage({ build: readBuild(), notify: false }, input);
+    for (let turn = 0; turn < 20; turn++) {
+      const page = (await nextPage())!;
+      apply(page);
+      if (
+        readBuild().phase === 'historical-prefix' &&
+        readBuild().historicalCutoff === 3 &&
+        page.work.length === 100
+      )
+        break;
+    }
+    expect(readBuild()).toMatchObject({
+      phase: 'historical-prefix',
+      completed: 2,
+      historicalCutoff: 3,
+    });
+    expect(JSON.parse(readBuild().after)).toMatchObject({
+      through: 1,
+      offset: 100,
+    });
     db.transaction((tx) => {
-      tx.db.run(sql`UPDATE conversation_replay_build
-        SET phase='stage', operation=1, substep='projection-output', after='100', revision=1`);
       tx.db
         .run(sql`INSERT INTO conversation_history (sequence,id,time,log_position,kind,reason,affected,support,delta)
-        VALUES (2,'live-suffix',2,2,'visibility','fixture','[]','[]','{}')`);
+        VALUES (4,'live-suffix',4,4,'visibility','fixture','[]','[]','{}')`);
     });
-    const next = await planner.stage(
-      { build: readBuild(), notify: false },
-      input,
-    );
-    expect(next?.records).not.toEqual(first?.records);
+    const next = await nextPage();
+    expect(next?.work).toHaveLength(25);
+    expect(JSON.parse(next!.work.at(-1)!.next.after)).toMatchObject({
+      through: 2,
+      offset: 0,
+    });
     await planner.close();
     planner = replayPlanner(filename);
     expect(

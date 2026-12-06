@@ -624,11 +624,17 @@ test('browse and setup stay usable during a held history import page', async () 
   );
   const boundedRead = () => ({ signal: AbortSignal.timeout(2_000) });
   const setupStart = performance.now();
+  const checkpoint = <T>(name: string, response: Promise<T>) =>
+    response.catch((error: unknown) => {
+      throw new Error(name + ' failed while an import page was held', {
+        cause: error,
+      });
+    });
   const [health, onboarding, directory, routes] = await Promise.all([
-    client.sdk.health(boundedRead()),
-    client.sdk.getOnboarding(boundedRead()),
-    client.sdk.listViews(boundedRead()),
-    client.sdk.listAiRoutes(boundedRead()),
+    checkpoint('health', client.sdk.health(boundedRead())),
+    checkpoint('first run', client.sdk.getOnboarding(boundedRead())),
+    checkpoint('view directory', client.sdk.listViews(boundedRead())),
+    checkpoint('AI Settings', client.sdk.listAiRoutes(boundedRead())),
   ]);
   expect(performance.now() - setupStart).toBeLessThanOrEqual(2_000);
   expect(health).toMatchObject({ status: 'ready', database: 'ok' });

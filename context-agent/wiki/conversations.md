@@ -95,13 +95,21 @@ intervals before a replacement can start. A SQLite reader already in a snapshot
 continues to see its old pages during reclamation.
 
 The storage adapter preserves historical ordered membership and merge origins as
-separate records, including large edge anchor and proof arrays. Positive-generation
-basis reads use a `(kind,key)` cursor. Refresh streams normalized operations by
-sequence on its separate committed reader. It prepares ordered output records
-against the fixed base and sends bounded pages to the writer. The durable output
-ordinal resumes placement persistence even if the reader must recompute the
-cut. Graph planning and exceptional nested authority passes still run without
-durable intermediate state on the reader.
+separate records. Migration 0037 adds workspace partitions for outer lineage,
+a nested historical authority cutoff, and the final serving computation. The
+nested completed sequence and intra-operation output offset are independent of
+the outer frontier. A reader may reapply immutable facts to hydrate its maps,
+but it loads committed placements from the workspace instead of replaying the
+completed graph operations. Provisional versions at a later logical sequence
+remain private even after part of that operation commits.
+
+A normal warm action miss captures its indexed dirty through-position and waits
+without the writer or publication permit. The owning frontier commit can wake
+it; binding and permission loss cancel readiness, and the original action token
+is rechecked in the receipt transaction. This wait does not enforce page credit
+reservation. A complex dirty marker or a missed checkpoint can still prevent
+scope admission.
+
 
 ## Read contract
 

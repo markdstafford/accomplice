@@ -127,7 +127,13 @@ process.once('message', async (input) => {
     },
     (event) => process.send({ kind: 'history-event', event }),
   );
-  if (await worker.ready) process.exit(1);
+  const failure = await worker.ready;
+  if (failure) {
+    process.stderr.write(
+      'History fixture worker startup failed: ' + failure + '\n',
+    );
+    process.exit(1);
+  }
   const secrets = new ManagedSecrets(
     worker,
     new MemorySecretStore(),

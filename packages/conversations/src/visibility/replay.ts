@@ -60,9 +60,12 @@ import type {
   VisibleFact,
 } from './facts.js';
 
-type Operation = Pick<LedgerOperation, 'sequence' | 'id' | 'kind' | 'delta'>;
+export type Operation = Pick<
+  LedgerOperation,
+  'sequence' | 'id' | 'kind' | 'delta'
+>;
 
-interface Facts {
+export interface Facts {
   messages: Map<string, MessageFact>;
   proofs: Map<string, SupportFact>;
   byPlace: Map<string, Set<string>>;
@@ -89,7 +92,7 @@ const empty = (): Facts => ({
   proofRefs: new Set(),
   access: new Map(),
 });
-function apply(state: Facts, delta: Delta, viewer: string): void {
+export function apply(state: Facts, delta: Delta, viewer: string): void {
   for (const m of delta.facts ?? []) {
     state.messages.set(m.id, m);
     const key = placeKey(m);
@@ -117,7 +120,7 @@ function apply(state: Facts, delta: Delta, viewer: string): void {
     if (access.viewer === viewer) state.access.set(access.key, access.visible);
 }
 
-function restore(basis: ReplayBasis | null | undefined): Facts {
+export function restore(basis: ReplayBasis | null | undefined): Facts {
   const state = empty();
   if (!basis) return state;
   apply(
@@ -136,7 +139,7 @@ function restore(basis: ReplayBasis | null | undefined): Facts {
   return state;
 }
 
-function storeBasis(state: Facts): ReplayBasis {
+export function storeBasis(state: Facts): ReplayBasis {
   return {
     messages: [...state.messages.values()],
     proofs: [...state.proofs.values()],
@@ -148,7 +151,7 @@ function storeBasis(state: Facts): ReplayBasis {
   };
 }
 
-function changesPastEligibility(state: Facts, delta: Delta): boolean {
+export function changesPastEligibility(state: Facts, delta: Delta): boolean {
   return (
     !!delta.withdrawnCuts?.length ||
     delta.modelCuts?.some((cut) => state.cuts.has(cut.id)) === true ||
@@ -270,7 +273,7 @@ function nextRows(
   });
 }
 
-function readAt(state: Facts, fact: VisibleFact): boolean {
+export function readAt(state: Facts, fact: VisibleFact): boolean {
   return (
     fact.deletion !== 'inferred' &&
     (fact.placeId === null ||
@@ -282,7 +285,7 @@ function readAt(state: Facts, fact: VisibleFact): boolean {
 
 /** A dirty structural slice expands across both pre- and post-operation
  * edge endpoints, never from a shared redirect or a saved address. */
-function affectedPlaces(state: Facts, delta: Delta) {
+export function affectedPlaces(state: Facts, delta: Delta) {
   const places = new Set((delta.facts ?? []).map(placeKey));
   if (delta.tuning) places.add(delta.tuning.key);
   for (const cut of delta.modelCuts ?? [])
@@ -326,7 +329,7 @@ function affectedPlaces(state: Facts, delta: Delta) {
   return places;
 }
 
-class RowIndex {
+export class RowIndex {
   readonly #rows = new Map<string, Row>();
   readonly #placeRows = new Map<string, Set<string>>();
   readonly #rowPlaces = new Map<string, Set<string>>();
@@ -447,7 +450,7 @@ function freeze(
       .run();
 }
 
-function projectionCache(db: ReadDatabase, viewer: string): Row[] {
+export function projectionCache(db: ReadDatabase, viewer: string): Row[] {
   const members = grouped(
     db
       .select()
@@ -492,7 +495,7 @@ export interface VisibleGrowth {
   parents: readonly string[];
 }
 
-function growthSince(
+export function growthSince(
   db: ReadDatabase,
   position: number,
   through: number,
@@ -566,7 +569,7 @@ export type ProjectionChanges = (
   growth: readonly VisibleGrowth[],
 ) => void;
 
-function planCache(
+export function planCache(
   before: Row[],
   rows: Row[],
   imported: readonly string[],
@@ -728,7 +731,7 @@ function cacheProjection(
     advanceRetainedGeneration(tx, { viewer, sourceId: source.id }, permission);
 }
 
-function currentSupport(db: ReadDatabase, fact: SupportFact) {
+export function currentSupport(db: ReadDatabase, fact: SupportFact) {
   if (fact.ref.startsWith('source-evidence:') && !fact.metadata) return true;
   try {
     return (
@@ -798,7 +801,7 @@ export type PlannedReplay = {
 
 class RequiresHistoricalReplay extends Error {}
 
-function projectionAuthority(db: ReadDatabase, viewer: string) {
+export function projectionAuthority(db: ReadDatabase, viewer: string) {
   const source = readSlackSource(db);
   const connected =
     source?.status === 'connected' && !source.health.accessIssue;
@@ -852,13 +855,36 @@ export function captureRetainedGeneration(
   };
 }
 
+export function currentReplayReader(
+  db: ReadDatabase,
+  {
+    source,
+    connected,
+    access,
+  }: Pick<
+    ReturnType<typeof projectionAuthority>,
+    'source' | 'connected' | 'access'
+  >,
+) {
+  return (fact: VisibleFact) =>
+    (!('ref' in fact) || !fact.ref.startsWith('source-message:')) &&
+    connected &&
+    (!('ref' in fact) || currentSupport(db, fact)) &&
+    fact.sourceId === source?.id &&
+    fact.deletion !== 'inferred' &&
+    (fact.placeId === null ||
+      access.get(
+        placeKey({ sourceId: fact.sourceId, placeId: fact.placeId }),
+      ) === true);
+}
+
 export type ReplayPreparation = {
   viewer: string;
   sourceId: string;
   base: number;
   authority: number;
   through: number;
-  pageSize: number;
+  pageSize?: number;
   notify: boolean;
 };
 export type ReplayPlanner = (
@@ -898,21 +924,7 @@ export function prepareReplaySnapshot(
   );
 }
 
-export function prepareReplay(
-  db: ReadDatabase,
-  viewer: string,
-  pageSize?: number,
-  cutoff?: number,
-  notify = false,
-  policy: 'legacy' | 'converted' | 'suffix-only' | 'staged' = 'legacy',
-): PlannedReplay {
-  // Cache hits are fenced by the ledger and current stored permissions.
-  // A connector hold or expired heartbeat does not change the row cohort.
-  let head = projectionLedgerHead(db);
-  const { source, connected, access, permission } = projectionAuthority(
-    db,
-    viewer,
-  );
+export function replayBase(db: ReadDatabase, viewer: string) {
   const retained = db
     .select()
     .from(conversationProjectionGeneration)
@@ -943,35 +955,64 @@ export function prepareReplay(
           .from(conversationReplay)
           .where(checkpointKey)
           .get()?.position ?? 0);
+  return {
+    staged,
+    generation,
+    position,
+    checkpoint() {
+      const checkpoint = staged?.serving
+        ? unpackReplayState(
+            viewer,
+            position,
+            readReplayState(db, viewer, staged.serving, staged.origin),
+          )
+        : coldBootstrap
+          ? undefined
+          : db.select().from(conversationReplay).where(checkpointKey).get();
+
+      return checkpoint;
+    },
+  };
+}
+
+export function prepareReplay(
+  db: ReadDatabase,
+  viewer: string,
+  pageSize?: number,
+  cutoff?: number,
+  notify = false,
+  policy: 'legacy' | 'converted' | 'suffix-only' = 'legacy',
+): PlannedReplay {
+  // Cache hits are fenced by the ledger and current stored permissions.
+  // A connector hold or expired heartbeat does not change the row cohort.
+  let head = projectionLedgerHead(db);
+  const { source, connected, access, permission } = projectionAuthority(
+    db,
+    viewer,
+  );
+  const {
+    generation,
+    position,
+    checkpoint: loadCheckpoint,
+  } = replayBase(db, viewer);
   if (cutoff !== undefined) head = Math.max(position, Math.min(head, cutoff));
   if (position === head && !connected) return { viewer, rows: [] };
   if (
     position === head &&
     generation?.position === head &&
-    generation.permission === permission &&
-    policy !== 'staged'
+    generation.permission === permission
   )
     return {
       viewer,
       rows: policy === 'converted' ? [] : projectionCache(db, viewer),
     };
 
-  const checkpoint = staged?.serving
-    ? unpackReplayState(
-        viewer,
-        position,
-        readReplayState(db, viewer, staged.serving, staged.origin),
-      )
-    : coldBootstrap
-      ? undefined
-      : db.select().from(conversationReplay).where(checkpointKey).get();
+  const checkpoint = loadCheckpoint();
   // Older checkpoints could have retired rows during a temporary hold. The
   // permission cache key above changes with this replay policy.
   const legacyBasis = !!checkpoint?.basis && 'gates' in checkpoint.basis;
   const legacyOrigins = !!checkpoint?.rows.some((row) => !row.mergeOrigins);
-  const normalized =
-    policy === 'staged' ||
-    (policy === 'converted' && operationPartsReady(db, head));
+  const normalized = policy === 'converted' && operationPartsReady(db, head);
   function* operations(after: number, through: number): Generator<Operation> {
     if (normalized) {
       yield* normalizedOperations(db, after, through);
@@ -1061,13 +1102,7 @@ export function prepareReplay(
   }
   if (pageSize !== undefined) head = completed;
   const prepared: PlannedReplay = { viewer, rows: [], freezes };
-  if (
-    !checkpoint?.basis ||
-    legacyBasis ||
-    legacyOrigins ||
-    position !== head ||
-    policy === 'staged'
-  ) {
+  if (!checkpoint?.basis || legacyBasis || legacyOrigins || position !== head) {
     const rows = projected.all().map(({ id, born, members, mergeOrigins }) => ({
       id,
       born,
@@ -1082,21 +1117,10 @@ export function prepareReplay(
   if (!connected) return prepared;
 
   // Current permissions are read independently of the historical replay.
-  const readable = (fact: VisibleFact) =>
-    (!('ref' in fact) || !fact.ref.startsWith('source-message:')) &&
-    connected &&
-    (!('ref' in fact) || currentSupport(db, fact)) &&
-    fact.sourceId === source?.id &&
-    fact.deletion !== 'inferred' &&
-    (fact.placeId === null ||
-      access.get(
-        placeKey({ sourceId: fact.sourceId, placeId: fact.placeId }),
-      ) === true);
+  const readable = currentReplayReader(db, { source, connected, access });
   const before = projectionCache(db, viewer);
   const rows =
     (generation?.permission === permission &&
-    (policy !== 'staged' ||
-      staged?.authority === (source && replayAuthority(db, source.id))) &&
     generation.position === position &&
     checkpoint?.basis
       ? advanceProjection(

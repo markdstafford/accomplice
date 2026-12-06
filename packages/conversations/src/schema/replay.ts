@@ -69,6 +69,27 @@ export const conversationReplayBuild = sqliteTable(
   (t) => [index('conversation_replay_build_phase').on(t.phase, t.id)],
 );
 
+/** Private reducer state, never consulted by serving or action views. */
+export const conversationReplayWorkspace = sqliteTable(
+  'conversation_replay_workspace',
+  {
+    viewer: text().notNull(),
+    build: integer().notNull(),
+    lane: integer().notNull(),
+    key: text().notNull(),
+    start: integer('from_sequence').notNull(),
+    end: integer('until_sequence'),
+    value: text({ mode: 'json' }).$type<object>().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.build, t.lane, t.key, t.start] }),
+    uniqueIndex('conversation_replay_workspace_open')
+      .on(t.build, t.lane, t.key)
+      .where(sql`${t.end} IS NULL`),
+    index('conversation_replay_workspace_cleanup').on(t.viewer, t.build),
+  ],
+);
+
 const interval = () => ({
   viewer: text().notNull(),
   start: integer('from_generation').notNull(),

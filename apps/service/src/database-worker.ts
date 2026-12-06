@@ -1282,7 +1282,9 @@ async function start({
           case 'attention_read': {
             if (operation.kind === 'action') {
               const route = routes[operation.command.route];
-              const response =
+              const execute = (
+                pending?: Parameters<typeof judgments.actions.execute>[2],
+              ) =>
                 executeAction(
                   db,
                   operation.identity,
@@ -1291,6 +1293,7 @@ async function start({
                     const applied = judgments.actions.execute(
                       tx,
                       operation.command,
+                      pending,
                     );
                     return applied.ok
                       ? { status: 200, body: applied.value }
@@ -1300,17 +1303,48 @@ async function start({
                   metadata.installationReceipts,
                   true,
                 ) ?? errorReply('idempotency_key_reused');
-              const reply =
-                response.status === 200 &&
-                !db.read((snapshot) =>
-                  attentionActionReadable(
-                    snapshot,
-                    attentionActionResult.parse(response.body).actionId,
-                  ),
-                )
-                  ? errorReply('not_found')
-                  : response;
-              value = { reply, head: db.changeLog.head(), sourceId: null };
+              const admit = (response: ReturnType<typeof execute>) => {
+                const reply =
+                  response.status === 200 &&
+                  !db.read((snapshot) =>
+                    attentionActionReadable(
+                      snapshot,
+                      attentionActionResult.parse(response.body).actionId,
+                    ),
+                  )
+                    ? errorReply('not_found')
+                    : response;
+                return { reply, head: db.changeLog.head(), sourceId: null };
+              };
+              let waiting: ReturnType<typeof formation.pendingActionScope>;
+              const response = execute((tx, binding, target) => {
+                waiting = formation.pendingActionScope(tx, binding, target);
+                return !!waiting;
+              });
+              if (waiting) {
+                void formation
+                  .waitForActionScope(waiting, shutdown.signal)
+                  .then((ready) => {
+                    if (!closing)
+                      send({
+                        type: 'result',
+                        id,
+                        value: admit(ready ? execute() : response),
+                      });
+                  })
+                  .catch((error: unknown) => {
+                    if (closing) return;
+                    if (error instanceof WriterGateTimeout) throw error;
+                    send({
+                      type: isSqliteFailure(error)
+                        ? 'storage_unavailable'
+                        : 'internal_error',
+                      id,
+                    });
+                  });
+                return;
+              }
+              value = admit(response);
               break;
             }
             const result = db.transaction((tx) => {

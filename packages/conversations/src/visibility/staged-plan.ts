@@ -7,49 +7,95 @@ import {
   replayStepRecords,
   viewerHead,
   type ReplayBuild,
+  type ReplayCursor,
   type ReplayRecord,
 } from './replay-store.js';
-import { prepareReplay, type PlannedReplay } from './replay.js';
+import type { PlannedReplay } from './replay.js';
+import { createStagedReducer, reducerCursor } from './staged-reducer.js';
 
 export type ReplayStageRequest = { build: ReplayBuild; notify: boolean };
-export type ReplayStagePage = { records: ReplayRecord[]; done: boolean };
+export type ReplayStagePage = {
+  work: { record: ReplayRecord; next: ReplayCursor }[];
+  empty?: ReplayCursor;
+};
 export type ReplayStagePlanner = (
   request: ReplayStageRequest,
   signal: AbortSignal,
 ) => Promise<ReplayStagePage | undefined>;
 
-/** Cache one fixed cut on its committed-reader worker. This cache is not
- * progress: a restart derives the same ordered output and skips the durable
- * output ordinal. Only a bounded output page crosses into the writer. */
+type Step = ReturnType<ReturnType<typeof createStagedReducer>['step']>;
+
 export function createReplayStageReader() {
-  let cached: { id: number; records: ReplayRecord[] } | undefined;
+  let cache:
+    | {
+        id: number;
+        reducer: ReturnType<typeof createStagedReducer>;
+        pending?: { key: string; step: Step };
+      }
+    | undefined;
   return (
     db: ReadDatabase,
     { build, notify }: ReplayStageRequest,
   ): ReplayStagePage | undefined => {
     if (!replayBuildCurrent(db, build)) return;
-    if (cached?.id !== build.id) {
-      const plan = prepareReplay(
-        db,
-        build.viewer,
-        undefined,
-        build.target,
-        notify,
-        'staged',
-      );
-      if (plan.projection?.position !== build.target)
-        throw new Error('Replay did not plan the fixed target');
-      cached = { id: build.id, records: [...stageReplayRecords(db, plan)] };
+    if (cache?.id !== build.id)
+      cache = { id: build.id, reducer: createStagedReducer(db, build) };
+    const state = reducerCursor(build);
+    const after = state.offset;
+    const key = JSON.stringify([
+      build.phase,
+      build.completed,
+      build.historicalCutoff,
+      state.lane,
+      state.through,
+    ]);
+    if (cache.pending?.key !== key) {
+      let step: Step;
+      if (build.phase === 'stage') {
+        const plan = cache.reducer.plan(db, build, notify);
+        step = {
+          records: [...stageReplayRecords(db, plan)],
+          partial: {
+            phase: build.phase,
+            completed: build.completed,
+            operation: build.operation,
+            historicalCutoff: build.historicalCutoff,
+            substep: build.substep,
+            after: build.after,
+          },
+          finish: {
+            phase: 'ready',
+            completed: build.target,
+            operation: null,
+            historicalCutoff: null,
+            substep: '',
+            after: '',
+          },
+        };
+      } else {
+        step = cache.reducer.step(db, build);
+      }
+      cache.pending = { key, step };
     }
-    const after = Number(build.after || 0);
-    if (
-      !Number.isSafeInteger(after) ||
-      after < 0 ||
-      after > cached.records.length
-    )
+    const { records, finish, partial } = cache.pending.step;
+    if (!Number.isSafeInteger(after) || after < 0 || after > records.length)
       throw new Error('Invalid replay output cursor');
-    const records = cached.records.slice(after, after + replayStepRecords);
-    return { records, done: after + records.length === cached.records.length };
+    const page = records.slice(after, after + replayStepRecords);
+    // Writer measures its own CPU and may stop before the end of this page.
+    // Persist the ordinal after the last record actually installed.
+    return {
+      work: page.map((record, i) => ({
+        record,
+        next:
+          after + i + 1 === records.length
+            ? finish
+            : {
+                ...partial,
+                after: JSON.stringify({ ...state, offset: after + i + 1 }),
+              },
+      })),
+      ...(!page.length && { empty: finish }),
+    };
   };
 }
 

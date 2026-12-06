@@ -4,12 +4,13 @@
 
 | Spec task | State |
 | --- | --- |
-| Add replay storage and upgrade cursors | Storage and warm registration implemented in 0036 and now used by emitted refresh. The worker reads normalized operation pages and resumes the durable placement-output cursor. The nested reducer itself still lacks durable substeps. |
-| Split ordered replay and fence promotion | Partly built. The emitted worker no longer sends a whole replay plan to the publishing writer. Private output pages are lease- and authority-fenced, promotion flips the serving pointer, and refresh acknowledges structural work in later turns. The 1,500-conversation, 10,000-message core regression measures writer holds with CPU and wait separately; this is not the emitted load case. Large graph/proof operations and nested historical authority passes still compute as a unit on the reader. Large observer cohorts also need finer substeps. |
-| Serve safe generations during bootstrap and rebuild | Partly built. A file-backed regression holds warm #86 conversion, checks unchanged scope and immediate revocation, then verifies a newer generation replaces the invalidated draft. Fresh/held-page coverage exists at 12-place scale. The authenticated timed upgrade/rebuild scenarios at the specified volume, including the cold no-receipt assertion, remain open. |
-| Reserve action scope before accepting history debt | Partly built. Exact place-local checks and a separate, published frontier cover ordinary unchanged scopes; complex dirty scopes are still conservatively rejected. Private history preparation, action-root/credit reservation, the 125 ms continuation and receipt-path waiting remain open. |
-| Seal finite observer cuts and admit live replies | Partly built. Refresh persists structural acknowledgements separately from the model drain. Production own replies wait for the committed refresh frontier. Fake-provider cases prove no calls while accepting, then two calls and no new claims in 60 virtual seconds after pause, block or cancel. Existing emitted gap/withdrawal and unaccepted-page tests are unchanged in intent. Comprehensive production boundary and heavy observer coverage remains open. |
-| Verify shutdown and checkpoint resume | Partly built. The emitted reader test replaces its worker and re-derives the same page at the persisted placement-output cursor while a suffix is appended. It also fences a stale authority. Actual SIGTERM inside suffix and nested eligibility replay, followed by the full oracle comparison, remains open. |
+| Add replay storage and upgrade cursors | Built. Migration 0036 keeps generation zero serving when authorized. Migration 0037 adds private reducer lanes and separate outer, nested and intra-operation output cursors. Earlier unpublished output-only drafts are reclaimed without moving the serving marker. |
+| Split ordered replay and fence promotion | Partly built. Production refresh commits normalized operations and retirement pages in order, including resumable nested eligibility and final serving passes. Writer pages and pointer flip remain lease- and authority-fenced. The 1,500-conversation/10,000-message wall-hold test passes locally. A single large component can still require one reader-side graph calculation; graph internals and large observer cohorts need finer substeps. |
+| Serve safe generations during bootstrap and rebuild | Partly built. The file-backed warm test holds conversion while exact unchanged scope remains usable and permission is withdrawn. The emitted SIGTERM fixture checks that a cold, private build writes no action receipt. Authenticated 5 s/30 s warm and cold checks at the specified volume remain open. |
+| Reserve action scope before accepting history debt | Partly built. Warm action misses can wait up to two seconds outside the writer and publication permit for indexed dirty scope (or a conservative complex marker) and the serving frontier, then retry the normal token and receipt transaction. A waiter can pull forward the open cut's deadline. Private history preparation, one accepted page, 16 actual replay-turn credits, complex-scope certification and a proven 125 ms priority bound remain open. |
+| Seal finite observer cuts and admit live replies | Partly built. Existing staged structural acknowledgements, model-release-on-stop and own-reply waits remain in use. The full backlogged boundary and heavy observer coverage is not complete. |
+| Verify shutdown and checkpoint resume | Built for the focused replay fixture. Emitted SIGTERM tests stop inside committed suffix and nested eligibility operations, reacquire the lock in under five seconds, and resume the same build. Final placement, IDs, merge origins and retirement cohorts match the legacy oracle through grant, revoke, merge and split. The tests are not the shared large-load matrix. |
+
 
 ## Establish the shared harness and PR slice
 
@@ -26,15 +27,15 @@
 - **Show runtime stops and legacy holds in Settings — existing implementation untouched this round.**
 - **Enable full recovery matrix and record CI cost — untouched:** no scheduled full matrix, recovered-mode settling audit or matched hosted budget result yet. These remain in scope.
 
-Local focused tests covered the normalized cursor, emitted planner replacement,
-warm revocation/replacement, and active-to-stopped model release. The 50 ms
-writer-hold sample is recorded in [commands](commands.md#87-replay-writer-hold).
-The sandbox denied creation of the current worktree's `index.lock`; the
-changes require the host commit step.
+This round did not change the shared harness, CI routing, or model-stall
+implementations. Current measurement evidence is in
+[commands](commands.md#87-replay-writer-hold).
 
-
-The single local `pnpm verify` run passed static/unit (84.705 s), including
-selector parity. Browser and common integration were blocked by IPv4 bind
-EPERM. Native SQLite/launch plist unit tests passed, but two Rust native
-transport tests failed at the sandbox's loopback bind (14 others passed).
-Verification stopped before packaging. No hosted timing sample was taken.
+Focused verification passed the two emitted SIGTERM oracle cases, the emitted
+held-page Browse/setup/action regression, both planner tests, and the portable
+conversation/replay suites. In the single local `pnpm verify`, static/unit
+passed in 76.350 s. Browser and common integration were blocked by IPv4 bind
+EPERM. Native SQLite/launch-plist units passed; two native Rust transport tests
+failed on the sandbox's loopback bind (14 others in that suite passed).
+Verification stopped before packaging. Hosted timing remains unmeasured.
+The sandbox denied the worktree's `index.lock`; the host commit step is needed.

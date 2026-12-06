@@ -1256,6 +1256,7 @@ test('a warm registered generation serves exact unchanged scope while an invalid
     },
   );
   old.channel('OPEN');
+  old.channel('UNRELATED');
   old.channel('REVOKED', 'private-channel');
   const publicMessage = old.write(message('OPEN', '1.000000'));
   const hiddenMessage = old.write(message('REVOKED', '2.000000'));
@@ -1341,6 +1342,37 @@ test('a warm registered generation serves exact unchanged scope while an invalid
     expect(visibility(retained)).toBe(true);
     expect(visibility(toWithdraw)).toBe(false);
     expect(f.address(publicMessage)).toBe(retained);
+
+    activeHistory(f);
+    writeHistory(f, message('OPEN', '3000.000000'));
+    const required = f.db.read(projectionLedgerHead);
+    writeHistory(f, message('UNRELATED', '3000.000000'));
+    expect(f.db.read(projectionLedgerHead)).toBeGreaterThan(required);
+    const request = f.db.transaction((tx) => {
+      forbidReplay(tx);
+      const binding = currentConversationBinding(tx.db)!;
+      const target = { addresses: [retained] };
+      expect(f.conversations.prepareActionScope(tx, viewer, target)).toBe(
+        false,
+      );
+      return f.conversations.pendingActionScope(tx, binding, target);
+    });
+    expect(request).toMatchObject({ through: required });
+    const abort = new AbortController();
+    const canceled = f.conversations.waitForActionScope(request!, abort.signal);
+    abort.abort();
+    await expect(canceled).resolves.toBe(false);
+    const covered = f.conversations.waitForActionScope(
+      request!,
+      new AbortController().signal,
+    );
+    // A write can commit while readiness is awaited, without changing the
+    // already captured ledger target.
+    f.db.transaction((tx) => {
+      tx.db.run(sql`CREATE TABLE waiter_did_not_hold_writer (id INTEGER)`);
+    });
+    await vi.advanceTimersByTimeAsync(3000);
+    await expect(covered).resolves.toBe(true);
   } finally {
     resume();
     const stopped = f.jobs.stop();

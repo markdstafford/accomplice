@@ -732,7 +732,10 @@ record lists every attributed >50 ms turn with its cursor, CPU and separate
 writer wait; success reports the longest turn. A local opt-in run recorded
 2,012 turns with a maximum 31.061 ms hold (8.661 ms thread CPU and less than
 0.001 ms pre-acquisition wait, stage sequence 25, output ordinal 10,900).
-The focused five-case command took 8.50 s. These are not hosted measurements.
+The focused five-case command took 8.50 s. With migration 0037's nested
+reducer, the local writer case took 10.12 s and recorded 2,564 turns, with a
+maximum hold of 12.617 ms (11.842 ms thread CPU, 0.000125 ms wait).
+These are not hosted measurements.
 Hosted baseline/candidate and nightly per-mode timings are **unmeasured**.
 The +30 s slice and <600 s critical path cannot be accepted on local samples.
 

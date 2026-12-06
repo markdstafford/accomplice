@@ -136,6 +136,7 @@ import {
   projectedScopeLookup,
   projectedConversationScope,
   actionScopeCovered,
+  actionScopeThrough,
   type ActionScopeTarget,
   type ConversationBinding,
 } from './visibility/read-port.js';
@@ -245,6 +246,7 @@ export class Conversations {
   #observers: ConversationProjectionObserver[] = [];
   #structuralConsumers = new Set<string>();
   #modelObservers = new Map<string, ConversationProjectionObserver>();
+  #actionFrontierListeners = new Set<() => void>();
 
   observeProjection(name: string, observer: ConversationProjectionObserver) {
     if (
@@ -279,14 +281,129 @@ export class Conversations {
     viewer: string,
     target?: ActionScopeTarget,
   ) {
-    if (!this.#maintenance.state(tx.db)?.seeded) return false;
-    const binding = currentConversationBinding(tx.db);
+    return this.#actionScopeReady(tx.db, viewer, target);
+  }
+
+  #actionScopeReady(
+    db: ReadDatabase,
+    viewer: string,
+    target?: ActionScopeTarget,
+  ) {
+    if (!this.#maintenance.state(db)?.seeded) return false;
+    const binding = currentConversationBinding(db);
     if (!binding || binding.viewer !== viewer) return false;
-    const position = actionPosition(tx.db, viewer);
+    const position = actionPosition(db, viewer);
     return (
-      position === projectionLedgerHead(tx.db) ||
-      (!!target && actionScopeCovered(tx.db, binding, position, target))
+      position === projectionLedgerHead(db) ||
+      (!!target && actionScopeCovered(db, binding, position, target))
     );
+  }
+
+  /** Capture a warm outstanding checkpoint inside the failed action's
+   * transaction. Unknown or presently withdrawn addresses don't get a wait. */
+  pendingActionScope(
+    tx: DatabaseTransaction,
+    binding: ConversationBinding,
+    target: ActionScopeTarget,
+  ) {
+    const { db } = tx;
+    if (!this.stagePlanner || !target.addresses.length) return;
+    const head = viewerHead(db, binding.viewer);
+    if (
+      head?.sourceId !== binding.sourceId ||
+      (!head.serving && !head.retainsLegacy)
+    )
+      return;
+    const cut = refreshCut(db, binding);
+    if (!cut) return;
+    if (
+      target.addresses.some(
+        (address) =>
+          projectedConversationScope(db, binding, address).kind === 'not_found',
+      )
+    )
+      return;
+    const dirty = actionScopeThrough(db, binding, head.actionPosition, target);
+    const through = Math.max(dirty ?? 0, head.position);
+    if (head.actionPosition >= through) return;
+    if (cut.target === null) {
+      // A live waiter can pull in an open cut's deadline; refresh still
+      // owns reducing and publishing that fixed cut.
+      requestCut(tx, binding, cut.queuedThrough, this.now());
+      this.jobs.enqueueAt(
+        tx,
+        {
+          ...refreshObligation,
+          priority: this.jobs.tuning.maxBasePriority,
+        },
+        this.now(),
+      );
+    }
+    return {
+      viewer: binding.viewer,
+      sourceId: binding.sourceId,
+      target,
+      through,
+    };
+  }
+
+  /** The caller has released the action transaction and has not acquired a
+   * response publication permit. A covering commit supplies the wake. */
+  async waitForActionScope(
+    request: NonNullable<ReturnType<Conversations['pendingActionScope']>>,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (signal.aborted) return false;
+    const deadline = AbortSignal.timeout(2_000);
+    return new Promise((resolve, reject) => {
+      const cleanup = () => {
+        unsubscribe();
+        this.#actionFrontierListeners.delete(check);
+        deadline.removeEventListener('abort', stop);
+        signal.removeEventListener('abort', stop);
+      };
+      const finish = (ready: boolean) => {
+        cleanup();
+        resolve(ready);
+      };
+      const stop = () => finish(false);
+      const check = () => {
+        try {
+          const status = this.db.read((db) => {
+            const binding = currentConversationBinding(db);
+            if (
+              binding?.viewer !== request.viewer ||
+              binding.sourceId !== request.sourceId
+            )
+              return 'obsolete';
+            if (
+              request.target.addresses.some(
+                (address) =>
+                  projectedConversationScope(db, binding, address).kind ===
+                  'not_found',
+              )
+            )
+              return 'obsolete';
+            if (this.#actionScopeReady(db, request.viewer, request.target))
+              return 'ready';
+            // A newer intersecting change superseded the already captured
+            // checkpoint. The normal scope token is checked again on retry.
+            if (actionPosition(db, request.viewer) >= request.through)
+              return 'ready';
+            return 'wait';
+          });
+          if (status !== 'wait') finish(status === 'ready');
+        } catch (error) {
+          cleanup();
+          reject(error);
+        }
+      };
+      const unsubscribe = this.db.changeLog.subscribe(check);
+      this.#actionFrontierListeners.add(check);
+      deadline.addEventListener('abort', stop, { once: true });
+      signal.addEventListener('abort', stop, { once: true });
+      check();
+    });
   }
 
   readonly #generation = new WeakMap<
@@ -1037,7 +1154,13 @@ export class Conversations {
       });
       return;
     }
-    if (build && !ctx.read((db) => replayBuildCurrent(db, build))) {
+    if (
+      build &&
+      // An unpublished draft from the output-only planner has no reducer
+      // workspace. Reclaim it in pages; preserve the serving generation.
+      (build.substep === 'projection-output' ||
+        !ctx.read((db) => replayBuildCurrent(db, build)))
+    ) {
       ctx.commitIfCurrent(guardCut, (tx) => {
         abandonReplayBuild(tx, build);
         return continueWith({});
@@ -1059,8 +1182,13 @@ export class Conversations {
             return continueWith({});
           }
           if (alreadyServesCut && advanceReplayActionPosition(tx, head)) {
-            if (head.actionPosition !== head.position)
+            if (head.actionPosition !== head.position) {
               this.jobs.unblock(tx, replyFrontier);
+              if (this.#actionFrontierListeners.size)
+                this.db.afterCommit(tx, () => {
+                  for (const wake of this.#actionFrontierListeners) wake();
+                });
+            }
             if (reclaimOldReplayIntervals(tx, viewer)) return continueWith({});
             return this.#finishRefresh(tx, binding);
           }
@@ -1106,36 +1234,8 @@ export class Conversations {
     );
     ctx.signal.throwIfAborted();
     if (!page) return defer(this.now());
-    const after = Number(build.after || 0);
-    const ready = {
-      phase: 'ready' as const,
-      completed: build.target,
-      operation: null,
-      historicalCutoff: null,
-      substep: '',
-      after: '',
-    };
-    const work = page.records.map((record, i) => ({
-      record,
-      next:
-        page.done && i === page.records.length - 1
-          ? ready
-          : {
-              phase: 'stage' as const,
-              completed: build.completed,
-              operation: build.target,
-              historicalCutoff: null,
-              substep: 'projection-output',
-              after: String(after + i + 1),
-            },
-    }));
     ctx.commitIfCurrent(guardBuild, (tx) => {
-      commitReplayPage(
-        tx,
-        build,
-        work,
-        page.done && !work.length ? ready : undefined,
-      );
+      commitReplayPage(tx, build, page.work, page.empty);
       return continueWith({});
     });
   }

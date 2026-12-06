@@ -12,13 +12,14 @@ superseded_by: null
 - Appending a new version closes only its predecessor's interval. Drafts never shadow the current key, and a cold rebuild can exclude the old base without scanning it.
 - A single marker selects a coherent snapshot. SQLite supplies snapshot isolation for reclamation.
 
-**Reader/Writer boundary:** On the emitted service, the committed reader reduces
-a pinned cut and can cache its ordered output, but only the writer owns
-progress. A replacement reader can re-derive that output from the pinned cut
-and skip the durable output ordinal. The promotion transaction performs just
-the pointer and publication marker; subsequent turns apply and acknowledge
-transition work before advancing the action frontier. This output cursor is
-not a durable cursor inside the graph reducer.
+**Reader/Writer boundary:** The committed reader reduces one logical operation
+against a pinned authority snapshot. Scratch positions are versioned by the
+logical operation within a build and lane. The last committed nested sequence
+remains readable while a later operation's member and proof writes are
+incomplete. A replacement reader restores it from indexed scratch, repeats
+only the unfinished graph calculation if necessary, and skips the committed
+output ordinal. Promotion changes only the serving marker; subsequent turns
+acknowledge transitions before advancing the action frontier.
 
 **Constraints:** Fence every draft turn by binding, authority, base and cursor revision. Remove an abandoned draft before a later generation can cover its intervals. Let authorization queries, not storage versions, determine visibility.
 

@@ -106,14 +106,14 @@ export type ActionScopeTarget = {
 
 /** Certify selected placement paths without scanning intervening operations.
  * A retirement alias includes its own cohort as well as every resolved row. */
-export function actionScopeCovered(
+export function actionScopeThrough(
   db: ReadDatabase,
   binding: ConversationBinding,
   position: number,
   target: ActionScopeTarget,
 ) {
   const wildcard = db
-    .select({ reference: scopeMarks.reference })
+    .select({ sequence: scopeMarks.sequence })
     .from(scopeMarks)
     .where(
       and(
@@ -122,17 +122,20 @@ export function actionScopeCovered(
       ),
     )
     .get();
-  if (wildcard || !position || !target.addresses.length) return false;
+  if (!target.addresses.length) return;
+  let through = Math.max(position, wildcard?.sequence ?? 0);
+  const mark = { sequence: sql<number | null>`max(${scopeMarks.sequence})` };
   const match = sql`${scopeMarks.reference} = json_array(${sourceMessages.sourceId}, ${sourceMessages.placeId}) AND ${scopeMarks.sequence} > ${position}`;
   const addresses = new Set(target.addresses);
   for (const address of target.addresses) {
     if (currentConversationRow(db, binding, address)) continue;
     const destinations = projectedRetirementDestinations(db, binding, address);
-    if (!destinations.length) return false;
+    if (!destinations.length) return;
     for (const row of destinations) addresses.add(row.address);
-    if (
+    through = Math.max(
+      through,
       db
-        .select({ id: retiredMembers.messageId })
+        .select(mark)
         .from(retired)
         .innerJoin(
           retiredMembers,
@@ -150,29 +153,27 @@ export function actionScopeCovered(
         .where(
           and(eq(retired.viewer, binding.viewer), eq(retired.address, address)),
         )
-        .limit(1)
-        .get()
-    )
-      return false;
+        .get()?.sequence ?? 0,
+    );
   }
   for (const address of addresses)
-    if (
+    through = Math.max(
+      through,
       db
-        .select({ id: members.messageId })
+        .select(mark)
         .from(members)
         .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
         .innerJoin(scopeMarks, match)
         .where(
           and(eq(members.viewer, binding.viewer), eq(members.address, address)),
         )
-        .limit(1)
-        .get()
-    )
-      return false;
+        .get()?.sequence ?? 0,
+    );
   for (let offset = 0; offset < (target.messages?.length ?? 0); offset += 100)
-    if (
+    through = Math.max(
+      through,
       db
-        .select({ id: sourceMessages.id })
+        .select(mark)
         .from(sourceMessages)
         .innerJoin(scopeMarks, match)
         .where(
@@ -181,11 +182,21 @@ export function actionScopeCovered(
             target.messages!.slice(offset, offset + 100),
           ),
         )
-        .limit(1)
-        .get()
-    )
-      return false;
-  return true;
+        .get()?.sequence ?? 0,
+    );
+  return through;
+}
+
+export function actionScopeCovered(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  position: number,
+  target: ActionScopeTarget,
+) {
+  return (
+    position > 0 &&
+    actionScopeThrough(db, binding, position, target) === position
+  );
 }
 
 export function currentConversationBinding(

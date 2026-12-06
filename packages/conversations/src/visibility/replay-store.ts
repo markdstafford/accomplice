@@ -9,6 +9,7 @@ import {
   conversationReplayAuthority as authority,
   conversationReplayBuild as builds,
   conversationReplayTransitions as transitions,
+  conversationReplayWorkspace as workspace,
   conversationVersionedFacts as facts,
   conversationVersionedMembers as members,
   conversationVersionedRetirements as retirements,
@@ -21,7 +22,7 @@ export const replayStepCpuMicros = 20_000;
 export type ReplayBuild = typeof builds.$inferSelect;
 type Head = typeof heads.$inferSelect;
 type Binding = Pick<Head, 'viewer' | 'sourceId'>;
-type Cursor = Pick<
+export type ReplayCursor = Pick<
   ReplayBuild,
   'phase' | 'completed' | 'operation' | 'historicalCutoff' | 'substep' | 'after'
 >;
@@ -31,6 +32,10 @@ type Write<T extends Versioned> = Omit<
   'viewer' | 'start' | 'end'
 >;
 export type ReplayRecord =
+  | {
+      kind: 'workspace';
+      row: Omit<typeof workspace.$inferInsert, 'viewer' | 'build' | 'end'>;
+    }
   | { kind: 'row'; row: Write<typeof rows> }
   | { kind: 'member'; row: Write<typeof members> }
   | { kind: 'fact'; row: Write<typeof facts> }
@@ -281,6 +286,27 @@ function applyRecord(
 ) {
   const identity = { viewer: build.viewer, start: build.id };
   switch (change.kind) {
+    case 'workspace': {
+      const { lane, key, start } = change.row;
+      tx.db
+        .update(workspace)
+        .set({ end: start })
+        .where(
+          and(
+            eq(workspace.build, build.id),
+            eq(workspace.lane, lane),
+            eq(workspace.key, key),
+            lt(workspace.start, start),
+            isNull(workspace.end),
+          ),
+        )
+        .run();
+      tx.db
+        .insert(workspace)
+        .values({ viewer: build.viewer, build: build.id, ...change.row })
+        .run();
+      break;
+    }
     case 'row':
       close(tx, rows, eq(rows.address, change.row.address), build);
       tx.db
@@ -341,8 +367,8 @@ function applyRecord(
 export function commitReplayPage(
   tx: DatabaseTransaction,
   build: ReplayBuild,
-  work: readonly { record: ReplayRecord; next: Cursor }[],
-  empty?: Cursor,
+  work: readonly { record: ReplayRecord; next: ReplayCursor }[],
+  empty?: ReplayCursor,
 ) {
   if (work.length > replayStepRecords)
     throw new RangeError('Oversized replay step');
@@ -515,6 +541,7 @@ export function reclaimAbandonedReplay(
 ) {
   const current = activeReplayBuild(tx.db, build.viewer);
   if (current?.id !== build.id || current.phase !== 'abandon') return false;
+  if (reclaimWorkspace(tx, build.viewer, build.id)) return true;
   for (const table of versioned) {
     const removed = tx.db.run(sql`DELETE FROM ${table} WHERE rowid IN (
       SELECT rowid FROM ${table} WHERE viewer = ${build.viewer} AND from_generation = ${build.id}
@@ -547,6 +574,17 @@ export function reclaimAbandonedReplay(
   return false;
 }
 
+function reclaimWorkspace(
+  tx: DatabaseTransaction,
+  viewer: string,
+  build: number,
+) {
+  return !!tx.db.run(sql`DELETE FROM ${workspace} WHERE rowid IN (
+    SELECT rowid FROM ${workspace} WHERE viewer = ${viewer} AND build <= ${build}
+    LIMIT ${replayStepRecords}
+  )`).changes;
+}
+
 /** SQLite snapshot readers retain the old pages until their transaction
  * ends. A running build only reads its serving base, never earlier intervals. */
 export function reclaimOldReplayIntervals(
@@ -555,6 +593,7 @@ export function reclaimOldReplayIntervals(
 ) {
   const head = viewerHead(tx.db, viewer);
   if (!head?.serving) return false;
+  if (reclaimWorkspace(tx, viewer, head.serving)) return true;
   for (const table of versioned) {
     if (
       tx.db.run(sql`DELETE FROM ${table} WHERE rowid IN (

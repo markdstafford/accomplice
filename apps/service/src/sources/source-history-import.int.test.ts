@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { dirname } from 'node:path';
 import { ApplicationDatabase } from '@accomplice/store';
+import { prepareReplaySnapshot } from '@accomplice/conversations';
+import {
+  initialHealth,
+  registerSourceChanges,
+  writeSlackConnection,
+  writeSourceHealth,
+} from '@accomplice/sources';
 import { sql } from 'drizzle-orm';
 import { expect, test, vi } from 'vitest';
 import { acquireLocks, LockContended } from '../lock.js';
@@ -89,6 +96,259 @@ test('SIGTERM preserves an emitted worker operation-part cursor inside a large l
     await restarted.stop();
   }
 });
+
+test.each(['suffix', 'eligibility-prefix'] as const)(
+  'SIGTERM resumes emitted %s replay inside a committed operation against the legacy oracle',
+  async (phase) => {
+    const f = await fixture(true);
+    const sourceId = 'fixture-replay-source';
+    const viewer = 'U1';
+    const cutoff = 7;
+    const eligibility = phase === 'eligibility-prefix';
+    const seed = new ApplicationDatabase(f.filename);
+    const reference = (place: string) => JSON.stringify([sourceId, place]);
+    const draft = (placeId: string, index: number) => ({
+      id: placeId + '-' + index,
+      sourceId,
+      placeId,
+      identifier: placeId + '-' + index,
+      timestamp: index + 1 + '.000000',
+      parentId: null,
+      part: null,
+      deletion: 'none',
+      version: 1,
+    });
+    const messages = ['open', 'revoked'].flatMap((place) =>
+      Array.from({ length: 150 }, (_, i) => draft(place, i)),
+    );
+    const append = (sequence: number, kind: string, delta: object) => {
+      seed.transaction((tx) =>
+        tx.db.run(sql`INSERT INTO conversation_history
+      (sequence,id,log_position,time,kind,reason,affected,support,delta)
+      VALUES (${sequence},${'fixture-operation-' + sequence},${500_000 + sequence},${sequence},
+        ${kind},'fixture','[]','[]',${JSON.stringify(delta)})`),
+      );
+    };
+    let oracle;
+    try {
+      registerSourceChanges(seed);
+      seed.transaction((tx) => {
+        writeSlackConnection(
+          tx,
+          sourceId,
+          {
+            workspaceId: 'T1',
+            workspaceName: 'Fixture',
+            workspaceDomain: 'fixture',
+            slackUserId: viewer,
+            slackUserDisplayName: null,
+            appId: 'A1',
+            grantedScopes: [],
+          },
+          1,
+          false,
+        );
+        writeSourceHealth(tx, sourceId, initialHealth(1), 1);
+        tx.db.run(sql`INSERT INTO conversation_maintenance
+        (key,revision,seed_started,seed_finished,cursor_source,cursor_place,complete,seeded)
+        VALUES ('slack',0,1,1,'','',1,1)`);
+        for (const place of ['open', 'revoked'])
+          tx.db
+            .run(sql`INSERT INTO source_place_access (source_id,place,viewer,visible,source_version)
+          VALUES (${sourceId},${place},${viewer},${Number(place === 'open')},'{"kind":"snapshot","sequence":1}')`);
+      });
+      append(1, 'visibility', {
+        access: ['open', 'revoked'].map((place) => ({
+          key: reference(place),
+          viewer,
+          visible: true,
+        })),
+      });
+      append(2, 'placement', { facts: messages });
+      append(3, 'merge', {
+        opened: [
+          {
+            id: 'fixture-edge',
+            left: ['open-0'],
+            right: ['revoked-0'],
+            proof: [
+              [{ materialRef: 'source-message:open-0', observedVersion: 1 }],
+            ],
+          },
+        ],
+      });
+      append(4, 'split', { closed: ['fixture-edge'] });
+      append(5, 'visibility', {
+        access: [{ key: reference('revoked'), viewer, visible: false }],
+      });
+      append(6, 'visibility', {
+        access: [{ key: reference('revoked'), viewer, visible: true }],
+      });
+      append(7, 'visibility', {
+        access: [{ key: reference('revoked'), viewer, visible: false }],
+      });
+      const position = eligibility
+        ? sql`OLD.phase='historical-prefix' AND OLD.historical_cutoff=5`
+        : sql`OLD.phase='scan' AND OLD.operation=2`;
+      // After the first page of the selected placement, the next writer turn
+      // rolls back. The process owns the only writer until it releases its lock.
+      seed.transaction((tx) =>
+        tx.db.run(sql`CREATE TRIGGER hold_eligibility_step
+      BEFORE UPDATE ON conversation_replay_build
+      WHEN ${position}
+        AND json_extract(nullif(OLD.after,''),'$.offset')>0 AND NEW.phase<>'abandon'
+      BEGIN SELECT RAISE(ABORT, 'fixture holds committed eligibility placement'); END`),
+      );
+      oracle = seed.read((db) =>
+        prepareReplaySnapshot(db, {
+          viewer,
+          sourceId,
+          base: 0,
+          authority: 0,
+          through: cutoff,
+          notify: true,
+        }),
+      );
+    } finally {
+      seed.close();
+    }
+    expect(oracle?.projection?.position).toBe(cutoff);
+    expect(oracle?.rows).toHaveLength(150);
+    expect(oracle?.freezes?.map(({ position }) => position)).toEqual(
+      expect.arrayContaining([5, 7]),
+    );
+    const child = await launchHistory(f);
+    const pending = () =>
+      query<{
+        id: number;
+        completed: number;
+        historicalCutoff: number;
+        cursor: string;
+      }>(
+        f.filename,
+        `SELECT id,completed,historical_cutoff AS historicalCutoff,after AS cursor
+       FROM conversation_replay_build WHERE json_extract(nullif(after,''),'$.offset')>0 AND ${
+         eligibility
+           ? "phase='historical-prefix' AND historical_cutoff=5"
+           : "phase='scan' AND operation=2"
+       }`,
+      )[0];
+    const saved = await waitFor(
+      pending,
+      fixtureState('the historical placement subcursor'),
+    );
+    expect(saved).toMatchObject({
+      completed: eligibility ? 4 : 1,
+      historicalCutoff: eligibility ? 5 : null,
+    });
+    const cursor = JSON.parse(saved.cursor);
+    expect(cursor).toMatchObject({
+      through: eligibility ? 1 : 0,
+      offset: expect.any(Number),
+    });
+    const identity = 'no-receipt-while-bootstrap-is-private';
+    const item = 'r-' + oracle!.rows[0]!.id;
+    const action = await child.request(
+      '/v1/items/' + item + '/done',
+      'POST',
+      {
+        scopeVersion: 'x'.repeat(43),
+      },
+      identity,
+    );
+    expect(action).toMatchObject({
+      status: 409,
+      body: { error: { code: 'attention_scope_changed' } },
+    });
+    expect(
+      query(
+        f.filename,
+        'SELECT identity FROM action_requests WHERE identity=?',
+        identity,
+      ),
+    ).toEqual([]);
+    const started = performance.now();
+    const done = child.stop('SIGTERM');
+    await waitFor(() => done.then(() => true), {
+      description: 'SIGTERM to release the data lock',
+      deadlineMs: 5_000,
+      intervalMs: 10,
+    });
+    const directory = dirname(f.filename);
+    acquireLocks(directory, directory)();
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(pending()).toEqual(saved);
+    const edit = new ApplicationDatabase(f.filename);
+    try {
+      edit.transaction((tx) =>
+        tx.db.run(sql`DROP TRIGGER hold_eligibility_step`),
+      );
+    } finally {
+      edit.close();
+    }
+    const restarted = await launchHistory(f);
+    try {
+      await waitFor(
+        () =>
+          query(
+            f.filename,
+            'SELECT serving FROM conversation_viewer_head WHERE serving=? AND position=? AND action_position=?',
+            saved.id,
+            cutoff,
+            cutoff,
+          )[0],
+        fixtureState('the same eligibility build promotes and drains'),
+      );
+      const ordered = <T>(parts: T[]) =>
+        parts.sort((a, b) =>
+          JSON.stringify(a).localeCompare(JSON.stringify(b)),
+        );
+      const members = query<{
+        address: string;
+        messageId: string;
+        ordinal: number;
+        origin: string | null;
+      }>(
+        f.filename,
+        'SELECT address,message_id AS messageId,ordinal,merge_origin AS origin FROM conversation_serving_members',
+      );
+      expect(ordered(members)).toEqual(
+        ordered(
+          oracle!.rows.flatMap((row) =>
+            row.members.map((messageId, ordinal) => ({
+              address: row.id,
+              messageId,
+              ordinal,
+              origin: row.mergeOrigins?.[messageId] ?? null,
+            })),
+          ),
+        ),
+      );
+      const retired = query<{
+        address: string;
+        position: number;
+        messageId: string;
+      }>(
+        f.filename,
+        'SELECT address,position,message_id AS messageId FROM conversation_serving_retired_members',
+      );
+      expect(ordered(retired)).toEqual(
+        ordered(
+          oracle!.freezes!.flatMap(({ position, row }) =>
+            row.members.map((messageId) => ({
+              address: row.id,
+              position,
+              messageId,
+            })),
+          ),
+        ),
+      );
+    } finally {
+      await restarted.stop();
+    }
+  },
+  30_000,
+);
 
 test('emitted service imports the 12-place workspace newest first, resumes the exact held page, and retrieves originals', async () => {
   const f = await fixture(true, { unmigrated: true });

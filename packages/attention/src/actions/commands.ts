@@ -77,7 +77,15 @@ export class AttentionActions {
     },
   ) {}
 
-  execute(tx: DatabaseTransaction, command: AttentionCommand): Result {
+  execute(
+    tx: DatabaseTransaction,
+    command: AttentionCommand,
+    pendingScope?: (
+      tx: DatabaseTransaction,
+      binding: ConversationBinding,
+      target: ActionScopeTarget,
+    ) => boolean,
+  ): Result {
     const fail = (code: Rejection): Result => {
       if (
         code === 'attention_scope_changed' ||
@@ -88,6 +96,12 @@ export class AttentionActions {
     };
     const binding = currentConversationBinding(tx.db);
     if (!binding) return fail('not_found');
+    const unavailable = (target: ActionScopeTarget): Result | undefined => {
+      if (this.port.prepare(tx, binding.viewer, target)) return;
+      if (pendingScope?.(tx, binding, target))
+        return { ok: false, code: 'attention_scope_changed' };
+      return fail('attention_scope_changed');
+    };
     const scopeFor = (id: string) =>
       captureScope(tx, this.properties, binding, id);
     const { route, body } = command;
@@ -118,13 +132,11 @@ export class AttentionActions {
         if (status === 'active') footprint.push(messageId);
       }
       if (!addresses.size) return fail('not_found');
-      if (
-        !this.port.prepare(tx, binding.viewer, {
-          addresses: [...addresses].map((itemId) => itemId.slice(2)),
-          messages: members.map(({ messageId }) => messageId),
-        })
-      )
-        return fail('attention_scope_changed');
+      const waiting = unavailable({
+        addresses: [...addresses].map((itemId) => itemId.slice(2)),
+        messages: members.map(({ messageId }) => messageId),
+      });
+      if (waiting) return waiting;
       if (stale) return fail('attention_undo_conflict');
       scopes = [];
       for (const itemId of [...addresses].sort()) {
@@ -141,12 +153,8 @@ export class AttentionActions {
         scopes.push(scope);
       }
     } else {
-      if (
-        !this.port.prepare(tx, binding.viewer, {
-          addresses: [command.params.id.slice(2)],
-        })
-      )
-        return fail('attention_scope_changed');
+      const waiting = unavailable({ addresses: [command.params.id.slice(2)] });
+      if (waiting) return waiting;
       const scope = scopeFor(command.params.id);
       if (!scope) return fail('not_found');
       if (scopeVersion(tx.db, binding, scope) !== command.body.scopeVersion)

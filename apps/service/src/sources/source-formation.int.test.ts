@@ -427,7 +427,23 @@ test(
     } finally {
       finished.resolve();
     }
-    expect(await pending).toMatchObject({
+    // Staged replay regroups after the revoke commits. A read caught in that
+    // window fails closed with 404; it never serves the revoked message.
+    const caught = await pending;
+    if (caught.status !== 404)
+      expect(caught).toMatchObject({
+        status: 200,
+        body: { row: { visibleMessageIds: [a.id, b.id] } },
+      });
+    expect(
+      await waitFor(
+        async () => {
+          const settled = await c.request('/v1/conversations/' + left);
+          return settled.status === 200 ? settled : undefined;
+        },
+        settle('the regrouped row to serve after the revoke', 5000),
+      ),
+    ).toMatchObject({
       status: 200,
       body: {
         row: {

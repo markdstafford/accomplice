@@ -365,7 +365,7 @@ export class Membership {
     while (result.length < limit) {
       const rows = tx.db.all<{
         address: string;
-      }>(sql`SELECT address FROM conversation_projected_rows
+      }>(sql`SELECT address FROM conversation_serving_rows
         WHERE viewer = ${live.viewer} AND address > ${cursor} ORDER BY address LIMIT 64`);
       if (!rows.length) break;
       for (const { address } of rows) {

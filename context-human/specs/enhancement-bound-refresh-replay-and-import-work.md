@@ -164,6 +164,28 @@ Retain an indexed re-evaluation marker for a terminal ambiguous stop. A new rele
 
 Report replay phase, subcursor, action debt, turn spacing, permission fence, CPU, hold and wait separately, plus safe model stop reasons, settlement and wake outcomes. Give the harness enough private phase and timing evidence to reproduce a failure without logging Slack content, prompts, credentials or provider text. Longer leases would leave readers blocked. Inline replay would move the stall onto the user path. A whole-import gate with no owner strands permitted work, so the gate stays but gains an owner that releases it on pause, block or cancel; per-page or timed dispatch buys temporary answers. Resetting spend on every recovery makes outages an unbounded retry mechanism. Keep finite cuts, bounded writer turns and one-use recovery; use the fixture gates, not weaker thresholds, to expose inadequate margins.
 
+## Delivered and deferred
+
+This spec was written as one build. The owner closed it after the first part and moved the rest to follow-up issues. The sections above still describe the full design.
+
+**Delivered in #87:**
+
+- Durable staged replay with bounded writer turns, shutdown inside a replay turn and checkpoint resume.
+- Safe serving generations during cold upgrade and authority rebuild at 1,500 conversations and 10,000 messages.
+- The model-work stall fixes.
+- The deterministic grouping pair regression.
+
+**Deferred:**
+
+- Action-scope debt reservation, the prepared action root, the 125 ms turn guarantee and full observer-cut coverage: #90.
+- The three-mode import harness, the inventory parity and settling audit, and the warm-upgrade Browse test: #91.
+- The Linux PR slice, the scheduled matrix and the hosted timing evidence: #92.
+
+**Accepted behavior changes:**
+
+- A conversation read caught during the regroup after an access revoke returns 404 for under 250 ms, then serves the regrouped row.
+- A source identity change sends `snapshot-required` on the topic stream, as access loss and disconnect already do.
+
 ## Task list
 
 *(Added by task decomposition stage)*

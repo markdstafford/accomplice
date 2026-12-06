@@ -161,12 +161,15 @@ test('emitted detail uses broker evidence, a durable timer, and finished-outcome
     parent: draft,
   });
   const [bugId] = await w.send({ messages: [bug] });
-  expect(
+  // Staged replay records the grouping after send returns.
+  await w.wait('late bug grouped after the outcome', () =>
     w.rows(
       'SELECT message_id FROM conversation_grouping_after_outcome WHERE message_id=?',
       bugId,
-    ),
-  ).toHaveLength(1);
+    ).length === 1
+      ? true
+      : undefined,
+  );
   await w.wait(
     'grouping published the related bug row',
     () => w.component(root!) !== w.component(bugId!) || undefined,

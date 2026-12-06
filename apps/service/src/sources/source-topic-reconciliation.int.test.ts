@@ -312,13 +312,15 @@ test.each(['access issue', 'disconnect', 'identity change'] as const)(
       'topic.membership.removed',
     ]);
     const events = w.topicEvents(checkpoint);
+    // Every source-level withdrawal requires a new snapshot; none can
+    // authorize replay over the old explanations.
+    expect(events).toEqual([
+      expect.objectContaining({
+        type: 'snapshot-required',
+        reason: 'not-replayable',
+      }),
+    ]);
     if (mode === 'identity change') {
-      expect(events).toContainEqual({
-        type: 'withdrawn',
-        position: changes[1]!.position,
-        early: false,
-        itemRefs: [{ kind: 'topic', id: topic.id }],
-      });
       // The same change withdraws this row's attention judgment. That entry
       // must not carry the global resnapshot flag, or no view could replay
       // across it.
@@ -328,15 +330,6 @@ test.each(['access issue', 'disconnect', 'identity change'] as const)(
           checkpoint.position,
         ),
       ).toEqual([{ withdrawal: 1, resnapshot: 0 }]);
-    } else {
-      // The wider source withdrawal can require a new snapshot; it cannot
-      // authorize replay over the old explanations.
-      expect(events).toEqual([
-        expect.objectContaining({
-          type: 'snapshot-required',
-          reason: 'not-replayable',
-        }),
-      ]);
     }
     const resumed = await w.restart();
     expect(

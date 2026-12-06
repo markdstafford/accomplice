@@ -135,11 +135,13 @@ test('emitted asks check own replies at placement, recognize an edit, and restor
     });
     const stored = performance.now();
     await w.send({ messages: [w.edit(acknowledgment, patch)] });
-    expect(await read()).toMatchObject({
-      state: 'set',
-      value: [first],
-      checking: true,
-    });
+    // Staged replay starts the check after send returns.
+    expect(
+      await w.wait('edited reply starts a check', async () => {
+        const result = await read();
+        return result.checking ? result : undefined;
+      }),
+    ).toMatchObject({ state: 'set', value: [first], checking: true });
     expect(performance.now() - stored).toBeLessThan(1000);
     await w.wait(
       'edited reply is at the provider barrier',

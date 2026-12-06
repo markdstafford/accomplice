@@ -1,4 +1,4 @@
-import { conversationProjectedMembers as members } from '@accomplice/conversations';
+import { conversationServingMembers as members } from '@accomplice/conversations';
 import {
   sourceActivities as activity,
   sourceEvidence as evidence,

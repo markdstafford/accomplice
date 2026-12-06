@@ -24,16 +24,18 @@ import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import { sourceMaterial } from '../generated/recipe.js';
 import { captureProof, messageRef } from '../identity/proof.js';
 import {
-  conversationAddressMembers as retiredMembers,
-  conversationAddresses as retired,
   conversationHistory,
   conversationHistoryMembers,
   conversationLiveReplies as liveReplies,
   conversationMembership,
-  conversationProjectedMembers as members,
-  conversationProjectedRows as rows,
   conversationScopeMarks as scopeMarks,
 } from '../schema/conversations.js';
+import {
+  conversationServingMembers as members,
+  conversationServingRows as rows,
+  conversationServingRetirements as retired,
+  conversationServingRetiredMembers as retiredMembers,
+} from '../schema/replay.js';
 import { rowItemId, rowMaterial } from './properties.js';
 import { uncertifiedScope } from '../identity/storage.js';
 import { refreshCut } from './cuts.js';

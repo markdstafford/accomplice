@@ -12,6 +12,7 @@ import {
 import type { Delta } from './facts.js';
 import {
   readConvertedDeltas,
+  readOperationPartPage,
   registerOperationConversion,
   restoreDelta,
   scanDelta,
@@ -127,6 +128,9 @@ test('commits the conversion subcursor, resumes a large operation and publishes 
     expect(
       db.read((snapshot) => readConvertedDeltas(snapshot, 0, 1)),
     ).toBeUndefined();
+    expect(
+      db.read((snapshot) => readOperationPartPage(snapshot, 0, 1)),
+    ).toEqual({ kind: 'converting', sequence: 1 });
     const before = db.read((snapshot) =>
       snapshot.select().from(conversationOperationParts).all(),
     );
@@ -139,6 +143,20 @@ test('commits the conversion subcursor, resumes a large operation and publishes 
     const result = db.read((snapshot) => readConvertedDeltas(snapshot, 0, 1));
     expect(restoreDelta(result!.get(1)!)).toEqual(delta);
     expect(result!.get(1)!.slice(0, before.length)).toEqual(before);
+    const paged = db.read((snapshot) => {
+      let cursor: { sequence: number; offset: number } | undefined;
+      const all = [];
+      for (;;) {
+        const page = readOperationPartPage(snapshot, 0, 1, cursor);
+        if (page.kind !== 'page')
+          throw new Error('Missing converted operation');
+        expect(page.records.length).toBeLessThanOrEqual(100);
+        all.push(...page.records);
+        if (page.done) return all;
+        cursor = { sequence: 1, offset: page.records.at(-1)!.offset };
+      }
+    });
+    expect(paged).toEqual(result!.get(1));
     expect(
       db.read((snapshot) =>
         snapshot.select().from(conversationOperationConversion).get(),

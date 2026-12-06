@@ -1,7 +1,7 @@
 import type { MissingReason } from './disposition.js';
 import { createHash } from 'node:crypto';
 import { and, eq } from 'drizzle-orm';
-import { conversationProjectedMembers as members } from '@accomplice/conversations';
+import { conversationServingMembers as members } from '@accomplice/conversations';
 import type { Properties } from '@accomplice/properties';
 import {
   evidenceMaterial,

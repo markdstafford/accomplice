@@ -1,5 +1,5 @@
 import { and, eq, inArray, sql } from 'drizzle-orm';
-import { conversationProjectedMembers as members } from '@accomplice/conversations';
+import { conversationServingMembers as members } from '@accomplice/conversations';
 import {
   evidenceMaterial,
   placeMaterial,

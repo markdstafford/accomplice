@@ -421,8 +421,15 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `visibility/operation-parts.ts` converts immutable JSON deltas from bounded byte
   slices into facts, edge anchors, witnesses and cohorts. It stores the last complete
   sequence and an in-operation scan cursor and resumes from it after a restart.
-  Refresh can read the converted historical prefix, but still feeds the legacy reducer
-  and writes a whole checkpoint; the converted index is not a serving generation.
+  Migration 0036 and `schema/replay.ts` add viewer heads, fixed-target builds, version
+  intervals and serving views. `visibility/replay-store.ts` registers the installed
+  generation zero, commits paged draft records and fences promotion and reclamation.
+  `replay-state.ts` pages and encodes historic basis records; `staged-plan.ts` translates
+  reducer output into draft writes and identifier-only transitions. The versioned
+  publisher is exercised against the legacy oracle but is not wired to refresh yet.
+  `apps/service/src/replay-planner{,-worker}.ts` prepare refresh and live-reply plans
+  on separate read-only threads. Production still uses the legacy publisher after
+  planning; a bounded operation-part reader is available for the staged reducer.
   `visibility/properties.ts` owns the five rule projections and their dependency index.
   `links/` admits direct citations and maintains proof on source changes. The package's
   `schema/` exports tables to the store migration glob. Migration 0013 adds formation;

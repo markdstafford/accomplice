@@ -13,7 +13,7 @@ import {
 } from '@accomplice/properties';
 import type { DatabaseTransaction } from '@accomplice/store';
 import { captureProof, messageRef } from '../identity/proof.js';
-import { conversationProjectedMembers } from '../schema/conversations.js';
+import { conversationServingMembers as conversationProjectedMembers } from '../schema/replay.js';
 import {
   rowItemId,
   rowMaterial,

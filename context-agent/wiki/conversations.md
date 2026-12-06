@@ -37,6 +37,8 @@ samples; it does not erase saved addresses.
 
 To reset a current projection, clear `conversation_projection_generation`,
 `conversation_projected_rows`, and `conversation_projected_members` together.
+Those tables are generation zero. Clear its `conversation_viewer_head` too;
+do not use this reset with an active build or a positive serving generation.
 Do not clear `conversation_replay`, `conversation_addresses`, or
 `conversation_address_members`. A current exact address takes precedence
 over any retirement entry. A scope is an immutable action-time set of IDs;
@@ -78,6 +80,24 @@ normalizer reads byte slices since byte offsets stay stable across Unicode, and
 commits parts, the cursor, and any continuation together. History can contain a
 partially normalized operation; consumers only read through the completed marker.
 Intake can apply a short suffix but defers historical eligibility repair to refresh.
+
+Migration 0036 leaves installed rows in place. The refresh owner registers a warm
+generation zero by comparing the current permission digest and marker, without
+opening the legacy basis. Serving views resolve each natural key against the
+head's immutable generation interval (including tombstones), not a chain of
+parents. Binding and stored place/proof changes advance a separate authority
+revision. A cold draft hides the unavailable base; ordinary append never changes
+the pinned target. Abandonment must remove draft records and reopen their prior
+intervals before a replacement can start. A SQLite reader already in a snapshot
+continues to see its old pages during reclamation.
+
+The storage adapter preserves historical ordered membership and merge origins as
+separate records, including large edge anchor and proof arrays. Positive-generation
+basis reads use a `(kind,key)` cursor. The application prepares legacy plans off
+its writer thread, using separate refresh and live-reply readers and rechecking
+the committed base and authority before publishing. The positive-generation
+storage path is currently tested against the oracle; actual refresh still writes
+the legacy checkpoint and does not yet have the full durable reducer/drain.
 
 ## Read contract
 

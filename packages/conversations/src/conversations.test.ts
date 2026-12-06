@@ -58,7 +58,24 @@ import {
   groupingJudgments,
   groupingParts,
 } from './schema/grouping.js';
-import { project } from './visibility/replay.js';
+import {
+  prepareReplay,
+  project,
+  projectionLedgerHead,
+} from './visibility/replay.js';
+import {
+  conversationServingMembers,
+  conversationServingRetiredMembers,
+  conversationViewerHead,
+} from './schema/replay.js';
+import { stageReplayRecords } from './visibility/staged-plan.js';
+import {
+  activeReplayBuild,
+  beginReplayBuild,
+  commitReplayPage,
+  promoteReplayBuild,
+  viewerHead,
+} from './visibility/replay-store.js';
 import type { AuthorLookup } from './visibility/properties.js';
 import type { GeneratedOptions } from './generated/jobs.js';
 import { shortTask, summaryTask } from './generated/definitions.js';
@@ -1032,6 +1049,109 @@ test('continuous Slack gate renewals do not grow history, jobs, or the change lo
     monotonic.mockRestore();
     clock.mockRestore();
   }
+});
+
+test('versioned replay storage matches the legacy oracle through merge, split and revocation', () => {
+  const f = fixture();
+  f.channel('PUBLIC');
+  f.channel('PRIVATE', 'private-channel');
+  const a = f.write(message('PUBLIC', '1.000000'));
+  const b = f.write(message('PRIVATE', '2.000000'));
+  const privateAddress = f.address(b);
+  const ai = f.conversation(a),
+    bi = f.conversation(b);
+  const binding = { viewer, sourceId: 'test-source' };
+  function wave() {
+    // Pin the old generation-zero tables for the oracle inside an isolated
+    // transaction. Production readers never use this override.
+    const oracle = f.db.transaction((tx) => {
+      const head = viewerHead(tx.db, viewer)!;
+      const key = eq(conversationViewerHead.viewer, viewer);
+      tx.db
+        .update(conversationViewerHead)
+        .set({ serving: 0, retainsLegacy: true })
+        .where(key)
+        .run();
+      const expected = prepareReplay(tx.db, viewer);
+      tx.db.update(conversationViewerHead).set(head).where(key).run();
+      return expected;
+    });
+    const before = f.db.read((db) =>
+      db.select().from(conversationServingMembers).all(),
+    );
+    const build = f.db.transaction((tx) =>
+      beginReplayBuild(tx, binding, projectionLedgerHead(tx.db)),
+    )!;
+    const records = f.db.read((db) => [
+      ...stageReplayRecords(
+        db,
+        prepareReplay(db, viewer, undefined, build.target, true),
+      ),
+    ]);
+    let consumed = 0;
+    while (consumed < records.length) {
+      consumed += f.db.transaction((tx) => {
+        const current = activeReplayBuild(tx.db, viewer)!;
+        const batch = records
+          .slice(consumed, consumed + 30)
+          .map((record, index) => {
+            const count = consumed + index + 1;
+            const last = count === records.length;
+            return {
+              record,
+              next: {
+                phase: last ? ('ready' as const) : ('stage' as const),
+                completed: last ? build.target : build.completed,
+                operation: last ? null : build.target,
+                historicalCutoff: null,
+                substep: 'oracle-test',
+                after: String(count),
+              },
+            };
+          });
+        return commitReplayPage(tx, current, batch);
+      });
+      expect(
+        f.db.read((db) => db.select().from(conversationServingMembers).all()),
+      ).toEqual(before);
+    }
+    expect(
+      f.db.transaction((tx) =>
+        promoteReplayBuild(tx, activeReplayBuild(tx.db, viewer)!),
+      ),
+    ).toBe(true);
+    const actual = f.db.read((db) => prepareReplay(db, viewer));
+    const sorted = <T extends { id: string }>(rows: T[]) =>
+      [...rows].sort((a, b) => a.id.localeCompare(b.id));
+    expect(sorted(actual.rows)).toEqual(sorted(oracle.rows));
+    const saved = f.db.read((db) =>
+      db.select().from(conversationServingRetiredMembers).all(),
+    );
+    for (const { row, position } of oracle.freezes ?? [])
+      expect(
+        saved
+          .filter(
+            (entry) => entry.address === row.id && entry.position === position,
+          )
+          .map(({ messageId }) => messageId)
+          .sort(),
+      ).toEqual([...row.members].sort());
+  }
+  const joined = f.conversations.merge(
+    [ai, bi],
+    [{ left: ai, right: bi, bundles: f.proof(a) }],
+  );
+  wave();
+  f.conversations.split(joined, [b], f.proof(a));
+  wave();
+  f.access('PRIVATE', false, 2);
+  const visible = f.db.read((db) =>
+    currentConversationViewLookups(db, currentConversationBinding(db)!).visible(
+      privateAddress,
+    ),
+  );
+  expect(visible).toBe(false);
+  wave();
 });
 
 test('a restarted writer advances both projections from the durable replay basis', () => {

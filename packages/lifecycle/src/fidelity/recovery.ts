@@ -1,6 +1,6 @@
 import { and, eq, or } from 'drizzle-orm';
 import { z } from 'zod';
-import { conversationProjectedMembers as members } from '@accomplice/conversations';
+import { conversationServingMembers as members } from '@accomplice/conversations';
 import { blocked, type Jobs } from '@accomplice/jobs';
 import {
   evidenceMaterial,

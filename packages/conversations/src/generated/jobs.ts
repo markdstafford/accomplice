@@ -28,10 +28,11 @@ import {
   type Properties,
   type PublishedValue,
 } from '@accomplice/properties';
+import {} from '../schema/conversations.js';
 import {
-  conversationProjectedMembers as members,
-  conversationProjectedRows as rows,
-} from '../schema/conversations.js';
+  conversationServingMembers as members,
+  conversationServingRows as rows,
+} from '../schema/replay.js';
 import { generatedTuning } from '../tuning.js';
 import {
   rowItemId,

@@ -1,8 +1,8 @@
 import { and, eq, gt } from 'drizzle-orm';
 import { z } from 'zod';
 import {
-  conversationProjectedMembers as members,
-  conversationProjectedRows as rows,
+  conversationServingMembers as members,
+  conversationServingRows as rows,
   conversationProjectionHold,
   rowItemId,
   rowMaterial,

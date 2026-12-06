@@ -67,8 +67,11 @@ import {
 } from './visibility/properties.js';
 import {
   destinations,
+  captureRetainedGeneration,
   commitReplay,
   prepareReplay,
+  prepareReplaySnapshot,
+  preparedBaseCurrent,
   project,
   projectSuffix,
   projectionLedgerHead,
@@ -77,9 +80,18 @@ import {
   actionPosition,
   type Row,
   type ProjectionChanges,
+  type ReplayPlanner,
+  type ReplayPreparation,
   type VisibleRowTransfer,
   type VisibleGrowth,
 } from './visibility/replay.js';
+import {
+  invalidateReplayAuthority,
+  replayAuthority,
+  readLegacyMarker,
+  registerRetainedGeneration,
+  viewerHead,
+} from './visibility/replay-store.js';
 import { GeneratedJobs, type GeneratedOptions } from './generated/jobs.js';
 import {
   registerOperationConversion,
@@ -138,13 +150,6 @@ const replyObligation = {
   payload: {},
 };
 const replySeed = 'conversation-live-reply-seed';
-type ReplayCapture = {
-  sourceId: string;
-  viewer: string;
-  base: number;
-  head: number;
-  plan: ReturnType<typeof prepareReplay>;
-};
 const models = 'conversations.model-drain';
 const modelObligation = {
   type: models,
@@ -277,6 +282,7 @@ export class Conversations {
     private now = Date.now,
     grouping?: { judge: GroupingJudge; vectors?: GroupingVectors },
     generated?: GeneratedOptions,
+    private replayPlanner?: ReplayPlanner,
   ) {
     for (const kind of conversationEvents) db.changeLog.registerKind(kind, {});
     registerOperationConversion(jobs);
@@ -333,7 +339,7 @@ export class Conversations {
           ? { debounceMs: 0, maxWaitMs: 0 }
           : { debounceMs: 250, maxWaitMs: 2_000 };
       },
-      handler: (ctx) => {
+      handler: async (ctx) => {
         const state = ctx.read((db) => {
           const binding = currentConversationBinding(db);
           if (!binding || !this.#maintenance.state(db)?.seeded) return;
@@ -346,6 +352,23 @@ export class Conversations {
           };
         });
         if (!state) return;
+        const retained = ctx.read((db) =>
+          captureRetainedGeneration(
+            db,
+            state.binding.viewer,
+            state.binding.sourceId,
+          ),
+        );
+        if (retained) {
+          ctx.commitIfCurrent(guards, (tx) => {
+            if (
+              registerRetainedGeneration(tx, state.binding, retained) &&
+              (state.cut || retained.position < projectionLedgerHead(tx.db))
+            )
+              return continueWith({});
+          });
+          return;
+        }
         if (state.deadline > this.now()) return defer(state.deadline);
         if (state.cut?.target == null) {
           // Persist the immutable upper bound before computing a projection.
@@ -379,17 +402,22 @@ export class Conversations {
         }
         ctx.signal.throwIfAborted();
         const target = state.cut.target;
-        const prepared = ctx.read((db) => this.#captureReplay(db, target));
+        const request = ctx.read((db) => this.#captureReplay(db, target));
+        if (!request) return;
+        const plan = this.replayPlanner
+          ? await this.replayPlanner(request, 'refresh', ctx.signal)
+          : ctx.read((db) => prepareReplaySnapshot(db, request));
         ctx.signal.throwIfAborted();
-        if (!prepared) return;
+        if (!plan || !ctx.read((db) => preparedBaseCurrent(db, request)))
+          return defer(this.now());
         ctx.commitIfCurrent(
           {
             ...guards,
             notSuperseded: (db) =>
               refreshCut(db, state.binding)?.target === target &&
-              this.#replayCurrent(db, prepared),
+              preparedBaseCurrent(db, request),
           },
-          (tx) => this.#refresh(tx, prepared.plan),
+          (tx) => this.#refresh(tx, plan),
         );
       },
     });
@@ -401,11 +429,11 @@ export class Conversations {
       onLeaseExpired: 'reclaim',
       debounceMs: 0,
       maxWaitMs: 0,
-      handler: (ctx) => {
+      handler: async (ctx) => {
         if (!ctx.read((db) => this.#maintenance.state(db)?.seeded))
           return blocked(replySeed);
         ctx.signal.throwIfAborted();
-        const prepared = ctx.read((db) => {
+        const request = ctx.read((db) => {
           const pending = nextOwnReply(db);
           const binding = currentConversationBinding(db);
           if (
@@ -416,14 +444,23 @@ export class Conversations {
           )
             return this.#captureReplay(db, pending.sequence);
         });
+        const plan =
+          request &&
+          (this.replayPlanner
+            ? await this.replayPlanner(request, 'reply', ctx.signal)
+            : ctx.read((db) => prepareReplaySnapshot(db, request)));
         ctx.signal.throwIfAborted();
+        if (
+          request &&
+          (!plan || !ctx.read((db) => preparedBaseCurrent(db, request!)))
+        )
+          return defer(this.now());
         ctx.commitIfCurrent(
           {
             ...guards,
-            notSuperseded: (db) =>
-              !prepared || this.#replayCurrent(db, prepared),
+            notSuperseded: (db) => !request || preparedBaseCurrent(db, request),
           },
-          (tx) => this.#deliverOwnReply(tx, prepared?.plan),
+          (tx) => this.#deliverOwnReply(tx, plan),
         );
       },
     });
@@ -486,6 +523,8 @@ export class Conversations {
       binding &&
       (refreshCut(tx.db, binding) ||
         replayNeedsHydration(tx.db, binding.viewer) ||
+        (!viewerHead(tx.db, binding.viewer) &&
+          !!readLegacyMarker(tx.db, binding.viewer)) ||
         projectionPosition(tx.db, binding.viewer) < projectionLedgerHead(tx.db))
     )
       this.#schedule(tx, false, true);
@@ -499,6 +538,7 @@ export class Conversations {
 
   /** Stored source permission changed, independently of connector liveness. */
   bindingChanged(tx: DatabaseTransaction, sourceId: string): void {
+    invalidateReplayAuthority(tx, sourceId);
     this.#collect(tx)?.permissions.add(sourceId);
     const source = readSlackSource(tx.db);
     this.grouping?.accessChanged(
@@ -804,34 +844,21 @@ export class Conversations {
     } else this.jobs.enqueue(tx, refreshObligation);
   }
 
-  #captureReplay(db: ReadDatabase, through: number): ReplayCapture | undefined {
+  #captureReplay(
+    db: ReadDatabase,
+    through: number,
+  ): ReplayPreparation | undefined {
     const binding = currentConversationBinding(db);
     if (!binding) return;
     return {
       sourceId: binding.sourceId,
       viewer: binding.viewer,
       base: projectionPosition(db, binding.viewer),
-      head: projectionLedgerHead(db),
-      plan: prepareReplay(
-        db,
-        binding.viewer,
-        cutCapacity,
-        through,
-        !!this.#generated,
-        'converted',
-      ),
+      authority: replayAuthority(db, binding.sourceId),
+      through,
+      pageSize: cutCapacity,
+      notify: !!this.#generated,
     };
-  }
-
-  #replayCurrent(db: ReadDatabase, captured: ReplayCapture) {
-    const binding = currentConversationBinding(db);
-    return (
-      !!binding &&
-      binding.sourceId === captured.sourceId &&
-      binding.viewer === captured.viewer &&
-      projectionPosition(db, binding.viewer) === captured.base &&
-      projectionLedgerHead(db) === captured.head
-    );
   }
 
   #refresh(tx: DatabaseTransaction, plan: ReturnType<typeof prepareReplay>) {
@@ -970,6 +997,13 @@ export class Conversations {
   #change(tx: DatabaseTransaction, input: RecordProjectionChange): void {
     switch (input.kind) {
       case 'message': {
+        if (
+          input.change !== 'new' &&
+          (input.change !== 'edited' || input.messageInputChanged)
+        ) {
+          const source = readSlackSource(tx.db);
+          if (source) invalidateReplayAuthority(tx, source.id);
+        }
         const message = tx.db
           .select()
           .from(sourceMessages)
@@ -1040,6 +1074,10 @@ export class Conversations {
       }
       case 'account':
       case 'account-access':
+        if (input.kind === 'account-access' && !input.visible) {
+          const source = readSlackSource(tx.db);
+          if (source) invalidateReplayAuthority(tx, source.id);
+        }
         if (input.kind === 'account' && input.authorKindChanged) {
           const ref = input.authorKindChanged;
           this.#collect(tx)?.authors.set(authorKey(ref), ref);
@@ -1068,6 +1106,8 @@ export class Conversations {
             withdrawText: true,
           });
         if (!proof && !previous) break;
+        const source = readSlackSource(tx.db);
+        if (source) invalidateReplayAuthority(tx, source.id);
         recordOperation(tx, 'visibility', 'proof-revised', this.now(), [], {
           ...(proof ? { proofs: [proof] } : {}),
           ...(previous ? { removedProofs: [previous] } : {}),
@@ -1080,6 +1120,7 @@ export class Conversations {
         break;
       }
       case 'place-access': {
+        invalidateReplayAuthority(tx, input.place.sourceId);
         const key = placeKey({
           sourceId: input.place.sourceId,
           placeId: input.place.identifier,
@@ -1129,6 +1170,8 @@ export class Conversations {
     denied = false,
   ): void {
     if (!this.grouping?.hasDependencies(tx.db, ref)) return;
+    const source = readSlackSource(tx.db);
+    if (source) invalidateReplayAuthority(tx, source.id);
     this.grouping.invalidate(tx, ref, { withdrawText: true, denied });
     recordOperation(
       tx,

@@ -219,6 +219,14 @@ matched baseline/candidate timings for all four Linux shards, the five PR
 critical-path runs, and the scheduled per-mode and side-scenario timings are
 unmeasured. The +30 s slice and 600 s critical-path limits are not verified.
 
+After the build restart, migration 0036 and the isolated planner passed 63
+focused tests (62 conversation tests and the emitted planner unit test).
+The single `pnpm verify` run passed static/unit in 73.47 s, including migration
+drift. Browser (0.02 s), common integration (0.00 s), and native-mac (0.36 s)
+were blocked by this sandbox's IPv4 loopback policy; packaging (0.02 s) was
+blocked by host policy. No hosted timings were attempted. See
+[task progress](build-replay-progress.md) for what this verification does not cover.
+
 ### Measure on the owner's Mac (reviewer)
 
 Prepare four commits in a disposable checkout, with no real account data. Each revision

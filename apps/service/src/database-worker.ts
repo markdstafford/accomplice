@@ -81,6 +81,7 @@ import { activateSecret, performAction } from './actions.js';
 import { registerScratch } from './dev/scratch/actions.js';
 import { WriterGateTimeout, writerPermit } from './live/permit.js';
 import { conversationFixtureClock } from './conversation-clock.js';
+import { replayPlanner } from './replay-planner.js';
 import { composeJobs } from './jobs.js';
 import { parentPort, workerData } from 'node:worker_threads';
 import {
@@ -125,6 +126,7 @@ async function start({
   conversationFixtureClock: enableFixtureClock,
 }: DatabaseStartup): Promise<void> {
   let database: ApplicationDatabase | undefined;
+  const replay = replayPlanner(filename);
   let stage: 'registry' | 'database' | 'migration' | 'recovery' = 'registry';
   try {
     const registry = composeNamespaces(composition);
@@ -377,6 +379,7 @@ async function start({
           };
         },
       },
+      replay.prepare,
     ));
     const lifecycle = new Lifecycle(db, properties, jobs, config, records, {
       now: fixtureClock?.clock.now ?? Date.now,
@@ -997,6 +1000,7 @@ async function start({
         shutdown.abort();
         void jobs
           .stop()
+          .then(() => replay.close())
           .then(() => vectorWork.dispose())
           .then(() => {
             slackHistoryPort?.close();
@@ -1583,6 +1587,7 @@ async function start({
     send({ type: 'ready' });
   } catch {
     try {
+      await replay.close();
       slackHistoryPort?.close();
       database?.close();
     } finally {

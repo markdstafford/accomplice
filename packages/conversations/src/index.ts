@@ -39,6 +39,15 @@ export {
   conversationProjectedMembers,
   conversationMembership,
 } from './schema/conversations.js';
+export {
+  conversationServingRows,
+  conversationServingMembers,
+} from './schema/replay.js';
+export {
+  prepareReplaySnapshot,
+  type ReplayPlanner,
+  type ReplayPreparation,
+} from './visibility/replay.js';
 
 export { captureProof, captureLastKnownProof } from './identity/proof.js';
 export { componentOf } from './identity/grouping.js';

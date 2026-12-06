@@ -351,3 +351,59 @@ export function readConvertedDeltas(
   }
   return group;
 }
+
+export type OperationPartCursor = { sequence: number; offset: number };
+
+/** Read one normalized operation page, never a partial conversion or a raw
+ * delta. Keep the outer completed sequence separate from the part offset. */
+export function readOperationPartPage(
+  db: ReadDatabase,
+  completed: number,
+  target: number,
+  cursor?: OperationPartCursor,
+) {
+  const header = db
+    .select({ sequence: ledger.sequence, id: ledger.id, kind: ledger.kind })
+    .from(ledger)
+    .where(
+      and(
+        cursor
+          ? eq(ledger.sequence, cursor.sequence)
+          : gt(ledger.sequence, completed),
+        lte(ledger.sequence, target),
+      ),
+    )
+    .orderBy(asc(ledger.sequence))
+    .limit(1)
+    .get();
+  if (!header) return { kind: 'end' } as const;
+  const { sequence } = header;
+  if ((progress(db)?.completed ?? 0) < sequence)
+    return { kind: 'converting', sequence } as const;
+  const batch = db
+    .select()
+    .from(parts)
+    .where(
+      and(
+        eq(parts.sequence, sequence),
+        cursor && gt(parts.offset, cursor.offset),
+      ),
+    )
+    .orderBy(asc(parts.offset))
+    .limit(maxStepRecords)
+    .all();
+  const done =
+    batch.length < maxStepRecords ||
+    !db
+      .select({ offset: parts.offset })
+      .from(parts)
+      .where(
+        and(
+          eq(parts.sequence, sequence),
+          gt(parts.offset, batch.at(-1)!.offset),
+        ),
+      )
+      .limit(1)
+      .get();
+  return { kind: 'page', header, records: batch, done } as const;
+}

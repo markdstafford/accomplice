@@ -1,9 +1,10 @@
 import { and, eq, gt, notExists } from 'drizzle-orm';
 import {
   captureLastKnownProof,
-  conversationProjectedMembers as members,
-  conversationProjectedRows as rows,
+  conversationServingMembers as members,
+  conversationServingRows as rows,
   type AuthorLookup,
+  type conversationProjectedRows,
 } from '@accomplice/conversations';
 import { recipeText } from '@accomplice/embeddings';
 import type { MaterialEvidence, Properties } from '@accomplice/properties';
@@ -54,7 +55,7 @@ export function rowPage(
     .all();
 }
 
-type ProjectedRow = typeof rows.$inferSelect;
+type ProjectedRow = typeof conversationProjectedRows.$inferSelect;
 export function rowAt(
   db: ReadDatabase,
   live: SourceBinding,

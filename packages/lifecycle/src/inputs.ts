@@ -1,6 +1,6 @@
 import { and, eq, sql } from 'drizzle-orm';
 import {
-  conversationProjectedMembers as members,
+  conversationServingMembers as members,
   type AuthorLookup,
 } from '@accomplice/conversations';
 import {

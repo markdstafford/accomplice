@@ -1,8 +1,9 @@
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import {
-  conversationProjectedRows as rows,
+  conversationServingRows as rows,
   rowItemId,
+  type conversationProjectedRows,
 } from '@accomplice/conversations';
 import type { DomainGuards } from '@accomplice/jobs';
 import { readSlackSource } from '@accomplice/sources';
@@ -49,7 +50,7 @@ export const row = (
   db: ReadDatabase,
   viewer: string,
   address: string,
-): typeof rows.$inferSelect | undefined =>
+): typeof conversationProjectedRows.$inferSelect | undefined =>
   db
     .select()
     .from(rows)

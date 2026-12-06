@@ -232,6 +232,21 @@ export function holdConversationHistoryModels(db: ReadDatabase): boolean {
   return !!binding && refreshCut(db, binding)?.releaseModels === true;
 }
 
+/** True while the model drain still owes this consumer a change notice for
+ * the row. Work started before the notice would be repeated after it. */
+export function conversationModelNoticePending(
+  db: ReadDatabase,
+  binding: { viewer: string; sourceId: string },
+  address: string,
+  consumer: string,
+): boolean {
+  return !!db.get(sql`
+    SELECT 1 FROM conversation_model_backlog
+    WHERE viewer = ${binding.viewer} AND source_id = ${binding.sourceId}
+      AND address = ${address} AND retired = 0 AND consumer_after < ${consumer}
+  `);
+}
+
 export function currentConversationRow(
   db: ReadDatabase,
   binding: ConversationBinding,

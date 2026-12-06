@@ -1,6 +1,7 @@
 import { and, eq, gt } from 'drizzle-orm';
 import { z } from 'zod';
 import {
+  conversationModelNoticePending,
   conversationServingMembers as members,
   conversationServingRows as rows,
   conversationProjectionHold,
@@ -374,6 +375,15 @@ export class Lifecycle implements ConversationProjectionObserver {
 
   #enqueue(tx: DatabaseTransaction, address: string, revision?: number) {
     if (this.options.modelConfigured?.(tx) === false) return;
+    // The model drain enqueues this row with its new revision. Judging it
+    // first would repeat the call on identical input.
+    const live = binding(tx.db);
+    if (
+      revision === undefined &&
+      live &&
+      conversationModelNoticePending(tx.db, live, address, 'lifecycle')
+    )
+      return;
     if (revision !== undefined)
       this.jobs.wakeChangedModelInput(tx, work(refresh, address).key);
     this.jobs.enqueue(tx, {

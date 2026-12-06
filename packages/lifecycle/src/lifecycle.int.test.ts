@@ -1095,7 +1095,20 @@ test('reopening a quiet gate keeps all permitted lifecycle slots and dispatches 
   await f.settle();
   expect(f.read(address)).toEqual(saved);
   expect(evidence()).toEqual(originalEvidence);
-  expect(jobs()).toEqual(originalJobs);
+  // With no import running, staged replay releases generated property jobs.
+  // This fixture configures no model for them, so they park without a call.
+  const settled = (rows: unknown[]) =>
+    (rows as Record<string, unknown>[]).map((row) =>
+      String(row.type).startsWith('conversations.conversation-')
+        ? {
+            id: row.id,
+            type: row.type,
+            payload: row.payload,
+            attempts: row.attempts,
+          }
+        : row,
+    );
+  expect(settled(jobs())).toEqual(settled(originalJobs));
   expect(f.db.changeLog.head()).toBe(originalHead);
   expect(f.model).toHaveBeenCalledTimes(1);
   expect(f.generated).toHaveBeenCalledTimes(2);

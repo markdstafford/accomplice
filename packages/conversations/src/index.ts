@@ -80,6 +80,7 @@ export {
   currentConversationRetainsLegacy,
   conversationHistoryModelHold,
   holdConversationHistoryModels,
+  conversationModelNoticePending,
   conversationLiveReplyHold,
   hasPendingOwnReply,
   captureConversationPermission,

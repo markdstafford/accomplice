@@ -1,4 +1,9 @@
-import { blocked, Jobs, type WorkerClock } from '@accomplice/jobs';
+import {
+  blocked,
+  Jobs,
+  type JobEvent,
+  type WorkerClock,
+} from '@accomplice/jobs';
 import { Properties, readMaterialEvidence } from '@accomplice/properties';
 import {
   CommonRecords,
@@ -65,10 +70,16 @@ import {
 } from './visibility/replay.js';
 import {
   conversationServingMembers,
+  conversationServingRows,
   conversationServingRetiredMembers,
   conversationViewerHead,
 } from './schema/replay.js';
-import { stageReplayRecords } from './visibility/staged-plan.js';
+import {
+  createReplayStageReader,
+  stageReplayRecords,
+  type ReplayStageRequest,
+} from './visibility/staged-plan.js';
+import type { Delta } from './visibility/facts.js';
 import {
   activeReplayBuild,
   beginReplayBuild,
@@ -104,17 +115,26 @@ function fixture(
   authors: AuthorLookup = () => undefined,
   generated?: GeneratedOptions,
   jobClock?: WorkerClock,
+  staged?: {
+    log?: (event: JobEvent) => void;
+    beforePage?: (request: ReplayStageRequest) => void | Promise<void>;
+  },
 ) {
   const db = new ApplicationDatabase(file);
   db.migrate();
   registerSourceChanges(db);
   cleanup.push(() => db.close());
+  const writerOptions = staged && {
+    ...(staged.log && { log: staged.log }),
+    measureWriterTurns: (type: string) => type.startsWith('conversations.'),
+  };
   const jobs = new Jobs(
     db,
     jobClock
-      ? { clock: jobClock, tuning: { sharedSlots: 1 } }
+      ? { ...writerOptions, clock: jobClock, tuning: { sharedSlots: 1 } }
       : generated
         ? {
+            ...writerOptions,
             clock: {
               now: () => Date.now(),
               timer(ms, fn) {
@@ -123,8 +143,9 @@ function fixture(
               },
             },
           }
-        : {},
+        : writerOptions,
   );
+  const stage = createReplayStageReader();
   const properties = new Properties(db, jobs);
   const records = new CommonRecords(db, properties, jobs);
   properties.registerItemKind(
@@ -145,6 +166,12 @@ function fixture(
         clock,
         judge && { judge, ...(vectors && { vectors }) },
         generated,
+        undefined,
+        staged &&
+          (async (request) => {
+            if (staged.beforePage) await staged.beforePage(request);
+            return db.read((read) => stage(read, request));
+          }),
       )
     : undefined;
   conversations?.initialize();
@@ -1051,6 +1078,278 @@ test('continuous Slack gate renewals do not grow history, jobs, or the change lo
   }
 });
 
+test.runIf(process.env.ACCOMPLICE_TEST_REPLAY_WRITER === '1')(
+  'a 1,500-conversation normalized operation keeps each attributed replay writer hold within 50 ms',
+  async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(10_000);
+    const dir = mkdtempSync(join(tmpdir(), 'conversation-writer-hold-'));
+    cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+    const events: {
+      type?: string;
+      turn: NonNullable<JobEvent['writerTurn']>;
+      build?: { phase: string; sequence: number | null; after: string };
+    }[] = [];
+    const clock: WorkerClock = {
+      now: Date.now,
+      timer(ms, fn) {
+        const handle = setTimeout(fn, ms);
+        return () => clearTimeout(handle);
+      },
+    };
+    const f = fixture(
+      join(dir, 'db'),
+      true,
+      true,
+      Date.now,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      clock,
+      {
+        log: ({ type, writerTurn }) => {
+          if (!writerTurn) return;
+          const active = f.db.read((db) => activeReplayBuild(db, viewer));
+          events.push({
+            ...(type && { type }),
+            turn: writerTurn,
+            ...(active && {
+              build: {
+                phase: active.phase,
+                sequence: active.operation,
+                after: active.after,
+              },
+            }),
+          });
+        },
+      },
+    );
+    const addresses = 1_500;
+    const messages = 10_000;
+    const places = Array.from({ length: 12 }, (_, index) => 'FIXTURE-' + index);
+    const key = (placeId: string) => JSON.stringify(['test-source', placeId]);
+    try {
+      for (const place of places) f.channel(place);
+      const facts: NonNullable<Delta['facts']> = [];
+      for (let index = 0; index < addresses; index++) {
+        const root = String((index + 1) * 100_000) + '.000000';
+        for (let member = 0; member < 6 + Number(index < 1000); member++) {
+          const timestamp =
+            member === 0
+              ? root
+              : String((index + 1) * 100_000 + member) + '.000000';
+          facts.push({
+            id: 'fake-' + index + '-' + member,
+            sourceId: 'test-source',
+            placeId: places[index % places.length]!,
+            identifier: timestamp,
+            timestamp,
+            parentId: member ? root : null,
+            part: null,
+            deletion: 'none',
+            version: 1,
+          });
+        }
+      }
+      expect(facts).toHaveLength(messages);
+      f.db.transaction((tx) => {
+        let sequence = projectionLedgerHead(tx.db);
+        const append = (delta: Delta) => {
+          sequence++;
+          tx.db
+            .insert(conversationHistory)
+            .values({
+              sequence,
+              id: 'replay-workload-' + sequence,
+              time: sequence,
+              logPosition: 1_000_000 + sequence,
+              kind: 'placement',
+              reason: 'synthetic-benchmark',
+              affected: [],
+              support: [],
+              delta,
+            })
+            .run();
+        };
+        for (const place of places)
+          append({
+            tuning: {
+              key: key(place),
+              value: { kind: 'channel', runGapMs: 300, dmSegmentGapMs: 300 },
+            },
+          });
+        append({ facts, imported: true });
+      });
+      f.jobs.start();
+      await vi.advanceTimersByTimeAsync(60_000);
+      const state = f.db.read((db) => ({
+        head: viewerHead(db, viewer),
+        build: activeReplayBuild(db, viewer),
+        rows: db
+          .select({ n: sql<number>`count(*)` })
+          .from(conversationServingRows)
+          .get()!.n,
+        members: db
+          .select({ n: sql<number>`count(*)` })
+          .from(conversationServingMembers)
+          .get()!.n,
+        ledger: projectionLedgerHead(db),
+      }));
+      expect(state).toMatchObject({
+        rows: addresses,
+        members: messages,
+        build: undefined,
+        head: { position: state.ledger, actionPosition: state.ledger },
+      });
+      expect(events.some(({ build }) => build?.phase === 'stage')).toBe(true);
+      expect(events.some(({ build }) => build?.phase === 'ready')).toBe(true);
+      const slow = events.filter(({ turn }) => turn.holdMs > 50);
+      expect(slow, JSON.stringify({ addresses, messages, slow })).toEqual([]);
+      const longest = events.reduce((max, event) =>
+        event.turn.holdMs > max.turn.holdMs ? event : max,
+      );
+      console.info(
+        'replay writer sample',
+        JSON.stringify({
+          addresses,
+          messages,
+          turns: events.length,
+          longest,
+        }),
+      );
+      for (const { turn } of events) {
+        expect(turn.cpuMs).toBeGreaterThanOrEqual(0);
+        expect(turn.waitMs).toBeGreaterThanOrEqual(0);
+      }
+    } finally {
+      const stopped = f.jobs.stop();
+      await vi.advanceTimersByTimeAsync(1);
+      await stopped;
+      vi.useRealTimers();
+    }
+  },
+  30_000,
+);
+
+test('a warm registered generation serves exact unchanged scope while an invalidated draft is replaced', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(10_000);
+  const dir = mkdtempSync(join(tmpdir(), 'conversation-warm-rebuild-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, 'db');
+  const old = fixture(
+    file,
+    true,
+    true,
+    Date.now,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    {
+      now: Date.now,
+      timer(ms, fn) {
+        const handle = setTimeout(fn, ms);
+        return () => clearTimeout(handle);
+      },
+    },
+  );
+  old.channel('OPEN');
+  old.channel('REVOKED', 'private-channel');
+  const publicMessage = old.write(message('OPEN', '1.000000'));
+  const hiddenMessage = old.write(message('REVOKED', '2.000000'));
+  const retained = old.address(publicMessage);
+  const toWithdraw = old.address(hiddenMessage);
+  old.db.transaction((tx) => tx.db.delete(conversationViewerHead).run());
+  cleanup.pop()!();
+  let entered: number | undefined;
+  let resume!: () => void;
+  const barrier = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const f = fixture(
+    file,
+    false,
+    true,
+    Date.now,
+    undefined,
+    undefined,
+    undefined,
+    {
+      ...model(vi.fn()),
+      modelConfigured: () => false,
+    },
+    undefined,
+    {
+      beforePage({ build }) {
+        if (entered === undefined) {
+          entered = build.id;
+          return barrier;
+        }
+      },
+    },
+  );
+  const visibility = (address: string) =>
+    f.db.read((db) =>
+      currentConversationViewLookups(
+        db,
+        currentConversationBinding(db)!,
+      ).visible(address),
+    );
+  try {
+    f.jobs.start();
+    await vi.advanceTimersByTimeAsync(600);
+    expect(entered).toBeDefined();
+    expect(f.db.read((db) => viewerHead(db, viewer))).toMatchObject({
+      serving: 0,
+      retainsLegacy: true,
+      activeBuild: entered,
+    });
+    expect(visibility(retained)).toBe(true);
+    expect(visibility(toWithdraw)).toBe(true);
+    expect(
+      f.db.transaction((tx) => {
+        forbidReplay(tx);
+        return f.conversations.currentScope(tx, retained, viewer);
+      }),
+    ).toMatchObject({
+      kind: 'row',
+      scope: { address: retained, messageIds: [publicMessage] },
+    });
+    f.access('REVOKED', false, 2);
+    expect(visibility(toWithdraw)).toBe(false);
+    expect(visibility(retained)).toBe(true);
+    expect(
+      f.db.transaction((tx) => {
+        forbidReplay(tx);
+        return f.conversations.currentScope(tx, retained, viewer);
+      }),
+    ).toMatchObject({
+      kind: 'row',
+      scope: { address: retained, messageIds: [publicMessage] },
+    });
+    resume();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(f.db.read((db) => viewerHead(db, viewer))).toMatchObject({
+      serving: expect.any(Number),
+      activeBuild: null,
+    });
+    expect(f.db.read((db) => viewerHead(db, viewer)!.serving)).toBeGreaterThan(
+      entered!,
+    );
+    expect(visibility(retained)).toBe(true);
+    expect(visibility(toWithdraw)).toBe(false);
+    expect(f.address(publicMessage)).toBe(retained);
+  } finally {
+    resume();
+    const stopped = f.jobs.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    await stopped;
+    vi.useRealTimers();
+  }
+});
+
 test('versioned replay storage matches the legacy oracle through merge, split and revocation', () => {
   const f = fixture();
   f.channel('PUBLIC');
@@ -1194,6 +1493,9 @@ test('a restarted writer advances both projections from the durable replay basis
       expect(historyReads).toEqual([
         expect.stringContaining(
           'order by "conversation_history"."sequence" desc limit ?',
+        ),
+        expect.stringContaining(
+          '"conversation_history"."sequence" > ? and "conversation_history"."sequence" <= ?',
         ),
         expect.stringContaining(
           '"conversation_history"."sequence" > ? and "conversation_history"."sequence" <= ?',
@@ -4032,47 +4334,80 @@ test('a live own reply commits its obligation rather than replaying in the intak
   }
 });
 
-test('an access-blocked import releases committed model work without finishing history', async () => {
-  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-  vi.setSystemTime(10_000);
-  const calls = vi.fn((task: string) =>
-    task === summaryTask ? { summary: 'Blocked history' } : shortOutput,
-  );
-  const f = fixture(
-    ':memory:',
-    true,
-    true,
-    Date.now,
-    undefined,
-    undefined,
-    undefined,
-    model(calls),
-  );
-  f.channel('HISTORY');
-  activeHistory(f);
-  writeHistory(f, message('HISTORY', '1.000001'));
-  f.jobs.start();
-  try {
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(calls).not.toHaveBeenCalled();
-    f.db.transaction((tx) => {
-      tx.db.update(slackHistoryRuns).set({ accessBlocked: true }).run();
-      f.records.historyAccessBlocked(tx, 'test-source');
-    });
-    await vi.advanceTimersByTimeAsync(2_001 + generatedTuning.pauseMs + 10);
-    expect(calls).toHaveBeenCalledTimes(2);
-    expect(
-      f.db.read((db) => db.select().from(slackHistoryRuns).get()!.phase),
-    ).toBe('history');
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(calls).toHaveBeenCalledTimes(2);
-  } finally {
-    const stop = f.jobs.stop();
-    await vi.advanceTimersByTimeAsync(1);
-    await stop;
-    vi.useRealTimers();
-  }
-});
+test.each(['blocked', 'paused', 'cancelled'] as const)(
+  'a %s import releases committed model work without finishing history',
+  async (stopReason) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    vi.setSystemTime(10_000);
+    const calls = vi.fn((task: string) =>
+      task === summaryTask ? { summary: 'Stopped history' } : shortOutput,
+    );
+    const events: JobEvent[] = [];
+    const f = fixture(
+      ':memory:',
+      true,
+      true,
+      Date.now,
+      undefined,
+      undefined,
+      undefined,
+      model(calls),
+      undefined,
+      { log: (event) => events.push(event) },
+    );
+    f.channel('HISTORY');
+    activeHistory(f);
+    writeHistory(f, message('HISTORY', '1.000001'));
+    const claims = () =>
+      events.filter(
+        ({ event, type }) =>
+          event === 'claim' && !!type && type.startsWith('conversations.'),
+      );
+    f.jobs.start();
+    try {
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(calls).not.toHaveBeenCalled();
+      f.db.transaction((tx) => {
+        forbidReplay(tx);
+        expect(f.conversations.prepareProjection(tx, viewer)).toBe(true);
+        expect(f.conversations.prepareModelProjection(tx, viewer)).toBe(false);
+      });
+      const heldClaims = claims().length;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(calls).not.toHaveBeenCalled();
+      expect(claims()).toHaveLength(heldClaims);
+      f.db.transaction((tx) => {
+        if (stopReason === 'blocked') {
+          tx.db.update(slackHistoryRuns).set({ accessBlocked: true }).run();
+          f.records.historyAccessBlocked(tx, 'test-source');
+        } else {
+          tx.db
+            .update(slackHistoryRuns)
+            .set({ admission: stopReason, admissionRevision: 1 })
+            .run();
+          f.records.historyAdmissionStopped(tx, 'test-source');
+        }
+      });
+      await vi.advanceTimersByTimeAsync(2_001 + generatedTuning.pauseMs + 10);
+      expect(calls).toHaveBeenCalledTimes(2);
+      expect(
+        f.db.read((db) => db.select().from(slackHistoryRuns).get()!.phase),
+      ).toBe('history');
+      expect(
+        f.db.read((db) => db.select().from(conversationModelBacklog).all()),
+      ).toEqual([]);
+      const through = claims().length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(claims()).toHaveLength(through);
+      expect(calls).toHaveBeenCalledTimes(2);
+    } finally {
+      const stop = f.jobs.stop();
+      await vi.advanceTimersByTimeAsync(1);
+      await stop;
+      vi.useRealTimers();
+    }
+  },
+);
 
 test('a paused cut resumes model drain after its last committed consumer', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });

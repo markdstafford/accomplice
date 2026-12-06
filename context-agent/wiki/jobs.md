@@ -173,9 +173,9 @@ Registration parity alone is not execution coverage for the import matrix.
 | `participants.importance` | Dirty scoring inputs; participant, behavior or relationship change. |
 | `participants.reply-expiry` | Reply deadline; updated reply ledger or clock. |
 | `conversations.reflow` | Structural source/config work; seed, topology change or continuation. |
-| `conversations.refresh` | Seeded topology and eligible history; first permitted page, committed history, ordered prefix continuation or import finish for remaining bulk work. |
+| `conversations.refresh` | Seeded topology and eligible history; first permitted page, fixed cut deadline, normalization of that cut, staged publication/observer continuation or import admission stop. |
 | `conversations.normalize` | Immutable operation ledger; committed append, startup recovery or a bounded operation-part continuation. |
-| `conversations.live-reply` | Durable accepted own reply, seeded topology and a covering checked scope; live lane, seed wake or replay continuation. |
+| `conversations.live-reply` | Durable accepted own reply, seeded topology and a covering checked scope; live lane, seed wake or owning refresh-frontier commit. |
 | `conversations.model-drain` | Replay cut has covered pending work and Slack history is no longer accepting pages; matching cut wake or bounded row continuation. |
 | `conversations.grouping.seed` | Seeded units; startup/seed or page continuation. |
 | `conversations.grouping.scope` | Changed access/scope; indexed invalidation producer. |

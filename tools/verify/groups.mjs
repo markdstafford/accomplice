@@ -213,7 +213,10 @@ async function browser({ rt, select, plan, setup }) {
     ]);
 }
 
-async function integration({ rt, select, plan, setup }) {
+export const selectsReplayWriterCheck = ({ ci, service, shard }, platform) =>
+  Boolean(ci && service && shard === '1/4' && platform === 'linux');
+
+async function integration({ root, rt, select, plan, setup, ci }) {
   if (plan.service) await rt.loopback();
   select.dependencies();
   if (!setup)
@@ -233,6 +236,25 @@ async function integration({ rt, select, plan, setup }) {
       plan.shard
         ? { extraEnv: { ACCOMPLICE_VERIFY_SHARD: plan.shard } }
         : undefined,
+    );
+  if (!setup && selectsReplayWriterCheck({ ci, ...plan }, process.platform))
+    rt.node(
+      'Conversation replay writer wall holds',
+      [
+        join(root, 'node_modules/vitest/vitest.mjs'),
+        'run',
+        '--config',
+        join(root, 'vitest.config.ts'),
+        '--project',
+        'unit',
+        'src/conversations.test.ts',
+        '-t',
+        '1,500-conversation normalized operation',
+      ],
+      {
+        cwd: join(root, 'packages/conversations'),
+        extraEnv: { ACCOMPLICE_TEST_REPLAY_WRITER: '1' },
+      },
     );
 }
 

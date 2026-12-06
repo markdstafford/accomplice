@@ -14,7 +14,10 @@ import {
 } from '@accomplice/properties';
 import { messageIdOf, messageRef } from '../identity/proof.js';
 import type { Operation as LedgerOperation } from '../identity/storage.js';
-import { readConvertedDeltas, restoreDelta } from './operation-parts.js';
+import {
+  normalizedOperations,
+  operationPartsReady,
+} from './operation-parts.js';
 import {
   advanceRetainedGeneration,
   readLegacyMarker,
@@ -378,7 +381,7 @@ class RowIndex {
 }
 
 function replay(
-  history: Operation[],
+  history: Iterable<Operation>,
   authority: Facts,
   viewer: string,
   readable: (fact: VisibleFact) => boolean,
@@ -403,7 +406,7 @@ function replay(
 }
 
 function advanceProjection(
-  suffix: Operation[],
+  suffix: Iterable<Operation>,
   current: Facts,
   before: Row[],
   authority: Facts,
@@ -458,6 +461,7 @@ function projectionCache(db: ReadDatabase, viewer: string): Row[] {
     .select()
     .from(conversationServingRows)
     .where(eq(conversationServingRows.viewer, viewer))
+    .orderBy(conversationServingRows.address)
     .all()
     .map(({ address: id, born, explanations }) => ({
       mergeOrigins: Object.fromEntries(
@@ -508,6 +512,7 @@ function growthSince(
           isNull(conversationHistoryMembers.beforeConversation),
         ),
       )
+      .orderBy(conversationHistoryMembers.messageId)
       .all()
       .map(({ id }) => id),
   );
@@ -899,7 +904,7 @@ export function prepareReplay(
   pageSize?: number,
   cutoff?: number,
   notify = false,
-  policy: 'legacy' | 'converted' | 'suffix-only' = 'legacy',
+  policy: 'legacy' | 'converted' | 'suffix-only' | 'staged' = 'legacy',
 ): PlannedReplay {
   // Cache hits are fenced by the ledger and current stored permissions.
   // A connector hold or expired heartbeat does not change the row cohort.
@@ -943,7 +948,8 @@ export function prepareReplay(
   if (
     position === head &&
     generation?.position === head &&
-    generation.permission === permission
+    generation.permission === permission &&
+    policy !== 'staged'
   )
     return {
       viewer,
@@ -963,81 +969,71 @@ export function prepareReplay(
   // permission cache key above changes with this replay policy.
   const legacyBasis = !!checkpoint?.basis && 'gates' in checkpoint.basis;
   const legacyOrigins = !!checkpoint?.rows.some((row) => !row.mergeOrigins);
-  let prefix: Operation[] | undefined;
-  const operationKey = {
-    id: conversationHistory.id,
-    sequence: conversationHistory.sequence,
-    kind: conversationHistory.kind,
-  };
-  const legacyOperation = { ...operationKey, delta: conversationHistory.delta };
-  function historicalPrefix(): Operation[] {
-    if (!position) return [];
-    if (policy === 'suffix-only') throw new RequiresHistoricalReplay();
-    const before = lte(conversationHistory.sequence, position);
-    const converted =
-      policy === 'converted' && readConvertedDeltas(db, 0, position);
-    if (converted)
-      return db
-        .select(operationKey)
+  const normalized =
+    policy === 'staged' ||
+    (policy === 'converted' && operationPartsReady(db, head));
+  function* operations(after: number, through: number): Generator<Operation> {
+    if (normalized) {
+      yield* normalizedOperations(db, after, through);
+      return;
+    }
+    while (after < through) {
+      const page = db
+        .select({
+          id: conversationHistory.id,
+          sequence: conversationHistory.sequence,
+          kind: conversationHistory.kind,
+          delta: conversationHistory.delta,
+        })
         .from(conversationHistory)
-        .where(before)
+        .where(
+          and(
+            gt(conversationHistory.sequence, after),
+            lte(conversationHistory.sequence, through),
+          ),
+        )
         .orderBy(conversationHistory.sequence)
-        .all()
-        .map((operation) => ({
-          ...operation,
-          delta: restoreDelta(converted.get(operation.sequence) ?? []),
-        }));
-    return db
-      .select(legacyOperation)
-      .from(conversationHistory)
-      .where(before)
-      .orderBy(conversationHistory.sequence)
-      .all();
+        .limit(100)
+        .all();
+      if (!page.length) return;
+      for (const operation of page) yield operation;
+      after = page.at(-1)!.sequence;
+    }
   }
-  const readPrefix = () => (prefix ??= historicalPrefix());
-  const suffixQuery = db
-    .select(legacyOperation)
-    .from(conversationHistory)
-    .where(
-      and(
-        gt(conversationHistory.sequence, position),
-        lte(conversationHistory.sequence, head),
-      ),
-    )
-    .orderBy(conversationHistory.sequence);
-  const suffix =
-    pageSize === undefined
-      ? suffixQuery.all()
-      : suffixQuery.limit(pageSize).all();
-  if (pageSize !== undefined) head = suffix.at(-1)?.sequence ?? position;
+  const prefix = (through: number) => {
+    if (policy === 'suffix-only' && position)
+      throw new RequiresHistoricalReplay();
+    return operations(0, through);
+  };
   const state = restore(checkpoint?.basis);
   if (!checkpoint?.basis) {
     // One-time hydration of a checkpoint written before the basis was stored.
-    for (const operation of readPrefix()) apply(state, operation.delta, viewer);
+    for (const operation of prefix(position))
+      apply(state, operation.delta, viewer);
   }
   const admitted = (fact: VisibleFact) => readAt(state, fact);
   const projectedAtCheckpoint =
     checkpoint?.rows.map((row) => ({ ...row, explanations: [] })) ?? [];
   let projected =
     legacyBasis || legacyOrigins
-      ? replay(readPrefix(), state, viewer, admitted)
+      ? replay(prefix(position), state, viewer, admitted)
       : new RowIndex(projectedAtCheckpoint, state);
-  const through = (count: number) => [
-    ...readPrefix(),
-    ...suffix.slice(0, count),
-  ];
   const freezes: NonNullable<PlannedReplay['freezes']> = [];
   const chunkStarted = process.threadCpuUsage();
-  for (const [index, operation] of suffix.entries()) {
-    if (pageSize !== undefined && index > 0) {
+  const imported: string[] = [];
+  let completed = position;
+  let count = 0;
+  for (const operation of operations(position, head)) {
+    if (count === pageSize) break;
+    if (pageSize !== undefined && count) {
       const elapsed = process.threadCpuUsage(chunkStarted);
-      if (elapsed.user + elapsed.system > 20_000) {
-        suffix.splice(index);
-        head = suffix.at(-1)!.sequence;
-        break;
-      }
+      if (elapsed.user + elapsed.system > 20_000) break;
     }
+    completed = operation.sequence;
+    count++;
     const { delta } = operation;
+    if (notify && operation.kind !== 'placement' && delta.imported)
+      for (const { id } of delta.facts ?? []) imported.push(id);
     const accessTransition = delta.access?.some((row) => row.viewer === viewer);
     const eligibilityTransition = changesPastEligibility(state, delta);
     const affected = affectedPlaces(state, delta);
@@ -1046,7 +1042,7 @@ export function prepareReplay(
     let transition: { before: Row[]; after: Row[] };
     if (accessTransition || eligibilityTransition) {
       const before = projected.all();
-      projected = replay(through(index + 1), state, viewer, admitted);
+      projected = replay(prefix(operation.sequence), state, viewer, admitted);
       transition = { before, after: projected.all() };
     } else {
       transition = projected.update(
@@ -1063,8 +1059,15 @@ export function prepareReplay(
       if (!active.has(row.id))
         freezes.push({ position: operation.sequence, row });
   }
+  if (pageSize !== undefined) head = completed;
   const prepared: PlannedReplay = { viewer, rows: [], freezes };
-  if (!checkpoint?.basis || legacyBasis || legacyOrigins || position !== head) {
+  if (
+    !checkpoint?.basis ||
+    legacyBasis ||
+    legacyOrigins ||
+    position !== head ||
+    policy === 'staged'
+  ) {
     const rows = projected.all().map(({ id, born, members, mergeOrigins }) => ({
       id,
       born,
@@ -1092,25 +1095,19 @@ export function prepareReplay(
   const before = projectionCache(db, viewer);
   const rows =
     (generation?.permission === permission &&
+    (policy !== 'staged' ||
+      staged?.authority === (source && replayAuthority(db, source.id))) &&
     generation.position === position &&
     checkpoint?.basis
       ? advanceProjection(
-          suffix,
+          operations(position, head),
           restore(checkpoint.basis),
           before,
           state,
           viewer,
           readable,
         )
-      : undefined) ??
-    replay(through(suffix.length), state, viewer, readable).all();
-  const imported = notify
-    ? suffix.flatMap(({ kind, delta }) =>
-        kind !== 'placement' && delta.imported
-          ? (delta.facts ?? []).map(({ id }) => id)
-          : [],
-      )
-    : [];
+      : undefined) ?? replay(prefix(head), state, viewer, readable).all();
   const growth = notify
     ? growthSince(db, generation?.position ?? 0, head, state, before, rows)
     : [];

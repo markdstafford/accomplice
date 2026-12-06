@@ -49,7 +49,8 @@ durable work queues: a per-viewer refresh cut, pending live replies, and deferre
 model reconciliation keyed by address. An open cut keeps its oldest deadline;
 after closing, new pages accumulate behind its pinned target. A deadline or
 capacity close can publish structural changes without allowing background models.
-Finish or a confirmed Slack coverage access park closes and releases model work;
+Finish, pause, cancellation or a confirmed Slack coverage access park closes
+and releases model work;
 a genuine Slack model gap also has its own, separate dispatch guard. Own live
 replies are delivered through their durable obligation after rechecking binding,
 author and scope, not inline in message intake.
@@ -60,9 +61,9 @@ hydration without loading replay state in the read path.
 
 Action readiness can certify a lagging untouched place via latest operation
 watermarks and the indexed live and retired membership. Complex changes and old
-operations use a conservative global mark. The current refresh still runs the
-legacy reducer and does not reserve action-page credits or switch between staged
-placement generations.
+operations use a conservative global mark. The production refresh switches
+staged placement generations, but does not yet reserve action-page credits or
+pre-stage an action root before accepting Slack history.
 
 Migration 0035 separates Slack history admission (`active`, `paused`, `cancelled`)
 from coverage phase. Advancing the admission revision fences observations already
@@ -71,15 +72,17 @@ coverage claim; cancellation reports limited coverage and discards the remainder
 Do not use cancellation to stop the service: SIGTERM must leave the cursor resumable.
 Model backlog rows save the last acknowledged stable consumer name. Renaming or
 adding a consumer before that cursor requires an explicit reseed or migration.
-The same migration saves the structural consumers' last applied sequence atomically
-with each refresh publication. This is a sequence acknowledgement, not a separate
-staged structural replay cursor; those consumers still apply in the publication turn.
+The emitted publisher puts work in the promoted generation's transition outbox.
+Transfer identities apply before retirement and row reconciliation. Each event's
+effects and acknowledgement share a writer transaction. The structural sequence
+checkpoint advances after the drain, not at the pointer flip.
 
 Migration 0035 also stores ordered semantic parts of immutable operation deltas. The
 normalizer reads byte slices since byte offsets stay stable across Unicode, and
 commits parts, the cursor, and any continuation together. History can contain a
 partially normalized operation; consumers only read through the completed marker.
-Intake can apply a short suffix but defers historical eligibility repair to refresh.
+Emitted intake defers placement reconciliation to refresh; own replies wait for
+its durable frontier. Refresh waits for the closed cut's normalization marker.
 
 Migration 0036 leaves installed rows in place. The refresh owner registers a warm
 generation zero by comparing the current permission digest and marker, without
@@ -93,11 +96,12 @@ continues to see its old pages during reclamation.
 
 The storage adapter preserves historical ordered membership and merge origins as
 separate records, including large edge anchor and proof arrays. Positive-generation
-basis reads use a `(kind,key)` cursor. The application prepares legacy plans off
-its writer thread, using separate refresh and live-reply readers and rechecking
-the committed base and authority before publishing. The positive-generation
-storage path is currently tested against the oracle; actual refresh still writes
-the legacy checkpoint and does not yet have the full durable reducer/drain.
+basis reads use a `(kind,key)` cursor. Refresh streams normalized operations by
+sequence on its separate committed reader. It prepares ordered output records
+against the fixed base and sends bounded pages to the writer. The durable output
+ordinal resumes placement persistence even if the reader must recompute the
+cut. Graph planning and exceptional nested authority passes still run without
+durable intermediate state on the reader.
 
 ## Read contract
 

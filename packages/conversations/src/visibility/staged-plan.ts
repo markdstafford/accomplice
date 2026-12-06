@@ -2,8 +2,56 @@ import type { ReadDatabase } from '@accomplice/store';
 import { sourceMessages } from '@accomplice/sources';
 import { eq } from 'drizzle-orm';
 import { packReplayState, readReplayState } from './replay-state.js';
-import { viewerHead, type ReplayRecord } from './replay-store.js';
-import type { PlannedReplay } from './replay.js';
+import {
+  replayBuildCurrent,
+  replayStepRecords,
+  viewerHead,
+  type ReplayBuild,
+  type ReplayRecord,
+} from './replay-store.js';
+import { prepareReplay, type PlannedReplay } from './replay.js';
+
+export type ReplayStageRequest = { build: ReplayBuild; notify: boolean };
+export type ReplayStagePage = { records: ReplayRecord[]; done: boolean };
+export type ReplayStagePlanner = (
+  request: ReplayStageRequest,
+  signal: AbortSignal,
+) => Promise<ReplayStagePage | undefined>;
+
+/** Cache one fixed cut on its committed-reader worker. This cache is not
+ * progress: a restart derives the same ordered output and skips the durable
+ * output ordinal. Only a bounded output page crosses into the writer. */
+export function createReplayStageReader() {
+  let cached: { id: number; records: ReplayRecord[] } | undefined;
+  return (
+    db: ReadDatabase,
+    { build, notify }: ReplayStageRequest,
+  ): ReplayStagePage | undefined => {
+    if (!replayBuildCurrent(db, build)) return;
+    if (cached?.id !== build.id) {
+      const plan = prepareReplay(
+        db,
+        build.viewer,
+        undefined,
+        build.target,
+        notify,
+        'staged',
+      );
+      if (plan.projection?.position !== build.target)
+        throw new Error('Replay did not plan the fixed target');
+      cached = { id: build.id, records: [...stageReplayRecords(db, plan)] };
+    }
+    const after = Number(build.after || 0);
+    if (
+      !Number.isSafeInteger(after) ||
+      after < 0 ||
+      after > cached.records.length
+    )
+      throw new Error('Invalid replay output cursor');
+    const records = cached.records.slice(after, after + replayStepRecords);
+    return { records, done: after + records.length === cached.records.length };
+  };
+}
 
 /**
  * Translate a reducer result outside the publication permit. The storage
@@ -127,22 +175,8 @@ export function* stageReplayRecords(
       };
     }
   }
-  for (const [kind, rows] of [
-    ['placement', edits.changed],
-    ['retirement', edits.retired],
-  ] as const)
-    for (const { id: address } of rows)
-      yield {
-        kind: 'transition',
-        row: {
-          consumer: 'structure',
-          address,
-          kind,
-          key: kind,
-          sequence: position,
-          members: [],
-        },
-      };
+  // Transfer identities before retiring their former rows. Scope/growth
+  // reconciliation for an address follows all incoming transfers.
   for (const transfer of edits.transfers)
     yield {
       kind: 'transition',
@@ -150,7 +184,7 @@ export function* stageReplayRecords(
         consumer: 'structure',
         address: transfer.to,
         kind: 'transfer',
-        key: 'transfer:' + transfer.messageId,
+        key: '0:' + transfer.messageId,
         sequence: position,
         members: [
           transfer.messageId,
@@ -160,17 +194,49 @@ export function* stageReplayRecords(
         ],
       },
     };
+  const touched = new Set(edits.changed.map(({ id }) => id));
+  const owner = new Map(
+    plan.rows.flatMap((row) => row.members.map((id) => [id, row.id] as const)),
+  );
+  for (const id of edits.imported) {
+    const address = owner.get(id);
+    if (address) touched.add(address);
+  }
   for (const { address, messageId, parents } of edits.growth)
     for (const parent of parents)
       yield {
         kind: 'transition',
         row: {
-          consumer: 'structure',
+          consumer: 'growth',
           address,
           kind: 'growth',
-          key: JSON.stringify(['growth', messageId, parent]),
+          key: JSON.stringify([messageId, parent]),
           sequence: position,
           members: [messageId, parent],
         },
       };
+  for (const address of touched)
+    yield {
+      kind: 'transition',
+      row: {
+        consumer: 'structure',
+        address,
+        kind: 'placement',
+        key: '2:' + address,
+        sequence: position,
+        members: edits.reshaped.has(address) ? [address] : [],
+      },
+    };
+  for (const { id: address } of edits.retired)
+    yield {
+      kind: 'transition',
+      row: {
+        consumer: 'structure',
+        address,
+        kind: 'retirement',
+        key: '1:' + address,
+        sequence: position,
+        members: [],
+      },
+    };
 }

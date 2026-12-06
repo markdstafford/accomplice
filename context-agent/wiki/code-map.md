@@ -424,12 +424,15 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   Migration 0036 and `schema/replay.ts` add viewer heads, fixed-target builds, version
   intervals and serving views. `visibility/replay-store.ts` registers the installed
   generation zero, commits paged draft records and fences promotion and reclamation.
-  `replay-state.ts` pages and encodes historic basis records; `staged-plan.ts` translates
-  reducer output into draft writes and identifier-only transitions. The versioned
-  publisher is exercised against the legacy oracle but is not wired to refresh yet.
-  `apps/service/src/replay-planner{,-worker}.ts` prepare refresh and live-reply plans
-  on separate read-only threads. Production still uses the legacy publisher after
-  planning; a bounded operation-part reader is available for the staged reducer.
+  `replay-state.ts` pages and encodes historic basis records. The emitted service
+  uses `apps/service/src/replay-planner{,-worker}.ts` to stream normalized inputs
+  by sequence on a committed reader, and `staged-plan.ts` converts the result
+  into bounded output pages. Refresh stores each committed output ordinal and
+  promotes by pointer flip. A fresh planner can reconstruct that output after
+  restart. The graph reducer and nested authority passes still compute on the
+  reader as whole operations; the cursor does not checkpoint that computation.
+  Structural transfer and row obligations drain from the promoted generation
+  before refresh advances its action position and completes the cut.
   `visibility/properties.ts` owns the five rule projections and their dependency index.
   `links/` admits direct citations and maintains proof on source changes. The package's
   `schema/` exports tables to the store migration glob. Migration 0013 adds formation;
@@ -437,9 +440,11 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `database-worker.ts` installs the CommonRecords hook before Slack intake and connects
   the Participants read/invalidation ports. Internal log kinds are
   `conversation.membership.changed`, `conversation.merged`, `conversation.split`,
-  `conversation.link.changed`, and `conversation.visibility.changed`.
+  `conversation.link.changed`, `conversation.visibility.changed` and
+  `conversation.projection.promoted`.
   Durable `conversations.reflow` and `conversations.refresh` jobs use identifier-only work.
-  The live-reply job reads committed obligations instead of replaying in message intake;
+  The live-reply job waits on the production refresh frontier instead of replaying
+  in message intake or writing a competing generation;
   the model-drain job checkpoints each named model consumer on the coalesced address
   before moving to the next one. Slack backfill owns a fenced private admission state:
   pausing preserves cursors, cancellation retires page leases and discards queued pages,
@@ -500,8 +505,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `packages/ai/src/outcomes.ts` defines the closed diagnostic fields; the adapter
   transport sanitizes codes and captures stop evidence before the broker crosses IPC.
 - `apps/service/src/live/transport.ts` returns a typed catch-up response for
-  Browse until a safe snapshot exists. Refresh can promote a short ordered prefix
-  during import; the legacy whole-prefix eligibility rebuild is still in `visibility/replay.ts`.
+  Browse until a safe snapshot exists. Refresh promotes fixed cuts during import;
+  exceptional authority replay still computes the eligible prefix on its reader.
   During snapshot replacement, SDK `stream.ts` reports catch-up separately from
   reconnect; the Mac live view discards the unsafe checkpoint without changing
   connection readiness. Jobs publication diagnostics report actual wall holds,

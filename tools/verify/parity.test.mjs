@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { parse } from 'yaml';
-import { groups } from './groups.mjs';
+import { groups, selectsReplayWriterCheck } from './groups.mjs';
 
 const workflow = () => parse(readFileSync('.github/workflows/ci.yml', 'utf8'));
 const runPrefix = 'node tools/verify/ci.mjs run ';
@@ -220,4 +220,27 @@ test('the required check cannot pass with a failed, cancelled, or accidentally s
     });
     assert.equal(run.status === 0, pass);
   }
+});
+
+test('the replay writer wall check runs on the selected hosted Linux integration shard alone', () => {
+  const selected = {
+    ci: { runnerTemp: '/fixture' },
+    service: true,
+    shard: '1/4',
+  };
+  assert.equal(selectsReplayWriterCheck(selected, 'linux'), true);
+  assert.equal(selectsReplayWriterCheck(selected, 'darwin'), false);
+  assert.equal(
+    selectsReplayWriterCheck({ ...selected, ci: undefined }, 'linux'),
+    false,
+  );
+  assert.equal(
+    selectsReplayWriterCheck({ ...selected, service: false }, 'linux'),
+    false,
+  );
+  for (const shard of ['2/4', '3/4', '4/4'])
+    assert.equal(
+      selectsReplayWriterCheck({ ...selected, shard }, 'linux'),
+      false,
+    );
 });

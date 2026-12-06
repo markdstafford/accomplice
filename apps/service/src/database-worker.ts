@@ -380,6 +380,7 @@ async function start({
         },
       },
       replay.prepare,
+      replay.stage,
     ));
     const lifecycle = new Lifecycle(db, properties, jobs, config, records, {
       now: fixtureClock?.clock.now ?? Date.now,
@@ -389,7 +390,7 @@ async function start({
       generatedOutcome: true,
       modelConfigured: (tx) => canSchedule(tx, outcomeEvidenceTask),
       prepareProjection: (tx, viewer) =>
-        formation.prepareProjection(tx, viewer),
+        formation.prepareModelProjection(tx, viewer),
       reconsider: (tx, messageId) => {
         const component = componentOf(tx.db, messageId);
         if (component)
@@ -442,7 +443,7 @@ async function start({
       now: fixtureClock?.clock.now ?? Date.now,
       modelConfigured: (tx) => canSchedule(tx, asksRecipe.routingKey),
       prepareProjection: (tx, viewer) =>
-        formation.prepareProjection(tx, viewer),
+        formation.prepareModelProjection(tx, viewer),
       author: (snapshot, account, viewer) =>
         participants.visibleAuthor(snapshot, account, viewer),
       profile: (snapshot, binding) =>
@@ -495,7 +496,7 @@ async function start({
         participants.visibleAuthor(snapshot, author, viewer),
       scope: (tx, address, viewer, intent) =>
         formation.currentScope(tx, address, viewer, intent),
-      prepare: (tx, viewer) => formation.prepareProjection(tx, viewer),
+      prepare: (tx, viewer) => formation.prepareModelProjection(tx, viewer),
       async generate(job, prompt, schema, guards, payload, validate) {
         const result = await calls.generateStructured(
           job,
@@ -540,7 +541,7 @@ async function start({
               ...(durationMs === undefined ? {} : { durationMs }),
             },
           }),
-        prepare: (tx, viewer) => formation.prepareProjection(tx, viewer),
+        prepare: (tx, viewer) => formation.prepareModelProjection(tx, viewer),
         prepareAction: (tx, viewer, target) =>
           formation.prepareActionScope(tx, viewer, target),
         author: (snapshot, author, viewer) =>

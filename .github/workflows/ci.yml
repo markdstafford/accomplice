@@ -107,6 +107,7 @@ jobs:
           node-version-file: .node-version
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
+      # The verifier also runs the isolated replay writer wall check on 1/4.
       - name: Common integration
         run: node tools/verify/ci.mjs run integration
 

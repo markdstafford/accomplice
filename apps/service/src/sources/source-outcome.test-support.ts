@@ -6,6 +6,7 @@ import {
   attentionLive,
   fixture,
   query,
+  waitForPlacement,
 } from './sources.test-support.js';
 import { isDeepStrictEqual } from 'node:util';
 import { sql } from 'drizzle-orm';
@@ -267,6 +268,7 @@ async function outcomeWalkthrough(
       ],
     });
   const address = async (messageId: string) => {
+    await waitForPlacement(f.filename);
     const result = await database.conversationFixture({
       kind: 'address',
       messageId,

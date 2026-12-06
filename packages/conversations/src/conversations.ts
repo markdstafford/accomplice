@@ -17,7 +17,13 @@ import {
   type Properties,
 } from '@accomplice/properties';
 import { z } from 'zod';
-import { blocked, continueWith, defer, type Jobs } from '@accomplice/jobs';
+import {
+  blocked,
+  continueWith,
+  defer,
+  type JobContext,
+  type Jobs,
+} from '@accomplice/jobs';
 import type {
   ApplicationDatabase,
   ConfigurationStore,
@@ -86,14 +92,28 @@ import {
   type VisibleGrowth,
 } from './visibility/replay.js';
 import {
+  abandonReplayBuild,
+  acknowledgeReplayTransition,
+  activeReplayBuild,
+  advanceReplayActionPosition,
+  beginReplayBuild,
+  commitReplayPage,
   invalidateReplayAuthority,
+  nextReplayTransition,
+  promoteReplayBuild,
+  reclaimAbandonedReplay,
+  reclaimOldReplayIntervals,
   replayAuthority,
+  replayBuildCurrent,
+  replayGrowth,
   readLegacyMarker,
   registerRetainedGeneration,
   viewerHead,
+  type ReplayTransition,
 } from './visibility/replay-store.js';
 import { GeneratedJobs, type GeneratedOptions } from './generated/jobs.js';
 import {
+  operationPartsReady,
   registerOperationConversion,
   scheduleOperationConversion,
 } from './visibility/operation-parts.js';
@@ -117,6 +137,7 @@ import {
   projectedConversationScope,
   actionScopeCovered,
   type ActionScopeTarget,
+  type ConversationBinding,
 } from './visibility/read-port.js';
 import {
   closeCut,
@@ -124,8 +145,10 @@ import {
   cutWindowMs,
   finishCut,
   refreshCut,
+  replayNormalizationHold,
   requestCut,
 } from './visibility/cuts.js';
+import type { ReplayStagePlanner } from './visibility/staged-plan.js';
 
 export interface ConversationScope {
   readonly address: string;
@@ -150,6 +173,7 @@ const replyObligation = {
   payload: {},
 };
 const replySeed = 'conversation-live-reply-seed';
+const replyFrontier = 'conversation-live-reply-frontier';
 const models = 'conversations.model-drain';
 const modelObligation = {
   type: models,
@@ -239,7 +263,15 @@ export class Conversations {
   }
 
   prepareProjection(tx: DatabaseTransaction, viewer: string) {
-    return !acceptingHistory(tx.db) && this.prepareActionScope(tx, viewer);
+    return this.prepareActionScope(tx, viewer);
+  }
+
+  /** Read/structural readiness must not inherit model-release policy. */
+  prepareModelProjection(tx: DatabaseTransaction, viewer: string) {
+    return (
+      !holdConversationHistoryModels(tx.db) &&
+      this.prepareProjection(tx, viewer)
+    );
   }
 
   prepareActionScope(
@@ -283,8 +315,10 @@ export class Conversations {
     grouping?: { judge: GroupingJudge; vectors?: GroupingVectors },
     generated?: GeneratedOptions,
     private replayPlanner?: ReplayPlanner,
+    private stagePlanner?: ReplayStagePlanner,
   ) {
     for (const kind of conversationEvents) db.changeLog.registerKind(kind, {});
+    db.changeLog.registerKind('conversation.projection.promoted', {});
     registerOperationConversion(jobs);
     const queued = new WeakSet<DatabaseTransaction>();
     db.changeLog.onRecord((tx, entry) => {
@@ -402,6 +436,13 @@ export class Conversations {
         }
         ctx.signal.throwIfAborted();
         const target = state.cut.target;
+        if (this.stagePlanner)
+          return this.#stagedRefresh(
+            ctx,
+            state.binding,
+            target,
+            this.stagePlanner,
+          );
         const request = ctx.read((db) => this.#captureReplay(db, target));
         if (!request) return;
         const plan = this.replayPlanner
@@ -433,6 +474,46 @@ export class Conversations {
         if (!ctx.read((db) => this.#maintenance.state(db)?.seeded))
           return blocked(replySeed);
         ctx.signal.throwIfAborted();
+        if (this.stagePlanner) {
+          const waiting = ctx.read((db) => {
+            const pending = nextOwnReply(db);
+            const binding = currentConversationBinding(db);
+            if (
+              !pending ||
+              binding?.viewer !== pending.viewer ||
+              binding.sourceId !== pending.sourceId ||
+              actionPosition(db, binding.viewer) >= pending.sequence
+            )
+              return;
+            const cut = refreshCut(db, binding);
+            return {
+              ready:
+                cut?.target != null &&
+                Math.max(cut.target, cut.queuedThrough) >= pending.sequence,
+            };
+          });
+          if (waiting?.ready) return blocked(replyFrontier);
+          if (waiting) {
+            ctx.commitIfCurrent(guards, (tx) => {
+              const binding = currentConversationBinding(tx.db);
+              if (!binding) return continueWith({});
+              closeCut(
+                tx,
+                requestCut(
+                  tx,
+                  binding,
+                  projectionLedgerHead(tx.db),
+                  this.now(),
+                ),
+              );
+              this.jobs.enqueueAt(tx, refreshObligation, this.now());
+              return continueWith({});
+            });
+            return;
+          }
+          ctx.commitIfCurrent(guards, (tx) => this.#deliverOwnReply(tx));
+          return;
+        }
         const request = ctx.read((db) => {
           const pending = nextOwnReply(db);
           const binding = currentConversationBinding(db);
@@ -539,6 +620,7 @@ export class Conversations {
   /** Stored source permission changed, independently of connector liveness. */
   bindingChanged(tx: DatabaseTransaction, sourceId: string): void {
     invalidateReplayAuthority(tx, sourceId);
+    if (this.stagePlanner) this.jobs.unblock(tx, replyFrontier);
     this.#collect(tx)?.permissions.add(sourceId);
     const source = readSlackSource(tx.db);
     this.grouping?.accessChanged(
@@ -662,7 +744,8 @@ export class Conversations {
           topology &&
           !permissions.size &&
           !importing(tx.db) &&
-          !acceptedOwnReply
+          !acceptedOwnReply &&
+          !this.stagePlanner
         )
           projectSuffix(
             tx,
@@ -738,6 +821,7 @@ export class Conversations {
         author.identifier === binding.viewer
       ) {
         if (projectionPosition(tx.db, binding.viewer) < pending.sequence) {
+          if (this.stagePlanner) return continueWith({});
           this.#project(
             tx,
             binding.viewer,
@@ -824,6 +908,7 @@ export class Conversations {
         const bootstrap = !currentConversationPage(tx.db, binding, '', 1)
           .length;
         const wait =
+          imported &&
           acceptingHistory(tx.db) &&
           !bootstrap &&
           through - position < cutCapacity;
@@ -866,12 +951,21 @@ export class Conversations {
     const binding = currentConversationBinding(tx.db);
     if (!binding) return;
     const { viewer } = binding;
-    const head = projectionLedgerHead(tx.db);
     const early = !!this.#generated && acceptingHistory(tx.db);
     const cut = refreshCut(tx.db, binding);
     const target = cut?.target;
     if (!cut || target == null) return;
     this.#project(tx, viewer, cutCapacity, early, target, plan);
+    return this.#finishRefresh(tx, binding);
+  }
+
+  #finishRefresh(tx: DatabaseTransaction, binding: ConversationBinding) {
+    const { viewer } = binding;
+    const head = projectionLedgerHead(tx.db);
+    const early = !!this.#generated && acceptingHistory(tx.db);
+    const cut = refreshCut(tx.db, binding);
+    if (cut?.target == null) return;
+    const target = cut.target;
     const position = projectionPosition(tx.db, viewer);
     for (const consumer of this.#structuralConsumers)
       tx.db
@@ -915,6 +1009,212 @@ export class Conversations {
       );
     }
     if (position < head) return continueWith({});
+  }
+
+  async #stagedRefresh(
+    ctx: JobContext,
+    binding: ConversationBinding,
+    target: number,
+    planner: ReplayStagePlanner,
+  ) {
+    const { viewer, sourceId } = binding;
+    const state = ctx.read((db) => {
+      const head = viewerHead(db, viewer);
+      return {
+        head,
+        revision: replayAuthority(db, sourceId),
+        build: activeReplayBuild(db, viewer),
+      };
+    });
+    const currentCut = (db: ReadDatabase) =>
+      refreshCut(db, binding)?.target === target;
+    const guardCut = { ...guards, notSuperseded: currentCut };
+    const { build, head } = state;
+    if (build?.phase === 'abandon') {
+      ctx.commitIfCurrent(guardCut, (tx) => {
+        reclaimAbandonedReplay(tx, build);
+        return continueWith({});
+      });
+      return;
+    }
+    if (build && !ctx.read((db) => replayBuildCurrent(db, build))) {
+      ctx.commitIfCurrent(guardCut, (tx) => {
+        abandonReplayBuild(tx, build);
+        return continueWith({});
+      });
+      return;
+    }
+    if (!build) {
+      const serving = head?.sourceId === sourceId && head.serving > 0;
+      const alreadyServesCut =
+        serving && head.position >= target && head.authority === state.revision;
+      ctx.commitIfCurrent(guardCut, (tx) => {
+        if (serving && viewerHead(tx.db, viewer)?.serving === head.serving) {
+          // Apply one observer obligation under the serving generation and
+          // current read fences. Acknowledgement is rolled back with effects.
+          const next = nextReplayTransition(tx.db, head);
+          if (next) {
+            this.#applyReplayTransition(tx, binding, head, next);
+            acknowledgeReplayTransition(tx, head, next);
+            return continueWith({});
+          }
+          if (alreadyServesCut && advanceReplayActionPosition(tx, head)) {
+            if (head.actionPosition !== head.position)
+              this.jobs.unblock(tx, replyFrontier);
+            if (reclaimOldReplayIntervals(tx, viewer)) return continueWith({});
+            return this.#finishRefresh(tx, binding);
+          }
+        }
+        const cutTarget = Math.max(target, serving ? head.position : 0);
+        beginReplayBuild(
+          tx,
+          binding,
+          cutTarget,
+          !head ||
+            head.sourceId !== sourceId ||
+            (!head.serving && !head.retainsLegacy),
+        );
+        return continueWith({});
+      });
+      return;
+    }
+    const guardBuild = {
+      ...guards,
+      notSuperseded: (db: ReadDatabase) =>
+        currentCut(db) && replayBuildCurrent(db, build),
+    };
+    if (build.phase === 'ready') {
+      ctx.commitIfCurrent(guardBuild, (tx) => {
+        if (!promoteReplayBuild(tx, build)) return;
+        tx.recordChange({
+          kind: 'conversation.projection.promoted',
+          subjectKind: 'conversation',
+          subjectId: 'projection',
+          data: {},
+          requiresResnapshot: true,
+        });
+        return continueWith({});
+      });
+      return;
+    }
+    if (!ctx.read((db) => operationPartsReady(db, build.target)))
+      return blocked(replayNormalizationHold);
+    ctx.signal.throwIfAborted();
+    const page = await planner(
+      { build, notify: !!this.#generated },
+      ctx.signal,
+    );
+    ctx.signal.throwIfAborted();
+    if (!page) return defer(this.now());
+    const after = Number(build.after || 0);
+    const ready = {
+      phase: 'ready' as const,
+      completed: build.target,
+      operation: null,
+      historicalCutoff: null,
+      substep: '',
+      after: '',
+    };
+    const work = page.records.map((record, i) => ({
+      record,
+      next:
+        page.done && i === page.records.length - 1
+          ? ready
+          : {
+              phase: 'stage' as const,
+              completed: build.completed,
+              operation: build.target,
+              historicalCutoff: null,
+              substep: 'projection-output',
+              after: String(after + i + 1),
+            },
+    }));
+    ctx.commitIfCurrent(guardBuild, (tx) => {
+      commitReplayPage(
+        tx,
+        build,
+        work,
+        page.done && !work.length ? ready : undefined,
+      );
+      return continueWith({});
+    });
+  }
+
+  #applyReplayTransition(
+    tx: DatabaseTransaction,
+    binding: ConversationBinding,
+    head: NonNullable<ReturnType<typeof viewerHead>>,
+    event: ReplayTransition,
+  ) {
+    const address = event.address;
+    const row: Row = { id: address, born: 0, members: [], explanations: [] };
+    const early = acceptingHistory(tx.db);
+    if (event.kind === 'transfer') {
+      const [messageId, from, origin, retirement] = event.members;
+      if (
+        !messageId ||
+        !from ||
+        currentConversationMessage(tx.db, binding, messageId)?.address !==
+          address
+      )
+        return;
+      this.#notifyProjection(
+        tx,
+        binding.viewer,
+        early,
+        [],
+        [],
+        [],
+        new Set(),
+        [
+          {
+            messageId,
+            from,
+            to: address,
+            ...(origin && { mergeOrigin: origin }),
+            fullRetirement: retirement === 'true',
+          },
+        ],
+        [],
+      );
+    } else if (event.kind === 'retirement') {
+      this.#notifyProjection(
+        tx,
+        binding.viewer,
+        early,
+        [],
+        [row],
+        [],
+        new Set(),
+        [],
+        [],
+      );
+    } else if (event.kind === 'placement') {
+      const parents = new Map<string, string[]>();
+      for (const {
+        members: [message, parent],
+      } of replayGrowth(tx.db, head, address)) {
+        if (!message || !parent) continue;
+        const list = parents.get(message) ?? [];
+        list.push(parent);
+        parents.set(message, list);
+      }
+      this.#notifyProjection(
+        tx,
+        binding.viewer,
+        early,
+        [row],
+        [],
+        [],
+        new Set(event.members),
+        [],
+        [...parents].map(([messageId, parents]) => ({
+          address,
+          messageId,
+          parents,
+        })),
+      );
+    }
   }
 
   #scheduleModels(tx: DatabaseTransaction, at?: number) {
@@ -1270,81 +1570,94 @@ export class Conversations {
     cutoff?: number,
     plan?: ReturnType<typeof prepareReplay>,
   ): Row[] {
+    const onChange: ProjectionChanges | undefined = this.#generated
+      ? (...args) => this.#notifyProjection(tx, viewer, early, ...args)
+      : undefined;
+    return plan
+      ? commitReplay(tx, plan, onChange)
+      : project(tx, viewer, onChange, pageSize, cutoff);
+  }
+
+  #notifyProjection(
+    tx: DatabaseTransaction,
+    viewer: string,
+    early: boolean,
+    ...[
+      changed,
+      retired,
+      imported,
+      reshaped,
+      transfers,
+      growth,
+    ]: Parameters<ProjectionChanges>
+  ) {
     const generated = this.#generated;
-    const publish = (onChange?: ProjectionChanges) =>
-      plan
-        ? commitReplay(tx, plan, onChange)
-        : project(tx, viewer, onChange, pageSize, cutoff);
-    if (!generated) return publish();
-    return publish(
-      (changed, retired, imported, reshaped, transfers, growth) => {
-        const touched = new Set([
-          ...changed.map(({ id }) => id),
-          ...generated.forMessages(tx.db, viewer, imported),
-        ]);
-        const dropped = new Set(retired.map(({ id }) => id));
-        const binding = currentConversationBinding(tx.db);
-        const deferModels =
-          early ||
-          !!(
-            binding &&
-            tx.db
-              .select({ address: modelBacklog.address })
-              .from(modelBacklog)
-              .where(
-                and(
-                  eq(modelBacklog.viewer, viewer),
-                  eq(modelBacklog.sourceId, binding.sourceId),
-                ),
-              )
-              .limit(1)
-              .get()
-          );
-        if (deferModels && binding) {
-          generated.admitStructure(tx, touched, dropped);
-          for (const address of new Set([...touched, ...dropped])) {
-            const pending = {
-              viewer,
-              sourceId: binding.sourceId,
-              address,
-              retired: dropped.has(address),
-              reshaped: reshaped.has(address),
-            };
-            tx.db
-              .insert(modelBacklog)
-              .values(pending)
-              .onConflictDoUpdate({
-                target: [
-                  modelBacklog.viewer,
-                  modelBacklog.sourceId,
-                  modelBacklog.address,
-                ],
-                set: {
-                  retired: pending.retired,
-                  reshaped: sql`${modelBacklog.reshaped} OR ${Number(pending.reshaped)}`,
-                  consumerAfter: '',
-                },
-              })
-              .run();
-          }
-        } else generated.reconcile(tx, touched, dropped, new Set());
-        const changes = {
-          changed: touched,
-          asksChanged: touched,
-          retired: dropped,
-          reshaped,
-          permissions: new Set<string>(),
-          deferRefresh: true,
-          transfers,
-          growth,
+    if (!generated) return;
+    const touched = new Set([
+      ...changed.map(({ id }) => id),
+      ...generated.forMessages(tx.db, viewer, imported),
+    ]);
+    const dropped = new Set(retired.map(({ id }) => id));
+    const binding = currentConversationBinding(tx.db);
+    const deferModels =
+      early ||
+      !!(
+        binding &&
+        tx.db
+          .select({ address: modelBacklog.address })
+          .from(modelBacklog)
+          .where(
+            and(
+              eq(modelBacklog.viewer, viewer),
+              eq(modelBacklog.sourceId, binding.sourceId),
+            ),
+          )
+          .limit(1)
+          .get()
+      );
+    if (deferModels && binding) {
+      generated.admitStructure(tx, touched, dropped);
+      for (const address of new Set([...touched, ...dropped])) {
+        const pending = {
+          viewer,
+          sourceId: binding.sourceId,
+          address,
+          retired: dropped.has(address),
+          reshaped: reshaped.has(address),
         };
-        for (const observer of this.#observers) {
-          if (!deferModels || observer.observeImportPrefix)
-            observer.reconcile(tx, changes);
-          else observer.reconcileStructure?.(tx, changes);
-        }
-      },
-    );
+        tx.db
+          .insert(modelBacklog)
+          .values(pending)
+          .onConflictDoUpdate({
+            target: [
+              modelBacklog.viewer,
+              modelBacklog.sourceId,
+              modelBacklog.address,
+            ],
+            set: {
+              retired: pending.retired,
+              reshaped: sql`${modelBacklog.reshaped} OR ${Number(pending.reshaped)}`,
+              consumerAfter: '',
+            },
+          })
+          .run();
+      }
+    } else generated.reconcile(tx, touched, dropped, new Set());
+    const changes = {
+      changed: touched,
+      asksChanged: touched,
+      retired: dropped,
+      reshaped,
+      permissions: new Set<string>(),
+      deferRefresh: true,
+      transfers,
+      growth,
+    };
+    for (const observer of this.#observers) {
+      if (!deferModels || observer.observeImportPrefix)
+        observer.reconcile(tx, changes);
+      else observer.reconcileStructure?.(tx, changes);
+    }
   }
 
   #current(tx: DatabaseTransaction, viewer: string): Row[] {
@@ -1696,6 +2009,19 @@ export class Conversations {
   }
 
   rowsWithin(scope: ConversationScope, viewer: string): string[] {
+    if (this.stagePlanner)
+      return this.db.read((db) => {
+        const binding = currentConversationBinding(db);
+        if (binding?.viewer !== viewer) return [];
+        return [
+          ...new Set(
+            scope.messageIds.flatMap(
+              (message) =>
+                currentConversationAddress(db, binding, message) ?? [],
+            ),
+          ),
+        ];
+      });
     const ids = new Set(scope.messageIds);
     return this.db.transaction((tx) =>
       this.#current(tx, viewer)
@@ -1706,6 +2032,13 @@ export class Conversations {
 
   /** Internal lookup for a source-driven consumer, never an address export for a hidden row. */
   addressOf(messageId: string, viewer: string): string | undefined {
+    if (this.stagePlanner)
+      return this.db.read((db) => {
+        const binding = currentConversationBinding(db);
+        return binding?.viewer === viewer
+          ? currentConversationAddress(db, binding, messageId)
+          : undefined;
+      });
     return this.db.transaction(
       (tx) =>
         this.#current(tx, viewer).find((row) => row.members.includes(messageId))

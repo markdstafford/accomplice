@@ -11,7 +11,8 @@ import {
 } from '../schema/conversations.js';
 import type { Delta } from './facts.js';
 import {
-  readConvertedDeltas,
+  normalizedOperations,
+  operationPartsReady,
   readOperationPartPage,
   registerOperationConversion,
   restoreDelta,
@@ -125,9 +126,7 @@ test('commits the conversion subcursor, resumes a large operation and publishes 
       cursor: { offset: expect.any(Number) },
     });
     expect(first.cursor.offset).toBeGreaterThan(0);
-    expect(
-      db.read((snapshot) => readConvertedDeltas(snapshot, 0, 1)),
-    ).toBeUndefined();
+    expect(db.read((snapshot) => operationPartsReady(snapshot, 1))).toBe(false);
     expect(
       db.read((snapshot) => readOperationPartPage(snapshot, 0, 1)),
     ).toEqual({ kind: 'converting', sequence: 1 });
@@ -140,9 +139,12 @@ test('commits the conversion subcursor, resumes a large operation and publishes 
     db = new ApplicationDatabase(filename);
     jobs = start();
     await vi.advanceTimersByTimeAsync(1000);
-    const result = db.read((snapshot) => readConvertedDeltas(snapshot, 0, 1));
-    expect(restoreDelta(result!.get(1)!)).toEqual(delta);
-    expect(result!.get(1)!.slice(0, before.length)).toEqual(before);
+    const result = db.read((snapshot) => [
+      ...normalizedOperations(snapshot, 0, 1),
+    ]);
+    expect(result).toEqual([
+      { sequence: 1, id: 'historical-merge', kind: 'merge', delta },
+    ]);
     const paged = db.read((snapshot) => {
       let cursor: { sequence: number; offset: number } | undefined;
       const all = [];
@@ -156,7 +158,8 @@ test('commits the conversion subcursor, resumes a large operation and publishes 
         cursor = { sequence: 1, offset: page.records.at(-1)!.offset };
       }
     });
-    expect(paged).toEqual(result!.get(1));
+    expect(paged.slice(0, before.length)).toEqual(before);
+    expect(restoreDelta(paged)).toEqual(delta);
     expect(
       db.read((snapshot) =>
         snapshot.select().from(conversationOperationConversion).get(),

@@ -8,6 +8,8 @@ import {
   conversationOperationParts as parts,
 } from '../schema/conversations.js';
 import type { Delta } from './facts.js';
+import { currentConversationBinding } from './read-port.js';
+import { refreshCut, replayNormalizationHold } from './cuts.js';
 
 type Key = string | number;
 type Frame = {
@@ -305,6 +307,14 @@ export function registerOperationConversion(jobs: Jobs) {
               .values(batch.next)
               .onConflictDoUpdate({ target: conversion.key, set: batch.next })
               .run();
+          const binding = currentConversationBinding(tx.db);
+          const target = binding && refreshCut(tx.db, binding)?.target;
+          if (
+            target != null &&
+            target > (batch.base?.completed ?? 0) &&
+            target <= batch.next.completed
+          )
+            jobs.unblock(tx, replayNormalizationHold);
           if (operationConversionPending(tx.db)) return continueWith({});
         },
       );
@@ -330,26 +340,8 @@ export function scheduleOperationConversion(
     jobs.enqueue(tx, work);
 }
 
-/** A conversion cursor inside an operation does not publish that operation. */
-export function readConvertedDeltas(
-  db: ReadDatabase,
-  after: number,
-  through: number,
-) {
-  if ((progress(db)?.completed ?? 0) < through) return;
-  const data = db
-    .select()
-    .from(parts)
-    .where(and(gt(parts.sequence, after), lte(parts.sequence, through)))
-    .orderBy(asc(parts.sequence), asc(parts.offset))
-    .all();
-  const group = new Map<number, Part[]>();
-  for (const row of data) {
-    const list = group.get(row.sequence) ?? [];
-    list.push(row);
-    group.set(row.sequence, list);
-  }
-  return group;
+export function operationPartsReady(db: ReadDatabase, through: number) {
+  return (progress(db)?.completed ?? 0) >= through;
 }
 
 export type OperationPartCursor = { sequence: number; offset: number };
@@ -406,4 +398,35 @@ export function readOperationPartPage(
       .limit(1)
       .get();
   return { kind: 'page', header, records: batch, done } as const;
+}
+
+/** Committed-reader input for graph planning. Keep only one operation's
+ * normalized parts in memory, even when an authority pass needs the prefix. */
+export function* normalizedOperations(
+  db: ReadDatabase,
+  after: number,
+  through: number,
+) {
+  let completed = after;
+  let cursor: OperationPartCursor | undefined;
+  let records: Part[] = [];
+  while (completed < through) {
+    const next = readOperationPartPage(db, completed, through, cursor);
+    if (next.kind === 'end') return;
+    if (next.kind === 'converting')
+      throw new Error('Replay target is not normalized');
+    for (const record of next.records) records.push(record);
+    if (!next.done) {
+      cursor = {
+        sequence: next.header.sequence,
+        offset: next.records.at(-1)!.offset,
+      };
+      continue;
+    }
+    const delta = restoreDelta(records);
+    records = [];
+    cursor = undefined;
+    completed = next.header.sequence;
+    yield { ...next.header, delta };
+  }
 }

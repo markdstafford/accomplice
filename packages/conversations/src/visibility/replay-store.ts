@@ -412,6 +412,83 @@ export function promoteReplayBuild(
   return true;
 }
 
+export type ReplayTransition = typeof transitions.$inferSelect;
+type Serving = Pick<Head, 'viewer' | 'sourceId' | 'serving' | 'position'>;
+const transitionKey = (head: Serving, consumer: string) =>
+  and(
+    eq(transitions.viewer, head.viewer),
+    eq(transitions.consumer, consumer),
+    eq(transitions.generation, head.serving),
+  );
+
+export function nextReplayTransition(db: ReadDatabase, head: Serving) {
+  return db
+    .select()
+    .from(transitions)
+    .where(transitionKey(head, 'structure'))
+    .orderBy(transitions.sequence, transitions.key, transitions.address)
+    .limit(1)
+    .get();
+}
+
+export function replayGrowth(db: ReadDatabase, head: Serving, address: string) {
+  return db
+    .select({ members: transitions.members })
+    .from(transitions)
+    .where(and(transitionKey(head, 'growth'), eq(transitions.address, address)))
+    .orderBy(transitions.key)
+    .all();
+}
+
+export function acknowledgeReplayTransition(
+  tx: DatabaseTransaction,
+  head: Serving,
+  transition: ReplayTransition,
+) {
+  tx.db
+    .delete(transitions)
+    .where(
+      and(
+        transitionKey(head, 'structure'),
+        eq(transitions.address, transition.address),
+        eq(transitions.sequence, transition.sequence),
+        eq(transitions.key, transition.key),
+      ),
+    )
+    .run();
+  if (transition.kind === 'placement')
+    tx.db
+      .delete(transitions)
+      .where(
+        and(
+          transitionKey(head, 'growth'),
+          eq(transitions.address, transition.address),
+        ),
+      )
+      .run();
+}
+
+export function advanceReplayActionPosition(
+  tx: DatabaseTransaction,
+  head: Serving,
+) {
+  if (!bindingCurrent(tx.db, head) || nextReplayTransition(tx.db, head))
+    return false;
+  return !!tx.db
+    .update(heads)
+    .set({ actionPosition: head.position })
+    .where(
+      and(
+        eq(heads.viewer, head.viewer),
+        eq(heads.sourceId, head.sourceId),
+        eq(heads.serving, head.serving),
+        eq(heads.position, head.position),
+        eq(heads.authority, replayAuthority(tx.db, head.sourceId)),
+      ),
+    )
+    .run().changes;
+}
+
 export function abandonReplayBuild(
   tx: DatabaseTransaction,
   build: ReplayBuild,

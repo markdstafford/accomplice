@@ -100,3 +100,111 @@ test('the isolated planner reads a fixed committed cut while the writer can comm
     rmSync(path, { recursive: true, force: true });
   }
 });
+
+test('the emitted reader resumes a fixed placement-output cursor after replacement', async () => {
+  const path = mkdtempSync(join(tmpdir(), 'accomplice-staged-reader-'));
+  const filename = join(path, 'data.sqlite');
+  const db = new ApplicationDatabase(filename);
+  let planner = replayPlanner(filename);
+  const owner = { viewer: 'U1', sourceId: 'fake-slack' };
+  const input = new AbortController().signal;
+  const readBuild = () =>
+    db.read((r) =>
+      r.get<Parameters<typeof planner.stage>[0]['build']>(
+        sql`SELECT id, viewer, source_id AS sourceId, authority, base, base_position AS basePosition, cold,
+      target, phase, completed, operation, historical_cutoff AS historicalCutoff, substep, after, revision
+      FROM conversation_replay_build WHERE id = 1`,
+      )!,
+    );
+  try {
+    db.migrate();
+    registerSourceChanges(db);
+    db.transaction((tx) => {
+      writeSlackConnection(
+        tx,
+        owner.sourceId,
+        {
+          workspaceId: 'T1',
+          workspaceName: 'Test',
+          workspaceDomain: 'test',
+          slackUserId: owner.viewer,
+          slackUserDisplayName: null,
+          appId: 'A1',
+          grantedScopes: [],
+        },
+        1,
+        false,
+      );
+      writeSourceHealth(tx, owner.sourceId, initialHealth(1), 1);
+      tx.db.run(sql`INSERT INTO source_place_access
+        (source_id,place,viewer,visible,source_version) VALUES
+        (${owner.sourceId},'channel',${owner.viewer},1,'{"kind":"snapshot","sequence":1}')`);
+      tx.db
+        .run(sql`INSERT INTO conversation_history (sequence,id,time,log_position,kind,reason,affected,support,delta)
+        VALUES (1,'placement',1,1,'placement','fixture','[]','[]','{}')`);
+      tx.db.run(
+        sql`INSERT INTO conversation_operation_conversion VALUES (1,1,NULL,'{"offset":0,"frames":[]}')`,
+      );
+      tx.db.run(sql`INSERT INTO conversation_operation_parts
+        VALUES (1,'facts',1,'[]','{"kind":"container","container":"array"}')`);
+      for (let i = 0; i < 125; i++) {
+        const id = 'message-' + i;
+        const value = JSON.stringify({
+          kind: 'value',
+          value: {
+            id,
+            sourceId: owner.sourceId,
+            placeId: 'channel',
+            identifier: id,
+            timestamp: i + 1 + '.000000',
+            parentId: null,
+            part: null,
+            deletion: 'none',
+            version: 1,
+          },
+        });
+        tx.db.run(sql`INSERT INTO conversation_operation_parts
+          VALUES (1,'facts',${i + 2},${JSON.stringify([i])},${value})`);
+      }
+      tx.db.run(sql`INSERT INTO conversation_replay_build
+        VALUES (1,${owner.viewer},${owner.sourceId},0,0,0,1,1,'scan',0,NULL,NULL,'','',0)`);
+      tx.db.run(sql`INSERT INTO conversation_viewer_head
+        VALUES (${owner.viewer},${owner.sourceId},0,0,0,0,0,0,0,1)`);
+    });
+    const first = await planner.stage(
+      { build: readBuild(), notify: false },
+      input,
+    );
+    expect(first?.records).toHaveLength(100);
+    expect(first?.done).toBe(false);
+    db.transaction((tx) => {
+      tx.db.run(sql`UPDATE conversation_replay_build
+        SET phase='stage', operation=1, substep='projection-output', after='100', revision=1`);
+      tx.db
+        .run(sql`INSERT INTO conversation_history (sequence,id,time,log_position,kind,reason,affected,support,delta)
+        VALUES (2,'live-suffix',2,2,'visibility','fixture','[]','[]','{}')`);
+    });
+    const next = await planner.stage(
+      { build: readBuild(), notify: false },
+      input,
+    );
+    expect(next?.records).not.toEqual(first?.records);
+    await planner.close();
+    planner = replayPlanner(filename);
+    expect(
+      await planner.stage({ build: readBuild(), notify: false }, input),
+    ).toEqual(next);
+    db.transaction((tx) =>
+      tx.db.run(
+        sql`INSERT INTO conversation_replay_authority VALUES (${owner.sourceId},1)`,
+      ),
+    );
+    expect(
+      await planner.stage({ build: readBuild(), notify: false }, input),
+    ).toBeUndefined();
+  } finally {
+    await planner.close();
+    db.close();
+    rmSync(path, { recursive: true, force: true });
+  }
+});

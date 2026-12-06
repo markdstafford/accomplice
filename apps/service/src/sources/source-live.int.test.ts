@@ -11,6 +11,7 @@ import {
   connected,
   cleanups,
   query,
+  waitForPlacement,
   liveTestTimeoutMs,
   settle,
   until,
@@ -95,6 +96,7 @@ test(
       'C0/' + ts,
     );
     expect(placed).toBeDefined();
+    await waitForPlacement(f.filename);
     const address = await client.database.conversationFixture({
       kind: 'address',
       messageId: placed!.id,

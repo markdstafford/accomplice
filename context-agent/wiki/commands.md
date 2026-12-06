@@ -715,6 +715,27 @@ To opt into the single paid Anthropic smoke call, provide
 Optionally set `ACCOMPLICE_LIVE_AI_MODEL` to a structured-output-capable
 Anthropic model. With either the opt-in or the key unset, the test skips.
 
+### #87 replay writer hold
+
+The portable staged-replay tests run in the usual unit selection. The isolated
+50 ms wall-hold case runs on hosted Linux integration shard `1/4` where the
+service is selected, after common integration reuses the dependency build.
+It is not selected in ordinary Mac verification. For focused reproduction:
+
+```sh
+ACCOMPLICE_TEST_REPLAY_WRITER=1 pnpm --filter @accomplice/conversations exec vitest run --config ../../vitest.config.ts --project unit src/conversations.test.ts -t '1,500-conversation'
+```
+
+The case stages a 1,500-conversation, 10,000-message operation into real SQLite;
+it does not replace the authenticated emitted-service harness. The failure
+record lists every attributed >50 ms turn with its cursor, CPU and separate
+writer wait; success reports the longest turn. A local opt-in run recorded
+2,012 turns with a maximum 31.061 ms hold (8.661 ms thread CPU and less than
+0.001 ms pre-acquisition wait, stage sequence 25, output ordinal 10,900).
+The focused five-case command took 8.50 s. These are not hosted measurements.
+Hosted baseline/candidate and nightly per-mode timings are **unmeasured**.
+The +30 s slice and <600 s critical path cannot be accepted on local samples.
+
 ### Scratch shell smoke checks
 
 Use the unsigned bundle above on a desktop that allows AppKit and WebView to launch.

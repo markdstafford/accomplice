@@ -32,6 +32,7 @@ import {
   until,
   acked,
   waitForHistory,
+  waitForPlacement,
   hello,
   liveAgain,
 } from './sources.test-support.js';
@@ -237,6 +238,7 @@ test('emitted service returns 503 during a partial seed and the next writer resu
       'SELECT message_id FROM conversation_history_members WHERE before_conversation IS NULL ORDER BY message_id',
     ),
   ).toEqual([first, second].sort().map((message_id) => ({ message_id })));
+  await waitForPlacement(f.filename);
   const address = await resumed.database.conversationFixture({
     kind: 'address',
     messageId: second!,
@@ -310,6 +312,7 @@ test(
     }
     const a = await write('AddressA', 'C0', 0, 'Invented rollout decision');
     const b = await write('AddressB', 'C8', 1000, 'Invented rollout follow-up');
+    await waitForPlacement(f.filename);
     const addressB = await c.database.conversationFixture({
       kind: 'address',
       messageId: b.id,
@@ -338,6 +341,7 @@ test(
         proof: a.id,
       }),
     ).toContain(a.conversation_id);
+    await waitForPlacement(f.filename);
     const path = '/v1/conversations/' + addressB;
     expect(await c.request(path)).toMatchObject({
       status: 200,
@@ -348,7 +352,7 @@ test(
     });
     const [separated] = query<{ message_id: string }>(
       f.filename,
-      'SELECT message_id FROM conversation_address_members WHERE address=? AND message_id=?',
+      'SELECT message_id FROM conversation_serving_retired_members WHERE address=? AND message_id=?',
       addressB,
       b2.id,
     );
@@ -386,6 +390,7 @@ test(
       right: separatedId,
       proof: bridge.id,
     });
+    await waitForPlacement(f.filename);
     expect(await c.request('/v1/conversations/' + left)).toMatchObject({
       status: 200,
       body: {
@@ -506,6 +511,7 @@ test(
       return member(channel, ts);
     }
     async function address(messageId: string) {
+      await waitForPlacement(f.filename);
       const result = await c.database.conversationFixture({
         kind: 'address',
         messageId,
@@ -515,6 +521,7 @@ test(
     }
     const read = (token: string) => c.request('/v1/conversations/' + token);
     async function row(token: string) {
+      await waitForPlacement(f.filename);
       const result = await read(token);
       expect(result.status).toBe(200);
       const body = conversationResponse.parse(result.body);

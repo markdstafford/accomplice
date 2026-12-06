@@ -49,6 +49,12 @@ export {
   type ReplayPreparation,
 } from './visibility/replay.js';
 
+export {
+  createReplayStageReader,
+  type ReplayStagePlanner,
+  type ReplayStageRequest,
+} from './visibility/staged-plan.js';
+
 export { captureProof, captureLastKnownProof } from './identity/proof.js';
 export { componentOf } from './identity/grouping.js';
 

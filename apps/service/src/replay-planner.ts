@@ -1,8 +1,13 @@
 import { Worker } from 'node:worker_threads';
-import type { ReplayPlanner } from '@accomplice/conversations';
+import type {
+  ReplayPlanner,
+  ReplayStagePlanner,
+  ReplayStageRequest,
+} from '@accomplice/conversations';
 
 type Reply = {
   plan?: Awaited<ReturnType<ReplayPlanner>>;
+  page?: Awaited<ReturnType<ReplayStagePlanner>>;
   failed?: boolean;
 };
 
@@ -24,7 +29,11 @@ export function replayPlanner(filename: string) {
       () => terminating.delete(stopped),
     );
   }
-  const prepare: ReplayPlanner = async (request, lane, signal) => {
+  async function prepareInReader(
+    request: Parameters<ReplayPlanner>[0] | ReplayStageRequest,
+    lane: Lane,
+    signal: AbortSignal,
+  ) {
     signal.throwIfAborted();
     if (closed || busy.has(lane)) throw new Error('Replay planner unavailable');
     let thread = threads.get(lane);
@@ -43,7 +52,7 @@ export function replayPlanner(filename: string) {
     const worker = thread;
     busy.add(lane);
     try {
-      return await new Promise((resolve, reject) => {
+      return await new Promise<Reply>((resolve, reject) => {
         function cleanup() {
           signal.removeEventListener('abort', cancelled);
           worker.off('message', message);
@@ -63,7 +72,7 @@ export function replayPlanner(filename: string) {
         function message(reply: Reply) {
           cleanup();
           if (reply.failed) reject(new Error('Replay preparation failed'));
-          else resolve(reply.plan);
+          else resolve(reply);
         }
         signal.addEventListener('abort', cancelled, { once: true });
         worker.once('message', message);
@@ -78,9 +87,14 @@ export function replayPlanner(filename: string) {
     } finally {
       busy.delete(lane);
     }
-  };
+  }
+  const prepare: ReplayPlanner = async (request, lane, signal) =>
+    (await prepareInReader(request, lane, signal)).plan;
+  const stage: ReplayStagePlanner = async (request, signal) =>
+    (await prepareInReader(request, 'refresh', signal)).page;
   return {
     prepare,
+    stage,
     async close() {
       closed = true;
       for (const [lane, thread] of threads) retire(lane, thread);

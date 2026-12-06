@@ -8,6 +8,7 @@ import {
 } from '../grouping.test-support.js';
 import {
   query,
+  waitForPlacement,
   liveTestTimeoutMs,
   until,
   acked,
@@ -21,10 +22,11 @@ test.each([false, true])(
   'an actual access barrier owns the model wait (membership withdrawn: %s)',
   async (withdrawn) => {
     const f = await liveGapFixture();
+    await waitForPlacement(f.filename);
     const id = f.rows[0]!.id;
     const address = query<{ address: string }>(
       f.filename,
-      'SELECT address FROM conversation_projected_members WHERE message_id=?',
+      'SELECT address FROM conversation_serving_members WHERE message_id=?',
       id,
     )[0]!.address;
     const store = new ApplicationDatabase(f.filename);

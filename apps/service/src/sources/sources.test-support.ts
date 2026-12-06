@@ -467,6 +467,27 @@ function acked(socket: { acks: readonly string[] }, envelope: string) {
   return until(`the ${envelope} ack`, () => socket.acks.includes(envelope));
 }
 
+// A Slack receipt proves intake, not visibility. Capture a fixed ledger
+// sequence so later background imports cannot move this test's target.
+function waitForPlacement(filename: string, deadlineMs = 5_000) {
+  const target = query<{ sequence: number }>(
+    filename,
+    'SELECT coalesce(max(sequence),0) AS sequence FROM conversation_history',
+  )[0]!.sequence;
+  return waitFor(
+    () =>
+      query<{ position: number }>(
+        filename,
+        'SELECT position FROM conversation_viewer_head WHERE (serving>0 OR retains_legacy=1) AND position>=?',
+        target,
+      )[0],
+    settle(
+      'serving conversations through ledger sequence ' + target,
+      deadlineMs,
+    ),
+  );
+}
+
 function waitForHistory(
   list: () => Promise<Source[]>,
   sourceId: string,
@@ -805,6 +826,7 @@ export {
   until,
   acked,
   waitForHistory,
+  waitForPlacement,
   launchHistory,
   type LiveClient,
   hello,

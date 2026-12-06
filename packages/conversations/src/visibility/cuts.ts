@@ -4,6 +4,7 @@ import { conversationRefreshCuts as cuts } from '../schema/conversations.js';
 
 export const cutWindowMs = 2_000;
 export const cutCapacity = 100;
+export const replayNormalizationHold = 'conversation-normalized-cut';
 type Cut = typeof cuts.$inferSelect;
 type Binding = Pick<Cut, 'viewer' | 'sourceId'>;
 

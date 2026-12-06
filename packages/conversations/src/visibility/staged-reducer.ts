@@ -462,14 +462,18 @@ export function createStagedReducer(
     rows.sort((a, b) => compareKey(a.id, b.id));
     historical.sort((a, b) => compareKey(a.id, b.id));
     const imported: string[] = [];
+    const liveIntroductions = new Set<string>();
     if (notify)
       for (const { kind, delta } of normalizedOperations(
         snapshot,
         basePosition,
         target,
-      ))
+      )) {
         if (kind !== 'placement' && delta.imported)
           for (const { id } of delta.facts ?? []) imported.push(id);
+        if (delta.liveIntroduction)
+          liveIntroductions.add(delta.liveIntroduction);
+      }
     const growth = notify
       ? growthSince(
           snapshot,
@@ -483,6 +487,7 @@ export function createStagedReducer(
     return {
       viewer,
       rows,
+      liveIntroductions,
       checkpoint: {
         viewer,
         position: target,

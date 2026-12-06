@@ -22,8 +22,8 @@ import {
   type OriginalTarget,
 } from './inventory.js';
 import {
-  initialRetryMs,
   recoveryDisposition,
+  unknownAclRetryAt,
   type MissingReason,
 } from './disposition.js';
 import { missingOriginals as ledger } from '../schema/lifecycle.js';
@@ -200,7 +200,8 @@ export class Recovery {
           // Recheck an unresolved ACL, but never ask the connector for content
           // or spend its fetch-attempt budget without a current grant.
           job.commitIfCurrent(guards, (tx) => {
-            const retryAt = now() + initialRetryMs;
+            const at = now();
+            const retryAt = unknownAclRetryAt(row.retryAt ?? at, at);
             tx.db
               .update(ledger)
               .set({ retryAt })

@@ -303,7 +303,7 @@ async function start({
       config,
       (snapshot, author, viewer) =>
         participants.visibleAuthor(snapshot, author, viewer),
-      Date.now,
+      fixtureClock?.clock.now ?? Date.now,
       {
         judge: async (ctx, input, schema, guards, payload, validate) => {
           const result = await calls.generateStructured(
@@ -994,7 +994,7 @@ async function start({
       });
     jobs.start();
     let closing = false;
-    port!.on('message', (request: Request) => {
+    port!.on('message', async (request: Request) => {
       if ('callResult' in request) {
         aiPort.resolve(request.callId, request.callResult);
         return;
@@ -1072,6 +1072,8 @@ async function start({
               throw new Error('Conversation fixture unavailable');
             const command = operation.command;
             if (command.kind === 'address') {
+              await formation.waitForLiveProjection(shutdown.signal);
+              if (closing) return;
               const source = db.read(readSlackSource);
               value = source
                 ? (formation.addressOf(
@@ -1239,11 +1241,17 @@ async function start({
           case 'conversation_clock':
             if (!fixtureClock)
               throw new Error('Conversation fixture clock disabled');
+            // Admit work from already accepted inputs on the clock that
+            // observed them, before moving future deadlines forward.
+            await formation.waitForLiveProjection(shutdown.signal);
+            if (closing) return;
             fixtureClock.advance(operation.ms);
             value = null;
             break;
           case 'conversation_read': {
             const started = performance.now();
+            await formation.waitForLiveProjection(shutdown.signal);
+            if (closing) return;
             const result = db.transaction((tx) => {
               const source = readSlackSource(tx.db);
               const measurements = formation.readMeasurements(
@@ -1380,6 +1388,13 @@ async function start({
             break;
           }
           case 'topic_request': {
+            if (
+              operation.request.route === 'getTopic' ||
+              operation.request.route === 'listConversationTopics'
+            ) {
+              await formation.waitForLiveProjection(shutdown.signal);
+              if (closing) return;
+            }
             const reply = topicRequest(
               db,
               topics,

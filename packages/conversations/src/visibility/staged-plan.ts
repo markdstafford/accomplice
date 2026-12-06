@@ -345,6 +345,22 @@ export function* stageReplayRecords(
     const address = owner.get(id);
     if (address) touched.add(address);
   }
+  for (const id of plan.liveIntroductions ?? []) {
+    const address = owner.get(id);
+    if (!address) continue;
+    touched.add(address);
+    yield {
+      kind: 'transition',
+      row: {
+        consumer: 'growth',
+        address,
+        kind: 'growth',
+        key: 'intake:' + id,
+        sequence: position,
+        members: [id],
+      },
+    };
+  }
   for (const { address, messageId, parents } of edits.growth)
     for (const parent of parents)
       yield {

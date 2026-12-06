@@ -49,6 +49,8 @@ export interface Access {
 export interface Delta {
   /** Initial Slack history pages defer generated refresh; raw placement is already committed. */
   imported?: true;
+  /** Accepted live intake, never initial coverage or retrieved originals. */
+  liveIntroduction?: string;
   cutVersion?: 1;
   modelCuts?: ModelCut[];
   withdrawnCuts?: string[];

@@ -441,6 +441,12 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   via `Jobs.prioritizeInteractive`; it does not create a second refresh job,
   make blocked work runnable, or bypass pacing. Startup registers a coherent
   legacy bridge before reporting storage readiness.
+  Detail and topic-assignment reads outside active history may wait for a
+  captured live cut, without owning the writer or the publication permit.
+  Active imports continue serving their authorized prefix. A live placement
+  invokes targeted observers at acknowledgement rather than queuing model
+  seed sweeps. Normalized live-introduction inputs survive the handoff and let
+  lifecycle reconsider settled rows only once the new message has a placement.
   A proof-free suffix can reuse the historical reduction only with identical
   authority and serving base. The emitted reader can reuse a cached result
   only once SQLite points to that exact generation. Small view-dirty batches

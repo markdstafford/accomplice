@@ -2,6 +2,15 @@ import type { OriginalsResult } from '@accomplice/sources';
 
 export const initialRetryMs = 30_000;
 
+/** Unknown access consumes no provider attempt. Keep its persisted recheck
+ * cadence rather than accumulate scheduler jitter on each wake. */
+export function unknownAclRetryAt(due: number, now: number): number {
+  return (
+    due +
+    initialRetryMs * (1 + Math.floor(Math.max(0, now - due) / initialRetryMs))
+  );
+}
+
 export type MissingReason = 'deleted' | 'not_visible' | 'unknown';
 export function recoveryDisposition(
   result: OriginalsResult,

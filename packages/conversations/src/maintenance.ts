@@ -158,6 +158,7 @@ export class Maintenance {
     neighborhood: string,
     changed?: string,
     imported = false,
+    liveIntroduction?: string,
   ): void {
     const state = this.state(tx.db);
     const revision = state?.revision ?? 0;
@@ -203,6 +204,7 @@ export class Maintenance {
       undefined,
       this.unitsChanged,
       imported,
+      liveIntroduction,
     );
     if (result) this.dirty(tx, result.topology, imported);
   }

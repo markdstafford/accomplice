@@ -35,6 +35,7 @@ import type { z } from 'zod';
 import {
   Conversations,
   currentConversationBinding,
+  currentConversationMessage,
   currentConversationViewLookups,
   InvalidConversationOperation,
   registerConversationTuning,
@@ -3547,6 +3548,148 @@ const generatedSlots = (f: ReturnType<typeof fixture>, address: string) => {
   if (result.kind !== 'row') throw new Error('Expected a readable row');
   return result.row.properties as Record<string, unknown>;
 };
+
+test('a staged live cut releases targeted observers and generated jobs without an import event', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(10_000);
+  const generate = vi.fn((task: string) =>
+    task === summaryTask ? { summary: 'Live synopsis' } : shortOutput,
+  );
+  const f = fixture(
+    ':memory:',
+    true,
+    true,
+    Date.now,
+    undefined,
+    undefined,
+    undefined,
+    model(generate),
+    undefined,
+    {},
+  );
+  const introduced = new Set<string>();
+  const ready = new Set<string>();
+  f.conversations.observeProjection('live-test', {
+    reconcile(tx, changes) {
+      for (const address of changes.changed) {
+        expect(changes.deferRefresh).not.toBe(true);
+        forbidReplay(tx);
+        ready.add(address);
+      }
+    },
+    admitNewMessages(tx, ids) {
+      for (const id of ids) {
+        expect(
+          currentConversationMessage(
+            tx.db,
+            currentConversationBinding(tx.db)!,
+            id,
+          ),
+        ).toMatchObject({ id, deleted: false });
+        introduced.add(id);
+      }
+    },
+    seed() {},
+    wakeSource() {},
+    project: () => ({}),
+  });
+  f.jobs.start();
+  try {
+    f.channel('LIVE');
+    const id = f.write(message('LIVE', '1.000000'));
+    const read = f.conversations.waitForLiveProjection(
+      new AbortController().signal,
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    await read;
+    const address = f.address(id);
+    expect(address).toBeDefined();
+    expect(ready.has(address)).toBe(true);
+    expect([...introduced]).toEqual([id]);
+    expect(generate).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs);
+    expect(generate).toHaveBeenCalledTimes(2);
+    expect(generatedSlots(f, address).summary).toMatchObject({ state: 'set' });
+
+    const tail = f.write(message('LIVE', '2.000000', '1.000000'));
+    const checked = f.conversations.waitForLiveProjection(
+      new AbortController().signal,
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    await checked;
+    expect([...introduced]).toEqual([id, tail]);
+    expect(generatedSlots(f, address).summary).toMatchObject({ stale: true });
+    activeHistory(f);
+    writeHistory(f, message('LIVE', '3.000000', '1.000000'));
+    // A bulk import must not inherit the live read barrier.
+    await f.conversations.waitForLiveProjection(new AbortController().signal);
+    expect(f.db.read((db) => viewerHead(db, viewer)?.position)).toBeLessThan(
+      f.db.read(projectionLedgerHead),
+    );
+  } finally {
+    const stopped = f.jobs.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    await stopped;
+    vi.useRealTimers();
+  }
+});
+
+test('a live read waits for authorized replacement after a retained merge loses its only proof', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(10_000);
+  const f = fixture(
+    ':memory:',
+    true,
+    true,
+    Date.now,
+    undefined,
+    undefined,
+    undefined,
+    { ...model(vi.fn()), modelConfigured: () => false },
+    undefined,
+    {},
+  );
+  const flush = async () => {
+    const wait = f.conversations.waitForLiveProjection(
+      new AbortController().signal,
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    await wait;
+  };
+  f.jobs.start();
+  try {
+    for (const place of ['LEFT', 'RIGHT', 'WITNESS']) f.channel(place);
+    const left = f.write(message('LEFT', '1.000000'));
+    const right = f.write(message('RIGHT', '2.000000'));
+    const proof = f.write(message('WITNESS', '3.000000'));
+    await flush();
+    const address = f.address(left);
+    const a = f.conversation(left);
+    const b = f.conversation(right);
+    f.conversations.merge(
+      [a, b],
+      [{ left: a, right: b, bundles: f.proof(proof) }],
+    );
+    await flush();
+    expect(f.read(address)).toMatchObject({
+      kind: 'row',
+      row: { visibleMessageIds: [left, right] },
+    });
+    f.access('WITNESS', false, 2);
+    // Leak neither the old proof nor the reference from its old generation.
+    expect(f.read(address)).toEqual({ kind: 'not_found' });
+    await flush();
+    expect(f.read(address)).toMatchObject({
+      kind: 'row',
+      row: { visibleMessageIds: [left], mergeExplanations: [] },
+    });
+  } finally {
+    const stopped = f.jobs.stop();
+    await vi.advanceTimersByTimeAsync(1);
+    await stopped;
+    vi.useRealTimers();
+  }
+});
 
 test.each([false, true])(
   'debounces ten stored messages per task with split burst = %s',

@@ -1353,7 +1353,9 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       this.#queue(
         tx,
         address,
-        !changes.deferRefresh && !changes.placeMetadataOnly?.has(address),
+        !changes.deferRefresh &&
+          !changes.background &&
+          !changes.placeMetadataOnly?.has(address),
       );
     }
   }

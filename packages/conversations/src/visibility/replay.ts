@@ -790,6 +790,7 @@ export function projectionLedgerHead(db: ReadDatabase): number {
 export type PlannedReplay = {
   viewer: string;
   rows: Row[];
+  liveIntroductions?: ReadonlySet<string>;
   freezes?: { position: number; row: Row }[];
   checkpoint?: typeof conversationReplay.$inferInsert;
   projection?: {

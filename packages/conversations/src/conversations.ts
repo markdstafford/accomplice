@@ -229,6 +229,7 @@ export interface ConversationProjectionObserver {
       /** Rows touched only because the source place record was edited. */
       placeMetadataOnly?: ReadonlySet<string>;
       deferRefresh?: boolean;
+      background?: boolean;
       transfers?: readonly VisibleRowTransfer[];
       acceptedMessages?: readonly AcceptedConversationMessage[];
       growth?: readonly VisibleGrowth[];
@@ -380,7 +381,80 @@ export class Conversations {
     request: NonNullable<ReturnType<Conversations['pendingActionScope']>>,
     signal: AbortSignal,
   ): Promise<boolean> {
-    if (signal.aborted) return false;
+    return this.#waitForProjection((db) => {
+      const binding = currentConversationBinding(db);
+      if (
+        binding?.viewer !== request.viewer ||
+        binding.sourceId !== request.sourceId ||
+        request.target.addresses.some(
+          (address) =>
+            projectedConversationScope(db, binding, address).kind ===
+            'not_found',
+        )
+      )
+        return 'obsolete';
+      return this.#actionScopeReady(db, request.viewer, request.target) ||
+        actionPosition(db, request.viewer) >= request.through
+        ? 'ready'
+        : 'wait';
+    }, signal);
+  }
+
+  /** Detail and topic reads used to materialize live placement in the read
+   * transaction. Request the already committed cut instead. Bulk import
+   * reads deliberately keep using the current authorized prefix. */
+  async waitForLiveProjection(signal: AbortSignal): Promise<void> {
+    if (!this.stagePlanner || signal.aborted) return;
+    const pending = this.db.read((db) => {
+      const binding = currentConversationBinding(db);
+      if (
+        !binding ||
+        acceptingHistory(db) ||
+        !this.#maintenance.state(db)?.seeded
+      )
+        return;
+      const through = projectionLedgerHead(db);
+      const head = viewerHead(db, binding.viewer);
+      if (
+        (!through && !head) ||
+        (head?.sourceId === binding.sourceId &&
+          head.actionPosition >= through &&
+          head.authority === replayAuthority(db, binding.sourceId))
+      )
+        return;
+      return { binding, through };
+    });
+    if (!pending) return;
+    const { binding, through } = pending;
+    this.db.transaction((tx) => {
+      const cut = refreshCut(tx.db, binding);
+      if (cut?.target == null) {
+        requestCut(tx, binding, through, this.now());
+        this.jobs.enqueueAt(tx, refreshObligation, this.now());
+      }
+    });
+    await this.#waitForProjection((db) => {
+      const current = currentConversationBinding(db);
+      if (
+        current?.viewer !== binding.viewer ||
+        current.sourceId !== binding.sourceId ||
+        acceptingHistory(db)
+      )
+        return 'obsolete';
+      const head = viewerHead(db, binding.viewer);
+      return head?.sourceId === binding.sourceId &&
+        head.authority === replayAuthority(db, binding.sourceId) &&
+        head.actionPosition >= through
+        ? 'ready'
+        : 'wait';
+    }, signal);
+  }
+
+  #waitForProjection(
+    state: (db: ReadDatabase) => 'ready' | 'wait' | 'obsolete',
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (signal.aborted) return Promise.resolve(false);
     const deadline = AbortSignal.timeout(2_000);
     return new Promise((resolve, reject) => {
       const releasePriority = this.jobs.prioritizeInteractive([
@@ -401,29 +475,7 @@ export class Conversations {
       const stop = () => finish(false);
       const check = () => {
         try {
-          const status = this.db.read((db) => {
-            const binding = currentConversationBinding(db);
-            if (
-              binding?.viewer !== request.viewer ||
-              binding.sourceId !== request.sourceId
-            )
-              return 'obsolete';
-            if (
-              request.target.addresses.some(
-                (address) =>
-                  projectedConversationScope(db, binding, address).kind ===
-                  'not_found',
-              )
-            )
-              return 'obsolete';
-            if (this.#actionScopeReady(db, request.viewer, request.target))
-              return 'ready';
-            // A newer intersecting change superseded the already captured
-            // checkpoint. The normal scope token is checked again on retry.
-            if (actionPosition(db, request.viewer) >= request.through)
-              return 'ready';
-            return 'wait';
-          });
+          const status = this.db.read(state);
           if (status !== 'wait') finish(status === 'ready');
         } catch (error) {
           cleanup();
@@ -467,14 +519,16 @@ export class Conversations {
   ) {
     for (const kind of conversationEvents) db.changeLog.registerKind(kind, {});
     db.changeLog.registerKind('conversation.projection.promoted', {});
-    registerOperationConversion(jobs);
-    const queued = new WeakSet<DatabaseTransaction>();
-    db.changeLog.onRecord((tx, entry) => {
-      if (entry.subjectKind !== 'conversation-operation' || queued.has(tx))
-        return;
-      queued.add(tx);
-      db.beforeCommit(tx, () => scheduleOperationConversion(jobs, tx));
-    });
+    if (stagePlanner) {
+      registerOperationConversion(jobs);
+      const queued = new WeakSet<DatabaseTransaction>();
+      db.changeLog.onRecord((tx, entry) => {
+        if (entry.subjectKind !== 'conversation-operation' || queued.has(tx))
+          return;
+        queued.add(tx);
+        db.beforeCommit(tx, () => scheduleOperationConversion(jobs, tx));
+      });
+    }
     this.#projection = new ConversationProperties(properties, authors);
     if (grouping)
       this.grouping = new OutcomeGrouping(
@@ -943,8 +997,9 @@ export class Conversations {
           for (const id of generated.forPlace(tx.db, viewer, ref))
             if (!changed.has(id)) placeMetadataOnly.add(id);
       }
-      for (const observer of this.#observers)
-        observer.admitNewMessages(tx, state.newMessages, reshaped);
+      if (!this.stagePlanner)
+        for (const observer of this.#observers)
+          observer.admitNewMessages(tx, state.newMessages, reshaped);
       for (const id of placeMetadataOnly) changed.add(id);
       generated.reconcile(tx, changed, retired, permissions);
       for (const observer of this.#observers)
@@ -1167,7 +1222,11 @@ export class Conversations {
             cut.target === null ? cut.closeAt : this.now(),
           );
       });
-    } else this.jobs.enqueue(tx, refreshObligation);
+    } else {
+      // Ordinary live work already coalesces in the transaction and at the
+      // durable job key. Do not add a bulk import delay to row reconciliation.
+      this.jobs.enqueueAt(tx, refreshObligation, this.now());
+    }
   }
 
   #captureReplay(
@@ -1428,14 +1487,25 @@ export class Conversations {
       );
     } else if (event.kind === 'placement') {
       const parents = new Map<string, string[]>();
+      const intake = new Set<string>();
       for (const {
         members: [message, parent],
       } of replayGrowth(tx.db, head, address)) {
-        if (!message || !parent) continue;
+        if (!message) continue;
+        if (!parent) {
+          const current = currentConversationMessage(tx.db, binding, message);
+          if (current?.address === address && !current.deleted)
+            intake.add(message);
+          continue;
+        }
         const list = parents.get(message) ?? [];
         list.push(parent);
         parents.set(message, list);
       }
+      const reshaped = new Set(event.members);
+      if (intake.size)
+        for (const observer of this.#observers)
+          observer.admitNewMessages(tx, intake, reshaped);
       this.#notifyProjection(
         tx,
         binding.viewer,
@@ -1443,7 +1513,7 @@ export class Conversations {
         [row],
         [],
         [],
-        new Set(event.members),
+        reshaped,
         [],
         [...parents].map(([messageId, parents]) => ({
           address,
@@ -1514,7 +1584,7 @@ export class Conversations {
             retired: dropped,
             reshaped,
             permissions: new Set<string>(),
-            deferRefresh: true,
+            background: true,
           });
         }
         if (next + 1 < consumers.length) {
@@ -1547,12 +1617,16 @@ export class Conversations {
           .where(eq(sourceMessages.id, input.id))
           .get()!;
         const imported = this.records.isHistoryPage(tx);
+        const live = !imported && !this.records.isOriginalsFetch(tx);
         this.#maintenance.place(
           tx,
           message.sourceId,
           message.placeId,
           message.id,
           imported,
+          this.stagePlanner && live && input.change === 'new'
+            ? message.id
+            : undefined,
         );
         maintainLinks(tx, message, this.now());
         this.grouping?.sourceMessageChanged(
@@ -1565,7 +1639,6 @@ export class Conversations {
         if (!imported) {
           const changes = this.#collect(tx);
           if (changes) {
-            const live = !this.records.isOriginalsFetch(tx);
             const previous = changes.acceptedMessages.get(message.id);
             changes.messages.add(message.id);
             if (
@@ -1842,6 +1915,7 @@ export class Conversations {
     const binding = currentConversationBinding(tx.db);
     const deferModels =
       early ||
+      holdConversationHistoryModels(tx.db) ||
       !!(
         binding &&
         tx.db
@@ -1890,7 +1964,10 @@ export class Conversations {
       retired: dropped,
       reshaped,
       permissions: new Set<string>(),
-      deferRefresh: true,
+      // A small ordered live transition already names the affected row. Do
+      // not turn it into a full seed sweep: seeds skip rows with a settled
+      // basis and don't apply normal live lifecycle or topic updates.
+      deferRefresh: deferModels,
       transfers,
       growth,
     };

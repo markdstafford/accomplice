@@ -776,13 +776,14 @@ ACCOMPLICE_TEST_REPLAY_AVAILABILITY=1 pnpm --filter @accomplice/service exec vit
 This opt-in test uses a fake-only emitted service, authenticated SDK, SQLite
 file, and 12-place, 1,500-conversation, 10,000-message installation. It is not
 run in ordinary Mac verification, and is not the three-mode import matrix.
-The local two-case run took 10.81 s. Cold upgrade passed (8.56 s for the test,
+The prior local two-case run took 10.81 s. Cold upgrade passed (8.56 s for the test,
 including seed/start/stop): typed Browse catch-up, no receipt for the early
 action, promotion within 30 s, and a subsequent nonempty Browse and valid
 action under 5 s each. The warm action passed with conversion held, but
 warm Browse correctly failed the test: 503 with
-`snapshot_work_budget_exceeded`. The 25 ms guard was not changed. The
-fixture has not verified scaled authority rebuild or maximum accepted debt.
+`snapshot_work_budget_exceeded`. The known-failing warm case was removed,
+not left behind the opt-in. The 25 ms guard was not changed. Full warm
+Browse, scaled authority rebuild and maximum accepted debt are not verified.
 
 A separate local run of held-page setup, private page restart/cancel, and
 both replay SIGTERM cases passed in 19.48 s. The isolated writer-hold

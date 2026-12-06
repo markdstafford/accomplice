@@ -50,3 +50,42 @@ drift, in 77.309 s. The sandbox denied IPv4 loopback in browser and integration
 preflight and in two native transport tests; packaging was not reached.
 Focused emitted tests ran against injected transport. The worktree Git index
 is outside the writable sandbox; the host must commit the changes.
+
+## Host regression pass (b3ce321 → next build)
+
+The host reported 27 integration failures in 13 files at b3ce321. Do not
+mark them verified until the host reruns the integration group. The fixes
+address these observed symptoms without changing the existing failing tests:
+
+| Host integration file | Expected effect of this pass |
+| --- | --- |
+| `lifecycle.int.test.ts` (3) | Immediate live cut scheduling and targeted reconciliation restore the fake-clock settlement window after merge and split. Missing ACL rechecks advance from the persisted due time, not dispatch jitter. |
+| `source-lifecycle.int.test.ts` (2) | Detail waits for the accepted live cut; acknowledged introduction invokes reconsideration after placement; lifecycle recalculates the selected row and its still-permitted activities. |
+| `source-formation.int.test.ts` (1) | After the HTTP publication fence rejects the old response, the retry waits for authorized replay before resolving the saved row again. |
+| `source-grouping-fences.int.test.ts` (3) | Live detail waits through the captured cut so a temporarily invalid retained proof is not mistaken for the final address verdict. A genuinely denied address still returns 404. |
+| `source-generated.int.test.ts` (2) | Address lookup waits for placement; a virtual clock advance first settles pending live placement so generated debounce windows start on the intended side of the advance. |
+| `source-topics.int.test.ts` (2), `source-topic-reconciliation.int.test.ts` (6) | Direct row reconciliation restores topic proof/mapping publication and assignment enqueueing; assignment-list reads wait through in-flight live placement. |
+| `source-topic-attention.int.test.ts` (2) | Direct topic and asks/policy reconciliation restores initial mapping and admitted-ask readiness. |
+| `source-asks.int.test.ts` (1), `source-attention-actions.int.test.ts` (1), `source-attention.int.test.ts` (2), `onboarding.int.test.ts` (1), `sources.int.test.ts` (1) | No-import row acknowledgements run the normal asks, lifecycle and attention callbacks rather than a bulk seed; explicit history and Slack access fences still park model dispatch. |
+
+The test report's 831 s integration includes timeouts in those files. The
+276 s emitted 12-place import has a separate structural slowdown: compared
+with main's batch admission and import-long replay hold, message intake now
+admits one history/thread descriptor, commits a private response in one
+attempt, accepts in another, then waits for normalization, a fixed-target
+promotion and structural acknowledgements before accepting the successor.
+Each cut still performs some work proportional to the retained state
+(reader basis hydration/comparison, indexed output diff, and view
+reconciliation). This is a code-path diagnosis, not a host timing profile;
+none of those costs are claimed removed in this regression pass.
+
+The known-failing opt-in warm Browse test was removed. The cold check remains
+opt-in as required for the load fixture. Warm Browse's 25 ms CPU failure
+remains a product gap, not a passing or quarantined test. No new work on
+action credits, the three-mode harness, or CI routing was started.
+
+Local verification: seven focused Conversations tests and the ACL cadence
+test passed. `pnpm verify --only static-unit` passed in 61.335 s, including
+format, migrations, OpenAPI, lint, typecheck, and units. Integration was not
+run in the sandbox as directed; browser, native, and packaging were not
+selected for this pass. No new migration was needed.

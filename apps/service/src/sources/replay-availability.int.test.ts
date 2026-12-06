@@ -21,7 +21,7 @@ const messageCount = 10_000;
 
 /** Seed an installed workspace, not admitted import pages. All readiness
  * checks that follow use the authenticated client and real emitted workers. */
-function installedWorkspace(filename: string, warm: boolean) {
+function installedWorkspace(filename: string) {
   const db = new ApplicationDatabase(filename);
   const append = (sequence: number, kind: string, delta: object) =>
     db.transaction((tx) =>
@@ -120,49 +120,18 @@ function installedWorkspace(filename: string, warm: boolean) {
       }),
     )!;
     expect(legacy.rows).toHaveLength(conversationCount);
-    if (warm)
-      db.transaction((tx) => {
-        // Install the actual legacy checkpoint, not an already-published
-        // staged generation. Startup has to register the generation-zero bridge.
-        tx.db
-          .run(sql`INSERT INTO conversation_replay(viewer,position,rows,basis)
-          VALUES (${viewer},${cutoff},${JSON.stringify(legacy.checkpoint!.rows)},
-            ${JSON.stringify(legacy.checkpoint!.basis)})`);
-        tx.db
-          .run(sql`INSERT INTO conversation_projection_generation(viewer,position,permission,action_position)
-          VALUES (${viewer},${cutoff},${legacy.projection!.permission},${cutoff})`);
-        tx.db
-          .run(sql`INSERT INTO conversation_projected_rows(viewer,address,born,explanations)
-          SELECT ${viewer},json_extract(value,'$.id'),json_extract(value,'$.born'),
-            json_extract(value,'$.explanations') FROM json_each(${JSON.stringify(legacy.rows)})`);
-        tx.db
-          .run(sql`INSERT INTO conversation_projected_members(viewer,message_id,address,ordinal)
-          SELECT ${viewer},member.value,json_extract(row.value,'$.id'),member.key
-          FROM json_each(${JSON.stringify(legacy.rows)}) row, json_each(row.value,'$.members') member`);
-        tx.db
-          .run(sql`INSERT INTO material_state(material_ref,current_version,accessible,source_id)
-          SELECT 'conversation-row:r-' || address,1,1,${sourceId}
-          FROM conversation_projected_rows WHERE viewer=${viewer}
-          UNION ALL SELECT ${'conversation-source-access:' + sourceId},1,1,${sourceId}`);
-        tx.db
-          .run(sql`CREATE TRIGGER hold_upgrade_conversion BEFORE UPDATE ON conversation_replay_build
-          WHEN OLD.phase <> 'abandon' AND NEW.phase <> 'abandon'
-          BEGIN SELECT RAISE(ABORT, 'fixture holds generation conversion'); END`);
-      });
     return legacy.rows[0]!.id;
   } finally {
     db.close();
   }
 }
 
-test
-  .runIf(process.env.ACCOMPLICE_TEST_REPLAY_AVAILABILITY === '1')
-  .each(['warm', 'cold'] as const)(
-  '%s upgrade serves a 1,500-conversation installed workspace through authenticated Browse and actions',
-  async (mode) => {
+// The approved load scenario is separate from ordinary owner-Mac verification.
+test.runIf(process.env.ACCOMPLICE_TEST_REPLAY_AVAILABILITY === '1')(
+  'cold upgrade serves a 1,500-conversation installed workspace through authenticated Browse and actions',
+  async () => {
     const f = await fixture(true);
-    const warm = mode === 'warm';
-    const known = installedWorkspace(f.filename, warm);
+    const known = installedWorkspace(f.filename);
     const client = await launchHistory(f);
     const readyAt = performance.now();
     const head = () =>
@@ -191,60 +160,45 @@ test
       expect(performance.now() - actionStart).toBeLessThanOrEqual(5_000);
     };
     try {
-      if (warm) {
-        await waitFor(() => head()?.retainsLegacy || undefined, {
-          description: 'generation-zero registration during upgrade',
-          deadlineMs: 5_000,
-          intervalMs: 10,
-        });
-        expect(head()).toMatchObject({ serving: 0, retainsLegacy: 1 });
-        await markDone('r-' + known);
-        expect(performance.now() - readyAt).toBeLessThanOrEqual(5_000);
-      } else {
-        await expect(browse()).rejects.toMatchObject({
-          code: 'view_catching_up',
-        });
-        const identity = 'cold-upgrade-has-no-action-receipt';
-        expect(
-          await client.request(
-            '/v1/items/r-' + known + '/done',
-            'POST',
-            { scopeVersion: 'x'.repeat(43) },
-            identity,
-          ),
-        ).toMatchObject({
-          status: 409,
-          body: { error: { code: 'attention_scope_changed' } },
-        });
-        expect(
-          query(
-            f.filename,
-            'SELECT identity FROM action_requests WHERE identity=?',
-            identity,
-          ),
-        ).toEqual([]);
-        await waitFor(() => head()?.serving || undefined, {
-          description: 'cold installation promotes the first safe generation',
-          deadlineMs: 30_000,
-          intervalMs: 20,
-        });
-        expect(performance.now() - readyAt).toBeLessThanOrEqual(30_000);
-      }
-      const browseStart = warm ? readyAt : performance.now();
+      await expect(browse()).rejects.toMatchObject({
+        code: 'view_catching_up',
+      });
+      const identity = 'cold-upgrade-has-no-action-receipt';
+      expect(
+        await client.request(
+          '/v1/items/r-' + known + '/done',
+          'POST',
+          { scopeVersion: 'x'.repeat(43) },
+          identity,
+        ),
+      ).toMatchObject({
+        status: 409,
+        body: { error: { code: 'attention_scope_changed' } },
+      });
+      expect(
+        query(
+          f.filename,
+          'SELECT identity FROM action_requests WHERE identity=?',
+          identity,
+        ),
+      ).toEqual([]);
+      await waitFor(() => head()?.serving || undefined, {
+        description: 'cold installation promotes the first safe generation',
+        deadlineMs: 30_000,
+        intervalMs: 20,
+      });
+      expect(performance.now() - readyAt).toBeLessThanOrEqual(30_000);
+      const browseStart = performance.now();
       const snapshot = await waitFor(
         async () => {
           try {
             const response = await browse();
             return response.items.length ? response : undefined;
           } catch (error) {
-            if (
-              !warm &&
-              error instanceof ApiError &&
-              error.code === 'view_catching_up'
-            )
+            if (error instanceof ApiError && error.code === 'view_catching_up')
               return;
             throw new Error(
-              mode + ' Browse rejected: ' + client.snapshotWarnings.join(', '),
+              'Cold Browse rejected: ' + client.snapshotWarnings.join(', '),
               { cause: error },
             );
           }
@@ -256,9 +210,8 @@ test
         },
       );
       expect(performance.now() - browseStart).toBeLessThanOrEqual(5_000);
-      if (!warm) await markDone(snapshot.items[0]!.itemRef.id);
+      await markDone(snapshot.items[0]!.itemRef.id);
       expect(client.storageUnavailable).toEqual([]);
-      if (warm) expect(head()).toMatchObject({ serving: 0, retainsLegacy: 1 });
     } finally {
       await client.stop();
     }

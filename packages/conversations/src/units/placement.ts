@@ -151,6 +151,7 @@ export function place(
   exclude?: string,
   unitsChanged?: (tx: DatabaseTransaction, ids: string[]) => void,
   imported = false,
+  liveIntroduction?: string,
 ): false | { topology: boolean } {
   const db = tx.db;
   const key = and(
@@ -419,6 +420,7 @@ export function place(
       {
         ...(facts.length ? { facts } : {}),
         ...(imported ? { imported: true } : {}),
+        ...(liveIntroduction && { liveIntroduction }),
         ...(tuningChanged
           ? { tuning: { key: placeKey({ sourceId, placeId }), value: tuning } }
           : {}),

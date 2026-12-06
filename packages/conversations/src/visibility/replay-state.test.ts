@@ -1,5 +1,9 @@
 import { expect, test } from 'vitest';
-import { packReplayState, unpackReplayState } from './replay-state.js';
+import {
+  packReplayState,
+  unchangedReplayRows,
+  unpackReplayState,
+} from './replay-state.js';
 
 test('a versioned checkpoint splits large cohorts and proofs without changing historical identity', () => {
   const witness = {
@@ -98,4 +102,18 @@ test('inserting a new address does not rewrite surviving historical placement re
   expect(unpackReplayState('U1', 7, oldNumericPaths)).toMatchObject({
     rows: checkpoint.rows,
   });
+  const unchanged = unchangedReplayRows(checkpoint.rows, added.rows);
+  expect([...unchanged]).toEqual(['later']);
+  expect([...packReplayState(checkpoint, unchanged)]).toEqual([]);
+  expect([...packReplayState(added, unchanged)]).toEqual(
+    next.filter((row) => JSON.parse(row.key)[0] === 'earlier'),
+  );
+
+  const updated = { id: 'later', born: 2, members: ['m-1'] };
+  expect(unchangedReplayRows(checkpoint.rows, [updated]).size).toBe(0);
+  expect(unchangedReplayRows(checkpoint.rows, []).size).toBe(0);
+  expect(
+    unchangedReplayRows(checkpoint.rows, [{ ...checkpoint.rows[0]!, born: 3 }])
+      .size,
+  ).toBe(0);
 });

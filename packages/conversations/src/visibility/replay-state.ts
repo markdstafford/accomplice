@@ -64,6 +64,7 @@ const record = (
  * edges/cohorts/rows. Each record is independently versioned and indexed. */
 export function* packReplayState(
   checkpoint: Checkpoint,
+  unchangedRows?: ReadonlySet<string>,
 ): Generator<StateRecord> {
   const { basis, rows } = checkpoint;
   const places = new Map(
@@ -138,6 +139,7 @@ export function* packReplayState(
   // natural key in the serialized path so that append does not rewrite
   // every later row in the copy-on-write basis.
   for (const row of rows) {
+    if (unchangedRows?.has(row.id)) continue;
     yield record('rows', [row.id, 0], [row.id], { container: 'object' });
     yield record('rows', [row.id, 'id'], [row.id, 'id'], { value: row.id });
     yield record('rows', [row.id, 'born'], [row.id, 'born'], {
@@ -161,6 +163,35 @@ export function* packReplayState(
         { value: origin },
       );
   }
+}
+
+/** Omit only complete, equivalent natural-keyed row families. Unlike array
+ * paths in the rest of the checkpoint, another row's arrival cannot move
+ * these keys or change the stored path of an otherwise unchanged row. */
+export function unchangedReplayRows(
+  before: Checkpoint['rows'],
+  after: Checkpoint['rows'],
+): ReadonlySet<string> {
+  const installed = new Map(before.map((row) => [row.id, row]));
+  const unchanged = new Set<string>();
+  for (const row of after) {
+    const prior = installed.get(row.id);
+    if (
+      !prior ||
+      prior.born !== row.born ||
+      prior.members.length !== row.members.length ||
+      (prior.members !== row.members &&
+        row.members.some((id, i) => id !== prior.members[i]))
+    )
+      continue;
+    const origins = Object.entries(row.mergeOrigins ?? {});
+    if (
+      origins.length === Object.keys(prior.mergeOrigins ?? {}).length &&
+      origins.every(([id, origin]) => prior.mergeOrigins?.[id] === origin)
+    )
+      unchanged.add(row.id);
+  }
+  return unchanged;
 }
 
 export function unpackReplayState(

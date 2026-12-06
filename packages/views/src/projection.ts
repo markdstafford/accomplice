@@ -129,6 +129,44 @@ export function savedDefinition(row: typeof views.$inferSelect) {
 
 const key = (ref: ItemRef) => ref.itemKind + ':' + ref.itemId;
 type Member = ItemRef & { unread: boolean };
+const ordinalGap = 65_536;
+const ordinalCeiling = Math.floor(Number.MAX_SAFE_INTEGER / 4);
+
+/** Keep clean placements fixed when there is room between their ranks.
+ * The rank is private storage, not the item's current index in the view. */
+function placementOrdinals(
+  before: readonly (Member & { ordinal: number })[],
+  next: readonly Member[],
+  dirty: ReadonlySet<string>,
+  rebuild: boolean,
+): number[] {
+  const spread = () => next.map((_, index) => ordinalGap * (index + 1));
+  if (rebuild) return spread();
+  const retained = new Map(
+    before.flatMap((ref) =>
+      dirty.has(ref.itemId) ? [] : [[key(ref), ref.ordinal] as const],
+    ),
+  );
+  const ranks: number[] = [];
+  let left = -1;
+  for (const [index, ref] of next.entries()) {
+    const right = retained.get(key(ref));
+    if (right === undefined) continue;
+    const count = index - ranks.length;
+    if (right - left <= count) return spread();
+    const step = Math.floor((right - left) / (count + 1));
+    for (let i = 1; i <= count; i++) ranks.push(left + step * i);
+    ranks.push(right);
+    left = right;
+  }
+  if (left + (next.length - ranks.length) * ordinalGap > ordinalCeiling)
+    return spread();
+  while (ranks.length < next.length) {
+    left += ordinalGap;
+    ranks.push(left);
+  }
+  return ranks;
+}
 type Placement = {
   kind: 'enter' | 'move' | 'leave' | 'opened';
   ref: ItemRef;
@@ -693,7 +731,10 @@ export class ViewProjectionWriter {
         changes.length ||
         next.some((v, i) => v.unread !== before[i]?.unread)
       ) {
-        const indexes = new Map(before.map((m, i) => [key(m), i]));
+        const installed = new Map(before.map((m) => [key(m), m]));
+        const ranks = placementOrdinals(before, next, dirtyIds, rebuild);
+        const temporary =
+          Math.max(before.at(-1)?.ordinal ?? -1, ranks.at(-1) ?? -1) + 1;
         const present = new Set(next.map(key));
         const rowFilter = (ref: ItemRef) =>
           and(
@@ -705,23 +746,24 @@ export class ViewProjectionWriter {
           if (!present.has(key(old)))
             tx.db.delete(membership).where(rowFilter(old)).run();
         // Vacate changing positions in a disjoint ordinal range first.
-        for (const [ordinal, ref] of next.entries()) {
-          const old = indexes.get(key(ref));
-          if (old !== undefined && old !== ordinal)
+        for (const [i, ref] of next.entries()) {
+          const old = installed.get(key(ref));
+          if (old && old.ordinal !== ranks[i])
             tx.db
               .update(membership)
-              .set({ ordinal: before.length + next.length + old })
+              .set({ ordinal: temporary + i })
               .where(rowFilter(ref))
               .run();
         }
-        for (const [ordinal, ref] of next.entries()) {
-          const old = indexes.get(key(ref));
+        for (const [i, ref] of next.entries()) {
+          const ordinal = ranks[i]!;
+          const old = installed.get(key(ref));
           if (old === undefined)
             tx.db
               .insert(membership)
               .values({ ...ref, ordinal, viewId: row.id })
               .run();
-          else if (old !== ordinal || before[old]?.unread !== ref.unread)
+          else if (old.ordinal !== ordinal || old.unread !== ref.unread)
             tx.db
               .update(membership)
               .set({ ordinal, unread: ref.unread })

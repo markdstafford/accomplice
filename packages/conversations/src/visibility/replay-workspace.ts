@@ -71,7 +71,7 @@ export function loadRows(
   through: number,
   base: readonly Row[],
 ) {
-  const current = new Map(pieces(base));
+  let current: Map<string, Piece> | undefined;
   let after: string | undefined;
   for (;;) {
     const page = db
@@ -89,14 +89,18 @@ export function loadRows(
       .orderBy(workspace.key)
       .limit(replayStepRecords)
       .all();
+    if (page.length) current ??= new Map(pieces(base));
     for (const { key, value } of page) {
       const piece = value as Piece;
-      if (piece.kind === 'removed') current.delete(key);
-      else current.set(key, piece);
+      if (piece.kind === 'removed') current!.delete(key);
+      else current!.set(key, piece);
     }
     if (page.length < replayStepRecords) break;
     after = page.at(-1)!.key;
   }
+  // A new suffix has no private lane records at its base. Keep the base
+  // objects rather than encoding and hydrating every unchanged member.
+  if (!current) return [...base];
   const rows = new Map<string, Row>();
   for (const value of current.values()) {
     if (value.kind !== 'member') continue;

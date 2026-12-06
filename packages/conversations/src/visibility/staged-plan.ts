@@ -1,7 +1,11 @@
 import type { ReadDatabase } from '@accomplice/store';
 import { sourceMessages } from '@accomplice/sources';
 import { eq } from 'drizzle-orm';
-import { packReplayState, readReplayState } from './replay-state.js';
+import {
+  packReplayState,
+  readReplayState,
+  unchangedReplayRows,
+} from './replay-state.js';
 import {
   replayBuildCurrent,
   replayStepRecords,
@@ -205,8 +209,11 @@ export function* stageReplayRecords(
   if (checkpoint?.basis) {
     const base = viewerHead(db, viewer);
     const knownBasis = prior?.checkpoint;
+    const sameRows = knownBasis?.basis
+      ? unchangedReplayRows(knownBasis.rows, checkpoint.rows)
+      : undefined;
     const knownRecords = knownBasis?.basis
-      ? packReplayState({ ...knownBasis, basis: knownBasis.basis })
+      ? packReplayState({ ...knownBasis, basis: knownBasis.basis }, sameRows)
       : base?.serving
         ? readReplayState(db, viewer, base.serving, base.origin)
         : [];
@@ -216,10 +223,10 @@ export function* stageReplayRecords(
         (row) => [JSON.stringify([row.kind, row.key]), row] as const,
       ),
     );
-    for (const row of packReplayState({
-      ...checkpoint,
-      basis: checkpoint.basis,
-    })) {
+    for (const row of packReplayState(
+      { ...checkpoint, basis: checkpoint.basis },
+      sameRows,
+    )) {
       const key = JSON.stringify([row.kind, row.key]);
       const prior = known.get(key);
       known.delete(key);

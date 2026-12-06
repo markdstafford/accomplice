@@ -6,7 +6,7 @@
 | --- | --- |
 | Add replay storage and upgrade cursors | Built. Migration 0036 keeps generation zero serving when authorized. Migration 0037 adds private reducer lanes and separate outer, nested and intra-operation output cursors. Earlier unpublished output-only drafts are reclaimed without moving the serving marker. |
 | Split ordered replay and fence promotion | Partly built. Production refresh commits normalized operations and retirement pages in order, including resumable nested eligibility and final serving passes. Writer pages and pointer flip remain lease- and authority-fenced. The 1,500-conversation/10,000-message wall-hold test passes locally. A single large component can still require one reader-side graph calculation; graph internals and large observer cohorts need finer substeps. |
-| Serve safe generations during bootstrap and rebuild | Partly built. Scaled authenticated warm and cold upgrade checks pass locally. Warm Browse assembles authorized indexed pages without loosening the per-turn 25 ms CPU guard, keeping generation zero and serving all 1,500 rows with conversion held. Scaled warm/cold authority rebuild after a concurrent invalidation remains open. |
+| Serve safe generations during bootstrap and rebuild | Scaled authenticated warm and cold upgrades and authority rebuilds pass locally. Concurrent revocation fences a held generation, keeps unaffected Browse and action scope live, and replaces the old generation within 30 s. A different viewer starts cold after prior promotion and sees no old rows or premature action receipt. The new full interactive import matrix is still open. |
 | Reserve action scope before accepting history debt | Partly built. Migration 0038 fences one private and one accepted page. Migration 0039 indexes installed and new model-cut dependencies; ordinary inserts can certify disconnected neighborhoods inside a place. A direct action can use a promoted row after its structural acknowledgement without waiting for other rows. A warm waiter can open its cut before debounce and temporarily lend the exact refresh and normalization keys live priority. Oversized-page prepared roots, the 16-turn reservation, complex same-place graph certification, and the fixture's 125 ms and maximum-debt assertions remain open. |
 | Seal finite observer cuts and admit live replies | Partly built. Existing staged structural acknowledgements, model-release-on-stop and own-reply waits remain in use. The full backlogged boundary and heavy observer coverage is not complete. |
 | Verify shutdown and checkpoint resume | Built for the focused replay fixture. Emitted SIGTERM tests stop inside committed suffix and nested eligibility operations, reacquire the lock in under five seconds, and resume the same build. Final placement, IDs, merge origins and retirement cohorts match the legacy oracle through grant, revoke, merge and split. The tests are not the shared large-load matrix. |
@@ -43,7 +43,7 @@ shared admission, with spacing at most 125 virtual ms. This isolates the
 priority lane only; it does not assert an accepted history page has sixteen
 turns or fewer. A private raw page still requires a provisional action root
 before oversized publication can be certified. See [commands](commands.md)
-for local timing and the outstanding warm snapshot CPU failure.
+for local timing and the outstanding import throughput budget.
 
 The single local `pnpm verify` run passed static/unit, including migration
 drift, in 77.309 s. The sandbox denied IPv4 loopback in browser and integration
@@ -119,3 +119,24 @@ serialization and remaining history replay cost are not removed. No change
 to action-credit reservation, the three-mode harness, or CI routing. The 27
 prior host integration failures still require a host rerun; narrow sandbox
 emitted checks are not that run.
+
+## Import throughput follow-up
+
+`EXPLAIN QUERY PLAN` showed that a correlated batch visibility query could
+scan the entire generation range once per address. A non-legacy root now
+probes version intervals through the member-address index and still joins
+current messages and place permission. Saved View ranks have gaps so small
+reorders keep unaffected placements fixed; a dense installed index can
+rebalance if there is no room. The replay reader encodes only changed
+natural-keyed historical rows when the base is cached. With a settled
+history predecessor, refresh can close the new cut and open its draft in
+one commit. The accepted-page cap, authority fence and observer wake are
+not relaxed.
+
+The unchanged two-path 12-place case passed in 131.41 s locally before the
+last cut-start optimization (59.444 s uninterrupted). With the final
+optimization and the existing arm64 timing assertion enabled, it reached
+the final assertion at 54.073 s uninterrupted and failed the 45 s limit.
+This remains a throughput blocker despite the improvement. No full host
+integration rerun, accepted-credit implementation, or shared matrix was
+completed in this pass.

@@ -95,6 +95,9 @@ placements and unread bits in `view_membership`, and view readiness and revision
 in `view_projection_state`. `view_dirty_refs` stores the durable coalescing input
 and whether the change included an open. These tables contain no source text or
 evidence. The production owner ID identifies the local installation.
+Placement ordinals are private sparse ranks, not array indices; reads walk
+the existing ordered index. A change may rebalance ranks without reordering
+clients' rows. See [View placement ranks](../decisions/view-placement-ranks.md).
 
 Migration 0027 adds `view_groups` and `view_group_membership` and invalidates derived view
 projections while preserving saved settings and distinct membership. Placement rows contain only

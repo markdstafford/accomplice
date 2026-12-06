@@ -582,8 +582,14 @@ export function planCache(
     if (!before) return true;
     if (
       before.born !== row.born ||
-      JSON.stringify([before.members, before.explanations]) !==
-        JSON.stringify([row.members, row.explanations])
+      (before.members !== row.members &&
+        (before.members.length !== row.members.length ||
+          row.members.some((id, index) => id !== before.members[index]))) ||
+      (before.explanations !== row.explanations &&
+        (before.explanations.length !== row.explanations.length ||
+          (row.explanations.length > 0 &&
+            JSON.stringify(before.explanations) !==
+              JSON.stringify(row.explanations))))
     )
       return true;
     // Origin metadata can be hydrated on upgrade without a cohort change.

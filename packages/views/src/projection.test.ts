@@ -8,12 +8,14 @@ import {
   type ItemRef,
 } from '@accomplice/properties';
 import { ApplicationDatabase, readLogHead } from '@accomplice/store';
+import { sql } from 'drizzle-orm';
 import { conversationCatalog } from './catalog.js';
 import { groupId } from './grouping.js';
 import { known, pending } from './membership.js';
 import {
   groupedPlacements,
   ViewProjectionWriter,
+  viewMemberPage,
   viewMembers,
   viewOwner,
   viewSettled,
@@ -150,7 +152,7 @@ test('the writer settles one item with multiple occurrences, including after a p
   }
 });
 
-test('a small dirty batch reorders changed rows without rereading all installed properties', async () => {
+test('a small dirty batch moves only changed placements when ranks have room, and can rebalance a dense upgrade', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   const db = new ApplicationDatabase(':memory:');
   db.migrate();
@@ -189,6 +191,7 @@ test('a small dirty batch reorders changed rows without rereading all installed 
   try {
     await vi.advanceTimersByTimeAsync(100);
     expect(db.read((db) => viewSettled(db, viewOwner))).toBe(true);
+    const installed = db.read((db) => viewMembers(db, 'local-all'));
     claims.length = 0;
     read.mockClear();
     db.transaction((tx) => {
@@ -210,6 +213,36 @@ test('a small dirty batch reorders changed rows without rereading all installed 
     expect(
       new Set(read.mock.calls.map(([ref]) => ref.itemId)).size,
     ).toBeLessThan(rows.length / 2);
+    const reordered = db.read((db) => viewMembers(db, 'local-all'));
+    expect(reordered.slice(2)).toEqual(installed.slice(0, -2));
+    expect(
+      db.read((db) =>
+        viewMemberPage(db, 'local-all', reordered[1]!.ordinal, 2),
+      ),
+    ).toEqual(reordered.slice(2, 4));
+
+    // Simulate the contiguous ordinals saved by the old writer. An insert
+    // before rank zero has no room and must rebalance without a collision.
+    db.transaction((tx) => {
+      const denseOrder = reordered.map(({ itemId }) => itemId);
+      tx.db.run(sql`UPDATE view_membership SET ordinal = ordinal + 10000000
+        WHERE view_id = 'local-all'`);
+      tx.db.run(sql`UPDATE view_membership SET ordinal = (
+        SELECT key FROM json_each(${JSON.stringify(denseOrder)})
+        WHERE value = view_membership.item_id
+      ) WHERE view_id = 'local-all'`);
+      times.set('r-78', 2002);
+      writer.changed(tx, 'r-78', false, false);
+    });
+    await vi.advanceTimersByTimeAsync(100);
+    const rebalanced = db.read((db) => viewMembers(db, 'local-all'));
+    expect(rebalanced.map(({ itemId }) => itemId)).toEqual([
+      'r-78',
+      ...reordered
+        .filter(({ itemId }) => itemId !== 'r-78')
+        .map(({ itemId }) => itemId),
+    ]);
+    expect(rebalanced[0]!.ordinal).toBeGreaterThan(0);
   } finally {
     await stop(jobs);
     db.close();

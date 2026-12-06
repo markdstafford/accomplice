@@ -453,10 +453,15 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   lifecycle reconsider settled rows only once the new message has a placement.
   A proof-free suffix can reuse the historical reduction only with identical
   authority and serving base. The emitted reader can reuse a cached result
-  only once SQLite points to that exact generation. Small view-dirty batches
-  reinsert changed members without reading every survivor's properties.
-  They batch the permission witness probes and enqueue one reconcile
-  obligation for the whole dirty transaction.
+  only once SQLite points to that exact generation. The reader skips
+  packing unchanged natural-keyed historical rows and uses the installed
+  base directly until a private lane has a patch.
+  Small view-dirty batches reinsert changed members without reading every
+  survivor's properties. Their sparse private ordinals avoid shifting all
+  survivors on an insert. Non-legacy roots probe batched visibility via
+  the exact member-address index instead of the serving UNION's range
+  scan; the legacy overlay retains the regular witness path. The batch
+  enqueues one reconcile obligation for the whole dirty transaction.
   `visibility/properties.ts` owns the five rule projections and their dependency index.
   `links/` admits direct citations and maintains proof on source changes. The package's
   `schema/` exports tables to the store migration glob. Migration 0013 adds formation;

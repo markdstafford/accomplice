@@ -621,7 +621,7 @@ export class Conversations {
               },
             },
             (tx) => {
-              closeCut(
+              const { target } = closeCut(
                 tx,
                 refreshCut(tx.db, state.binding) ??
                   requestCut(
@@ -631,6 +631,24 @@ export class Conversations {
                     this.now(),
                   ),
               );
+              // A settled predecessor and an accepted page leave nothing to
+              // drain before starting this cut. Commit the fixed target and
+              // its empty draft together, without another no-work claim.
+              if (
+                this.stagePlanner &&
+                target !== null &&
+                this.#historyPageDebt(tx.db, state.binding)
+              ) {
+                const head = viewerHead(tx.db, state.binding.viewer);
+                if (
+                  head?.sourceId === state.binding.sourceId &&
+                  head.serving &&
+                  head.activeBuild === null &&
+                  head.actionPosition === head.position &&
+                  target > head.position
+                )
+                  beginReplayBuild(tx, state.binding, target);
+              }
               return continueWith({});
             },
           );

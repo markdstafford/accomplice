@@ -1594,6 +1594,17 @@ test('versioned replay storage matches the legacy oracle through merge, split an
     const sorted = <T extends { id: string }>(rows: T[]) =>
       [...rows].sort((a, b) => a.id.localeCompare(b.id));
     expect(sorted(actual.rows)).toEqual(sorted(oracle.rows));
+    f.db.read((db) => {
+      const lookups = currentConversationViewLookups(
+        db,
+        currentConversationBinding(db)!,
+      );
+      const addresses = actual.rows.map(({ id }) => id);
+      expect(lookups.allVisible([...addresses, ...addresses])).toBe(true);
+      expect(lookups.allVisible([...addresses, 'not-a-serving-row'])).toBe(
+        false,
+      );
+    });
     const saved = f.db.read((db) =>
       db.select().from(conversationServingRetiredMembers).all(),
     );
@@ -1615,12 +1626,14 @@ test('versioned replay storage matches the legacy oracle through merge, split an
   f.conversations.split(joined, [b], f.proof(a));
   wave();
   f.access('PRIVATE', false, 2);
-  const visible = f.db.read((db) =>
-    currentConversationViewLookups(db, currentConversationBinding(db)!).visible(
-      privateAddress,
-    ),
-  );
-  expect(visible).toBe(false);
+  f.db.read((db) => {
+    const lookups = currentConversationViewLookups(
+      db,
+      currentConversationBinding(db)!,
+    );
+    expect(lookups.visible(privateAddress)).toBe(false);
+    expect(lookups.allVisible([privateAddress])).toBe(false);
+  });
   wave();
 });
 

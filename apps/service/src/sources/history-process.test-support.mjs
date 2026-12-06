@@ -216,6 +216,18 @@ process.once('message', async (input) => {
         );
         releasePage.resolve();
         process.send({ kind: 'result', id: message.id, value });
+      } else if (message.op === 'grouping-inputs') {
+        const value = await worker.conversationFixture({
+          kind: 'grouping-inputs',
+          access: message.access,
+        });
+        process.send({ kind: 'result', id: message.id, value });
+      } else if (message.op === 'fixture-binding') {
+        const value = await worker.conversationFixture({
+          kind: 'topic-binding',
+          viewer: message.viewer,
+        });
+        process.send({ kind: 'result', id: message.id, value });
       } else if (message.op === 'request') {
         const result = await app.inject({
           url: message.url,

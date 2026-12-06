@@ -767,7 +767,7 @@ The current 1,500-conversation/10,000-message focused writer check took
 writer for 14.719 ms, with 11.525 ms thread CPU and less than 0.001 ms
 pre-acquisition wait.
 
-### #87 authenticated upgrade availability
+### #87 authenticated upgrade and rebuild availability
 
 ```sh
 ACCOMPLICE_TEST_REPLAY_AVAILABILITY=1 pnpm --filter @accomplice/service exec vitest run --config ../../vitest.config.ts --project integration src/sources/replay-availability.int.test.ts
@@ -776,21 +776,35 @@ ACCOMPLICE_TEST_REPLAY_AVAILABILITY=1 pnpm --filter @accomplice/service exec vit
 This opt-in test uses a fake-only emitted service, authenticated SDK, SQLite
 file, and 12-place, 1,500-conversation, 10,000-message installation. It is not
 run in ordinary Mac verification, and is not the three-mode import matrix.
-The restored warm and cold cases passed together locally in 10.31 s,
-including setup and shutdown. Warm setup installs a #86 checkpoint, saved
-View placements and permission proofs before startup. Warm Browse returns
-all 1,500 rows while conversion is held, and a valid action commits. Cold
-verifies typed Browse catch-up, no receipt for the early action, promotion
-in under 30 s, and subsequent Browse and action under 5 s each. The reader
-still enforces 25 ms on every guarded snapshot page and on final admission.
-This does not measure scaled authority rebuild, maximum accepted debt or
-the full matrix.
+Warm setup installs a #86 checkpoint, saved View placements and permission
+proofs before startup. Warm Browse returns all 1,500 rows while conversion
+is held, and a valid action commits. A live revocation during conversion
+keeps only unaffected rows and permits their actions before replacement.
+The cold upgrade and viewer-replacement rebuild assert typed Browse
+catch-up, no premature receipt, promotion within 30 s, and subsequent
+Browse and action within 5 s each. The 25 ms guard still applies to every
+snapshot page and final admission. These scenarios do not measure maximum
+accepted history debt or the full three-mode matrix. The four cases
+passed together locally in 36.33 s including fixture setup and shutdown.
 
-The unchanged 12-place emitted import/resume case passed locally in
-312.26 s with other checks running; this is not a matched before/after
-throughput sample. `pnpm verify --only static-unit` passed in 70.252 s during
-this pass, with focused snapshot tests and Service lint/typecheck for the
-final changes. The 13 reported host integration files were not rerun.
+The previous local 12-place emitted import/resume run took 312.26 s with
+concurrent work. After sparse View ranks, address-indexed permission checks
+and replay diff changes, a local run completed in 131.41 s including
+restart and the independent uninterrupted run (59.444 s). This is not a
+matched hosted before/after sample. The 13 reported host integration files
+were not rerun.
+
+The next local run also enabled the existing `ACCOMPLICE_VERIFY_IMPORT_BUDGET=1`
+assertion on arm64. It reached the final wall-clock assertion after 116.21 s
+total, with an uninterrupted import of **54.073 s** and no model jobs.
+The unchanged **45 s** limit failed. Neither this test nor the held-page
+case changed its deadlines or gained a retry. PR-slice and critical-path
+budgets still lack hosted measurements.
+
+On this pass, `pnpm verify --only static-unit` passed in 62.911 s and the
+unchanged held-page Browse/setup regression passed in 5.91 s. In the focused
+writer check, all 1,241 turns met the wall bound: longest hold 15.581 ms,
+7.527 ms thread CPU and less than 0.001 ms pre-acquisition wait for that turn.
 
 A separate local run of held-page setup, private page restart/cancel, and
 both replay SIGTERM cases passed in 19.48 s. The isolated writer-hold

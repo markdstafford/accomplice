@@ -736,6 +736,17 @@ async function launchHistory(
     setHistoryAdmission(admission: 'active' | 'paused' | 'cancelled') {
       return exchange({ op: 'history-admission', admission });
     },
+    applyPlaceAccess(access: {
+      place: { sourceId: string; identifier: string };
+      viewer: string;
+      visible: boolean;
+      sourceVersion: { kind: 'snapshot'; sequence: number };
+    }) {
+      return exchange({ op: 'grouping-inputs', access: [access] });
+    },
+    replaceViewer(viewer: string) {
+      return exchange({ op: 'fixture-binding', viewer });
+    },
     holdProfileReply(user: string) {
       if (profileGate) throw new Error('Profile reply gate already armed');
       const captured = Promise.withResolvers<void>();

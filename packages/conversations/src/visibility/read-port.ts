@@ -35,6 +35,8 @@ import {
   conversationServingRows as rows,
   conversationServingRetirements as retired,
   conversationServingRetiredMembers as retiredMembers,
+  conversationVersionedMembers as versionedMembers,
+  conversationVersionedRows as versionedRows,
 } from '../schema/replay.js';
 import { rowItemId, rowMaterial } from './properties.js';
 import { actionDependencyThrough } from './scope-dependencies.js';
@@ -500,6 +502,11 @@ export function currentConversationViewLookups(
     .orderBy(members.ordinal)
     .limit(1)
     .prepare();
+  const head = viewerHead(db, binding.viewer);
+  const staged =
+    head?.sourceId === binding.sourceId && head.serving && !head.retainsLegacy
+      ? head
+      : undefined;
   return {
     visible: (address: string) => visibleRow.get({ address }) !== undefined,
     allVisible(addresses: readonly string[]) {
@@ -507,6 +514,33 @@ export function currentConversationViewLookups(
       // Batch indexed address probes instead of crossing JS/SQLite for each row.
       for (let i = 0; i < addresses.length; i += 64) {
         const page = addresses.slice(i, i + 64);
+        if (staged) {
+          // SQLite can pick the generation-range index inside the UNION
+          // serving view for a correlated address, rescanning the serving
+          // population for each requested row. Probe the same interval and
+          // live authority predicates directly from the address index. Only
+          // non-legacy roots can omit the legacy overlay/fallback arm.
+          const missing =
+            db.get(sql`SELECT 1 FROM json_each(${JSON.stringify(page)}) requested
+            WHERE NOT EXISTS (
+              SELECT 1 FROM ${versionedRows} r
+              WHERE r.viewer = ${binding.viewer} AND r.address = requested.value
+                AND r.from_generation BETWEEN ${staged.origin} AND ${staged.serving}
+                AND (r.until_generation IS NULL OR r.until_generation > ${staged.serving})
+                AND r.removed = 0
+            ) OR NOT EXISTS (
+              SELECT 1 FROM ${versionedMembers} m INDEXED BY conversation_versioned_member_address
+              JOIN ${sourceMessages} ON ${sourceMessages.id} = m.message_id
+              JOIN ${sourcePlaceAccess} ON ${placeAccess}
+              WHERE m.viewer = ${binding.viewer} AND m.address = requested.value
+                AND m.from_generation BETWEEN ${staged.origin} AND ${staged.serving}
+                AND (m.until_generation IS NULL OR m.until_generation > ${staged.serving})
+                AND m.removed = 0 AND ${sourceMessages.sourceId} = ${binding.sourceId}
+                AND ${sourceMessages.deleted} = 0
+            ) LIMIT 1`);
+          if (missing) return false;
+          continue;
+        }
         const found = db
           .select({ address: rows.address })
           .from(rows)

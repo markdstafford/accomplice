@@ -19,14 +19,16 @@ import { waitFor } from '../wait-for.test-support.js';
 import { fixture, launchHistory, query } from './sources.test-support.js';
 
 const viewer = 'UOWNER';
+const replacementViewer = 'UREPLACEMENT';
 const sourceId = 'fixture-replay-availability';
 const places = Array.from({ length: 12 }, (_, i) => 'FIXTURE' + i);
 const conversationCount = 1_500;
 const messageCount = 10_000;
+const releaseWarmRebuild = 'action-during-warm-rebuild';
 
 /** Seed an installed workspace, not admitted import pages. All readiness
  * checks that follow use the authenticated client and real emitted workers. */
-function installedWorkspace(filename: string) {
+function installedWorkspace(filename: string, switchViewer = false) {
   const db = new ApplicationDatabase(filename);
   const append = (sequence: number, kind: string, delta: object) =>
     db.transaction((tx) =>
@@ -77,6 +79,10 @@ function installedWorkspace(filename: string) {
         tx.db.run(sql`INSERT INTO source_place_access
           (source_id,place,viewer,visible,source_version)
           VALUES (${sourceId},${place},${viewer},1,'{"kind":"snapshot","sequence":1}')`);
+        if (switchViewer)
+          tx.db.run(sql`INSERT INTO source_place_access
+            (source_id,place,viewer,visible,source_version)
+            VALUES (${sourceId},${place},${replacementViewer},1,'{"kind":"snapshot","sequence":1}')`);
         tx.db.run(sql`INSERT INTO source_places
           (id,source_id,identifier,source_version,material_version,type,name)
           VALUES (${place},${sourceId},${place},'{"kind":"snapshot","sequence":1}',1,'channel',${place})`);
@@ -100,11 +106,14 @@ function installedWorkspace(filename: string) {
         FROM source_messages WHERE source_id=${sourceId}`);
     });
     append(1, 'visibility', {
-      access: places.map((place) => ({
-        key: key(place),
-        viewer,
-        visible: true,
-      })),
+      access: (switchViewer ? [viewer, replacementViewer] : [viewer]).flatMap(
+        (owner) =>
+          places.map((place) => ({
+            key: key(place),
+            viewer: owner,
+            visible: true,
+          })),
+      ),
     });
     // A large, one-operation cohort across all twelve places exercises
     // normalization and the committed in-operation replay subcursors.
@@ -114,6 +123,16 @@ function installedWorkspace(filename: string) {
       });
     const cutoff = places.length + 2;
     append(cutoff, 'placement', { facts });
+    if (switchViewer)
+      db.transaction((tx) =>
+        tx.db.run(sql`CREATE TRIGGER hold_authority_bootstrap
+        BEFORE UPDATE ON conversation_replay_build
+        WHEN OLD.viewer='UREPLACEMENT' AND OLD.phase<>'abandon' AND NEW.phase<>'abandon'
+        AND NOT EXISTS (
+          SELECT 1 FROM source_place_access WHERE viewer='UREPLACEMENT' AND place='FIXTURE0'
+          AND json_extract(source_version,'$.sequence')=2
+        ) BEGIN SELECT RAISE(ABORT, 'fixture holds replacement viewer'); END`),
+      );
     const legacy = db.read((read) =>
       prepareReplaySnapshot(read, {
         viewer,
@@ -125,10 +144,27 @@ function installedWorkspace(filename: string) {
       }),
     )!;
     expect(legacy.rows).toHaveLength(conversationCount);
+    const revokedPlace = places[0]!;
+    const revokedMessages = new Set(
+      facts
+        .filter(({ placeId }) => placeId === revokedPlace)
+        .map(({ id }) => id),
+    );
+    const revoked = legacy.rows.filter(({ members }) =>
+      revokedMessages.has(members[0]!),
+    );
+    const unaffected = legacy.rows.filter(
+      ({ members }) => !revokedMessages.has(members[0]!),
+    );
     return {
       cutoff,
       address: legacy.rows[0]!.id,
-      installLegacy() {
+      rebuild: {
+        revokedPlace,
+        revoked: revoked.map(({ id }) => 'r-' + id),
+        unaffected: unaffected.map(({ id }) => 'r-' + id),
+      },
+      installLegacy(rebuild = false) {
         const installed = new ApplicationDatabase(filename);
         try {
           installed.transaction((tx) => {
@@ -180,6 +216,14 @@ function installedWorkspace(filename: string) {
             tx.db
               .run(sql`CREATE TRIGGER hold_upgrade_conversion BEFORE UPDATE ON conversation_replay_build
           WHEN OLD.phase <> 'abandon' AND NEW.phase <> 'abandon'
+          ${
+            rebuild
+              ? sql`AND (
+            (OLD.id=1 AND OLD.phase='stage' AND json_extract(nullif(OLD.after,''),'$.offset')>0)
+            OR (OLD.id<>1 AND NOT EXISTS (SELECT 1 FROM action_requests WHERE identity='action-during-warm-rebuild'))
+          )`
+              : sql``
+          }
           BEGIN SELECT RAISE(ABORT, 'fixture holds generation conversion'); END`);
           });
         } finally {
@@ -190,6 +234,47 @@ function installedWorkspace(filename: string) {
   } finally {
     db.close();
   }
+}
+
+function replayHead(filename: string, owner = viewer) {
+  return query<{
+    serving: number;
+    position: number;
+    retainsLegacy: number;
+    activeBuild: number | null;
+    action: number;
+  }>(
+    filename,
+    `SELECT serving, position, retains_legacy AS retainsLegacy,
+      active_build AS activeBuild, action_position AS action
+      FROM conversation_viewer_head WHERE viewer=?`,
+    owner,
+  )[0];
+}
+
+function availability(client: Awaited<ReturnType<typeof launchHistory>>) {
+  const browse = () =>
+    client.sdk.getViewSnapshot({
+      params: { viewId: 'local-all' },
+      signal: AbortSignal.timeout(5_000),
+    });
+  const detail = (id: string) =>
+    client.sdk.getItemAttention({
+      params: { id },
+      query: { includeChoiceState: 'true' },
+      signal: AbortSignal.timeout(5_000),
+    });
+  const markDone = async (id: string) => {
+    const start = performance.now();
+    const done = await client.sdk.markItemDone({
+      params: { id },
+      body: { scopeVersion: (await detail(id)).scopeVersion },
+      signal: AbortSignal.timeout(5_000),
+    });
+    expect(done.items[0]?.itemId).toBe(id);
+    expect(performance.now() - start).toBeLessThanOrEqual(5_000);
+  };
+  return { browse, detail, markDone };
 }
 
 for (const mode of ['warm', 'cold'] as const)
@@ -207,36 +292,8 @@ for (const mode of ['warm', 'cold'] as const)
       if (warm) installLegacy();
       const client = await launchHistory(f);
       const readyAt = performance.now();
-      const head = () =>
-        query<{
-          serving: number;
-          position: number;
-          retainsLegacy: number;
-          activeBuild: number | null;
-        }>(
-          f.filename,
-          'SELECT serving, position, retains_legacy AS retainsLegacy, active_build AS activeBuild FROM conversation_viewer_head',
-        )[0];
-      const browse = () =>
-        client.sdk.getViewSnapshot({
-          params: { viewId: 'local-all' },
-          signal: AbortSignal.timeout(5_000),
-        });
-      const markDone = async (itemId: string) => {
-        const actionStart = performance.now();
-        const detail = await client.sdk.getItemAttention({
-          params: { id: itemId },
-          query: { includeChoiceState: 'true' },
-          signal: AbortSignal.timeout(5_000),
-        });
-        const done = await client.sdk.markItemDone({
-          params: { id: itemId },
-          body: { scopeVersion: detail.scopeVersion },
-          signal: AbortSignal.timeout(5_000),
-        });
-        expect(done.items[0]?.itemId).toBe(itemId);
-        expect(performance.now() - actionStart).toBeLessThanOrEqual(5_000);
-      };
+      const head = () => replayHead(f.filename);
+      const { browse, markDone } = availability(client);
       try {
         if (warm) {
           await waitFor(
@@ -341,3 +398,217 @@ for (const mode of ['warm', 'cold'] as const)
     },
     45_000,
   );
+
+test.runIf(process.env.ACCOMPLICE_TEST_REPLAY_AVAILABILITY === '1')(
+  'a concurrent revocation fences a held generation and preserves unaffected Browse and actions during warm rebuild',
+  async () => {
+    const f = await fixture(true);
+    const { cutoff, installLegacy, rebuild } = installedWorkspace(f.filename);
+    installLegacy(true);
+    const client = await launchHistory(f);
+    const head = () => replayHead(f.filename);
+    const { browse, detail } = availability(client);
+    const choose = (id: string, scopeVersion: string, identity: string) =>
+      client.request(
+        '/v1/items/' + id + '/done',
+        'POST',
+        { scopeVersion },
+        identity,
+      );
+    const gone = rebuild.revoked[0]!;
+    const kept = rebuild.unaffected[0]!;
+    try {
+      await waitFor(
+        () =>
+          head()?.activeBuild === 1 &&
+          query(
+            f.filename,
+            'SELECT 1 FROM conversation_versioned_facts WHERE from_generation=1 LIMIT 1',
+          ).length
+            ? true
+            : undefined,
+        {
+          description:
+            'the original conversion to commit a private output page',
+          deadlineMs: 5_000,
+          intervalMs: 10,
+        },
+      );
+      const revokedToken = (await detail(gone)).scopeVersion;
+      const keptToken = (await detail(kept)).scopeVersion;
+      const revokedAt = performance.now();
+      await client.applyPlaceAccess({
+        place: { sourceId, identifier: rebuild.revokedPlace },
+        viewer,
+        visible: false,
+        sourceVersion: { kind: 'snapshot', sequence: 2 },
+      });
+      const snapshot = await browse();
+      expect(performance.now() - revokedAt).toBeLessThanOrEqual(5_000);
+      expect(snapshot.items.map(({ itemRef }) => itemRef.id).sort()).toEqual(
+        [...rebuild.unaffected].sort(),
+      );
+      const replacement = await waitFor(
+        () => {
+          const build = head()?.activeBuild;
+          return build && build > 1 ? build : undefined;
+        },
+        {
+          description:
+            'the abandoned conversion to hand over to a fenced rebuild',
+          deadlineMs: 5_000,
+          intervalMs: 10,
+        },
+      );
+      expect(head()).toMatchObject({
+        serving: 0,
+        position: cutoff,
+        activeBuild: replacement,
+      });
+      const deniedID = 'withdrawn-scope-does-not-get-a-receipt';
+      expect([404, 409]).toContain(
+        (await choose(gone, revokedToken, deniedID)).status,
+      );
+      expect(
+        query(
+          f.filename,
+          'SELECT identity FROM action_requests WHERE identity=?',
+          deniedID,
+        ),
+      ).toEqual([]);
+      expect(head()).toMatchObject({ serving: 0, activeBuild: replacement });
+      const actionAt = performance.now();
+      expect(await choose(kept, keptToken, releaseWarmRebuild)).toMatchObject({
+        status: 200,
+      });
+      expect(performance.now() - actionAt).toBeLessThanOrEqual(5_000);
+      expect(
+        query(
+          f.filename,
+          'SELECT identity FROM action_requests WHERE identity=?',
+          releaseWarmRebuild,
+        ),
+      ).toEqual([{ identity: releaseWarmRebuild }]);
+      // The valid receipt releases the synthetic barrier. Measure from
+      // invalidation, not the point at which the rebuild becomes runnable.
+      await waitFor(
+        () => {
+          const state = head();
+          return state &&
+            state.serving >= replacement &&
+            state.position > cutoff
+            ? state
+            : undefined;
+        },
+        {
+          description: 'the replacement at newer authority to promote',
+          deadlineMs: 30_000 - (performance.now() - revokedAt),
+          intervalMs: 20,
+        },
+      );
+      expect(performance.now() - revokedAt).toBeLessThanOrEqual(30_000);
+      expect(
+        query<{ id: string }>(
+          f.filename,
+          "SELECT 'r-' || address AS id FROM conversation_serving_rows ORDER BY address",
+        ).map(({ id }) => id),
+      ).toEqual([...rebuild.unaffected].sort());
+      expect(client.storageUnavailable).toEqual([]);
+    } finally {
+      await client.stop();
+    }
+  },
+  45_000,
+);
+
+test.runIf(process.env.ACCOMPLICE_TEST_REPLAY_AVAILABILITY === '1')(
+  'a viewer replacement enters cold rebuild after promotion and never serves the prior binding',
+  async () => {
+    const f = await fixture(true);
+    const { rebuild } = installedWorkspace(f.filename, true);
+    const client = await launchHistory(f);
+    const head = (owner: string) => replayHead(f.filename, owner);
+    const { browse, detail, markDone } = availability(client);
+    try {
+      await waitFor(() => head(viewer)?.serving || undefined, {
+        description: 'the original viewer to have a serving cut',
+        deadlineMs: 30_000,
+        intervalMs: 20,
+      });
+      const nonemptyBrowse = (description: string) =>
+        waitFor(
+          async () => {
+            try {
+              const snapshot = await browse();
+              return snapshot.items.length ? snapshot : undefined;
+            } catch (error) {
+              if (
+                error instanceof ApiError &&
+                error.code === 'view_catching_up'
+              )
+                return;
+              throw error;
+            }
+          },
+          { description, deadlineMs: 5_000, intervalMs: 20 },
+        );
+      const before = await nonemptyBrowse(
+        'the original viewer to serve Browse',
+      );
+      const oldItem = before.items[0]!.itemRef.id;
+      const token = (await detail(oldItem)).scopeVersion;
+      const invalidatedAt = performance.now();
+      await client.replaceViewer(replacementViewer);
+      await expect(browse()).rejects.toMatchObject({
+        code: 'view_catching_up',
+      });
+      const identity = 'old-scope-has-no-cold-rebuild-receipt';
+      expect(
+        await client.request(
+          '/v1/items/' + oldItem + '/done',
+          'POST',
+          { scopeVersion: token },
+          identity,
+        ),
+      ).toMatchObject({
+        status: 409,
+        body: { error: { code: 'attention_scope_changed' } },
+      });
+      expect(
+        query(
+          f.filename,
+          'SELECT identity FROM action_requests WHERE identity=?',
+          identity,
+        ),
+      ).toEqual([]);
+      // Release the test barrier with a same-permission observation. It does
+      // not advance the replay ledger or restart the invalidation timer.
+      await client.applyPlaceAccess({
+        place: { sourceId, identifier: places[0]! },
+        viewer: replacementViewer,
+        visible: true,
+        sourceVersion: { kind: 'snapshot', sequence: 2 },
+      });
+      await waitFor(() => head(replacementViewer)?.serving || undefined, {
+        description: 'the replacement viewer to leave cold rebuild',
+        deadlineMs: 30_000 - (performance.now() - invalidatedAt),
+        intervalMs: 20,
+      });
+      expect(performance.now() - invalidatedAt).toBeLessThanOrEqual(30_000);
+      const browseAt = performance.now();
+      const after = await nonemptyBrowse(
+        'the new binding to serve Browse after promotion',
+      );
+      expect(performance.now() - browseAt).toBeLessThanOrEqual(5_000);
+      const prior = new Set([...rebuild.unaffected, ...rebuild.revoked]);
+      expect(after.items.every(({ itemRef }) => !prior.has(itemRef.id))).toBe(
+        true,
+      );
+      await markDone(after.items[0]!.itemRef.id);
+      expect(client.storageUnavailable).toEqual([]);
+    } finally {
+      await client.stop();
+    }
+  },
+  75_000,
+);

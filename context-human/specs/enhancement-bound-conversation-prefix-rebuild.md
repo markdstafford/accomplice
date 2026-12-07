@@ -1,7 +1,7 @@
 ---
 created: 2026-12-07
 last_updated: 2026-12-07
-status: draft
+status: approved
 issue: 94
 specced_by: autocatalyst
 ---

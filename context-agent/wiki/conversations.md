@@ -42,6 +42,31 @@ Do not clear `conversation_replay`, `conversation_addresses`, or
 over any retirement entry. A scope is an immutable action-time set of IDs;
 it is not a redirect and never expands with future grants.
 
+### Rebuild blocker: Browse checks member access, not join proof
+
+Do not retain a published grouping across a proof withdrawal on the assumption
+that Browse rechecks the join. `currentConversationViewLookups` in
+`visibility/read-port.ts` checks for a non-deleted projected member in an
+authorized place. It does not recheck the row's merge explanations. The service
+uses that lookup both to build view membership and to admit the saved rows for
+the directory and snapshot. A view fence forces reevaluation, but reevaluation
+uses the same lookup against the same published conversation rows.
+
+Reproduced on unchanged replay (`740e378`): publish a merge between two public
+rows whose only witness is a message in a third, private place. Mark a Slack
+history run active so source changes defer viewer replay, then revoke the
+private place through `CommonRecords.access`. The Browse lookup hides the private
+row but still admits the joined public row and both members remain assigned to
+it. Foreground address replay then restores the two original public addresses.
+This was a focused in-process check of the actual Browse visibility port, not an
+HTTP timing test.
+
+The approved prefix rebuild spec calls for stopping on this gap rather than
+changing readers or widening publication scope. No rebuild was implemented.
+The unchanged Ubuntu import baselines supplied by the spec for `740e378` are
+30,437 ms (run 47684767891) and 34,962 ms (run 47554016231); these are not
+candidate timings.
+
 ## Read contract
 
 `GET /v1/conversations/:address` uses the existing installation bearer and

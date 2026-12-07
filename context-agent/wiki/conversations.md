@@ -58,8 +58,24 @@ history run active so source changes defer viewer replay, then revoke the
 private place through `CommonRecords.access`. The Browse lookup hides the private
 row but still admits the joined public row and both members remain assigned to
 it. Foreground address replay then restores the two original public addresses.
-This was a focused in-process check of the actual Browse visibility port, not an
-HTTP timing test.
+The [in-process reproduction](fixtures/browse-withdrawal.patch) also exercises
+the real view writer and Browse provider on `8216456`. The withdrawal fences the
+view initially. After the view writer settles, with `conversations.refresh`
+still parked for import, the directory counts one row and the snapshot returns
+one joined row. Both should report the two public rows. The private witness is
+not readable, so filtering the witness does not fix the grouping.
+
+To rerun this diagnostic from a clean checkout, temporarily apply the patch and
+run the named test. The final assertion is expected to fail on the unchanged
+reader; remove the diagnostic patch afterward. This test does not start an
+emitted service or measure HTTP latency.
+
+```sh
+git apply context-agent/wiki/fixtures/browse-withdrawal.patch
+pnpm nx run @accomplice/service:test --skip-nx-cache -- \
+  --project=integration src/conversation-asks.int.test.ts -t 'diagnostic: settled Browse'
+git apply -R context-agent/wiki/fixtures/browse-withdrawal.patch
+```
 
 The approved prefix rebuild spec calls for stopping on this gap rather than
 changing readers or widening publication scope. No rebuild was implemented.

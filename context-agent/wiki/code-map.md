@@ -704,7 +704,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   scope. Visibility needs a projected row and an authorized non-deleted member;
   title fallback also requires an available original and selects only its text.
   The Browse lookup does not recheck join proofs; see the
-  [prefix rebuild blocker](conversations.md#rebuild-blocker-browse-checks-member-access-not-join-proof).
+  [known gap tracked in #98](conversations.md#known-browse-gap-98-member-access-does-not-prove-a-join).
+  The existing snapshot CPU cap also fails the
+  [populated rebuild baseline](conversations.md#rebuild-stop-condition-populated-browse-snapshot-exceeds-its-reader-budget).
   Origin-only checkpoint hydration does not notify model observers.
   Topic actions reject with `topic_conflict` while the committed projection lags
   the ledger. Once current, `projectedConversationScope` resolves the exact

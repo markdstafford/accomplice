@@ -42,7 +42,7 @@ Do not clear `conversation_replay`, `conversation_addresses`, or
 over any retirement entry. A scope is an immutable action-time set of IDs;
 it is not a redirect and never expands with future grants.
 
-### Rebuild blocker: Browse checks member access, not join proof
+### Known Browse gap (#98): member access does not prove a join
 
 Do not retain a published grouping across a proof withdrawal on the assumption
 that Browse rechecks the join. `currentConversationViewLookups` in
@@ -77,11 +77,53 @@ pnpm nx run @accomplice/service:test --skip-nx-cache -- \
 git apply -R context-agent/wiki/fixtures/browse-withdrawal.patch
 ```
 
-The approved prefix rebuild spec calls for stopping on this gap rather than
-changing readers or widening publication scope. No rebuild was implemented.
+The owner accepted this stale-join window for the prefix rebuild in
+`9f06836`. Track the reader gap in #98; do not change the reader as part of
+the rebuild. The withdrawn message and place must still be hidden immediately.
+Do not publish a result prepared before the revocation; the join must be gone
+after publication.
+
 The unchanged Ubuntu import baselines supplied by the spec for `740e378` are
 30,437 ms (run 47684767891) and 34,962 ms (run 47554016231); these are not
 candidate timings.
+
+### Rebuild stop condition: populated Browse snapshot exceeds its reader budget
+
+The stale-join exception in #98 does not cover this separate baseline failure.
+On `9f06836` (production code unchanged from `740e378`), the default All view
+settled with 1,500 rows and 10,507 synthetic messages. The replay and published
+positions matched the ledger head. With Jobs stopped and before any rebuild
+trigger, three requests per route had these outcomes:
+
+| Route | Result |
+| --- | --- |
+| `GET /v1/settings` | 200 on all three requests |
+| `GET /v1/views` | 200 on all three requests; 1,500 All rows |
+| `GET /v1/views/local-all/snapshot` | 503 `storage_unavailable` on all three requests; `snapshot_work_budget_exceeded` |
+
+`apps/service/src/live/transport.ts` caps reader work at 25 ms of thread CPU.
+Calling the same provider separately to produce the 1,500 rows, without HTTP
+serialization, used 81.605 ms of thread CPU on this macOS arm64 runner
+(90.102 ms in the initial run). The normal request used the original budget.
+This is an in-process diagnostic using the built app and real routes, not
+emitted-service integration or Linux timing.
+
+To reproduce, temporarily apply the [populated baseline probe](fixtures/browse-populated-baseline.patch).
+It forms the rows through CommonRecords and Conversations, joins two public
+conversations using a private witness, and checks Browse **before** revoking
+the witness. It exits nonzero if a baseline request fails.
+
+```sh
+git apply context-agent/wiki/fixtures/browse-populated-baseline.patch
+pnpm nx run @accomplice/service:build --skip-nx-cache
+node apps/service/src/sources/prefix-baseline.probe.mjs
+git apply -R context-agent/wiki/fixtures/browse-populated-baseline.patch
+```
+
+The approved spec requires stopping if the unchanged populated reader fails.
+No rebuild or reader changes were retained. Resolve the populated snapshot
+baseline before returning to the rebuild; do not shrink the fixture or loosen
+the reader's limit as part of this enhancement.
 
 ## Read contract
 

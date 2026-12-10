@@ -17,7 +17,12 @@ import {
   type Properties,
 } from '@accomplice/properties';
 import { z } from 'zod';
-import { blocked, continueWith, type Jobs } from '@accomplice/jobs';
+import {
+  blocked,
+  continueWith,
+  type JobContext,
+  type Jobs,
+} from '@accomplice/jobs';
 import type {
   ApplicationDatabase,
   ConfigurationStore,
@@ -63,7 +68,16 @@ import {
   type AuthorLookup,
 } from './visibility/properties.js';
 import {
+  clearRebuild,
   destinations,
+  hasRebuild,
+  prepareProject,
+  prepareRebuildStep,
+  publishProject,
+  readRebuild,
+  rebuildHandoff,
+  type ProjectionChanges,
+  type RebuildWrite,
   project,
   projectionLedgerHead,
   projectionPosition,
@@ -195,6 +209,10 @@ export class Conversations {
     private now = Date.now,
     grouping?: { judge: GroupingJudge; vectors?: GroupingVectors },
     generated?: GeneratedOptions,
+    private readonly traceRebuild?: (
+      tag: RebuildWrite,
+      commit: () => void,
+    ) => void,
   ) {
     for (const kind of conversationEvents) db.changeLog.registerKind(kind, {});
     this.#projection = new ConversationProperties(properties, authors);
@@ -235,33 +253,7 @@ export class Conversations {
       onLeaseExpired: 'reclaim',
       debounceMs: 250,
       maxWaitMs: 2_000,
-      handler: (ctx) => {
-        const early = !!this.#generated && ctx.read(importing);
-        const live = ctx.read((db) => readSlackSource(db));
-        if (
-          early &&
-          live &&
-          ctx.read((db) => {
-            const binding = currentConversationBinding(db);
-            return (
-              binding && currentConversationPage(db, binding, '', 1).length > 0
-            );
-          })
-        )
-          return blocked(importInProgress);
-        ctx.commitIfCurrent(guards, (tx) => {
-          if (!this.#maintenance.state(tx.db)?.seeded) return;
-          const source = readSlackSource(tx.db);
-          if (!source) return;
-          const viewer = source.identity.slackUserId;
-          const rows = this.#project(tx, viewer, 100, early);
-          const after = projectionPosition(tx.db, viewer);
-          const head = projectionLedgerHead(tx.db);
-          if (!early && after === head)
-            this.jobs.unblock(tx, conversationProjectionHold);
-          if ((!early || !rows.length) && after < head) return continueWith({});
-        });
-      },
+      handler: (ctx) => this.#refresh(ctx),
     });
     if (generated)
       this.#generated = new GeneratedJobs(
@@ -274,6 +266,104 @@ export class Conversations {
         generated,
       );
     records.onProjectionChange((tx, change) => this.#change(tx, change));
+  }
+
+  #refresh(ctx: JobContext) {
+    const admission = ctx.read((db) => {
+      if (!this.jobs.isCurrentAttempt(db, ctx.job)) return;
+      const binding = currentConversationBinding(db);
+      if (!binding || !this.#maintenance.state(db)?.seeded)
+        return { kind: 'idle' } as const;
+      const early = !!this.#generated && importing(db);
+      if (early && currentConversationPage(db, binding, '', 1).length > 0)
+        return { kind: 'blocked' } as const;
+      const viewer = binding.viewer;
+      const work = readRebuild(db, viewer);
+      return work
+        ? ({ kind: 'resume', viewer, early, work } as const)
+        : ({
+            kind: 'plan',
+            viewer,
+            early,
+            plan: prepareProject(db, viewer, 100, true),
+          } as const);
+    });
+    if (!admission) return;
+    if (admission.kind === 'blocked') return blocked(importInProgress);
+    if (admission.kind === 'idle') {
+      ctx.commitIfCurrent(guards, () => {});
+      return;
+    }
+    const { viewer, early } = admission;
+    if (admission.kind === 'resume')
+      return prepareRebuildStep(
+        ctx,
+        admission.work,
+        (db) => this.jobs.isCurrentAttempt(db, ctx.job),
+        !!this.#generated,
+      ).then((step) => {
+        if (step) this.#commitRebuild(ctx, viewer, early, step);
+      });
+    if (admission.plan.kind === 'rebuild') {
+      this.#commitRebuild(ctx, viewer, early, rebuildHandoff(admission.plan));
+      return;
+    }
+    const plan = admission.plan;
+    // This is the ordinary suffix path: no yield between reading its
+    // committed inputs and reserving the writer on this worker.
+    ctx.commitIfCurrent(guards, (tx) => {
+      // An unsupported checkpoint version is not work we can resume.
+      if (plan.kind === 'cached') clearRebuild(tx, viewer);
+      const rows = publishProject(
+        tx,
+        viewer,
+        plan,
+        this.#projectionObserver(tx, viewer, early),
+      );
+      return this.#finishRefresh(tx, viewer, early, rows.length > 0);
+    });
+  }
+
+  #commitRebuild(
+    ctx: JobContext,
+    viewer: string,
+    early: boolean,
+    step: ReturnType<typeof rebuildHandoff>,
+  ) {
+    const commit = () => {
+      ctx.commitIfCurrent(guards, (tx) => {
+        if (early !== (!!this.#generated && importing(tx.db)))
+          return continueWith({});
+        const result = step.commit(
+          tx,
+          this.#projectionObserver(tx, viewer, early),
+        );
+        if (result === 'continue') return continueWith({});
+        const binding = currentConversationBinding(tx.db);
+        return this.#finishRefresh(
+          tx,
+          viewer,
+          early,
+          !!binding &&
+            currentConversationPage(tx.db, binding, '', 1).length > 0,
+        );
+      });
+    };
+    if (this.traceRebuild) this.traceRebuild(step.tag, commit);
+    else commit();
+  }
+
+  #finishRefresh(
+    tx: DatabaseTransaction,
+    viewer: string,
+    early: boolean,
+    rows: boolean,
+  ) {
+    const after = projectionPosition(tx.db, viewer);
+    const head = projectionLedgerHead(tx.db);
+    if (!early && after === head && !hasRebuild(tx.db, viewer))
+      this.jobs.unblock(tx, conversationProjectionHold);
+    if ((!early || !rows) && after < head) return continueWith({});
   }
 
   seedGenerated(tx: DatabaseTransaction) {
@@ -289,7 +379,8 @@ export class Conversations {
     const binding = currentConversationBinding(tx.db);
     if (
       binding &&
-      projectionPosition(tx.db, binding.viewer) < projectionLedgerHead(tx.db)
+      (hasRebuild(tx.db, binding.viewer) ||
+        projectionPosition(tx.db, binding.viewer) < projectionLedgerHead(tx.db))
     )
       this.#schedule(tx, false, true);
   }
@@ -302,6 +393,7 @@ export class Conversations {
 
   /** Stored source permission changed, independently of connector liveness. */
   bindingChanged(tx: DatabaseTransaction, sourceId: string): void {
+    clearRebuild(tx);
     this.#collect(tx)?.permissions.add(sourceId);
     const source = readSlackSource(tx.db);
     this.grouping?.accessChanged(
@@ -715,33 +807,41 @@ export class Conversations {
     pageSize?: number,
     early = false,
   ): Row[] {
-    const generated = this.#generated;
-    if (!generated) return project(tx, viewer, undefined, pageSize);
     return project(
       tx,
       viewer,
-      (changed, retired, imported, reshaped, transfers, growth) => {
-        const touched = new Set([
-          ...changed.map(({ id }) => id),
-          ...generated.forMessages(tx.db, viewer, imported),
-        ]);
-        const dropped = new Set(retired.map(({ id }) => id));
-        if (!early) generated.reconcile(tx, touched, dropped, new Set());
-        for (const observer of this.#observers)
-          if (!early || observer.observeImportPrefix)
-            observer.reconcile(tx, {
-              changed: touched,
-              asksChanged: touched,
-              retired: dropped,
-              reshaped,
-              permissions: new Set(),
-              deferRefresh: true,
-              transfers,
-              growth,
-            });
-      },
+      this.#projectionObserver(tx, viewer, early),
       pageSize,
     );
+  }
+
+  #projectionObserver(
+    tx: DatabaseTransaction,
+    viewer: string,
+    early: boolean,
+  ): ProjectionChanges | undefined {
+    const generated = this.#generated;
+    if (!generated) return;
+    return (changed, retired, imported, reshaped, transfers, growth) => {
+      const touched = new Set([
+        ...changed.map(({ id }) => id),
+        ...generated.forMessages(tx.db, viewer, imported),
+      ]);
+      const dropped = new Set(retired.map(({ id }) => id));
+      if (!early) generated.reconcile(tx, touched, dropped, new Set());
+      for (const observer of this.#observers)
+        if (!early || observer.observeImportPrefix)
+          observer.reconcile(tx, {
+            changed: touched,
+            asksChanged: touched,
+            retired: dropped,
+            reshaped,
+            permissions: new Set(),
+            deferRefresh: true,
+            transfers,
+            growth,
+          });
+    };
   }
 
   #current(tx: DatabaseTransaction, viewer: string): Row[] {

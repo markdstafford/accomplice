@@ -40,6 +40,7 @@ import type { SourceState, SourceWrite } from './sources/state.js';
 import type { ContractReply } from '@accomplice/contract';
 import type { MutationRequest } from './actions.js';
 import type { JobEvent } from '@accomplice/jobs';
+import type { RebuildWrite } from '@accomplice/conversations';
 import type { JobFixture } from './job-fixture.js';
 import type {
   ActionIdentity,
@@ -123,6 +124,7 @@ export interface DatabaseStartup {
   slackHistoryTestSpeed?: number;
   conversationFixtureClock?: true;
   conversationFixture?: true | 'pause-seed-after-first-place';
+  tracePrefixRebuild?: true;
   syntheticParticipantDirectory?: true;
   composition: Composition;
   jobFixture?: JobFixture;
@@ -145,6 +147,7 @@ export type ConversationFixture =
   | { kind: 'topic-retry'; address: string }
   | {
       kind: 'grouping-inputs';
+      historyPage?: true;
       accounts?: z.input<typeof accountInput>[];
       access?: z.input<typeof placeAccessInput>[];
       accountAccess?: { id: string; visible: boolean; sequence: number }[];
@@ -228,12 +231,17 @@ export type Request =
   | { startEmbeddings: true }
   | { callId: string; callResult: CallResult };
 
+export type RebuildTrace =
+  | { kind: 'tag'; tag: RebuildWrite }
+  | { kind: 'hold'; tag: RebuildWrite; acquired: number; released: number };
+
 export type Response =
   | { type: 'ready' }
   | { type: 'ai_call'; request: CallRequest }
   | { type: 'ai_cancel'; callId: string }
   | { type: 'head' }
   | { type: 'writer_wait'; ms: number }
+  | { type: 'rebuild_trace'; trace: RebuildTrace }
   | { type: 'gate_timeout' }
   | { type: 'job_event'; event: JobEvent }
   | { type: 'slack_history_event'; event: SlackHistoryEvent }

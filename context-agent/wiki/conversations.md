@@ -29,6 +29,28 @@ commits the new basis and retirement cohorts together. A cache reset or a change
 that can invalidate earlier permissions or proof may require replay from birth.
 A pre-0014 checkpoint hydrates its basis once, without repeating retirements.
 
+Background `conversations.refresh` hands off a nonempty prefix to the stepper
+in `visibility/replay.ts`. Migration 0033 stores one private, versioned work
+record beside the committed replay basis. It pins the replay base, projection
+position, and suffix target. A historical access or proof transition uses its
+own scan cursor and preserves the exact before-cohort. The serving scan uses
+stored permission and the existing current-support rules. A topology-only
+append can wait for the next refresh; a relevant append or binding change
+cannot publish behind its old fence.
+
+Nonterminal checkpoints write neither view rows nor observer state. The final
+transaction applies the prepared row/member/origin and retirement batches,
+writes the normal replay basis, runs the existing observers, and clears work.
+Recovery recognizes unfinished work even at the current ledger head. A
+foreground publication or binding change clears obsolete progress; neither
+foreground detail replay nor action admission consults private progress.
+
+The emitted fixture in `source-prefix-rebuild.int.test.ts` traces the writer
+from permit acquisition through release, including observer hooks. This is
+private fixture IPC, not the production writer-wait diagnostic. It uses a
+settled seeded workspace and parks unrelated model-owner sweeps in that
+fixture only; projection observers and Views reconciliation still run.
+
 Slack confirms an open connection periodically. Holds, timeouts, and confirmations
 change source health, not conversation membership or retirement history. Only
 stored permissions and visible structural evidence govern the current projection.
@@ -87,9 +109,19 @@ The unchanged Ubuntu import baselines supplied by the spec for `740e378` are
 30,437 ms (run 47684767891) and 34,962 ms (run 47554016231); these are not
 candidate timings.
 
-### Rebuild stop condition: populated Browse snapshot exceeds its reader budget
+Build verification: 53 Conversations tests passed, as did focused Service and
+Conversations lint and type checks and the migration drift check. The emitted
+12-place import took 13,442 ms on macOS arm64 with the budget enabled. An
+emitted-writer probe using Fastify injection saw eight rebuild reservations
+(longest 37.9 ms) and 138 successful reads, with each route overlapping a
+reservation. This was not real TCP or Linux timing. The TCP and SIGTERM tests
+could not start in the sandbox (`listen EPERM`). `pnpm verify` could not open pnpm's store lock for
+static-unit, browser, integration, or native-mac; packaging requires CI.
 
-The stale-join exception in #98 does not cover this separate baseline failure.
+### Accepted Browse snapshot limit (#99)
+
+The owner accepted this separate baseline failure on 2026-12-10. Track it in
+#99; it is not a stop condition for the prefix rebuild.
 On `9f06836` (production code unchanged from `740e378`), the default All view
 settled with 1,500 rows and 10,507 synthetic messages. The replay and published
 positions matched the ledger head. With Jobs stopped and before any rebuild
@@ -120,10 +152,14 @@ node apps/service/src/sources/prefix-baseline.probe.mjs
 git apply -R context-agent/wiki/fixtures/browse-populated-baseline.patch
 ```
 
-The approved spec requires stopping if the unchanged populated reader fails.
-No rebuild or reader changes were retained. Resolve the populated snapshot
-baseline before returning to the rebuild; do not shrink the fixture or loosen
-the reader's limit as part of this enhancement.
+For the rebuild, keep 1,500 or more conversations and 10,000 or more messages.
+Check Settings, the full view directory, and the snapshot of a small view.
+Do not request the full All snapshot or change the reader or its limit.
+On unchanged `2949df4`, a repeated preflight on the same 1,500-row,
+10,507-message fixture returned typed 200 responses for those three reads
+(one row in the Catch up snapshot). Revoking the private witness with Jobs
+stopped hid both its message and place and left both public messages readable.
+This was macOS Fastify injection, not emitted-service or Linux timing.
 
 ## Read contract
 

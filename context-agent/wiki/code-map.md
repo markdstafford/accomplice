@@ -431,9 +431,13 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   Slack liveness updates health without writing conversation history. The source issue hook
   in `live/intake.ts` reports real permission loss separately.
   `sources/source-prefix-rebuild.int.test.ts` uses the emitted development worker's
-  private permit-hold trace to check each rebuild turn and stop/restart. The shutdown
-  probe takes the canonical Accomplice directory under the fixture account home and
-  the fixture's data directory directly (the `ACCOMPLICE_DATA_DIR` override).
+  private permit-hold trace to check each rebuild turn and stop/restart. For the
+  HTTP overlap check, the fixture parks only the final publication attempt
+  until requests against the old projection drain. Trace delivery is not a
+  barrier: a request can outlive the final serving checkpoint and observe
+  the Views projection after publication marks it dirty. The shutdown probe
+  takes the canonical Accomplice directory under the fixture account home
+  and the fixture's data directory directly (the `ACCOMPLICE_DATA_DIR` override).
 - `apps/service/src/conversation-http.ts` admits the writer result under the publication
   permit. `packages/contract/src/conversations.ts` owns the wire variants. See
   [formation storage and API](conversations.md) and the

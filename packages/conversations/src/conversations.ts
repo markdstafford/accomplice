@@ -213,6 +213,8 @@ export class Conversations {
       tag: RebuildWrite,
       commit: () => void,
     ) => void,
+    // Private fixture gate, checked before preparing the final write.
+    private readonly rebuildPublicationHold?: () => string | undefined,
   ) {
     for (const kind of conversationEvents) db.changeLog.registerKind(kind, {});
     this.#projection = new ConversationProperties(properties, authors);
@@ -295,7 +297,11 @@ export class Conversations {
       return;
     }
     const { viewer, early } = admission;
-    if (admission.kind === 'resume')
+    if (admission.kind === 'resume') {
+      if (admission.work.phase === 'publish') {
+        const hold = this.rebuildPublicationHold?.();
+        if (hold) return blocked(hold);
+      }
       return prepareRebuildStep(
         ctx,
         admission.work,
@@ -304,6 +310,7 @@ export class Conversations {
       ).then((step) => {
         if (step) this.#commitRebuild(ctx, viewer, early, step);
       });
+    }
     if (admission.plan.kind === 'rebuild') {
       this.#commitRebuild(ctx, viewer, early, rebuildHandoff(admission.plan));
       return;

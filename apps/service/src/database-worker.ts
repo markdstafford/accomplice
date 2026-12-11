@@ -142,6 +142,8 @@ async function start({
       composition === 'development' &&
       conversationFixture === true &&
       tracePrefixRebuild === true;
+    const rebuildPublicationHold = 'fixture-prefix-rebuild-publication';
+    let holdRebuildPublication = false;
     let tagged: RebuildWrite | undefined;
     const monotonicMs = () => Number(process.hrtime.bigint()) / 1_000_000;
     const beforeWrite = traceRebuild
@@ -404,6 +406,9 @@ async function start({
               tagged = undefined;
             }
           }
+        : undefined,
+      traceRebuild
+        ? () => (holdRebuildPublication ? rebuildPublicationHold : undefined)
         : undefined,
     ));
     const lifecycle = new Lifecycle(db, properties, jobs, config, records, {
@@ -1124,6 +1129,15 @@ async function start({
                     source.identity.slackUserId,
                   ) ?? null)
                 : null;
+            } else if (command.kind === 'rebuild-publication') {
+              if (!traceRebuild)
+                throw new Error('Rebuild publication fixture unavailable');
+              holdRebuildPublication = command.held;
+              if (!command.held)
+                db.transaction((tx) =>
+                  jobs.unblock(tx, rebuildPublicationHold),
+                );
+              value = null;
             } else if (command.kind === 'grouping-inputs') {
               value = db.transaction((tx) => {
                 if (command.historyPage) {

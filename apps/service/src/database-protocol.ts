@@ -140,6 +140,7 @@ export interface DatabaseStartup {
 
 export type ConversationFixture =
   | { kind: 'address'; messageId: string }
+  | { kind: 'rebuild-publication'; held: boolean }
   | { kind: 'topic-gate'; held: boolean }
   | { kind: 'topic-binding'; viewer: string }
   | { kind: 'topic-signals'; address: string }

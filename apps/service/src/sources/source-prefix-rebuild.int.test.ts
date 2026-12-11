@@ -337,7 +337,17 @@ async function read(
     AbortSignal.timeout(2000),
   );
   const ended = monotonicMs();
-  expect(response.status, path + ': ' + response.body.slice(0, 250)).toBe(200);
+  const diagnostics =
+    response.status === 200
+      ? ''
+      : '\n' +
+        JSON.stringify(samples(service.trace).at(-1)?.tag) +
+        '\n' +
+        (await service.diagnostics());
+  expect(
+    response.status,
+    path + ': ' + response.body.slice(0, 250) + diagnostics,
+  ).toBe(200);
   expect(ended - started, path).toBeLessThanOrEqual(2000);
   if (path === '/v1/views')
     expect(
@@ -360,15 +370,15 @@ test('bounds every prefix rebuild turn while Browse and Settings respond', async
   const f = await fixture();
   onTestFailed(async () => console.error(await f.service.diagnostics()));
   for (const path of paths) await read(f.service, path);
+  // A trace arrives after commit and cannot fence reads already in flight.
+  // Park only final publication until every prepublication request drains.
+  await f.service.command({ kind: 'rebuild-publication', held: true });
   await f.trigger();
   await waitFor(() => samples(f.service.trace)[0], settle('rebuild handoff'));
   const windows: Awaited<ReturnType<typeof read>>[] = [];
   await waitFor(
     async () => {
-      if (
-        samples(f.service.trace).at(-1)?.tag.nextPhase === 'publish' ||
-        final(f.service.trace)
-      )
+      if (samples(f.service.trace).at(-1)?.tag.nextPhase === 'publish')
         return true;
       windows.push(
         ...(await Promise.all(paths.map((path) => read(f.service, path)))),
@@ -377,6 +387,13 @@ test('bounds every prefix rebuild turn while Browse and Settings respond', async
     },
     { ...settle('rebuild serving scan', 90_000), intervalMs: 10 },
   );
+  const pending = f.state();
+  expect(pending).toMatchObject({
+    published: f.startState.published,
+    owners: f.startState.owners,
+  });
+  expect(JSON.parse(pending.work!)).toMatchObject({ phase: 'publish' });
+  await f.service.command({ kind: 'rebuild-publication', held: false });
   await waitFor(() => final(f.service.trace), settle('rebuild publication'));
   const turns = samples(f.service.trace);
   for (const path of paths) {

@@ -50,6 +50,19 @@ from permit acquisition through release, including observer hooks. This is
 private fixture IPC, not the production writer-wait diagnostic. It uses a
 settled seeded workspace and parks unrelated model-owner sweeps in that
 fixture only; projection observers and Views reconciliation still run.
+For the HTTP overlap test, a private IPC command also parks the refresh on
+admission to the final publication phase until all measured requests finish.
+The parent cannot use the last serving trace as a barrier: a queued request
+may acquire the permit after publication marks Views dirty and receive the
+reader's normal 503 before Views reconciles. An injected-HTTP probe reproduced
+this by admitting a directory request at the final writer turn. The fixture
+still checks overlap with nonterminal writer holds and measures the final
+publication after release; the SIGTERM test runs without the hold. The
+emitted-worker probe passed both cases with injected HTTP, including reads
+after Jobs parked the final attempt. Focused Service and Conversations lint
+and type checks and all 53 Conversations unit tests passed. The TCP fixture
+could not bind loopback in the sandbox. `pnpm verify` could not open the store
+lock for static-unit, browser, integration, or native-mac; packaging is CI-only.
 
 Slack confirms an open connection periodically. Holds, timeouts, and confirmations
 change source health, not conversation membership or retirement history. Only

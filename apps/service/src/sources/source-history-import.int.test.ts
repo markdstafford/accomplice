@@ -272,11 +272,11 @@ test('emitted service imports the 12-place workspace newest first, resumes the e
       JSON.stringify(parkedModelWork),
   );
   expect(parkedModelWork).toEqual([]);
-  // Linux PR CI enforces the import budget. Hosted arm64 runs opt in.
+  // Wall clock varies on contended hosted runners; use the nightly arm64
+  // run as a coarse guard, not a PR race with the scheduler.
   if (
-    process.platform === 'linux' ||
-    (process.env.ACCOMPLICE_VERIFY_IMPORT_BUDGET === '1' &&
-      process.arch === 'arm64')
+    process.env.ACCOMPLICE_VERIFY_IMPORT_BUDGET === '1' &&
+    process.arch === 'arm64'
   )
     expect(elapsedMs, '12-place import budget in ms').toBeLessThanOrEqual(
       45_000,

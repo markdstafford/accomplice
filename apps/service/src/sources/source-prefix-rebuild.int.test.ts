@@ -428,10 +428,7 @@ test('stops on SIGTERM and resumes the committed rebuild step', async ({
   await waitFor(
     () => {
       try {
-        const unlock = acquireLocks(
-          canonicalDirectory(f.account),
-          canonicalDirectory(f.data),
-        );
+        const unlock = acquireLocks(canonicalDirectory(f.account), f.data);
         unlock();
         return true;
       } catch (error) {

@@ -45,6 +45,7 @@ import {
   Conversations,
   ConversationUnavailable,
   conversationOutputBudget,
+  type RebuildWrite,
 } from '@accomplice/conversations';
 import { Participants } from '@accomplice/participants';
 import { performParticipantAction } from './participant-http.js';
@@ -123,19 +124,44 @@ async function start({
   syntheticParticipantDirectory: directoryFixture,
   conversationFixture,
   conversationFixtureClock: enableFixtureClock,
+  tracePrefixRebuild,
 }: DatabaseStartup): Promise<void> {
   let database: ApplicationDatabase | undefined;
   let stage: 'registry' | 'database' | 'migration' | 'recovery' = 'registry';
   try {
     const registry = composeNamespaces(composition);
     stage = 'database';
-    const beforeWrite =
+    const acquire =
       publicationGate &&
       writerPermit(
         publicationGate,
         (ms) => send({ type: 'writer_wait', ms }),
         () => send({ type: 'gate_timeout' }),
       );
+    const traceRebuild =
+      composition === 'development' &&
+      conversationFixture === true &&
+      tracePrefixRebuild === true;
+    const rebuildPublicationHold = 'fixture-prefix-rebuild-publication';
+    let holdRebuildPublication = false;
+    let tagged: RebuildWrite | undefined;
+    const monotonicMs = () => Number(process.hrtime.bigint()) / 1_000_000;
+    const beforeWrite = traceRebuild
+      ? () => {
+          const release = acquire?.();
+          const acquired = monotonicMs();
+          const tag = tagged;
+          tagged = undefined;
+          return () => {
+            release?.();
+            if (tag)
+              send({
+                type: 'rebuild_trace',
+                trace: { kind: 'hold', tag, acquired, released: monotonicMs() },
+              });
+          };
+        }
+      : acquire;
     const db = (database = new ApplicationDatabase(
       filename,
       Date.now,
@@ -370,6 +396,20 @@ async function start({
           };
         },
       },
+      traceRebuild
+        ? (tag, commit) => {
+            send({ type: 'rebuild_trace', trace: { kind: 'tag', tag } });
+            tagged = tag;
+            try {
+              commit();
+            } finally {
+              tagged = undefined;
+            }
+          }
+        : undefined,
+      traceRebuild
+        ? () => (holdRebuildPublication ? rebuildPublicationHold : undefined)
+        : undefined,
     ));
     const lifecycle = new Lifecycle(db, properties, jobs, config, records, {
       now: fixtureClock?.clock.now ?? Date.now,
@@ -978,6 +1018,31 @@ async function start({
           WHEN OLD.seeded = 0 AND OLD.cursor_place <> ''
           BEGIN SELECT RAISE(ABORT, 'synthetic seed pause'); END`);
       });
+    if (traceRebuild)
+      db.transaction((tx) => {
+        // The offline fixture starts with settled placement, not computed AI
+        // properties. Park unrelated model-owner sweeps so the HTTP probe
+        // measures rebuild contention, not their separate view invalidations.
+        // Leave the observers and the normal view and refresh jobs enabled.
+        const auxiliary = (type: string) => sql`(
+          ${sql.raw(type)} LIKE 'attention.%' OR
+          ${sql.raw(type)} LIKE 'lifecycle.%' OR
+          ${sql.raw(type)} LIKE 'topics.%' OR
+          ${sql.raw(type)} LIKE 'conversations.grouping.%' OR
+          ${sql.raw(type)} LIKE 'conversations.generated-%' OR
+          ${sql.raw(type)} LIKE 'embeddings.%'
+        )`;
+        tx.db.run(sql`UPDATE jobs SET not_before = 4102444800000
+          WHERE state = 'pending' AND ${auxiliary('type')}`);
+        tx.db
+          .run(sql`CREATE TEMP TRIGGER park_auxiliary_insert AFTER INSERT ON main.jobs
+          WHEN NEW.state = 'pending' AND ${auxiliary('NEW.type')}
+          BEGIN UPDATE jobs SET not_before = 4102444800000 WHERE id = NEW.id; END`);
+        tx.db
+          .run(sql`CREATE TEMP TRIGGER park_auxiliary_update AFTER UPDATE ON main.jobs
+          WHEN NEW.state = 'pending' AND NEW.not_before < 4102444800000 AND ${auxiliary('NEW.type')}
+          BEGIN UPDATE jobs SET not_before = 4102444800000 WHERE id = NEW.id; END`);
+      });
     jobs.start();
     let closing = false;
     port!.on('message', (request: Request) => {
@@ -1064,8 +1129,22 @@ async function start({
                     source.identity.slackUserId,
                   ) ?? null)
                 : null;
+            } else if (command.kind === 'rebuild-publication') {
+              if (!traceRebuild)
+                throw new Error('Rebuild publication fixture unavailable');
+              holdRebuildPublication = command.held;
+              if (!command.held)
+                db.transaction((tx) =>
+                  jobs.unblock(tx, rebuildPublicationHold),
+                );
+              value = null;
             } else if (command.kind === 'grouping-inputs') {
               value = db.transaction((tx) => {
+                if (command.historyPage) {
+                  if (!traceRebuild)
+                    throw new Error('History page fixture unavailable');
+                  records.markHistoryPage(tx);
+                }
                 const source = readSlackSource(tx.db);
                 if (!source)
                   throw new Error('Grouping fixture needs a bound source');

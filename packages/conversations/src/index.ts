@@ -62,3 +62,5 @@ export {
   captureConversationPermission,
   type ConversationBinding,
 } from './visibility/read-port.js';
+// Internal service fixture wiring; not a published service diagnostic.
+export type { RebuildWrite } from './visibility/replay.js';

@@ -29,6 +29,11 @@ import { source, slackSubmitResult, type Source } from '@accomplice/contract';
 import { afterAll, afterEach, expect, vi } from 'vitest';
 import type { AiFetch } from '@accomplice/ai';
 import { waitFor } from '../wait-for.test-support.js';
+import { freePort, requester } from '../network.test-support.js';
+import type {
+  ConversationFixture,
+  RebuildTrace,
+} from '../database-protocol.js';
 // eslint-disable-next-line @nx/enforce-module-boundaries -- Shared synthetic protocol fixture; not a runtime edge.
 import {
   fakeSlack,
@@ -820,3 +825,124 @@ export {
   topicsLive,
   attentionLive,
 };
+
+export async function launchPrefixRebuild(accountHome: string, data: string) {
+  const port = await freePort();
+  const bearer = Buffer.alloc(32, 61).toString('base64url');
+  const child = fork(
+    new URL('./prefix-rebuild-process.test-support.mjs', import.meta.url),
+    {
+      cwd: accountHome,
+      execPath: process.execPath,
+      execArgv: [],
+      stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+      env: {
+        ...process.env,
+        FORCE_COLOR: undefined,
+        ACCOMPLICE_PORT: String(port),
+        ACCOMPLICE_DATA_DIR: data,
+        ACCOMPLICE_SECRET_STORE: 'memory',
+        ACCOMPLICE_DEV_FIXTURES: '0',
+      },
+    },
+  );
+  const closed = once(child, 'close') as Promise<
+    [number | null, string | null]
+  >;
+  const ready = Promise.withResolvers<void>();
+  const pending = new Map<
+    number,
+    ReturnType<typeof Promise.withResolvers<unknown>>
+  >();
+  const trace: RebuildTrace[] = [];
+  let stdout = '';
+  let stderr = '';
+  let next = 0;
+  child.stdout!.on('data', (data) => {
+    stdout += String(data);
+  });
+  child.stderr!.on('data', (data) => {
+    stderr += String(data);
+  });
+  child.on(
+    'message',
+    (
+      event:
+        | { kind: 'ready' }
+        | { kind: 'trace'; trace: RebuildTrace }
+        | { kind: 'reply'; id: number; error?: string; value?: unknown },
+    ) => {
+      if (event.kind === 'ready') ready.resolve();
+      else if (event.kind === 'trace') trace.push(event.trace);
+      else {
+        if (event.error) pending.get(event.id)?.reject(new Error(event.error));
+        else pending.get(event.id)?.resolve(event.value);
+        pending.delete(event.id);
+      }
+    },
+  );
+  void closed.then(([code, signal]) => {
+    const error = new Error(
+      `Rebuild child exited: ${code ?? signal}\n${stderr}`,
+    );
+    for (const reply of pending.values()) reply.reject(error);
+    pending.clear();
+  });
+  const diagnostics = async () =>
+    [
+      stdout,
+      stderr,
+      (await readFile(join(data, 'service.log'), 'utf8').catch(() => '')).slice(
+        -8000,
+      ),
+    ].join('\n');
+  cleanups.push(async () => {
+    if (child.exitCode === null && child.signalCode === null)
+      child.kill('SIGKILL');
+    await closed;
+  });
+  child.send({ accountHome, bearer });
+  await waitFor(
+    () =>
+      Promise.race([
+        ready.promise.then(() => true),
+        closed.then(async ([code, signal]) => {
+          throw new Error(
+            `Rebuild child exited at startup (${code ?? signal})\n${await diagnostics()}`,
+          );
+        }),
+      ]),
+    fixtureState('prefix rebuild worker startup'),
+  );
+  return {
+    child,
+    closed,
+    trace,
+    diagnostics,
+    request: requester(port, bearer),
+    async command(command: ConversationFixture) {
+      const id = ++next;
+      const reply = Promise.withResolvers<unknown>();
+      pending.set(id, reply);
+      child.send({ id, command }, (error) => {
+        if (error) reply.reject(error);
+      });
+      try {
+        return await waitFor(
+          () => reply.promise.then((value) => ({ value })),
+          fixtureState('rebuild fixture command ' + id),
+        );
+      } finally {
+        pending.delete(id);
+      }
+    },
+    async verifyExit() {
+      const status = await waitFor(
+        () => closed,
+        fixtureState('rebuild child exit'),
+      );
+      expect(status, await diagnostics()).toEqual([0, null]);
+      expect([stdout, stderr]).toEqual(['', '']);
+    },
+  };
+}

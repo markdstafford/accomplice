@@ -51,6 +51,7 @@ import type {
   DatabaseStartup,
   Operation,
   Request,
+  RebuildTrace,
   Response,
   SecretActivation,
   SecretDatabase,
@@ -97,6 +98,7 @@ export class DatabaseWorker
     live?: { wake(): void; writerWait(ms: number): void; gateTimeout(): void },
     history?: SlackReadTransport,
     onHistoryEvent?: (event: SlackHistoryEvent) => void,
+    onRebuildTrace?: (trace: RebuildTrace) => void,
   ) {
     const channel = history ? new MessageChannel() : undefined;
     if (channel && history) serveSlackHistory(channel.port1, history);
@@ -132,6 +134,9 @@ export class DatabaseWorker
             break;
           case 'writer_wait':
             live?.writerWait(response.ms);
+            break;
+          case 'rebuild_trace':
+            onRebuildTrace?.(response.trace);
             break;
           case 'gate_timeout':
             live?.gateTimeout();

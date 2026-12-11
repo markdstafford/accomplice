@@ -29,6 +29,41 @@ commits the new basis and retirement cohorts together. A cache reset or a change
 that can invalidate earlier permissions or proof may require replay from birth.
 A pre-0014 checkpoint hydrates its basis once, without repeating retirements.
 
+Background `conversations.refresh` hands off a nonempty prefix to the stepper
+in `visibility/replay.ts`. Migration 0033 stores one private, versioned work
+record beside the committed replay basis. It pins the replay base, projection
+position, and suffix target. A historical access or proof transition uses its
+own scan cursor and preserves the exact before-cohort. The serving scan uses
+stored permission and the existing current-support rules. A topology-only
+append can wait for the next refresh; a relevant append or binding change
+cannot publish behind its old fence.
+
+Nonterminal checkpoints write neither view rows nor observer state. The final
+transaction applies the prepared row/member/origin and retirement batches,
+writes the normal replay basis, runs the existing observers, and clears work.
+Recovery recognizes unfinished work even at the current ledger head. A
+foreground publication or binding change clears obsolete progress; neither
+foreground detail replay nor action admission consults private progress.
+
+The emitted fixture in `source-prefix-rebuild.int.test.ts` traces the writer
+from permit acquisition through release, including observer hooks. This is
+private fixture IPC, not the production writer-wait diagnostic. It uses a
+settled seeded workspace and parks unrelated model-owner sweeps in that
+fixture only; projection observers and Views reconciliation still run.
+For the HTTP overlap test, a private IPC command also parks the refresh on
+admission to the final publication phase until all measured requests finish.
+The parent cannot use the last serving trace as a barrier: a queued request
+may acquire the permit after publication marks Views dirty and receive the
+reader's normal 503 before Views reconciles. An injected-HTTP probe reproduced
+this by admitting a directory request at the final writer turn. The fixture
+still checks overlap with nonterminal writer holds and measures the final
+publication after release; the SIGTERM test runs without the hold. The
+emitted-worker probe passed both cases with injected HTTP, including reads
+after Jobs parked the final attempt. Focused Service and Conversations lint
+and type checks and all 53 Conversations unit tests passed. The TCP fixture
+could not bind loopback in the sandbox. `pnpm verify` could not open the store
+lock for static-unit, browser, integration, or native-mac; packaging is CI-only.
+
 Slack confirms an open connection periodically. Holds, timeouts, and confirmations
 change source health, not conversation membership or retirement history. Only
 stored permissions and visible structural evidence govern the current projection.
@@ -41,6 +76,104 @@ Do not clear `conversation_replay`, `conversation_addresses`, or
 `conversation_address_members`. A current exact address takes precedence
 over any retirement entry. A scope is an immutable action-time set of IDs;
 it is not a redirect and never expands with future grants.
+
+### Known Browse gap (#98): member access does not prove a join
+
+Do not retain a published grouping across a proof withdrawal on the assumption
+that Browse rechecks the join. `currentConversationViewLookups` in
+`visibility/read-port.ts` checks for a non-deleted projected member in an
+authorized place. It does not recheck the row's merge explanations. The service
+uses that lookup both to build view membership and to admit the saved rows for
+the directory and snapshot. A view fence forces reevaluation, but reevaluation
+uses the same lookup against the same published conversation rows.
+
+Reproduced on unchanged replay (`740e378`): publish a merge between two public
+rows whose only witness is a message in a third, private place. Mark a Slack
+history run active so source changes defer viewer replay, then revoke the
+private place through `CommonRecords.access`. The Browse lookup hides the private
+row but still admits the joined public row and both members remain assigned to
+it. Foreground address replay then restores the two original public addresses.
+The [in-process reproduction](fixtures/browse-withdrawal.patch) also exercises
+the real view writer and Browse provider on `8216456`. The withdrawal fences the
+view initially. After the view writer settles, with `conversations.refresh`
+still parked for import, the directory counts one row and the snapshot returns
+one joined row. Both should report the two public rows. The private witness is
+not readable, so filtering the witness does not fix the grouping.
+
+To rerun this diagnostic from a clean checkout, temporarily apply the patch and
+run the named test. The final assertion is expected to fail on the unchanged
+reader; remove the diagnostic patch afterward. This test does not start an
+emitted service or measure HTTP latency.
+
+```sh
+git apply context-agent/wiki/fixtures/browse-withdrawal.patch
+pnpm nx run @accomplice/service:test --skip-nx-cache -- \
+  --project=integration src/conversation-asks.int.test.ts -t 'diagnostic: settled Browse'
+git apply -R context-agent/wiki/fixtures/browse-withdrawal.patch
+```
+
+The owner accepted this stale-join window for the prefix rebuild in
+`9f06836`. Track the reader gap in #98; do not change the reader as part of
+the rebuild. The withdrawn message and place must still be hidden immediately.
+Do not publish a result prepared before the revocation; the join must be gone
+after publication.
+
+The unchanged Ubuntu import baselines supplied by the spec for `740e378` are
+30,437 ms (run 47684767891) and 34,962 ms (run 47554016231); these are not
+candidate timings.
+
+Build verification: 53 Conversations tests passed, as did focused Service and
+Conversations lint and type checks and the migration drift check. The emitted
+12-place import took 13,442 ms on macOS arm64 with the budget enabled. An
+emitted-writer probe using Fastify injection saw eight rebuild reservations
+(longest 37.9 ms) and 138 successful reads, with each route overlapping a
+reservation. This was not real TCP or Linux timing. The TCP and SIGTERM tests
+could not start in the sandbox (`listen EPERM`). `pnpm verify` could not open pnpm's store lock for
+static-unit, browser, integration, or native-mac; packaging requires CI.
+
+### Accepted Browse snapshot limit (#99)
+
+The owner accepted this separate baseline failure on 2026-12-10. Track it in
+#99; it is not a stop condition for the prefix rebuild.
+On `9f06836` (production code unchanged from `740e378`), the default All view
+settled with 1,500 rows and 10,507 synthetic messages. The replay and published
+positions matched the ledger head. With Jobs stopped and before any rebuild
+trigger, three requests per route had these outcomes:
+
+| Route | Result |
+| --- | --- |
+| `GET /v1/settings` | 200 on all three requests |
+| `GET /v1/views` | 200 on all three requests; 1,500 All rows |
+| `GET /v1/views/local-all/snapshot` | 503 `storage_unavailable` on all three requests; `snapshot_work_budget_exceeded` |
+
+`apps/service/src/live/transport.ts` caps reader work at 25 ms of thread CPU.
+Calling the same provider separately to produce the 1,500 rows, without HTTP
+serialization, used 81.605 ms of thread CPU on this macOS arm64 runner
+(90.102 ms in the initial run). The normal request used the original budget.
+This is an in-process diagnostic using the built app and real routes, not
+emitted-service integration or Linux timing.
+
+To reproduce, temporarily apply the [populated baseline probe](fixtures/browse-populated-baseline.patch).
+It forms the rows through CommonRecords and Conversations, joins two public
+conversations using a private witness, and checks Browse **before** revoking
+the witness. It exits nonzero if a baseline request fails.
+
+```sh
+git apply context-agent/wiki/fixtures/browse-populated-baseline.patch
+pnpm nx run @accomplice/service:build --skip-nx-cache
+node apps/service/src/sources/prefix-baseline.probe.mjs
+git apply -R context-agent/wiki/fixtures/browse-populated-baseline.patch
+```
+
+For the rebuild, keep 1,500 or more conversations and 10,000 or more messages.
+Check Settings and the full view directory. Do not request any snapshot or
+change the reader or its limit: on Linux PR CI (run 48683481398) even the
+one-row small view's snapshot exceeded the reader budget during a rebuild (#99).
+On unchanged `2949df4`, a repeated preflight on the same 1,500-row,
+10,507-message fixture returned typed 200 responses for those three reads
+(one row in the Catch up snapshot). Revoking the private witness with Jobs
+stopped hid both its message and place and left both public messages readable.
+This was macOS Fastify injection, not emitted-service or Linux timing.
 
 ## Read contract
 

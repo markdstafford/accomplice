@@ -415,7 +415,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `packages/conversations/src/units/` owns exact Slack-time partitioning, gap-neighborhood
   lookup, cut inheritance and placement. `identity/` owns shared continuation, anchored
   evidence edges, and before/after history. `maintenance.ts` owns seed/reflow checkpoints.
-- `visibility/replay.ts` owns ordered historical retirement and current structural replay;
+- `visibility/replay.ts` owns ordered historical retirement, current structural replay, and
+  the resumable prefix phases used only by background refresh. Migration 0033 adds private
+  `conversation_replay.work_progress`; `visibility/projection.ts` prepares observer inputs
+  and applies changed-only batches at final publication.
   `visibility/properties.ts` owns the five rule projections and their dependency index.
   `links/` admits direct citations and maintains proof on source changes. The package's
   `schema/` exports tables to the store migration glob. Migration 0013 adds formation;
@@ -427,6 +430,14 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   Durable `conversations.reflow` and `conversations.refresh` jobs use identifier-only work.
   Slack liveness updates health without writing conversation history. The source issue hook
   in `live/intake.ts` reports real permission loss separately.
+  `sources/source-prefix-rebuild.int.test.ts` uses the emitted development worker's
+  private permit-hold trace to check each rebuild turn and stop/restart. For the
+  HTTP overlap check, the fixture parks only the final publication attempt
+  until requests against the old projection drain. Trace delivery is not a
+  barrier: a request can outlive the final serving checkpoint and observe
+  the Views projection after publication marks it dirty. The shutdown probe
+  takes the canonical Accomplice directory under the fixture account home
+  and the fixture's data directory directly (the `ACCOMPLICE_DATA_DIR` override).
 - `apps/service/src/conversation-http.ts` admits the writer result under the publication
   permit. `packages/contract/src/conversations.ts` owns the wire variants. See
   [formation storage and API](conversations.md) and the
@@ -703,6 +714,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
   The view port prepares keyed visibility and title lookups once per database
   scope. Visibility needs a projected row and an authorized non-deleted member;
   title fallback also requires an available original and selects only its text.
+  The Browse lookup does not recheck join proofs; see the
+  [known gap tracked in #98](conversations.md#known-browse-gap-98-member-access-does-not-prove-a-join).
+  The existing snapshot CPU cap also fails the
+  [large All snapshot baseline, tracked in #99](conversations.md#accepted-browse-snapshot-limit-99).
   Origin-only checkpoint hydration does not notify model observers.
   Topic actions reject with `topic_conflict` while the committed projection lags
   the ledger. Once current, `projectedConversationScope` resolves the exact

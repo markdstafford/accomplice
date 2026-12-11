@@ -1,4 +1,4 @@
-import { blocked, Jobs } from '@accomplice/jobs';
+import { blocked, Jobs, type JobEvent } from '@accomplice/jobs';
 import { Properties, readMaterialEvidence } from '@accomplice/properties';
 import {
   CommonRecords,
@@ -22,7 +22,7 @@ import {
   NamespaceRegistry,
 } from '@accomplice/store';
 import { eq, sql } from 'drizzle-orm';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -30,6 +30,8 @@ import type { z } from 'zod';
 import {
   Conversations,
   currentConversationBinding,
+  currentConversationMessage,
+  currentConversationPlace,
   currentConversationViewLookups,
   InvalidConversationOperation,
   registerConversationTuning,
@@ -81,6 +83,10 @@ function fixture(
   vectors?: GroupingVectors,
   authors: AuthorLookup = () => undefined,
   generated?: GeneratedOptions,
+  rebuild?: {
+    options?: ConstructorParameters<typeof Jobs>[1];
+    trace?: ConstructorParameters<typeof Conversations>[9];
+  },
 ) {
   const db = new ApplicationDatabase(file);
   db.migrate();
@@ -88,17 +94,18 @@ function fixture(
   cleanup.push(() => db.close());
   const jobs = new Jobs(
     db,
-    generated
-      ? {
-          clock: {
-            now: () => Date.now(),
-            timer(ms, fn) {
-              const handle = setTimeout(fn, ms);
-              return () => clearTimeout(handle);
+    rebuild?.options ??
+      (generated
+        ? {
+            clock: {
+              now: () => Date.now(),
+              timer(ms, fn) {
+                const handle = setTimeout(fn, ms);
+                return () => clearTimeout(handle);
+              },
             },
-          },
-        }
-      : {},
+          }
+        : {}),
   );
   const properties = new Properties(db, jobs);
   const records = new CommonRecords(db, properties, jobs);
@@ -120,6 +127,7 @@ function fixture(
         clock,
         judge && { judge, ...(vectors && { vectors }) },
         generated,
+        rebuild?.trace,
       )
     : undefined;
   conversations?.initialize();
@@ -3710,3 +3718,449 @@ test('history pages can publish a Browse prefix but defer generation to the quie
     vi.useRealTimers();
   }
 });
+
+const inertGeneration: GeneratedOptions = {
+  priority: () => 0,
+  modelConfigured: () => false,
+  async generate() {
+    return blocked('no-provider');
+  },
+};
+
+function replayTables(f: ReturnType<typeof fixture>) {
+  return f.db.read((db) => ({
+    replay: db
+      .select({
+        rows: conversationReplay.rows,
+        basis: conversationReplay.basis,
+        position: conversationReplay.position,
+      })
+      .from(conversationReplay)
+      .get(),
+    generation: db.select().from(conversationProjectionGeneration).get(),
+    rows: db
+      .select()
+      .from(conversationProjectedRows)
+      .orderBy(conversationProjectedRows.address)
+      .all(),
+    members: db
+      .select()
+      .from(conversationProjectedMembers)
+      .orderBy(
+        conversationProjectedMembers.address,
+        conversationProjectedMembers.ordinal,
+      )
+      .all(),
+    retirements: db.all(
+      sql`SELECT * FROM conversation_addresses ORDER BY address`,
+    ),
+    cohorts: db
+      .select()
+      .from(conversationAddressMembers)
+      .orderBy(
+        conversationAddressMembers.position,
+        conversationAddressMembers.address,
+        conversationAddressMembers.messageId,
+      )
+      .all(),
+  }));
+}
+
+function progress(f: ReturnType<typeof fixture>) {
+  const encoded = f.db.read(
+    (db) =>
+      db
+        .select({ progress: conversationReplay.workProgress })
+        .from(conversationReplay)
+        .get()?.progress,
+  );
+  return encoded
+    ? (JSON.parse(encoded) as {
+        phase: string;
+        target: number;
+        ordinal: number;
+        cursor: number;
+      })
+    : null;
+}
+
+test('stepped legacy hydration, historical retirement and final observers match synchronous replay', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'prefix-equivalence-'));
+  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+  const filename = join(directory, 'base.sqlite');
+  const copy = join(directory, 'sync.sqlite');
+  const seed = fixture(filename);
+  seed.channel('PUBLIC-A');
+  seed.channel('PUBLIC-B');
+  seed.channel('PRIVATE', 'private-channel');
+  const a = seed.write(message('PUBLIC-A', '1.000001'));
+  const b = seed.write(message('PUBLIC-B', '2.000001'));
+  const c = seed.write(message('PRIVATE', '3.000001'));
+  const bAddress = seed.address(b);
+  const cAddress = seed.address(c);
+  const left = seed.conversation(a);
+  const right = seed.conversation(b);
+  seed.conversations.merge(
+    [left, right],
+    [{ left, right, bundles: seed.proof(c) }],
+  );
+  seed.access('PRIVATE', false, 2);
+  // Use a pre-basis record with the original row shape on both copies.
+  seed.db.transaction((tx) => {
+    tx.db.update(conversationReplay).set({ basis: null }).run();
+    tx.db.run(sql`UPDATE conversation_replay SET rows = (
+      SELECT json_group_array(json_remove(value, '$.mergeOrigins')) FROM json_each(rows)
+    )`);
+  });
+  cleanup.pop()!(); // Close before copying the database; do not copy its WAL.
+  copyFileSync(filename, copy);
+  const reference = fixture(copy, false);
+  const expectedEffects: unknown[] = [];
+  reference.db.transaction((tx) =>
+    project(
+      tx,
+      viewer,
+      (changed, retired, imported, reshaped, transfers, growth) => {
+        expectedEffects.push({
+          changed: changed.map(({ id }) => id).sort(),
+          retired: retired.map(({ id }) => id).sort(),
+          imported,
+          reshaped: [...reshaped].sort(),
+          transfers,
+          growth,
+        });
+      },
+    ),
+  );
+  const phases: string[] = [];
+  const stepped = fixture(
+    filename,
+    false,
+    true,
+    now,
+    undefined,
+    undefined,
+    undefined,
+    inertGeneration,
+    {
+      trace(tag, commit) {
+        phases.push(tag.phase);
+        commit();
+      },
+    },
+  );
+  const old = replayTables(stepped);
+  const effects: unknown[] = [];
+  stepped.conversations.observeProjection({
+    reconcile(tx, change) {
+      stepped.db.afterCommit(tx, () =>
+        effects.push({
+          changed: [...change.changed].sort(),
+          retired: [...change.retired].sort(),
+          imported: [],
+          reshaped: [...change.reshaped].sort(),
+          transfers: change.transfers,
+          growth: change.growth,
+        }),
+      );
+    },
+    admitNewMessages() {},
+    project: () => ({}),
+    wakeSource() {},
+    seed() {},
+  });
+  stepped.jobs.start();
+  try {
+    await vi.waitFor(() => expect(progress(stepped)?.phase).toBe('basis'));
+    expect(replayTables(stepped)).toEqual(old);
+    expect(effects).toEqual([]);
+    const binding = stepped.db.read(currentConversationBinding)!;
+    expect(
+      stepped.db.read((db) => currentConversationMessage(db, binding, c)),
+    ).toBeUndefined();
+    expect(
+      stepped.db.read((db) => currentConversationPlace(db, binding, 'PRIVATE')),
+    ).toBeUndefined();
+    await vi.waitFor(() => expect(phases.at(-1)).toBe('publish'), {
+      timeout: 8000,
+    });
+    expect(phases).toEqual(
+      expect.arrayContaining([
+        'handoff',
+        'basis',
+        'hydrate',
+        'transition',
+        'serving',
+      ]),
+    );
+    expect(progress(stepped)).toBeNull();
+    expect(replayTables(stepped)).toEqual(replayTables(reference));
+    expect(effects).toEqual(expectedEffects);
+    expect(stepped.read(bAddress)).toEqual(reference.read(bAddress));
+    expect(stepped.read(cAddress)).toEqual(reference.read(cAddress));
+  } finally {
+    await stepped.jobs.stop();
+  }
+});
+
+test('same-head recovery resumes work, fences revocation and retains its target for topology appends', async () => {
+  const turns: { ordinal: number; phase: string; target: number }[] = [];
+  const directory = mkdtempSync(join(tmpdir(), 'same-head-recovery-'));
+  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+  const filename = join(directory, 'fixture.sqlite');
+  const open = (bind: boolean) =>
+    fixture(
+      filename,
+      bind,
+      true,
+      now,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        trace(tag, commit) {
+          turns.push(tag);
+          commit();
+        },
+      },
+    );
+  let f = open(true);
+  f.channel('PUBLIC-A');
+  f.channel('PUBLIC-B');
+  f.channel('PRIVATE', 'private-channel');
+  const a = f.write(message('PUBLIC-A', '1.000001'));
+  const b = f.write(message('PUBLIC-B', '2.000001'));
+  const witness = f.write(message('PRIVATE', '3.000001'));
+  const left = f.conversation(a),
+    right = f.conversation(b);
+  f.conversations.merge(
+    [left, right],
+    [{ left, right, bundles: f.proof(witness) }],
+  );
+  const merged = f.address(a);
+  expect(f.address(b)).toBe(merged);
+  // Stored permission changed without a history append. Simulate recovery with
+  // position == head; no changed history suffix can trigger this rebuild.
+  f.db.transaction((tx) => {
+    tx.db
+      .update(sourcePlaceAccess)
+      .set({ visible: false, epoch: 1 })
+      .where(eq(sourcePlaceAccess.place, 'PUBLIC-A'))
+      .run();
+    f.conversations.bindingChanged(tx, identity('').sourceId);
+  });
+  f.jobs.start();
+  try {
+    await vi.waitFor(() => expect(progress(f)?.phase).toBe('timeline'));
+    const sameHead = progress(f)!.target;
+    expect(replayTables(f).generation?.position).toBe(sameHead);
+    const checkpoint = progress(f)!;
+    await f.jobs.stop();
+    // Remove the scheduled successor so only startup recovery can start it.
+    f.db.transaction((tx) =>
+      f.jobs.retireUnclaimed(tx, 'conversations.refresh:installation'),
+    );
+    cleanup.pop()!();
+    f = open(false);
+    expect(progress(f)).toEqual(checkpoint);
+    f.jobs.start();
+    await vi.waitFor(() =>
+      expect(turns[1]).toMatchObject({
+        phase: checkpoint.phase,
+        ordinal: checkpoint.ordinal,
+        target: checkpoint.target,
+      }),
+    );
+    // Revoke the only join proof between steps. The original work must not
+    // publish, even though historical access once admitted the merge.
+    f.access('PRIVATE', false, 2);
+    const binding = f.db.read(currentConversationBinding)!;
+    expect(
+      f.db.read((db) => currentConversationMessage(db, binding, witness)),
+    ).toBeUndefined();
+    expect(
+      f.db.read((db) => currentConversationPlace(db, binding, 'PRIVATE')),
+    ).toBeUndefined();
+    await vi.waitFor(
+      () =>
+        expect(turns.filter(({ phase }) => phase === 'handoff')).toHaveLength(
+          2,
+        ),
+      { timeout: 3000 },
+    );
+    const target = progress(f)!.target;
+    expect(target).toBeGreaterThan(sameHead);
+    const appended = f.write(message('PUBLIC-B', '9000.000001'));
+    await vi.waitFor(
+      () => expect(turns.some(({ phase }) => phase === 'publish')).toBe(true),
+      { timeout: 6000 },
+    );
+    expect(turns.find(({ phase }) => phase === 'publish')?.target).toBe(target);
+    const published = replayTables(f);
+    expect(published.generation?.position).toBe(target);
+    expect(published.members.map(({ messageId }) => messageId)).toEqual([b]);
+    expect(
+      published.rows.every(({ explanations }) => explanations.length === 0),
+    ).toBe(true);
+    await vi.waitFor(() =>
+      expect(
+        replayTables(f).members.map(({ messageId }) => messageId),
+      ).toContain(appended),
+    );
+  } finally {
+    await f.jobs.stop();
+  }
+});
+
+test('expired rebuild claims and failed publication leave the last committed cursor and effects intact', async () => {
+  let offset = 0;
+  let expireAdmission = true;
+  let observerFault: 'lease' | 'rollback' | undefined = 'lease';
+  const events: JobEvent[] = [];
+  const attempts: { phase: string; ordinal: number; cursor: number }[] = [];
+  const timers = new Set<() => void>();
+  const expire = () => {
+    offset += 60_000;
+    for (const arm of timers) arm();
+  };
+  const f = fixture(
+    ':memory:',
+    true,
+    true,
+    now,
+    undefined,
+    undefined,
+    undefined,
+    inertGeneration,
+    {
+      options: {
+        clock: {
+          now: () => Date.now() + offset,
+          timer(ms, fn) {
+            const due = Date.now() + offset + ms;
+            let handle: ReturnType<typeof setTimeout>;
+            const arm = () => {
+              clearTimeout(handle);
+              handle = setTimeout(
+                () => {
+                  timers.delete(arm);
+                  fn();
+                },
+                Math.max(0, due - Date.now() - offset),
+              );
+            };
+            timers.add(arm);
+            arm();
+            return () => {
+              timers.delete(arm);
+              clearTimeout(handle);
+            };
+          },
+        },
+        log(event) {
+          if (event.type !== 'conversations.refresh') return;
+          events.push(event);
+          if (event.event === 'claim' && expireAdmission) {
+            expireAdmission = false;
+            expire();
+          }
+        },
+      },
+      trace(tag, commit) {
+        attempts.push(tag);
+        commit();
+      },
+    },
+  );
+  f.channel('PUBLIC-A');
+  f.channel('PUBLIC-B');
+  f.channel('WITNESS');
+  const a = f.write(message('PUBLIC-A', '1.000001'));
+  const b = f.write(message('PUBLIC-B', '2.000001'));
+  const witnessInput = message('WITNESS', '3.000001');
+  const witness = f.write(witnessInput);
+  const left = f.conversation(a),
+    right = f.conversation(b);
+  f.conversations.merge(
+    [left, right],
+    [{ left, right, bundles: f.proof(witness) }],
+  );
+  expect(f.address(a)).toBe(f.address(b));
+  const old = replayTables(f);
+  f.db.transaction((tx) => {
+    f.records.markHistoryPage(tx);
+    f.records.message(
+      tx,
+      {
+        ...witnessInput,
+        sourceVersion: { kind: 'edited', edited: '4.000001' },
+        markup: { ...witnessInput.markup!, text: 'Edited proof' },
+      },
+      now(),
+      viewer,
+    );
+  });
+  let observerCalls = 0;
+  f.conversations.observeProjection({
+    reconcile(tx) {
+      if (observerFault === 'lease') {
+        observerFault = 'rollback';
+        expire();
+      } else if (observerFault === 'rollback') {
+        observerFault = undefined;
+        throw new Error('synthetic publication failure');
+      }
+      f.db.afterCommit(tx, () => {
+        observerCalls++;
+      });
+    },
+    admitNewMessages() {},
+    project: () => ({}),
+    wakeSource() {},
+    seed() {},
+  });
+  f.jobs.start();
+  try {
+    await vi.waitFor(() =>
+      expect(
+        events.some(
+          (event) =>
+            event.event === 'lease-recovery' &&
+            event.outcome === 'lease-expired',
+        ),
+      ).toBe(true),
+    );
+    expect(attempts).toEqual([]);
+    expect(progress(f)).toBeNull();
+    await vi.waitFor(() => expect(observerFault).toBe('rollback'), {
+      timeout: 9000,
+    });
+    const saved = progress(f);
+    expect(saved?.phase).toBe('publish');
+    expect(replayTables(f)).toEqual(old);
+    expect(observerCalls).toBe(0);
+    await vi.waitFor(
+      () => expect(observerFault, JSON.stringify(events)).toBeUndefined(),
+      {
+        timeout: 5000,
+      },
+    );
+    expect(progress(f)).toEqual(saved);
+    expect(replayTables(f)).toEqual(old);
+    expect(observerCalls).toBe(0);
+    await vi.waitFor(() => expect(progress(f)).toBeNull(), { timeout: 5000 });
+    const publications = attempts.filter(({ phase }) => phase === 'publish');
+    expect(publications).toHaveLength(3);
+    expect(publications[1]).toEqual(publications[0]);
+    expect(publications[2]).toEqual(publications[0]);
+    expect(observerCalls).toBe(1);
+    expect(
+      replayTables(f).members.find(({ messageId }) => messageId === a)?.address,
+    ).not.toBe(
+      replayTables(f).members.find(({ messageId }) => messageId === b)?.address,
+    );
+  } finally {
+    await f.jobs.stop();
+  }
+}, 25000);

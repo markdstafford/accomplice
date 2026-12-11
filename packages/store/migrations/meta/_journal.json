@@ -232,6 +232,13 @@
       "when": 1796493729833,
       "tag": "0032_legacy_model_audit",
       "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "6",
+      "when": 1796943295724,
+      "tag": "0033_conversation_prefix_rebuild",
+      "breakpoints": true
     }
   ]
 }

@@ -47,6 +47,7 @@ import {
   type AppDependencies,
 } from './app.js';
 import { DatabaseWorker } from './database-client.js';
+import type { RebuildTrace } from './database-protocol.js';
 import { acquireLocks, LockContended } from './lock.js';
 import type { Composition } from './namespaces.js';
 import {
@@ -72,6 +73,10 @@ interface BootDependencies {
   downloadLocalModel?: true;
   installed?: true;
   liveWorkNow?: () => number;
+  prefixRebuildFixture?: {
+    trace(event: RebuildTrace): void;
+    ready(worker: DatabaseWorker): void;
+  };
 }
 
 type LogLevel = 'info' | 'fatal';
@@ -187,6 +192,10 @@ export async function boot(
     if (!stopping) {
       stage = 'bind';
       const scratch = composition === 'development' && settings.devFixtures;
+      const rebuildFixture =
+        composition === 'development'
+          ? injected.prefixRebuildFixture
+          : undefined;
       const permit = new PublicationPermit();
       const providers = new LiveProviders([
         topicsLive,
@@ -250,6 +259,10 @@ export async function boot(
             publicationGate: permit.buffer,
             receiptRetentionMs: settings.receiptRetentionMs,
             composition,
+            ...(rebuildFixture && {
+              conversationFixture: true,
+              tracePrefixRebuild: true,
+            }),
             ...(injected.downloadLocalModel && { downloadLocalModel: true }),
             ...(injected.jobFixture ? { jobFixture: injected.jobFixture } : {}),
           },
@@ -280,6 +293,7 @@ export async function boot(
               { stage: 'slack-history', ...event },
               'Slack history',
             ),
+          rebuildFixture?.trace,
         );
         const outcome = await Promise.race([
           worker.ready.then((failure) => ({ failure })),
@@ -377,6 +391,7 @@ export async function boot(
           slackLive?.start();
           sources.start();
           worker.startEmbeddings();
+          rebuildFixture?.ready(worker);
           await stopRequested;
         }
       }

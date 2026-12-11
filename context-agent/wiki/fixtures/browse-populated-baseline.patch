@@ -1,0 +1,297 @@
+diff --git a/apps/service/src/sources/prefix-baseline.probe.mjs b/apps/service/src/sources/prefix-baseline.probe.mjs
+new file mode 100644
+index 0000000..27029ab
+--- /dev/null
++++ b/apps/service/src/sources/prefix-baseline.probe.mjs
+@@ -0,0 +1,291 @@
++// Read-only (after fixture setup) probe of the unchanged Browse request budget.
++// Runs Fastify injection in-process: no bound socket or emitted-service test.
++import assert from 'node:assert/strict';
++import { mkdtempSync, rmSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { setTimeout as sleep } from 'node:timers/promises';
++import { sql } from 'drizzle-orm';
++import {
++  componentOf,
++  Conversations,
++  registerConversationTuning,
++} from '@accomplice/conversations';
++import { routes } from '@accomplice/contract';
++import { blocked, Jobs } from '@accomplice/jobs';
++import { Properties } from '@accomplice/properties';
++import {
++  CommonRecords,
++  initialHealth,
++  registerSourceChanges,
++  writeSlackConnection,
++  writeSourceHealth,
++} from '@accomplice/sources';
++import {
++  ApplicationDatabase,
++  ConfigurationStore,
++  NamespaceRegistry,
++  openCommittedReader,
++} from '@accomplice/store';
++import { viewMembers, viewOwner, viewSettled } from '@accomplice/views';
++import { buildApp } from '../../dist/app.js';
++import { attentionLive } from '../../dist/attention-live.js';
++import { PublicationPermit } from '../../dist/live/permit.js';
++import { LiveProviders } from '../../dist/live/providers.js';
++import { LiveTransport } from '../../dist/live/transport.js';
++import { readSettings } from '../../dist/settings.js';
++import { attachConversationViews } from '../../dist/view-writer.js';
++
++const directory = mkdtempSync(join(tmpdir(), 'prefix-baseline-'));
++const filename = join(directory, 'fixture.sqlite');
++const db = new ApplicationDatabase(filename);
++const jobs = new Jobs(db);
++let reader;
++let app;
++try {
++  db.migrate();
++  registerSourceChanges(db);
++  const properties = new Properties(db, jobs);
++  properties.registerItemKind(
++    'participant',
++    ({ itemId }) => 'source-account:' + itemId,
++  );
++  const records = new CommonRecords(db, properties, jobs);
++  const sourceId = 'synthetic-rebuild';
++  const viewer = 'UFIXTURE';
++  const now = Date.now();
++  const [a, b, witness] = db.transaction((tx) => {
++    writeSlackConnection(
++      tx,
++      sourceId,
++      {
++        workspaceId: 'TFIXTURE',
++        workspaceName: 'Fixture',
++        workspaceDomain: 'fixture',
++        slackUserId: viewer,
++        slackUserDisplayName: null,
++        appId: 'AFIXTURE',
++        grantedScopes: [],
++      },
++      now,
++      false,
++    );
++    writeSourceHealth(tx, sourceId, initialHealth(now), now);
++    const first = [];
++    for (let channel = 0; channel <= 30; channel++) {
++      const place = {
++        sourceId,
++        identifier: 'C' + String(channel).padStart(3, '0'),
++      };
++      const sourceVersion = { kind: 'snapshot', sequence: 1 };
++      records.access(tx, { place, viewer, sourceVersion, visible: true }, now);
++      records.place(
++        tx,
++        {
++          ...place,
++          type: channel === 30 ? 'private-channel' : 'channel',
++          link: null,
++          name: 'Invented place ' + channel,
++          sourceVersion,
++        },
++        now,
++        viewer,
++      );
++      for (let unit = 0; unit < (channel === 30 ? 1 : 50); unit++)
++        for (let message = 0; message < 7; message++) {
++          const sourceTime = now - (51 - unit) * 3_600_000 + message * 1000;
++          const timestamp = (sourceTime / 1000).toFixed(6);
++          const { id } = records.message(
++            tx,
++            {
++              sourceId,
++              place,
++              identifier: place.identifier + '/' + timestamp,
++              timestamp,
++              sourceTime,
++              link: null,
++              sourceVersion: { kind: 'original', observation: 1 },
++              markup: {
++                text: 'Synthetic fixture message',
++                links: [],
++                mentions: [],
++                references: [],
++              },
++            },
++            now,
++            viewer,
++          );
++          if (unit === 0 && message === 0) first[channel] = id;
++        }
++    }
++    return [first[0], first[1], first[30]];
++  });
++  const registry = new NamespaceRegistry();
++  registerConversationTuning(registry);
++  const formation = new Conversations(
++    db,
++    jobs,
++    records,
++    properties,
++    new ConfigurationStore(db, registry),
++    () => undefined,
++    Date.now,
++    undefined,
++    {
++      priority: () => 0,
++      modelConfigured: () => false,
++      async generate() {
++        return blocked('synthetic');
++      },
++    },
++  );
++  attachConversationViews(db, jobs, formation, records);
++  formation.initialize();
++  properties.seal();
++  jobs.start();
++  const viewId = 'local-all';
++  async function waitForRows(count) {
++    const until = performance.now() + 30_000;
++    while (
++      !db.read(
++        (db) =>
++          viewSettled(db, viewOwner) &&
++          viewMembers(db, viewId).length === count,
++      )
++    ) {
++      assert(
++        performance.now() < until,
++        'timed out waiting for ' + count + ' Browse rows',
++      );
++      await sleep(20);
++    }
++  }
++  await waitForRows(1501);
++  const merge = db.transaction((tx) => {
++    const left = componentOf(tx.db, a);
++    const right = componentOf(tx.db, b);
++    const proof = properties.captureLastKnownMaterial(
++      tx,
++      'source-message:' + witness,
++    );
++    return { left, right, bundles: [[proof]] };
++  });
++  formation.merge([merge.left, merge.right], [merge]);
++  await waitForRows(1500);
++  // Do not let any pending Jobs work overlap the baseline requests.
++  await jobs.stop();
++  const positions = db.read((db) =>
++    db.get(sql`
++    SELECT generation.position AS projection,
++           (SELECT position FROM conversation_replay WHERE viewer = generation.viewer) AS replay,
++           (SELECT MAX(sequence) FROM conversation_history) AS head
++    FROM conversation_projection_generation AS generation
++  `),
++  );
++  assert.ok(positions.head > 0);
++  assert.equal(positions.projection, positions.head);
++  assert.equal(positions.replay, positions.head);
++  assert.equal(
++    db.read((db) => db.get(sql`SELECT COUNT(*) AS n FROM source_messages`).n),
++    10507,
++  );
++
++  const accessSecret = Buffer.alloc(32, 123);
++  const permit = new PublicationPermit();
++  const providers = new LiveProviders([attentionLive]);
++  reader = openCommittedReader(filename);
++  const probes = [];
++  const transport = new LiveTransport(reader, permit, providers, 1000, {
++    debug() {},
++    warn: ({ code }) => probes.push(code),
++  });
++  const settings = readSettings({});
++  app = buildApp({
++    settings,
++    accessSecret,
++    live: transport,
++    lifecycle: { status: 'ready' },
++    version: '0.0.0',
++    now: Date.now,
++    database: {
++      async probe() {
++        return true;
++      },
++      async list() {
++        return { ok: true, value: [] };
++      },
++      async mutate() {
++        throw new Error('read-only probe');
++      },
++    },
++    logger: { level: 'silent' },
++  });
++  const rejected = [];
++  for (let attempt = 0; attempt < 3; attempt++) {
++    for (const url of [
++      '/v1/settings',
++      '/v1/views',
++      '/v1/views/local-all/snapshot',
++    ]) {
++      const result = await app.inject({
++        url,
++        headers: {
++          host: '127.0.0.1:' + settings.port,
++          authorization: 'Bearer ' + accessSecret.toString('base64url'),
++        },
++      });
++      const body = result.json();
++      if (result.statusCode !== 200) rejected.push(url);
++      else if (url === '/v1/settings')
++        routes.getSettings.responses[200].schema.parse(body);
++      else if (url.endsWith('/snapshot'))
++        assert.equal(
++          routes.getViewSnapshot.responses[200].schema.parse(body).count,
++          1500,
++        );
++      console.log(
++        JSON.stringify({
++          attempt,
++          url,
++          status: result.statusCode,
++          error: body.error?.code,
++          diagnostic: probes.shift(),
++          ...(url === '/v1/views' && result.statusCode === 200
++            ? {
++                rows: routes.listViews.responses[200].schema
++                  .parse(body)
++                  .views.find(({ key }) => key === 'all').counts.total,
++              }
++            : {}),
++          ...(url.endsWith('/snapshot') && result.statusCode === 200
++            ? { rows: body.count }
++            : {}),
++        }),
++      );
++    }
++  }
++  const cpu = process.threadCpuUsage();
++  const populated = reader.readCommitted((db) =>
++    providers.read(db, () => {}).snapshot(viewId),
++  );
++  const elapsed = process.threadCpuUsage(cpu);
++  assert.equal(populated.length, 1500);
++  console.log(
++    JSON.stringify({
++      rows: populated.length,
++      messages: 10507,
++      providerCpuMs: (elapsed.user + elapsed.system) / 1000,
++    }),
++  );
++  assert.deepEqual(
++    rejected,
++    [],
++    'baseline Browse and Settings requests must succeed',
++  );
++} finally {
++  await app?.close();
++  reader?.close();
++  await jobs.stop();
++  db.close();
++  rmSync(directory, { recursive: true, force: true });
++}

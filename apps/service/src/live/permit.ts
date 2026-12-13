@@ -97,6 +97,7 @@ interface Work {
   deadline: number;
   run: () => void;
   cancel: () => void;
+  aborted?: boolean;
 }
 
 export class PublicationPermit {
@@ -105,14 +106,16 @@ export class PublicationPermit {
   readonly #queue: Work[] = [];
   #pumping = false;
 
-  run<T>(fn: () => Synchronous<T>): Promise<T> {
+  run<T>(fn: () => Synchronous<T>, signal?: AbortSignal): Promise<T> {
     assertSynchronousCallback(fn);
-    if (this.#queue.length >= 64)
+    if (this.#queue.length >= 64 || signal?.aborted)
       return Promise.reject(new PublicationUnavailable());
     return new Promise((resolve, reject) => {
-      this.#queue.push({
+      const finish = () => signal?.removeEventListener('abort', abort);
+      const work: Work = {
         deadline: performance.now() + 1000,
         run() {
+          finish();
           try {
             const value = fn();
             assertSynchronousResult(value);
@@ -121,8 +124,21 @@ export class PublicationPermit {
             reject(error);
           }
         },
-        cancel: () => reject(new PublicationUnavailable()),
-      });
+        cancel: () => {
+          finish();
+          reject(new PublicationUnavailable());
+        },
+      };
+      const abort = () => {
+        work.aborted = true;
+        work.run = () => {};
+        work.cancel();
+        const index = this.#queue.indexOf(work);
+        if (index > 0) this.#queue.splice(index, 1);
+        else if (index === 0) this.#permit.cancel(reader);
+      };
+      signal?.addEventListener('abort', abort, { once: true });
+      this.#queue.push(work);
       if (!this.#pumping) void this.#pump();
     });
   }
@@ -134,7 +150,7 @@ export class PublicationPermit {
         const work = this.#queue[0]!;
         for (;;) {
           const remaining = work.deadline - performance.now();
-          if (remaining <= 0) {
+          if (work.aborted || remaining <= 0) {
             this.#permit.cancel(reader);
             work.cancel();
             break;

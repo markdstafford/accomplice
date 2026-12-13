@@ -6,6 +6,7 @@ import type {
   ViewDirectory,
 } from '@accomplice/contract';
 import type { ChangeRow, ReadDatabase } from '@accomplice/store';
+import type { RestBody } from './rest-body.js';
 
 type OrdinaryEvent = Extract<
   StreamEvent,
@@ -28,6 +29,19 @@ type OrdinaryEvent = Extract<
 >;
 export type CheckBudget = () => void;
 
+export interface RestViewRead {
+  steps: Generator<void>;
+  expired(): boolean;
+}
+
+export type PrepareViewRead = (
+  db: () => ReadDatabase,
+  body: RestBody,
+  viewId: string | undefined,
+  marker: string,
+  catchingUp: boolean,
+) => RestViewRead;
+
 export interface ViewProjection {
   snapshot(): readonly ViewRow[];
   groups?(): readonly ViewGroup[] | undefined;
@@ -48,6 +62,7 @@ export interface LiveProvider {
   kind: string;
   ready?(db: ReadDatabase): boolean;
   directory?(db: ReadDatabase, check: CheckBudget): ViewDirectory;
+  prepareRest?: PrepareViewRead;
   views: readonly string[];
   read(
     db: ReadDatabase,
@@ -60,6 +75,7 @@ export interface LiveProvider {
 }
 
 export class UnsafeProjection extends Error {}
+export class ViewCatchingUp extends Error {}
 
 export class LiveProviders {
   readonly #views = new Map<string, LiveProvider>();
@@ -83,6 +99,20 @@ export class LiveProviders {
 
   hasDirectory(viewId: string) {
     return !!this.#views.get(viewId)?.directory;
+  }
+  prepareRest(viewId?: string) {
+    return (
+      viewId === undefined
+        ? this.#kinds.get('conversation')
+        : this.#views.get(viewId)
+    )?.prepareRest;
+  }
+  restReady(db: ReadDatabase, viewId?: string) {
+    const provider =
+      viewId === undefined
+        ? this.#kinds.get('conversation')
+        : this.#views.get(viewId);
+    return provider?.ready?.(db) ?? true;
   }
   directory(db: ReadDatabase, check: CheckBudget) {
     return this.#kinds.get('conversation')?.directory?.(db, check);

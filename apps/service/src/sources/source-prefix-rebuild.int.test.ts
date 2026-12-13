@@ -317,11 +317,14 @@ function assertTrace(trace: RebuildTrace[], startsAt?: Sample['tag']) {
       holds.filter(({ acquired, released }) => released - acquired > 250),
     ),
   ).toBeLessThanOrEqual(250);
+  return maximum;
 }
 
-// Snapshots are left out: the reader's fixed work budget fails them on a
-// loaded Linux runner even for a one-row view (#99).
-const paths = ['/v1/views', '/v1/settings'] as const;
+const paths = [
+  '/v1/views',
+  '/v1/settings',
+  '/v1/views/' + smallView + '/snapshot',
+] as const;
 async function read(
   service: Awaited<ReturnType<typeof launchPrefixRebuild>>,
   path: (typeof paths)[number],
@@ -353,7 +356,12 @@ async function read(
         .parse(response.json())
         .views.find(({ key }) => key === 'all')?.counts.total,
     ).toBe(1500);
-  else routes.getSettings.responses[200].schema.parse(response.json());
+  else if (path === '/v1/settings')
+    routes.getSettings.responses[200].schema.parse(response.json());
+  else
+    expect(
+      routes.getViewSnapshot.responses[200].schema.parse(response.json()).count,
+    ).toBe(1);
   return { path, started, ended };
 }
 
@@ -389,7 +397,7 @@ test('bounds every prefix rebuild turn while Browse and Settings respond', async
   await f.service.command({ kind: 'rebuild-publication', held: false });
   await waitFor(() => final(f.service.trace), settle('rebuild publication'));
   const turns = samples(f.service.trace);
-  for (const path of paths) {
+  const reads = paths.map((path) => {
     const overlap = windows.filter(
       (window) =>
         window.path === path &&
@@ -402,11 +410,18 @@ test('bounds every prefix rebuild turn while Browse and Settings respond', async
       overlap.length,
       path + ' overlaps a writer reservation',
     ).toBeGreaterThan(0);
-    expect(
-      windows.filter((window) => window.path === path).length,
-    ).toBeGreaterThan(1);
-  }
-  assertTrace(f.service.trace);
+    const requests = windows.filter((window) => window.path === path);
+    expect(requests.length).toBeGreaterThan(1);
+    return {
+      path,
+      successfulReads: requests.length,
+      overlappingReads: overlap.length,
+      maxReadMs: Math.max(
+        ...requests.map(({ started, ended }) => ended - started),
+      ),
+    };
+  });
+  const maxWriterHoldMs = assertTrace(f.service.trace);
   expect(f.state()).toMatchObject({
     work: null,
     rows: 1501,
@@ -415,6 +430,10 @@ test('bounds every prefix rebuild turn while Browse and Settings respond', async
   expect(new Set(f.state().owners).size).toBe(2);
   f.service.child.kill('SIGTERM');
   await f.service.verifyExit();
+  console.info(
+    'Prefix rebuild timing:',
+    JSON.stringify({ maxWriterHoldMs, reads }),
+  );
 }, 200_000);
 
 test('stops on SIGTERM and resumes the committed rebuild step', async ({
@@ -451,7 +470,8 @@ test('stops on SIGTERM and resumes the committed rebuild step', async ({
       description: 'release of service locks after SIGTERM',
     },
   );
-  expect(monotonicMs() - started).toBeLessThanOrEqual(5000);
+  const lockReleaseMs = monotonicMs() - started;
+  expect(lockReleaseMs).toBeLessThanOrEqual(5000);
   await f.service.verifyExit();
   const stopped = f.state();
   expect(stopped).toMatchObject({
@@ -489,7 +509,7 @@ test('stops on SIGTERM and resumes the committed rebuild step', async ({
     () => final(replacement.trace),
     settle('resumed publication', 90_000),
   );
-  assertTrace(replacement.trace, persisted!.tag);
+  const maxWriterHoldMs = assertTrace(replacement.trace, persisted!.tag);
   expect(f.state()).toMatchObject({
     work: null,
     rows: 1501,
@@ -498,4 +518,14 @@ test('stops on SIGTERM and resumes the committed rebuild step', async ({
   expect(new Set(f.state().owners).size).toBe(2);
   replacement.child.kill('SIGTERM');
   await replacement.verifyExit();
+  console.info(
+    'Prefix rebuild restart:',
+    JSON.stringify({
+      lockReleaseMs,
+      maxWriterHoldMs,
+      resumedPhase: first.tag.phase,
+      resumedOrdinal: first.tag.ordinal,
+      resumedCursor: first.tag.cursor,
+    }),
+  );
 }, 200_000);

@@ -4,6 +4,7 @@ export {
   Properties,
   materialSnapshotAccessible,
   readStoredProperty,
+  readStoredViewProperty,
 } from './properties.js';
 export type {
   PropertyValue,
@@ -18,6 +19,7 @@ export {
   operationsFor,
   usableFor,
   groupMemberships,
+  groupMembershipSteps,
 } from './definitions.js';
 export type {
   ItemRef,

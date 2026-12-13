@@ -5,6 +5,7 @@ export { asksTiming } from './tuning.js';
 
 export {
   readViewAttention,
+  readViewAttentionSteps,
   AttentionJudgments,
   type JudgmentOptions,
 } from './judgments.js';

@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "10e1f6a9-7eca-4b7a-bd26-f0c502513138",
+  "id": "5cc62a49-6c80-48ef-b8e3-e4fad0501377",
   "prevId": "898dc0ab-f242-452b-a34f-4c7778f8b734",
   "tables": {
     "ai_dead_audit": {
@@ -4714,13 +4714,6 @@
         },
         "basis": {
           "name": "basis",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "work_progress": {
-          "name": "work_progress",
           "type": "text",
           "primaryKey": false,
           "notNull": false,
@@ -12521,6 +12514,39 @@
         }
       }
     },
+    "view_read_fence": {
+      "name": "view_read_fence",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "integer",
+          "primaryKey": true,
+          "notNull": true,
+          "autoincrement": false
+        },
+        "revision": {
+          "name": "revision",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {},
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "checkConstraints": {
+        "view_read_singleton": {
+          "name": "view_read_singleton",
+          "value": "\"view_read_fence\".\"id\" = 1"
+        },
+        "view_read_monotonic": {
+          "name": "view_read_monotonic",
+          "value": "typeof(\"view_read_fence\".\"revision\") = 'integer' AND \"view_read_fence\".\"revision\" >= 0"
+        }
+      }
+    },
     "secret_bindings": {
       "name": "secret_bindings",
       "columns": {
@@ -13851,6 +13877,14 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
+        },
+        "ordinal": {
+          "name": "ordinal",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": 0
         }
       },
       "indexes": {
@@ -13862,6 +13896,15 @@
             "item_id"
           ],
           "isUnique": false
+        },
+        "view_group_member_order": {
+          "name": "view_group_member_order",
+          "columns": [
+            "view_id",
+            "group_id",
+            "ordinal"
+          ],
+          "isUnique": true
         }
       },
       "foreignKeys": {

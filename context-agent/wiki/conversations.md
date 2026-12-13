@@ -166,9 +166,9 @@ git apply -R context-agent/wiki/fixtures/browse-populated-baseline.patch
 ```
 
 For the rebuild, keep 1,500 or more conversations and 10,000 or more messages.
-Check Settings and the full view directory. Do not request any snapshot or
-change the reader or its limit: on Linux PR CI (run 48683481398) even the
-one-row small view's snapshot exceeded the reader budget during a rebuild (#99).
+Check Settings, the full view directory, and the one-row Catch up snapshot.
+Linux PR CI run 48683481398 first showed that the snapshot exceeded the old
+reader budget during a rebuild. #99 fixed bounded view reads separately.
 On unchanged `2949df4`, a repeated preflight on the same 1,500-row,
 10,507-message fixture returned typed 200 responses for those three reads
 (one row in the Catch up snapshot). Revoking the private witness with Jobs

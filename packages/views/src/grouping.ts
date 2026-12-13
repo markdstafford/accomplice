@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import {
-  groupMemberships,
+  groupMembershipSteps,
   operationsFor,
   type ItemRef,
   type PropertyDefinition,
 } from '@accomplice/properties';
 import type { Catalog } from './catalog.js';
-import type { ViewInput } from './membership.js';
+import type { ViewInput, ViewValue } from './membership.js';
 
 const dayMs = 86_400_000;
 const dateLabels = [
@@ -54,6 +54,12 @@ function calendar(zone: string) {
       weekday: date.getUTCDay(),
     };
   };
+}
+
+export function groupingDateChanged(now: number, zone: string) {
+  const date = calendar(zone);
+  const capturedDay = date(now).day;
+  return (at: number) => date(at).day !== capturedDay;
 }
 
 export function nextLocalDay(now: number, zone: string): number {
@@ -117,18 +123,49 @@ export interface Group {
 const names = new Intl.Collator('en-US', { sensitivity: 'variant' });
 const compareId = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-export function groupItems(input: {
+type GroupInput = {
   catalog: Catalog;
   property: string;
   itemKind: string;
-  items: Iterable<ViewInput>;
-  referenceName(ref: ItemRef): string | undefined;
   now: number;
   zone: string;
   hideEmpty: boolean;
-  check?: () => void;
-}): Group[] {
-  const { property, items, hideEmpty, check } = input;
+};
+
+type Entry = [string, Group];
+const compareReference = ([a, first]: Entry, [b, second]: Entry) =>
+  names.compare(first.label, second.label) || compareId(a, b);
+
+/** Bottom-up merge, yielding between comparisons and moves. */
+function* sortedReferences(entries: Iterable<Entry>): Generator<void, Entry[]> {
+  let from: Entry[] = [];
+  for (const entry of entries) {
+    from.push(entry);
+    yield;
+  }
+  for (let width = 1; width < from.length; width *= 2) {
+    const to: Entry[] = [];
+    for (let start = 0; start < from.length; start += width * 2) {
+      const middle = Math.min(start + width, from.length);
+      const end = Math.min(middle + width, from.length);
+      let a = start;
+      let b = middle;
+      while (a < middle || b < end) {
+        to.push(
+          b === end || (a < middle && compareReference(from[a]!, from[b]!) <= 0)
+            ? from[a++]!
+            : from[b++]!,
+        );
+        yield;
+      }
+    }
+    from = to;
+  }
+  return from;
+}
+
+export function groupingAccumulator(input: GroupInput) {
+  const { property, hideEmpty } = input;
   const def = input.catalog.get(property);
   if (
     !def ||
@@ -182,55 +219,96 @@ export function groupItems(input: {
               (lower === null || n >= lower) && (upper === null || n < upper),
           )!.id
       : undefined;
-  for (const item of items) {
-    check?.();
-    const memberships = new Set<Group>();
-    for (const bucket of groupMemberships(item.value(property), def, {
-      ...(period ? { period } : {}),
-      ...(range ? { range } : {}),
-    })) {
-      check?.();
-      if (bucket.kind === 'empty') memberships.add(empty);
-      else if (bucket.kind !== 'value') memberships.add(pending);
-      else if (typeof bucket.value === 'object') {
-        const { itemKind, itemId } = bucket.value;
-        const identity = itemKind + ':' + itemId;
-        let group = references.get(identity);
-        if (!group) {
-          const label = input.referenceName(bucket.value);
-          if (!label) {
-            memberships.add(pending);
-            continue;
+  return {
+    *add(
+      item: ItemRef,
+      value: ViewValue,
+      referenceName: (ref: ItemRef) => Generator<void, string | undefined>,
+    ): Generator<void> {
+      const memberships = new Set<Group>();
+      for (const bucket of groupMembershipSteps(value, def, {
+        ...(period ? { period } : {}),
+        ...(range ? { range } : {}),
+      })) {
+        yield;
+        if (bucket.kind === 'empty') memberships.add(empty);
+        else if (bucket.kind !== 'value') memberships.add(pending);
+        else if (typeof bucket.value === 'object') {
+          const { itemKind, itemId } = bucket.value;
+          const identity = itemKind + ':' + itemId;
+          let group = references.get(identity);
+          if (!group) {
+            const label = yield* referenceName(bucket.value);
+            if (!label) {
+              memberships.add(pending);
+              continue;
+            }
+            group = {
+              id: groupId(property, ['reference', itemKind, itemId]),
+              label,
+              items: [],
+            };
+            references.set(identity, group);
           }
-          group = {
-            id: groupId(property, ['reference', itemKind, itemId]),
-            label,
-            items: [],
-          };
-          references.set(identity, group);
-        }
-        memberships.add(group);
-      } else
-        memberships.add(
-          groups.get(bucket.value as string | boolean) ?? pending,
-        );
-    }
-    for (const group of memberships)
-      group.items.push({
-        itemKind: item.ref.itemKind,
-        itemId: item.ref.itemId,
-      });
+          memberships.add(group);
+        } else
+          memberships.add(
+            groups.get(bucket.value as string | boolean) ?? pending,
+          );
+      }
+      for (const group of memberships) {
+        group.items.push({ itemKind: item.itemKind, itemId: item.itemId });
+        yield;
+      }
+    },
+    *finish(): Generator<void, Group[]> {
+      const result: Group[] = [];
+      for (const group of groups.values()) {
+        if (group.items.length || !hideEmpty) result.push(group);
+        yield;
+      }
+      for (const [, group] of yield* sortedReferences(references)) {
+        result.push(group);
+        yield;
+      }
+      for (const group of [empty, pending])
+        if (group.items.length) result.push(group);
+      return result;
+    },
+    finishSynchronously(): Group[] {
+      return [
+        ...Array.from(groups.values()).filter(
+          ({ items }) => items.length || !hideEmpty,
+        ),
+        ...Array.from(references)
+          .sort(compareReference)
+          .map(([, group]) => group),
+        ...[empty, pending].filter(({ items }) => items.length),
+      ];
+    },
+  };
+}
+
+export function groupItems(
+  input: GroupInput & {
+    items: Iterable<ViewInput>;
+    referenceName(ref: ItemRef): string | undefined;
+    check?: () => void;
+  },
+): Group[] {
+  const accumulator = groupingAccumulator(input);
+  function* referenceName(ref: ItemRef): Generator<void, string | undefined> {
+    yield;
+    return input.referenceName(ref);
   }
-  return [
-    ...Array.from(groups.values()).filter(
-      ({ items }) => items.length || !hideEmpty,
-    ),
-    ...Array.from(references)
-      .sort(
-        ([a, first], [b, second]) =>
-          names.compare(first.label, second.label) || compareId(a, b),
-      )
-      .map(([, group]) => group),
-    ...[empty, pending].filter(({ items }) => items.length),
-  ];
+  for (const item of input.items) {
+    input.check?.();
+    const add = accumulator.add(
+      item.ref,
+      item.value(input.property),
+      referenceName,
+    );
+    while (!add.next().done) input.check?.();
+  }
+  return accumulator.finishSynchronously();
 }

@@ -7,6 +7,8 @@ export {
   assertSynchronousResult,
 } from './database.js';
 export { installedVectorExtensionPath } from './vector-extension.js';
+export { readViewReadFence } from './view-read-fence.js';
+export { decodeReadJson } from './view-read-json.js';
 export type {
   DatabaseTransaction,
   CommittedReader,

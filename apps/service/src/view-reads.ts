@@ -33,18 +33,20 @@ import {
   type ViewValue,
 } from '@accomplice/views';
 
-const validRow = /^r-[A-Za-z0-9_-]{43}$/;
+export const validRow = /^r-[A-Za-z0-9_-]{43}$/;
 const definitions = [
   ...conversationGeneratedProperties,
   ...conversationRuleProperties,
   ...lifecycleRuleProperties,
   conversationTopicProperty,
 ].map(normalizePropertyDefinition);
-const stored = new Map<string, PropertyDefinition>(
+export const storedViewProperties = new Map<string, PropertyDefinition>(
   definitions.map((d) => [d.name, d]),
 );
-export const liveCatalog = conversationCatalog((name) => stored.get(name));
-const visibility = ({ itemId, itemKind }: ItemRef) => {
+export const liveCatalog = conversationCatalog((name) =>
+  storedViewProperties.get(name),
+);
+export const viewMaterial = ({ itemId, itemKind }: ItemRef) => {
   switch (itemKind) {
     case 'conversation':
       return rowMaterial(itemId);
@@ -61,7 +63,7 @@ export const viewTimeZone = (db: ReadDatabase) => {
   return typeof value === 'string' ? value : 'UTC';
 };
 
-const referenceNames = new Map(
+export const viewReferenceNames = new Map(
   ['participant', 'topic'].map((itemKind) => [
     itemKind,
     normalizePropertyDefinition({
@@ -73,6 +75,50 @@ const referenceNames = new Map(
     }),
   ]),
 );
+export function attentionViewValue(
+  name: string,
+  attention: ReturnType<typeof readViewAttention>,
+  value: (name: string) => ViewValue,
+): ViewValue {
+  const detail = attention?.detail;
+  switch (name) {
+    case 'hasActivitySinceOpened':
+      return hasActivitySinceOpened(
+        value('lastQualifyingActivityAt'),
+        detail ? known(detail.lastOpenedAt) : pending(),
+      );
+    case 'waitedSince':
+      return !attention || !attention.current
+        ? pending()
+        : attention.oldestAskSince !== null
+          ? known(attention.oldestAskSince)
+          : value('lastActivityAt');
+    case 'activeChoice':
+      return detail ? known(detail.activeChoice?.kind ?? null) : pending();
+    case 'attention':
+      return attention?.current && detail?.attention != null
+        ? known(detail.attention, detail.state === 'stale')
+        : pending();
+    case 'importance':
+      return attention?.current && detail && detail.state !== 'pending'
+        ? known(detail.importance, detail.state === 'stale')
+        : pending();
+    case 'whyHeadline':
+      return attention?.current && detail && detail.state !== 'pending'
+        ? known(detail.headline, detail.state === 'stale')
+        : pending();
+    case 'topAsk':
+      return attention?.current
+        ? known(detail?.topAsk?.text ?? null)
+        : pending();
+    case 'breakthrough':
+      return detail
+        ? known(detail.breakthrough ?? detail.partsMarkedEarlier)
+        : pending();
+    default:
+      return pending();
+  }
+}
 export function conversationViewReads(db: ReadDatabase) {
   const binding = currentConversationBinding(db);
   const lookups = binding && currentConversationViewLookups(db, binding);
@@ -120,47 +166,9 @@ export function conversationViewReads(db: ReadDatabase) {
       return v;
     };
     const resolve = (name: string): ViewValue => {
-      const def = stored.get(name);
-      if (def) return readStoredProperty(db, ref, def, visibility, true);
-      const attention = getAttention();
-      const detail = attention?.detail;
-      switch (name) {
-        case 'hasActivitySinceOpened':
-          return hasActivitySinceOpened(
-            value('lastQualifyingActivityAt'),
-            detail ? known(detail.lastOpenedAt) : pending(),
-          );
-        case 'waitedSince':
-          return !attention || !attention.current
-            ? pending()
-            : attention.oldestAskSince !== null
-              ? known(attention.oldestAskSince)
-              : value('lastActivityAt');
-        case 'activeChoice':
-          return detail ? known(detail.activeChoice?.kind ?? null) : pending();
-        case 'attention':
-          return attention?.current && detail?.attention != null
-            ? known(detail.attention, detail.state === 'stale')
-            : pending();
-        case 'importance':
-          return attention?.current && detail && detail.state !== 'pending'
-            ? known(detail.importance, detail.state === 'stale')
-            : pending();
-        case 'whyHeadline':
-          return attention?.current && detail && detail.state !== 'pending'
-            ? known(detail.headline, detail.state === 'stale')
-            : pending();
-        case 'topAsk':
-          return attention?.current
-            ? known(detail?.topAsk?.text ?? null)
-            : pending();
-        case 'breakthrough':
-          return detail
-            ? known(detail.breakthrough ?? detail.partsMarkedEarlier)
-            : pending();
-        default:
-          return pending();
-      }
+      const def = storedViewProperties.get(name);
+      if (def) return readStoredProperty(db, ref, def, viewMaterial, true);
+      return attentionViewValue(name, getAttention(), value);
     };
     return {
       ref,
@@ -193,8 +201,8 @@ export function conversationViewReads(db: ReadDatabase) {
         currentConversationPlace(db, binding, ref.itemId, 'opaque')?.name ??
         undefined
       );
-    const def = referenceNames.get(ref.itemKind);
-    const result = def && readStoredProperty(db, ref, def, visibility, true);
+    const def = viewReferenceNames.get(ref.itemKind);
+    const result = def && readStoredProperty(db, ref, def, viewMaterial, true);
     if (result?.state === 'set' && typeof result.value === 'string')
       return result.value;
     return;
@@ -296,20 +304,19 @@ export function titleFor(
   const text = ports.firstText(itemId)?.trim();
   return text ? text.replace(/\s+/g, ' ').slice(0, 100) : 'Conversation';
 }
-export function viewRow(
-  ports: ReturnType<typeof conversationViewReads>,
+export function viewRowFields(
   definition: ViewDefinition,
   ref: ItemRef,
   unread: boolean,
+  title: string,
+  state: ViewValue,
+  detail:
+    NonNullable<ReturnType<typeof readViewAttention>>['detail'] | undefined,
 ) {
-  const { value, detail } = ports.read(ref);
-  const title = titleFor(ports, ref.itemId, value);
-  const state = value('state');
   return {
     itemRef: { kind: ref.itemKind, id: ref.itemId },
     occurrenceId: ref.itemId,
     unread,
-    properties: viewProperties(definition.rowProperties, value),
     ...(detail
       ? {
           action: {
@@ -329,5 +336,24 @@ export function viewRow(
           ? { state: state.value }
           : {}),
     },
+  };
+}
+export function viewRow(
+  ports: ReturnType<typeof conversationViewReads>,
+  definition: ViewDefinition,
+  ref: ItemRef,
+  unread: boolean,
+) {
+  const { value, detail } = ports.read(ref);
+  return {
+    ...viewRowFields(
+      definition,
+      ref,
+      unread,
+      titleFor(ports, ref.itemId, value),
+      value('state'),
+      detail,
+    ),
+    properties: viewProperties(definition.rowProperties, value),
   };
 }

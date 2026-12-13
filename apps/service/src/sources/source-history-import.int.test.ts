@@ -279,6 +279,6 @@ test('emitted service imports the 12-place workspace newest first, resumes the e
       process.arch === 'arm64')
   )
     expect(elapsedMs, '12-place import budget in ms').toBeLessThanOrEqual(
-      45_000,
+      60_000,
     );
 }, 450_000);

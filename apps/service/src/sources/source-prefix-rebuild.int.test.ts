@@ -855,6 +855,8 @@ test('a waiting request cannot survive shutdown after publication; restart settl
   });
   const unlock = acquireLocks(canonicalDirectory(f.account), f.data);
   unlock();
+  const lockReleaseMs = monotonicMs() - started;
+  expect(lockReleaseMs).toBeLessThanOrEqual(5000);
   const restarted = await f.start();
   onTestFailed(async () => console.error(await restarted.diagnostics()));
   await waitFor(
@@ -880,6 +882,10 @@ test('a waiting request cannot survive shutdown after publication; restart settl
   }
   restarted.child.kill('SIGTERM');
   await restarted.verifyExit();
+  console.info(
+    'Prefix rebuild waiting shutdown:',
+    JSON.stringify({ lockReleaseMs }),
+  );
 }, 200_000);
 
 test('a held handoff times out without serving stale content', async ({

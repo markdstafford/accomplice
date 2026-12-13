@@ -24,6 +24,7 @@ import { LiveTransport, type RestReadFixture } from './transport.js';
 
 class SocketResponse extends EventEmitter {
   headersSent = false;
+  shouldKeepAlive = true;
   destroyed = false;
   writableNeedDrain = false;
   writableEnded = false;
@@ -527,6 +528,12 @@ test('waiters share the preparation capacity, release it on disconnect, and canc
   expect([...sockets, recovered].every(({ headersSent }) => !headersSent)).toBe(
     true,
   );
+  expect(sockets[0]!.shouldKeepAlive).toBe(true);
+  expect(
+    [...sockets.slice(1), recovered].every(
+      ({ shouldKeepAlive }) => !shouldKeepAlive,
+    ),
+  ).toBe(true);
 });
 
 test.each(['snapshot', 'directory'] as const)(

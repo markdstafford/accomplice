@@ -570,6 +570,9 @@ export class LiveTransport {
       }
       throw error;
     } finally {
+      // Shutdown can abort an active response after the server closes idle sockets.
+      // Close its connection when the refusal is sent so the HTTP drain can finish.
+      if (this.#closed && signal.aborted) raw.shouldKeepAlive = false;
       this.#preparing.delete(controller);
       raw.off('close', cancel);
     }

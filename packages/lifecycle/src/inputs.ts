@@ -366,7 +366,6 @@ export function captureInputs(
   return { messages, entries, activity, activitySupport, actors };
 }
 
-
 /** Qualifying post/edit/reaction time with the same source basis as captureInputs.
  * Linked work-item activity needs a separate supported projection; until it
  * can be determined for the exact replacement, this slot remains pending. */
@@ -389,22 +388,31 @@ export function* browseMemberActivity(
   }
   yield;
   const anchor = { sourceId: binding.sourceId, identifier: message.identifier };
-  if (db().select({ id: sourceEvidence.id }).from(sourceEvidence).where(
-    and(
-      eq(sourceEvidence.current, true),
-      eq(sourceEvidence.subjectKind, 'work-item'),
-      sql`json_extract(${sourceEvidence.assertion}, '$.value.kind') = 'conversation-about-work-item'`,
-      sql`json_extract(${sourceEvidence.visibility}, '$.viewer') = ${binding.viewer}`,
-      messageFilter(anchor),
-    ),
-  ).limit(1).get()) return;
+  if (
+    db()
+      .select({ id: sourceEvidence.id })
+      .from(sourceEvidence)
+      .where(
+        and(
+          eq(sourceEvidence.current, true),
+          eq(sourceEvidence.subjectKind, 'work-item'),
+          sql`json_extract(${sourceEvidence.assertion}, '$.value.kind') = 'conversation-about-work-item'`,
+          sql`json_extract(${sourceEvidence.visibility}, '$.viewer') = ${binding.viewer}`,
+          messageFilter(anchor),
+        ),
+      )
+      .limit(1)
+      .get()
+  )
+    return;
   yield;
   let latest = message.qualifyingPost ? message.at : null;
   if (message.qualifyingEdit)
     latest = Math.max(latest ?? 0, timestampMs(message.qualifyingEdit));
   let cursor: { reaction: string; user: string } | undefined;
   for (;;) {
-    const page: { reaction: string; user: string; revision: string }[] = db().all(sql`
+    const page: { reaction: string; user: string; revision: string }[] = db()
+      .all(sql`
       SELECT reaction, user, revision FROM source_reaction_order
       WHERE source_id = ${binding.sourceId} AND identifier = ${message.identifier}
         ${cursor ? sql`AND (reaction, user) > (${cursor.reaction}, ${cursor.user})` : sql``}

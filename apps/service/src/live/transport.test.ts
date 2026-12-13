@@ -660,7 +660,8 @@ test.each([
       },
     );
     const socket = new SocketResponse();
-    if (route === 'preview') await transport.preview('scratch', 'one', socket.reply());
+    if (route === 'preview')
+      await transport.preview('scratch', 'one', socket.reply());
     else await transport.snapshot('scratch', socket.reply());
     expect(renders).toBe(2);
     const { marker, revision } = JSON.parse(String(socket.bytes[0]));

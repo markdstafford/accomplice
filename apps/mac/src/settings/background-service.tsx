@@ -9,7 +9,8 @@ import type { ConnectionState } from '../connection/controller.js';
 import type { NativeClient } from '../connection/native.js';
 import { focusAvailable } from '../shell/focus.js';
 
-const maintenance = '"/Applications/Accomplice.app/Contents/MacOS/accomplice-mac" background-service ';
+const maintenance =
+  '"/Applications/Accomplice.app/Contents/MacOS/accomplice-mac" background-service ';
 export const startAfterReplacement = maintenance + 'start-after-replacement';
 export const preparationTitle = 'Database preparation required';
 export const pausedTitle = 'Background service paused for app replacement';
@@ -89,13 +90,28 @@ export function BackgroundServiceSettings({
       </SettingsField>
       {background === 'preparation-required' && (
         <SettingsField label="Offline preparation">
-          <p>Browse is unavailable until offline preparation finishes. Run these commands in Terminal in order. Continue only after each command succeeds.</p>
+          <p>
+            Browse is unavailable until offline preparation finishes. Run these
+            commands in Terminal in order. Continue only after each command
+            succeeds.
+          </p>
           <ol>
-            <li><CodeExcerpt>{maintenance + 'stop-for-replacement'}</CodeExcerpt></li>
-            <li><CodeExcerpt>{maintenance + 'prepare-browse-routing'}</CodeExcerpt></li>
-            <li><CodeExcerpt>{startAfterReplacement}</CodeExcerpt></li>
+            <li>
+              <CodeExcerpt>{maintenance + 'stop-for-replacement'}</CodeExcerpt>
+            </li>
+            <li>
+              <CodeExcerpt>
+                {maintenance + 'prepare-browse-routing'}
+              </CodeExcerpt>
+            </li>
+            <li>
+              <CodeExcerpt>{startAfterReplacement}</CodeExcerpt>
+            </li>
           </ol>
-          <p>Preparation does not start the service. Start it explicitly after preparation succeeds.</p>
+          <p>
+            Preparation does not start the service. Start it explicitly after
+            preparation succeeds.
+          </p>
           <Button onClick={recheck}>Retry status check</Button>
         </SettingsField>
       )}

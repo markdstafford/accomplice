@@ -15,12 +15,23 @@ type ArrayKey = {
     : never;
 }[keyof Delta];
 
-export type RouteKind = ArrayKey | 'tuning' | 'edge-members' | 'cut-members' | 'edge-proof' | 'cut-proof';
+export type RouteKind =
+  | ArrayKey
+  | 'tuning'
+  | 'edge-members'
+  | 'cut-members'
+  | 'edge-proof'
+  | 'cut-proof';
 type Entry = [RouteKind, string | null, string | null, unknown];
 type Link = [string, string];
 
 export function browseCoverage(db: ReadDatabase) {
-  return db.get<{ through: number; operation: string | null; certification: string | null; pending: string | null }>(sql`
+  return db.get<{
+    through: number;
+    operation: string | null;
+    certification: string | null;
+    pending: string | null;
+  }>(sql`
     SELECT "through", operation, certification, pending FROM browse_routing_coverage
     WHERE format = ${browseRoutingFormat}
   `);
@@ -34,10 +45,22 @@ export function describeBrowseRoutes(
 ) {
   if (
     !['placement', 'merge', 'split', 'link', 'visibility'].includes(kind) ||
-    Object.keys(delta).some((key) => ![
-      'imported', 'cutVersion', 'facts', 'tuning', 'opened', 'closed',
-      'modelCuts', 'withdrawnCuts', 'access', 'proofs', 'removedProofs',
-    ].includes(key))
+    Object.keys(delta).some(
+      (key) =>
+        ![
+          'imported',
+          'cutVersion',
+          'facts',
+          'tuning',
+          'opened',
+          'closed',
+          'modelCuts',
+          'withdrawnCuts',
+          'access',
+          'proofs',
+          'removedProofs',
+        ].includes(key),
+    )
   )
     throw new Error('Invalid Browse routing boundary');
 
@@ -60,7 +83,8 @@ export function describeBrowseRoutes(
   }
   function endpoint(message: string) {
     const ref = messageRef(message);
-    const place = places.get(message) ?? priorPlaces.get(message) ?? latest(ref)?.place;
+    const place =
+      places.get(message) ?? priorPlaces.get(message) ?? latest(ref)?.place;
     if (!place) throw new Error('Missing Browse routing endpoint');
     priorPlaces.set(message, place);
     return place;
@@ -75,7 +99,11 @@ export function describeBrowseRoutes(
   }
   if (delta.tuning)
     entries.push(['tuning', null, delta.tuning.key, delta.tuning]);
-  function routeProof(kind: 'edge-proof' | 'cut-proof', place: string, proof: Proof) {
+  function routeProof(
+    kind: 'edge-proof' | 'cut-proof',
+    place: string,
+    proof: Proof,
+  ) {
     if (!proof.length) throw new Error('Missing Browse routing proof');
     for (const [index, bundle] of proof.entries()) {
       if (!bundle.length) throw new Error('Missing Browse routing proof');
@@ -90,7 +118,12 @@ export function describeBrowseRoutes(
     entries.push(['opened', 'edge:' + edge.id, place, edge.id]);
     for (const side of ['left', 'right'] as const)
       for (let at = 0; at < edge[side].length; at += 32)
-        entries.push(['edge-members', null, place, [side, edge[side].slice(at, at + 32)]]);
+        entries.push([
+          'edge-members',
+          null,
+          place,
+          [side, edge[side].slice(at, at + 32)],
+        ]);
     routeProof('edge-proof', place, edge.proof);
   }
   for (const cut of delta.modelCuts ?? []) {
@@ -156,10 +189,15 @@ export function writeBrowseRouteBatch(
 }
 
 export function browseRouteBatches(plan: RoutePlan) {
-  return Math.ceil(plan.entries.length / 32) + Math.ceil(plan.links.length / 32);
+  return (
+    Math.ceil(plan.entries.length / 32) + Math.ceil(plan.links.length / 32)
+  );
 }
 
-export function finishBrowseRoutes(tx: DatabaseTransaction, { sequence, id }: RoutingOperation) {
+export function finishBrowseRoutes(
+  tx: DatabaseTransaction,
+  { sequence, id }: RoutingOperation,
+) {
   const result = tx.db.run(sql`
     UPDATE browse_routing_coverage
     SET "through" = ${sequence}, operation = ${id}, pending = NULL
@@ -168,7 +206,10 @@ export function finishBrowseRoutes(tx: DatabaseTransaction, { sequence, id }: Ro
   if (result.changes !== 1) throw new Error('Invalid Browse routing boundary');
 }
 
-export function routeOperation(tx: DatabaseTransaction, operation: RoutingOperation) {
+export function routeOperation(
+  tx: DatabaseTransaction,
+  operation: RoutingOperation,
+) {
   const coverage = browseCoverage(tx.db);
   if (!coverage) return;
   if (coverage.pending || coverage.through !== operation.sequence - 1)
@@ -186,7 +227,11 @@ export function browseLedgerBoundary(db: ReadDatabase) {
   const schema = db.get<{ hash: string }>(sql`
     SELECT hash FROM __drizzle_migrations ORDER BY created_at DESC LIMIT 1
   `);
-  return { through: ledger?.sequence ?? 0, operation: ledger?.id ?? null, schema: schema?.hash };
+  return {
+    through: ledger?.sequence ?? 0,
+    operation: ledger?.id ?? null,
+    schema: schema?.hash,
+  };
 }
 
 export function browsePublicationBoundary(db: ReadDatabase) {
@@ -217,8 +262,11 @@ export function certifyBrowseRouting(tx: DatabaseTransaction) {
     coverage?.through !== boundary.through ||
     coverage.operation !== boundary.operation ||
     coverage.pending !== null ||
-    browsePublicationBoundary(tx.db).some(({ position }) => position > coverage.through)
-  ) throw new Error('Incomplete Browse routing');
+    browsePublicationBoundary(tx.db).some(
+      ({ position }) => position > coverage.through,
+    )
+  )
+    throw new Error('Incomplete Browse routing');
   const certification = browseCertification(tx.db);
   if (!certification) throw new Error('Unsupported Browse store');
   tx.db.run(sql`
@@ -230,10 +278,14 @@ export function certifyBrowseRouting(tx: DatabaseTransaction) {
 export function browseRoutingCertified(db: ReadDatabase) {
   const coverage = browseCoverage(db);
   const boundary = browseLedgerBoundary(db);
-  return !!coverage &&
+  return (
+    !!coverage &&
     coverage.through === boundary.through &&
     coverage.operation === boundary.operation &&
     coverage.pending === null &&
     coverage.certification === browseCertification(db) &&
-    browsePublicationBoundary(db).every(({ position }) => position <= coverage.through);
+    browsePublicationBoundary(db).every(
+      ({ position }) => position <= coverage.through,
+    )
+  );
 }

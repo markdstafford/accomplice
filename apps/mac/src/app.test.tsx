@@ -3695,7 +3695,8 @@ test('preparation refusal shows ordered offline commands and Retry only checks s
   expect(host.textContent).toContain('Database preparation required');
   await act(async () => button('Open Background Service Settings').click());
   const text = settingsPage().textContent ?? '';
-  const prefix = '"/Applications/Accomplice.app/Contents/MacOS/accomplice-mac" background-service ';
+  const prefix =
+    '"/Applications/Accomplice.app/Contents/MacOS/accomplice-mac" background-service ';
   const stop = text.indexOf(prefix + 'stop-for-replacement');
   const prepare = text.indexOf(prefix + 'prepare-browse-routing');
   const start = text.indexOf(prefix + 'start-after-replacement');

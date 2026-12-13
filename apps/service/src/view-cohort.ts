@@ -1,9 +1,17 @@
 import { sql } from 'drizzle-orm';
-import { currentConversationPlace, type ConversationBinding } from '@accomplice/conversations';
+import {
+  currentConversationPlace,
+  type ConversationBinding,
+} from '@accomplice/conversations';
 import { browseMemberActivity, timestampMs } from '@accomplice/lifecycle';
 import { lastOpenedAt } from '@accomplice/attention';
 import type { ReadDatabase } from '@accomplice/store';
-import { hasActivitySinceOpened, known, pending, type ViewValue } from '@accomplice/views';
+import {
+  hasActivitySinceOpened,
+  known,
+  pending,
+  type ViewValue,
+} from '@accomplice/views';
 
 export function cohortMessage(
   db: ReadDatabase,
@@ -47,7 +55,10 @@ export function* readCohortValues(
   let opened: number | null = null;
   let hasUncoveredMember = false;
   let firstText: string | undefined;
-  const places = new Map<string, { itemKind: 'source-place'; itemId: string } | null>();
+  const places = new Map<
+    string,
+    { itemKind: 'source-place'; itemId: string } | null
+  >();
   for (const id of members) {
     const message = cohortMessage(db(), binding, id);
     yield;
@@ -55,11 +66,18 @@ export function* readCohortValues(
     if (!message.missing) firstText ??= id;
     if (!places.has(message.placeId)) {
       const place = currentConversationPlace(db(), binding, message.placeId);
-      places.set(message.placeId, place ? { itemKind: 'source-place', itemId: place.id } : null);
+      places.set(
+        message.placeId,
+        place ? { itemKind: 'source-place', itemId: place.id } : null,
+      );
       yield;
     }
     started ??= message.at;
-    activity = Math.max(activity ?? 0, message.at, message.edited ? timestampMs(message.edited) : 0);
+    activity = Math.max(
+      activity ?? 0,
+      message.at,
+      message.edited ? timestampMs(message.edited) : 0,
+    );
     const last = yield* browseMemberActivity(db, binding, message);
     if (last === undefined) activityPending = true;
     else if (last !== null) qualifying = Math.max(qualifying ?? 0, last);

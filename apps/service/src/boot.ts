@@ -1,4 +1,7 @@
-import { installedBrowseAllowed, persistPreparationBlocker } from './browse-preparation.js';
+import {
+  installedBrowseAllowed,
+  persistPreparationBlocker,
+} from './browse-preparation.js';
 import { ViewsHttp } from './views-http.js';
 import {
   backgroundWorkAllowed,
@@ -183,7 +186,10 @@ export async function boot(
     }
 
     const filename = join(settings.dataDirectory, 'accomplice.sqlite');
-    if (injected.installed && !installedBrowseAllowed(accountDirectory, filename)) {
+    if (
+      injected.installed &&
+      !installedBrowseAllowed(accountDirectory, filename)
+    ) {
       try {
         persistPreparationBlocker(accountDirectory);
         log('info', 'startup', 'preparation_required');

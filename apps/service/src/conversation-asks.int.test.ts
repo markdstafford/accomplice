@@ -637,7 +637,9 @@ function fixture(
     const a = db.read((read) => componentOf(read, left))!;
     const b = db.read((read) => componentOf(read, right))!;
     const bundles = db.transaction((tx) =>
-      witnesses.map((id) => [properties.captureMaterial(tx, 'source-message:' + id)]),
+      witnesses.map((id) => [
+        properties.captureMaterial(tx, 'source-message:' + id),
+      ]),
     );
     return formation.merge([a, b], [{ left: a, right: b, bundles }]);
   };
@@ -2661,7 +2663,12 @@ test('held import restores exact Browse rows and previews when its only readable
       const { databaseId, head } = readLogHead(scope);
       const body = new RestBody();
       const prepared = prepareConversationRead(
-        () => scope, body, view, encodeMarker(databaseId, head), catchingUp, preview,
+        () => scope,
+        body,
+        view,
+        encodeMarker(databaseId, head),
+        catchingUp,
+        preview,
       );
       for (const _turn of prepared.steps) {
         // A single committed scope is sufficient in this deterministic test.
@@ -2670,7 +2677,10 @@ test('held import restores exact Browse rows and previews when its only readable
       for (;;) {
         const step = assembly.next();
         if (step.done)
-          return { status: prepared.status?.(), data: JSON.parse(step.value.toString()) as unknown };
+          return {
+            status: prepared.status?.(),
+            data: JSON.parse(step.value.toString()) as unknown,
+          };
       }
     });
   }
@@ -2686,35 +2696,50 @@ test('held import restores exact Browse rows and previews when its only readable
   const open = w.action({
     route: 'openItem',
     params: { id: aRef },
-    body: { scopeVersion: w.extended(w.address(a)).scopeVersion, reason: 'opened' },
+    body: {
+      scopeVersion: w.extended(w.address(a)).scopeVersion,
+      reason: 'opened',
+    },
   });
   expect(open?.status).toBe(200);
   w.joinWith(a, b, witness);
   const winner = rowItemId(w.address(a));
   expect(winner).toBe(aRef);
   await timers();
-  expect(routes.getViewSnapshot.responses[200].schema.parse(read(all).data).count).toBe(1);
+  expect(
+    routes.getViewSnapshot.responses[200].schema.parse(read(all).data).count,
+  ).toBe(1);
   w.db.transaction((tx) =>
-    tx.db.insert(slackHistoryRuns).values({
-      id: 'prefix-rebuild-probe',
-      sourceId,
-      from: 0,
-      to: 10,
-      depth: 30,
-      phase: 'history',
-      window: 0,
-      windowTo: 10,
-      discoveryComplete: true,
-    }).run(),
+    tx.db
+      .insert(slackHistoryRuns)
+      .values({
+        id: 'prefix-rebuild-probe',
+        sourceId,
+        from: 0,
+        to: 10,
+        depth: 30,
+        phase: 'history',
+        window: 0,
+        windowTo: 10,
+        discoveryComplete: true,
+      })
+      .run(),
   );
   const published = w.db.read(currentConversationPublication);
   w.access('PRIVATE', false, 2);
   await timers();
   expect(w.db.read((db) => viewSettled(db, viewOwner))).toBe(true);
   expect(w.db.read(currentConversationPublication)).toBe(published);
-  expect(w.db.read((db) => db.get(sql`
+  expect(
+    w.db.read((db) =>
+      db.get(sql`
     SELECT state, blocked_reason FROM jobs WHERE type = 'conversations.refresh' ORDER BY id DESC LIMIT 1
-  `))).toEqual({ state: 'blocked', blocked_reason: 'conversations-history-import' });
+  `),
+    ),
+  ).toEqual({
+    state: 'blocked',
+    blocked_reason: 'conversations-history-import',
+  });
 
   // No foreground detail, writer replay, or prior Browse request resolves the
   // restored alias; both previews authorize the exact requested cohort.
@@ -2725,44 +2750,81 @@ test('held import restores exact Browse rows and previews when its only readable
     [pb, bRef, b, 'Public B'],
   ] as const) {
     expect(response.status).toBe(200);
-    const body = routes.getItemPreview.responses[200].schema.parse(response.data);
+    const body = routes.getItemPreview.responses[200].schema.parse(
+      response.data,
+    );
     expect(body.itemRef.id).toBe(ref);
     expect(body.title).toBe(title);
     expect(body.messages.map((message) => message.id)).toEqual([id]);
     expect(body.messages.map((message) => message.text)).toEqual([title]);
   }
   const directory = routes.listViews.responses[200].schema.parse(read().data);
-  const snapshot = routes.getViewSnapshot.responses[200].schema.parse(read(all, undefined, true).data);
+  const snapshot = routes.getViewSnapshot.responses[200].schema.parse(
+    read(all, undefined, true).data,
+  );
   expect(snapshot.catchingUp).toBe(true);
   expect(snapshot.count).toBe(2);
-  expect(snapshot.items.map((row) => row.itemRef.id).sort()).toEqual([aRef, bRef].sort());
-  expect(snapshot.items.map((row) => row.occurrenceId).sort()).toEqual([aRef, bRef].sort());
-  expect(directory.views.map(({ key, counts }) => [key, counts.total, counts.unread])).toEqual([
+  expect(snapshot.items.map((row) => row.itemRef.id).sort()).toEqual(
+    [aRef, bRef].sort(),
+  );
+  expect(snapshot.items.map((row) => row.occurrenceId).sort()).toEqual(
+    [aRef, bRef].sort(),
+  );
+  expect(
+    directory.views.map(({ key, counts }) => [
+      key,
+      counts.total,
+      counts.unread,
+    ]),
+  ).toEqual([
     ['todo', 0, 0],
     ['catch-up', 0, 0],
     ['all', 2, 1],
   ]);
-  expect(snapshot.items.find(({ itemRef }) => itemRef.id === aRef)?.unread).toBe(false);
-  expect(snapshot.items.find(({ itemRef }) => itemRef.id === bRef)?.unread).toBe(true);
+  expect(
+    snapshot.items.find(({ itemRef }) => itemRef.id === aRef)?.unread,
+  ).toBe(false);
+  expect(
+    snapshot.items.find(({ itemRef }) => itemRef.id === bRef)?.unread,
+  ).toBe(true);
   expect(snapshot.directory).toEqual(directory);
   for (const response of [pa.data, pb.data, directory, snapshot]) {
     const content = JSON.stringify(response);
-    for (const revoked of [witness, 'Private bridge', 'PRIVATE', 'materialRef', 'explanations'])
+    for (const revoked of [
+      witness,
+      'Private bridge',
+      'PRIVATE',
+      'materialRef',
+      'explanations',
+    ])
       expect(content).not.toContain(revoked);
   }
   const providers = new LiveProviders([attentionLive]);
   function delta(event: 'settled' | 'move') {
     const before = w.db.read(readLogHead);
-    w.db.transaction((tx) => tx.recordChange({
-      kind: viewChange,
-      subjectKind: 'conversation',
-      subjectId: winner,
-      viewHints: [all],
-      data: { view: all, after: 'start', event },
-    }));
-    return w.db.read((db) => renderBatch(db, providers, new Set([all]), {
-      databaseId: before.databaseId, position: before.head,
-    }, true, 100, () => {}));
+    w.db.transaction((tx) =>
+      tx.recordChange({
+        kind: viewChange,
+        subjectKind: 'conversation',
+        subjectId: winner,
+        viewHints: [all],
+        data: { view: all, after: 'start', event },
+      }),
+    );
+    return w.db.read((db) =>
+      renderBatch(
+        db,
+        providers,
+        new Set([all]),
+        {
+          databaseId: before.databaseId,
+          position: before.head,
+        },
+        true,
+        100,
+        () => {},
+      ),
+    );
   }
   const settled = delta('settled');
   expect(settled.reason).toBeUndefined();
@@ -2778,7 +2840,9 @@ test('held import restores exact Browse rows and previews when its only readable
   }
 
   const oracleRoot = mkdtempSync(join(tmpdir(), 'browse-oracle-'));
-  cleanup.push(async () => rmSync(oracleRoot, { recursive: true, force: true }));
+  cleanup.push(async () =>
+    rmSync(oracleRoot, { recursive: true, force: true }),
+  );
   const oraclePath = join(oracleRoot, 'replay.sqlite');
   await w.db.backup(oraclePath);
   const oracle = fixture(oraclePath, new Map(), false, true);
@@ -2800,10 +2864,22 @@ test('a readable independent bundle keeps its edge without importing a witness-o
   const expected = rowItemId(w.address(left));
   expect(w.address(left)).toBe(w.address(right));
   await timers();
-  w.db.transaction((tx) => tx.db.insert(slackHistoryRuns).values({
-    id: 'held-bundle-test', sourceId, from: 0, to: 10, depth: 30,
-    phase: 'history', window: 0, windowTo: 10, discoveryComplete: true,
-  }).run());
+  w.db.transaction((tx) =>
+    tx.db
+      .insert(slackHistoryRuns)
+      .values({
+        id: 'held-bundle-test',
+        sourceId,
+        from: 0,
+        to: 10,
+        depth: 30,
+        phase: 'history',
+        window: 0,
+        windowTo: 10,
+        discoveryComplete: true,
+      })
+      .run(),
+  );
   const p = w.db.read(currentConversationPublication);
   w.access('PRIVATE', false, 2);
   await timers();
@@ -2811,13 +2887,23 @@ test('a readable independent bundle keeps its edge without importing a witness-o
   w.db.read((scope) => {
     expect(viewSettled(scope, viewOwner)).toBe(true);
     const { databaseId, head } = readLogHead(scope);
-    const read = prepareConversationRead(() => scope, body, viewIds[2], encodeMarker(databaseId, head), true);
-    while (!read.steps.next().done) { /* drive the bounded reader */ }
+    const read = prepareConversationRead(
+      () => scope,
+      body,
+      viewIds[2],
+      encodeMarker(databaseId, head),
+      true,
+    );
+    while (!read.steps.next().done) {
+      /* drive the bounded reader */
+    }
   });
   const assembled = body.assemble();
   let data = assembled.next();
   while (!data.done) data = assembled.next();
-  const snapshot = routes.getViewSnapshot.responses[200].schema.parse(JSON.parse(data.value.toString()));
+  const snapshot = routes.getViewSnapshot.responses[200].schema.parse(
+    JSON.parse(data.value.toString()),
+  );
   expect(snapshot.items.map(({ itemRef }) => itemRef.id)).toEqual([expected]);
   expect(data.value.toString()).not.toContain(witness);
   expect(w.db.read(currentConversationPublication)).toBe(p);

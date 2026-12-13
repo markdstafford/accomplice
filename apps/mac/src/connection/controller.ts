@@ -308,7 +308,11 @@ export class ConnectionController {
   }
 
   #fail(error: unknown) {
-    if (error === 'background-service-off' || error === 'approval-required' || error === 'preparation-required') {
+    if (
+      error === 'background-service-off' ||
+      error === 'approval-required' ||
+      error === 'preparation-required'
+    ) {
       void this.#readBackground();
     } else if (error === 'not-installed') {
       this.log({ code: 'agent-absent' });
@@ -524,7 +528,11 @@ export class ConnectionController {
         return this.native.startService();
       });
     } catch (error) {
-      if (error !== 'approval-required' && error !== 'background-service-off' && error !== 'preparation-required')
+      if (
+        error !== 'approval-required' &&
+        error !== 'background-service-off' &&
+        error !== 'preparation-required'
+      )
         throw error;
       if ((await this.#readBackground()) && this.#current(attempt)) throw error;
     }

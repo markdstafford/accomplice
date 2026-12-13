@@ -110,7 +110,10 @@ export function installedBrowseAllowed(account: string, filename: string) {
   const database = openReadOnly(filename);
   try {
     const schemaMatches = database.readCommitted(
-      (db) => !!db.get(sql`SELECT 1 FROM sqlite_schema WHERE name = 'browse_routing_coverage'`),
+      (db) =>
+        !!db.get(
+          sql`SELECT 1 FROM sqlite_schema WHERE name = 'browse_routing_coverage'`,
+        ),
     );
     if (!schemaMatches) return false;
     try {
@@ -132,17 +135,25 @@ function boundary(db: ReadDatabase) {
   };
 }
 type Boundary = ReturnType<typeof boundary>;
-const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+const same = (a: unknown, b: unknown) =>
+  JSON.stringify(a) === JSON.stringify(b);
 const authority = ({ schema: _schema, ...state }: Boundary) => state;
 
 async function checksum(filename: string) {
   const hash = createHash('sha256');
-  for await (const block of createReadStream(filename, { highWaterMark: 65536 }))
+  for await (const block of createReadStream(filename, {
+    highWaterMark: 65536,
+  }))
     hash.update(block);
   return hash.digest('hex');
 }
 
-async function checkBackup(filename: string, directory: string, expected: Boundary, check: () => void) {
+async function checkBackup(
+  filename: string,
+  directory: string,
+  expected: Boundary,
+  check: () => void,
+) {
   const copy = mkdtempSync(join(directory, 'restore-check-'));
   const checkPath = join(copy, 'restore.sqlite');
   try {
@@ -151,17 +162,21 @@ async function checkBackup(filename: string, directory: string, expected: Bounda
     const database = openReadOnly(checkPath);
     try {
       database.readCommitted((db) => {
-        if (!same(boundary(db), expected) ||
-          db.all<{ integrity_check: string }>(sql`SELECT * FROM pragma_integrity_check`).some(
-            ({ integrity_check }) => integrity_check !== 'ok',
-          ))
+        if (
+          !same(boundary(db), expected) ||
+          db
+            .all<{ integrity_check: string }>(
+              sql`SELECT * FROM pragma_integrity_check`,
+            )
+            .some(({ integrity_check }) => integrity_check !== 'ok')
+        )
           throw new Error('invalid_backup');
       });
     } finally {
       database.close();
     }
     check();
-    if (await checksum(filename) !== await checksum(checkPath))
+    if ((await checksum(filename)) !== (await checksum(checkPath)))
       throw new Error('invalid_backup');
   } finally {
     rmSync(copy, { recursive: true, force: true });
@@ -172,7 +187,8 @@ function clearBlocker(account: string) {
   const path = join(account, blocker);
   if (exists(path)) {
     privatePath(path);
-    if (readFileSync(path, 'utf8') !== fixedStatus) throw new Error('invalid_status');
+    if (readFileSync(path, 'utf8') !== fixedStatus)
+      throw new Error('invalid_status');
     unlinkSync(path);
     syncPath(account);
   }
@@ -181,16 +197,19 @@ function clearBlocker(account: string) {
 type Ledger = Parameters<typeof describeBrowseRoutes>[1];
 type Preparation = { version: 1; basis: Boundary; sha256: string };
 
-export async function prepareBrowseRouting(options: {
-  accountHome?: string;
-  signal?: AbortSignal;
-  report?(progress: object): void;
-} = {}) {
+export async function prepareBrowseRouting(
+  options: {
+    accountHome?: string;
+    signal?: AbortSignal;
+    report?(progress: object): void;
+  } = {},
+) {
   const start = performance.now();
-  const report = (progress: object) => options.report?.({
-    ...progress,
-    elapsedMs: Math.round(performance.now() - start),
-  });
+  const report = (progress: object) =>
+    options.report?.({
+      ...progress,
+      elapsedMs: Math.round(performance.now() - start),
+    });
   const home = options.accountHome ?? userInfo().homedir;
   const account = canonicalDirectory(home);
   const data = readSettings({}, home).dataDirectory;
@@ -198,7 +217,8 @@ export async function prepareBrowseRouting(options: {
   privatePath(data, true);
   const check = () => {
     if (options.signal?.aborted) throw new Error('interrupted');
-    if (readBackgroundIntent(account) !== 'maintenance-hold') throw new Error('maintenance_hold_required');
+    if (readBackgroundIntent(account) !== 'maintenance-hold')
+      throw new Error('maintenance_hold_required');
   };
   check();
   const release = acquireLocks(account, data);
@@ -210,7 +230,8 @@ export async function prepareBrowseRouting(options: {
     const filename = join(data, 'accomplice.sqlite');
     const disk = (bytes: number) => {
       const { bsize, bavail } = statfsSync(data);
-      if (bsize * bavail < bytes + reserveBytes) throw new Error('insufficient_space');
+      if (bsize * bavail < bytes + reserveBytes)
+        throw new Error('insufficient_space');
     };
     database = openReadOnly(filename);
     let current = true;
@@ -237,15 +258,21 @@ export async function prepareBrowseRouting(options: {
       privatePath(record);
       privatePath(backup);
       verified = JSON.parse(readFileSync(record, 'utf8')) as Preparation;
-      if (verified.version !== 1 ||
+      if (
+        verified.version !== 1 ||
         !same(authority(verified.basis), authority(snapshot)) ||
-        verified.sha256 !== await checksum(backup))
+        verified.sha256 !== (await checksum(backup))
+      )
         throw new Error('incompatible_preparation');
     } else {
       if (exists(backup)) throw new Error('unverified_backup_exists');
       const pageBytes = database.readCommitted((db) => {
-        const count = db.get<{ page_count: number }>(sql`SELECT * FROM pragma_page_count`)!.page_count;
-        const size = db.get<{ page_size: number }>(sql`SELECT * FROM pragma_page_size`)!.page_size;
+        const count = db.get<{ page_count: number }>(
+          sql`SELECT * FROM pragma_page_count`,
+        )!.page_count;
+        const size = db.get<{ page_size: number }>(
+          sql`SELECT * FROM pragma_page_size`,
+        )!.page_size;
         return count * size;
       });
       // Estimate normalized payload plus indexes/WAL from actual bounded
@@ -253,17 +280,25 @@ export async function prepareBrowseRouting(options: {
       let encoded = 0;
       for (let after = 0; after < snapshot.through;) {
         check();
-        const page = database.readCommitted((db) => db.all<{ sequence: number; bytes: number }>(sql`
+        const page = database.readCommitted((db) =>
+          db.all<{ sequence: number; bytes: number }>(sql`
           SELECT sequence, length(CAST(delta AS BLOB)) AS bytes FROM conversation_history
           WHERE sequence > ${after} AND sequence <= ${snapshot.through} ORDER BY sequence LIMIT 32
-        `));
+        `),
+        );
         if (!page.length) throw new Error('incomplete_ledger');
         encoded += page.reduce((sum, entry) => sum + entry.bytes + 512, 0);
         after = page.at(-1)!.sequence;
         await yieldTurn();
       }
       const estimate = 2 * pageBytes + 4 * encoded;
-      report({ phase: 'preflight', backupBytes: pageBytes, restoreCheckBytes: pageBytes, routingAndWalBytes: 4 * encoded, reserveBytes });
+      report({
+        phase: 'preflight',
+        backupBytes: pageBytes,
+        restoreCheckBytes: pageBytes,
+        routingAndWalBytes: 4 * encoded,
+        reserveBytes,
+      });
       disk(estimate);
       const temporary = join(directory, '.backup-' + randomUUID());
       try {
@@ -275,7 +310,11 @@ export async function prepareBrowseRouting(options: {
         });
         chmodSync(temporary, 0o600);
         await checkBackup(temporary, directory, snapshot, check);
-        verified = { version: 1, basis: snapshot, sha256: await checksum(temporary) };
+        verified = {
+          version: 1,
+          basis: snapshot,
+          sha256: await checksum(temporary),
+        };
         syncPath(temporary);
         renameSync(temporary, backup);
         atomicRecord(directory, 'verified.json', JSON.stringify(verified));
@@ -285,7 +324,9 @@ export async function prepareBrowseRouting(options: {
     }
     database.close();
     check();
-    database = new ApplicationDatabase(filename, Date.now, { fileMustExist: true });
+    database = new ApplicationDatabase(filename, Date.now, {
+      fileMustExist: true,
+    });
     database.migrate();
     const store = database;
     store.transaction((tx) => {
@@ -299,20 +340,30 @@ export async function prepareBrowseRouting(options: {
     });
     let coverage = store.readCommitted((db) => {
       const cursor = browseCoverage(db)!;
-      const prior = cursor.through === 0 ? null :
-        db.get<{ id: string }>(sql`SELECT id FROM conversation_history WHERE sequence = ${cursor.through}`)?.id;
+      const prior =
+        cursor.through === 0
+          ? null
+          : db.get<{ id: string }>(
+              sql`SELECT id FROM conversation_history WHERE sequence = ${cursor.through}`,
+            )?.id;
       if (prior !== cursor.operation || cursor.through > snapshot.through)
         throw new Error('invalid_cursor');
       return cursor;
     });
-    report({ phase: 'routing', operations: coverage.through, target: snapshot.through });
+    report({
+      phase: 'routing',
+      operations: coverage.through,
+      target: snapshot.through,
+    });
     while (coverage.through < snapshot.through) {
       check();
       const sequence: number = coverage.through + 1;
-      const raw = store.readCommitted((db) => db.get<Omit<Ledger, 'delta'> & { encoded: string }>(sql`
+      const raw = store.readCommitted((db) =>
+        db.get<Omit<Ledger, 'delta'> & { encoded: string }>(sql`
         SELECT sequence, id, kind, delta AS encoded FROM conversation_history
         WHERE sequence = ${sequence}
-      `));
+      `),
+      );
       if (!raw) throw new Error('incomplete_ledger');
       const decoder = decodeReadJson(raw.encoded);
       let decoded = decoder.next();
@@ -321,11 +372,24 @@ export async function prepareBrowseRouting(options: {
         await yieldTurn();
         decoded = decoder.next();
       }
-      const operation: Ledger = { ...raw, delta: decoded.value as Ledger['delta'] };
-      const plan = store.readCommitted((db) => describeBrowseRoutes(db, operation));
+      const operation: Ledger = {
+        ...raw,
+        delta: decoded.value as Ledger['delta'],
+      };
+      const plan = store.readCommitted((db) =>
+        describeBrowseRoutes(db, operation),
+      );
       const total = browseRouteBatches(plan);
-      const pending = coverage.pending ? JSON.parse(coverage.pending) as { id: string; next: number } : undefined;
-      if (pending && (pending.id !== raw.id || !Number.isSafeInteger(pending.next) || pending.next < 0 || pending.next > total))
+      const pending = coverage.pending
+        ? (JSON.parse(coverage.pending) as { id: string; next: number })
+        : undefined;
+      if (
+        pending &&
+        (pending.id !== raw.id ||
+          !Number.isSafeInteger(pending.next) ||
+          pending.next < 0 ||
+          pending.next > total)
+      )
         throw new Error('invalid_cursor');
       for (let batch = pending?.next ?? 0; batch < total; batch++) {
         check();
@@ -340,8 +404,18 @@ export async function prepareBrowseRouting(options: {
         await yieldTurn();
       }
       store.transaction((tx) => finishBrowseRoutes(tx, operation));
-      coverage = { ...coverage, through: sequence, operation: raw.id, pending: null };
-      if (sequence % 1024 === 0) report({ phase: 'routing', operations: sequence, target: snapshot.through });
+      coverage = {
+        ...coverage,
+        through: sequence,
+        operation: raw.id,
+        pending: null,
+      };
+      if (sequence % 1024 === 0)
+        report({
+          phase: 'routing',
+          operations: sequence,
+          target: snapshot.through,
+        });
       await yieldTurn();
     }
     check();
@@ -350,7 +424,8 @@ export async function prepareBrowseRouting(options: {
         throw new Error('authority_changed');
       certifyBrowseRouting(tx);
     });
-    if (!store.readCommitted(browseRoutingCertified)) throw new Error('invalid_certificate');
+    if (!store.readCommitted(browseRoutingCertified))
+      throw new Error('invalid_certificate');
     clearBlocker(account);
     report({ phase: 'certified', operations: snapshot.through });
   } finally {
@@ -369,32 +444,49 @@ async function originalDataDigest(filename: string, signal?: AbortSignal) {
   db.defaultSafeIntegers();
   try {
     const hash = createHash('sha256');
-    const tables = db.prepare(`
+    const tables = db
+      .prepare(
+        `
       SELECT name, sql FROM sqlite_schema
       WHERE type = 'table' AND name NOT IN (
         '__drizzle_migrations', 'browse_routing_entries', 'browse_routing_links',
         'browse_routing_coverage'
       )
       ORDER BY name
-    `).all() as { name: string; sql: string }[];
+    `,
+      )
+      .all() as { name: string; sql: string }[];
     const check = () => {
       if (signal?.aborted) throw new Error('interrupted');
     };
-    const write = (value: unknown) => hash.update(JSON.stringify(value,
-      (_key, item: unknown) => typeof item === 'bigint' ? { integer: String(item) } : item,
-    )).update('\n');
+    const write = (value: unknown) =>
+      hash
+        .update(
+          JSON.stringify(value, (_key, item: unknown) =>
+            typeof item === 'bigint' ? { integer: String(item) } : item,
+          ),
+        )
+        .update('\n');
     for (const table of tables) {
       check();
       write(table);
       // Respect primary keys for WITHOUT ROWID tables. Unknown table
       // formats fail closed rather than skipping authoritative data.
       const name = '"' + table.name.replaceAll('"', '""') + '"';
-      const columns = db.prepare('SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk')
+      const columns = db
+        .prepare(
+          'SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk',
+        )
         .all(table.name) as { name: string }[];
       const key = columns.length
-        ? columns.map(({ name: column }) => '"' + column.replaceAll('"', '""') + '"').join(', ')
+        ? columns
+            .map(({ name: column }) => '"' + column.replaceAll('"', '""') + '"')
+            .join(', ')
         : 'rowid';
-      const rows = db.prepare(`SELECT * FROM ${name} ORDER BY ${key}`).raw().iterate();
+      const rows = db
+        .prepare(`SELECT * FROM ${name} ORDER BY ${key}`)
+        .raw()
+        .iterate();
       let count = 0;
       for (const row of rows) {
         write(row);
@@ -410,11 +502,13 @@ async function originalDataDigest(filename: string, signal?: AbortSignal) {
   }
 }
 
-export async function restoreBrowseRoutingBackup(options: {
-  accountHome?: string;
-  signal?: AbortSignal;
-  report?(progress: object): void;
-} = {}) {
+export async function restoreBrowseRoutingBackup(
+  options: {
+    accountHome?: string;
+    signal?: AbortSignal;
+    report?(progress: object): void;
+  } = {},
+) {
   const start = performance.now();
   const home = options.accountHome ?? userInfo().homedir;
   const account = canonicalDirectory(home);
@@ -424,7 +518,8 @@ export async function restoreBrowseRoutingBackup(options: {
   privatePath(data, true);
   const check = () => {
     if (options.signal?.aborted) throw new Error('interrupted');
-    if (readBackgroundIntent(account) !== 'maintenance-hold') throw new Error('maintenance_hold_required');
+    if (readBackgroundIntent(account) !== 'maintenance-hold')
+      throw new Error('maintenance_hold_required');
   };
   check();
   const release = acquireLocks(account, data);
@@ -438,17 +533,22 @@ export async function restoreBrowseRoutingBackup(options: {
     privatePath(record);
     privatePath(backup);
     const verified = JSON.parse(readFileSync(record, 'utf8')) as Preparation;
-    if (verified.version !== 1 || await checksum(backup) !== verified.sha256)
+    if (verified.version !== 1 || (await checksum(backup)) !== verified.sha256)
       throw new Error('invalid_backup');
 
     const db = openReadOnly(filename);
     try {
-      if (!same(authority(db.readCommitted(boundary)), authority(verified.basis)))
+      if (
+        !same(authority(db.readCommitted(boundary)), authority(verified.basis))
+      )
         throw new Error('authority_changed');
     } finally {
       db.close();
     }
-    if (await originalDataDigest(filename, options.signal) !== await originalDataDigest(backup, options.signal))
+    if (
+      (await originalDataDigest(filename, options.signal)) !==
+      (await originalDataDigest(backup, options.signal))
+    )
       throw new Error('authority_changed');
 
     const { bsize, bavail } = statfsSync(data);
@@ -461,7 +561,8 @@ export async function restoreBrowseRoutingBackup(options: {
     persistPreparationBlocker(account);
     try {
       copyFileSync(backup, restored, constants.COPYFILE_EXCL);
-      if (await checksum(restored) !== verified.sha256) throw new Error('invalid_backup');
+      if ((await checksum(restored)) !== verified.sha256)
+        throw new Error('invalid_backup');
       syncPath(restored);
       const sqlite = new Sqlite(filename, { fileMustExist: true, timeout: 0 });
       try {
@@ -477,7 +578,10 @@ export async function restoreBrowseRoutingBackup(options: {
       syncPath(directory);
       renameSync(restored, filename);
       syncPath(data);
-      options.report?.({ phase: 'restored', elapsedMs: Math.round(performance.now() - start) });
+      options.report?.({
+        phase: 'restored',
+        elapsedMs: Math.round(performance.now() - start),
+      });
     } finally {
       rmSync(restored, { force: true });
     }

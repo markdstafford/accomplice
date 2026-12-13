@@ -14,7 +14,14 @@ import {
 import type { ReadDatabase } from '@accomplice/store';
 import { z } from 'zod';
 import { attentionAsks } from './schema.js';
-import { asWire, askKey, handlingFor, ref, rowState, supportFor } from './storage.js';
+import {
+  asWire,
+  askKey,
+  handlingFor,
+  ref,
+  rowState,
+  supportFor,
+} from './storage.js';
 
 const pending: ConversationAsks = {
   state: 'pending',
@@ -61,13 +68,20 @@ export function* readPreviewAsks(
   yield;
   if (!owner?.acceptedRevision) return pending;
   const ask = (id: string) =>
-    db().select().from(attentionAsks).where(and(
-      askKey(binding.viewer, id),
-      eq(attentionAsks.rowItemId, target.itemId),
-      eq(attentionAsks.rowRevision, owner.acceptedRevision!),
-    )).get();
+    db()
+      .select()
+      .from(attentionAsks)
+      .where(
+        and(
+          askKey(binding.viewer, id),
+          eq(attentionAsks.rowItemId, target.itemId),
+          eq(attentionAsks.rowRevision, owner.acceptedRevision!),
+        ),
+      )
+      .get();
 
-  const handled: Extract<ReturnType<typeof asWire>, { status: 'handled' }>[] = [];
+  const handled: Extract<ReturnType<typeof asWire>, { status: 'handled' }>[] =
+    [];
   for (const id of owner.handledIds) {
     const entry = ask(id);
     yield;
@@ -79,21 +93,34 @@ export function* readPreviewAsks(
     let valid = true;
     for (const edge of supportFor(db(), entry, handling.ordinal)) {
       if (edge.role === 'witness') {
-        const message = edge.materialRef.startsWith('source-message:') &&
+        const message =
+          edge.materialRef.startsWith('source-message:') &&
           currentConversationMessage(db(), binding, edge.materialRef.slice(15));
-        if (!message || message.deleted || message.missing || message.address !== address) {
+        if (
+          !message ||
+          message.deleted ||
+          message.missing ||
+          message.address !== address
+        ) {
           valid = false;
           break;
         }
         witness = true;
       }
       try {
-        const current = readMaterialEvidence(db(), edge.materialRef, false, true);
+        const current = readMaterialEvidence(
+          db(),
+          edge.materialRef,
+          false,
+          true,
+        );
         if (
           current.observedVersion !== edge.observedVersion ||
           current.accessEpoch !== edge.accessEpoch ||
-          (edge.visibilityEpoch !== null && edge.visibilityEpoch !== current.visibilityEpoch)
-        ) valid = false;
+          (edge.visibilityEpoch !== null &&
+            edge.visibilityEpoch !== current.visibilityEpoch)
+        )
+          valid = false;
       } catch (error) {
         if (!(error instanceof PropertyAccessError)) throw error;
         valid = false;
@@ -110,7 +137,10 @@ export function* readPreviewAsks(
     return { state: 'empty', stale: value.stale, checking: false, handled };
   const snapshot = askSnapshot.safeParse(value.value);
   if (!snapshot.success) return pending;
-  const outstanding: Extract<ReturnType<typeof asWire>, { status: 'outstanding' }>[] = [];
+  const outstanding: Extract<
+    ReturnType<typeof asWire>,
+    { status: 'outstanding' }
+  >[] = [];
   for (const id of snapshot.data.ids) {
     const entry = ask(id);
     yield;
@@ -126,6 +156,9 @@ export function* readPreviewAsks(
     value: outstanding,
     headlineAskId: snapshot.data.headlineAskId,
     handled,
-    checking: owner.pendingGeneration !== null && marker.state === 'set' && marker.value === true,
+    checking:
+      owner.pendingGeneration !== null &&
+      marker.state === 'set' &&
+      marker.value === true,
   };
 }

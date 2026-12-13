@@ -43,7 +43,8 @@ export function contentState(state: ConnectionState, view: ViewPresentation) {
     return {
       kind: 'notice',
       title: preparationTitle,
-      detail: 'Browse is unavailable until offline database preparation finishes.',
+      detail:
+        'Browse is unavailable until offline database preparation finishes.',
       action: 'background',
     } as const;
   if (

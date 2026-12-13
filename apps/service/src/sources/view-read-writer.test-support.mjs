@@ -16,8 +16,8 @@ import { writerPermit } from '../../dist/live/permit.js';
 import { attachConversationViews } from '../../dist/view-writer.js';
 
 // The same refresh job and writer permit as the service. The fixture introduces
-// permission-identical history facts to force the base's real prefix replay
-// without withdrawing any serving input.
+// permission-identical history facts to force real prefix replay without
+// withdrawing any serving input.
 let maxHoldMs = 0;
 let maxWaitMs = 0;
 let targetPosition;
@@ -89,17 +89,26 @@ db.transaction(({ db }) => {
   db.run(
     sql`CREATE TABLE fixture_rebuild_turn (position INTEGER, matched INTEGER, revision_before TEXT, revision_after TEXT, head_before INTEGER, head_after INTEGER)`,
   );
+  const stepped = db
+    .all(sql`PRAGMA table_info(conversation_replay)`)
+    .some(({ name }) => name === 'work_progress');
+  // The original replay advanced the projection between facts. The stepped
+  // replay commits private progress while the serving position stays fixed.
+  const event = stepped
+    ? sql`AFTER UPDATE OF work_progress ON conversation_replay
+      WHEN NEW.work_progress IS NOT NULL AND NEW.work_progress IS NOT OLD.work_progress`
+    : sql`AFTER UPDATE ON conversation_projection_generation
+      WHEN NEW.position > OLD.position`;
   db.run(sql`
     CREATE TRIGGER fixture_identical_during_rebuild
-    AFTER UPDATE ON conversation_projection_generation
-    WHEN NEW.position > OLD.position AND NEW.position < (SELECT MAX(sequence) FROM conversation_history)
+    ${event} AND NEW.position < (SELECT MAX(sequence) FROM conversation_history)
     BEGIN
       INSERT INTO fixture_rebuild_turn SELECT NEW.position, 0, ${revision}, '', change_log_head, 0
         FROM meta WHERE id = 1;
       UPDATE conversation_projected_rows SET born = born, explanations = explanations
         WHERE viewer = NEW.viewer AND address = (SELECT address FROM conversation_projected_rows WHERE viewer = NEW.viewer ORDER BY address LIMIT 1);
       UPDATE fixture_rebuild_turn SET matched = changes(), revision_after = ${revision},
-        head_after = (SELECT change_log_head FROM meta) WHERE position = NEW.position;
+        head_after = (SELECT change_log_head FROM meta) WHERE rowid = last_insert_rowid();
     END
   `);
 });
@@ -121,8 +130,9 @@ function trigger() {
   terminalHoldMs = undefined;
   targetPosition = undefined;
   targetPosition = db.transaction((tx) => {
-    // Each fact makes the original implementation rebuild its prefix. More
-    // than one fact ensures an observed nonterminal publication.
+    tx.db.run(sql`DELETE FROM fixture_rebuild_turn`);
+    // Multiple facts let the original implementation publish a nonterminal
+    // prefix and give the stepped implementation real rebuild work.
     for (let i = 0; i < 3; i++) {
       const n = ++serial;
       tx.db
@@ -140,22 +150,20 @@ function trigger() {
   });
   return targetPosition;
 }
-function progress(after) {
+function progress() {
   return db.read((db) => ({
     position: position(db),
-    turns: db.all(
-      sql`SELECT * FROM fixture_rebuild_turn WHERE position > ${after} ORDER BY position`,
-    ),
+    turns: db.all(sql`SELECT * FROM fixture_rebuild_turn ORDER BY rowid`),
     maxHoldMs,
     maxWaitMs,
     terminalHoldMs,
   }));
 }
-parentPort.on('message', async ({ id, op, after }) => {
+parentPort.on('message', async ({ id, op }) => {
   try {
     let result;
     if (op === 'trigger') result = trigger();
-    else if (op === 'progress') result = progress(after);
+    else if (op === 'progress') result = progress();
     else if (op === 'stop') {
       await jobs.stop();
       db.close();

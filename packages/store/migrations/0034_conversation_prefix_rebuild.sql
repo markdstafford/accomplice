@@ -1,0 +1,1 @@
+ALTER TABLE `conversation_replay` ADD `work_progress` text;

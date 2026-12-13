@@ -138,9 +138,13 @@ test('the migration preserves existing occurrence order even when IDs sort diffe
     cpSync(original, folder, { recursive: true });
     const journal = join(folder, 'meta/_journal.json');
     const history = JSON.parse(readFileSync(journal, 'utf8')) as {
-      entries: unknown[];
+      entries: { tag: string }[];
     };
-    history.entries.pop();
+    const fenceIndex = history.entries.findIndex(
+      ({ tag }) => tag === '0033_view_read_fence',
+    );
+    expect(fenceIndex).toBeGreaterThan(0);
+    history.entries = history.entries.slice(0, fenceIndex);
     writeFileSync(journal, JSON.stringify(history));
     writer.migrate(folder);
     writer.transaction(({ db }) => {

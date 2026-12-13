@@ -1,0 +1,105 @@
+diff --git a/apps/service/src/conversation-asks.int.test.ts b/apps/service/src/conversation-asks.int.test.ts
+index 37a1e2d..b1d63a1 100644
+--- a/apps/service/src/conversation-asks.int.test.ts
++++ b/apps/service/src/conversation-asks.int.test.ts
+@@ -35,6 +35,7 @@ import {
+   Conversations,
+   componentOf,
+   currentConversationBinding,
++  currentConversationMessages,
+   currentConversationPlace,
+   registerConversationTuning,
+   rowMaterial,
+@@ -2640,6 +2641,92 @@ test('a private join cannot widen choices, replay or last open when access is lo
+   });
+ });
+
++test('diagnostic: settled Browse splits two public rows after their only private join proof is revoked', async () => {
++  const w = fixture(':memory:', undefined, false, true, true);
++  const viewId = viewIds[2]!;
++  const providers = new LiveProviders([attentionLive]);
++  const observe = () =>
++    w.db.read((db) => {
++      const scope = providers.read(db, () => {});
++      const directory = routes.listViews.responses[200].schema.parse(
++        providers.directory(db, () => {}),
++      );
++      return {
++        ready: providers.isReady(db, new Set([viewId])),
++        count: directory.views.find(({ key }) => key === 'all')?.counts.total,
++        rows: scope
++          .snapshot(viewId)
++          .map(({ itemRef }) => itemRef.id)
++          .sort(),
++      };
++    });
++
++  w.place('A');
++  w.place('B');
++  w.place('PRIVATE', true);
++  const a = w.post('A', 1_000, 'Public A');
++  const b = w.post('B', 2_000, 'Public B');
++  const witness = w.post('PRIVATE', 3_000, 'Private bridge');
++  const original = [w.address(a), w.address(b)].map(rowItemId).sort();
++  expect(new Set(original).size).toBe(2);
++  w.joinWith(a, b, witness);
++  const merged = w.address(a);
++  expect(w.address(b)).toBe(merged);
++  expect(w.address(witness)).toBe(merged);
++  await timers();
++  expect(observe()).toEqual({
++    ready: true,
++    count: 1,
++    rows: [rowItemId(merged)],
++  });
++
++  w.db.transaction((tx) =>
++    tx.db
++      .insert(slackHistoryRuns)
++      .values({
++        id: 'prefix-rebuild-probe',
++        sourceId,
++        from: 0,
++        to: 10,
++        depth: 30,
++        phase: 'history',
++        window: 0,
++        windowTo: 10,
++        discoveryComplete: true,
++      })
++      .run(),
++  );
++  w.access('PRIVATE', false, 2);
++  expect(w.db.read((db) => providers.isReady(db, new Set([viewId])))).toBe(
++    false,
++  );
++  await timers();
++  // Observe both Browse read paths before foreground replay can alter the database.
++  const browse = observe();
++  const permittedIds = w.db.read((db) =>
++    currentConversationMessages(
++      db,
++      currentConversationBinding(db)!,
++      merged,
++    ).map(({ id }) => id),
++  );
++  expect(
++    w.db.read((db) =>
++      db.get<{ state: string; blocked_reason: string }>(sql`
++    SELECT state, blocked_reason FROM jobs
++    WHERE type = 'conversations.refresh' AND state = 'blocked'
++  `),
++    ),
++  ).toEqual({
++    state: 'blocked',
++    blocked_reason: 'conversations-history-import',
++  });
++  expect(permittedIds).not.toContain(witness);
++  expect(permittedIds).toEqual([a, b]);
++  expect([w.address(a), w.address(b)].map(rowItemId).sort()).toEqual(original);
++  expect(browse).toEqual({ ready: true, count: 2, rows: original });
++});
++
+ test('undo after a split returns every affected part, or none when a later replacement wins one', async () => {
+   const w = fixture(':memory:', undefined, false, true);
+   w.place('LEFT');

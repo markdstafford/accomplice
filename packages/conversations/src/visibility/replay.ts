@@ -1,6 +1,12 @@
 import { createHash } from 'node:crypto';
-import { and, desc, eq, gt, isNull, lte } from 'drizzle-orm';
-import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
+import { and, desc, eq, gt, isNotNull, lte, sql } from 'drizzle-orm';
+import {
+  readLogHead,
+  type DatabaseTransaction,
+  type ReadDatabase,
+} from '@accomplice/store';
+import type { JobContext } from '@accomplice/jobs';
+import { setImmediate } from 'node:timers/promises';
 import { readSlackSource, sourcePlaceAccess } from '@accomplice/sources';
 import {
   Components,
@@ -18,11 +24,8 @@ import {
   conversationAddressMembers,
   conversationAddresses,
   conversationHistory,
-  conversationHistoryMembers,
   conversationReplay,
   conversationProjectionGeneration,
-  conversationProjectedRows,
-  conversationProjectedMembers,
 } from '../schema/conversations.js';
 import {
   grouped,
@@ -41,7 +44,24 @@ import type {
   VisibleFact,
 } from './facts.js';
 
-interface Facts {
+import {
+  applyProjectionBatches,
+  cacheProjection,
+  growthSince,
+  observe,
+  prepareProjectionBatches,
+  projectionCache,
+  projectionDiff,
+  writeGeneration,
+  type ProjectionChanges,
+} from './projection.js';
+export type {
+  ProjectionChanges,
+  VisibleGrowth,
+  VisibleRowTransfer,
+} from './projection.js';
+
+export interface Facts {
   messages: Map<string, MessageFact>;
   proofs: Map<string, SupportFact>;
   byPlace: Map<string, Set<string>>;
@@ -359,6 +379,28 @@ class RowIndex {
   }
 }
 
+function replayOperation(
+  current: Facts,
+  rows: RowIndex,
+  op: Operation,
+  authority: Facts,
+  viewer: string,
+  readable: (fact: VisibleFact) => boolean,
+) {
+  if (
+    !op.delta.facts &&
+    !op.delta.tuning &&
+    !op.delta.opened &&
+    !op.delta.modelCuts &&
+    !op.delta.withdrawnCuts &&
+    !op.delta.closed
+  )
+    return;
+  const affected = affectedPlaces(current, op.delta);
+  apply(current, op.delta, viewer);
+  rows.update(current, authority, op, viewer, readable, affected);
+}
+
 function replay(
   history: Operation[],
   authority: Facts,
@@ -367,20 +409,8 @@ function replay(
 ): RowIndex {
   const current = empty();
   const rows = new RowIndex([], current);
-  for (const op of history) {
-    if (
-      !op.delta.facts &&
-      !op.delta.tuning &&
-      !op.delta.opened &&
-      !op.delta.modelCuts &&
-      !op.delta.withdrawnCuts &&
-      !op.delta.closed
-    )
-      continue;
-    const affected = affectedPlaces(current, op.delta);
-    apply(current, op.delta, viewer);
-    rows.update(current, authority, op, viewer, readable, affected);
-  }
+  for (const op of history)
+    replayOperation(current, rows, op, authority, viewer, readable);
   return rows;
 }
 
@@ -426,266 +456,6 @@ function freeze(
       .run();
 }
 
-function projectionCache(db: ReadDatabase, viewer: string): Row[] {
-  const members = grouped(
-    db
-      .select()
-      .from(conversationProjectedMembers)
-      .where(eq(conversationProjectedMembers.viewer, viewer))
-      .orderBy(conversationProjectedMembers.ordinal)
-      .all(),
-    (m) => m.address,
-  );
-  return db
-    .select()
-    .from(conversationProjectedRows)
-    .where(eq(conversationProjectedRows.viewer, viewer))
-    .all()
-    .map(({ address: id, born, explanations }) => ({
-      mergeOrigins: Object.fromEntries(
-        members
-          .get(id)!
-          .flatMap((m) =>
-            m.mergeOrigin ? [[m.messageId, m.mergeOrigin]] : [],
-          ),
-      ),
-      id,
-      born,
-      explanations,
-      members: members.get(id)!.map((m) => m.messageId),
-    }));
-}
-
-export interface VisibleRowTransfer {
-  messageId: string;
-  from: string;
-  to: string;
-  mergeOrigin?: string;
-  fullRetirement?: boolean;
-}
-
-export interface VisibleGrowth {
-  address: string;
-  messageId: string;
-  parents: readonly string[];
-}
-
-function growthSince(
-  db: ReadDatabase,
-  position: number,
-  state: Facts,
-  before: Row[],
-  after: Row[],
-): VisibleGrowth[] {
-  if (!before.length) return [];
-  const newIds = new Set(
-    db
-      .select({ id: conversationHistoryMembers.messageId })
-      .from(conversationHistoryMembers)
-      .where(
-        and(
-          gt(conversationHistoryMembers.sequence, position),
-          isNull(conversationHistoryMembers.beforeConversation),
-        ),
-      )
-      .all()
-      .map(({ id }) => id),
-  );
-  if (!newIds.size) return [];
-  const prior = new Map(
-    before.flatMap((row) => row.members.map((id) => [id, row.id] as const)),
-  );
-  const owner = new Map(
-    after.flatMap((row) => row.members.map((id) => [id, row.id] as const)),
-  );
-  const places = new Set(
-    [...newIds].flatMap((id) => {
-      const fact = state.messages.get(id);
-      return fact && owner.has(id) ? [placeKey(fact)] : [];
-    }),
-  );
-  const results: VisibleGrowth[] = [];
-  for (const place of places) {
-    const tuning = state.neighborhoods.get(place);
-    if (!tuning) continue;
-    const visible = [...(state.byPlace.get(place) ?? [])].flatMap((id) => {
-      const fact = state.messages.get(id);
-      return owner.has(id) && fact?.deletion === 'none' ? [fact] : [];
-    });
-    for (const unit of partition(visible, tuning)) {
-      const cohorts = grouped(unit.members, ({ id }) => owner.get(id)!);
-      for (const [address, messages] of cohorts) {
-        const parents = messages
-          .filter(({ id }) => prior.has(id) && !newIds.has(id))
-          .map(({ id }) => id);
-        if (
-          !parents.length ||
-          new Set(parents.map((id) => prior.get(id))).size !== 1
-        )
-          continue;
-        for (const { id } of messages)
-          if (newIds.has(id) && !prior.has(id))
-            results.push({ address, messageId: id, parents });
-      }
-    }
-  }
-  return results;
-}
-
-export type ProjectionChanges = (
-  changed: readonly Row[],
-  retired: readonly Row[],
-  imported: readonly string[],
-  reshaped: ReadonlySet<string>,
-  transfers: readonly VisibleRowTransfer[],
-  growth: readonly VisibleGrowth[],
-) => void;
-
-function cacheProjection(
-  tx: DatabaseTransaction,
-  viewer: string,
-  position: number,
-  permission: string,
-  rows: Row[],
-  onChange?: ProjectionChanges,
-  imported: readonly string[] = [],
-  growthBasis?: { position: number; state: Facts },
-): void {
-  const db = tx.db;
-  // Keep independent lineages in place, even when another lineage is dirty.
-  const existing = new Map(
-    projectionCache(db, viewer).map((row) => [row.id, row]),
-  );
-  const growth = growthBasis
-    ? growthSince(
-        db,
-        growthBasis.position,
-        growthBasis.state,
-        [...existing.values()],
-        rows,
-      )
-    : [];
-  const changed = rows.filter((row) => {
-    const before = existing.get(row.id);
-    if (!before) return true;
-    if (
-      before.born !== row.born ||
-      JSON.stringify([before.members, before.explanations]) !==
-        JSON.stringify([row.members, row.explanations])
-    )
-      return true;
-    // Origin metadata can be hydrated on upgrade without a cohort change.
-    for (const messageId of row.members) {
-      const origin = row.mergeOrigins?.[messageId] ?? null;
-      if (origin !== (before.mergeOrigins?.[messageId] ?? null))
-        db.update(conversationProjectedMembers)
-          .set({ mergeOrigin: origin })
-          .where(
-            and(
-              eq(conversationProjectedMembers.viewer, viewer),
-              eq(conversationProjectedMembers.messageId, messageId),
-            ),
-          )
-          .run();
-    }
-    existing.delete(row.id);
-    return false;
-  });
-  for (const { id } of existing.values()) {
-    db.delete(conversationProjectedMembers)
-      .where(
-        and(
-          eq(conversationProjectedMembers.viewer, viewer),
-          eq(conversationProjectedMembers.address, id),
-        ),
-      )
-      .run();
-    db.delete(conversationProjectedRows)
-      .where(
-        and(
-          eq(conversationProjectedRows.viewer, viewer),
-          eq(conversationProjectedRows.address, id),
-        ),
-      )
-      .run();
-  }
-  for (const row of changed) {
-    db.insert(conversationProjectedRows)
-      .values({
-        viewer,
-        address: row.id,
-        born: row.born,
-        explanations: row.explanations,
-      })
-      .run();
-    for (const [ordinal, messageId] of row.members.entries())
-      db.insert(conversationProjectedMembers)
-        .values({
-          viewer,
-          messageId,
-          address: row.id,
-          ordinal,
-          mergeOrigin: row.mergeOrigins?.[messageId] ?? null,
-        })
-        .run();
-  }
-  const active = new Set(changed.map((row) => row.id));
-  // A visible move between projected cohorts is a topology change, not
-  // an append or a permission-only removal. Include any surviving row.
-  const oldOwner = new Map<string, string>();
-  for (const row of existing.values())
-    for (const id of row.members) oldOwner.set(id, row.id);
-  const reshaped = new Set<string>();
-  const transfers: VisibleRowTransfer[] = [];
-  for (const row of changed)
-    for (const id of row.members) {
-      const old = oldOwner.get(id);
-      if (old !== undefined && old !== row.id) {
-        reshaped.add(row.id);
-        const mergeOrigin = row.mergeOrigins?.[id];
-        const was = existing.get(old)?.mergeOrigins?.[id];
-        transfers.push({
-          messageId: id,
-          from: old,
-          to: row.id,
-          ...(mergeOrigin && mergeOrigin !== was ? { mergeOrigin } : {}),
-        });
-        if (active.has(old)) reshaped.add(old);
-      }
-    }
-  const byOrigin = new Map<string, VisibleRowTransfer[]>();
-  for (const transfer of transfers) {
-    const list = byOrigin.get(transfer.from) ?? [];
-    list.push(transfer);
-    byOrigin.set(transfer.from, list);
-  }
-  for (const [from, group] of byOrigin) {
-    if (
-      !active.has(from) &&
-      group.length === existing.get(from)?.members.length &&
-      group.every((transfer) => transfer.to === group[0]!.to)
-    ) {
-      for (const transfer of group) transfer.fullRetirement = true;
-    }
-  }
-  onChange?.(
-    changed,
-    [...existing.values()].filter((row) => !active.has(row.id)),
-    imported,
-    reshaped,
-    transfers,
-    growth,
-  );
-  const generation = { viewer, position, permission };
-  db.insert(conversationProjectionGeneration)
-    .values(generation)
-    .onConflictDoUpdate({
-      target: conversationProjectionGeneration.viewer,
-      set: generation,
-    })
-    .run();
-}
-
 function currentSupport(db: ReadDatabase, fact: SupportFact) {
   if (fact.ref.startsWith('source-evidence:') && !fact.metadata) return true;
   try {
@@ -719,53 +489,143 @@ export function projectionLedgerHead(db: ReadDatabase): number {
   );
 }
 
-export function project(
-  tx: DatabaseTransaction,
-  viewer: string,
-  onChange?: ProjectionChanges,
-  pageSize?: number,
-): Row[] {
-  const db = tx.db;
-  // Cache hits are fenced by the ledger and current stored permissions.
-  // A connector hold or expired heartbeat does not change the row cohort.
-  let head = projectionLedgerHead(db);
+function storedAccess(db: ReadDatabase, viewer: string) {
   const source = readSlackSource(db);
   const connected =
     source?.status === 'connected' && !source.health.accessIssue;
+  const places = connected
+    ? db
+        .select({
+          sourceId: sourcePlaceAccess.sourceId,
+          placeId: sourcePlaceAccess.place,
+          visible: sourcePlaceAccess.visible,
+          epoch: sourcePlaceAccess.epoch,
+        })
+        .from(sourcePlaceAccess)
+        .where(
+          and(
+            eq(sourcePlaceAccess.sourceId, source.id),
+            eq(sourcePlaceAccess.viewer, viewer),
+          ),
+        )
+        .orderBy(sourcePlaceAccess.place)
+        .all()
+    : [];
   const access = new Map(
-    connected
-      ? db
-          .select({
-            sourceId: sourcePlaceAccess.sourceId,
-            placeId: sourcePlaceAccess.place,
-            visible: sourcePlaceAccess.visible,
-          })
-          .from(sourcePlaceAccess)
-          .where(
-            and(
-              eq(sourcePlaceAccess.sourceId, source.id),
-              eq(sourcePlaceAccess.viewer, viewer),
-            ),
-          )
-          .orderBy(sourcePlaceAccess.place)
-          .all()
-          .map((place) => [placeKey(place), place.visible])
-      : [],
+    places.map((place) => [placeKey(place), place.visible]),
   );
-  const permission = createHash('sha256')
-    .update(
-      JSON.stringify([
-        'stored-permissions-merge-origins-v1',
-        connected,
-        ...access,
-      ]),
-    )
-    .digest('hex');
-  const generation = db
-    .select()
-    .from(conversationProjectionGeneration)
-    .where(eq(conversationProjectionGeneration.viewer, viewer))
-    .get();
+  const permission = digest([
+    'stored-permissions-merge-origins-v1',
+    connected,
+    ...access,
+  ]);
+  return {
+    access,
+    permission,
+    sourceId: connected ? source.id : undefined,
+    bindingFence: () =>
+      digest(
+        connected
+          ? [
+              source.id,
+              source.createdAt,
+              source.identity.workspaceId,
+              source.identity.slackUserId,
+              places.map(({ epoch }) => epoch),
+              permission,
+            ]
+          : [false],
+      ),
+  };
+}
+
+const digest = (value: unknown) =>
+  createHash('sha256').update(JSON.stringify(value)).digest('hex');
+
+function currentReader(
+  access: ReturnType<typeof storedAccess>,
+  supported: (fact: SupportFact) => boolean,
+) {
+  return (fact: VisibleFact) =>
+    (!('ref' in fact) || !fact.ref.startsWith('source-message:')) &&
+    fact.sourceId === access.sourceId &&
+    fact.deletion !== 'inferred' &&
+    (fact.placeId === null ||
+      access.access.get(
+        placeKey({ sourceId: fact.sourceId, placeId: fact.placeId }),
+      ) === true) &&
+    (!('ref' in fact) || supported(fact));
+}
+
+export type Retirement = { sequence: number; row: Row };
+type CommittedBasis = {
+  viewer: string;
+  position: number;
+  basis: ReplayBasis;
+  rows: HistoricalRows;
+};
+type HistoricalRows = NonNullable<
+  (typeof conversationReplay.$inferSelect)['rows']
+>;
+type Generation = Omit<
+  typeof conversationProjectionGeneration.$inferSelect,
+  'viewer'
+>;
+type RebuildInput = {
+  viewer: string;
+  base: number;
+  generation: Generation | null;
+  target: number;
+  observedHead: number;
+  binding: string;
+};
+type RebuildStart = {
+  kind: 'rebuild';
+  input: RebuildInput;
+  basis?: ReplayBasis;
+  rows: Row[];
+  hydrateRows: boolean;
+};
+type ProjectionPlan =
+  | { kind: 'cached'; rows: Row[] }
+  | {
+      kind: 'publish';
+      next: CommittedBasis | undefined;
+      retirements: Retirement[];
+      rows: Row[];
+      serving?: {
+        head: number;
+        permission: string;
+        previous: number;
+        suffix: Operation[];
+        state: Facts;
+      };
+    };
+
+function readGeneration(db: ReadDatabase, viewer: string): Generation | null {
+  return (
+    db
+      .select({
+        position: conversationProjectionGeneration.position,
+        permission: conversationProjectionGeneration.permission,
+      })
+      .from(conversationProjectionGeneration)
+      .where(eq(conversationProjectionGeneration.viewer, viewer))
+      .get() ?? null
+  );
+}
+
+export function prepareProject(
+  db: ReadDatabase,
+  viewer: string,
+  pageSize?: number,
+  stepped = false,
+): ProjectionPlan | RebuildStart {
+  const observedHead = projectionLedgerHead(db);
+  let head = observedHead;
+  const access = storedAccess(db, viewer);
+  const { permission, sourceId } = access;
+  const generation = readGeneration(db, viewer);
   const checkpointKey = eq(conversationReplay.viewer, viewer);
   const position =
     db
@@ -773,16 +633,16 @@ export function project(
       .from(conversationReplay)
       .where(checkpointKey)
       .get()?.position ?? 0;
-  if (position === head && !connected) return [];
+  if (position === head && !sourceId) return { kind: 'cached', rows: [] };
   if (
     position === head &&
     generation?.position === head &&
     generation.permission === permission
   )
-    return projectionCache(db, viewer);
+    return { kind: 'cached', rows: projectionCache(db, viewer) };
 
   const checkpoint = db
-    .select()
+    .select({ basis: conversationReplay.basis, rows: conversationReplay.rows })
     .from(conversationReplay)
     .where(checkpointKey)
     .get();
@@ -811,14 +671,43 @@ export function project(
       ? suffixQuery.all()
       : suffixQuery.limit(pageSize).all();
   if (pageSize !== undefined) head = suffix.at(-1)?.sequence ?? position;
+  const projectedAtCheckpoint =
+    checkpoint?.rows.map((row) => ({ ...row, explanations: [] })) ?? [];
+  const needsServingPrefix =
+    generation?.permission !== permission ||
+    generation.position !== position ||
+    !checkpoint?.basis;
+  const rebuild = (): RebuildStart => ({
+    kind: 'rebuild',
+    input: {
+      viewer,
+      base: position,
+      generation,
+      target: head,
+      observedHead,
+      binding: access.bindingFence(),
+    },
+    ...(checkpoint?.basis && { basis: checkpoint.basis }),
+    rows: projectedAtCheckpoint,
+    hydrateRows: legacyBasis || legacyOrigins,
+  });
+  if (
+    stepped &&
+    position > 0 &&
+    (!checkpoint?.basis ||
+      legacyBasis ||
+      legacyOrigins ||
+      (sourceId && needsServingPrefix))
+  )
+    return rebuild();
+
   const state = restore(checkpoint?.basis);
   if (!checkpoint?.basis) {
     // One-time hydration of a checkpoint written before the basis was stored.
     for (const operation of readPrefix()) apply(state, operation.delta, viewer);
   }
   const admitted = (fact: VisibleFact) => readAt(state, fact);
-  const projectedAtCheckpoint =
-    checkpoint?.rows.map((row) => ({ ...row, explanations: [] })) ?? [];
+  const retirements: Retirement[] = [];
   let projected =
     legacyBasis || legacyOrigins
       ? replay(readPrefix(), state, viewer, admitted)
@@ -840,6 +729,8 @@ export function project(
     const { delta } = operation;
     const accessTransition = delta.access?.some((row) => row.viewer === viewer);
     const eligibilityTransition = changesPastEligibility(state, delta);
+    if (stepped && position > 0 && (accessTransition || eligibilityTransition))
+      return rebuild();
     const affected = affectedPlaces(state, delta);
     apply(state, delta, viewer);
     if (!accessTransition && !eligibilityTransition && !affected.size) continue;
@@ -860,44 +751,25 @@ export function project(
     }
     const active = new Set(transition.after.map((row) => row.id));
     for (const row of transition.before)
-      if (!active.has(row.id)) freeze(tx, viewer, operation.sequence, row);
+      if (!active.has(row.id))
+        retirements.push({ sequence: operation.sequence, row });
   }
-  if (!checkpoint?.basis || legacyBasis || legacyOrigins || position !== head) {
-    const rows = projected.all().map(({ id, born, members, mergeOrigins }) => ({
-      id,
-      born,
-      members,
-      mergeOrigins: mergeOrigins ?? {},
-    }));
-    const basis = storeBasis(state);
-    const next = { viewer, position: head, rows, basis };
-    db.insert(conversationReplay)
-      .values(next)
-      .onConflictDoUpdate({
-        target: conversationReplay.viewer,
-        set: next,
-      })
-      .run();
-  }
+  const next =
+    !checkpoint?.basis || legacyBasis || legacyOrigins || position !== head
+      ? {
+          viewer,
+          position: head,
+          rows: historicalRows(projected),
+          basis: storeBasis(state),
+        }
+      : undefined;
   // Preserve the last cohort across a binding loss; it is never readable
   // until permissions are restored and the projection is reconciled.
-  if (!connected) return [];
+  if (!sourceId) return { kind: 'publish', next, retirements, rows: [] };
 
-  // Current permissions are read independently of the historical replay.
-  const readable = (fact: VisibleFact) =>
-    (!('ref' in fact) || !fact.ref.startsWith('source-message:')) &&
-    connected &&
-    (!('ref' in fact) || currentSupport(db, fact)) &&
-    fact.sourceId === source.id &&
-    fact.deletion !== 'inferred' &&
-    (fact.placeId === null ||
-      access.get(
-        placeKey({ sourceId: fact.sourceId, placeId: fact.placeId }),
-      ) === true);
-  const rows =
-    (generation?.permission === permission &&
-    generation.position === position &&
-    checkpoint?.basis
+  const readable = currentReader(access, (fact) => currentSupport(db, fact));
+  const advanced =
+    !needsServingPrefix && checkpoint?.basis
       ? advanceProjection(
           suffix,
           restore(checkpoint.basis),
@@ -906,25 +778,609 @@ export function project(
           viewer,
           readable,
         )
-      : undefined) ??
-    replay(through(suffix.length), state, viewer, readable).all();
-  cacheProjection(
-    tx,
-    viewer,
-    head,
-    permission,
+      : undefined;
+  if (!advanced && stepped && position > 0) return rebuild();
+  const rows =
+    advanced ?? replay(through(suffix.length), state, viewer, readable).all();
+  return {
+    kind: 'publish',
+    next,
+    retirements,
     rows,
-    onChange,
-    onChange
-      ? suffix.flatMap(({ kind, delta }) =>
-          kind !== 'placement' && delta.imported
-            ? (delta.facts ?? []).map(({ id }) => id)
-            : [],
-        )
+    serving: {
+      head,
+      permission,
+      previous: generation?.position ?? 0,
+      suffix,
+      state,
+    },
+  };
+}
+
+function historicalRows(rows: RowIndex): HistoricalRows {
+  return rows.all().map(({ id, born, members, mergeOrigins }) => ({
+    id,
+    born,
+    members,
+    mergeOrigins: mergeOrigins ?? {},
+  }));
+}
+
+function writeBasis(
+  tx: DatabaseTransaction,
+  next: CommittedBasis,
+  encoded?: { rows: string; basis: string },
+) {
+  if (encoded) {
+    tx.db.run(sql`
+      INSERT INTO conversation_replay (viewer, position, rows, basis, work_progress)
+      VALUES (${next.viewer}, ${next.position}, ${encoded.rows}, ${encoded.basis}, NULL)
+      ON CONFLICT (viewer) DO UPDATE SET position = excluded.position,
+        rows = excluded.rows, basis = excluded.basis, work_progress = NULL
+    `);
+  } else {
+    const row = { ...next, workProgress: null };
+    tx.db
+      .insert(conversationReplay)
+      .values(row)
+      .onConflictDoUpdate({
+        target: conversationReplay.viewer,
+        set: row,
+      })
+      .run();
+  }
+}
+
+function importedIds(suffix: Operation[]): string[] {
+  return suffix.flatMap(({ kind, delta }) =>
+    kind !== 'placement' && delta.imported
+      ? (delta.facts ?? []).map(({ id }) => id)
       : [],
-    onChange ? { position: generation?.position ?? 0, state } : undefined,
   );
-  return rows;
+}
+
+export function publishProject(
+  tx: DatabaseTransaction,
+  viewer: string,
+  plan: ProjectionPlan,
+  onChange?: ProjectionChanges,
+): Row[] {
+  if (plan.kind === 'cached') return plan.rows;
+  for (const { sequence, row } of plan.retirements)
+    freeze(tx, viewer, sequence, row);
+  if (plan.next) writeBasis(tx, plan.next);
+  if (plan.serving) {
+    if (!plan.next) clearRebuild(tx, viewer);
+    const { head, permission, suffix, previous, state } = plan.serving;
+    cacheProjection(
+      tx,
+      viewer,
+      head,
+      permission,
+      plan.rows,
+      onChange,
+      onChange ? importedIds(suffix) : [],
+      onChange ? { position: previous, state } : undefined,
+    );
+  }
+  return plan.rows;
+}
+
+export function project(
+  tx: DatabaseTransaction,
+  viewer: string,
+  onChange?: ProjectionChanges,
+  pageSize?: number,
+): Row[] {
+  const plan = prepareProject(tx.db, viewer, pageSize);
+  if (plan.kind === 'rebuild') throw new Error('Unexpected foreground rebuild');
+  return publishProject(tx, viewer, plan, onChange);
+}
+
+// Bound both the history read and the checkpoint interval. The separate
+// foreground/suffix page and its CPU check are unchanged.
+const rebuildPageSize = 32;
+const slicesPerStep = 8;
+const sliceCpuUs = 20_000;
+
+type Phase =
+  'basis' | 'hydrate' | 'timeline' | 'transition' | 'serving' | 'publish';
+type Scan = { cursor: number; basis: ReplayBasis; rows: Row[] };
+type RebuildWork = RebuildInput & {
+  version: 1;
+  phase: Phase;
+  ordinal: number;
+  cursor: number;
+  hydrateRows: boolean;
+  history: ReplayBasis;
+  rows: Row[];
+  retirements: Retirement[];
+  imported: string[];
+  scan?: Scan;
+  support?: string;
+};
+
+export type RebuildWrite = {
+  phase: 'handoff' | Phase;
+  ordinal: number;
+  cursor: number;
+  target: number;
+  nextPhase: Phase | null;
+  nextCursor: number | null;
+};
+
+const keyFor = (viewer: string) => eq(conversationReplay.viewer, viewer);
+const emptyScan = (): Scan => ({
+  cursor: 0,
+  basis: storeBasis(empty()),
+  rows: [],
+});
+const workCursor = (work: RebuildWork) => work.scan?.cursor ?? work.cursor;
+
+export function readRebuild(db: ReadDatabase, viewer: string) {
+  const value = db
+    .select({ progress: conversationReplay.workProgress })
+    .from(conversationReplay)
+    .where(keyFor(viewer))
+    .get()?.progress;
+  if (!value) return undefined;
+  try {
+    const work = JSON.parse(value) as RebuildWork | null;
+    if (work?.version === 1 && work.viewer === viewer) return work;
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+  }
+  return undefined;
+}
+
+export function hasRebuild(db: ReadDatabase, viewer: string) {
+  return !!db
+    .select({ viewer: conversationReplay.viewer })
+    .from(conversationReplay)
+    .where(and(keyFor(viewer), isNotNull(conversationReplay.workProgress)))
+    .get();
+}
+
+export function clearRebuild(tx: DatabaseTransaction, viewer?: string) {
+  tx.db
+    .update(conversationReplay)
+    .set({ workProgress: null })
+    .where(
+      and(
+        viewer === undefined ? undefined : keyFor(viewer),
+        isNotNull(conversationReplay.workProgress),
+      ),
+    )
+    .run();
+}
+
+function writeRebuild(
+  tx: DatabaseTransaction,
+  viewer: string,
+  encoded: string,
+) {
+  // Exceptional replay always starts from a nonempty committed prefix.
+  tx.db
+    .update(conversationReplay)
+    .set({ workProgress: encoded })
+    .where(keyFor(viewer))
+    .run();
+}
+
+function sameBase(db: ReadDatabase, input: RebuildInput) {
+  const generation = readGeneration(db, input.viewer);
+  return (
+    generation?.position === input.generation?.position &&
+    generation?.permission === input.generation?.permission &&
+    db
+      .select({ position: conversationReplay.position })
+      .from(conversationReplay)
+      .where(keyFor(input.viewer))
+      .get()?.position === input.base
+  );
+}
+
+function matchesRebuild(db: ReadDatabase, input: RebuildInput) {
+  return (
+    sameBase(db, input) &&
+    storedAccess(db, input.viewer).bindingFence() === input.binding
+  );
+}
+
+export function rebuildHandoff(start: RebuildStart) {
+  const phase = !start.basis
+    ? 'basis'
+    : start.hydrateRows
+      ? 'hydrate'
+      : 'timeline';
+  const work: RebuildWork = {
+    ...start.input,
+    version: 1,
+    ordinal: 1,
+    phase,
+    cursor: start.basis ? start.input.base : 0,
+    hydrateRows: start.hydrateRows,
+    history: start.basis ?? storeBasis(empty()),
+    rows: start.rows,
+    retirements: [],
+    imported: [],
+    ...(phase === 'hydrate' && { scan: emptyScan() }),
+  };
+  return checkpointStep('handoff', 0, start.input.base, work);
+}
+
+type Step = {
+  tag: RebuildWrite;
+  commit(
+    tx: DatabaseTransaction,
+    onChange?: ProjectionChanges,
+  ): 'continue' | 'published';
+};
+
+function checkpointStep(
+  phase: RebuildWrite['phase'],
+  ordinal: number,
+  cursor: number,
+  work: RebuildWork,
+  logHead?: number,
+): Step {
+  const encoded = JSON.stringify(work);
+  return {
+    tag: {
+      phase,
+      ordinal,
+      cursor,
+      target: work.target,
+      nextPhase: work.phase,
+      nextCursor: workCursor(work),
+    },
+    commit(tx) {
+      if (!matchesRebuild(tx.db, work)) {
+        // A foreground publication or binding change can already have erased it.
+        clearRebuild(tx, work.viewer);
+      } else if (
+        logHead === undefined ||
+        (hasRebuild(tx.db, work.viewer) && readLogHead(tx.db).head === logHead)
+      )
+        writeRebuild(tx, work.viewer, encoded);
+      return 'continue';
+    },
+  };
+}
+
+function discardStep(work: RebuildWork): Step {
+  return {
+    tag: {
+      phase: work.phase,
+      ordinal: work.ordinal,
+      cursor: workCursor(work),
+      target: work.target,
+      nextPhase: null,
+      nextCursor: null,
+    },
+    commit(tx) {
+      clearRebuild(tx, work.viewer);
+      return 'continue';
+    },
+  };
+}
+
+function historyPage(db: ReadDatabase, after: number, through: number) {
+  return db
+    .select()
+    .from(conversationHistory)
+    .where(
+      and(
+        gt(conversationHistory.sequence, after),
+        lte(conversationHistory.sequence, through),
+      ),
+    )
+    .orderBy(conversationHistory.sequence)
+    .limit(rebuildPageSize)
+    .all();
+}
+
+function recordRetirements(
+  work: RebuildWork,
+  sequence: number,
+  before: Row[],
+  after: Row[],
+) {
+  const active = new Set(after.map(({ id }) => id));
+  for (const row of before)
+    if (!active.has(row.id)) work.retirements.push({ sequence, row });
+}
+
+function servingInputs(db: ReadDatabase, work: RebuildWork, authority: Facts) {
+  const access = storedAccess(db, work.viewer);
+  const permitted = new Set<string>();
+  const evidence: unknown[] = [];
+  for (const ref of authority.proofRefs) {
+    const fact = authority.proofs.get(ref);
+    if (!fact || ref.startsWith('source-message:')) continue;
+    if (ref.startsWith('source-evidence:') && !fact.metadata) {
+      permitted.add(ref);
+      continue; // CommonRecords records these changes in the ledger.
+    }
+    try {
+      const actual = readMaterialEvidence(db, ref, false, true);
+      if (actual.observedVersion === fact.version) permitted.add(ref);
+      evidence.push(actual);
+    } catch (error) {
+      if (!(error instanceof PropertyAccessError)) throw error;
+      evidence.push(ref);
+    }
+  }
+  return {
+    permission: access.permission,
+    support: digest(evidence),
+    readable: currentReader(access, (fact) => permitted.has(fact.ref)),
+  };
+}
+
+/** Prepare one bounded reservation of work without a SQLite write transaction.
+ * Only the replay position of the active scan moves between pages. In
+ * particular, a historical transition's before-cohort is kept until the
+ * complete replay under that transition's authority can supply its after-state. */
+export async function prepareRebuildStep(
+  ctx: JobContext,
+  work: RebuildWork,
+  ownsAttempt: (db: ReadDatabase) => boolean,
+  observeChanges: boolean,
+): Promise<Step | undefined> {
+  const phase = work.phase;
+  const ordinal = work.ordinal;
+  const cursor = workCursor(work);
+  const yieldSlice = async () => {
+    ctx.signal.throwIfAborted();
+    await setImmediate(undefined, { signal: ctx.signal });
+    ctx.signal.throwIfAborted();
+    return ctx.read(ownsAttempt);
+  };
+  if (!(await yieldSlice())) return;
+  if (!ctx.read((db) => matchesRebuild(db, work))) return discardStep(work);
+  const state = restore(work.history);
+  const currentPhase = phase === 'serving' || phase === 'publish';
+  // Later topology-only writes can be handled by the next refresh page.
+  // Changes to proof eligibility cannot publish behind a pinned result.
+  if (currentPhase) {
+    const head = ctx.read(projectionLedgerHead);
+    while (work.observedHead < head) {
+      const appended = ctx.read((db) =>
+        historyPage(db, work.observedHead, head),
+      );
+      if (!appended.length) break;
+      for (const { delta } of appended)
+        if (
+          delta.access?.some(({ viewer }) => viewer === work.viewer) ||
+          changesPastEligibility(state, delta)
+        )
+          return discardStep(work);
+      work.observedHead = appended.at(-1)!.sequence;
+      if (!(await yieldSlice())) return;
+    }
+  }
+  const admitted = currentPhase
+    ? ctx.read((db) => servingInputs(db, work, state))
+    : undefined;
+  if (admitted && work.support !== admitted.support) {
+    work.support = admitted.support;
+    work.scan = emptyScan();
+    work.phase = 'serving';
+  }
+  const freshInputs = () =>
+    ctx.read((db) => {
+      if (!matchesRebuild(db, work)) return undefined;
+      return {
+        log: readLogHead(db).head,
+        ready:
+          !admitted ||
+          (projectionLedgerHead(db) === work.observedHead &&
+            servingInputs(db, work, state).support === admitted.support),
+      };
+    });
+  const retry: Step = {
+    tag: {
+      phase,
+      ordinal,
+      cursor,
+      target: work.target,
+      nextPhase: phase,
+      nextCursor: cursor,
+    },
+    commit: () => 'continue',
+  };
+  if (work.phase === 'publish' && admitted) {
+    const publication = await prepareRebuildPublication(
+      ctx,
+      work,
+      state,
+      admitted.permission,
+      observeChanges,
+      yieldSlice,
+    );
+    if (!publication) return;
+    const fresh = freshInputs();
+    if (!fresh) return discardStep(work);
+    if (!fresh.ready) return retry;
+    const logHead = fresh.log;
+    return {
+      tag: {
+        phase,
+        ordinal,
+        cursor,
+        target: work.target,
+        nextPhase: null,
+        nextCursor: null,
+      },
+      commit(tx, onChange) {
+        if (!matchesRebuild(tx.db, work)) {
+          clearRebuild(tx, work.viewer);
+          return 'continue';
+        }
+        if (
+          !hasRebuild(tx.db, work.viewer) ||
+          readLogHead(tx.db).head !== logHead ||
+          projectionLedgerHead(tx.db) !== work.observedHead
+        )
+          return 'continue';
+        publishRebuild(tx, publication, onChange);
+        return 'published';
+      },
+    };
+  }
+
+  // Beginning of a scan is also a durable sub-step boundary. Restore the
+  // working indexes once per attempt, not once per page or CPU slice.
+  const running = work.phase;
+  const scan = work.scan;
+  const facts = scan ? restore(scan.basis) : state;
+  const rows = new RowIndex(
+    running === 'basis' ? [] : (scan?.rows ?? work.rows),
+    facts,
+  );
+  const viewer = work.viewer;
+  const read =
+    admitted?.readable ?? ((fact: VisibleFact) => readAt(state, fact));
+  const through =
+    running === 'basis' || running === 'hydrate'
+      ? work.base
+      : running === 'transition'
+        ? work.cursor
+        : work.target;
+  let after = workCursor(work);
+  let slices = 0;
+  const page = ctx.read((db) => historyPage(db, after, through));
+  let start = process.threadCpuUsage();
+  for (const op of page) {
+    after = op.sequence;
+    if (running === 'basis') {
+      apply(state, op.delta, viewer);
+    } else if (running === 'timeline') {
+      const transition =
+        op.delta.access?.some((row) => row.viewer === viewer) ||
+        changesPastEligibility(state, op.delta);
+      const affected = transition ? undefined : affectedPlaces(state, op.delta);
+      apply(state, op.delta, viewer);
+      work.imported.push(...importedIds([op]));
+      if (transition) {
+        work.phase = 'transition';
+        work.scan = emptyScan();
+        break;
+      }
+      if (affected?.size) {
+        const updated = rows.update(state, state, op, viewer, read, affected);
+        recordRetirements(work, op.sequence, updated.before, updated.after);
+      }
+    } else {
+      replayOperation(facts, rows, op, state, viewer, read);
+    }
+    const elapsed = process.threadCpuUsage(start);
+    if (elapsed.user + elapsed.system >= sliceCpuUs) {
+      if (++slices >= slicesPerStep) break;
+      if (!(await yieldSlice())) return;
+      start = process.threadCpuUsage();
+    }
+  }
+  const completed =
+    work.phase === running &&
+    (!page.length ||
+      after === through ||
+      (after === page.at(-1)?.sequence && page.length < rebuildPageSize));
+  if (!(await yieldSlice())) return;
+  const fresh = freshInputs();
+  if (!fresh) return discardStep(work);
+  // A relevant append or support change only invalidates serving work.
+  // The next attempt validates the tail against the pinned authority.
+  if (!fresh.ready) return retry;
+
+  if (scan) {
+    scan.cursor = after;
+    scan.basis = storeBasis(facts);
+    scan.rows = rows.all();
+  } else {
+    work.cursor = after;
+    work.history = storeBasis(state);
+    if (running === 'timeline') work.rows = rows.all();
+  }
+  if (completed) {
+    if (running === 'basis') {
+      work.phase = work.hydrateRows ? 'hydrate' : 'timeline';
+      if (work.hydrateRows) work.scan = emptyScan();
+    } else if (running === 'hydrate' || running === 'transition') {
+      if (running === 'transition')
+        recordRetirements(work, work.cursor, work.rows, rows.all());
+      work.rows = rows.all();
+      work.phase = 'timeline';
+      delete work.scan;
+    } else if (running === 'timeline') {
+      work.phase = 'serving';
+      work.scan = emptyScan();
+    } else {
+      work.phase = 'publish';
+    }
+  }
+  work.ordinal++;
+  return checkpointStep(phase, ordinal, cursor, work, fresh.log);
+}
+
+async function prepareRebuildPublication(
+  ctx: JobContext,
+  work: RebuildWork,
+  state: Facts,
+  permission: string,
+  observeChanges: boolean,
+  yieldSlice: () => Promise<boolean>,
+) {
+  const { viewer, target: position } = work;
+  const rows = work.scan!.rows;
+  const before = ctx.read((db) => projectionCache(db, viewer));
+  if (!(await yieldSlice())) return;
+  const growth = observeChanges
+    ? ctx.read((db) =>
+        growthSince(
+          db,
+          work.generation?.position ?? 0,
+          state,
+          before,
+          rows,
+          position,
+        ),
+      )
+    : [];
+  const diff = projectionDiff(before, rows, work.imported, growth);
+  if (!(await yieldSlice())) return;
+  const batch = prepareProjectionBatches(before, rows, diff, work.retirements);
+  const next = {
+    viewer,
+    position,
+    basis: work.history,
+    rows: historicalRows(new RowIndex(work.rows, state)),
+  };
+  return {
+    next,
+    permission,
+    diff,
+    basis: {
+      rows: JSON.stringify(next.rows),
+      basis: JSON.stringify(next.basis),
+    },
+    batch,
+  };
+}
+
+function publishRebuild(
+  tx: DatabaseTransaction,
+  publication: NonNullable<
+    Awaited<ReturnType<typeof prepareRebuildPublication>>
+  >,
+  onChange?: ProjectionChanges,
+) {
+  const { viewer, position } = publication.next;
+  applyProjectionBatches(tx, viewer, publication.batch);
+  writeBasis(tx, publication.next, publication.basis);
+  observe(publication.diff, onChange);
+  writeGeneration(tx, viewer, position, publication.permission);
 }
 
 export function destinations(

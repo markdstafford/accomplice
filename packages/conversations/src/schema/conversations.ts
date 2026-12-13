@@ -231,6 +231,7 @@ export const conversationReplay = sqliteTable('conversation_replay', {
   viewer: text().primaryKey().notNull(),
   position: integer().notNull(),
   basis: text({ mode: 'json' }).$type<ReplayBasis>(),
+  workProgress: text('work_progress'),
   rows: text({ mode: 'json' })
     .$type<
       {

@@ -512,10 +512,10 @@ try {
     );
     let id = 0;
     const pending = new Map();
-    const send = (op, after) =>
+    const send = (op) =>
       new Promise((resolve, reject) => {
         pending.set(++id, { resolve, reject });
-        worker.postMessage({ id, op, after });
+        worker.postMessage({ id, op });
       });
     await new Promise((resolve, reject) => {
       worker.on('message', (message) => {
@@ -561,7 +561,7 @@ try {
               performance.now() < deadline,
               'timed out waiting for active rebuild turn',
             );
-            progress = await command('progress', after);
+            progress = await command('progress');
             if (progress.turns.length) break;
             await sleep(10);
           } while (true);
@@ -596,9 +596,7 @@ try {
         }
         const deadline = performance.now() + 5000;
         let published;
-        while (
-          (published = await command('progress', after)).position !== after
-        ) {
+        while ((published = await command('progress')).position !== after) {
           assert.ok(
             performance.now() < deadline,
             'timed out waiting for final publication',

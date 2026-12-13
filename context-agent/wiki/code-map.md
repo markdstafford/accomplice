@@ -913,6 +913,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - `packages/conversations/src/identity/routing.ts` owns route format, append,
   coverage and certification; migration 0035 adds its place, lifetime and
   proof-key indexes and the projected join-candidate index.
+  With a Slack binding, certification checks that viewer's generation by key.
+  A previous viewer's retained generation must not block publication and
+  strand topic scans after an identity transition.
 - `packages/conversations/src/visibility/browse-routing.ts` finds withdrawn
   proof, closes the component at committed publication, and validates cached
   cohort IDs. `visibility/replay.ts` applies the shared serving rules to that

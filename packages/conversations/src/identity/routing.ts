@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { readSlackSource } from '@accomplice/sources';
 import { readLogHead } from '@accomplice/store';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import { placeKey } from '../units/partition.js';
@@ -189,16 +190,22 @@ export function browseLedgerBoundary(db: ReadDatabase) {
 }
 
 export function browsePublicationBoundary(db: ReadDatabase) {
+  // Only the bound Slack viewer can serve Browse. Retained generations for a
+  // previous viewer are not a second publication. Keep the same key while a
+  // source is disconnected or has an access issue.
+  const viewer = readSlackSource(db)?.identity.slackUserId;
   return db.all<{ viewer: string; position: number }>(sql`
-    SELECT viewer, position FROM conversation_projection_generation ORDER BY viewer LIMIT 2
+    SELECT viewer, position FROM conversation_projection_generation
+    ${viewer === undefined ? sql`` : sql`WHERE viewer = ${viewer}`}
+    ORDER BY viewer LIMIT 2
   `);
 }
 
 export function browseCertification(db: ReadDatabase) {
   const { schema } = browseLedgerBoundary(db);
   const published = browsePublicationBoundary(db);
-  // Only one viewer can be activated in an installed store. Do not infer a
-  // certificate for an unsupported multi-viewer database.
+  // Without a source binding, do not infer a single publication from
+  // multiple retained generations.
   if (!schema || published.length > 1) return;
   return JSON.stringify([readLogHead(db).databaseId, schema, published]);
 }

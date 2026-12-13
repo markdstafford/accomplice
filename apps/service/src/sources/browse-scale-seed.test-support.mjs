@@ -1,6 +1,7 @@
 // Offline templates only. Use the real ledger append (including routing),
 // serving projection and view writer without scheduling network intake.
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { copyFileSync } from 'node:fs';
 import { sql } from 'drizzle-orm';
 import {
@@ -24,7 +25,9 @@ import { Properties } from '@accomplice/properties';
 import {
   CommonRecords,
   initialHealth,
+  placeMaterial,
   registerSourceChanges,
+  sourceMessages,
   writeSlackConnection,
   writeSourceHealth,
 } from '@accomplice/sources';
@@ -127,7 +130,7 @@ export async function makeTemplate(path, mode, setupDeadline) {
   const visible = [];
   const append = (tx, kind, reason, delta) =>
     recordOperation(tx, kind, reason, now, [], delta);
-  function place(tx, identifier, batches, secret = false) {
+  function place(tx, identifier, batches, secret = false, control = false) {
     const place = { sourceId, identifier };
     recordAccess(records, tx, identifier, true, 1, now);
     records.place(
@@ -143,31 +146,70 @@ export async function makeTemplate(path, mode, setupDeadline) {
       viewer,
     );
     const groups = [];
+    const settledInputs = [];
     for (const [prefix, count, start] of batches) {
       const members = [];
       for (let i = 0; i < count; i++) {
         const sourceTime = start + 1000 * i;
         const timestamp = (sourceTime / 1000).toFixed(6);
         const text = prefix + ' message ' + i;
-        const { id } = records.message(
-          tx,
-          {
+        const address = identifier + '/' + timestamp;
+        const sourceVersion = { kind: 'original', observation: 1 };
+        let id;
+        if (control && i !== 0) {
+          id = randomUUID();
+          settledInputs.push({
+            id,
             sourceId,
-            place,
-            identifier: identifier + '/' + timestamp,
+            identifier: address,
+            placeId: identifier,
             timestamp,
             sourceTime,
-            link: null,
-            sourceVersion: { kind: 'original', observation: 1 },
-            markup: { text, links: [], mentions: [], references: [] },
-          },
-          now,
-          viewer,
-        );
+            sourceVersion,
+            materialVersion: 1,
+            observation: 1,
+            deleted: false,
+            text,
+            mentions: [],
+            links: [],
+            reactions: [],
+            attachmentNames: [],
+          });
+        } else {
+          ({ id } = records.message(
+            tx,
+            {
+              sourceId,
+              place,
+              identifier: address,
+              timestamp,
+              sourceTime,
+              link: null,
+              sourceVersion,
+              markup: { text, links: [], mentions: [], references: [] },
+            },
+            now,
+            viewer,
+          ));
+        }
         members.push(id);
         bodies.set(id, { id, text, at: sourceTime, author: null });
       }
       groups.push(members);
+    }
+    if (settledInputs.length) {
+      // The control cohorts already have their source messages at setup time.
+      // Keep both actual proof witnesses on the normal ingestion path and
+      // bulk-load the remaining original records. The ledger, routing, views,
+      // and all timed reads still run through the production paths.
+      tx.db.insert(sourceMessages).values(settledInputs).run();
+      const refs = settledInputs.map(({ id }) => `source-message:${id}`);
+      const visibility = placeMaterial(place);
+      for (const ref of refs) {
+        properties.bindSourceMaterial(tx, ref, sourceId, visibility);
+        properties.materialChanged(tx, ref, 1);
+      }
+      properties.materialAccessGained(tx, refs);
     }
     messages.set(identifier, groups);
   }
@@ -237,10 +279,20 @@ export async function makeTemplate(path, mode, setupDeadline) {
       checkSetup('source records ' + start);
       db.transaction((tx) => {
         for (let i = start; i < Math.min(start + 16, controls); i++)
-          place(tx, 'CCONTROL' + i, [
-            ['Control left ' + i, 4, now - 10_800_000],
-            ['Control right ' + i, 3, i === 0 ? now - 2_000 : now - 9_000_000],
-          ]);
+          place(
+            tx,
+            'CCONTROL' + i,
+            [
+              ['Control left ' + i, 4, now - 10_800_000],
+              [
+                'Control right ' + i,
+                3,
+                i === 0 ? now - 2_000 : now - 9_000_000,
+              ],
+            ],
+            false,
+            true,
+          );
       });
     }
     setupProgress('setup-source-records');
@@ -291,8 +343,6 @@ export async function makeTemplate(path, mode, setupDeadline) {
       // Keep each tuning change as its own routed ledger operation.
       repeatTuning([['CUNRELATED', 32_769]], 256);
     }
-    if (large) repeatTuning([['CA', 16_384], ...remote.map((id) => [id, 768])]);
-    setupProgress('setup-tuning');
     witness = messages.get(privatePlace)[0][0];
     const [a, b] = ['CA', 'CB'].map((place) => messages.get(place)[0]);
     const proof = (tx, id) =>
@@ -300,6 +350,12 @@ export async function makeTemplate(path, mode, setupDeadline) {
     // Record closed edges and withdrawn multi-place model cuts through the
     // same ledger path as the writer. Keep all 24 historical links inactive at P.
     for (const [i, neighbor] of remote.entries()) {
+      if (i === 18) {
+        // Space the historical relations across the busy history. Six cut
+        // withdrawals still follow the full prefix and require the genuine
+        // replay path on both the setup writer and the cold reader.
+        repeatTuning([['CA', 16_384], ...remote.map((id) => [id, 768])]);
+      }
       const cohort = messages.get(neighbor)[0];
       const id = 'retired-relation-' + i;
       db.transaction((tx) => {
@@ -331,6 +387,7 @@ export async function makeTemplate(path, mode, setupDeadline) {
         }
       });
     }
+    setupProgress('setup-tuning-and-history');
     for (let at = 0; at < controls; at += 32) {
       checkSetup('record control joins ' + at);
       db.transaction((tx) => {

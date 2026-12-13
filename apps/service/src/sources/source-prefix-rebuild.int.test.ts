@@ -376,18 +376,25 @@ test('bounds every prefix rebuild turn while Browse and Settings respond', async
   await f.service.command({ kind: 'rebuild-publication', held: true });
   await f.trigger();
   await waitFor(() => samples(f.service.trace)[0], settle('rebuild handoff'));
-  const windows: Awaited<ReturnType<typeof read>>[] = [];
-  await waitFor(
-    async () => {
-      if (samples(f.service.trace).at(-1)?.tag.nextPhase === 'publish')
-        return true;
-      windows.push(
-        ...(await Promise.all(paths.map((path) => read(f.service, path)))),
-      );
-      return undefined;
-    },
-    { ...settle('rebuild serving scan', 90_000), intervalMs: 10 },
-  );
+  // Poll each route independently so a slower Browse response cannot space
+  // out the fast Settings requests enough to miss every writer reservation.
+  const windows = (
+    await Promise.all(
+      paths.map(async (path) => {
+        const requests: Awaited<ReturnType<typeof read>>[] = [];
+        await waitFor(
+          async () => {
+            if (samples(f.service.trace).at(-1)?.tag.nextPhase === 'publish')
+              return true;
+            requests.push(await read(f.service, path));
+            return undefined;
+          },
+          { ...settle('rebuild serving scan ' + path, 90_000), intervalMs: 10 },
+        );
+        return requests;
+      }),
+    )
+  ).flat();
   const pending = f.state();
   expect(pending).toMatchObject({
     published: f.startState.published,

@@ -206,7 +206,13 @@ candidate's loopback or Ubuntu evidence.
 
 #### Evidence for the shutdown-fixed candidate
 
-Tested code: `63dfe10174d3dd40e9c35035c0e835a7903e0b10`, Node 26.13.1.
+Tested revision: `63dfe10174d3dd40e9c35035c0e835a7903e0b10`, Node 26.13.1.
+The reviewed commit `a4dbc013e737e484b31b97a6e72fd2f751632d4a` changes
+only `context-agent/wiki/live-stream.md` and `context-agent/wiki/code-map.md`
+relative to that revision. Production code, test fixtures, dependencies,
+and CI configuration are identical. The logs name the tested SHA, not
+the later documentation commit.
+
 The operator ran the seven emitted rebuild cases on macOS arm64 and Ubuntu
 x64 with authenticated loopback. All seven passed on the Mac and in
 [CI 49060282868, shard 4/4](https://github.com/markdstafford/accomplice/actions/runs/49060282868).
@@ -232,9 +238,17 @@ Ubuntu runs, with at most 13.885 ms reader CPU per turn in its logged samples.
 Lock release on SIGTERM with waiting requests took 19.343 ms on the Mac and
 58.752 / 57.437 ms on Ubuntu, below 5 s. The separate ordinary checkpoint case
 released locks in 17.483 ms on Mac and 16.365 ms on the first Ubuntu run.
-The 12-place Linux import took 45,337 ms in CI 49060282868, shard 2/4, and
-39,110 ms on the authorized same-SHA rerun in CI 49061206911, shard 2/4.
-The 45,000 ms assertion remains unchanged.
+
+Neither recorded Ubuntu CI run passed both existing timing assertions:
+
+| Ubuntu CI run | Shard 2/4: 12-place import (≤45,000 ms) | Shard 4/4: ordinary restart writer hold (≤250 ms) |
+| --- | --- | --- |
+| [49060282868](https://github.com/markdstafford/accomplice/actions/runs/49060282868) | **Failed**, 45,337 ms | Passed, 71.557 ms |
+| [49061206911](https://github.com/markdstafford/accomplice/actions/runs/49061206911) | Passed, 39,110 ms | **Failed**, 251.789 ms |
+
+The import passed on the authorized same-SHA rerun, but the passing
+shards from different runs do not establish one green run. Both timing
+assertions remain unchanged.
 
 On the project build host, focused lint and type checks passed for Service,
 Conversations, Views, Store, and Mac. The transport, view projection, and
@@ -263,16 +277,21 @@ never calls #100's terminal observer or writes view placements. The
 checkpoint case issues no Browse reads during the resumed rebuild. The
 trace measures the whole hold, not the cost of its individual operations.
 
-The unchanged-main probe measured terminal publish and reconciliation,
-not the matching post-restart checkpoint. Do not infer a cause from those
-samples or label the miss runner variance. If the gate authorizes more
-measurements, pair the original checkpoint restart on `f278c01` and this
-candidate on the same Ubuntu runner with the same fixture and wall
-assertion. Record each resumed hold by phase and cursor, and add
+The code path shows where the terminal observer runs, not what caused
+the overrun. The unchanged-main probe measured terminal publish and
+reconciliation, not the matching post-restart checkpoint. A paired
+restart comparison has not run, so the data do not distinguish a
+regression from budget pressure or runner variance.
+
+Before advancing, obtain a single passing candidate Ubuntu run or pair
+the original checkpoint restart on `f278c01` and the candidate on the
+same Ubuntu runner with the same fixture and wall assertion. For the
+comparison, record each resumed hold by phase and cursor, and add
 diagnostic-only writer CPU and transaction/commit spans to distinguish
-checkpoint write cost from commit or scheduling time. Only change
-production if the comparison identifies work to remove or split safely;
-route a needed budget or scope change to spec review.
+checkpoint write cost from commit or scheduling time. A comparison that
+reproduces the miss on main is not a passing acceptance check. If
+meeting the limit would require changing the budget or widening scope,
+return that decision to spec review rather than weakening the assertion.
 
 ### Verification
 

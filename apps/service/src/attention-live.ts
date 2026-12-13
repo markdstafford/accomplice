@@ -28,6 +28,7 @@ import {
   type CheckBudget,
   type LiveProvider,
 } from './live/providers.js';
+import { prepareConversationRead } from './view-rest.js';
 
 const judgmentChange = 'attention.judgment.changed';
 const rowId = /^r-[A-Za-z0-9_-]{43}$/;
@@ -68,6 +69,7 @@ export const attentionLive: LiveProvider = {
   views: viewIds,
   ready: (db) => viewSettled(db, viewOwner),
   directory: viewDirectory,
+  prepareRest: prepareConversationRead,
   read(db, check) {
     const ports = conversationViewReads(db);
     const isVisible = (id: string) =>

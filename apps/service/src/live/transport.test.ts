@@ -1,10 +1,14 @@
 import { EventEmitter } from 'node:events';
+import { sql } from 'drizzle-orm';
+
 import type { FastifyReply } from 'fastify';
 import { streamEvent } from '@accomplice/contract';
+import { groupingDateChanged } from '@accomplice/views';
 import {
   ApplicationDatabase,
   openCommittedReader,
   readLogHead,
+  readViewReadFence,
   type CommittedReader,
 } from '@accomplice/store';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -15,7 +19,7 @@ import { mutateScratch, registerScratch } from '../dev/scratch/actions.js';
 import { scratchProvider } from '../dev/scratch/provider.js';
 import { decodeMarker } from './marker.js';
 import { PublicationPermit, PublicationUnavailable } from './permit.js';
-import { LiveProviders } from './providers.js';
+import { LiveProviders, type LiveProvider } from './providers.js';
 import { LiveTransport } from './transport.js';
 
 class SocketResponse extends EventEmitter {
@@ -294,3 +298,294 @@ test('expiry before socket admission rejects the entire replay and requires a sn
     { type: 'caught-up', position: head, marker },
   ]);
 });
+
+type PrepareRest = NonNullable<LiveProvider['prepareRest']>;
+type TestPlan = (...args: Parameters<PrepareRest>) => {
+  steps(): Generator<void>;
+  expired(): boolean;
+};
+
+function boundedTransport(
+  prepare: TestPlan,
+  workNow: () => number = () => 0,
+  committedReader: CommittedReader = reader,
+) {
+  vi.useRealTimers();
+  log.warn.mockClear();
+  log.debug.mockClear();
+  transport = new LiveTransport(
+    committedReader,
+    new PublicationPermit(),
+    new LiveProviders([
+      {
+        ...scratchProvider,
+        kind: 'conversation',
+        prepareRest(...args) {
+          const plan = prepare(...args);
+          return { steps: plan.steps(), expired: plan.expired };
+        },
+      },
+    ]),
+    2,
+    log,
+    undefined,
+    workNow,
+  );
+  return transport;
+}
+
+test.each(['snapshot', 'directory'] as const)(
+  '%s yields, releases the writer, and restarts on a same-head change',
+  async (route) => {
+    let clock = 0;
+    const seen: string[] = [];
+    const initial = writer.read(readLogHead).head;
+    boundedTransport(
+      (scope, body) => ({
+        expired: () => false,
+        *steps() {
+          const revision = readViewReadFence(scope()).revision;
+          seen.push(revision);
+          if (seen.length === 1) {
+            setImmediate(() =>
+              writer.transaction((tx) => {
+                tx.db.run(
+                  sql`INSERT INTO config_records VALUES ('ui', 'timeZone', '"UTC"', 1, 0)`,
+                );
+              }),
+            );
+            clock += 13;
+            yield;
+            throw new Error('stale read continued');
+          }
+          body.append('{"complete":true}');
+        },
+      }),
+      () => clock,
+    );
+    const socket = new SocketResponse();
+    if (route === 'snapshot')
+      await transport.snapshot('scratch', socket.reply());
+    else await transport.listViews(socket.reply());
+    expect(writer.read(readLogHead).head).toBe(initial);
+    expect(new Set(seen).size).toBe(2);
+    expect(socket.bytes.map(String)).toEqual(['{"complete":true}']);
+    expect(log.debug).toHaveBeenCalledWith(
+      expect.objectContaining({ restarts: 1 }),
+      expect.any(String),
+    );
+  },
+);
+
+test.each(['snapshot', 'directory'] as const)(
+  '%s aborts on a genuine CPU overrun without sending a header',
+  async (route) => {
+    let clock = 0;
+    const prepare = vi.fn<TestPlan>((_db, body) => ({
+      expired: () => false,
+      *steps() {
+        body.append('{"partial":');
+        clock += 26;
+        yield;
+      },
+    }));
+    boundedTransport(prepare, () => clock);
+    const socket = new SocketResponse();
+    await expect(
+      route === 'snapshot'
+        ? transport.snapshot('scratch', socket.reply())
+        : transport.listViews(socket.reply()),
+    ).rejects.toBeInstanceOf(PublicationUnavailable);
+    expect(socket.headersSent).toBe(false);
+    expect(socket.bytes).toEqual([]);
+    expect(log.warn).toHaveBeenCalledWith(
+      { code: route + '_work_budget_exceeded' },
+      expect.any(String),
+    );
+    expect(prepare).toHaveBeenCalledTimes(1);
+  },
+);
+
+test.each(['head', 'revision'])(
+  'a changed %s after encoding discards the old response under the final fence',
+  async (changed) => {
+    writer.transaction(({ db }) =>
+      db.run(
+        sql`INSERT INTO config_records VALUES ('ui', 'timeZone', '"UTC"', 1, 0)`,
+      ),
+    );
+    let renders = 0;
+    let scopes = 0;
+    boundedTransport(
+      (scope, body, _id, marker) => ({
+        expired: () => false,
+        *steps() {
+          renders++;
+          body.append(
+            JSON.stringify({
+              marker,
+              revision: readViewReadFence(scope()).revision,
+            }),
+          );
+          yield;
+        },
+      }),
+      () => 0,
+      {
+        ...reader,
+        readCommitted(callback) {
+          if (++scopes === 2) {
+            writer.transaction((tx) => {
+              if (changed === 'revision')
+                tx.db
+                  .run(sql`UPDATE config_records SET value_json = '"Europe/London"'
+                WHERE namespace = 'ui' AND key = 'timeZone'`);
+              else
+                mutateScratch(tx, {
+                  route: 'hideScratchItem',
+                  params: { id: 'one' },
+                  body: undefined,
+                });
+            });
+          }
+          return reader.readCommitted(callback);
+        },
+      },
+    );
+    const socket = new SocketResponse();
+    await transport.snapshot('scratch', socket.reply());
+    expect(renders).toBe(2);
+    const { marker, revision } = JSON.parse(String(socket.bytes[0]));
+    expect(decodeMarker(marker)?.position).toBe(writer.read(readLogHead).head);
+    expect(revision).toBe(writer.read(readViewReadFence).revision);
+  },
+);
+
+test('a grouping day that expires during assembly triggers a fresh attempt', async () => {
+  let wall = Date.parse('2026-12-13T07:59:59Z');
+  let plans = 0;
+  boundedTransport((_scope, body) => {
+    const changed = groupingDateChanged(wall, 'America/Los_Angeles');
+    const plan = ++plans;
+    return {
+      expired: () => changed(wall),
+      *steps() {
+        body.append(JSON.stringify({ plan }));
+        if (plan === 1)
+          setImmediate(() => {
+            wall += 2000;
+          });
+        yield;
+      },
+    };
+  });
+  const socket = new SocketResponse();
+  await transport.snapshot('scratch', socket.reply());
+  expect(socket.bytes.map(String)).toEqual(['{"plan":2}']);
+});
+
+test('bounded publication aborts rather than retrying an overrun at final admission', async () => {
+  let clock = 0;
+  let scopes = 0;
+  boundedTransport(
+    (_scope, body) => ({
+      expired: () => false,
+      *steps() {
+        body.append('{}');
+        yield;
+      },
+    }),
+    () => clock,
+    {
+      ...reader,
+      readCommitted(callback) {
+        if (++scopes === 2) clock += 26;
+        return reader.readCommitted(callback);
+      },
+    },
+  );
+  const socket = new SocketResponse();
+  await expect(
+    transport.snapshot('scratch', socket.reply()),
+  ).rejects.toBeInstanceOf(PublicationUnavailable);
+  expect(scopes).toBe(2);
+  expect(socket.headersSent).toBe(false);
+  expect(log.warn).toHaveBeenCalledWith(
+    { code: 'snapshot_work_budget_exceeded' },
+    expect.any(String),
+  );
+});
+
+test('a native submission overrun is observed after the irrevocable success', async () => {
+  let clock = 0;
+  boundedTransport(
+    (_scope, body) => ({
+      expired: () => false,
+      *steps() {
+        body.append('{}');
+        yield;
+      },
+    }),
+    () => clock,
+  );
+  class SlowSocket extends SocketResponse {
+    override end(data: string) {
+      super.end(data);
+      clock += 26;
+    }
+  }
+  const socket = new SlowSocket();
+  await transport.snapshot('scratch', socket.reply());
+  expect(socket.bytes.map(String)).toEqual(['{}']);
+  expect(log.warn).toHaveBeenCalledWith(
+    expect.objectContaining({
+      code: 'snapshot_submission_overrun',
+      submissionMs: 26,
+    }),
+    expect.any(String),
+  );
+});
+
+test('continued invalidation is limited to three attempts', async () => {
+  let rendered = 0;
+  boundedTransport((_db, body) => ({
+    expired: () => true,
+    *steps() {
+      rendered++;
+      body.append('{}');
+      yield;
+    },
+  }));
+  const socket = new SocketResponse();
+  await expect(transport.listViews(socket.reply())).rejects.toBeInstanceOf(
+    PublicationUnavailable,
+  );
+  expect(rendered).toBe(3);
+  expect(log.warn).toHaveBeenCalledWith(
+    { code: 'view_read_invalidated' },
+    expect.any(String),
+  );
+  expect(socket.bytes).toEqual([]);
+});
+
+test.each(['disconnect', 'shutdown'])(
+  '%s discards a preparation before admission',
+  async (end) => {
+    boundedTransport((_db, body) => ({
+      expired: () => false,
+      *steps() {
+        body.append('{}');
+        setImmediate(() =>
+          end === 'disconnect' ? socket.destroy() : transport.closeStreams(),
+        );
+        yield;
+      },
+    }));
+    const socket = new SocketResponse();
+    await expect(transport.listViews(socket.reply())).rejects.toBeInstanceOf(
+      PublicationUnavailable,
+    );
+    expect(socket.bytes).toEqual([]);
+    expect(socket.listenerCount('close')).toBe(0);
+  },
+);

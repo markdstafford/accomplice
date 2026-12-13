@@ -1,0 +1,147 @@
+import { parentPort, workerData } from 'node:worker_threads';
+import { sql } from 'drizzle-orm';
+import {
+  Conversations,
+  registerConversationTuning,
+} from '@accomplice/conversations';
+import { blocked, Jobs } from '@accomplice/jobs';
+import { Properties } from '@accomplice/properties';
+import { CommonRecords } from '@accomplice/sources';
+import {
+  ApplicationDatabase,
+  ConfigurationStore,
+  NamespaceRegistry,
+} from '@accomplice/store';
+import { writerPermit } from '../../dist/live/permit.js';
+import { attachConversationViews } from '../../dist/view-writer.js';
+
+// The same refresh job and writer permit as the service. The fixture introduces
+// permission-identical history facts to force the base's real prefix replay
+// without withdrawing any serving input.
+let maxHoldMs = 0;
+const guard = writerPermit(
+  workerData.gate,
+  () => {},
+  () => {},
+);
+const db = new ApplicationDatabase(workerData.filename, Date.now, {
+  beforeWrite() {
+    const release = guard();
+    const start = process.threadCpuUsage();
+    return () => {
+      const cpu = process.threadCpuUsage(start);
+      maxHoldMs = Math.max(maxHoldMs, (cpu.user + cpu.system) / 1000);
+      release();
+    };
+  },
+});
+const jobs = new Jobs(db);
+const properties = new Properties(db, jobs);
+properties.registerItemKind(
+  'participant',
+  ({ itemId }) => 'source-account:' + itemId,
+);
+const records = new CommonRecords(db, properties, jobs);
+const registry = new NamespaceRegistry();
+registerConversationTuning(registry);
+const formation = new Conversations(
+  db,
+  jobs,
+  records,
+  properties,
+  new ConfigurationStore(db, registry),
+  () => undefined,
+  Date.now,
+  undefined,
+  {
+    priority: () => 0,
+    modelConfigured: () => false,
+    async generate() {
+      return blocked('synthetic');
+    },
+  },
+);
+attachConversationViews(db, jobs, formation, records);
+properties.seal();
+
+db.transaction(({ db }) => {
+  const revision = workerData.baseline
+    ? sql`'unavailable'`
+    : sql`(SELECT CAST(revision AS TEXT) FROM view_read_fence WHERE id = 1)`;
+  db.run(
+    sql`CREATE TABLE fixture_rebuild_turn (position INTEGER, matched INTEGER, revision_before TEXT, revision_after TEXT, head_before INTEGER, head_after INTEGER)`,
+  );
+  db.run(sql`
+    CREATE TRIGGER fixture_identical_during_rebuild
+    AFTER UPDATE ON conversation_projection_generation
+    WHEN NEW.position > OLD.position AND NEW.position < (SELECT MAX(sequence) FROM conversation_history)
+    BEGIN
+      INSERT INTO fixture_rebuild_turn SELECT NEW.position, 0, ${revision}, '', change_log_head, 0
+        FROM meta WHERE id = 1;
+      UPDATE conversation_projected_rows SET born = born, explanations = explanations
+        WHERE viewer = NEW.viewer AND address = (SELECT address FROM conversation_projected_rows WHERE viewer = NEW.viewer ORDER BY address LIMIT 1);
+      UPDATE fixture_rebuild_turn SET matched = changes(), revision_after = ${revision},
+        head_after = (SELECT change_log_head FROM meta) WHERE position = NEW.position;
+    END
+  `);
+});
+jobs.start();
+
+const access = JSON.stringify({
+  access: [
+    {
+      viewer: 'UFIXTURE',
+      key: JSON.stringify(['synthetic-rebuild', 'C000']),
+      visible: true,
+    },
+  ],
+});
+let serial = 0;
+function trigger() {
+  maxHoldMs = 0;
+  return db.transaction((tx) => {
+    // Each fact makes the original implementation rebuild its prefix. More
+    // than one fact ensures an observed nonterminal publication.
+    for (let i = 0; i < 3; i++) {
+      const n = ++serial;
+      tx.db
+        .run(sql`INSERT INTO conversation_history (id, time, log_position, kind, reason, affected, support, delta)
+        VALUES (${'fixture-noop-' + n}, ${Date.now()}, ${-n}, 'visibility', 'fixture no-op access', '[]', '[]', ${access})`);
+    }
+    jobs.enqueue(tx, {
+      type: 'conversations.refresh',
+      key: 'conversations.refresh:installation',
+      payload: {},
+    });
+    return tx.db.get(
+      sql`SELECT MAX(sequence) AS head FROM conversation_history`,
+    ).head;
+  });
+}
+function progress(after) {
+  return db.read((db) => ({
+    position: db.get(
+      sql`SELECT position FROM conversation_projection_generation WHERE viewer = 'UFIXTURE'`,
+    ).position,
+    turns: db.all(
+      sql`SELECT * FROM fixture_rebuild_turn WHERE position > ${after} ORDER BY position`,
+    ),
+    maxHoldMs,
+  }));
+}
+parentPort.on('message', async ({ id, op, after }) => {
+  try {
+    let result;
+    if (op === 'trigger') result = trigger();
+    else if (op === 'progress') result = progress(after);
+    else if (op === 'stop') {
+      await jobs.stop();
+      db.close();
+    } else throw new Error('Unknown fixture command');
+    parentPort.postMessage({ id, result });
+    if (op === 'stop') parentPort.close();
+  } catch (error) {
+    parentPort.postMessage({ id, error: String(error) });
+  }
+});
+parentPort.postMessage({ ready: true });

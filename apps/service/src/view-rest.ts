@@ -1,0 +1,441 @@
+import {
+  itemRef,
+  marker as markerSchema,
+  viewDirectoryEntry,
+  viewGroup,
+  viewIdParams,
+  viewProperty,
+  viewRow,
+  type ItemRef as WireRef,
+  type ViewDefinition,
+} from '@accomplice/contract';
+import type { ReadDatabase } from '@accomplice/store';
+import {
+  readViewAttentionSteps,
+  type readViewAttention,
+} from '@accomplice/attention';
+import {
+  conversationViewCandidatePage,
+  conversationViewHasRow,
+  conversationViewText,
+  currentConversationBinding,
+  currentConversationPlace,
+} from '@accomplice/conversations';
+import { readStoredViewProperty, type ItemRef } from '@accomplice/properties';
+import {
+  capabilities,
+  groupingAccumulator,
+  groupingDateChanged,
+  pending,
+  savedDefinition,
+  savedView,
+  viewGroupPage,
+  viewIds,
+  viewMemberPage,
+  viewOccurrencePage,
+  viewOwner,
+  type Group,
+  type ViewValue,
+} from '@accomplice/views';
+import {
+  attentionViewValue,
+  liveCatalog,
+  storedViewProperties,
+  validRow,
+  viewMaterial,
+  viewReferenceNames,
+  viewRowFields,
+  viewTimeZone,
+} from './view-reads.js';
+import {
+  UnsafeProjection,
+  ViewCatchingUp,
+  type PrepareViewRead,
+} from './live/providers.js';
+import { encodeJson, type RestBody } from './live/rest-body.js';
+
+const catalog = capabilities(liveCatalog);
+const unsafe = (): never => {
+  throw new UnsafeProjection();
+};
+const wire = ({ itemKind: kind, itemId: id }: ItemRef): WireRef => ({
+  kind,
+  id,
+});
+
+function* fallbackTitle(text: string | undefined): Generator<void, string> {
+  let result = '';
+  let gap = false;
+  if (text) {
+    // Match trim().replace(/\s+/g, ' ').slice(0, 100), including whitespace
+    // runs longer than a turn and the original UTF-16 boundary.
+    for (let i = 0; i < text.length && result.length < 100; i++) {
+      const ch = text[i]!;
+      if (/\s/.test(ch)) gap = result.length !== 0;
+      else {
+        if (gap) result += ' ';
+        result += ch;
+        gap = false;
+      }
+      if (i % 1024 === 1023) yield;
+    }
+  }
+  return result.slice(0, 100) || 'Conversation';
+}
+
+function readers(db: () => ReadDatabase) {
+  const binding = currentConversationBinding(db());
+  type Proof = {
+    after: number;
+    visible: boolean;
+    textId?: string;
+    end: boolean;
+  };
+  const proofs = new Map<string, Proof>();
+
+  function* prove(
+    ref: ItemRef,
+    needText: boolean,
+  ): Generator<void, string | undefined> {
+    if (
+      !binding ||
+      ref.itemKind !== 'conversation' ||
+      !validRow.test(ref.itemId)
+    )
+      return unsafe();
+    const address = ref.itemId.slice(2);
+    let proof = proofs.get(address);
+    if (!proof) {
+      if (!conversationViewHasRow(db(), binding, address)) return unsafe();
+      proof = { after: -1, visible: false, end: false };
+      proofs.set(address, proof);
+      yield;
+    }
+    while (!proof.end && (!proof.visible || (needText && !proof.textId))) {
+      const page = conversationViewCandidatePage(
+        db(),
+        binding,
+        address,
+        proof.after,
+      );
+      yield;
+      if (page.length === 0) proof.end = true;
+      for (const candidate of page) {
+        proof.after = candidate.ordinal;
+        if (candidate.id !== null) {
+          proof.visible = true;
+          if (candidate.hasText) proof.textId = candidate.id;
+        }
+        yield;
+        if (proof.visible && (!needText || proof.textId)) break;
+      }
+      if (proof.after === page.at(-1)?.ordinal && page.length < 32)
+        proof.end = true;
+    }
+    if (!proof.visible) return unsafe();
+    return proof.textId;
+  }
+
+  function* referenceName(ref: ItemRef): Generator<void, string | undefined> {
+    if (!binding) return;
+    if (ref.itemKind === 'source-place')
+      return (
+        currentConversationPlace(db(), binding, ref.itemId, 'opaque')?.name ??
+        undefined
+      );
+    const def = viewReferenceNames.get(ref.itemKind);
+    if (!def) return;
+    const value = yield* readStoredViewProperty(db, ref, def, viewMaterial);
+    if (value.state === 'set' && typeof value.value === 'string')
+      return value.value;
+  }
+
+  function row({ itemKind, itemId }: ItemRef) {
+    const ref = { itemKind, itemId };
+    const cache = new Map<string, ViewValue>();
+    let detailRead = false;
+    let attention: ReturnType<typeof readViewAttention>;
+    function* detail() {
+      if (!detailRead && binding)
+        attention = yield* readViewAttentionSteps(db, binding, itemId);
+      detailRead = true;
+      return attention?.detail;
+    }
+    function* value(name: string): Generator<void, ViewValue> {
+      const cached = cache.get(name);
+      if (cached) return cached;
+      const def = storedViewProperties.get(name);
+      let result: ViewValue;
+      if (def)
+        result = yield* readStoredViewProperty(db, ref, def, viewMaterial);
+      else {
+        yield* detail();
+        if (name === 'hasActivitySinceOpened')
+          yield* value('lastQualifyingActivityAt');
+        if (
+          name === 'waitedSince' &&
+          attention?.current &&
+          attention.oldestAskSince === null
+        )
+          yield* value('lastActivityAt');
+        result = attentionViewValue(
+          name,
+          attention,
+          (key) => cache.get(key) ?? pending(),
+        );
+      }
+      cache.set(name, result);
+      return result;
+    }
+    return { detail, value };
+  }
+
+  return {
+    prove,
+    referenceName,
+    row,
+    *title(ref: ItemRef, value: ViewValue): Generator<void, string> {
+      if (value.state === 'set' && typeof value.value === 'string')
+        return value.value;
+      const id = yield* prove(ref, true);
+      const text =
+        id === undefined ? undefined : conversationViewText(db(), id);
+      yield;
+      return yield* fallbackTitle(text ?? undefined);
+    },
+  };
+}
+
+function* encodeRow(
+  body: RestBody,
+  ports: ReturnType<typeof readers>,
+  definition: ViewDefinition,
+  ref: ItemRef & { unread: boolean },
+  row: ReturnType<ReturnType<typeof readers>['row']>,
+): Generator<void> {
+  const title = yield* ports.title(ref, yield* row.value('title'));
+  const state = yield* row.value('state');
+  const detail = yield* row.detail();
+  const fields = viewRow.parse(
+    viewRowFields(definition, ref, ref.unread, title, state, detail),
+  );
+  body.append('{');
+  for (const [key, value] of Object.entries(fields)) {
+    yield* encodeJson(body, key);
+    body.append(':');
+    yield* encodeJson(body, value);
+    body.append(',');
+  }
+  body.append('"properties":[');
+  let first = true;
+  for (const property of definition.rowProperties) {
+    const value = yield* row.value(property);
+    if (!first) body.append(',');
+    first = false;
+    if (value.state === 'set') {
+      // Validate the fixed slots with the component schema. The JSON value
+      // itself is checked/encoded incrementally rather than cloned by z.json.
+      viewProperty.parse({
+        property,
+        state: value.state,
+        stale: value.stale,
+        value: null,
+      });
+      body.append(
+        JSON.stringify({
+          property,
+          state: value.state,
+          stale: value.stale,
+        }).slice(0, -1),
+      );
+      body.append(',"value":');
+      yield* encodeJson(body, value.value);
+      body.append('}');
+    } else {
+      yield* encodeJson(
+        body,
+        viewProperty.parse(
+          value.state === 'empty'
+            ? { property, state: value.state, stale: value.stale }
+            : { property, state: value.state },
+        ),
+      );
+    }
+    yield;
+  }
+  body.append(']}');
+}
+
+function* encodeGroups(
+  db: () => ReadDatabase,
+  body: RestBody,
+  id: string,
+  expected: readonly Group[],
+): Generator<void> {
+  body.append(',"groups":[');
+  let groupAfter = -1;
+  let index = 0;
+  for (;;) {
+    const groups = viewGroupPage(db(), id, groupAfter);
+    yield;
+    if (!groups.length) break;
+    for (const group of groups) {
+      if (group.ordinal !== index || group.groupId !== expected[index]?.id)
+        unsafe();
+      const { label, items } = expected[index]!;
+      if (index) body.append(',');
+      // Existing group component constraints; length and every reference
+      // are checked against the indexed occurrence sequence below.
+      const header = {
+        id: viewGroup.shape.id.parse(group.groupId),
+        label: viewGroup.shape.label.parse(label),
+        count: viewGroup.shape.count.parse(items.length),
+      };
+      for (const [i, [key, value]] of Object.entries(header).entries()) {
+        body.append(i ? ',' : '{');
+        yield* encodeJson(body, key);
+        body.append(':');
+        yield* encodeJson(body, value);
+      }
+      body.append(',"items":[');
+      let occurrenceAfter = -1;
+      let occurrenceIndex = 0;
+      for (;;) {
+        const page = viewOccurrencePage(
+          db(),
+          id,
+          group.groupId,
+          occurrenceAfter,
+        );
+        yield;
+        if (!page.length) break;
+        for (const occurrence of page) {
+          const ref = items[occurrenceIndex];
+          if (
+            occurrence.ordinal !== occurrenceIndex ||
+            occurrence.itemId !== ref?.itemId ||
+            occurrence.itemKind !== ref.itemKind
+          )
+            unsafe();
+          if (occurrenceIndex) body.append(',');
+          yield* encodeJson(body, itemRef.parse(wire(occurrence)));
+          occurrenceIndex++;
+          occurrenceAfter = occurrence.ordinal;
+        }
+      }
+      if (occurrenceIndex !== items.length) unsafe();
+      body.append(']}');
+      index++;
+      groupAfter = group.ordinal;
+    }
+  }
+  if (index !== expected.length) unsafe();
+  body.append(']');
+}
+
+export const prepareConversationRead: PrepareViewRead = (
+  db,
+  body,
+  selected,
+  marker,
+  catchingUp,
+) => {
+  const now = Date.now();
+  let dateChanged: ((at: number) => boolean) | undefined;
+  function* steps(): Generator<void> {
+    const ports = readers(db);
+    type Counts = { total: number; unread: number };
+    function* members(
+      definition: ViewDefinition,
+      render: boolean,
+      grouping?: ReturnType<typeof groupingAccumulator>,
+    ): Generator<void, Counts> {
+      let after = -1;
+      let total = 0;
+      let unread = 0;
+      for (;;) {
+        const page = viewMemberPage(db(), definition.id, after);
+        yield;
+        if (!page.length) return { total, unread };
+        for (const ref of page) {
+          yield* ports.prove(ref, false);
+          if (render) {
+            const row = ports.row(ref);
+            if (total) body.append(',');
+            yield* encodeRow(body, ports, definition, ref, row);
+            if (grouping)
+              yield* grouping.add(
+                ref,
+                yield* row.value(definition.group!),
+                ports.referenceName,
+              );
+          }
+          total++;
+          if (ref.unread) unread++;
+          after = ref.ordinal;
+          yield;
+        }
+      }
+    }
+
+    const definitions = new Map(
+      viewIds.map((id) => {
+        const row = savedView(db(), id, viewOwner);
+        if (!row?.builtinKey) return unsafe();
+        return [
+          id,
+          { key: row.builtinKey, definition: savedDefinition(row) },
+        ] as const;
+      }),
+    );
+    yield;
+    let selectedCounts: Counts | undefined;
+    if (selected !== undefined) {
+      const definition = definitions.get(selected)?.definition ?? unsafe();
+      const zone = definition.group ? viewTimeZone(db()) : 'UTC';
+      if (
+        definition.group &&
+        liveCatalog.get(definition.group)?.kind === 'date'
+      )
+        dateChanged = groupingDateChanged(now, zone);
+      const grouping = definition.group
+        ? groupingAccumulator({
+            catalog: liveCatalog,
+            property: definition.group,
+            itemKind: definition.itemKind,
+            now,
+            zone,
+            hideEmpty: definition.hideEmptyGroups ?? true,
+          })
+        : undefined;
+      const meta = {
+        ...viewIdParams.parse({ viewId: selected }),
+        marker: markerSchema.parse(marker),
+        ...(catchingUp && { catchingUp }),
+      };
+      body.append(JSON.stringify(meta).slice(0, -1));
+      body.append(',"items":[');
+      selectedCounts = yield* members(definition, true, grouping);
+      if (catchingUp && !selectedCounts.total) throw new ViewCatchingUp();
+      body.append('],"count":' + selectedCounts.total);
+      if (grouping)
+        yield* encodeGroups(db, body, selected, yield* grouping.finish());
+      body.append(',"directory":');
+    }
+    body.append('{"views":[');
+    for (const [i, id] of viewIds.entries()) {
+      const entry = definitions.get(id)!;
+      const counts =
+        id === selected && selectedCounts
+          ? selectedCounts
+          : yield* members(entry.definition, false);
+      if (i) body.append(',');
+      yield* encodeJson(
+        body,
+        viewDirectoryEntry.parse({ ...entry, counts, catalog }),
+      );
+    }
+    body.append(selected === undefined ? ']}' : ']}}');
+  }
+  return { steps: steps(), expired: () => dateChanged?.(Date.now()) ?? false };
+};

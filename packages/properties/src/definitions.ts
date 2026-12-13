@@ -264,35 +264,36 @@ export function usableFor(
 export type GroupMembership =
   | { kind: 'empty' | 'not-yet-known' }
   | { kind: 'value'; value: string | boolean | number | ItemRef };
-export function groupMemberships(
+export function* groupMembershipSteps(
   value: ValueState & { stale: boolean },
   def: PropertyDefinition,
   buckets?: {
     period?: (value: number) => string;
     range?: (value: number) => string;
   },
-): GroupMembership[] {
+): Iterable<GroupMembership> {
   const group = operationsFor(def).group;
-  if (!group) return [];
+  if (!group) return;
   if (!usableFor(value, def, 'group') || value.state === 'pending')
-    return [{ kind: 'not-yet-known' }];
-  if (value.state === 'empty') return [{ kind: 'empty' }];
-  if (group === 'item')
-    return referenceTargets(def, value).map((ref) => ({
-      kind: 'value',
-      value: ref,
-    }));
-  if (group === 'each-label')
-    return (value.value as string[]).map((label) => ({
-      kind: 'value',
-      value: label,
-    }));
-  if (group === 'period' || group === 'range') {
+    yield { kind: 'not-yet-known' };
+  else if (value.state === 'empty') yield { kind: 'empty' };
+  else if (group === 'item') {
+    for (const ref of referenceTargets(def, value))
+      yield { kind: 'value', value: ref };
+  } else if (group === 'each-label') {
+    for (const label of value.value as string[])
+      yield { kind: 'value', value: label };
+  } else if (group === 'period' || group === 'range') {
     const bucket = buckets?.[group];
     if (!bucket) throw new TypeError('Expected a grouping bucket function');
-    return [{ kind: 'value', value: bucket(value.value as number) }];
-  }
-  return [{ kind: 'value', value: value.value as string | boolean }];
+    yield { kind: 'value', value: bucket(value.value as number) };
+  } else yield { kind: 'value', value: value.value as string | boolean };
+}
+
+export function groupMemberships(
+  ...args: Parameters<typeof groupMembershipSteps>
+) {
+  return [...groupMembershipSteps(...args)];
 }
 
 export const externalRefSchema = z.string().refine((ref) => {

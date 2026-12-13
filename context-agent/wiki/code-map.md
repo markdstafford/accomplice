@@ -832,6 +832,14 @@ job and foreground replay reconcile generated work from that suffix. The separat
   obligations against current owner inputs, and schedules one keyed calendar boundary for
   date-grouped views. `grouping.test.ts` and `projection.test.ts` exercise grouping,
   decision/arrival reconciliation, and daylight-saving, zone and restart behavior.
+- `apps/service/src/live/transport.ts` keeps replay synchronous and runs built-in
+  REST reads in short fenced turns. `view-rest.ts` pages authorized memberships,
+  presence proofs and group placements. `live/rest-body.ts` stages valid JSON
+  fragments and fills one response buffer in bounded copies.
+- Store migration 0033 adds the private view-read revision, dependency triggers,
+  and grouped occurrence ordinals. `store/src/view-read-fence.ts` reads the
+  revision alongside the log head; `view-read-json.ts` decodes large persisted
+  JSON values in steps. See [the populated fixture](populated-view-read-proof.md).
 - `apps/service/src/view-writer.ts` wires transactional ref invalidations and
   authorized conversation transfers and coalesced reference invalidations.
   `view-reads.ts` proves current group records and reads the saved zone and supported

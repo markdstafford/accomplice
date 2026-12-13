@@ -12,8 +12,10 @@
   flag in the same transaction. Never put provider field values in the log.
 - The worker takes its class's SharedArrayBuffer permit before every outer write
   transaction. The HTTP FIFO takes the other class's permit before opening the
-  read-only WAL snapshot; validation, encoding and synchronous socket admission
-  finish before release. See [the permit decision](../decisions/publication-permit.md).
+  read-only WAL snapshot. Replay still validates, encodes and sends inside one
+  acquisition. Built-in REST uses multiple acquisitions and releases the permit
+  between turns; final synchronous submission is still under the permit.
+  See [the permit decision](../decisions/publication-permit.md).
   Heartbeat head reads alone need no permit. Head messages are advisory, and a
   heartbeat catches missed notifications. Never send log payloads over IPC.
 - Initial replay checks database ID, retention floor, ahead-of-head,
@@ -59,6 +61,24 @@
 - Only development composition with `ACCOMPLICE_DEV_FIXTURES=1` has the scratch
   provider and its mutations. Tests can inject an independent generic provider
   into emitted boot without exposing any production registration path.
+
+## Built-in REST continuation
+
+- Capture the database ID, change-log head, private view-read revision and
+  readiness/import basis. Use only request-local scalar state and proofs between
+  turns. A fresh committed scope rechecks the fence; final admission also checks
+  the socket and the local grouping date. At most two restarts are allowed.
+- Membership, candidates, property support and grouped occurrences are read by
+  indexed keysets. Counts prove presence without rendering unrelated rows.
+  Group records must match derived order and each occurrence sequence. Valueless
+  finite buckets still follow the saved empty-bucket preference.
+- Turn CPU includes validation and JSON fragment encoding, buffer copies, and
+  final synchronous submission. `directory_work_budget_exceeded` and
+  `snapshot_work_budget_exceeded` are genuine overruns, not permit wait expiry,
+  revision churn or unsafe projection. No partially encoded payload is sent.
+- See [the fence decision](../decisions/view-read-fence.md) for the invariant and
+  [populated read proof](populated-view-read-proof.md) for reproducible synthetic
+  runs and evidence limits. The private revision is not a client checkpoint.
 
 ## Mac client
 

@@ -23,8 +23,18 @@ The read-side cache retains identifiers and current-authorization dependency
 stamps, not bodies, titles, or explanations. Check dependencies on each use.
 The transport stages directory, snapshot and preview bytes under the same
 head, read revision, routing position and readiness fence; no commit scope
-survives a yield. Live admission does not traverse historical routes or
-invent a split. It sends recovery for stale-dependent placements.
+survives a yield. Check coverage through the pinned publication independently
+of the private read revision. A covered suffix does not change the proof at
+that publication, and a position-only publish changes the publication fence
+without advancing the same-head input revision. Live admission does not traverse historical routes or
+invent a split. It checks the changed row by key before the broader placement
+check, so a known stale move can return recovery without scanning control joins.
+
+Pure replay has checkpoints inside fact application, partitioning, cut checks,
+graph construction, stable sorting, and identity assignment. The writer drives
+the same rules synchronously and retains native sorting. A cold reader proves
+that some tuning revisions do not change a partition by checking the adjacent
+gap interval; see [the replay decision](../decisions/browse-replay-steps.md).
 
 ## Offline path
 
@@ -47,33 +57,51 @@ and verified stop. It refuses if the fence or original application tables
 differ from the verified backup, preserves the failed store, and does not
 clear the blocker. Prepare and certify again before starting the candidate.
 
-## Build evidence and open gates
+## Scale fixtures and release evidence
 
-- The in-process held-import regression in `conversation-asks.int.test.ts`
-  captures both original IDs and opens each after revocation without
-  foreground detail resolution. It checks the unchanged publication, parked
-  refresh, matching counts, exact unread placement and non-disclosure.
-  It also checks empty and stale-dependent live batches, three replacements,
-  and an exact address oracle on a separate SQLite backup. A second regression checks a surviving independent bundle from an edge
-  with a witness-only private place.
-- `browse-preparation.test.ts` uses synthetic disposable stores to exercise
-  hold and lock refusal, backup checks, interrupted preparation, stale
-  publication refusal, verified restore and refusal to restore across
-  changed authority. Two explicit installed legacy boot calls exit without
-  attempting HTTP or leaving either lock held. These are not launchd or
-  readiness-deadline evidence.
-- Supplementary tests using cached Vitest 3 and transpiled workspace
-  packages passed: 53 Conversations, 42 Service conversation/attention,
-  26 live transport, 7 live replay, and 4 offline preparation tests.
-  Cached Drizzle generation in a private migration copy found no drift.
-- Pinned `pnpm verify` blocked static-unit, browser, integration and native-mac
-  before they ran: pnpm could not open its store operation lock. Packaging
-  is CI-only on this host. The local tests do not count as those checks.
-- This build has not passed the cold join-heavy and large affected-component
-  release gates. In particular, the complex structural replay step still
-  uses the shared synchronous graph recurrence, which has not been shown to
-  fit the reader turn on a large historical component. The two scale files
-  and their CI shard placement, the full historical closure oracle, and
-  hosted writer and reader timing are outstanding. No budget was extended.
-- No installed synthetic launchd run was performed. Do not roll out, replace
-  an installed service, or touch an owner's store on the basis of this build.
+The scale fixtures build closed synthetic stores before HTTP. They use the
+ledger append, route generation, serving projection, and view writer. They
+run full replay on a separate oracle copy and do not start intake or a replay
+worker for the probes. A settled view and authenticated health check are the
+barriers; neither performs a Browse read.
+
+| File under service `src/sources/` | Setup and probes | Local Vitest 5.1.2 discovery |
+| --- | --- | --- |
+| `browse-join-heavy-recovery.int.test.ts` | 1,500 control joins, 10,507 source messages, and 32,769 unrelated tuning revisions. Compare three cold reads to an unpadded template, then exercise three SDK recoveries and a changed authority epoch on a separate copy. | 1/4 |
+| `browse-large-closure.int.test.ts` | 34,895 structural operations across 26 places, including 12 closed joins and 12 withdrawn cuts. Four fresh processes first request directory, All, preview A, or preview B. | 4/4 |
+
+`tools/verify/parity.test.mjs` enforces the separation by discovery. The same
+local list put `sources.int.test.ts` on 2/4, `source-history-import.int.test.ts`
+on 3/4, and the unchanged `view-read-populated.int.test.ts` on 4/4. The
+required hosted headroom of at most 560 s of other work on each target shard
+is not verified. Do not infer it from this map or extend the job cap.
+
+- The in-process held-import tests in `conversation-asks.int.test.ts` still
+  exercise exact original rows, counts and previews, unchanged publication,
+  independent support, and safe live recovery. `replay-browse.test.ts`
+  exercises a real tuning boundary, a late bridge, an absent older fact,
+  and checkpoints within a single bulk placement.
+- Supplementary local checks with pinned Node and cached dependencies passed
+  the focused service and conversation tests, shard parity, and six native
+  installed-control tests. The native tests assert that a latch stops
+  supervisor commands and ends a readiness poll with the typed refusal.
+  The deterministic supervisor fixture reads the shipped plist and exercises
+  legacy and stale-certified boot. It is not real launchd evidence.
+- The two scale templates and full replay oracles completed within their setup
+  caps locally. The real HTTP tests stopped at `listen EPERM` during probe
+  boot. Separate fresh-process Fastify injection exercised the cold directory,
+  All, and both exact previews for the large slice. All four returned exact
+  200s locally (under 460 ms injected elapsed, maximum measured reader turn
+  16.5 ms CPU, rounded). The original populated fixture also completed
+  in injection mode, with a 56.7 ms maximum measured rebuild writer hold.
+  Its assertions are unchanged; its worker now routes the synthetic
+  no-op ledger entries so it exercises valid coverage. Neither run
+  establishes the full-body TCP gate or hosted writer and reader timing.
+- `pnpm verify` could not run static-unit, browser, integration, or native-mac
+  because the sandbox denied the pnpm store operation lock. Packaging is
+  CI-only on this host. The supplementary tests do not replace those groups.
+- Obtain first-attempt hosted loopback results under Common checks and the
+  existing writer, import, and shutdown limits. A failed cold large-component
+  gate goes back to review, not to a smaller seed or larger budget. No
+  installed synthetic launchd gate has run. Do not roll out or replace a live
+  installation on the basis of this build.

@@ -23,6 +23,7 @@ import {
   currentConversationBinding,
   currentConversationPlace,
   resolveBrowseCohorts,
+  type BrowseReconstruction,
   type BrowseCohorts,
 } from '@accomplice/conversations';
 import { readStoredViewProperty, type ItemRef } from '@accomplice/properties';
@@ -57,7 +58,7 @@ import {
 import {
   UnsafeProjection,
   ViewCatchingUp,
-  type PrepareViewRead,
+  type RestViewRead,
 } from './live/providers.js';
 import { encodeJson, type RestBody } from './live/rest-body.js';
 import { errorReply } from './actions.js';
@@ -92,7 +93,10 @@ function* fallbackTitle(text: string | undefined): Generator<void, string> {
   return result.slice(0, 100) || 'Conversation';
 }
 
-function readers(db: () => ReadDatabase, binding = currentConversationBinding(db())) {
+function readers(
+  db: () => ReadDatabase,
+  binding = currentConversationBinding(db()),
+) {
   type Proof = {
     after: number;
     visible: boolean;
@@ -223,7 +227,8 @@ function* encodeRow(
   row: ReturnType<ReturnType<typeof readers>['row']>,
   replacementTitle?: string,
 ): Generator<void> {
-  const title = replacementTitle ?? (yield* ports.title(ref, yield* row.value('title')));
+  const title =
+    replacementTitle ?? (yield* ports.title(ref, yield* row.value('title')));
   const state = yield* row.value('state');
   const detail = yield* row.detail();
   const fields = viewRow.parse(
@@ -343,7 +348,10 @@ function* encodeGroups(
   body.append(']');
 }
 
-function* sortInputs<T>(items: T[], compare: (a: T, b: T) => number): Generator<void, T[]> {
+function* sortInputs<T>(
+  items: T[],
+  compare: (a: T, b: T) => number,
+): Generator<void, T[]> {
   let scratch = new Array<T>(items.length);
   for (let width = 1; width < items.length; width *= 2) {
     for (let start = 0; start < items.length; start += 2 * width) {
@@ -352,9 +360,10 @@ function* sortInputs<T>(items: T[], compare: (a: T, b: T) => number): Generator<
       let i = start;
       let j = middle;
       for (let at = start; at < end; at++) {
-        scratch[at] = j >= end || (i < middle && compare(items[i]!, items[j]!) <= 0)
-          ? items[i++]!
-          : items[j++]!;
+        scratch[at] =
+          j >= end || (i < middle && compare(items[i]!, items[j]!) <= 0)
+            ? items[i++]!
+            : items[j++]!;
         if (at % 32 === 31) yield;
       }
     }
@@ -367,7 +376,9 @@ function* encodeCorrectedGroups(body: RestBody, groups: readonly Group[]) {
   body.append(',"groups":[');
   for (const [i, { id, label, items }] of groups.entries()) {
     if (i) body.append(',');
-    const fields = viewGroup.omit({ items: true }).parse({ id, label, count: items.length });
+    const fields = viewGroup
+      .omit({ items: true })
+      .parse({ id, label, count: items.length });
     body.append(JSON.stringify(fields).slice(0, -1));
     body.append(',"items":[');
     for (const [j, ref] of items.entries()) {
@@ -404,7 +415,11 @@ function* encodePreview(
       if (replacement.address === address) restored = replacement.members;
       yield;
     }
-  if (!restored && (corrections.has(address) || !conversationViewHasRow(db(), binding, address)))
+  if (
+    !restored &&
+    (corrections.has(address) ||
+      !conversationViewHasRow(db(), binding, address))
+  )
     return yield* notFound();
   const messages: string[] = [];
   if (restored) {
@@ -418,7 +433,8 @@ function* encodePreview(
       const page = conversationViewCandidatePage(db(), binding, address, after);
       yield;
       for (const candidate of page) {
-        if (candidate.id !== null && candidate.hasText) messages.push(candidate.id);
+        if (candidate.id !== null && candidate.hasText)
+          messages.push(candidate.id);
         after = candidate.ordinal;
       }
       if (page.length < 32) break;
@@ -426,8 +442,13 @@ function* encodePreview(
     if (!messages.length) {
       // A readable row whose originals are all missing still has a preview.
       let found = false;
-      for (let after = -1;;) {
-        const page = conversationViewCandidatePage(db(), binding, address, after);
+      for (let after = -1; ;) {
+        const page = conversationViewCandidatePage(
+          db(),
+          binding,
+          address,
+          after,
+        );
         yield;
         found = page.some(({ id: member }) => member !== null);
         if (found || page.length < 32) break;
@@ -443,17 +464,26 @@ function* encodePreview(
   const first = firstId && cohortMessage(db(), binding, firstId);
   const place = first && currentConversationPlace(db(), binding, first.placeId);
   const title = values
-    ? yield* fallbackTitle(firstId ? conversationViewText(db(), firstId) ?? undefined : undefined)
+    ? yield* fallbackTitle(
+        firstId
+          ? (conversationViewText(db(), firstId) ?? undefined)
+          : undefined,
+      )
     : yield* ports.title(ref, yield* row.value('title'));
-  const link = first && place &&
+  const link =
+    first &&
+    place &&
     /^[A-Z0-9]{1,32}$/.test(place.identifier) &&
     /^\d{1,18}\.\d{6}$/.test(first.timestamp)
-    ? `https://app.slack.com/archives/${place.identifier}/p${first.timestamp.replace('.', '')}`
-    : null;
+      ? `https://app.slack.com/archives/${place.identifier}/p${first.timestamp.replace('.', '')}`
+      : null;
   const meta = previewBody.omit({ messages: true, pins: true }).parse({
-    itemRef: wire(ref), title, marker, place: place ? place.name ?? null : null,
+    itemRef: wire(ref),
+    title,
+    marker,
+    place: place ? (place.name ?? null) : null,
     asks: values ? null : yield* readPreviewAsks(db, binding, address),
-    attention: values ? null : (yield* row.detail()) ?? null,
+    attention: values ? null : ((yield* row.detail()) ?? null),
     links: link ? [{ label: 'Open in Slack', url: link }] : [],
   });
   body.append('{');
@@ -464,13 +494,21 @@ function* encodePreview(
     yield* encodeJson(body, value);
   }
   body.append(',"pins":[');
-  for (const [i, property] of savedDefinition(saved).pinnedPreviewProperties.entries()) {
+  for (const [i, property] of savedDefinition(
+    saved,
+  ).pinnedPreviewProperties.entries()) {
     const value = values ? values.value(property) : yield* row.value(property);
-    const pin = value.state === 'set'
-      ? { property, state: value.state, value: value.value, stale: value.stale }
-      : value.state === 'empty'
-        ? { property, state: value.state, stale: value.stale }
-        : { property, state: value.state };
+    const pin =
+      value.state === 'set'
+        ? {
+            property,
+            state: value.state,
+            value: value.value,
+            stale: value.stale,
+          }
+        : value.state === 'empty'
+          ? { property, state: value.state, stale: value.stale }
+          : { property, state: value.state };
     if (i) body.append(',');
     yield* encodeJson(body, pin);
   }
@@ -484,7 +522,10 @@ function* encodePreview(
     if (written) body.append(',');
     written = true;
     const entry = previewBody.shape.messages.element.parse({
-      id: member, text: conversationViewText(db(), member) ?? '', at: message.at, author: null,
+      id: member,
+      text: conversationViewText(db(), member) ?? '',
+      at: message.at,
+      author: null,
     });
     yield* encodeJson(body, entry);
   }
@@ -492,34 +533,54 @@ function* encodePreview(
   return 200;
 }
 
-export const prepareConversationRead: PrepareViewRead = (
-  db,
-  body,
-  selected,
-  marker,
-  catchingUp,
-  previewId,
-) => {
+export function prepareConversationRead(
+  db: () => ReadDatabase,
+  body: RestBody,
+  selected: string | undefined,
+  marker: string,
+  catchingUp: boolean,
+  previewId?: string,
+  report?: (sample: BrowseReconstruction) => void,
+): RestViewRead {
   const now = Date.now();
   let status: 200 | 404 = 200;
   let dateChanged: ((at: number) => boolean) | undefined;
   function* steps(): Generator<void> {
     const ports = readers(db);
     const corrections: BrowseCohorts = ports.binding
-      ? yield* resolveBrowseCohorts(db, ports.binding, previewId?.slice(2))
+      ? yield* resolveBrowseCohorts(
+          db,
+          ports.binding,
+          previewId?.slice(2),
+          report,
+        )
       : new Map();
     if (previewId !== undefined) {
-      status = yield* encodePreview(db, body, ports, selected!, previewId, marker, corrections);
+      status = yield* encodePreview(
+        db,
+        body,
+        ports,
+        selected!,
+        previewId,
+        marker,
+        corrections,
+      );
       return;
     }
     type Result<T> = T extends Generator<void, infer Value> ? Value : never;
-    type Replacement = NonNullable<Result<ReturnType<typeof readCohortValues>>> & {
+    type Replacement = NonNullable<
+      Result<ReturnType<typeof readCohortValues>>
+    > & {
       ref: ItemRef;
     };
     const replacements: Replacement[] = [];
     for (const cohorts of corrections.values()) {
       for (const cohort of cohorts) {
-        const values = yield* readCohortValues(db, ports.binding!, cohort.members);
+        const values = yield* readCohortValues(
+          db,
+          ports.binding!,
+          cohort.members,
+        );
         if (!values) return unsafe();
         replacements.push({
           ...values,
@@ -535,11 +596,18 @@ export const prepareConversationRead: PrepareViewRead = (
       grouping?: ReturnType<typeof groupingAccumulator>,
     ): Generator<void, Counts> {
       if (corrections.size) {
-        const inputs: (ViewInput & { unread: boolean; replacement?: Replacement })[] = [];
+        const inputs: (ViewInput & {
+          unread: boolean;
+          replacement?: Replacement;
+        })[] = [];
         let after = -1;
         let total = 0;
         let unread = 0;
-        const sortNames = new Set([...definition.sort.map(({ property }) => property), 'lastActivityAt', 'startedAt']);
+        const sortNames = new Set([
+          ...definition.sort.map(({ property }) => property),
+          'lastActivityAt',
+          'startedAt',
+        ]);
         for (;;) {
           const page = viewMemberPage(db(), definition.id, after);
           yield;
@@ -553,7 +621,13 @@ export const prepareConversationRead: PrepareViewRead = (
               const keys = new Map<string, ViewValue>();
               for (const name of sortNames)
                 keys.set(name, yield* row.value(name));
-              inputs.push({ ref, value: (name) => keys.get(name) ?? pending(), unread: ref.unread, suppressed: false, choice: null });
+              inputs.push({
+                ref,
+                value: (name) => keys.get(name) ?? pending(),
+                unread: ref.unread,
+                suppressed: false,
+                choice: null,
+              });
             }
             total++;
             if (ref.unread) unread++;
@@ -561,10 +635,18 @@ export const prepareConversationRead: PrepareViewRead = (
           }
         }
         for (const replacement of replacements) {
-          const input = { ...replacement, replacement, suppressed: !replacement.unsuppressed, choice: null };
-          if (replacement.unsuppressed &&
-            (definition.itemKind === 'eligible' || definition.itemKind === input.ref.itemKind) &&
-            matches(definition, input, liveCatalog)) {
+          const input = {
+            ...replacement,
+            replacement,
+            suppressed: !replacement.unsuppressed,
+            choice: null,
+          };
+          if (
+            replacement.unsuppressed &&
+            (definition.itemKind === 'eligible' ||
+              definition.itemKind === input.ref.itemKind) &&
+            matches(definition, input, liveCatalog)
+          ) {
             if (render) inputs.push(input);
             total++;
             if (input.unread) unread++;
@@ -573,24 +655,43 @@ export const prepareConversationRead: PrepareViewRead = (
         }
         if (render) {
           let first = true;
-          for (const input of yield* sortInputs(inputs, (a, b) => order(definition, liveCatalog, a, b))) {
+          for (const input of yield* sortInputs(inputs, (a, b) =>
+            order(definition, liveCatalog, a, b),
+          )) {
             if (!first) body.append(',');
             first = false;
             const replacement = input.replacement;
             const row: ReturnType<typeof ports.row> = replacement
               ? {
-                  *value(name) { return replacement.value(name); },
-                  *detail() { return undefined; },
+                  *value(name) {
+                    return replacement.value(name);
+                  },
+                  *detail() {
+                    return undefined;
+                  },
                 }
               : ports.row(input.ref);
             const text = replacement?.firstText
               ? conversationViewText(db(), replacement.firstText)
               : undefined;
             yield;
-            const title = replacement ? yield* fallbackTitle(text ?? undefined) : undefined;
-            yield* encodeRow(body, ports, definition, { ...input.ref, unread: input.unread }, row, title);
+            const title = replacement
+              ? yield* fallbackTitle(text ?? undefined)
+              : undefined;
+            yield* encodeRow(
+              body,
+              ports,
+              definition,
+              { ...input.ref, unread: input.unread },
+              row,
+              title,
+            );
             if (grouping)
-              yield* grouping.add(input.ref, yield* row.value(definition.group!), ports.referenceName);
+              yield* grouping.add(
+                input.ref,
+                yield* row.value(definition.group!),
+                ports.referenceName,
+              );
           }
         }
         return { total, unread };
@@ -665,8 +766,7 @@ export const prepareConversationRead: PrepareViewRead = (
       body.append('],"count":' + selectedCounts.total);
       if (grouping) {
         const expected = yield* grouping.finish();
-        if (corrections.size)
-          yield* encodeCorrectedGroups(body, expected);
+        if (corrections.size) yield* encodeCorrectedGroups(body, expected);
         else yield* encodeGroups(db, body, selected, expected);
       }
       body.append(',"directory":');
@@ -686,5 +786,9 @@ export const prepareConversationRead: PrepareViewRead = (
     }
     body.append(selected === undefined ? ']}' : ']}}');
   }
-  return { steps: steps(), status: () => status, expired: () => dateChanged?.(Date.now()) ?? false };
-};
+  return {
+    steps: steps(),
+    status: () => status,
+    expired: () => dateChanged?.(Date.now()) ?? false,
+  };
+}

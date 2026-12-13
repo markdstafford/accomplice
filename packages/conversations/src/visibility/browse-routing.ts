@@ -8,16 +8,27 @@ import {
   PropertyAccessError,
   readMaterialEvidence,
 } from '@accomplice/properties';
+import { readLogHead, type ReadDatabase } from '@accomplice/store';
 import {
-  readLogHead,
-  type ReadDatabase,
-} from '@accomplice/store';
-import { browseCoverage, browseRoutingFormat, type RouteKind } from '../identity/routing.js';
+  browseCoverage,
+  browseRoutingFormat,
+  type RouteKind,
+} from '../identity/routing.js';
 import { messageIdOf, messageRef, metadataScope } from '../identity/proof.js';
 import { placeKey } from '../units/partition.js';
 import type { Operation } from '../identity/storage.js';
-import type { Delta, MessageFact, Proof, ProofMaterial, VisibleFact } from './facts.js';
-import { currentConversationAddress, type ConversationBinding } from './read-port.js';
+import type {
+  Delta,
+  MessageFact,
+  Proof,
+  ProofMaterial,
+  VisibleFact,
+} from './facts.js';
+import {
+  currentConversationAddress,
+  type ConversationBinding,
+} from './read-port.js';
+import { sortSteps } from '../units/steps.js';
 import { projectionPosition, replayBrowseSlice } from './replay.js';
 
 export class UnprovedBrowseProjection extends Error {
@@ -46,7 +57,11 @@ function currentMessage(db: ReadDatabase, id: string) {
     .get();
 }
 
-function accessAt(db: ReadDatabase, binding: ConversationBinding, place: string) {
+function accessAt(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  place: string,
+) {
   return placeAccessEvidence(
     db,
     { sourceId: binding.sourceId, identifier: place },
@@ -76,34 +91,39 @@ function materialAuthority(
     }
     return {
       readable,
-      version: evidence?.observedVersion === row?.version ? evidence?.observedVersion : undefined,
+      version:
+        evidence?.observedVersion === row?.version
+          ? evidence?.observedVersion
+          : undefined,
       stamp: JSON.stringify([row, readable, access && access.epoch, evidence]),
     };
   }
   // A readable edit is not a withdrawal. For CommonRecords evidence, its
   // original scope remains useful even when a newer fact replaced this one.
   const fact = ref.startsWith('source-evidence:')
-    ? db.select({
-        sourceId: sourceEvidence.sourceId,
-        visibility: sourceEvidence.visibility,
-        current: sourceEvidence.current,
-        grouping: sql<number>`json_extract(${sourceEvidence.assertion}, '$.value.kind') = 'grouping'`,
-      })
-      .from(sourceEvidence)
-      .where(eq(sourceEvidence.id, ref.slice(16)))
-      .get()
+    ? db
+        .select({
+          sourceId: sourceEvidence.sourceId,
+          visibility: sourceEvidence.visibility,
+          current: sourceEvidence.current,
+          grouping: sql<number>`json_extract(${sourceEvidence.assertion}, '$.value.kind') = 'grouping'`,
+        })
+        .from(sourceEvidence)
+        .where(eq(sourceEvidence.id, ref.slice(16)))
+        .get()
     : undefined;
   const scope = fact ? undefined : metadataScope(db, ref, binding.viewer, true);
   const place = fact?.visibility.place?.identifier ?? scope?.placeId;
   const access = place == null ? undefined : accessAt(db, binding, place);
-  const readable = (
-    fact
+  const readable =
+    (fact
       ? fact.sourceId === binding.sourceId &&
         (fact.visibility.viewer === binding.viewer ||
           (fact.visibility.viewer === 'local' && fact.grouping !== 1)) &&
-        (!fact.visibility.place || fact.visibility.place.sourceId === binding.sourceId)
-      : scope?.sourceId === binding.sourceId
-  ) && (place == null || access?.visible === true);
+        (!fact.visibility.place ||
+          fact.visibility.place.sourceId === binding.sourceId)
+      : scope?.sourceId === binding.sourceId) &&
+    (place == null || access?.visible === true);
   let version: number | undefined;
   let evidence: ReturnType<typeof readMaterialEvidence> | undefined;
   if (readable && fact?.current !== false) {
@@ -114,12 +134,20 @@ function materialAuthority(
       if (!(error instanceof PropertyAccessError)) throw error;
     }
   }
-  return { readable, version, stamp: JSON.stringify([fact, scope, access?.epoch, readable, evidence]) };
+  return {
+    readable,
+    version,
+    stamp: JSON.stringify([fact, scope, access?.epoch, readable, evidence]),
+  };
 }
 
 type Authority = ReturnType<typeof materialAuthority>;
 
-function candidatePage(db: ReadDatabase, binding: ConversationBinding, after: string) {
+function candidatePage(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  after: string,
+) {
   return db.all<{ address: string }>(sql`
     SELECT address FROM conversation_projected_rows
     WHERE viewer = ${binding.viewer} AND address > ${after}
@@ -128,7 +156,11 @@ function candidatePage(db: ReadDatabase, binding: ConversationBinding, after: st
   `);
 }
 
-function candidateProof(db: ReadDatabase, binding: ConversationBinding, address: string) {
+function candidateProof(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  address: string,
+) {
   // Bound the single scalar sent to JS. Oversize proof cannot safely
   // authorize any ordinary response via this path.
   const row = db.get<{ proof: string | null }>(sql`
@@ -183,19 +215,23 @@ export function assertBrowsePlacements(
   db: ReadDatabase,
   binding: ConversationBinding,
   check: () => void,
+  first?: string,
 ) {
   const seen = new Map<string, Authority>();
-  for (const address of candidates(() => db, binding)) {
-    check();
-    if (address === undefined) continue;
-    const work = proofDenied(() => db, binding, address, (ref) => {
-      let proof = seen.get(ref);
-      if (!proof) {
-        proof = materialAuthority(db, binding, ref);
-        seen.set(ref, proof);
-      }
-      return proof;
-    });
+  function assertProof(address: string) {
+    const work = proofDenied(
+      () => db,
+      binding,
+      address,
+      (ref) => {
+        let proof = seen.get(ref);
+        if (!proof) {
+          proof = materialAuthority(db, binding, ref);
+          seen.set(ref, proof);
+        }
+        return proof;
+      },
+    );
     for (;;) {
       check();
       const step = work.next();
@@ -204,6 +240,11 @@ export function assertBrowsePlacements(
         break;
       }
     }
+  }
+  if (first !== undefined) assertProof(first);
+  for (const address of candidates(() => db, binding)) {
+    check();
+    if (address !== undefined && address !== first) assertProof(address);
   }
 }
 
@@ -225,7 +266,11 @@ function sideInput(db: ReadDatabase, ref: string, p: number) {
 const decode = (row: Route): unknown =>
   row.payload === null ? unproved() : JSON.parse(row.payload);
 
-function* projectedMembers(db: Scope, binding: ConversationBinding, address: string) {
+function* projectedMembers(
+  db: Scope,
+  binding: ConversationBinding,
+  address: string,
+) {
   let after = -1;
   for (;;) {
     const page = db().all<{ id: string; ordinal: number }>(sql`
@@ -244,10 +289,19 @@ function add(delta: Delta, row: Route) {
   const value = decode(row);
   switch (row.kind) {
     case 'opened':
-      (delta.opened ??= []).push({ id: value as string, left: [], right: [], proof: [] });
+      (delta.opened ??= []).push({
+        id: value as string,
+        left: [],
+        right: [],
+        proof: [],
+      });
       break;
     case 'modelCuts':
-      (delta.modelCuts ??= []).push({ id: value as string, cohort: [], proof: [] });
+      (delta.modelCuts ??= []).push({
+        id: value as string,
+        cohort: [],
+        proof: [],
+      });
       break;
     case 'edge-members': {
       const [side, members] = value as ['left' | 'right', string[]];
@@ -255,11 +309,16 @@ function add(delta: Delta, row: Route) {
       break;
     }
     case 'cut-members':
-      (delta.modelCuts?.at(-1) ?? unproved()).cohort.push(...(value as string[]));
+      (delta.modelCuts?.at(-1) ?? unproved()).cohort.push(
+        ...(value as string[]),
+      );
       break;
     case 'edge-proof':
     case 'cut-proof': {
-      const latest = row.kind === 'edge-proof' ? delta.opened?.at(-1) : delta.modelCuts?.at(-1);
+      const latest =
+        row.kind === 'edge-proof'
+          ? delta.opened?.at(-1)
+          : delta.modelCuts?.at(-1);
       const proof = (latest ?? unproved()).proof;
       const [index, entries] = value as [number, ProofMaterial[]];
       (proof[index] ??= []).push(...entries);
@@ -275,46 +334,33 @@ function add(delta: Delta, row: Route) {
   }
 }
 
-/** Bottom-up merge sort, yielding through the merge, not just between sorts. */
-function* sequenceOrder(
-  rows: Route[],
-): Generator<void, Route[]> {
-  if (rows.length < 2) return rows;
-  let scratch = new Array<Route>(rows.length);
-  for (let width = 1; width < rows.length; width *= 2) {
-    for (let from = 0; from < rows.length; from += 2 * width) {
-      const mid = Math.min(from + width, rows.length);
-      const end = Math.min(mid + width, rows.length);
-      let a = from;
-      let b = mid;
-      for (let out = from; out < end; out++) {
-        const first = rows[a]!;
-        const next = rows[b]!;
-        if (b === end || (a < mid &&
-          (first.sequence < next.sequence ||
-            (first.sequence === next.sequence && first.ordinal < next.ordinal))))
-          scratch[out] = rows[a++]!;
-        else scratch[out] = rows[b++]!;
-        if (out % 128 === 127) yield;
-      }
-    }
-    [rows, scratch] = [scratch, rows];
-  }
-  return rows;
-}
+/** Content-free measurements for the synthetic cold-read fixtures. */
+export type BrowseReconstruction = {
+  places: number;
+  routes: number;
+  structuralOperations: number;
+  historicalLinks: number;
+  authorityReads: number;
+  placementReads: number;
+};
 
 function* reconstruct(
   db: Scope,
   binding: ConversationBinding,
   p: number,
   seed: string,
-  auth: (ref: string) => Authority,
+  auth: (ref: string, onRead?: () => void) => Authority,
   dependencies: Map<string, string>,
+  report?: (sample: BrowseReconstruction) => void,
 ): Generator<void, BrowseCohorts> {
   const places = new Set<string>();
   const seeds: string[] = [];
+  let historicalLinks = 0;
+  let authorityReads = 0;
+  let placementReads = 0;
+  const markRead = () => authorityReads++;
   const depend = (ref: string) => {
-    const current = auth(ref);
+    const current = auth(ref, markRead);
     dependencies.set(ref, current.stamp);
     return current;
   };
@@ -325,6 +371,7 @@ function* reconstruct(
     const ref = JSON.stringify([fact.sourceId, fact.placeId]);
     let allowed = permission.get(ref);
     if (allowed === undefined) {
+      authorityReads++;
       const access = accessAt(db(), binding, fact.placeId);
       allowed = access?.visible === true;
       dependencies.set(ref, JSON.stringify([allowed, access?.epoch]));
@@ -356,6 +403,7 @@ function* reconstruct(
       `);
       yield;
       if (!page.length) break;
+      historicalLinks += page.length;
       for (const link of page) {
         if (!places.has(link.neighbor)) seeds.push(link.neighbor);
         places.add(link.neighbor);
@@ -386,26 +434,46 @@ function* reconstruct(
   let op: ReplayOp | undefined;
   const messages = new Map<string, MessageFact>();
   const refs = new Set<string>();
-  for (const route of yield* sequenceOrder(routes)) {
+  for (const route of yield* sortSteps(
+    routes,
+    (a, b) => a.sequence - b.sequence || a.ordinal - b.ordinal,
+    true,
+  )) {
     if (!op || op.sequence !== route.sequence) {
       if (!route.id || !route.operationKind) return unproved();
-      op = { id: route.id, kind: route.operationKind, sequence: route.sequence, delta: {} };
+      op = {
+        id: route.id,
+        kind: route.operationKind,
+        sequence: route.sequence,
+        delta: {},
+      };
       ops.push(op);
     }
     add(op.delta, route);
     yield;
   }
+  let structuralOperations = 0;
   for (const { delta } of ops) {
+    if (
+      delta.tuning ||
+      delta.facts?.length ||
+      delta.opened?.length ||
+      delta.closed?.length ||
+      delta.modelCuts?.length ||
+      delta.withdrawnCuts?.length
+    )
+      structuralOperations++;
     for (const fact of delta.facts ?? []) {
       messages.set(fact.id, fact);
       yield;
     }
-    for (const { proof } of [...(delta.opened ?? []), ...(delta.modelCuts ?? [])])
-      for (const bundle of proof)
-        for (const { materialRef } of bundle) {
-          refs.add(materialRef);
-          yield;
-        }
+    for (const effects of [delta.opened ?? [], delta.modelCuts ?? []])
+      for (const { proof } of effects)
+        for (const bundle of proof)
+          for (const { materialRef } of bundle) {
+            refs.add(materialRef);
+            yield;
+          }
   }
   const side = new Map<string, VisibleFact>();
   for (const ref of refs) {
@@ -442,6 +510,7 @@ function* reconstruct(
   for (const id of messages.keys()) {
     const ref = messageRef(id);
     const current = depend(ref);
+    placementReads++;
     const address = currentConversationAddress(db(), binding, id);
     dependencies.set('placement:' + id, address ?? '');
     if (address) {
@@ -454,7 +523,11 @@ function* reconstruct(
   }
   if (!affected.has(seed)) return unproved();
   for (const [address, ids] of affected) {
-    const accounted = new Set(ids);
+    const accounted = new Set<string>();
+    for (const id of ids) {
+      accounted.add(id);
+      yield;
+    }
     for (const page of projectedMembers(db, binding, address)) {
       yield;
       for (const { id } of page) {
@@ -482,11 +555,13 @@ function* reconstruct(
     if (parent === undefined) continue;
     if (
       addresses.has(row.id) ||
-      (row.id !== parent && db().get(sql`
+      (row.id !== parent &&
+        db().get(sql`
         SELECT 1 FROM conversation_projected_rows
         WHERE viewer = ${binding.viewer} AND address = ${row.id}
       `))
-    ) return unproved();
+    )
+      return unproved();
     addresses.add(row.id);
     let replacements = result.get(parent);
     if (!replacements) result.set(parent, (replacements = []));
@@ -497,13 +572,22 @@ function* reconstruct(
   // Unchanged cohorts in the closed component can use stored view values.
   for (const [address, ids] of affected) {
     const replacement = result.get(address);
-    const same = replacement?.length === 1 &&
+    const same =
+      replacement?.length === 1 &&
       replacement[0]!.address === address &&
       replacement[0]!.members.length === ids.length;
     if (same) result.delete(address);
     else if (!replacement) result.set(address, []);
     yield;
   }
+  report?.({
+    places: places.size,
+    routes: routes.length,
+    structuralOperations,
+    historicalLinks,
+    authorityReads,
+    placementReads,
+  });
   return result;
 }
 
@@ -526,17 +610,23 @@ export function* resolveBrowseCohorts(
   db: Scope,
   binding: ConversationBinding,
   requested?: string,
+  report?: (sample: BrowseReconstruction) => void,
 ): Generator<void, BrowseCohorts> {
   const p = projectionPosition(db(), binding.viewer);
   const coverage = browseCoverage(db());
   if (!coverage || coverage.through < p) return unproved();
   const key = JSON.stringify([
-    readLogHead(db()).databaseId, binding.viewer, binding.sourceId, browseRoutingFormat, p,
+    readLogHead(db()).databaseId,
+    binding.viewer,
+    binding.sourceId,
+    browseRoutingFormat,
+    p,
   ]);
   const memo = new Map<string, Authority>();
-  const auth = (ref: string) => {
+  const auth = (ref: string, onRead?: () => void) => {
     let result = memo.get(ref);
     if (!result) {
+      onRead?.();
       result = materialAuthority(db(), binding, ref);
       memo.set(ref, result);
     }
@@ -571,11 +661,14 @@ export function* resolveBrowseCohorts(
     yield;
     if (seed === undefined || seen.has(seed)) continue;
     seen.add(seed);
-    if (corrected.has(seed) || !(yield* proofDenied(db, binding, seed, auth))) continue;
+    if (corrected.has(seed) || !(yield* proofDenied(db, binding, seed, auth)))
+      continue;
     let hit: Plan | undefined;
     for (const candidate of [...plans]) {
-      if (candidate.key !== key ||
-        (candidate.seed !== seed && !candidate.cohorts.has(seed)))
+      if (
+        candidate.key !== key ||
+        (candidate.seed !== seed && !candidate.cohorts.has(seed))
+      )
         continue;
       let matches = true;
       for (const [ref, stamp] of candidate.dependencies) {
@@ -585,7 +678,8 @@ export function* resolveBrowseCohorts(
           const access = accessAt(db(), binding, place);
           actual = JSON.stringify([access?.visible === true, access?.epoch]);
         } else if (ref.startsWith('placement:')) {
-          actual = currentConversationAddress(db(), binding, ref.slice(10)) ?? '';
+          actual =
+            currentConversationAddress(db(), binding, ref.slice(10)) ?? '';
         } else actual = auth(ref).stamp;
         yield;
         if (actual !== stamp) {
@@ -604,7 +698,15 @@ export function* resolveBrowseCohorts(
     let cohorts = hit?.cohorts;
     if (!cohorts) {
       const dependencies = new Map<string, string>();
-      cohorts = yield* reconstruct(db, binding, p, seed, auth, dependencies);
+      cohorts = yield* reconstruct(
+        db,
+        binding,
+        p,
+        seed,
+        auth,
+        dependencies,
+        report,
+      );
       let size = sizeOf(key) + sizeOf(seed);
       for (const [ref, stamp] of dependencies) {
         size += sizeOf(ref) + sizeOf(stamp);

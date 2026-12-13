@@ -54,7 +54,11 @@ function checkAdmission(reply: FastifyReply): boolean {
   const raw = reply.raw;
   return !raw.destroyed && !raw.writableEnded && !raw.socket?.destroyed;
 }
-function sendHeaders(reply: FastifyReply, contentType: string, status = 200): void {
+function sendHeaders(
+  reply: FastifyReply,
+  contentType: string,
+  status = 200,
+): void {
   reply.hijack();
   reply.raw.writeHead(status, {
     'Cache-Control': 'no-store',
@@ -74,15 +78,20 @@ class HandoffPending extends Error {
   }
 }
 function readBrowseFence(db: ReadDatabase) {
-  const { through, operation } = browseCoverage(db) ?? {};
+  const publication = currentConversationPublication(db);
+  const coverage = browseCoverage(db);
   return {
     ...readViewReadFence(db),
-    publication: currentConversationPublication(db),
-    through,
-    operation,
+    publication,
+    // Appending a covered suffix cannot replace routed entries at a pinned P.
+    // A LOG head change is fenced independently; loss of coverage is not safe.
+    covered:
+      publication === undefined ||
+      (coverage !== undefined && coverage.through >= publication),
     importing: currentConversationHistoryImport(db),
   };
 }
+
 type Fence = ReturnType<typeof readBrowseFence>;
 export type RestReadTrace =
   | { kind: 'waiting'; path: string }
@@ -107,8 +116,7 @@ const sameFence = (left: Fence, right: Fence) =>
   left.head === right.head &&
   left.revision === right.revision &&
   left.publication === right.publication &&
-  left.through === right.through &&
-  left.operation === right.operation &&
+  left.covered === right.covered &&
   left.importing === right.importing;
 
 function advance<T>(steps: Generator<void, T>, elapsed: () => number) {
@@ -291,12 +299,20 @@ export class LiveTransport {
         throw new PublicationUnavailable();
     };
     const started = performance.now();
-    const route = previewId !== undefined ? 'preview' : viewId === undefined ? 'directory' : 'snapshot';
+    const route =
+      previewId !== undefined
+        ? 'preview'
+        : viewId === undefined
+          ? 'directory'
+          : 'snapshot';
     let handoffStarted: number | undefined;
     let handoffWaitedMs: number | undefined;
     let firstHead: number | undefined;
     const requestDeadline = started + handoffRequestMs;
-    const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(handoffRequestMs)]);
+    const requestSignal = AbortSignal.any([
+      signal,
+      AbortSignal.timeout(handoffRequestMs),
+    ]);
     let waitMs = 0;
     let workMs = 0;
     let turns = 0;
@@ -314,7 +330,10 @@ export class LiveTransport {
       };
     };
     const checkRequestDeadline = () => {
-      if ((requestSignal.aborted && !signal.aborted) || performance.now() >= requestDeadline)
+      if (
+        (requestSignal.aborted && !signal.aborted) ||
+        performance.now() >= requestDeadline
+      )
         throw new HandoffTimeout();
     };
     const acquire = async <T>(
@@ -336,7 +355,8 @@ export class LiveTransport {
       }
     };
     const refuseReadiness = () => {
-      if (previewId === undefined && viewId === 'local-all') throw new ViewCatchingUp();
+      if (previewId === undefined && viewId === 'local-all')
+        throw new ViewCatchingUp();
       throw new UnsafeProjection();
     };
     const ready = (
@@ -360,7 +380,9 @@ export class LiveTransport {
       if (changed) throw new ViewReadInvalidated();
     };
     const importInProgress = (db: ReadDatabase) =>
-      previewId === undefined && viewId === 'local-all' && currentConversationHistoryImport(db);
+      previewId === undefined &&
+      viewId === 'local-all' &&
+      currentConversationHistoryImport(db);
 
     const waitForHandoff = async (handoff: ViewHandoff) => {
       handoffStarted = performance.now();
@@ -403,8 +425,7 @@ export class LiveTransport {
                 currentConversationHistoryImport(db)
               )
                 return refuseReadiness();
-              if (current.state === 'settled')
-                return refuseReadiness();
+              if (current.state === 'settled') return refuseReadiness();
               return ready;
             });
             if (finish() >= maxWorkMs) throw new WorkBudgetExceeded();
@@ -446,9 +467,14 @@ export class LiveTransport {
                 const current = readBrowseFence(db);
                 firstHead ??= current.head;
                 if (fence)
-                  ready(db, !sameFence(fence, current) || plan!.expired(), finish);
+                  ready(
+                    db,
+                    !sameFence(fence, current) || plan!.expired(),
+                    finish,
+                  );
                 if (!fence) {
                   ready(db, false, finish);
+                  if (!current.covered) throw new UnprovedBrowseProjection();
                   catchingUp = importInProgress(db);
                   fence = current;
                   plan = prepare(
@@ -527,7 +553,11 @@ export class LiveTransport {
                 },
                 reply,
               );
-              sendHeaders(reply, 'application/json; charset=utf-8', plan!.status?.());
+              sendHeaders(
+                reply,
+                'application/json; charset=utf-8',
+                plan!.status?.(),
+              );
               raw.end(data);
               // Submission is irrevocable. Record a native overrun, but
               // never attempt to replace an admitted response.
@@ -568,10 +598,17 @@ export class LiveTransport {
     } catch (error) {
       if (error instanceof HandoffTimeout) {
         this.log.warn(
-          { code: handoffStarted === undefined ? 'view_request_timeout' : 'view_handoff_timeout', route },
+          {
+            code:
+              handoffStarted === undefined
+                ? 'view_request_timeout'
+                : 'view_handoff_timeout',
+            route,
+          },
           'view read not admitted',
         );
-        if (previewId === undefined && viewId === 'local-all') throw new ViewCatchingUp();
+        if (previewId === undefined && viewId === 'local-all')
+          throw new ViewCatchingUp();
         throw new PublicationUnavailable();
       }
       if (
@@ -585,7 +622,8 @@ export class LiveTransport {
             code:
               error instanceof WorkBudgetExceeded
                 ? route + '_work_budget_exceeded'
-                : error instanceof UnsafeProjection || error instanceof UnprovedBrowseProjection
+                : error instanceof UnsafeProjection ||
+                    error instanceof UnprovedBrowseProjection
                   ? route + '_unsafe_projection'
                   : 'view_read_invalidated',
           },
@@ -669,7 +707,7 @@ export class LiveTransport {
         if (batch.reason) {
           raw.end(batch.data);
           detach();
-          return { issue: batch.reason };
+          return { issue: batch.reason, workMs: this.workNow() - start };
         } else {
           raw.write(batch.data);
           checkpoint = { databaseId, position: batch.head };
@@ -677,7 +715,13 @@ export class LiveTransport {
         }
       });
       if (admission?.issue)
-        this.log.warn({ code: admission.issue }, 'stream batch rejected');
+        this.log.warn(
+          {
+            code: admission.issue,
+            ...(admission.workMs !== undefined && { workMs: admission.workMs }),
+          },
+          'stream batch rejected',
+        );
       else if (admission)
         this.log.debug(
           {

@@ -168,13 +168,60 @@ test('Vitest discovers each emitted service file in exactly one CI shard', () =>
     return JSON.parse(run.stdout).map(({ file }) => file);
   };
   const full = files('');
-  assert.ok(
-    full.some((file) => file.endsWith('source-history-import.int.test.ts')),
+  const shards = workflow().jobs.integration.strategy.matrix.shard.map(
+    (name) => ({ name, files: files(name) }),
+  );
+  assert.equal(
+    new Set(full).size,
+    full.length,
+    'duplicate unsharded discovery',
   );
   assert.deepEqual(
-    workflow().jobs.integration.strategy.matrix.shard.flatMap(files).sort(),
-    full.sort(),
+    shards.flatMap(({ files }) => files).sort(),
+    [...full].sort(),
   );
+
+  const scales = [
+    'browse-join-heavy-recovery.int.test.ts',
+    'browse-large-closure.int.test.ts',
+  ];
+  const reserved = ['sources.int.test.ts', 'source-history-import.int.test.ts'];
+  const placement = new Map(
+    [...scales, ...reserved].map((file) => {
+      const matches = (path) => path.endsWith('/' + file);
+      assert.equal(
+        full.filter(matches).length,
+        1,
+        file + ': expected one unsharded discovery',
+      );
+      const owners = shards.flatMap(({ name, files }) =>
+        files.filter(matches).map(() => name),
+      );
+      assert.equal(
+        owners.length,
+        1,
+        file + ': expected one shard; got ' + owners.join(', '),
+      );
+      return [file, owners[0]];
+    }),
+  );
+  for (const [left, right] of [
+    scales,
+    ...scales.flatMap((scale) => reserved.map((file) => [scale, file])),
+  ]) {
+    assert.notEqual(
+      placement.get(left),
+      placement.get(right),
+      left +
+        ' (' +
+        placement.get(left) +
+        ') must not share a shard with ' +
+        right +
+        ' (' +
+        placement.get(right) +
+        ')',
+    );
+  }
 });
 
 test('the workflow check rejects missing, extra, duplicate, misplaced and inline validations', () => {

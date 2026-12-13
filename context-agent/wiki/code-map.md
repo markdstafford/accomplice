@@ -916,8 +916,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - `packages/conversations/src/visibility/browse-routing.ts` finds withdrawn
   proof, closes the component at committed publication, and validates cached
   cohort IDs. `visibility/replay.ts` applies the shared serving rules to that
-  slice. `apps/service/src/live/transport.ts` uses the same admission fence
-  for directory, snapshot and exact preview.
+  slice in bounded steps; `units/steps.ts` provides stable stepped sorts and
+  the synchronous driver used by the writer. `apps/service/src/live/transport.ts`
+  uses one admission fence for directory, snapshot and exact preview.
 - `apps/service/src/browse-preparation.ts` owns the boot refusal, backup,
   resumable offline batches, certification and guarded restore. The bundled
   `prepare-browse-routing.ts` entry point is separate from service startup.
@@ -925,3 +926,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
   `connection/intent.rs` reads the private status record without taking that
   control lock. The existing offline Background Service surface gives
   ordered commands. See [current verification limits](browse-routing.md).
+- `apps/service/src/sources/browse-scale-{seed,process,probe}.test-support.mjs`
+  builds offline templates and separate full replay oracles, then launches
+  fresh authenticated HTTP probes. The two integration files keep the cold
+  join-heavy/recovery and large-closure cases separate. `tools/verify/parity.test.mjs`
+  checks their shard ownership. `browse-preparation.test.ts` models the shipped
+  supervisor exit/load policy; native `installed.rs` tests the refusal path
+  without starting a launch agent.

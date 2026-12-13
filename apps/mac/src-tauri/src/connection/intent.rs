@@ -52,6 +52,18 @@ impl Account {
         }
     }
 
+    #[cfg(test)]
+    pub fn latch_preparation_for_test(&self) {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(self.directory.join(PREPARATION))
+            .unwrap()
+            .write_all(br#"{"version":1,"code":"preparation_required"}"#)
+            .unwrap();
+    }
+
     pub fn current() -> Result<Self, NativeError> {
         let uid = unsafe { libc::geteuid() };
         if uid == 0 || uid != unsafe { libc::getuid() } {

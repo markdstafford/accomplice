@@ -73,6 +73,7 @@ export {
   resolveBrowseCohorts,
   UnprovedBrowseProjection,
   type BrowseCohorts,
+  type BrowseReconstruction,
 } from './visibility/browse-routing.js';
 export {
   browseCoverage,

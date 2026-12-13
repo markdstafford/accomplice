@@ -39,7 +39,10 @@ BEGIN
   UPDATE view_read_fence SET revision = revision + 1 WHERE id = 1;
 END;
 --> statement-breakpoint
+-- Browse fences the publication position separately. A position-only
+-- publish does not change the other read inputs or their revision.
 CREATE TRIGGER browse_read_conversation_projection_generation_u AFTER UPDATE ON `conversation_projection_generation`
+WHEN OLD.viewer IS NOT NEW.viewer OR OLD.permission IS NOT NEW.permission
 BEGIN
   UPDATE view_read_fence SET revision = revision + 1 WHERE id = 1;
 END;

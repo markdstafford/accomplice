@@ -277,18 +277,36 @@ fn check_preparation(account: &Account) -> Result<(), NativeError> {
 pub fn start() -> Result<(), NativeError> {
     let account = Account::current()?;
     let control = account.lock()?;
-    if control.read()? == Intent::MaintenanceHold {
-        check_preparation(&account)?;
-    }
-    require_enabled(&control)?;
     let agent = Agent { uid: account.uid };
-    agent.no_dev_agent()?;
-    if agent.registration()? == Registration::RequiresApproval {
+    start_control(
+        &account,
+        &control,
+        || {
+            agent.no_dev_agent()?;
+            agent.registration()
+        },
+        || {
+            agent.register_if_absent()?;
+            agent.start()
+        },
+    )
+}
+
+fn start_control(
+    account: &Account,
+    control: &Control<'_>,
+    registration: impl FnOnce() -> Result<Registration, NativeError>,
+    issue: impl FnOnce() -> Result<(), NativeError>,
+) -> Result<(), NativeError> {
+    if control.read()? == Intent::MaintenanceHold {
+        check_preparation(account)?;
+    }
+    require_enabled(control)?;
+    if registration()? == Registration::RequiresApproval {
         return Err(NativeError::ApprovalRequired);
     }
-    check_preparation(&account)?;
-    agent.register_if_absent()?;
-    agent.start()
+    check_preparation(account)?;
+    issue()
 }
 
 pub fn remove() -> Result<(), NativeError> {
@@ -488,30 +506,44 @@ async fn wait_for_ready(account: &Account) -> Result<(), NativeError> {
         .timeout(Duration::from_secs(1))
         .build()
         .map_err(|_| NativeError::Internal)?;
-    let deadline = Instant::now() + Duration::from_secs(30);
     let url = format!("{}/health", origin());
-    loop {
-        if account.read()? != Intent::Enabled {
-            return Err(NativeError::BackgroundServiceOff);
-        }
-        check_preparation(account)?;
+    wait_for_ready_with(account, || async {
         if let Some(secret) = keychain::local_access_secret()? {
             if let Ok(response) = client.get(&url).bearer_auth(secret).send().await {
                 if response.status().is_success() {
                     if let Ok(body) = response.text().await {
                         if let Ok(health) = serde_json::from_str::<Health>(&body) {
-                            if health.status == "ready"
-                                && health.database == "ok"
-                                && account.read()? == Intent::Enabled
-                            {
-                                return Ok(());
-                            }
+                            return Ok(health.status == "ready" && health.database == "ok");
                         }
                     }
                 } else if response.status() == 401 || response.status() == 403 {
                     return Err(NativeError::InvalidCredential);
                 }
             }
+        }
+        Ok(false)
+    })
+    .await
+}
+
+async fn wait_for_ready_with<F>(
+    account: &Account,
+    mut probe: impl FnMut() -> F,
+) -> Result<(), NativeError>
+where
+    F: std::future::Future<Output = Result<bool, NativeError>>,
+{
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        if account.read()? != Intent::Enabled {
+            return Err(NativeError::BackgroundServiceOff);
+        }
+        check_preparation(account)?;
+        let result = probe().await;
+        // A refusal produced during the probe is terminal even at the deadline.
+        check_preparation(account)?;
+        if result? && account.read()? == Intent::Enabled {
+            return Ok(());
         }
         if Instant::now() >= deadline {
             return Err(NativeError::ReadinessDeadline);
@@ -565,6 +597,58 @@ mod tests {
         let _cleanup = Cleanup(folder);
         let control = account.lock().unwrap();
         run(&account, &control);
+    }
+
+    #[test]
+    fn installed_start_and_replacement_refuse_before_issuing_a_supervisor_command() {
+        account_test(|account, control| {
+            account.latch_preparation_for_test();
+            for intent in [Intent::Enabled, Intent::MaintenanceHold] {
+                control.write(intent).unwrap();
+                assert_eq!(
+                    start_control(
+                        account,
+                        control,
+                        || Ok(Registration::Enabled),
+                        || panic!("latched start must not kickstart")
+                    ),
+                    Err(NativeError::PreparationRequired)
+                );
+            }
+            assert_eq!(
+                maintenance_control(
+                    control,
+                    true,
+                    Registration::Enabled,
+                    || check_preparation(account),
+                    || panic!("latched replacement must not kickstart"),
+                ),
+                Err(NativeError::PreparationRequired)
+            );
+            assert_eq!(account.read(), Ok(Intent::MaintenanceHold));
+        });
+    }
+
+    #[test]
+    fn readiness_returns_typed_refusal_on_the_poll_that_observes_the_blocker() {
+        account_test(|account, control| {
+            control.write(Intent::Enabled).unwrap();
+            let probes = std::cell::Cell::new(0);
+            assert_eq!(
+                tauri::async_runtime::block_on(wait_for_ready_with(account, || {
+                    probes.set(probes.get() + 1);
+                    assert_eq!(probes.get(), 1);
+                    account.latch_preparation_for_test();
+                    std::future::ready(Ok(false))
+                })),
+                Err(NativeError::PreparationRequired)
+            );
+            assert_eq!(probes.get(), 1);
+            assert_eq!(
+                tauri::async_runtime::block_on(wait_for_ready(account)),
+                Err(NativeError::PreparationRequired)
+            );
+        });
     }
 
     #[test]

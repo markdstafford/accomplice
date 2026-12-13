@@ -1,4 +1,8 @@
-import { assertBrowsePlacements, currentConversationBinding, currentConversationPublication } from '@accomplice/conversations';
+import {
+  assertBrowsePlacements,
+  currentConversationBinding,
+  currentConversationPublication,
+} from '@accomplice/conversations';
 import {
   type ItemRef,
   type ViewDirectory,
@@ -78,10 +82,10 @@ export const attentionLive: LiveProvider = {
   read(db, check) {
     const ports = conversationViewReads(db);
     let placementChecked = false;
-    const provePlacements = () => {
+    const provePlacements = (first?: string) => {
       if (placementChecked) return;
       const binding = currentConversationBinding(db);
-      if (binding) assertBrowsePlacements(db, binding, check);
+      if (binding) assertBrowsePlacements(db, binding, check, first);
       placementChecked = true;
     };
     const isVisible = (id: string) =>
@@ -240,7 +244,11 @@ export const attentionLive: LiveProvider = {
                 { type: 'view-directory', directory: directory(), position },
               ];
             if (!views.has(view) || event === 'settled') return [];
-            provePlacements();
+            // Reject a batch about a known stale row by key before doing the
+            // conservative check of the directory's other join candidates.
+            provePlacements(
+              rowId.test(subjectId) ? subjectId.slice(2) : undefined,
+            );
             const anchor =
               typeof after === 'string' && after !== 'start'
                 ? item(after)

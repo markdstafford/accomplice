@@ -49,6 +49,7 @@ import type {
   DatabaseTransaction,
   ReadDatabase,
 } from '@accomplice/store';
+import { decodeReadJson } from '@accomplice/store';
 import type { Attention } from './asks/coordinator.js';
 import { effective, legacyAttention, legacyWhy } from './effective.js';
 import { AttentionActions } from './actions/commands.js';
@@ -1931,18 +1932,26 @@ export class AttentionJudgments implements ConversationProjectionObserver {
   }
 }
 
-export function readViewAttention(
+function viewAttentionRow(
   db: ReadDatabase,
   binding: ConversationBinding,
   itemId: string,
 ) {
-  const row = db
+  return db
     .select()
     .from(projections)
     .where(rowScope(projections, binding, itemId))
     .get();
-  if (!row || !materialSnapshotAccessible(db, row.support, { lastKnown: true }))
-    return;
+}
+
+function projectViewAttention(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  row: Pick<
+    NonNullable<ReturnType<typeof viewAttentionRow>>,
+    'detail' | 'routeGeneration' | 'oldestAskSince'
+  >,
+) {
   const current =
     row.routeGeneration ===
     (getRefresh(db, binding.viewer)?.routeGeneration ?? 0);
@@ -1953,4 +1962,42 @@ export function readViewAttention(
     current,
     oldestAskSince: row.oldestAskSince,
   };
+}
+
+export function readViewAttention(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  itemId: string,
+) {
+  const row = viewAttentionRow(db, binding, itemId);
+  if (row && materialSnapshotAccessible(db, row.support, { lastKnown: true }))
+    return projectViewAttention(db, binding, row);
+}
+
+export function* readViewAttentionSteps(
+  db: () => ReadDatabase,
+  binding: ConversationBinding,
+  itemId: string,
+): Generator<void, ReturnType<typeof readViewAttention>> {
+  const row = db()
+    .select({
+      detail: sql<string>`${projections.detail}`,
+      support: sql<string>`${projections.support}`,
+      routeGeneration: projections.routeGeneration,
+      oldestAskSince: projections.oldestAskSince,
+    })
+    .from(projections)
+    .where(rowScope(projections, binding, itemId))
+    .get();
+  yield;
+  if (!row) return;
+  const support = (yield* decodeReadJson(row.support)) as MaterialEvidence[];
+  for (const edge of support) {
+    if (!materialSnapshotAccessible(db(), [edge], { lastKnown: true })) return;
+    yield;
+  }
+  const detail = (yield* decodeReadJson(row.detail)) as NonNullable<
+    ReturnType<typeof viewAttentionRow>
+  >['detail'];
+  return projectViewAttention(db(), binding, { ...row, detail });
 }

@@ -87,6 +87,7 @@ export const viewGroupMembership = sqliteTable(
     groupId: text('group_id').notNull(),
     itemKind: text('item_kind').notNull(),
     itemId: text('item_id').notNull(),
+    ordinal: integer('ordinal').notNull().default(0),
   },
   (t) => [
     primaryKey({ columns: [t.viewId, t.groupId, t.itemKind, t.itemId] }),
@@ -103,6 +104,7 @@ export const viewGroupMembership = sqliteTable(
       ],
     }).onDelete('cascade'),
     index('view_group_member_ref').on(t.viewId, t.itemKind, t.itemId),
+    uniqueIndex('view_group_member_order').on(t.viewId, t.groupId, t.ordinal),
   ],
 );
 

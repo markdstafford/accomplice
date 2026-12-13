@@ -58,7 +58,11 @@ import {
   assertAcyclic,
   effectiveIdentity,
   load,
+  loadViewSlot,
   canReadSlotMaterial,
+  slotHeader,
+  slotProvenance,
+  slotSupportPage,
   computationSequence,
   pending,
   pruneUnregistered,
@@ -1387,4 +1391,69 @@ export function readStoredProperty(
     false,
     lastKnown,
   );
+}
+
+/** The scope accessor is valid only while the caller drives the iterator.
+ * Neither a statement nor a database scope is retained by this read. */
+export function* readStoredViewProperty(
+  db: () => ReadDatabase,
+  item: ItemRef,
+  def: Address['def'],
+  visibility: (item: ItemRef) => string,
+): Generator<void, ValueState & { stale: boolean }> {
+  const addr = { item, def, key: propertyKey(item, def.name) };
+  const owner = visibility(item);
+  try {
+    captureExternal(db(), owner, true);
+  } catch (error) {
+    if (error instanceof PropertyAccessError) return withdrawn();
+    throw error;
+  }
+  const header = slotHeader(db(), addr);
+  if (!header)
+    return { state: 'pending', pendingReason: 'never-computed', stale: false };
+  const name = header.corrected ? 'correction' : 'base';
+  const authored = name === 'correction' || def.origin === 'user';
+  const directRefs = new Set<string>();
+  let count = 0;
+  let hints = false;
+  let after: Support | undefined;
+  for (;;) {
+    const page = slotSupportPage(db(), addr, header.version, name, after);
+    yield;
+    if (!page.length) break;
+    for (const edge of page) {
+      if (edge.role === 'withdrawn-hint') hints = true;
+      else if (!isAccessible(db(), edge, !authored, true)) return withdrawn();
+      if (edge.role === 'direct') directRefs.add(edge.materialRef);
+      count++;
+      after = edge;
+      yield;
+    }
+    if (page.length < 32) break;
+  }
+  const slot = yield* loadViewSlot(db, addr, name);
+  yield;
+  if (slot.state.state === 'pending') return { ...slot.state, stale: false };
+  const provenance = slotProvenance(db(), addr, header.version, name);
+  const details = provenance?.details as OriginDetails | null | undefined;
+  if (
+    slot.suppressed ||
+    !details ||
+    !count ||
+    count !== provenance?.supportCount ||
+    hints ||
+    !directRefs.has(owner) ||
+    propertyClock(db(), addr.key).currentVersion !== header.version ||
+    (!authored &&
+      def.origin === 'source' &&
+      'recordRef' in details &&
+      !directRefs.has(details.recordRef))
+  )
+    return withdrawn();
+  for (const ref of referenceTargets(def, slot.state)) {
+    if (!directRefs.has(visibility(ref))) return withdrawn();
+    yield;
+  }
+  return { ...slot.state, stale: slot.stale };
 }

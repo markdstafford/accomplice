@@ -117,6 +117,9 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `sources.test-support.ts` owns per-test processes, protocol fixtures and copies of a closed
   empty migrated database. The legacy migration and fresh import cases opt out. The large
   import test also reports time and enforces zero queued model work without setup.
+  The opt-in `view-read-import-profile.test-support.mjs` preload samples writer CPU
+  for committed import pages without changing admission; see the
+  [populated read proof](populated-view-read-proof.md#import-page-budget).
 - Composition in `apps/service/src/database-worker.ts` uses AI's `modelConfigured` for
   model job admission (not dispatch). Configuring a missing route restarts a durable seed
   cursor. Boot reads the stored setup before AI recovery, so Jobs recovery keeps pending
@@ -832,6 +835,16 @@ job and foreground replay reconcile generated work from that suffix. The separat
   obligations against current owner inputs, and schedules one keyed calendar boundary for
   date-grouped views. `grouping.test.ts` and `projection.test.ts` exercise grouping,
   decision/arrival reconciliation, and daylight-saving, zone and restart behavior.
+- `apps/service/src/live/transport.ts` keeps replay synchronous and runs built-in
+  REST reads in short fenced turns. `view-rest.ts` pages authorized memberships,
+  presence proofs and group placements. `live/rest-body.ts` stages valid JSON
+  fragments and fills one response buffer in bounded copies.
+- Store migration 0033 adds the private view-read revision, dependency triggers,
+  and grouped occurrence ordinals. `store/src/view-read-fence.ts` reads the
+  revision alongside the log head; `view-read-json.ts` decodes large persisted
+  JSON values in steps. See [the populated fixture](populated-view-read-proof.md).
+  Its emitted-service and writer fixtures in `apps/service/src/sources/` trace
+  reader admission and distinguish nonterminal rebuild turns from final publication.
 - `apps/service/src/view-writer.ts` wires transactional ref invalidations and
   authorized conversation transfers and coalesced reference invalidations.
   `view-reads.ts` proves current group records and reads the saved zone and supported

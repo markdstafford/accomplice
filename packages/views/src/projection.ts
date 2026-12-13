@@ -1,4 +1,4 @@
-import { and, eq, asc, sql } from 'drizzle-orm';
+import { and, eq, asc, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Jobs } from '@accomplice/jobs';
 import type {
@@ -60,6 +60,56 @@ export const viewMembers = (db: ReadDatabase, viewId: string) =>
     .where(eq(membership.viewId, viewId))
     .orderBy(asc(membership.ordinal))
     .all();
+const readPageSize = 32;
+export const savedView = (db: ReadDatabase, viewId: string, ownerId: string) =>
+  db
+    .select()
+    .from(views)
+    .where(and(eq(views.id, viewId), eq(views.ownerId, ownerId)))
+    .get();
+export const viewMemberPage = (
+  db: ReadDatabase,
+  viewId: string,
+  after: number,
+) =>
+  db
+    .select()
+    .from(membership)
+    .where(and(eq(membership.viewId, viewId), gt(membership.ordinal, after)))
+    .orderBy(membership.ordinal)
+    .limit(readPageSize)
+    .all();
+export const viewGroupPage = (
+  db: ReadDatabase,
+  viewId: string,
+  after: number,
+) =>
+  db
+    .select()
+    .from(viewGroups)
+    .where(and(eq(viewGroups.viewId, viewId), gt(viewGroups.ordinal, after)))
+    .orderBy(viewGroups.ordinal)
+    .limit(readPageSize)
+    .all();
+export const viewOccurrencePage = (
+  db: ReadDatabase,
+  viewId: string,
+  groupId: string,
+  after: number,
+) =>
+  db
+    .select()
+    .from(viewGroupMembership)
+    .where(
+      and(
+        eq(viewGroupMembership.viewId, viewId),
+        eq(viewGroupMembership.groupId, groupId),
+        gt(viewGroupMembership.ordinal, after),
+      ),
+    )
+    .orderBy(viewGroupMembership.ordinal)
+    .limit(readPageSize)
+    .all();
 export function groupedPlacements(db: ReadDatabase, viewId: string) {
   const placements = db
     .select({
@@ -105,6 +155,7 @@ export const viewSettled = (db: ReadDatabase, ownerId: string) =>
         eq(projectionState.input, projectionState.applied),
       ),
     )
+    .limit(builtinKeys.length + 1)
     .all().length === builtinKeys.length;
 export function savedDefinition(row: typeof views.$inferSelect) {
   return viewDefinition.parse({
@@ -735,7 +786,7 @@ export class ViewProjectionWriter {
             .insert(viewGroups)
             .values({ viewId: row.id, groupId, ordinal })
             .run();
-          for (const ref of items)
+          for (const [ordinal, ref] of items.entries())
             tx.db
               .insert(viewGroupMembership)
               .values({
@@ -743,6 +794,7 @@ export class ViewProjectionWriter {
                 groupId,
                 itemKind: ref.itemKind,
                 itemId: ref.itemId,
+                ordinal,
               })
               .run();
         }

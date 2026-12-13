@@ -64,6 +64,21 @@ export const configRecords = sqliteTable(
   ],
 );
 
+export const viewReadFence = sqliteTable(
+  'view_read_fence',
+  {
+    id: integer().primaryKey(),
+    revision: integer().notNull(),
+  },
+  (table) => [
+    check('view_read_singleton', sql`${table.id} = 1`),
+    check(
+      'view_read_monotonic',
+      sql`typeof(${table.revision}) = 'integer' AND ${table.revision} >= 0`,
+    ),
+  ],
+);
+
 export const changeLogRows = sqliteTable(
   'change_log',
   {

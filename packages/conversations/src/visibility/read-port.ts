@@ -296,6 +296,60 @@ export function currentConversationViewLookups(
   };
 }
 
+/** Page placements before applying permission/deletion filters. LIMIT on the
+ * filtered join would still scan every denied member of a large conversation. */
+export function conversationViewCandidatePage(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  address: string,
+  after: number,
+) {
+  return db.all<{
+    ordinal: number;
+    id: string | null;
+    hasText: number | null;
+  }>(sql`
+    WITH candidates AS MATERIALIZED (
+      SELECT ordinal, message_id FROM conversation_projected_members
+      WHERE viewer = ${binding.viewer} AND address = ${address} AND ordinal > ${after}
+      ORDER BY ordinal LIMIT 32
+    )
+    SELECT candidates.ordinal, message.id, message.original_missing = 0 AS hasText
+    FROM candidates
+    LEFT JOIN source_messages AS message
+      ON message.id = candidates.message_id
+      AND message.source_id = ${binding.sourceId} AND message.deleted = 0
+      AND EXISTS (
+        SELECT 1 FROM source_place_access AS access
+        WHERE access.source_id = ${binding.sourceId} AND access.place = message.place_id
+          AND access.viewer = ${binding.viewer} AND access.visible = 1
+      )
+    ORDER BY candidates.ordinal
+  `);
+}
+
+export function conversationViewHasRow(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  address: string,
+) {
+  return (
+    db
+      .select({ address: rows.address })
+      .from(rows)
+      .where(and(eq(rows.viewer, binding.viewer), eq(rows.address, address)))
+      .get() !== undefined
+  );
+}
+
+export function conversationViewText(db: ReadDatabase, id: string) {
+  return db
+    .select({ text: sourceMessages.text })
+    .from(sourceMessages)
+    .where(eq(sourceMessages.id, id))
+    .get()?.text;
+}
+
 /** An authorized tombstone may outlive its placement. Unlike an inaccessible
  * or unplaced live message, it cannot contribute a current row to an undo. */
 export function currentConversationScopeMember(

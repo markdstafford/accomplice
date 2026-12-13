@@ -1,5 +1,9 @@
 import { isAccessible } from './evidence.js';
-import type { ReadDatabase, WriteDatabase } from '@accomplice/store';
+import {
+  decodeReadJson,
+  type ReadDatabase,
+  type WriteDatabase,
+} from '@accomplice/store';
 import {
   and,
   eq,
@@ -149,7 +153,7 @@ export function pending(
   };
 }
 
-function slotData(
+export function slotProvenance(
   db: ReadDatabase,
   addr: Address,
   version: number,
@@ -162,8 +166,73 @@ function slotData(
     eq(provenanceRows.slot, slot),
   );
   const row = db.select().from(provenanceRows).where(identity).get();
-  if (!row || row.origin !== (slot === 'correction' ? 'user' : addr.def.origin))
-    return { support: [] };
+  if (row?.origin === (slot === 'correction' ? 'user' : addr.def.origin))
+    return row;
+}
+
+function slotSupport(
+  db: ReadDatabase,
+  addr: Address,
+  version: number,
+  slot: SlotName,
+) {
+  return db
+    .select()
+    .from(supportRows)
+    .where(
+      and(
+        eq(supportRows.scope, addr.def.scope),
+        eq(supportRows.propertyRef, addr.key),
+        eq(supportRows.valueVersion, version),
+        eq(supportRows.slot, slot),
+        ne(supportRows.role, 'withdrawn-hint'),
+      ),
+    );
+}
+
+export function slotSupportPage(
+  db: ReadDatabase,
+  addr: Address,
+  version: number,
+  slot: SlotName,
+  after?: Support,
+) {
+  const {
+    scope,
+    propertyRef,
+    valueVersion,
+    materialRef,
+    role,
+    observedVersion,
+    accessEpoch,
+  } = supportRows;
+  return db
+    .select()
+    .from(supportRows)
+    .where(
+      and(
+        eq(scope, addr.def.scope),
+        eq(propertyRef, addr.key),
+        eq(valueVersion, version),
+        eq(supportRows.slot, slot),
+        after &&
+          sql`(${materialRef}, ${role}, ${observedVersion}, ${accessEpoch}) >
+      (${after.materialRef}, ${after.role}, ${after.observedVersion}, ${after.accessEpoch})`,
+      ),
+    )
+    .orderBy(materialRef, role, observedVersion, accessEpoch)
+    .limit(32)
+    .all();
+}
+
+function slotData(
+  db: ReadDatabase,
+  addr: Address,
+  version: number,
+  slot: SlotName,
+) {
+  const row = slotProvenance(db, addr, version, slot);
+  if (!row) return { support: [] };
   const support = db
     .select({
       materialRef: supportRows.materialRef,
@@ -216,12 +285,7 @@ const slotHeaders = new WeakMap<
 
 // Test support before fetching JSON content. The effective correction can
 // remain visible if it is independently supported.
-export function canReadSlotMaterial(
-  db: ReadDatabase,
-  addr: Address,
-  baseOnly: boolean,
-  ignoreSourceGate: boolean,
-): SlotName | 'missing' | undefined {
+export function slotHeader(db: ReadDatabase, addr: Address) {
   const { def, item } = addr;
   let headers = slotHeaders.get(db);
   if (!headers) {
@@ -232,31 +296,28 @@ export function canReadSlotMaterial(
     db,
     def.scope === 'shared' ? sharedValues : personalValues,
   ));
-  const row = header.get({
+  return header.get({
     itemKind: item.itemKind,
     itemId: item.itemId,
     name: def.name,
   });
+}
+
+export function canReadSlotMaterial(
+  db: ReadDatabase,
+  addr: Address,
+  baseOnly: boolean,
+  ignoreSourceGate: boolean,
+): SlotName | 'missing' | undefined {
+  const row = slotHeader(db, addr);
   if (!row) return 'missing';
   const slot = !baseOnly && row.corrected ? 'correction' : 'base';
-  const support = db
-    .select()
-    .from(supportRows)
-    .where(
-      and(
-        eq(supportRows.scope, def.scope),
-        eq(supportRows.propertyRef, addr.key),
-        eq(supportRows.valueVersion, row.version),
-        eq(supportRows.slot, slot),
-        ne(supportRows.role, 'withdrawn-hint'),
-      ),
-    )
-    .all();
+  const support = slotSupport(db, addr, row.version, slot).all();
   return support.every((edge) =>
     isAccessible(
       db,
       edge,
-      slot === 'base' && def.origin !== 'user',
+      slot === 'base' && addr.def.origin !== 'user',
       ignoreSourceGate,
     ),
   )
@@ -361,6 +422,63 @@ export function load(
           },
         }
       : {}),
+  };
+}
+
+export function* loadViewSlot(
+  db: () => ReadDatabase,
+  addr: Address,
+  slot: SlotName,
+): Generator<void, { state: ValueState; stale: boolean; suppressed: boolean }> {
+  const { def, item } = addr;
+  const table = def.scope === 'shared' ? sharedValues : personalValues;
+  const correction = slot === 'correction';
+  const row = db()
+    .select({
+      state: table.state,
+      pendingReason: table.pendingReason,
+      raw: sql<
+        string | null
+      >`${correction ? personalValues.userValueJson : table.valueJson}`,
+      stale: table.stale,
+      suppressed: correction
+        ? personalValues.userSuppressed
+        : table.baseSuppressed,
+    })
+    .from(table)
+    .where(
+      and(
+        eq(table.itemKind, item.itemKind),
+        eq(table.itemId, item.itemId),
+        eq(table.name, def.name),
+      ),
+    )
+    .get();
+  // The first yield happens after the query; no statement or scope is returned.
+  const stale = !correction && (row?.stale ?? false);
+  const suppressed = row?.suppressed ?? false;
+  if (!row || (!correction && row.state === 'pending'))
+    return {
+      state: {
+        state: 'pending',
+        pendingReason: row?.pendingReason ?? 'never-computed',
+      },
+      stale,
+      suppressed,
+    };
+  if (!correction && row.state === 'empty')
+    return { state: { state: 'empty' }, stale, suppressed };
+  const value = (yield* decodeReadJson(row.raw!)) as PropertyPayload;
+  return {
+    state:
+      correction &&
+      def.kind === 'labels' &&
+      Array.isArray(value) &&
+      !value.length
+        ? { state: 'empty' }
+        : { state: 'set', value },
+    stale,
+    suppressed,
   };
 }
 

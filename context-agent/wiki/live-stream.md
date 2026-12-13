@@ -150,6 +150,55 @@
   remove the lingering row, item feedback and any pending preview presentation.
   The Undo marker lifetime is independent of the local choice stack.
 
+### Prefix rebuild publication (#100)
+
+The pre-change baseline is still required. On `f278c01c8c081c4dcfa71770d1f964abf36f8f24`,
+the terminal rebuild commits the conversation diff and the view invalidations;
+a separate `views.reconcile` transaction applies the placements. The shipped
+overlap test parks final publication, so its successful requests only prove
+the prepublication state. It does not measure the gap.
+
+Use the unchanged seed and witness edit in
+`apps/service/src/sources/source-prefix-rebuild.int.test.ts` (10,507 messages,
+All 1,500 before and 1,501 after). Start on runners that can install the pinned
+dependencies and bind authenticated IPv4 loopback, on both macOS and Ubuntu.
+The focused target is:
+
+```sh
+NX_DAEMON=false pnpm nx run @accomplice/service:test:integration --parallel=1 --skip-nx-cache -- src/sources/source-prefix-rebuild.int.test.ts
+```
+
+For the baseline probe, change fixture observation only:
+
+- Run at least three fresh fixtures per platform **without** the existing
+  final-publication hold. Trace the terminal commit and the standalone
+  reconcile commit that actually settles the views. Capture their individual
+  permit holds and commit times, not Jobs wall time or IPC receipt times.
+- Poll directory, Catch up, and Settings through publication. Correlate each
+  Browse response with its actual admission or refusal attempt, with a shared
+  monotonic clock or a measured mapping. Record the admitted log head for the
+  markerless directory under the permit; use the snapshot marker for Catch up.
+  Capture the settled snapshots on either side. The prepublication Catch up
+  count is one; the postpublication count and ordered refs are **unmeasured**.
+  Pin both states from unchanged-main outputs before changing production.
+- In a separate deterministic probe, block only the separate reconcile job's
+  admission. Request both Browse routes after the committed split and before
+  releasing the barrier, then verify recovery. The expected readiness codes
+  are `directory_unsafe_projection` and `snapshot_unsafe_projection`. These
+  are not observations from this run. Distinguish them from
+  `view_read_invalidated` (exhausted restarts), work-budget failures, and
+  permit/storage failures. All can look like `storage_unavailable` on the wire.
+
+Build round 1 did not modify production or collect a baseline. On macOS 27.2.1
+(26B131), arm64, Node 26.13.1 and pnpm 12.23.0, the focused target could not
+start because Nx was not installed. The frozen install failed with
+`ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK` even with a writable workspace store.
+`pnpm verify --all` confirmed that static-unit and native-mac were blocked by
+the store lock, browser and integration by loopback `listen EPERM`, and
+packaging is CI-only. No group passed and no Ubuntu run was available. Do not
+substitute the older Fastify injection or CPU samples from #94 or #99 for the
+required loopback measurements or their writer-reservation (wall-time) limits.
+
 ### Verification
 
 The focused service suites include the emitted worker's restart and width receipt,

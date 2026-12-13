@@ -441,6 +441,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   the Views projection after publication marks it dirty. The shutdown probe
   takes the canonical Accomplice directory under the fixture account home
   and the fixture's data directory directly (the `ACCOMPLICE_DATA_DIR` override).
+  See [#100 baseline requirements](live-stream.md#prefix-rebuild-publication-100)
+  before changing the final publication boundary.
 - `apps/service/src/conversation-http.ts` admits the writer result under the publication
   permit. `packages/contract/src/conversations.ts` owns the wire variants. See
   [formation storage and API](conversations.md) and the

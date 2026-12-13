@@ -201,6 +201,14 @@ export function readLogPage(
     .all();
 }
 
+export function readLogEntry(db: ReadDatabase, position: number) {
+  return db
+    .select()
+    .from(changeLogRows)
+    .where(eq(changeLogRows.position, position))
+    .get();
+}
+
 export function readLogRange(
   db: ReadDatabase,
   after: number,

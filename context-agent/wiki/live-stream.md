@@ -150,6 +150,158 @@
   remove the lingering row, item feedback and any pending preview presentation.
   The Undo marker lifetime is independent of the local choice stack.
 
+### Prefix rebuild publication (#100)
+
+The successful, lease-checked terminal prefix step calls the Views observer
+before writing. If the built-ins were settled, Views can record a private
+handoff entry after its ordinary invalidations flush. The entry is not a
+live frame. It binds the publication's log position and database to the
+serving conversation position, built-in input revisions, and private read
+revision. Check only the committed head. An unrelated log entry, same-head
+serving write, or newer terminal publication breaks the proof. The ordinary
+`views.reconcile` job still writes placements and records settlement.
+
+The bounded REST reader discards work that crossed publication. A qualifying
+request waits for a committed wake, with no open read scope or held permit.
+It registers before rechecking and spends one wait of up to 750 ms within
+the original 2 s response deadline. A crossing attempt still spends a
+normal restart. After settlement the reader prepares everything again and
+submits only after the usual permit, read-fence, date and access checks.
+Waits share the existing 16 preparation slots. Disconnect and shutdown
+cancel them. On shutdown a canceled Browse read disables keep-alive on
+its refusal: the socket was active when idle sockets were closed, and
+keeping it alive after the refusal can stall the HTTP drain. A new process
+cannot reconstruct a socket or reuse an old unqualified handoff.
+
+`view_handoff_timeout` distinguishes deadline exhaustion from
+`directory_unsafe_projection` or `snapshot_unsafe_projection` (unproved or
+superseded basis), `view_read_invalidated` (exhausted ordinary read restarts),
+and `*_work_budget_exceeded` (reader CPU). The selected view's existing
+fail-closed response is unchanged. In particular All retains
+`view_catching_up` when not ready.
+
+The operator's unchanged-main probe at `f278c01` measured three authenticated
+loopback captures per platform. The handoff was 156–172 ms on macOS arm64
+and 325–350 ms on Ubuntu x64 ([baseline CI](https://github.com/markdstafford/accomplice/actions/runs/49054637942)).
+Both scoped routes returned unsafe-projection 503s and recovered after the
+ordinary reconcile. All was 1,500 before and 1,501 after; Catch up was one
+row and its ref did not change across publication in any trial. The
+candidate tests identify that row by the address of the seed's newest C029
+conversation, not by the response or row count.
+
+Run the emitted candidate fixture on a host with real IPv4 loopback:
+
+```sh
+NX_DAEMON=false pnpm nx run @accomplice/service:test:integration --parallel=1 --skip-nx-cache -- src/sources/source-prefix-rebuild.int.test.ts
+```
+
+The timed test no longer parks final publication. Its fixture-only header
+records each response's first committed scope and final admitted head; compare
+the latter with both writer boundaries. Separate tests hold only reconcile
+admission for the grouped wait, timeout, revocation, and shutdown/restart
+cases. The writer trace reports standalone settle duration separately from
+the tagged prefix steps. Keep the populated All and 45 s Linux import checks.
+Do not substitute injection or the unchanged-main measurements for the
+candidate's loopback or Ubuntu evidence.
+
+#### Evidence for the shutdown-fixed candidate
+
+Initial tested revision: `63dfe10174d3dd40e9c35035c0e835a7903e0b10`, Node 26.13.1.
+The follow-up commits through `03c3fc2c405be9dd1d73a2bdf8b608da27077546`
+change only `context-agent/wiki/live-stream.md` and
+`context-agent/wiki/code-map.md` relative to that revision. Production code,
+test fixtures, dependencies, and CI configuration are identical. The logs
+name the tested SHA, not the later documentation commits.
+
+The operator ran the seven emitted rebuild cases on macOS arm64 and Ubuntu
+x64 with authenticated loopback. All seven passed on the Mac and in
+[CI 49060282868, shard 4/4](https://github.com/markdstafford/accomplice/actions/runs/49060282868).
+In [CI 49061206911, shard 4/4](https://github.com/markdstafford/accomplice/actions/runs/49061206911)
+six passed; the ordinary checkpoint restart missed the writer budget.
+
+| Ungated overlap | Mac | Ubuntu | Ubuntu rerun |
+| --- | ---: | ---: | ---: |
+| Terminal → settled head | 25672 → 25679 | 25672 → 25679 | 25674 → 25681 |
+| Maximum rebuild hold (wall ms) | 35.114 | 79.697 | 89.798 |
+| Terminal publish hold (wall ms) | 35.114 | 62.467 | 88.509 |
+| Separate reconcile hold (wall ms) | 77.694 | 198.279 | 271.709 |
+| Publish-to-settled gap (wall ms) | 81.653 | 206.329 | 281.345 |
+| Wait for directory / Catch up (ms) | 81.381 / 81.136 | 235.111 / 204.379 | 307.416 / 280.331 |
+| Slowest full read, including waits (ms) | 335.761 | 628.133 | 919.403 |
+
+In all three runs, both Browse routes had a first scope before terminal
+publication and admitted at the settled head. The per-admission assertions
+passed: All was exactly 1,500 before publication and 1,501 after settlement,
+including the snapshot's embedded directory; Catch up kept the one ref pinned
+from the seed. The separate populated 1,500-row All fixture passed in both
+Ubuntu runs, with at most 13.885 ms reader CPU per turn in its logged samples.
+Lock release on SIGTERM with waiting requests took 19.343 ms on the Mac and
+58.752 / 57.437 ms on Ubuntu, below 5 s. The separate ordinary checkpoint case
+released locks in 17.483 ms on Mac and 16.365 ms on the first Ubuntu run.
+
+The first two Ubuntu CI runs each missed one existing timing assertion.
+The third passed both in the same run:
+
+| Ubuntu CI run | Shard 2/4: 12-place import (≤45,000 ms) | Shard 4/4: ordinary restart writer hold (≤250 ms) |
+| --- | --- | --- |
+| [49060282868](https://github.com/markdstafford/accomplice/actions/runs/49060282868) | **Failed**, 45,337 ms | Passed, 71.557 ms |
+| [49061206911](https://github.com/markdstafford/accomplice/actions/runs/49061206911) | Passed, 39,110 ms | **Failed**, 251.789 ms |
+| [49062373237](https://github.com/markdstafford/accomplice/actions/runs/49062373237) | Passed, 38,269 ms | Passed, 106.661 ms |
+
+In run 49062373237, Common checks passed on Ubuntu x64, including static,
+unit, browser, and all four integration shards. CI tested exactly
+`03c3fc2c405be9dd1d73a2bdf8b608da27077546`. The implementation candidate
+`2009b572ccefcc6c8c589e075983dca40e2aba46` differs only in this wiki page;
+source, tests, dependencies, and workflows are identical.
+
+[Shard 2/4](https://github.com/markdstafford/accomplice/actions/runs/49062373237/job/150916791763)
+passed the import. [Shard 4/4](https://github.com/markdstafford/accomplice/actions/runs/49062373237/job/150916791722)
+passed all seven emitted rebuild cases. The ungated rebuild's peak writer
+hold was 106.980 ms. The separate reconcile held the writer for 332.152 ms;
+the gap from publication to settlement was 344.741 ms. The directory and
+Catch up snapshot each had one crossing read: both first read at head 25651,
+before terminal head 25676, and admitted at settled head 25683 after waiting
+370.034 ms and 343.316 ms respectively. The slowest full read took
+1,169.227 ms, including its wait. Waiting shutdown and ordinary restart
+released locks in 63.235 ms and 16.259 ms respectively.
+
+On the project build host, earlier focused lint and type checks passed for
+Service, Conversations, Views, Store, and Mac. The transport, view projection,
+and Mac app unit suites passed again at `2009b57` (24, 3, and 76 tests).
+Local `pnpm verify` still could not run static-unit, browser, integration,
+or native-mac because the frozen install could not open the pnpm store lock.
+Packaging was not selected. The builder did not retry denied loopback. The
+Mac loopback results are operator evidence, not a pass of the separate macOS
+native CI job, which was queued at handoff. Autocatalyst host verification
+still needs to run on the final candidate.
+
+#### Earlier checkpoint budget miss
+
+The Ubuntu rerun measured **251.789 ms** against the **250 ms** wall limit
+after the ordinary restart: `serving`, ordinal 6, cursor 32, advancing to
+`publish` at cursor 34. This was neither the waiter's shutdown nor the
+terminal publication or standalone reconciliation. The case passed earlier
+with a maximum resumed hold of 39.069 ms on Mac and 71.557 ms on Ubuntu.
+
+The `serving` scan, input checks for preparation, and JSON encoding of the
+checkpoint run before the writer reservation. Under the permit, the
+unchanged #94 path opens an immediate transaction, checks the Jobs lease
+and import state, rechecks the rebuild base, binding, and committed head,
+writes the encoded `conversation_replay.work_progress`, and records the
+successor and completed attempt. The wall trace includes SQLite commit;
+notifications and fixture head observations occur after release. This step
+never calls #100's terminal observer or writes view placements. The
+checkpoint case issues no Browse reads during the resumed rebuild. The
+trace measures the whole hold, not the cost of its individual operations.
+
+The matching Ubuntu workflow on unchanged main (`f278c01`) measured a
+75.380 ms resumed hold in
+[run 49061803040, shard 4/4](https://github.com/markdstafford/accomplice/actions/runs/49061803040/job/150914980784).
+The candidate measured 71.557 ms in the first run and 106.661 ms in the
+green run. The 251.789 ms overrun did not repeat, and these samples do not
+establish its cause. The passing candidate run resolves the acceptance
+evidence blocker without a budget or scope change.
+
 ### Verification
 
 The focused service suites include the emitted worker's restart and width receipt,

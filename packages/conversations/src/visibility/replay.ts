@@ -1014,6 +1014,7 @@ type Step = {
   commit(
     tx: DatabaseTransaction,
     onChange?: ProjectionChanges,
+    beforePublish?: () => void,
   ): 'continue' | 'published';
 };
 
@@ -1213,7 +1214,7 @@ export async function prepareRebuildStep(
         nextPhase: null,
         nextCursor: null,
       },
-      commit(tx, onChange) {
+      commit(tx, onChange, beforePublish) {
         if (!matchesRebuild(tx.db, work)) {
           clearRebuild(tx, work.viewer);
           return 'continue';
@@ -1224,6 +1225,7 @@ export async function prepareRebuildStep(
           projectionLedgerHead(tx.db) !== work.observedHead
         )
           return 'continue';
+        beforePublish?.();
         publishRebuild(tx, publication, onChange);
         return 'published';
       },

@@ -6,6 +6,7 @@ import type {
   ViewDirectory,
 } from '@accomplice/contract';
 import type { ChangeRow, ReadDatabase } from '@accomplice/store';
+import type { ViewHandoff } from '@accomplice/views';
 import type { RestBody } from './rest-body.js';
 
 type OrdinaryEvent = Extract<
@@ -63,6 +64,7 @@ export interface LiveProvider {
   ready?(db: ReadDatabase): boolean;
   directory?(db: ReadDatabase, check: CheckBudget): ViewDirectory;
   prepareRest?: PrepareViewRead;
+  restHandoff?(db: ReadDatabase): ViewHandoff | undefined;
   views: readonly string[];
   read(
     db: ReadDatabase,
@@ -113,6 +115,13 @@ export class LiveProviders {
         ? this.#kinds.get('conversation')
         : this.#views.get(viewId);
     return provider?.ready?.(db) ?? true;
+  }
+  restHandoff(db: ReadDatabase, viewId?: string) {
+    return (
+      viewId === undefined
+        ? this.#kinds.get('conversation')
+        : this.#views.get(viewId)
+    )?.restHandoff?.(db);
   }
   directory(db: ReadDatabase, check: CheckBudget) {
     return this.#kinds.get('conversation')?.directory?.(db, check);

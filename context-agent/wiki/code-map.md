@@ -434,13 +434,12 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   Slack liveness updates health without writing conversation history. The source issue hook
   in `live/intake.ts` reports real permission loss separately.
   `sources/source-prefix-rebuild.int.test.ts` uses the emitted development worker's
-  private permit-hold trace to check each rebuild turn and stop/restart. For the
-  HTTP overlap check, the fixture parks only the final publication attempt
-  until requests against the old projection drain. Trace delivery is not a
-  barrier: a request can outlive the final serving checkpoint and observe
-  the Views projection after publication marks it dirty. The shutdown probe
+  private permit-hold trace to check each rebuild turn, the separately measured
+  settle commit, and stop/restart. The timed overlap is ungated; a separate
+  case parks only `views.reconcile` admission. The shutdown probe
   takes the canonical Accomplice directory under the fixture account home
   and the fixture's data directory directly (the `ACCOMPLICE_DATA_DIR` override).
+  See [the #100 proof](live-stream.md#prefix-rebuild-publication-100).
 - `apps/service/src/conversation-http.ts` admits the writer result under the publication
   permit. `packages/contract/src/conversations.ts` owns the wire variants. See
   [formation storage and API](conversations.md) and the
@@ -854,6 +853,12 @@ job and foreground replay reconcile generated work from that suffix. The separat
   REST reads in short fenced turns. `view-rest.ts` pages authorized memberships,
   presence proofs and group placements. `live/rest-body.ts` stages valid JSON
   fragments and fills one response buffer in bounded copies.
+  For #100, the view writer adds narrowly scoped private provenance at the
+  successful terminal rebuild publication and when its existing job settles
+  the dirty views. The transport can drop its read and wait once for that
+  exact provenance, then build a new response through ordinary authorization.
+  When shutdown cancels an active REST preparation, the refusal disables
+  keep-alive so its connection cannot stall the HTTP drain.
 - Store migration 0033 adds the private view-read revision, dependency triggers,
   and grouped occurrence ordinals. `store/src/view-read-fence.ts` reads the
   revision alongside the log head; `view-read-json.ts` decodes large persisted

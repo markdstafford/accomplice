@@ -1,11 +1,18 @@
 import {
   componentOf,
+  currentConversationPublication,
   Conversations,
   registerConversationTuning,
 } from '@accomplice/conversations';
-import { routes } from '@accomplice/contract';
+import {
+  routes,
+  type StreamEvent,
+  type ViewMarker,
+  type ViewSnapshot,
+} from '@accomplice/contract';
 import { blocked, Jobs } from '@accomplice/jobs';
 import { Properties } from '@accomplice/properties';
+import { createClient } from '@accomplice/sdk';
 import {
   CommonRecords,
   initialHealth,
@@ -20,14 +27,20 @@ import {
   NamespaceRegistry,
   openCommittedReader,
 } from '@accomplice/store';
-import { viewMembers, viewOwner, viewSettled } from '@accomplice/views';
+import {
+  readViewHandoff,
+  viewMembers,
+  viewOwner,
+  viewSettled,
+} from '@accomplice/views';
 import { sql } from 'drizzle-orm';
-import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
 import type { z } from 'zod';
 import type { RebuildTrace } from '../database-protocol.js';
+import { decodeMarker } from '../live/marker.js';
 import { acquireLocks, LockContended } from '../lock.js';
 import { canonicalDirectory } from '../settings.js';
 import { attachConversationViews } from '../view-writer.js';
@@ -220,7 +233,7 @@ async function seed() {
     });
     await waitForRows(1500);
     expect(db.read((db) => viewMembers(db, smallView))).toHaveLength(1);
-    return { filename, witness: witness!, a, b };
+    return { filename, witness: witness!, a, b, smallRef: 'r-' + smallAddress };
   } finally {
     await jobs.stop();
     db.close();
@@ -270,6 +283,7 @@ async function fixture() {
   );
   const startState = state();
   expect(startState.messages).toBeGreaterThanOrEqual(10_000);
+  expect(startState.messages).toBe(10_507);
   expect(startState.rows).toBe(1500);
   expect(new Set(startState.owners).size).toBe(1);
   expect(startState.work).toBeNull();
@@ -285,7 +299,17 @@ async function fixture() {
         },
       ],
     });
-  return { account, data, state, startState, trigger, start, service };
+  return {
+    account,
+    data,
+    reader,
+    state,
+    startState,
+    trigger,
+    start,
+    service,
+    smallRef: seeded.smallRef,
+  };
 }
 
 const samples = (trace: RebuildTrace[]) =>
@@ -325,6 +349,7 @@ const paths = [
   '/v1/settings',
   '/v1/views/' + smallView + '/snapshot',
 ] as const;
+
 async function read(
   service: Awaited<ReturnType<typeof launchPrefixRebuild>>,
   path: (typeof paths)[number],
@@ -350,79 +375,221 @@ async function read(
     path + ': ' + response.body.slice(0, 250) + diagnostics,
   ).toBe(200);
   expect(ended - started, path).toBeLessThanOrEqual(2000);
-  if (path === '/v1/views')
-    expect(
-      routes.listViews.responses[200].schema
-        .parse(response.json())
-        .views.find(({ key }) => key === 'all')?.counts.total,
-    ).toBe(1500);
-  else if (path === '/v1/settings')
+  if (path === '/v1/settings') {
     routes.getSettings.responses[200].schema.parse(response.json());
-  else
-    expect(
-      routes.getViewSnapshot.responses[200].schema.parse(response.json()).count,
-    ).toBe(1);
-  return { path, started, ended };
+    return { path, started, ended, head: 0, firstHead: 0, body: undefined };
+  }
+  const admittedAt = response.headers.get('x-fixture-view-head');
+  const firstHead = response.headers.get('x-fixture-first-head');
+  expect(admittedAt).toMatch(/^\d+$/);
+  expect(firstHead).toMatch(/^\d+$/);
+  return {
+    path,
+    started,
+    ended,
+    head: Number(admittedAt),
+    firstHead: Number(firstHead),
+    body: response.json(),
+  };
 }
 
-test('bounds every prefix rebuild turn while Browse and Settings respond', async ({
-  onTestFailed,
-}) => {
-  const f = await fixture();
-  onTestFailed(async () => console.error(await f.service.diagnostics()));
-  for (const path of paths) await read(f.service, path);
-  // A trace arrives after commit and cannot fence reads already in flight.
-  // Park only final publication until every prepublication request drains.
-  await f.service.command({ kind: 'rebuild-publication', held: true });
+const browse = [paths[0], paths[2]] as const;
+const settled = (trace: RebuildTrace[]) =>
+  trace.find((event) => event.kind === 'settled');
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+type Observation = Awaited<ReturnType<typeof read>>;
+
+function assertBrowse(
+  sample: Observation,
+  all: number,
+  expectedRefs: string[],
+  grouped = false,
+) {
+  const snapshot =
+    sample.path === browse[1]
+      ? routes.getViewSnapshot.responses[200].schema.parse(sample.body)
+      : undefined;
+  const directory = routes.listViews.responses[200].schema.parse(
+    snapshot ? snapshot.directory : sample.body,
+  );
+  const allCounts = directory.views.find(({ key }) => key === 'all')?.counts;
+  expect(allCounts?.total).toBe(all);
+  if (all === 1500 || all === 1501)
+    expect(allCounts?.unread).toBe(all === 1500 ? 0 : 2);
+  const count = directory.views.find(({ key }) => key === 'catch-up')?.counts;
+  expect(count?.total).toBe(expectedRefs.length);
+  if (!snapshot) return;
+  expect(decodeMarker(snapshot.marker)?.position).toBe(sample.head);
+  expect(snapshot.viewId).toBe(smallView);
+  expect(snapshot.count).toBe(expectedRefs.length);
+  expect(snapshot.items.map(({ itemRef }) => itemRef)).toEqual(
+    expectedRefs.map((id) => ({ kind: 'conversation', id })),
+  );
+  expect(count?.unread).toBe(
+    snapshot.items.filter(({ unread }) => unread).length,
+  );
+  if (grouped) {
+    expect(snapshot.groups).toBeDefined();
+    expect(
+      snapshot.groups!.flatMap(({ items }) => items.map(({ id }) => id)),
+    ).toEqual(expectedRefs);
+  }
+}
+
+async function holdReconcile(f: Fixture) {
+  await f.service.command({ kind: 'rebuild-reconcile', held: true });
   await f.trigger();
-  await waitFor(() => samples(f.service.trace)[0], settle('rebuild handoff'));
-  // Poll each route independently so a slower Browse response cannot space
-  // out the fast Settings requests enough to miss every writer reservation.
+  const terminal = await waitFor(
+    () => final(f.service.trace),
+    settle('terminal publication with deferred reconcile held', 90_000),
+  );
+  expect(terminal.head).toBeDefined();
+  expect(f.state()).toMatchObject({
+    rows: 1501,
+    work: null,
+    published: terminal.tag.target,
+  });
+  expect(new Set(f.state().owners).size).toBe(2);
+  expect(
+    f.reader.readCommitted((db) =>
+      readViewHandoff(db, currentConversationPublication),
+    )?.state,
+  ).toBe('pending');
+  expect(settled(f.service.trace)).toBeUndefined();
+  return terminal;
+}
+
+async function waitForBrowseWaiters(f: Fixture) {
+  await waitFor(
+    () =>
+      browse.every((path) =>
+        f.service.reads.some(
+          (event) => event.kind === 'waiting' && event.path === path,
+        ),
+      ) || undefined,
+    settle('both Browse reads waiting outside the permit'),
+  );
+}
+
+function clientFor(service: Fixture['service']) {
+  return createClient({ baseUrl: service.baseUrl, secret: service.bearer });
+}
+
+function follow(service: Fixture['service'], marker: ViewMarker) {
+  const client = clientFor(service);
+  const frames: StreamEvent[] = [];
+  let replacement: ViewSnapshot | undefined;
+  let failed: unknown;
+  let live = false;
+  const stream = client.openViewStream({
+    views: [smallView],
+    marker,
+    onEvent: (event) => {
+      frames.push(event);
+    },
+    onState(state) {
+      live = !state.heldBack;
+      if ('replacementSnapshot' in state)
+        replacement = state.replacementSnapshot;
+    },
+  });
+  const completion = stream.completion.catch((error: unknown) => {
+    failed = error;
+  });
+  return {
+    frames,
+    get replacement() {
+      return replacement;
+    },
+    async caughtUp() {
+      return waitFor(() => {
+        if (failed) throw failed;
+        return live ? stream.marker : undefined;
+      }, settle('acknowledged live checkpoint'));
+    },
+    async close() {
+      stream.close();
+      await completion;
+      if (failed) throw failed;
+    },
+  };
+}
+
+async function revokeCatchUp(f: Fixture) {
+  await f.service.command({
+    kind: 'grouping-inputs',
+    access: [
+      {
+        place: { sourceId, identifier: 'C029' },
+        viewer,
+        sourceVersion: { kind: 'snapshot', sequence: 2 },
+        visible: false,
+      },
+    ],
+  });
+}
+
+async function measureUngatedRebuild(f: Fixture) {
+  const initial = await Promise.all(paths.map((path) => read(f.service, path)));
+  await f.trigger();
+  // Poll independently, through terminal publication and ordinary settlement.
   const windows = (
     await Promise.all(
       paths.map(async (path) => {
-        const requests: Awaited<ReturnType<typeof read>>[] = [];
+        const requests: Observation[] = [];
         await waitFor(
           async () => {
-            if (samples(f.service.trace).at(-1)?.tag.nextPhase === 'publish')
-              return true;
             requests.push(await read(f.service, path));
-            return undefined;
+            return settled(f.service.trace) ? true : undefined;
           },
-          { ...settle('rebuild serving scan ' + path, 90_000), intervalMs: 10 },
+          {
+            ...settle('rebuild through settlement ' + path, 90_000),
+            intervalMs: 10,
+          },
         );
+        requests.push(await read(f.service, path));
         return requests;
       }),
     )
   ).flat();
-  const pending = f.state();
-  expect(pending).toMatchObject({
-    published: f.startState.published,
-    owners: f.startState.owners,
-  });
-  expect(JSON.parse(pending.work!)).toMatchObject({ phase: 'publish' });
-  await f.service.command({ kind: 'rebuild-publication', held: false });
-  await waitFor(() => final(f.service.trace), settle('rebuild publication'));
   const turns = samples(f.service.trace);
+  const terminal = final(f.service.trace)!;
+  const reconciled = settled(f.service.trace)!;
+  expect(terminal.head).toBeDefined();
+  expect(reconciled.head).toBeGreaterThan(terminal.head!);
+  for (const sample of [...initial, ...windows]) {
+    if (sample.path === '/v1/settings') continue;
+    const before = sample.head < terminal.head!;
+    if (!before) expect(sample.head).toBeGreaterThanOrEqual(reconciled.head);
+    assertBrowse(sample, before ? 1500 : 1501, [f.smallRef]);
+  }
   const reads = paths.map((path) => {
-    const overlap = windows.filter(
-      (window) =>
-        window.path === path &&
-        turns.some(
-          ({ acquired, released }) =>
-            acquired < window.ended && released > window.started,
-        ),
+    const requests = windows.filter((sample) => sample.path === path);
+    const overlap = requests.filter(({ started, ended }) =>
+      turns.some(
+        ({ tag, acquired, released }) =>
+          tag.nextPhase !== null && acquired < ended && released > started,
+      ),
     );
     expect(
       overlap.length,
-      path + ' overlaps a writer reservation',
+      path + ' overlaps a nonterminal writer reservation',
     ).toBeGreaterThan(0);
-    const requests = windows.filter((window) => window.path === path);
     expect(requests.length).toBeGreaterThan(1);
+    const crossingReads = requests.filter(
+      (sample) =>
+        path !== '/v1/settings' &&
+        sample.firstHead < terminal.head! &&
+        sample.head >= reconciled.head,
+    ).length;
+    if (path !== '/v1/settings') {
+      expect(requests.at(-1)!.head).toBeGreaterThanOrEqual(reconciled.head);
+    }
     return {
       path,
       successfulReads: requests.length,
       overlappingReads: overlap.length,
+      crossingReads,
       maxReadMs: Math.max(
         ...requests.map(({ started, ended }) => ended - started),
       ),
@@ -432,15 +599,329 @@ test('bounds every prefix rebuild turn while Browse and Settings respond', async
   expect(f.state()).toMatchObject({
     work: null,
     rows: 1501,
-    published: turns.at(-1)!.tag.target,
+    published: terminal.tag.target,
   });
   expect(new Set(f.state().owners).size).toBe(2);
   f.service.child.kill('SIGTERM');
   await f.service.verifyExit();
+  const logs = await readFile(join(f.data, 'service.log'), 'utf8');
+  expect(logs).not.toMatch(/(?:directory|snapshot)_submission_overrun/);
   console.info(
     'Prefix rebuild timing:',
-    JSON.stringify({ maxWriterHoldMs, reads }),
+    JSON.stringify({
+      maxWriterHoldMs,
+      reads,
+      terminal,
+      reconciled,
+      handoffReads: f.service.reads.filter(
+        (entry) => entry.kind === 'admitted' && entry.waitedMs !== undefined,
+      ),
+    }),
   );
+  return reads;
+}
+
+test('bounds every prefix rebuild turn while Browse and Settings respond', async ({
+  onTestFailed,
+}) => {
+  const crossed = new Set<string>();
+  // Real polling can start just after the writer acquired the terminal turn.
+  // Sample up to three fresh rebuilds, without pausing either writer job or
+  // retrying a failed request, to observe both kinds of crossing read.
+  for (let i = 0; i < 3 && crossed.size < browse.length; i++) {
+    const f = await fixture();
+    onTestFailed(async () => console.error(await f.service.diagnostics()));
+    for (const sample of await measureUngatedRebuild(f))
+      if (sample.crossingReads) crossed.add(sample.path);
+  }
+  expect(crossed).toEqual(new Set(browse));
+}, 200_000);
+
+test('Browse waits for deferred reconciliation and returns only a fresh grouped result', async ({
+  onTestFailed,
+}) => {
+  const f = await fixture();
+  onTestFailed(async () => console.error(await f.service.diagnostics()));
+  await clientFor(f.service).patchView({
+    params: { viewId: smallView },
+    body: { group: 'lastActivityAt' },
+  });
+  await waitFor(
+    () =>
+      f.reader.readCommitted((db) => viewSettled(db, viewOwner)) || undefined,
+    settle('grouped Catch up before rebuilding'),
+  );
+  const old = await read(f.service, browse[1]);
+  assertBrowse(old, 1500, [f.smallRef], true);
+  const terminal = await holdReconcile(f);
+  const reads = Promise.all(browse.map((path) => read(f.service, path)));
+  let completed = false;
+  void reads.then(
+    () => {
+      completed = true;
+    },
+    () => {
+      completed = true;
+    },
+  );
+  await waitForBrowseWaiters(f);
+  expect(completed).toBe(false);
+  await f.service.command({ kind: 'rebuild-reconcile', held: false });
+  const responses = await reads;
+  const reconciled = await waitFor(
+    () => settled(f.service.trace),
+    settle('reconcile job commit'),
+  );
+  for (const sample of responses) {
+    expect(sample.head).toBeGreaterThan(terminal.head!);
+    expect(sample.head).toBeGreaterThanOrEqual(reconciled.head);
+    assertBrowse(sample, 1501, [f.smallRef], true);
+  }
+  const fresh = routes.getViewSnapshot.responses[200].schema.parse(
+    responses[1]!.body,
+  );
+  const previous = routes.getViewSnapshot.responses[200].schema.parse(old.body);
+  const resumed = follow(f.service, previous.marker);
+  try {
+    expect(
+      decodeMarker(await resumed.caughtUp())?.position,
+    ).toBeGreaterThanOrEqual(responses[1]!.head);
+    if (resumed.replacement)
+      expect(resumed.replacement.items).toEqual(fresh.items);
+    else
+      for (const event of resumed.frames)
+        if (event.type === 'view-row' || event.type === 'view-entered')
+          expect(event.row).toEqual(fresh.items[0]);
+  } finally {
+    await resumed.close();
+  }
+  const current = follow(f.service, fresh.marker);
+  try {
+    await current.caughtUp();
+    expect(current.frames.map(({ type }) => type)).toEqual(['caught-up']);
+    await clientFor(f.service).patchView({
+      params: { viewId: smallView },
+      body: { pinned: true },
+    });
+    await waitFor(
+      () =>
+        current.frames.some(
+          (event) =>
+            event.type === 'view-directory' &&
+            event.directory.views.some(
+              ({ definition }) =>
+                definition.id === smallView && definition.pinned,
+            ),
+        ) || undefined,
+      settle('authorized update after the fresh marker'),
+    );
+  } finally {
+    await current.close();
+  }
+  assertTrace(f.service.trace);
+  f.service.child.kill('SIGTERM');
+  await f.service.verifyExit();
+}, 200_000);
+
+for (const when of ['before publication', 'while waiting'] as const) {
+  test(`revocation ${when} never serves denied rows or their grouped metadata`, async ({
+    onTestFailed,
+  }) => {
+    const f = await fixture();
+    onTestFailed(async () => console.error(await f.service.diagnostics()));
+    await clientFor(f.service).patchView({
+      params: { viewId: smallView },
+      body: { group: 'places' },
+    });
+    await waitFor(
+      () =>
+        f.reader.readCommitted((db) => viewSettled(db, viewOwner)) || undefined,
+      settle('Catch up grouped by place'),
+    );
+    const old = await read(f.service, browse[1]);
+    assertBrowse(old, 1500, [f.smallRef], true);
+    const previous = routes.getViewSnapshot.responses[200].schema.parse(
+      old.body,
+    );
+    expect(previous.groups?.map(({ label }) => label)).toContain(
+      'Synthetic place 29',
+    );
+    if (when === 'before publication') {
+      await revokeCatchUp(f);
+      await f.trigger();
+      await waitFor(
+        () => final(f.service.trace),
+        settle('publication after revocation', 90_000),
+      );
+    } else {
+      await holdReconcile(f);
+      const requests = Promise.all(
+        browse.map((path) =>
+          f.service.request(
+            path,
+            'GET',
+            undefined,
+            undefined,
+            AbortSignal.timeout(2000),
+          ),
+        ),
+      );
+      void requests.catch(() => undefined);
+      await waitForBrowseWaiters(f);
+      await revokeCatchUp(f);
+      expect(
+        f.reader.readCommitted((db) =>
+          readViewHandoff(db, currentConversationPublication),
+        ),
+      ).toBeUndefined();
+      for (const response of await requests) {
+        expect(response.status).toBe(503);
+        expect(response.body).not.toContain(f.smallRef);
+        expect(response.headers.get('x-fixture-view-head')).toBeNull();
+      }
+      await f.service.command({ kind: 'rebuild-reconcile', held: false });
+    }
+    await waitFor(
+      () =>
+        f.reader.readCommitted(
+          (db) =>
+            viewSettled(db, viewOwner) &&
+            viewMembers(db, 'local-all').length === 1451,
+        ) || undefined,
+      settle('remaining permitted views'),
+    );
+    for (const path of browse) {
+      const sample = await read(f.service, path);
+      assertBrowse(sample, 1451, [], true);
+      expect(JSON.stringify(sample.body)).not.toContain('Synthetic place 29');
+      expect(JSON.stringify(sample.body)).not.toContain(f.smallRef);
+    }
+    const resumed = follow(f.service, previous.marker);
+    try {
+      await resumed.caughtUp();
+      // The old subscription crosses a real permission invalidation, not an
+      // ordinary move. Replacement needs no old process or cache.
+      expect(resumed.replacement?.items).toEqual([]);
+      expect(resumed.replacement?.count).toBe(0);
+      expect(JSON.stringify(resumed.replacement)).not.toContain(
+        'Synthetic place 29',
+      );
+      const ordinary = resumed.frames.filter(
+        ({ type }) => type !== 'withdrawn',
+      );
+      expect(JSON.stringify(ordinary)).not.toContain(f.smallRef);
+    } finally {
+      await resumed.close();
+    }
+    f.service.child.kill('SIGTERM');
+    await f.service.verifyExit();
+  }, 200_000);
+}
+
+test('a waiting request cannot survive shutdown after publication; restart settles the durable split', async ({
+  onTestFailed,
+}) => {
+  const f = await fixture();
+  onTestFailed(async () => console.error(await f.service.diagnostics()));
+  const previous = routes.getViewSnapshot.responses[200].schema.parse(
+    (await read(f.service, browse[1])).body,
+  );
+  const terminal = await holdReconcile(f);
+  const responses = Promise.all(
+    browse.map(async (path) => {
+      const reply = await f.service
+        .request(path, 'GET', undefined, undefined, AbortSignal.timeout(2000))
+        .catch((error: unknown) => {
+          if (!(error instanceof TypeError)) throw error;
+          return undefined; // Service may close the socket instead of replying.
+        });
+      if (reply) {
+        expect(reply.status).toBe(503);
+        expect(reply.headers.get('x-fixture-view-head')).toBeNull();
+      }
+    }),
+  );
+  void responses.catch(() => undefined);
+  await waitForBrowseWaiters(f);
+  const started = monotonicMs();
+  expect(f.service.child.kill('SIGTERM')).toBe(true);
+  await f.service.verifyExit();
+  expect(monotonicMs() - started).toBeLessThanOrEqual(5000);
+  await responses;
+  expect(f.state()).toMatchObject({
+    rows: 1501,
+    work: null,
+    published: terminal.tag.target,
+  });
+  const unlock = acquireLocks(canonicalDirectory(f.account), f.data);
+  unlock();
+  const lockReleaseMs = monotonicMs() - started;
+  expect(lockReleaseMs).toBeLessThanOrEqual(5000);
+  const restarted = await f.start();
+  onTestFailed(async () => console.error(await restarted.diagnostics()));
+  await waitFor(
+    () =>
+      f.reader.readCommitted((db) => viewSettled(db, viewOwner)) || undefined,
+    settle('restart settles the durable views'),
+  );
+  for (const path of browse)
+    assertBrowse(await read(restarted, path), 1501, [f.smallRef]);
+  expect(final(restarted.trace)).toBeUndefined();
+  const resumed = follow(restarted, previous.marker);
+  try {
+    const old = decodeMarker(previous.marker)!;
+    expect(decodeMarker(await resumed.caughtUp())).toMatchObject({
+      databaseId: old.databaseId,
+    });
+    if (resumed.replacement)
+      expect(
+        resumed.replacement.items.map(({ itemRef }) => itemRef.id),
+      ).toEqual([f.smallRef]);
+  } finally {
+    await resumed.close();
+  }
+  restarted.child.kill('SIGTERM');
+  await restarted.verifyExit();
+  console.info(
+    'Prefix rebuild waiting shutdown:',
+    JSON.stringify({ lockReleaseMs }),
+  );
+}, 200_000);
+
+test('a held handoff times out without serving stale content', async ({
+  onTestFailed,
+}) => {
+  const f = await fixture();
+  onTestFailed(async () => console.error(await f.service.diagnostics()));
+  await holdReconcile(f);
+  const failed = await Promise.all(
+    browse.map((path) =>
+      f.service.request(
+        path,
+        'GET',
+        undefined,
+        undefined,
+        AbortSignal.timeout(2000),
+      ),
+    ),
+  );
+  for (const reply of failed) {
+    expect(reply.status).toBe(503);
+    expect(reply.json()).toEqual({
+      error: { code: 'storage_unavailable', message: 'Storage unavailable' },
+    });
+    expect(reply.headers.get('x-fixture-view-head')).toBeNull();
+  }
+  expect(await f.service.diagnostics()).toContain('view_handoff_timeout');
+  await f.service.command({ kind: 'rebuild-reconcile', held: false });
+  await waitFor(
+    () => settled(f.service.trace),
+    settle('settlement after timeout'),
+  );
+  for (const path of browse)
+    assertBrowse(await read(f.service, path), 1501, [f.smallRef]);
+  f.service.child.kill('SIGTERM');
+  await f.service.verifyExit();
 }, 200_000);
 
 test('stops on SIGTERM and resumes the committed rebuild step', async ({

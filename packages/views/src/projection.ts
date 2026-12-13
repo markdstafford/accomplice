@@ -1,10 +1,12 @@
 import { and, eq, asc, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import type { Jobs } from '@accomplice/jobs';
-import type {
-  ApplicationDatabase,
-  DatabaseTransaction,
-  ReadDatabase,
+import { blocked, type Jobs } from '@accomplice/jobs';
+import {
+  readLogEntry,
+  readViewReadFence,
+  type ApplicationDatabase,
+  type DatabaseTransaction,
+  type ReadDatabase,
 } from '@accomplice/store';
 import type { ItemRef } from '@accomplice/properties';
 import {
@@ -38,6 +40,59 @@ export const topologyChange = 'views.topology';
 const jobType = 'views.reconcile';
 const boundary = 'views.calendar';
 const start = 'start';
+const prefixPending = 'views.prefix-pending';
+const prefixSettled = 'views.prefix-settled';
+const prefixSuperseded = 'views.prefix-superseded';
+const privateSubject = 'view-handoff';
+
+function inputToken(db: ReadDatabase) {
+  const rows = db
+    .select({ id: projectionState.viewId, input: projectionState.input })
+    .from(projectionState)
+    .innerJoin(views, eq(views.id, projectionState.viewId))
+    .where(eq(views.ownerId, viewOwner))
+    .orderBy(projectionState.viewId)
+    .all();
+  return 'i-' + rows.map(({ input }) => input).join('-');
+}
+
+export type ViewHandoff = {
+  databaseId: string;
+  publication: string;
+  state: 'pending' | 'settled';
+};
+
+/** The head is the only candidate; even same-head serving writes invalidate it. */
+export function readViewHandoff(
+  db: ReadDatabase,
+  publicationPosition: (db: ReadDatabase) => number | undefined,
+): ViewHandoff | undefined {
+  const fence = readViewReadFence(db);
+  const row = readLogEntry(db, fence.head);
+  if (
+    row?.subjectKind !== privateSubject ||
+    row.subjectId !== viewOwner ||
+    (row.kind !== prefixPending && row.kind !== prefixSettled) ||
+    row.data.revision !== 'r-' + fence.revision ||
+    typeof row.data.publication !== 'string'
+  )
+    return;
+  const position = publicationPosition(db);
+  if (
+    position === undefined ||
+    row.data.basis !== 'b-' + position ||
+    row.data.inputs !== inputToken(db)
+  )
+    return;
+  return {
+    databaseId: fence.databaseId,
+    publication:
+      row.data.publication === 'start'
+        ? 'p-' + row.position
+        : row.data.publication,
+    state: row.kind === prefixPending ? 'pending' : 'settled',
+  };
+}
 
 export const savedViews = (db: ReadDatabase, ownerId: string) =>
   db.select().from(views).where(eq(views.ownerId, ownerId)).all();
@@ -219,6 +274,8 @@ interface Ports {
   ): boolean;
   zone?(db: ReadDatabase): string;
   now?(): number;
+  holdReconcile?(): string | undefined;
+  publicationPosition?(db: ReadDatabase): number | undefined;
 }
 type Payload = { ref?: string | undefined };
 export class ViewProjectionWriter {
@@ -260,6 +317,14 @@ export class ViewProjectionWriter {
       view: 'id',
     });
     database.changeLog.registerKind(viewFence, {});
+    for (const kind of [prefixPending, prefixSettled])
+      database.changeLog.registerKind(kind, {
+        inputs: 'id',
+        revision: 'id',
+        publication: 'id',
+        basis: 'id',
+      });
+    database.changeLog.registerKind(prefixSuperseded, {});
     database.changeLog.registerKind(viewAccessLost, {});
     database.changeLog.registerKind(viewGroupsChanged, {
       view: 'id',
@@ -283,6 +348,8 @@ export class ViewProjectionWriter {
       retry: { kind: 'safe', maxAttempts: 4, baseDelayMs: 100 },
       onLeaseExpired: 'reclaim',
       handler: (ctx, payload) => {
+        const hold = this.ports.holdReconcile?.();
+        if (hold) return blocked(hold);
         // The payload identifies an obligation, not captured input. The
         // lease check and all owner reads run in the same writer transaction.
         ctx.commitIfCurrent(
@@ -333,6 +400,51 @@ export class ViewProjectionWriter {
       }
       this.#rebuild(tx, false);
       this.#scheduleBoundary(tx);
+    });
+  }
+  beforePrefixPublication(tx: DatabaseTransaction) {
+    if (!this.ports.publicationPosition) return;
+    if (!viewSettled(tx.db, viewOwner)) {
+      // Even a same-position replay with no view writes supersedes the old
+      // publication. Do not turn independently outstanding work into a wait.
+      if (
+        readViewHandoff(tx.db, this.ports.publicationPosition)?.state ===
+        'pending'
+      )
+        tx.recordChange({
+          kind: prefixSuperseded,
+          subjectKind: privateSubject,
+          subjectId: viewOwner,
+          viewHints: [],
+          data: {},
+        });
+      return;
+    }
+    const inputs = inputToken(tx.db);
+    this.#atCommitTail(tx, () => {
+      if (viewSettled(tx.db, viewOwner) || inputToken(tx.db) === inputs) return;
+      this.#recordHandoff(tx, prefixPending, 'start');
+    });
+  }
+  #atCommitTail(tx: DatabaseTransaction, write: () => void) {
+    // Observer and group invalidations are flushed by beforeCommit hooks. A
+    // later log or serving write, including any later hook, breaks the proof.
+    this.database.beforeCommit(tx, () => this.database.beforeCommit(tx, write));
+  }
+  #recordHandoff(tx: DatabaseTransaction, kind: string, publication: string) {
+    const position = this.ports.publicationPosition?.(tx.db);
+    if (position === undefined) return;
+    tx.recordChange({
+      kind,
+      subjectKind: privateSubject,
+      subjectId: viewOwner,
+      viewHints: [], // Private provenance has no live projection.
+      data: {
+        inputs: inputToken(tx.db),
+        revision: 'r-' + readViewReadFence(tx.db).revision,
+        publication,
+        basis: 'b-' + position,
+      },
     });
   }
   #dateViews(db: ReadDatabase) {
@@ -603,6 +715,21 @@ export class ViewProjectionWriter {
           .get())
     )
       return;
+    const handoff =
+      this.ports.publicationPosition &&
+      readViewHandoff(tx.db, this.ports.publicationPosition);
+    if (handoff?.state === 'pending') {
+      this.#atCommitTail(tx, () => {
+        // Rule materialization by this very job can enqueue another pass.
+        // Carry the proof only across this lease-checked reconciliation,
+        // never across an independent invalidation transaction.
+        this.#recordHandoff(
+          tx,
+          viewSettled(tx.db, viewOwner) ? prefixSettled : prefixPending,
+          handoff.publication,
+        );
+      });
+    }
     const dirtyIds = new Set(dirty.map((ref) => ref.itemId));
     const port = this.ports.read(tx.db);
     const values = new Map<string, ReturnType<ViewReadPort['read']>>();

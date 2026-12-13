@@ -140,7 +140,7 @@ export interface DatabaseStartup {
 
 export type ConversationFixture =
   | { kind: 'address'; messageId: string }
-  | { kind: 'rebuild-publication'; held: boolean }
+  | { kind: 'rebuild-reconcile'; held: boolean }
   | { kind: 'topic-gate'; held: boolean }
   | { kind: 'topic-binding'; viewer: string }
   | { kind: 'topic-signals'; address: string }
@@ -234,7 +234,14 @@ export type Request =
 
 export type RebuildTrace =
   | { kind: 'tag'; tag: RebuildWrite }
-  | { kind: 'hold'; tag: RebuildWrite; acquired: number; released: number };
+  | {
+      kind: 'hold';
+      tag: RebuildWrite;
+      acquired: number;
+      released: number;
+      head?: number;
+    }
+  | { kind: 'settled'; acquired: number; released: number; head: number };
 
 export type Response =
   | { type: 'ready' }

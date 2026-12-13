@@ -34,6 +34,7 @@ import type {
   ConversationFixture,
   RebuildTrace,
 } from '../database-protocol.js';
+import type { RestReadTrace } from '../live/transport.js';
 // eslint-disable-next-line @nx/enforce-module-boundaries -- Shared synthetic protocol fixture; not a runtime edge.
 import {
   fakeSlack,
@@ -855,6 +856,7 @@ export async function launchPrefixRebuild(accountHome: string, data: string) {
     ReturnType<typeof Promise.withResolvers<unknown>>
   >();
   const trace: RebuildTrace[] = [];
+  const reads: RestReadTrace[] = [];
   let stdout = '';
   let stderr = '';
   let next = 0;
@@ -870,10 +872,12 @@ export async function launchPrefixRebuild(accountHome: string, data: string) {
       event:
         | { kind: 'ready' }
         | { kind: 'trace'; trace: RebuildTrace }
+        | { kind: 'read'; event: RestReadTrace }
         | { kind: 'reply'; id: number; error?: string; value?: unknown },
     ) => {
       if (event.kind === 'ready') ready.resolve();
       else if (event.kind === 'trace') trace.push(event.trace);
+      else if (event.kind === 'read') reads.push(event.event);
       else {
         if (event.error) pending.get(event.id)?.reject(new Error(event.error));
         else pending.get(event.id)?.resolve(event.value);
@@ -918,6 +922,9 @@ export async function launchPrefixRebuild(accountHome: string, data: string) {
     child,
     closed,
     trace,
+    reads,
+    baseUrl: 'http://127.0.0.1:' + port,
+    bearer,
     diagnostics,
     request: requester(port, bearer),
     async command(command: ConversationFixture) {

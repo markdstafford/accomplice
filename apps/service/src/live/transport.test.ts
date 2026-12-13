@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 
 import type { FastifyReply } from 'fastify';
 import { streamEvent } from '@accomplice/contract';
-import { groupingDateChanged } from '@accomplice/views';
+import { groupingDateChanged, type ViewHandoff } from '@accomplice/views';
 import {
   ApplicationDatabase,
   openCommittedReader,
@@ -20,10 +20,11 @@ import { scratchProvider } from '../dev/scratch/provider.js';
 import { decodeMarker } from './marker.js';
 import { PublicationPermit, PublicationUnavailable } from './permit.js';
 import { LiveProviders, type LiveProvider } from './providers.js';
-import { LiveTransport } from './transport.js';
+import { LiveTransport, type RestReadFixture } from './transport.js';
 
 class SocketResponse extends EventEmitter {
   headersSent = false;
+  shouldKeepAlive = true;
   destroyed = false;
   writableNeedDrain = false;
   writableEnded = false;
@@ -46,7 +47,11 @@ class SocketResponse extends EventEmitter {
     this.emit('close');
   }
   reply() {
-    return { raw: this, hijack() {} } as unknown as FastifyReply;
+    return {
+      raw: this,
+      request: { url: '/fixture' },
+      hijack() {},
+    } as unknown as FastifyReply;
   }
   events() {
     return this.bytes.flatMap((part) =>
@@ -333,6 +338,203 @@ function boundedTransport(
   );
   return transport;
 }
+
+function handoffTransport(fixture: RestReadFixture, startsReady = false) {
+  vi.useRealTimers();
+  log.warn.mockClear();
+  log.debug.mockClear();
+  const pending: ViewHandoff = {
+    databaseId: writer.read(readLogHead).databaseId,
+    publication: 'p-10',
+    state: 'pending',
+  };
+  let handoff = startsReady ? undefined : pending;
+  let ready = startsReady;
+  const permit = new PublicationPermit();
+  transport = new LiveTransport(
+    reader,
+    permit,
+    new LiveProviders([
+      {
+        ...scratchProvider,
+        kind: 'conversation',
+        views: ['local-catch-up'],
+        ready: () => ready,
+        restHandoff: () => handoff,
+        prepareRest(_db, body) {
+          return {
+            expired: () => false,
+            steps: (function* () {
+              body.append(handoff ? '{"fresh":true}' : '{"old":true}');
+              yield;
+            })(),
+          };
+        },
+      },
+    ]),
+    2,
+    log,
+    undefined,
+    () => 0,
+    fixture,
+  );
+  return {
+    permit,
+    commit() {
+      writer.transaction(({ db }) =>
+        db.run(
+          sql`INSERT INTO config_records VALUES ('ui', 'timeZone', '"UTC"', 1, 0)`,
+        ),
+      );
+      handoff = pending;
+      ready = false;
+    },
+    settle() {
+      handoff = { ...pending, state: 'settled' };
+      ready = true;
+      transport.wake();
+    },
+    invalidate(publication?: string) {
+      handoff = publication ? { ...pending, publication } : undefined;
+      transport.wake();
+    },
+  };
+}
+
+test.each(['directory', 'snapshot'] as const)(
+  '%s that prepared old bytes waits without a permit and retries from the settled basis',
+  async (route) => {
+    const parked = Promise.withResolvers<void>();
+    const waiting = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    let prepared = false;
+    const f = handoffTransport(
+      {
+        trace(event) {
+          if (event.kind === 'waiting') waiting.resolve();
+        },
+        afterPrepare() {
+          if (prepared) return;
+          prepared = true;
+          parked.resolve();
+          return release.promise;
+        },
+      },
+      true,
+    );
+    const socket = new SocketResponse();
+    const result =
+      route === 'directory'
+        ? transport.listViews(socket.reply())
+        : transport.snapshot('local-catch-up', socket.reply());
+    await parked.promise;
+    f.commit();
+    release.resolve();
+    await waiting.promise;
+    expect(socket.headersSent).toBe(false);
+    await f.permit.run(() => f.settle());
+    await result;
+    expect(socket.bytes.map(String)).toEqual(['{"fresh":true}']);
+    expect(log.debug).toHaveBeenCalledWith(
+      expect.objectContaining({ restarts: 1 }),
+      expect.any(String),
+    );
+  },
+);
+
+test('rechecks after registering even if settlement wins the subscription race', async () => {
+  const f = handoffTransport({
+    trace(event) {
+      if (event.kind === 'waiting') f.settle();
+    },
+  });
+  const socket = new SocketResponse();
+  await transport.listViews(socket.reply());
+  expect(socket.bytes.map(String)).toEqual(['{"fresh":true}']);
+});
+
+test('the absolute handoff timeout sends no bytes and a later settled read succeeds', async () => {
+  const f = handoffTransport({ trace() {} });
+  const expired = new SocketResponse();
+  await expect(transport.listViews(expired.reply())).rejects.toBeInstanceOf(
+    PublicationUnavailable,
+  );
+  expect(expired.headersSent).toBe(false);
+  expect(log.warn).toHaveBeenCalledWith(
+    { code: 'view_handoff_timeout', route: 'directory' },
+    expect.any(String),
+  );
+  f.settle();
+  const current = new SocketResponse();
+  await transport.listViews(current.reply());
+  expect(current.bytes.map(String)).toEqual(['{"fresh":true}']);
+});
+
+test.each([undefined, 'p-11'])(
+  'a waiting request refuses changed eligibility (%s) and does not follow a new handoff',
+  async (publication) => {
+    const waiting = Promise.withResolvers<void>();
+    const f = handoffTransport({
+      trace(event) {
+        if (event.kind === 'waiting') waiting.resolve();
+      },
+    });
+    const socket = new SocketResponse();
+    const refused = expect(
+      transport.listViews(socket.reply()),
+    ).rejects.toBeInstanceOf(PublicationUnavailable);
+    await waiting.promise;
+    f.invalidate(publication);
+    await refused;
+    expect(socket.headersSent).toBe(false);
+    expect(log.warn).toHaveBeenCalledWith(
+      { code: 'directory_unsafe_projection' },
+      expect.any(String),
+    );
+  },
+);
+
+test('waiters share the preparation capacity, release it on disconnect, and cancel on shutdown', async () => {
+  const full = Promise.withResolvers<void>();
+  const replaced = Promise.withResolvers<void>();
+  let count = 0;
+  handoffTransport({
+    trace(event) {
+      if (event.kind !== 'waiting') return;
+      count++;
+      if (count === 16) full.resolve();
+      if (count === 17) replaced.resolve();
+    },
+  });
+  const sockets = Array.from({ length: 16 }, () => new SocketResponse());
+  const results = sockets.map((socket) =>
+    expect(transport.listViews(socket.reply())).rejects.toBeInstanceOf(
+      PublicationUnavailable,
+    ),
+  );
+  await full.promise;
+  await expect(
+    transport.listViews(new SocketResponse().reply()),
+  ).rejects.toBeInstanceOf(PublicationUnavailable);
+  sockets[0]!.destroy();
+  await results[0];
+  const recovered = new SocketResponse();
+  const replacement = expect(
+    transport.listViews(recovered.reply()),
+  ).rejects.toBeInstanceOf(PublicationUnavailable);
+  await replaced.promise;
+  transport.closeStreams();
+  await Promise.all([...results, replacement]);
+  expect([...sockets, recovered].every(({ headersSent }) => !headersSent)).toBe(
+    true,
+  );
+  expect(sockets[0]!.shouldKeepAlive).toBe(true);
+  expect(
+    [...sockets.slice(1), recovered].every(
+      ({ shouldKeepAlive }) => !shouldKeepAlive,
+    ),
+  ).toBe(true);
+});
 
 test.each(['snapshot', 'directory'] as const)(
   '%s yields, releases the writer, and restarts on a same-head change',

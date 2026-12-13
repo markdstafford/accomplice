@@ -605,19 +605,94 @@ test('announces Keychain waiting without Retry and offers a fresh attempt after 
   expect(status?.textContent).toBe('Accomplice is ready.');
 });
 
-test('refused snapshots and delayed onboarding do not hide Settings', async () => {
+const publicationUnavailable = () =>
+  json(
+    { error: { code: 'storage_unavailable', message: 'Storage unavailable' } },
+    503,
+  );
+
+test('a refused initial snapshot holds content, retries, and leaves Settings available', async () => {
   const service = new Fixture();
   const onboarding = deferred<Response>();
-  service.readView = () => failure(503, 'storage_unavailable');
+  const snapshotRead = service.readView;
+  let attempts = 0;
+  service.readView = () =>
+    ++attempts === 1 ? publicationUnavailable() : snapshotRead();
   service.onboarding = () => onboarding.promise;
   await mount(service);
-  await tick(attemptMs + 1);
+  expect(attempts).toBe(1);
   expect(host.textContent).toContain('Catching up…');
   expect(host.textContent).not.toContain('Accomplice service is unavailable.');
+  expect(options()).toHaveLength(0);
+  expect(count()).toBeNull();
   await act(async () => toolbarButton('App settings').click());
   await act(async () => button('AI').click());
   expect(settingsPage().textContent).toContain('Settings › AI');
+  await act(async () => button('Back to app').click());
+  await tick(100);
+  expect(attempts).toBe(2);
+  expect(options()).toHaveLength(0);
+  await send(service, caught(1));
+  expect(count()?.textContent).toBe('3 total');
 });
+
+test.each([true, false])(
+  'a refused held directory withholds presets and uses just two retries (recovers = %s)',
+  async (recovers) => {
+    const service = new Fixture();
+    const viewId = 'local-catch-up';
+    const label = 'Synthetic directory preset';
+    const backup = service.fetch;
+    const directory = vi.fn(() => {
+      if (recovers && directory.mock.calls.length === 3) {
+        return json({
+          views: [
+            {
+              key: 'catch-up',
+              definition: {
+                id: viewId,
+                ownerId: 'local',
+                itemKind: 'conversation',
+                name: label,
+                sort: [],
+                rowProperties: ['title'],
+                pinnedPreviewProperties: [],
+                shipped: true,
+                pinned: true,
+              },
+              catalog: [],
+              counts: { total: 1, unread: 0 },
+            },
+          ],
+        });
+      }
+      return publicationUnavailable();
+    });
+    service.fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      if (path === '/v1/views') return directory();
+      if (path === '/v1/views/' + viewId + '/snapshot')
+        return json({ ...snapshot([]), viewId });
+      return backup(input, init);
+    };
+    await mount(service, true, undefined, viewId);
+    expect(directory).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('Catching up…');
+    expect(host.textContent).not.toContain(label);
+    await tick(100);
+    expect(directory).toHaveBeenCalledTimes(2);
+    expect(host.textContent).not.toContain(label);
+    await tick(500);
+    expect(directory).toHaveBeenCalledTimes(3);
+    if (recovers) expect(host.textContent).toContain(label);
+    else expect(host.textContent).not.toContain(label);
+    expect(count()).toBeNull();
+    expect(options()).toHaveLength(0);
+    await act(async () => toolbarButton('App settings').click());
+    await act(async () => button('AI').click());
+    expect(settingsPage().textContent).toContain('Settings › AI');
+  },
+);
 
 test('holds back markup and effects on initial load, sleep and resume, using the acknowledged marker', async () => {
   const service = new Fixture();
@@ -677,8 +752,11 @@ test('uses only the SDK replacement snapshot after replay rejection and never an
   const service = new Fixture();
   await mount(service);
   await send(service, caught(1));
+  let attempts = 0;
   service.readView = () =>
-    json(snapshot([row('d', 1, 'Replacement')], 'replacement'));
+    ++attempts === 1
+      ? publicationUnavailable()
+      : json(snapshot([row('d', 1, 'Replacement')], 'replacement'));
   await send(service, {
     type: 'snapshot-required',
     position: 5,
@@ -688,9 +766,19 @@ test('uses only the SDK replacement snapshot after replay rejection and never an
   expect(count()).toBeNull();
   expect(host.textContent).not.toContain('First');
   await tick(100);
+  expect(attempts).toBe(1);
+  expect(host.textContent).toContain('Catching up…');
+  expect(options()).toHaveLength(0);
+  expect(count()).toBeNull();
+  await act(async () => toolbarButton('App settings').click());
+  expect(settingsPage()).not.toBeNull();
+  await act(async () => button('Back to app').click());
+  await tick(200);
   expect(
-    service.calls.filter(({ url }) => url.pathname.includes('/snapshot')),
-  ).toHaveLength(2);
+    service.calls.filter(
+      ({ url }) => url.pathname === '/v1/views/scratch/snapshot',
+    ),
+  ).toHaveLength(3);
   expect(
     service.calls
       .filter(({ url }) => url.pathname === '/v1/stream')

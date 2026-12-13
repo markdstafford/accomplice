@@ -45,6 +45,7 @@ export { componentOf } from './identity/grouping.js';
 
 export {
   currentConversationBinding,
+  currentConversationPublication,
   conversationProjectionHold,
   conversationHistoryPosition,
   conversationMessageAuthor,

@@ -16,6 +16,18 @@ process.once('message', async ({ accountHome, bearer }) => {
       },
       prefixRebuildFixture: {
         trace: (trace) => process.send({ kind: 'trace', trace }),
+        rest: {
+          trace(event, reply) {
+            if (event.kind === 'admitted') {
+              reply.raw.setHeader('x-fixture-view-head', String(event.head));
+              reply.raw.setHeader(
+                'x-fixture-first-head',
+                String(event.firstHead),
+              );
+            }
+            process.send({ kind: 'read', event });
+          },
+        },
         ready(worker) {
           process.on('message', async ({ id, command }) => {
             try {

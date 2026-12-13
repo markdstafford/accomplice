@@ -46,6 +46,7 @@ export {
 export { scratchItems } from './schema/actions.js';
 export {
   readLogHead,
+  readLogEntry,
   readLogPage,
   readLogRange,
   logRequiresResnapshot,

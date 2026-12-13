@@ -48,6 +48,7 @@ import {
 } from './app.js';
 import { DatabaseWorker } from './database-client.js';
 import type { RebuildTrace } from './database-protocol.js';
+import type { RestReadFixture } from './live/transport.js';
 import { acquireLocks, LockContended } from './lock.js';
 import type { Composition } from './namespaces.js';
 import {
@@ -75,6 +76,7 @@ interface BootDependencies {
   liveWorkNow?: () => number;
   prefixRebuildFixture?: {
     trace(event: RebuildTrace): void;
+    rest?: RestReadFixture;
     ready(worker: DatabaseWorker): void;
   };
 }
@@ -331,6 +333,7 @@ export async function boot(
             app.log,
             undefined,
             injected.liveWorkNow,
+            rebuildFixture?.rest,
           );
           deps.secrets = managedSecrets = new ManagedSecrets(
             worker,

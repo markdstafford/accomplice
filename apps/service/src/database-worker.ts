@@ -142,8 +142,9 @@ async function start({
       composition === 'development' &&
       conversationFixture === true &&
       tracePrefixRebuild === true;
-    const rebuildPublicationHold = 'fixture-prefix-rebuild-publication';
-    let holdRebuildPublication = false;
+    const rebuildReconcileHold = 'fixture-prefix-rebuild-reconcile';
+    let holdRebuildReconcile = false;
+    let awaitingSettlement = false;
     let tagged: RebuildWrite | undefined;
     const monotonicMs = () => Number(process.hrtime.bigint()) / 1_000_000;
     const beforeWrite = traceRebuild
@@ -154,11 +155,37 @@ async function start({
           tagged = undefined;
           return () => {
             release?.();
-            if (tag)
+            const released = monotonicMs();
+            if (tag) {
+              const terminal =
+                tag.phase === 'publish' && tag.nextPhase === null;
+              const head = terminal
+                ? database?.read(readLogHead).head
+                : undefined;
+              if (terminal) awaitingSettlement = true;
               send({
                 type: 'rebuild_trace',
-                trace: { kind: 'hold', tag, acquired, released: monotonicMs() },
+                trace: {
+                  kind: 'hold',
+                  tag,
+                  acquired,
+                  released,
+                  ...(head !== undefined && { head }),
+                },
               });
+            }
+            if (awaitingSettlement && database) {
+              const head = database.read((db) =>
+                viewSettled(db, viewOwner) ? readLogHead(db).head : undefined,
+              );
+              if (head !== undefined) {
+                awaitingSettlement = false;
+                send({
+                  type: 'rebuild_trace',
+                  trace: { kind: 'settled', head, acquired, released },
+                });
+              }
+            }
           };
         }
       : acquire;
@@ -406,9 +433,6 @@ async function start({
               tagged = undefined;
             }
           }
-        : undefined,
-      traceRebuild
-        ? () => (holdRebuildPublication ? rebuildPublicationHold : undefined)
         : undefined,
     ));
     const lifecycle = new Lifecycle(db, properties, jobs, config, records, {
@@ -822,7 +846,15 @@ async function start({
       )
         asks.profileChanged(tx, viewer);
     });
-    const viewWriter = attachConversationViews(db, jobs, formation, records);
+    const viewWriter = attachConversationViews(
+      db,
+      jobs,
+      formation,
+      records,
+      traceRebuild
+        ? () => (holdRebuildReconcile ? rebuildReconcileHold : undefined)
+        : undefined,
+    );
     formation.initialize();
     registerDeadAudit(
       db,
@@ -1020,6 +1052,8 @@ async function start({
       });
     if (traceRebuild)
       db.transaction((tx) => {
+        // A process-local fixture hold never survives a restart.
+        jobs.unblock(tx, rebuildReconcileHold);
         // The offline fixture starts with settled placement, not computed AI
         // properties. Park unrelated model-owner sweeps so the HTTP probe
         // measures rebuild contention, not their separate view invalidations.
@@ -1129,14 +1163,12 @@ async function start({
                     source.identity.slackUserId,
                   ) ?? null)
                 : null;
-            } else if (command.kind === 'rebuild-publication') {
+            } else if (command.kind === 'rebuild-reconcile') {
               if (!traceRebuild)
-                throw new Error('Rebuild publication fixture unavailable');
-              holdRebuildPublication = command.held;
+                throw new Error('Rebuild reconcile fixture unavailable');
+              holdRebuildReconcile = command.held;
               if (!command.held)
-                db.transaction((tx) =>
-                  jobs.unblock(tx, rebuildPublicationHold),
-                );
+                db.transaction((tx) => jobs.unblock(tx, rebuildReconcileHold));
               value = null;
             } else if (command.kind === 'grouping-inputs') {
               value = db.transaction((tx) => {

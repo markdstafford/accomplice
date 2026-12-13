@@ -27,7 +27,7 @@ jobs:
           printf 'Production baseline 740e378554b02b57676106f3b3f53c19b05c9097\nFixture 278cbab7210a50e29c0e15b1fa0f8fc19e571483\n'
           uname -sm
           node --version
-          for rows in 100 250 320 360 400 420 450 550 750 1500; do
+          for rows in 5 10 20 30 40 50 65 80 90 100 1500; do
             probe_status=0
             PROBE_BASELINE=1 PROBE_TCP=1 node apps/service/src/sources/view-read-process.test-support.mjs "$rows" > "probe-$rows.log" 2>&1 || probe_status=$?
             cat "probe-$rows.log"

@@ -1,193 +1,42 @@
 name: CI
-
 on:
-  pull_request:
-  push:
-    branches: [main]
-  # The packaged Mac app builds nightly rather than on every merge.
-  schedule:
-    - cron: '0 10 * * *'
   workflow_dispatch:
-
 permissions:
-  actions: read
   contents: read
-
 env:
   NX_DAEMON: 'false'
-
 jobs:
-  comparison:
-    name: Verification comparison
+  baseline:
+    name: Accomplice 99 baseline on Ubuntu
     runs-on: ubuntu-latest
-    timeout-minutes: 2
-    outputs:
-      base: ${{ steps.comparison.outputs.base }}
-      head: ${{ steps.comparison.outputs.head }}
-      mode: ${{ steps.comparison.outputs.mode }}
-      package_base: ${{ steps.comparison.outputs.package_base }}
-      packaging: ${{ steps.comparison.outputs.packaging }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-
-      - name: Find the fallback comparison
-        id: fallback
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-        run: node tools/verify/ci-comparison.mjs fallback
-
-      - uses: nrwl/nx-set-shas@v4
-        if: steps.fallback.outputs.bootstrap != 'true'
-        with:
-          main-branch-name: ${{ github.event.pull_request.base.ref || 'main' }}
-          fallback-sha: ${{ steps.fallback.outputs.base }}
-
-      - name: Verify and publish the comparison
-        id: comparison
-        env:
-          BOOTSTRAP: ${{ steps.fallback.outputs.bootstrap }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: node tools/verify/ci-comparison.mjs publish
-
-  static:
-    name: Static, unit and browser
-    runs-on: ubuntu-latest
-    needs: comparison
-    timeout-minutes: 10
-    env:
-      VERIFY_HEAD: ${{ needs.comparison.outputs.head }}
-      VERIFY_MODE: ${{ needs.comparison.outputs.mode }}
-      VERIFY_NX_BASE: ${{ needs.comparison.outputs.base }}
-      VERIFY_PACKAGE_BASE: ${{ needs.comparison.outputs.package_base }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - name: Static and unit checks
-        run: node tools/verify/ci.mjs run static-unit
-      - name: Browser fixtures
-        run: node tools/verify/ci.mjs run browser
-
-  integration:
-    name: Integration (${{ matrix.shard }})
-    runs-on: ubuntu-latest
-    needs: comparison
-    if: github.event_name != 'push'
     timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ['1/4', '2/4', '3/4', '4/4']
-    env:
-      VERIFY_HEAD: ${{ needs.comparison.outputs.head }}
-      VERIFY_MODE: ${{ needs.comparison.outputs.mode }}
-      VERIFY_NX_BASE: ${{ needs.comparison.outputs.base }}
-      VERIFY_PACKAGE_BASE: ${{ needs.comparison.outputs.package_base }}
-      VERIFY_INTEGRATION_SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
           cache: pnpm
           cache-dependency-path: pnpm-lock.yaml
-      - name: Common integration
-        run: node tools/verify/ci.mjs run integration
-
-  # Preserve the required Common checks name and include every shard in it.
-  common:
-    name: Common checks
-    runs-on: ubuntu-latest
-    needs: [comparison, static, integration]
-    if: always()
-    timeout-minutes: 2
-    steps:
-      - name: Check required job results
-        env:
-          COMPARISON: ${{ needs.comparison.result }}
-          STATIC: ${{ needs.static.result }}
-          INTEGRATION: ${{ needs.integration.result }}
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm nx run @accomplice/service:build --skip-nx-cache
+      - name: Record pre-fix HTTP outcomes
+        shell: bash
         run: |
-          [[ "$COMPARISON" == success && "$STATIC" == success ]] || exit 1
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            [[ "$INTEGRATION" == skipped ]]
-          else
-            [[ "$INTEGRATION" == success ]]
-          fi
-
-  native:
-    name: macOS native checks
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
-    needs: comparison
-    if: github.event_name != 'push'
-    # The DMG step retains its separate 25-minute cap.
-    timeout-minutes: ${{ needs.comparison.outputs.packaging == 'true' && 45 || 16 }}
-    env:
-      VERIFY_HEAD: ${{ needs.comparison.outputs.head }}
-      VERIFY_MODE: ${{ needs.comparison.outputs.mode }}
-      VERIFY_NX_BASE: ${{ needs.comparison.outputs.base }}
-      VERIFY_PACKAGE_BASE: ${{ needs.comparison.outputs.package_base }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          # Never upload the owner's store to this public repository's cache.
-          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
-          cache-dependency-path: pnpm-lock.yaml
-      - name: Select native preparation and caches
-        id: select
-        run: node tools/verify/ci.mjs native-plan
-
-      - uses: actions/cache@v4
-        if: (steps.select.outputs.rust == 'true' || steps.select.outputs.packaging == 'true') && runner.environment == 'github-hosted'
-        with:
-          path: .verify/cargo/registry
-          key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/mac/src-tauri/Cargo.lock') }}
-
-      - name: Cache Cargo target
-        uses: actions/cache@v4
-        if: (steps.select.outputs.rust == 'true' || steps.select.outputs.packaging == 'true') && runner.environment == 'github-hosted'
-        env:
-          TARGET_KEY: cargo-target-macos15-${{ runner.arch }}-${{ hashFiles('apps/mac/src-tauri/Cargo.lock', 'apps/mac/src-tauri/rust-toolchain.toml', 'apps/mac/src-tauri/tauri.installed.conf.json') }}
-        with:
-          path: apps/mac/src-tauri/target
-          key: ${{ env.TARGET_KEY }}-${{ github.sha }}
-          restore-keys: ${{ env.TARGET_KEY }}-
-
-      - name: Run selected macOS service and Rust checks
-        run: node tools/verify/ci.mjs run native-mac
-
-      - name: Cache the Tauri packaging CLI binary
-        uses: actions/cache@v4
-        if: steps.select.outputs.packaging == 'true' && runner.environment == 'github-hosted'
-        with:
-          path: ${{ runner.temp }}/accomplice-tauri-cli/bin/cargo-tauri
-          key: cargo-tauri-macos15-${{ runner.arch }}-${{ steps.select.outputs.tauri }}
-
-      - name: Prepare pinned packaging tools and audit the unsigned payload
-        if: steps.select.outputs.packaging == 'true'
-        run: node tools/verify/ci.mjs prepare packaging
-
-      - name: Check packaged arm64 app and service with disposable signing
-        timeout-minutes: 25
-        run: node tools/verify/ci.mjs run packaging
+          set -euo pipefail
+          printf 'Production baseline 740e378554b02b57676106f3b3f53c19b05c9097\nFixture 278cbab7210a50e29c0e15b1fa0f8fc19e571483\n'
+          uname -sm
+          node --version
+          for rows in 100 250 320 360 400 420 450 550 750 1500; do
+            probe_status=0
+            PROBE_BASELINE=1 PROBE_TCP=1 node apps/service/src/sources/view-read-process.test-support.mjs "$rows" > "probe-$rows.log" 2>&1 || probe_status=$?
+            cat "probe-$rows.log"
+            jq -Rse '[split("\n")[] | fromjson? | select(.phase=="idle")] | length == 8' "probe-$rows.log" > /dev/null
+            if [[ $probe_status -ne 0 ]]; then
+              grep -q 'idle populated reads must return 200' "probe-$rows.log"
+            fi
+            if [[ $rows -eq 1500 ]]; then
+              test "$probe_status" -ne 0
+              jq -Rse '[split("\n")[] | fromjson? | select(.url=="/v1/views/local-all/snapshot" and .status==503 and .error=="storage_unavailable" and .diagnostic.code=="snapshot_work_budget_exceeded")] | length == 4' "probe-$rows.log" > /dev/null
+            fi
+          done

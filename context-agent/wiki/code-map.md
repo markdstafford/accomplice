@@ -857,6 +857,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   successful terminal rebuild publication and when its existing job settles
   the dirty views. The transport can drop its read and wait once for that
   exact provenance, then build a new response through ordinary authorization.
+  When shutdown cancels an active REST preparation, the refusal disables
+  keep-alive so its connection cannot stall the HTTP drain.
 - Store migration 0033 adds the private view-read revision, dependency triggers,
   and grouped occurrence ordinals. `store/src/view-read-fence.ts` reads the
   revision alongside the log head; `view-read-json.ts` decodes large persisted

@@ -168,8 +168,10 @@ the original 2 s response deadline. A crossing attempt still spends a
 normal restart. After settlement the reader prepares everything again and
 submits only after the usual permit, read-fence, date and access checks.
 Waits share the existing 16 preparation slots. Disconnect and shutdown
-cancel them. A new process cannot reconstruct a socket or reuse an old
-unqualified handoff.
+cancel them. On shutdown a canceled Browse read disables keep-alive on
+its refusal: the socket was active when idle sockets were closed, and
+keeping it alive after the refusal can stall the HTTP drain. A new process
+cannot reconstruct a socket or reuse an old unqualified handoff.
 
 `view_handoff_timeout` distinguishes deadline exhaustion from
 `directory_unsafe_projection` or `snapshot_unsafe_projection` (unproved or
@@ -183,9 +185,9 @@ loopback captures per platform. The handoff was 156–172 ms on macOS arm64
 and 325–350 ms on Ubuntu x64 ([baseline CI](https://github.com/markdstafford/accomplice/actions/runs/49054637942)).
 Both scoped routes returned unsafe-projection 503s and recovered after the
 ordinary reconcile. All was 1,500 before and 1,501 after; Catch up was one
-row with the same ref in all six captures. The candidate tests identify
-that row by the address of the seed's newest C029 conversation, not by the
-response or row count.
+row and its ref did not change across publication in any trial. The
+candidate tests identify that row by the address of the seed's newest C029
+conversation, not by the response or row count.
 
 Run the emitted candidate fixture on a host with real IPv4 loopback:
 
@@ -202,16 +204,75 @@ the tagged prefix steps. Keep the populated All and 45 s Linux import checks.
 Do not substitute injection or the unchanged-main measurements for the
 candidate's loopback or Ubuntu evidence.
 
-Implementation checks on macOS arm64 (Node 26.13.1, pnpm 12.23.0):
-focused lint, type checks and unit suites passed. Two supplemental Fastify
-injection probes with the emitted writer passed: both held Browse reads
-recovered to the exact settled projection, and an independent place revocation
-canceled both waits and removed the denied grouped data. These are correctness
-checks, not socket timing. The emitted loopback target stopped at
-`listen EPERM`. In `pnpm verify --all`, static-unit and native-mac could not
-open pnpm's operation lock, browser and integration could not bind loopback,
-and packaging required CI. Candidate Ubuntu timing and the 45 s import check
-remain for the supported host and CI phases.
+#### Evidence for the shutdown-fixed candidate
+
+Tested code: `63dfe10174d3dd40e9c35035c0e835a7903e0b10`, Node 26.13.1.
+The operator ran the seven emitted rebuild cases on macOS arm64 and Ubuntu
+x64 with authenticated loopback. All seven passed on the Mac and in
+[CI 49060282868, shard 4/4](https://github.com/markdstafford/accomplice/actions/runs/49060282868).
+In [CI 49061206911, shard 4/4](https://github.com/markdstafford/accomplice/actions/runs/49061206911)
+six passed; the ordinary checkpoint restart missed the writer budget.
+
+| Ungated overlap | Mac | Ubuntu | Ubuntu rerun |
+| --- | ---: | ---: | ---: |
+| Terminal → settled head | 25672 → 25679 | 25672 → 25679 | 25674 → 25681 |
+| Maximum rebuild hold (wall ms) | 35.114 | 79.697 | 89.798 |
+| Terminal publish hold (wall ms) | 35.114 | 62.467 | 88.509 |
+| Separate reconcile hold (wall ms) | 77.694 | 198.279 | 271.709 |
+| Publish-to-settled gap (wall ms) | 81.653 | 206.329 | 281.345 |
+| Wait for directory / Catch up (ms) | 81.381 / 81.136 | 235.111 / 204.379 | 307.416 / 280.331 |
+| Slowest full read, including waits (ms) | 335.761 | 628.133 | 919.403 |
+
+In all three runs, both Browse routes had a first scope before terminal
+publication and admitted at the settled head. The per-admission assertions
+passed: All was exactly 1,500 before publication and 1,501 after settlement,
+including the snapshot's embedded directory; Catch up kept the one ref pinned
+from the seed. The separate populated 1,500-row All fixture passed in both
+Ubuntu runs, with at most 13.885 ms reader CPU per turn in its logged samples.
+Lock release on SIGTERM with waiting requests took 19.343 ms on the Mac and
+58.752 / 57.437 ms on Ubuntu, below 5 s. The separate ordinary checkpoint case
+released locks in 17.483 ms on Mac and 16.365 ms on the first Ubuntu run.
+The 12-place Linux import took 45,337 ms in CI 49060282868, shard 2/4, and
+39,110 ms on the authorized same-SHA rerun in CI 49061206911, shard 2/4.
+The 45,000 ms assertion remains unchanged.
+
+On the project build host, focused lint and type checks passed for Service,
+Conversations, Views, Store, and Mac. The transport, view projection, and
+Mac app unit suites passed (24, 3, and 76 tests). This is not a full
+`pnpm verify` pass: the frozen install could not open the pnpm store lock,
+so static-unit, browser, integration, and native-mac could not run.
+Packaging was not selected. The builder did not rerun denied loopback or
+network operations; the loopback results above are operator evidence.
+
+#### Open checkpoint budget check
+
+The Ubuntu rerun measured **251.789 ms** against the **250 ms** wall limit
+after the ordinary restart: `serving`, ordinal 6, cursor 32, advancing to
+`publish` at cursor 34. This was neither the waiter's shutdown nor the
+terminal publication or standalone reconciliation. The case passed earlier
+with a maximum resumed hold of 39.069 ms on Mac and 71.557 ms on Ubuntu.
+
+The `serving` scan, input checks for preparation, and JSON encoding of the
+checkpoint run before the writer reservation. Under the permit, the
+unchanged #94 path opens an immediate transaction, checks the Jobs lease
+and import state, rechecks the rebuild base, binding, and committed head,
+writes the encoded `conversation_replay.work_progress`, and records the
+successor and completed attempt. The wall trace includes SQLite commit;
+notifications and fixture head observations occur after release. This step
+never calls #100's terminal observer or writes view placements. The
+checkpoint case issues no Browse reads during the resumed rebuild. The
+trace measures the whole hold, not the cost of its individual operations.
+
+The unchanged-main probe measured terminal publish and reconciliation,
+not the matching post-restart checkpoint. Do not infer a cause from those
+samples or label the miss runner variance. If the gate authorizes more
+measurements, pair the original checkpoint restart on `f278c01` and this
+candidate on the same Ubuntu runner with the same fixture and wall
+assertion. Record each resumed hold by phase and cursor, and add
+diagnostic-only writer CPU and transaction/commit spans to distinguish
+checkpoint write cost from commit or scheduling time. Only change
+production if the comparison identifies work to remove or split safely;
+route a needed budget or scope change to spec review.
 
 ### Verification
 

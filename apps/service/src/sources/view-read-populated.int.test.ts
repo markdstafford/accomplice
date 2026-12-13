@@ -62,6 +62,9 @@ test('emitted Browse serves 1,500 rows and complete counts across real prefix re
   expect(
     samples.filter(({ phase }) => phase === 'nonterminal-rebuild'),
   ).toHaveLength(6);
+  expect(
+    samples.filter(({ phase }) => phase === 'published-rebuild'),
+  ).toHaveLength(6);
   expect(samples.at(-1)?.phase).toBe('complete');
   console.log(
     JSON.stringify({

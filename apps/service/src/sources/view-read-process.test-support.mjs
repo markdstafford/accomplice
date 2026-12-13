@@ -283,7 +283,7 @@ try {
             if (baseline) {
               refusal ??=
                 error.constructor.name === 'PublicationUnavailable'
-                  ? 'closure-or-missing-provider'
+                  ? 'service-closed'
                   : error.constructor.name;
             }
             throw error;
@@ -304,13 +304,26 @@ try {
         }
         return value;
       } catch (error) {
-        if (baseline && !entered) refusal = 'permit-rejected-or-expired';
+        if (baseline && !entered) {
+          refusal =
+            error.constructor.name === 'PublicationUnavailable'
+              ? 'permit-rejected-or-expired'
+              : error.constructor.name;
+          sample = { waitMs: performance.now() - start };
+        }
         throw error;
       }
     }
   }
   const permit = new FixturePermit();
-  const providers = new LiveProviders([attentionLive]);
+  class FixtureProviders extends LiveProviders {
+    directory(db, check) {
+      const value = super.directory(db, check);
+      if (baseline && !value) refusal = 'missing-directory-projection';
+      return value;
+    }
+  }
+  const providers = new FixtureProviders([attentionLive]);
   reader = openCommittedReader(filename);
   const transport = new LiveTransport(reader, permit, providers, 1000, {
     debug: (sample) => probes.push(sample),
@@ -362,12 +375,30 @@ try {
     refusal = undefined;
     sample = undefined;
     const start = performance.now();
-    const response = overTcp
-      ? await fetch('http://' + host + url, {
-          headers,
-          signal: AbortSignal.timeout(10_000),
-        })
-      : await app.inject({ url, headers });
+    let response;
+    try {
+      response = overTcp
+        ? await fetch('http://' + host + url, {
+            headers,
+            signal: AbortSignal.timeout(10_000),
+          })
+        : await app.inject({ url, headers });
+    } catch (error) {
+      if (baseline)
+        console.log(
+          JSON.stringify({
+            phase,
+            url,
+            attempt,
+            target,
+            elapsedMs: performance.now() - start,
+            status: null,
+            refusal: refusal ?? error.cause?.code ?? error.name,
+            sample,
+          }),
+        );
+      throw error;
+    }
     const status = response.statusCode ?? response.status;
     if (barrierFailure) throw barrierFailure;
     const body = await response.json();
@@ -564,7 +595,10 @@ try {
           assert.equal(await get(url, 'overlap', i, small), 200);
         }
         const deadline = performance.now() + 5000;
-        while ((await command('progress', after)).position !== after) {
+        let published;
+        while (
+          (published = await command('progress', after)).position !== after
+        ) {
           assert.ok(
             performance.now() < deadline,
             'timed out waiting for final publication',
@@ -573,9 +607,17 @@ try {
         }
         if (before)
           assert.deepEqual(reader.readCommitted(readViewReadFence), before);
-        writerHoldMs = Math.max(
-          writerHoldMs,
-          (await command('progress', after)).maxHoldMs,
+        assert.ok(Number.isFinite(published.terminalHoldMs));
+        assert.ok(published.maxWaitMs < 1000);
+        writerHoldMs = Math.max(writerHoldMs, published.maxHoldMs);
+        console.log(
+          JSON.stringify({
+            phase: 'published-rebuild',
+            url,
+            attempt: i,
+            terminalHoldMs: published.terminalHoldMs,
+            maxWaitMs: published.maxWaitMs,
+          }),
         );
       }
     }

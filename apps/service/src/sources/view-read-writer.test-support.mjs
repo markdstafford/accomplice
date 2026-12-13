@@ -19,19 +19,37 @@ import { attachConversationViews } from '../../dist/view-writer.js';
 // permission-identical history facts to force the base's real prefix replay
 // without withdrawing any serving input.
 let maxHoldMs = 0;
+let maxWaitMs = 0;
+let targetPosition;
+let terminalHoldMs;
 const guard = writerPermit(
   workerData.gate,
-  () => {},
+  (waitMs) => {
+    maxWaitMs = Math.max(maxWaitMs, waitMs);
+  },
   () => {},
 );
+const position = (db) =>
+  db.get(
+    sql`SELECT position FROM conversation_projection_generation WHERE viewer = 'UFIXTURE'`,
+  ).position;
 const db = new ApplicationDatabase(workerData.filename, Date.now, {
   beforeWrite() {
     const release = guard();
     const start = process.threadCpuUsage();
     return () => {
       const cpu = process.threadCpuUsage(start);
-      maxHoldMs = Math.max(maxHoldMs, (cpu.user + cpu.system) / 1000);
+      const holdMs = (cpu.user + cpu.system) / 1000;
+      maxHoldMs = Math.max(maxHoldMs, holdMs);
       release();
+      // The scope and permit have closed. No other writer can change the
+      // position between this release and the fixture's next transaction.
+      if (
+        targetPosition !== undefined &&
+        terminalHoldMs === undefined &&
+        db.read(position) === targetPosition
+      )
+        terminalHoldMs = holdMs;
     };
   },
 });
@@ -99,7 +117,10 @@ const access = JSON.stringify({
 let serial = 0;
 function trigger() {
   maxHoldMs = 0;
-  return db.transaction((tx) => {
+  maxWaitMs = 0;
+  terminalHoldMs = undefined;
+  targetPosition = undefined;
+  targetPosition = db.transaction((tx) => {
     // Each fact makes the original implementation rebuild its prefix. More
     // than one fact ensures an observed nonterminal publication.
     for (let i = 0; i < 3; i++) {
@@ -117,16 +138,17 @@ function trigger() {
       sql`SELECT MAX(sequence) AS head FROM conversation_history`,
     ).head;
   });
+  return targetPosition;
 }
 function progress(after) {
   return db.read((db) => ({
-    position: db.get(
-      sql`SELECT position FROM conversation_projection_generation WHERE viewer = 'UFIXTURE'`,
-    ).position,
+    position: position(db),
     turns: db.all(
       sql`SELECT * FROM fixture_rebuild_turn WHERE position > ${after} ORDER BY position`,
     ),
     maxHoldMs,
+    maxWaitMs,
+    terminalHoldMs,
   }));
 }
 parentPort.on('message', async ({ id, op, after }) => {

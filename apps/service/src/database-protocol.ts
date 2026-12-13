@@ -234,7 +234,8 @@ export type Request =
 
 export type RebuildTrace =
   | { kind: 'tag'; tag: RebuildWrite }
-  | { kind: 'hold'; tag: RebuildWrite; acquired: number; released: number };
+  | { kind: 'hold'; tag: RebuildWrite; acquired: number; released: number }
+  | { kind: 'probe-view-settled'; acquired: number; released: number };
 
 export type Response =
   | { type: 'ready' }

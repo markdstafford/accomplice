@@ -145,6 +145,7 @@ async function start({
     const rebuildPublicationHold = 'fixture-prefix-rebuild-publication';
     let holdRebuildPublication = false;
     let tagged: RebuildWrite | undefined;
+    let probeAfterPublish = false;
     const monotonicMs = () => Number(process.hrtime.bigint()) / 1_000_000;
     const beforeWrite = traceRebuild
       ? () => {
@@ -154,11 +155,25 @@ async function start({
           tagged = undefined;
           return () => {
             release?.();
-            if (tag)
+            const released = monotonicMs();
+            if (tag) {
               send({
                 type: 'rebuild_trace',
-                trace: { kind: 'hold', tag, acquired, released: monotonicMs() },
+                trace: { kind: 'hold', tag, acquired, released },
               });
+              if (tag.phase === 'publish' && tag.nextPhase === null)
+                probeAfterPublish = true;
+            }
+            if (
+              probeAfterPublish &&
+              database?.read((db) => viewSettled(db, viewOwner))
+            ) {
+              probeAfterPublish = false;
+              send({
+                type: 'rebuild_trace',
+                trace: { kind: 'probe-view-settled', acquired, released },
+              });
+            }
           };
         }
       : acquire;

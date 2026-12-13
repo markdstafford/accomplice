@@ -22,7 +22,7 @@ import {
 } from '@accomplice/store';
 import { viewMembers, viewOwner, viewSettled } from '@accomplice/views';
 import { sql } from 'drizzle-orm';
-import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
@@ -536,3 +536,109 @@ test('stops on SIGTERM and resumes the committed rebuild step', async ({
     }),
   );
 }, 200_000);
+
+const probeRoutes = ['/v1/views', '/v1/views/local-catch-up/snapshot'] as const;
+for (const trial of [1, 2, 3]) {
+  test(`measures natural rebuild publication window ${trial}`, async ({
+    onTestFailed,
+  }) => {
+    const f = await fixture();
+    onTestFailed(async () => console.error(await f.service.diagnostics()));
+    const settled = () =>
+      f.service.trace.find((event) => event.kind === 'probe-view-settled');
+    const readProbe = async (path: (typeof probeRoutes)[number]) => {
+      const started = monotonicMs();
+      const response = await f.service.request(
+        path,
+        'GET',
+        undefined,
+        undefined,
+        AbortSignal.timeout(2000),
+      );
+      const ended = monotonicMs();
+      const body = response.json();
+      const all = (body.views ?? body.directory?.views)?.find(
+        ({ key }: { key: string }) => key === 'all',
+      )?.counts;
+      return {
+        path,
+        started,
+        ended,
+        status: response.status,
+        error: body.error?.code,
+        all,
+        count: body.count,
+        refs: body.items?.map(({ itemRef }: { itemRef: unknown }) => itemRef),
+        marker: body.marker,
+      };
+    };
+    const before = await Promise.all(probeRoutes.map(readProbe));
+    const polling = Promise.all(
+      probeRoutes.map(async (path) => {
+        const observations: Awaited<ReturnType<typeof readProbe>>[] = [];
+        const deadline = monotonicMs() + 90_000;
+        do {
+          expect(
+            monotonicMs(),
+            'natural baseline polling deadline',
+          ).toBeLessThan(deadline);
+          observations.push(await readProbe(path));
+          await new Promise<void>((resolve) => setTimeout(resolve, 2));
+        } while (!settled());
+        return observations;
+      }),
+    );
+    const [, observations] = await Promise.all([f.trigger(), polling]);
+    const terminal = final(f.service.trace);
+    const reconcile = settled();
+    expect(terminal?.tag.nextPhase).toBeNull();
+    expect(reconcile).toBeDefined();
+    expect(reconcile!.released).toBeGreaterThanOrEqual(terminal!.released);
+    expect(f.state()).toMatchObject({ rows: 1501, work: null });
+    const after = await Promise.all(probeRoutes.map(readProbe));
+    expect(before.map(({ status }) => status)).toEqual([200, 200]);
+    expect(after.map(({ status }) => status)).toEqual([200, 200]);
+    const logs = (await readFile(join(f.data, 'service.log'), 'utf8'))
+      .split('\n')
+      .flatMap((line) => {
+        try {
+          const entry = JSON.parse(line);
+          return typeof entry.code === 'string' &&
+            /^(?:(?:snapshot|directory)_(?:unsafe_projection|work_budget_exceeded)|view_read_invalidated|publication_unavailable)$/.test(
+              entry.code,
+            )
+            ? [{ code: entry.code, time: entry.time }]
+            : [];
+        } catch {
+          return [];
+        }
+      });
+    const samples = observations
+      .flat()
+      .filter(
+        ({ started, ended, status }) =>
+          status !== 200 ||
+          (started <= reconcile!.released && ended >= terminal!.released),
+      );
+    console.info(
+      'Publication baseline:',
+      JSON.stringify({
+        trial,
+        os: process.platform,
+        arch: process.arch,
+        node: process.version,
+        terminal,
+        reconcile,
+        gapMs: reconcile!.released - terminal!.released,
+        terminalHoldMs: terminal!.released - terminal!.acquired,
+        reconcileHoldMs: reconcile!.released - reconcile!.acquired,
+        before,
+        after,
+        samples,
+        logs,
+      }),
+    );
+    f.service.child.kill('SIGTERM');
+    await f.service.verifyExit();
+  }, 200_000);
+}

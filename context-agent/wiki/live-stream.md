@@ -206,7 +206,7 @@ candidate's loopback or Ubuntu evidence.
 
 #### Evidence for the shutdown-fixed candidate
 
-Tested revision: `63dfe10174d3dd40e9c35035c0e835a7903e0b10`, Node 26.13.1.
+Initial tested revision: `63dfe10174d3dd40e9c35035c0e835a7903e0b10`, Node 26.13.1.
 The follow-up commits through `03c3fc2c405be9dd1d73a2bdf8b608da27077546`
 change only `context-agent/wiki/live-stream.md` and
 `context-agent/wiki/code-map.md` relative to that revision. Production code,
@@ -239,26 +239,43 @@ Lock release on SIGTERM with waiting requests took 19.343 ms on the Mac and
 58.752 / 57.437 ms on Ubuntu, below 5 s. The separate ordinary checkpoint case
 released locks in 17.483 ms on Mac and 16.365 ms on the first Ubuntu run.
 
-Neither recorded Ubuntu CI run passed both existing timing assertions:
+The first two Ubuntu CI runs each missed one existing timing assertion.
+The third passed both in the same run:
 
 | Ubuntu CI run | Shard 2/4: 12-place import (≤45,000 ms) | Shard 4/4: ordinary restart writer hold (≤250 ms) |
 | --- | --- | --- |
 | [49060282868](https://github.com/markdstafford/accomplice/actions/runs/49060282868) | **Failed**, 45,337 ms | Passed, 71.557 ms |
 | [49061206911](https://github.com/markdstafford/accomplice/actions/runs/49061206911) | Passed, 39,110 ms | **Failed**, 251.789 ms |
+| [49062373237](https://github.com/markdstafford/accomplice/actions/runs/49062373237) | Passed, 38,269 ms | Passed, 106.661 ms |
 
-The import passed on the authorized same-SHA rerun, but the passing
-shards from different runs do not establish one green run. Both timing
-assertions remain unchanged.
+In run 49062373237, Common checks passed on Ubuntu x64, including static,
+unit, browser, and all four integration shards. CI tested exactly
+`03c3fc2c405be9dd1d73a2bdf8b608da27077546`. The implementation candidate
+`2009b572ccefcc6c8c589e075983dca40e2aba46` differs only in this wiki page;
+source, tests, dependencies, and workflows are identical.
 
-On the project build host, focused lint and type checks passed for Service,
-Conversations, Views, Store, and Mac. The transport, view projection, and
-Mac app unit suites passed (24, 3, and 76 tests). This is not a full
-`pnpm verify` pass: the frozen install could not open the pnpm store lock,
-so static-unit, browser, integration, and native-mac could not run.
-Packaging was not selected. The builder did not rerun denied loopback or
-network operations; the loopback results above are operator evidence.
+[Shard 2/4](https://github.com/markdstafford/accomplice/actions/runs/49062373237/job/150916791763)
+passed the import. [Shard 4/4](https://github.com/markdstafford/accomplice/actions/runs/49062373237/job/150916791722)
+passed all seven emitted rebuild cases. The ungated rebuild's peak writer
+hold was 106.980 ms. The separate reconcile held the writer for 332.152 ms;
+the gap from publication to settlement was 344.741 ms. The directory and
+Catch up snapshot each had one crossing read: both first read at head 25651,
+before terminal head 25676, and admitted at settled head 25683 after waiting
+370.034 ms and 343.316 ms respectively. The slowest full read took
+1,169.227 ms, including its wait. Waiting shutdown and ordinary restart
+released locks in 63.235 ms and 16.259 ms respectively.
 
-#### Open checkpoint budget check
+On the project build host, earlier focused lint and type checks passed for
+Service, Conversations, Views, Store, and Mac. The transport, view projection,
+and Mac app unit suites passed again at `2009b57` (24, 3, and 76 tests).
+Local `pnpm verify` still could not run static-unit, browser, integration,
+or native-mac because the frozen install could not open the pnpm store lock.
+Packaging was not selected. The builder did not retry denied loopback. The
+Mac loopback results are operator evidence, not a pass of the separate macOS
+native CI job, which was queued at handoff. Autocatalyst host verification
+still needs to run on the final candidate.
+
+#### Earlier checkpoint budget miss
 
 The Ubuntu rerun measured **251.789 ms** against the **250 ms** wall limit
 after the ordinary restart: `serving`, ordinal 6, cursor 32, advancing to
@@ -277,37 +294,13 @@ never calls #100's terminal observer or writes view placements. The
 checkpoint case issues no Browse reads during the resumed rebuild. The
 trace measures the whole hold, not the cost of its individual operations.
 
-The code path shows where the terminal observer runs, not what caused
-the overrun. The unchanged-main probe measured terminal publish and
-reconciliation, not the matching post-restart checkpoint. A paired
-restart comparison has not run, so the data do not distinguish a
-regression from budget pressure or runner variance.
-
-Before advancing under the current spec, obtain a single candidate Ubuntu
-run that passes every existing assertion. To investigate the restart miss,
-pair the original checkpoint restart on `f278c01` and the candidate on the
-same Ubuntu runner with the same fixture and wall assertion. Record each
-resumed hold by phase and cursor, and add diagnostic-only writer CPU and
-transaction/commit spans to distinguish checkpoint write cost from commit
-or scheduling time. A paired comparison helps diagnose a miss; it does not
-replace a passing candidate run.
-
-#### Spec-review handoff
-
-Build round 3 found no new Ubuntu evidence: GitHub Actions was unreachable
-and there was no local Linux runner. The 103 focused transport, projection,
-and Mac app unit tests passed again. Loopback still returned `listen EPERM`,
-and `pnpm verify` could not run static-unit, browser, integration, or
-native-mac because pnpm could not open its store lock. Packaging was not
-selected.
-
-Send the two failed checks above to spec review if the operator cannot
-produce a passing Ubuntu run. Ask whether to keep this work blocked on
-evidence under the current limits, or to approve a budget or scope change
-after measuring both checks on the base and candidate under comparable
-runner conditions. The misses do not establish runner variance or justify
-new limits. Until there is a passing run or an approved spec revision, keep
-the build blocked and both assertions unchanged.
+The matching Ubuntu workflow on unchanged main (`f278c01`) measured a
+75.380 ms resumed hold in
+[run 49061803040, shard 4/4](https://github.com/markdstafford/accomplice/actions/runs/49061803040/job/150914980784).
+The candidate measured 71.557 ms in the first run and 106.661 ms in the
+green run. The 251.789 ms overrun did not repeat, and these samples do not
+establish its cause. The passing candidate run resolves the acceptance
+evidence blocker without a budget or scope change.
 
 ### Verification
 

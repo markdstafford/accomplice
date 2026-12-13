@@ -5,6 +5,7 @@ import {
 } from '@accomplice/conversations';
 import {
   PropertyAccessError,
+  readMaterialEvidence,
   type MaterialEvidence,
   type Properties,
 } from '@accomplice/properties';
@@ -363,4 +364,57 @@ export function captureInputs(
   for (const entry of activityEntries.values())
     activity = Math.max(activity ?? 0, entry.changedAt);
   return { messages, entries, activity, activitySupport, actors };
+}
+
+
+/** Qualifying post/edit/reaction time with the same source basis as captureInputs.
+ * Linked work-item activity needs a separate supported projection; until it
+ * can be determined for the exact replacement, this slot remains pending. */
+export function* browseMemberActivity(
+  db: () => ReadDatabase,
+  binding: Binding,
+  message: {
+    at: number;
+    identifier: string;
+    id: string;
+    qualifyingEdit: string | null;
+    qualifyingPost: number;
+  },
+): Generator<void, number | null | undefined> {
+  try {
+    readMaterialEvidence(db(), 'source-message:' + message.id, false, true);
+  } catch (error) {
+    if (!(error instanceof PropertyAccessError)) throw error;
+    return;
+  }
+  yield;
+  const anchor = { sourceId: binding.sourceId, identifier: message.identifier };
+  if (db().select({ id: sourceEvidence.id }).from(sourceEvidence).where(
+    and(
+      eq(sourceEvidence.current, true),
+      eq(sourceEvidence.subjectKind, 'work-item'),
+      sql`json_extract(${sourceEvidence.assertion}, '$.value.kind') = 'conversation-about-work-item'`,
+      sql`json_extract(${sourceEvidence.visibility}, '$.viewer') = ${binding.viewer}`,
+      messageFilter(anchor),
+    ),
+  ).limit(1).get()) return;
+  yield;
+  let latest = message.qualifyingPost ? message.at : null;
+  if (message.qualifyingEdit)
+    latest = Math.max(latest ?? 0, timestampMs(message.qualifyingEdit));
+  let cursor: { reaction: string; user: string } | undefined;
+  for (;;) {
+    const page: { reaction: string; user: string; revision: string }[] = db().all(sql`
+      SELECT reaction, user, revision FROM source_reaction_order
+      WHERE source_id = ${binding.sourceId} AND identifier = ${message.identifier}
+        ${cursor ? sql`AND (reaction, user) > (${cursor.reaction}, ${cursor.user})` : sql``}
+      ORDER BY reaction, user LIMIT 32
+    `);
+    yield;
+    for (const reaction of page) {
+      cursor = reaction;
+      latest = Math.max(latest ?? 0, timestampMs(reaction.revision));
+    }
+    if (page.length < 32) return latest;
+  }
 }

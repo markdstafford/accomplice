@@ -69,7 +69,7 @@ test('emitted worker seeds stable views and syncs width through one idempotent s
       now: Date.now,
       version: '0.0.0',
       live: transport,
-      views: new ViewsHttp(reader, permit, worker),
+      views: new ViewsHttp(worker),
     });
     let beforeRestart: number;
     try {

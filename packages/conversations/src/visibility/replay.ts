@@ -28,8 +28,10 @@ import {
   conversationProjectionGeneration,
 } from '../schema/conversations.js';
 import {
+  compareSource,
   grouped,
   partition,
+  ticks,
   placeKey,
   type Neighborhood,
 } from '../units/partition.js';
@@ -90,8 +92,11 @@ const empty = (): Facts => ({
 });
 function apply(state: Facts, delta: Delta, viewer: string): void {
   for (const m of delta.facts ?? []) {
-    state.messages.set(m.id, m);
+    const prior = state.messages.get(m.id);
     const key = placeKey(m);
+    if (prior && placeKey(prior) !== key)
+      state.byPlace.get(placeKey(prior))?.delete(m.id);
+    state.messages.set(m.id, m);
     const ids = state.byPlace.get(key) ?? new Set<string>();
     ids.add(m.id);
     state.byPlace.set(key, ids);
@@ -169,14 +174,26 @@ function changesPastEligibility(state: Facts, delta: Delta): boolean {
   );
 }
 
+type ReplayOperation = Pick<Operation, 'id' | 'sequence' | 'kind' | 'delta'>;
+
+function birth(viewer: string, operation: ReplayOperation, anchor: string) {
+  return {
+    id: createHash('sha256')
+      .update(JSON.stringify([viewer, operation.id, anchor]))
+      .digest('base64url'),
+    born: operation.sequence,
+  };
+}
+
 function nextRows(
   previous: Row[],
   state: Facts,
   authority: Facts,
-  operation: Operation,
+  operation: ReplayOperation,
   viewer: string,
   readable: (fact: VisibleFact) => boolean,
   affected: Set<string>,
+  proofCurrent: (ref: string) => boolean,
 ): Row[] {
   const ids = [...affected].flatMap((key) => [
     ...(state.byPlace.get(key) ?? []),
@@ -201,6 +218,7 @@ function nextRows(
           !!fact &&
           fact.deletion === 'none' &&
           fact.version === observedVersion &&
+          proofCurrent(materialRef) &&
           (!('viewer' in fact) || fact.viewer === viewer) &&
           readable(fact)
         );
@@ -237,12 +255,9 @@ function nextRows(
   );
   const groups = [...grouped(visible.keys(), (id) => graph.root(id)).values()];
   const explanations = grouped(applied, ({ anchor }) => graph.root(anchor));
-  return continueIdentities(before, groups, visible, (anchor) => ({
-    id: createHash('sha256')
-      .update(JSON.stringify([viewer, operation.id, anchor]))
-      .digest('base64url'),
-    born: operation.sequence,
-  })).map(({ id, born, members }) => {
+  return continueIdentities(before, groups, visible, (anchor) =>
+    birth(viewer, operation, anchor),
+  ).map(({ id, born, members }) => {
     const merged =
       operation.kind === 'merge' &&
       new Set(members.flatMap((member) => before.get(member)?.id ?? [])).size >
@@ -283,6 +298,10 @@ function readAt(state: Facts, fact: VisibleFact): boolean {
  * edge endpoints, never from a shared redirect or a saved address. */
 function affectedPlaces(state: Facts, delta: Delta) {
   const places = new Set((delta.facts ?? []).map(placeKey));
+  for (const fact of delta.facts ?? []) {
+    const old = state.messages.get(fact.id);
+    if (old) places.add(placeKey(old));
+  }
   if (delta.tuning) places.add(delta.tuning.key);
   for (const cut of delta.modelCuts ?? [])
     for (const id of cut.cohort) {
@@ -333,7 +352,10 @@ class RowIndex {
     for (const row of rows) this.#add(row, state);
   }
   all(): Row[] {
-    return [...this.#rows.values()];
+    return [...this.values()];
+  }
+  values() {
+    return this.#rows.values();
   }
   #add(row: Row, state: Facts) {
     this.#rows.set(row.id, row);
@@ -347,13 +369,17 @@ class RowIndex {
       this.#placeRows.set(place, rows);
     }
   }
+  addSimple(row: Row, state: Facts) {
+    this.#add(row, state);
+  }
   update(
     state: Facts,
     authority: Facts,
-    operation: Operation,
+    operation: ReplayOperation,
     viewer: string,
     readable: (fact: VisibleFact) => boolean,
     affected: Set<string>,
+    proofCurrent: (ref: string) => boolean = () => true,
   ): { before: Row[]; after: Row[] } {
     const ids = new Set(
       [...affected].flatMap((key) => [...(this.#placeRows.get(key) ?? [])]),
@@ -367,6 +393,7 @@ class RowIndex {
       viewer,
       readable,
       affected,
+      proofCurrent,
     );
     for (const id of ids) {
       this.#rows.delete(id);
@@ -382,10 +409,11 @@ class RowIndex {
 function replayOperation(
   current: Facts,
   rows: RowIndex,
-  op: Operation,
+  op: ReplayOperation,
   authority: Facts,
   viewer: string,
   readable: (fact: VisibleFact) => boolean,
+  proofCurrent?: (ref: string) => boolean,
 ) {
   if (
     !op.delta.facts &&
@@ -398,7 +426,7 @@ function replayOperation(
     return;
   const affected = affectedPlaces(current, op.delta);
   apply(current, op.delta, viewer);
-  rows.update(current, authority, op, viewer, readable, affected);
+  rows.update(current, authority, op, viewer, readable, affected, proofCurrent);
 }
 
 function replay(
@@ -412,6 +440,88 @@ function replay(
   for (const op of history)
     replayOperation(current, rows, op, authority, viewer, readable);
   return rows;
+}
+
+/** Apply the serving recurrence to a closed, ordered routing slice. The
+ * caller supplies the final authority (including witness-only side facts). */
+export function* replayBrowseSlice(
+  history: Iterable<ReplayOperation>,
+  viewer: string,
+  sideFacts: ReadonlyMap<string, VisibleFact>,
+  readable: (fact: VisibleFact) => boolean,
+  proofCurrent: (ref: string) => boolean,
+): Generator<void, Iterable<Row>> {
+  const authority = empty();
+  const current = empty();
+  const rows = new RowIndex([], current);
+  for (const operation of history) {
+    apply(authority, operation.delta, viewer);
+    yield;
+  }
+  // Witness-only messages gate edges, but must never enter the structural
+  // timeline. In particular, do not add their places to byPlace.
+  for (const [ref, fact] of sideFacts) {
+    if ('ref' in fact) authority.proofs.set(ref, fact);
+    else if (!authority.messages.has(fact.id))
+      authority.messages.set(fact.id, fact);
+    yield;
+  }
+  // A monotone append to uncut top-level runs changes only the tail.
+  // Keep the full recurrence for late arrivals, tuning, threads and edges.
+  const tails = new Map<string, { fact: MessageFact; row: Row }>();
+  const complex = new Set<string>();
+  for (const operation of history) {
+    const { delta } = operation;
+    const fact = delta.facts?.length === 1 ? delta.facts[0] : undefined;
+    const key = fact && placeKey(fact);
+    const tail = key === undefined ? undefined : tails.get(key);
+    const tuning = key === undefined ? undefined : delta.tuning?.value ?? current.neighborhoods.get(key);
+    const prior = fact && current.messages.get(fact.id);
+    const structural =
+      delta.tuning || delta.opened?.length || delta.closed?.length ||
+      delta.modelCuts?.length || delta.withdrawnCuts?.length;
+    if (prior && fact && !structural &&
+      prior.sourceId === fact.sourceId && prior.placeId === fact.placeId &&
+      prior.timestamp === fact.timestamp && prior.identifier === fact.identifier &&
+      prior.parentId === fact.parentId && prior.part === fact.part) {
+      apply(current, delta, viewer);
+    } else if (
+      fact && key !== undefined && tuning && !prior &&
+      (!structural || (delta.tuning?.key === key && !current.byPlace.has(key) &&
+        !delta.opened?.length && !delta.closed?.length &&
+        !delta.modelCuts?.length && !delta.withdrawnCuts?.length)) &&
+      !current.edges.size && !current.cuts.size && !complex.has(key) &&
+      fact.parentId === null && fact.part === null &&
+      (!tail || compareSource(tail.fact, fact) <= 0)
+    ) {
+      apply(current, delta, viewer);
+      const final = authority.messages.get(fact.id);
+      if (final && readable(final)) {
+        const gap = tuning.kind === 'dm' || tuning.kind === 'group-dm'
+          ? tuning.dmSegmentGapMs
+          : tuning.runGapMs;
+        let row: Row;
+        if (tail && tuning.kind &&
+          ticks(fact.timestamp) - ticks(tail.fact.timestamp) <= BigInt(gap) * 1_000_000_000n) {
+          row = tail.row;
+          row.members.push(fact.id);
+        } else {
+          row = { ...birth(viewer, operation, fact.id), members: [fact.id], explanations: [] };
+          rows.addSimple(row, current);
+        }
+        tails.set(key, { fact, row });
+      }
+    } else {
+      for (const place of affectedPlaces(current, delta)) {
+        complex.add(place);
+        tails.delete(place);
+        yield;
+      }
+      replayOperation(current, rows, operation, authority, viewer, readable, proofCurrent);
+    }
+    yield;
+  }
+  return rows.values();
 }
 
 function advanceProjection(

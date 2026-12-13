@@ -1,3 +1,4 @@
+import { UnprovedBrowseProjection } from '@accomplice/conversations';
 import {
   topologyChange,
   viewAccessLost,
@@ -338,7 +339,7 @@ export function renderBatch(
     return { head, data, frames: prefix.length + ordinary.length };
   } catch (error) {
     if (!(
-      error instanceof UnsafeProjection || error instanceof WorkBudgetExceeded
+      error instanceof UnsafeProjection || error instanceof UnprovedBrowseProjection || error instanceof WorkBudgetExceeded
     ))
       throw error;
     return rejected();

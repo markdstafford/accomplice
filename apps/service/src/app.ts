@@ -459,8 +459,8 @@ export function buildApp(deps: AppDependencies) {
         return deps.live.listViews(reply);
       },
       getItemPreview({ params, query }, reply) {
-        if (!deps.views) throw new StorageUnavailable();
-        return deps.views.preview(query.view, params.id, reply);
+        if (!deps.live) throw new StorageUnavailable();
+        return deps.live.preview(query.view, params.id, reply);
       },
       patchView({ params, body, identity }) {
         if (!deps.views) throw new StorageUnavailable();

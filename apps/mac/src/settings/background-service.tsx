@@ -9,8 +9,9 @@ import type { ConnectionState } from '../connection/controller.js';
 import type { NativeClient } from '../connection/native.js';
 import { focusAvailable } from '../shell/focus.js';
 
-export const startAfterReplacement =
-  '"/Applications/Accomplice.app/Contents/MacOS/accomplice-mac" background-service start-after-replacement';
+const maintenance = '"/Applications/Accomplice.app/Contents/MacOS/accomplice-mac" background-service ';
+export const startAfterReplacement = maintenance + 'start-after-replacement';
+export const preparationTitle = 'Database preparation required';
 export const pausedTitle = 'Background service paused for app replacement';
 export const approvalMessage =
   'Starting Accomplice. Allow its background service in Login Items.';
@@ -65,6 +66,7 @@ export function BackgroundServiceSettings({
     Record<NonNullable<ConnectionState['background']>, string>
   > = {
     'maintenance-hold': pausedTitle,
+    'preparation-required': preparationTitle,
     removed: 'Background service removed',
     'removal-pending':
       'Removal incomplete. Background work is disabled. Retry to confirm the service has stopped and unregistered.',
@@ -85,6 +87,18 @@ export function BackgroundServiceSettings({
         <p>{status}</p>
         <p role="status">{busy ? 'Updating background service…' : message}</p>
       </SettingsField>
+      {background === 'preparation-required' && (
+        <SettingsField label="Offline preparation">
+          <p>Browse is unavailable until offline preparation finishes. Run these commands in Terminal in order. Continue only after each command succeeds.</p>
+          <ol>
+            <li><CodeExcerpt>{maintenance + 'stop-for-replacement'}</CodeExcerpt></li>
+            <li><CodeExcerpt>{maintenance + 'prepare-browse-routing'}</CodeExcerpt></li>
+            <li><CodeExcerpt>{startAfterReplacement}</CodeExcerpt></li>
+          </ol>
+          <p>Preparation does not start the service. Start it explicitly after preparation succeeds.</p>
+          <Button onClick={recheck}>Retry status check</Button>
+        </SettingsField>
+      )}
       {background === 'maintenance-hold' && (
         <SettingsField label="Start command">
           <p>

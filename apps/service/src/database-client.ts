@@ -277,13 +277,6 @@ export class DatabaseWorker
       ConfigRecord[]
     >;
   }
-  async preview(viewId: string, itemId: string) {
-    return (await this.#call({ op: 'view_preview', viewId, itemId })) as {
-      head: number;
-      reply: ContractReply;
-    };
-  }
-
   async patchView(
     identity: MutationRequest['identity'],
     viewId: string,

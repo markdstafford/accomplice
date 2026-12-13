@@ -11,6 +11,7 @@ import type { ViewPresentation } from '../live/use-live-view.js';
 import {
   approvalMessage,
   pausedTitle,
+  preparationTitle,
 } from '../settings/background-service.js';
 import { shellActions } from './actions.js';
 
@@ -23,6 +24,7 @@ const messages = {
   'not-installed': 'Accomplice service isn’t installed.',
   unavailable: 'Accomplice service is unavailable.',
   'maintenance-hold': pausedTitle,
+  'preparation-required': preparationTitle,
   'approval-required': approvalMessage,
   removed: 'Background service removed',
   'removal-pending': 'Background service removal incomplete',
@@ -36,6 +38,13 @@ export function contentState(state: ConnectionState, view: ViewPresentation) {
       title: approvalMessage,
       detail: 'After you allow it, Accomplice will connect automatically.',
       action: 'approval',
+    } as const;
+  if (state.phase === 'preparation-required')
+    return {
+      kind: 'notice',
+      title: preparationTitle,
+      detail: 'Browse is unavailable until offline database preparation finishes.',
+      action: 'background',
     } as const;
   if (
     state.phase === 'maintenance-hold' ||

@@ -69,7 +69,10 @@ Do not clear `conversation_replay`, `conversation_addresses`, or
 over any retirement entry. A scope is an immutable action-time set of IDs;
 it is not a redirect and never expands with future grants.
 
-### Known Browse gap (#98): member access does not prove a join
+### Historical Browse gap (#98): member access does not prove a join
+
+The description below is the pre-#98 baseline. See [the routing reader and
+open gates](browse-routing.md) for the current branch.
 
 Do not retain a published grouping across a proof withdrawal on the assumption
 that Browse rechecks the join. `currentConversationViewLookups` in

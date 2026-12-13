@@ -1,4 +1,4 @@
-import { currentConversationPublication } from '@accomplice/conversations';
+import { assertBrowsePlacements, currentConversationBinding, currentConversationPublication } from '@accomplice/conversations';
 import {
   type ItemRef,
   type ViewDirectory,
@@ -43,6 +43,8 @@ function viewDirectory(
   ports = conversationViewReads(db),
 ): ViewDirectory {
   if (!viewSettled(db, viewOwner)) throw new UnsafeProjection();
+  const binding = currentConversationBinding(db);
+  if (binding) assertBrowsePlacements(db, binding, check);
   const saved = savedViews(db, viewOwner);
   return {
     views: viewIds.map((id) => {
@@ -75,6 +77,13 @@ export const attentionLive: LiveProvider = {
   restHandoff: (db) => readViewHandoff(db, currentConversationPublication),
   read(db, check) {
     const ports = conversationViewReads(db);
+    let placementChecked = false;
+    const provePlacements = () => {
+      if (placementChecked) return;
+      const binding = currentConversationBinding(db);
+      if (binding) assertBrowsePlacements(db, binding, check);
+      placementChecked = true;
+    };
     const isVisible = (id: string) =>
       ports.visible({ itemKind: 'conversation', itemId: id });
     const definition = (id: string) => {
@@ -86,6 +95,7 @@ export const attentionLive: LiveProvider = {
     const directory = () => (admitted ??= viewDirectory(db, check, ports));
     const groups = new Map<string, ReturnType<typeof authorizedGroups>>();
     const groupRecords = (id: string) => {
+      provePlacements();
       if (!groups.has(id))
         groups.set(
           id,
@@ -98,6 +108,7 @@ export const attentionLive: LiveProvider = {
     const proofs = new Map<number, { refs: ItemRef[]; retired: ItemRef[] }>();
     function structure({ kind, subjectId, data, position }: ChangeRow) {
       if (kind !== topologyChange) return;
+      provePlacements();
       const cached = proofs.get(position);
       if (cached) return cached;
       const { transition, related, witnesses, destinations } = data;
@@ -145,6 +156,7 @@ export const attentionLive: LiveProvider = {
       view: (viewId) => ({
         groups: () => groupRecords(viewId),
         snapshot: () => {
+          provePlacements();
           const view = definition(viewId);
           return viewMembers(db, viewId).map((ref) => {
             check();
@@ -206,6 +218,7 @@ export const attentionLive: LiveProvider = {
             if (typeof view !== 'string' || !Array.isArray(replacements))
               throw new UnsafeProjection();
             if (!views.has(view)) return [];
+            provePlacements();
             const changed = new Set(replacements);
             const records = groupRecords(view);
             return [
@@ -226,7 +239,8 @@ export const attentionLive: LiveProvider = {
               return [
                 { type: 'view-directory', directory: directory(), position },
               ];
-            if (!views.has(view)) return [];
+            if (!views.has(view) || event === 'settled') return [];
+            provePlacements();
             const anchor =
               typeof after === 'string' && after !== 'start'
                 ? item(after)

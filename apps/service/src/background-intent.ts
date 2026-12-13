@@ -25,7 +25,7 @@ export class InvalidBackgroundIntent extends Error {}
 
 // Keep this record in sync with the native app. The native writer renames a
 // complete file over the previous record; readers do not take its control lock.
-export function backgroundWorkAllowed(directory: string): boolean {
+export function readBackgroundIntent(directory: string) {
   try {
     const account = lstatSync(directory);
     const uid = process.geteuid?.();
@@ -58,12 +58,16 @@ export function backgroundWorkAllowed(directory: string): boolean {
       // JSON.parse otherwise accepts duplicate keys, unlike the native v1 decoder.
       if (contents.match(/"(?:[^"\\]|\\.)*"\s*:/g)?.length !== 2)
         throw new InvalidBackgroundIntent();
-      return record.parse(JSON.parse(contents)).intent === 'enabled';
+      return record.parse(JSON.parse(contents)).intent;
     } finally {
       closeSync(fd);
     }
   } catch (error) {
-    if (missing(error)) return true;
+    if (missing(error)) return 'enabled' as const;
     throw new InvalidBackgroundIntent();
   }
+}
+
+export function backgroundWorkAllowed(directory: string): boolean {
+  return readBackgroundIntent(directory) === 'enabled';
 }

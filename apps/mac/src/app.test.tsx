@@ -3687,6 +3687,28 @@ test('held startup links to the exact offline copyable start command', async () 
   expect(service.calls).toHaveLength(0);
 });
 
+test('preparation refusal shows ordered offline commands and Retry only checks status', async () => {
+  const service = new Fixture();
+  const status = vi.fn(async () => 'preparation-required' as const);
+  service.native.backgroundStatus = status;
+  await mount(service);
+  expect(host.textContent).toContain('Database preparation required');
+  await act(async () => button('Open Background Service Settings').click());
+  const text = settingsPage().textContent ?? '';
+  const prefix = '"/Applications/Accomplice.app/Contents/MacOS/accomplice-mac" background-service ';
+  const stop = text.indexOf(prefix + 'stop-for-replacement');
+  const prepare = text.indexOf(prefix + 'prepare-browse-routing');
+  const start = text.indexOf(prefix + 'start-after-replacement');
+  expect(stop).toBeGreaterThanOrEqual(0);
+  expect(prepare).toBeGreaterThan(stop);
+  expect(start).toBeGreaterThan(prepare);
+  const checks = status.mock.calls.length;
+  await act(async () => button('Retry status check').click());
+  expect(status.mock.calls.length).toBeGreaterThan(checks);
+  expect(service.start).not.toHaveBeenCalled();
+  expect(service.calls).toHaveLength(0);
+});
+
 test('approval keeps the Login Items action ahead of the offline Settings action', async () => {
   const service = new Fixture();
   service.native.backgroundStatus = async () => 'approval-required';

@@ -34,3 +34,5 @@ export {
 } from './actions/record.js';
 export { listImportantPlaceIds } from './profile/places.js';
 export { attentionProjectionReadable } from './actions/scopes.js';
+export { lastOpenedAt } from './actions/last-opened.js';
+export { readPreviewAsks } from './asks/view-read.js';

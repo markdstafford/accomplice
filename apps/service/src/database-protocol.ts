@@ -212,7 +212,6 @@ export type Operation =
   | { op: 'source_commit'; write: SourceWrite }
   | { op: 'probe' }
   | { op: 'list'; namespace: string }
-  | { op: 'view_preview'; viewId: string; itemId: string }
   | {
       op: 'view_patch';
       identity: ActionIdentity;

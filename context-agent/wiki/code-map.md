@@ -716,8 +716,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   The view port prepares keyed visibility and title lookups once per database
   scope. Visibility needs a projected row and an authorized non-deleted member;
   title fallback also requires an available original and selects only its text.
-  The Browse lookup does not recheck join proofs; see the
-  [known gap tracked in #98](conversations.md#known-browse-gap-98-member-access-does-not-prove-a-join).
+  Member lookups alone do not recheck join proofs. The Browse/preview
+  reader layers the indexed closure check over them; see [#98 routing and
+  activation](browse-routing.md).
   The existing snapshot CPU cap also fails the
   [large All snapshot baseline, tracked in #99](conversations.md#accepted-browse-snapshot-limit-99).
   Origin-only checkpoint hydration does not notify model observers.
@@ -906,3 +907,21 @@ job and foreground replay reconcile generated work from that suffix. The separat
   `browser.int.test.ts` checks geometry and accessibility, including the grouped list before
   triage entry, and runs a 12-item queue through all three non-calm styles in Chromium.
   The fake service also runs in the Mac unit suite.
+
+## Browse join-proof withdrawal and offline activation
+
+- `packages/conversations/src/identity/routing.ts` owns route format, append,
+  coverage and certification; migration 0035 adds its place, lifetime and
+  proof-key indexes and the projected join-candidate index.
+- `packages/conversations/src/visibility/browse-routing.ts` finds withdrawn
+  proof, closes the component at committed publication, and validates cached
+  cohort IDs. `visibility/replay.ts` applies the shared serving rules to that
+  slice. `apps/service/src/live/transport.ts` uses the same admission fence
+  for directory, snapshot and exact preview.
+- `apps/service/src/browse-preparation.ts` owns the boot refusal, backup,
+  resumable offline batches, certification and guarded restore. The bundled
+  `prepare-browse-routing.ts` entry point is separate from service startup.
+  Native installed control checks the hold and stopped job before dispatch;
+  `connection/intent.rs` reads the private status record without taking that
+  control lock. The existing offline Background Service surface gives
+  ordered commands. See [current verification limits](browse-routing.md).

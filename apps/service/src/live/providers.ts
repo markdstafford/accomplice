@@ -33,6 +33,7 @@ export type CheckBudget = () => void;
 export interface RestViewRead {
   steps: Generator<void>;
   expired(): boolean;
+  status?(): 200 | 404;
 }
 
 export type PrepareViewRead = (
@@ -41,6 +42,7 @@ export type PrepareViewRead = (
   viewId: string | undefined,
   marker: string,
   catchingUp: boolean,
+  previewId?: string,
 ) => RestViewRead;
 
 export interface ViewProjection {

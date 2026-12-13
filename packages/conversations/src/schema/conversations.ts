@@ -1,4 +1,5 @@
 import type { MaterialEvidence } from '@accomplice/properties';
+import { sql } from 'drizzle-orm';
 import { sourceMessages } from '@accomplice/sources';
 import {
   index,
@@ -312,7 +313,12 @@ export const conversationProjectedRows = sqliteTable(
     born: integer().notNull(),
     explanations: text({ mode: 'json' }).$type<Proof>().notNull(),
   },
-  (t) => [primaryKey({ columns: [t.viewer, t.address] })],
+  (t) => [
+    primaryKey({ columns: [t.viewer, t.address] }),
+    index('browse_join_candidates')
+      .on(t.viewer, t.address)
+      .where(sql`json_array_length(explanations) > 0`),
+  ],
 );
 
 export const conversationProjectedMembers = sqliteTable(
@@ -333,3 +339,39 @@ export const conversationProjectedMembers = sqliteTable(
     ),
   ],
 );
+
+/** Normalize each input once; place and material indexes route to that input. */
+export const browseRoutingEntries = sqliteTable(
+  'browse_routing_entries',
+  {
+    sequence: integer().notNull(),
+    ordinal: integer().notNull(),
+    kind: text().notNull(),
+    lookup: text(),
+    place: text(),
+    payload: text().notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.sequence, t.ordinal] }),
+    index('browse_routing_place').on(t.place, t.sequence, t.ordinal),
+    index('browse_routing_lookup').on(t.lookup, t.sequence, t.ordinal),
+  ],
+);
+
+export const browseRoutingLinks = sqliteTable(
+  'browse_routing_links',
+  {
+    place: text().notNull(),
+    sequence: integer().notNull(),
+    neighbor: text().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.place, t.sequence, t.neighbor] })],
+);
+
+export const browseRoutingCoverage = sqliteTable('browse_routing_coverage', {
+  format: integer().primaryKey().notNull(),
+  through: integer().notNull(),
+  operation: text(),
+  certification: text(),
+  pending: text(),
+});

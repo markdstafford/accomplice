@@ -68,3 +68,22 @@ export {
 } from './visibility/read-port.js';
 // Internal service fixture wiring; not a published service diagnostic.
 export type { RebuildWrite } from './visibility/replay.js';
+export {
+  assertBrowsePlacements,
+  resolveBrowseCohorts,
+  UnprovedBrowseProjection,
+  type BrowseCohorts,
+} from './visibility/browse-routing.js';
+export {
+  browseCoverage,
+  browseCertification,
+  browseLedgerBoundary,
+  browsePublicationBoundary,
+  browseRouteBatches,
+  browseRoutingCertified,
+  browseRoutingFormat,
+  certifyBrowseRouting,
+  describeBrowseRoutes,
+  finishBrowseRoutes,
+  writeBrowseRouteBatch,
+} from './identity/routing.js';

@@ -10,3 +10,4 @@ export { isEligibleForSummarizing } from './eligibility.js';
 export { lifecycleDefaults, registerLifecycleTuning } from './tuning.js';
 
 export { outcomeEvidenceTask } from './outcome-job.js';
+export { browseMemberActivity, timestampMs } from './inputs.js';

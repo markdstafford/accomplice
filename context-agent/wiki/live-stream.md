@@ -207,11 +207,11 @@ candidate's loopback or Ubuntu evidence.
 #### Evidence for the shutdown-fixed candidate
 
 Tested revision: `63dfe10174d3dd40e9c35035c0e835a7903e0b10`, Node 26.13.1.
-The reviewed commit `a4dbc013e737e484b31b97a6e72fd2f751632d4a` changes
-only `context-agent/wiki/live-stream.md` and `context-agent/wiki/code-map.md`
-relative to that revision. Production code, test fixtures, dependencies,
-and CI configuration are identical. The logs name the tested SHA, not
-the later documentation commit.
+The follow-up commits through `03c3fc2c405be9dd1d73a2bdf8b608da27077546`
+change only `context-agent/wiki/live-stream.md` and
+`context-agent/wiki/code-map.md` relative to that revision. Production code,
+test fixtures, dependencies, and CI configuration are identical. The logs
+name the tested SHA, not the later documentation commits.
 
 The operator ran the seven emitted rebuild cases on macOS arm64 and Ubuntu
 x64 with authenticated loopback. All seven passed on the Mac and in
@@ -283,15 +283,31 @@ reconciliation, not the matching post-restart checkpoint. A paired
 restart comparison has not run, so the data do not distinguish a
 regression from budget pressure or runner variance.
 
-Before advancing, obtain a single passing candidate Ubuntu run or pair
-the original checkpoint restart on `f278c01` and the candidate on the
-same Ubuntu runner with the same fixture and wall assertion. For the
-comparison, record each resumed hold by phase and cursor, and add
-diagnostic-only writer CPU and transaction/commit spans to distinguish
-checkpoint write cost from commit or scheduling time. A comparison that
-reproduces the miss on main is not a passing acceptance check. If
-meeting the limit would require changing the budget or widening scope,
-return that decision to spec review rather than weakening the assertion.
+Before advancing under the current spec, obtain a single candidate Ubuntu
+run that passes every existing assertion. To investigate the restart miss,
+pair the original checkpoint restart on `f278c01` and the candidate on the
+same Ubuntu runner with the same fixture and wall assertion. Record each
+resumed hold by phase and cursor, and add diagnostic-only writer CPU and
+transaction/commit spans to distinguish checkpoint write cost from commit
+or scheduling time. A paired comparison helps diagnose a miss; it does not
+replace a passing candidate run.
+
+#### Spec-review handoff
+
+Build round 3 found no new Ubuntu evidence: GitHub Actions was unreachable
+and there was no local Linux runner. The 103 focused transport, projection,
+and Mac app unit tests passed again. Loopback still returned `listen EPERM`,
+and `pnpm verify` could not run static-unit, browser, integration, or
+native-mac because pnpm could not open its store lock. Packaging was not
+selected.
+
+Send the two failed checks above to spec review if the operator cannot
+produce a passing Ubuntu run. Ask whether to keep this work blocked on
+evidence under the current limits, or to approve a budget or scope change
+after measuring both checks on the base and candidate under comparable
+runner conditions. The misses do not establish runner variance or justify
+new limits. Until there is a passing run or an approved spec revision, keep
+the build blocked and both assertions unchanged.
 
 ### Verification
 

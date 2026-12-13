@@ -152,60 +152,66 @@
 
 ### Prefix rebuild publication (#100)
 
-The pre-change baseline is still required. On `f278c01c8c081c4dcfa71770d1f964abf36f8f24`,
-the terminal rebuild commits the conversation diff and the view invalidations;
-a separate `views.reconcile` transaction applies the placements. The shipped
-overlap test parks final publication, so its successful requests only prove
-the prepublication state. It does not measure the gap.
+The successful, lease-checked terminal prefix step calls the Views observer
+before writing. If the built-ins were settled, Views can record a private
+handoff entry after its ordinary invalidations flush. The entry is not a
+live frame. It binds the publication's log position and database to the
+serving conversation position, built-in input revisions, and private read
+revision. Check only the committed head. An unrelated log entry, same-head
+serving write, or newer terminal publication breaks the proof. The ordinary
+`views.reconcile` job still writes placements and records settlement.
 
-Use the unchanged seed and witness edit in
-`apps/service/src/sources/source-prefix-rebuild.int.test.ts` (10,507 messages,
-All 1,500 before and 1,501 after). Start on runners that can install the pinned
-dependencies and bind authenticated IPv4 loopback, on both macOS and Ubuntu.
-Run the opt-in settled baseline capture on unchanged production code with the
-test-only probe. Repeat it in three fresh invocations per platform and record
-the source SHA, OS version, and runner alongside the output:
+The bounded REST reader discards work that crossed publication. A qualifying
+request waits for a committed wake, with no open read scope or held permit.
+It registers before rechecking and spends one wait of up to 750 ms within
+the original 2 s response deadline. A crossing attempt still spends a
+normal restart. After settlement the reader prepares everything again and
+submits only after the usual permit, read-fence, date and access checks.
+Waits share the existing 16 preparation slots. Disconnect and shutdown
+cancel them. A new process cannot reconstruct a socket or reuse an old
+unqualified handoff.
+
+`view_handoff_timeout` distinguishes deadline exhaustion from
+`directory_unsafe_projection` or `snapshot_unsafe_projection` (unproved or
+superseded basis), `view_read_invalidated` (exhausted ordinary read restarts),
+and `*_work_budget_exceeded` (reader CPU). The selected view's existing
+fail-closed response is unchanged. In particular All retains
+`view_catching_up` when not ready.
+
+The operator's unchanged-main probe at `f278c01` measured three authenticated
+loopback captures per platform. The handoff was 156–172 ms on macOS arm64
+and 325–350 ms on Ubuntu x64 ([baseline CI](https://github.com/markdstafford/accomplice/actions/runs/49054637942)).
+Both scoped routes returned unsafe-projection 503s and recovered after the
+ordinary reconcile. All was 1,500 before and 1,501 after; Catch up was one
+row with the same ref in all six captures. The candidate tests identify
+that row by the address of the seed's newest C029 conversation, not by the
+response or row count.
+
+Run the emitted candidate fixture on a host with real IPv4 loopback:
 
 ```sh
-ACCOMPLICE_PROBE_PREFIX_BASELINE=1 NX_DAEMON=false \
-  pnpm nx run @accomplice/service:test:integration --parallel=1 --skip-nx-cache -- \
-  src/sources/source-prefix-rebuild.int.test.ts -t 'captures the unchanged prefix rebuild Catch up baseline'
+NX_DAEMON=false pnpm nx run @accomplice/service:test:integration --parallel=1 --skip-nx-cache -- src/sources/source-prefix-rebuild.int.test.ts
 ```
 
-The probe records both settled HTTP states with the exact counts, ordered
-refs, stable source-message keys, snapshot markers, and terminal permit
-hold. It brackets the paired reads with the same read fence. It does not
-exercise either route during the gap or time the standalone reconcile.
-It does not replace the following fixture-only observations:
+The timed test no longer parks final publication. Its fixture-only header
+records each response's first committed scope and final admitted head; compare
+the latter with both writer boundaries. Separate tests hold only reconcile
+admission for the grouped wait, timeout, revocation, and shutdown/restart
+cases. The writer trace reports standalone settle duration separately from
+the tagged prefix steps. Keep the populated All and 45 s Linux import checks.
+Do not substitute injection or the unchanged-main measurements for the
+candidate's loopback or Ubuntu evidence.
 
-- Run at least three fresh fixtures per platform **without** the existing
-  final-publication hold. Trace the terminal commit and the standalone
-  reconcile commit that actually settles the views. Capture their individual
-  permit holds and commit times, not Jobs wall time or IPC receipt times.
-- Poll directory, Catch up, and Settings through publication. Correlate each
-  Browse response with its actual admission or refusal attempt, with a shared
-  monotonic clock or a measured mapping. Record the admitted log head for the
-  markerless directory under the permit; use the snapshot marker for Catch up.
-  The prepublication Catch up count is one; the postpublication count and
-  ordered refs are **unmeasured**. Pin both states from unchanged-main
-  outputs before changing production.
-- In a separate deterministic probe, block only the separate reconcile job's
-  admission. Request both Browse routes after the committed split and before
-  releasing the barrier, then verify recovery. The expected readiness codes
-  are `directory_unsafe_projection` and `snapshot_unsafe_projection`. These
-  are not observations from this run. Distinguish them from
-  `view_read_invalidated` (exhausted restarts), work-budget failures, and
-  permit/storage failures. All can look like `storage_unavailable` on the wire.
-
-The capture has not run on an eligible host. On macOS 27.2.1 (26B131), arm64,
-Node 26.13.1 and pnpm 12.23.0, the focused target could not start because Nx
-was not installed. The frozen install failed with
-`ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK` even with a writable workspace store.
-`pnpm verify --all` confirmed that static-unit and native-mac were blocked by
-the store lock, browser and integration by loopback `listen EPERM`, and
-packaging is CI-only. No group passed and no Ubuntu run was available. Do not
-substitute the older Fastify injection or CPU samples from #94 or #99 for the
-required loopback measurements or their writer-reservation (wall-time) limits.
+Implementation checks on macOS arm64 (Node 26.13.1, pnpm 12.23.0):
+focused lint, type checks and unit suites passed. Two supplemental Fastify
+injection probes with the emitted writer passed: both held Browse reads
+recovered to the exact settled projection, and an independent place revocation
+canceled both waits and removed the denied grouped data. These are correctness
+checks, not socket timing. The emitted loopback target stopped at
+`listen EPERM`. In `pnpm verify --all`, static-unit and native-mac could not
+open pnpm's operation lock, browser and integration could not bind loopback,
+and packaging required CI. Candidate Ubuntu timing and the 45 s import check
+remain for the supported host and CI phases.
 
 ### Verification
 

@@ -2,6 +2,7 @@ import type { ApplicationDatabase } from '@accomplice/store';
 import type { Jobs } from '@accomplice/jobs';
 import {
   conversationRuleProperties,
+  currentConversationPublication,
   type Conversations,
 } from '@accomplice/conversations';
 import type { CommonRecords } from '@accomplice/sources';
@@ -29,12 +30,15 @@ export function attachConversationViews(
   jobs: Jobs,
   formation: Conversations,
   records: CommonRecords,
+  holdReconcile?: () => string | undefined,
 ) {
   const writer = new ViewProjectionWriter(db, jobs, {
     catalog: liveCatalog,
     read: conversationViewReads,
     refs: visibleConversationRefs,
     zone: viewTimeZone,
+    publicationPosition: currentConversationPublication,
+    ...(holdReconcile && { holdReconcile }),
     prepareGroups(tx, property, refs, reads) {
       if (!groupRules.has(property)) return false;
       let refreshed = false;
@@ -99,6 +103,7 @@ export function attachConversationViews(
   });
   formation.observeProjection({
     observeImportPrefix: true,
+    beforePrefixPublication: (tx) => writer.beforePrefixPublication(tx),
     reconcile(tx, changes) {
       if (
         changes.permissions.size ||

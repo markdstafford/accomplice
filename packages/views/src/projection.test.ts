@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, test, vi } from 'vitest';
 import { Jobs } from '@accomplice/jobs';
+import { sql } from 'drizzle-orm';
 import {
   normalizePropertyDefinition,
   type ItemRef,
@@ -13,6 +14,7 @@ import { groupId } from './grouping.js';
 import { known, pending } from './membership.js';
 import {
   groupedPlacements,
+  readViewHandoff,
   ViewProjectionWriter,
   viewMembers,
   viewOwner,
@@ -58,6 +60,93 @@ async function stop(jobs: Jobs) {
   await stopped;
 }
 const lastActivity = Date.parse('2026-03-08T08:00:00Z');
+
+test('qualifies only committed terminal invalidations and their own reconciliation', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const db = new ApplicationDatabase(':memory:');
+  db.migrate();
+  const jobs = new Jobs(db, { clock });
+  let publication = 0;
+  const position = () => publication;
+  const writer = new ViewProjectionWriter(db, jobs, {
+    catalog,
+    publicationPosition: position,
+    refs: () => [first],
+    read: () => ({
+      visible: () => true,
+      read: (ref: ItemRef) => ({
+        ref,
+        suppressed: false,
+        choice: null,
+        value: () => pending(),
+      }),
+    }),
+  });
+  const handoff = () => db.readCommitted((db) => readViewHandoff(db, position));
+  const settle = async () => {
+    await vi.advanceTimersByTimeAsync(100);
+    expect(db.read((db) => viewSettled(db, viewOwner))).toBe(true);
+  };
+  const publish = () =>
+    db.transaction((tx) => {
+      writer.beforePrefixPublication(tx);
+      writer.changed(tx, first.itemId, false, false);
+    });
+  jobs.start();
+  try {
+    await settle();
+    const before = db.read(readLogHead);
+    expect(() =>
+      db.transaction((tx) => {
+        writer.beforePrefixPublication(tx);
+        writer.changed(tx, first.itemId, false, false);
+        throw new Error('aborted publication');
+      }),
+    ).toThrow('aborted publication');
+    expect(db.read(readLogHead)).toEqual(before);
+    expect(handoff()).toBeUndefined();
+    db.transaction((tx) => writer.beforePrefixPublication(tx));
+    expect(handoff()).toBeUndefined();
+    db.transaction((tx) => writer.changed(tx, first.itemId, false, false));
+    publish();
+    expect(handoff()).toBeUndefined();
+    await settle();
+    publish();
+    const mark = handoff();
+    expect(mark?.state).toBe('pending');
+    const head = db.read(readLogHead).head;
+    db.transaction(({ db }) =>
+      db.run(
+        sql`INSERT INTO config_records VALUES ('ui', 'timeZone', '"UTC"', 1, 0)`,
+      ),
+    );
+    expect(db.read(readLogHead).head).toBe(head);
+    expect(handoff()).toBeUndefined();
+    await settle();
+    expect(handoff()).toBeUndefined();
+    publish();
+    expect(handoff()?.state).toBe('pending');
+    publication++;
+    expect(handoff()).toBeUndefined();
+    await settle();
+    publish();
+    db.transaction((tx) => writer.beforePrefixPublication(tx));
+    expect(handoff()).toBeUndefined();
+    await settle();
+    publish();
+    const current = handoff()!;
+    expect(current.state).toBe('pending');
+    expect(current.publication).not.toBe(mark?.publication);
+    await settle();
+    expect(handoff()).toEqual({ ...current, state: 'settled' });
+    db.transaction((tx) => writer.sourceChanged(tx));
+    expect(handoff()).toBeUndefined();
+  } finally {
+    await stop(jobs);
+    db.close();
+    vi.useRealTimers();
+  }
+});
 
 test('the writer settles one item with multiple occurrences, including after a pin, rename, arrival, and decision', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });

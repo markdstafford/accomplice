@@ -130,6 +130,8 @@ export interface AcceptedConversationMessage {
 export interface ConversationProjectionObserver {
   /** Browse can consume the first import prefix without admitting model work. */
   observeImportPrefix?: boolean;
+  /** The terminal step passed its publication fences, but has not written yet. */
+  beforePrefixPublication?(tx: DatabaseTransaction): void;
   reconcile(
     tx: DatabaseTransaction,
     changes: {
@@ -214,7 +216,6 @@ export class Conversations {
       commit: () => void,
     ) => void,
     // Private fixture gate, checked before preparing the final write.
-    private readonly rebuildPublicationHold?: () => string | undefined,
   ) {
     for (const kind of conversationEvents) db.changeLog.registerKind(kind, {});
     this.#projection = new ConversationProperties(properties, authors);
@@ -298,10 +299,6 @@ export class Conversations {
     }
     const { viewer, early } = admission;
     if (admission.kind === 'resume') {
-      if (admission.work.phase === 'publish') {
-        const hold = this.rebuildPublicationHold?.();
-        if (hold) return blocked(hold);
-      }
       return prepareRebuildStep(
         ctx,
         admission.work,
@@ -344,6 +341,12 @@ export class Conversations {
         const result = step.commit(
           tx,
           this.#projectionObserver(tx, viewer, early),
+          early
+            ? undefined
+            : () => {
+                for (const observer of this.#observers)
+                  observer.beforePrefixPublication?.(tx);
+              },
         );
         if (result === 'continue') return continueWith({});
         const binding = currentConversationBinding(tx.db);

@@ -26,6 +26,7 @@ import {
   conversationAddresses as retired,
   conversationHistory,
   conversationHistoryMembers,
+  conversationProjectionGeneration,
   conversationProjectedMembers as members,
   conversationProjectedRows as rows,
 } from '../schema/conversations.js';
@@ -59,6 +60,18 @@ export function currentConversationHistoryImport(db: ReadDatabase): boolean {
     .where(eq(slackHistoryRuns.sourceId, source.id))
     .get()?.phase;
   return phase !== undefined && phase !== 'done';
+}
+
+/** Committed serving position, not the history ledger's current target. */
+export function currentConversationPublication(db: ReadDatabase) {
+  const binding = currentConversationBinding(db);
+  return binding
+    ? db
+        .select({ position: conversationProjectionGeneration.position })
+        .from(conversationProjectionGeneration)
+        .where(eq(conversationProjectionGeneration.viewer, binding.viewer))
+        .get()?.position
+    : undefined;
 }
 
 export function currentConversationRow(

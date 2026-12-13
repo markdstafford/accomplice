@@ -1,3 +1,4 @@
+import { currentConversationPublication } from '@accomplice/conversations';
 import {
   type ItemRef,
   type ViewDirectory,
@@ -5,6 +6,7 @@ import {
 } from '@accomplice/contract';
 import {
   capabilities,
+  readViewHandoff,
   savedDefinition,
   savedViews,
   topologyChange,
@@ -70,6 +72,7 @@ export const attentionLive: LiveProvider = {
   ready: (db) => viewSettled(db, viewOwner),
   directory: viewDirectory,
   prepareRest: prepareConversationRead,
+  restHandoff: (db) => readViewHandoff(db, currentConversationPublication),
   read(db, check) {
     const ports = conversationViewReads(db);
     const isVisible = (id: string) =>

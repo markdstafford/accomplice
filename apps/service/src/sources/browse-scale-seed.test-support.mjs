@@ -110,6 +110,10 @@ export async function makeTemplate(path, mode, setupDeadline) {
   const started = performance.now();
   const checkSetup = (step) =>
     assert.ok(performance.now() < setupDeadline, 'setup deadline: ' + step);
+  const setupProgress = (phase) =>
+    console.log(
+      JSON.stringify({ phase, mode, elapsedMs: performance.now() - started }),
+    );
   const now = Date.now();
   const controls = mode === 'padded' ? 1500 : mode === 'baseline' ? 1 : 0;
   const large = mode === 'large';
@@ -167,12 +171,12 @@ export async function makeTemplate(path, mode, setupDeadline) {
     }
     messages.set(identifier, groups);
   }
-  function repeatTuning(places) {
+  function repeatTuning(places, batchSize = 32) {
     for (const [place, count] of places) {
-      for (let start = 0; start < count; start += 32) {
+      for (let start = 0; start < count; start += batchSize) {
         checkSetup('record ' + place + ' tuning ' + start);
         db.transaction((tx) => {
-          for (let i = start; i < Math.min(start + 32, count); i++) {
+          for (let i = start; i < Math.min(start + batchSize, count); i++) {
             const value = gaps(i + 1);
             // One old merge/split at a real pause boundary. The next tuning
             // revision withdraws it, so final grouping alone cannot prove birth.
@@ -276,7 +280,11 @@ export async function makeTemplate(path, mode, setupDeadline) {
       for (const group of groups)
         if (place !== privatePlace) visible.push(group);
     }
-    if (mode === 'padded') repeatTuning([['CUNRELATED', 32_769]]);
+    if (mode === 'padded') {
+      // This creates an offline seed, so group more appends per transaction.
+      // Keep each tuning change as its own routed ledger operation.
+      repeatTuning([['CUNRELATED', 32_769]], 256);
+    }
     if (large) repeatTuning([['CA', 16_384], ...remote.map((id) => [id, 768])]);
     witness = messages.get(privatePlace)[0][0];
     const [a, b] = ['CA', 'CB'].map((place) => messages.get(place)[0]);
@@ -342,7 +350,7 @@ export async function makeTemplate(path, mode, setupDeadline) {
       return rowItemId(id);
     };
     checkSetup('before projection');
-    console.log(JSON.stringify({ phase: 'setup-projection', mode }));
+    setupProgress('setup-projection');
     db.transaction((tx) => project(tx, viewer));
     original = db.readCommitted((db) =>
       [a, b].map((cohort) => ({
@@ -418,6 +426,7 @@ export async function makeTemplate(path, mode, setupDeadline) {
       );
       assert.ok(closureOperations >= 34_816);
     }
+    setupProgress('setup-view-reconciliation');
     jobs.start();
     const settled = async (db, description) => {
       while (!db.readCommitted((db) => viewSettled(db, viewOwner))) {
@@ -426,6 +435,7 @@ export async function makeTemplate(path, mode, setupDeadline) {
       }
     };
     await settled(db, 'scale view reconciliation');
+    setupProgress('setup-views-settled');
     if (controls) {
       selected = db.readCommitted((db) => address(db, controlPairs[0][0]));
       db.transaction((tx) => {
@@ -492,7 +502,7 @@ export async function makeTemplate(path, mode, setupDeadline) {
       held.db.close();
     }
 
-    console.log(JSON.stringify({ phase: 'setup-oracle', mode }));
+    setupProgress('setup-oracle');
     copyFileSync(path, path + '.oracle');
     const oracle = writer(path + '.oracle', now);
     let refs;

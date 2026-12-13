@@ -2670,7 +2670,7 @@ test('held import restores exact Browse rows and previews when its only readable
         catchingUp,
         preview,
       );
-      for (const _turn of prepared.steps) {
+      while (!prepared.steps.next().done) {
         // A single committed scope is sufficient in this deterministic test.
       }
       const assembly = body.assemble();

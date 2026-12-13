@@ -4,7 +4,6 @@ import {
   constants,
   copyFileSync,
   createReadStream,
-  existsSync,
   fsyncSync,
   linkSync,
   lstatSync,
@@ -137,7 +136,12 @@ function boundary(db: ReadDatabase) {
 type Boundary = ReturnType<typeof boundary>;
 const same = (a: unknown, b: unknown) =>
   JSON.stringify(a) === JSON.stringify(b);
-const authority = ({ schema: _schema, ...state }: Boundary) => state;
+const authority = ({ through, operation, served, authority }: Boundary) => ({
+  through,
+  operation,
+  served,
+  authority,
+});
 
 async function checksum(filename: string) {
   const hash = createHash('sha256');

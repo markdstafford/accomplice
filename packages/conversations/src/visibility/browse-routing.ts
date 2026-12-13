@@ -478,7 +478,6 @@ function* reconstruct(
   const side = new Map<string, VisibleFact>();
   for (const ref of refs) {
     const current = depend(ref);
-    const id = messageIdOf(ref);
     const entry = sideInput(db(), ref, p);
     if (entry && (entry.kind === 'facts' || entry.kind === 'proofs')) {
       const fact = decode(entry) as VisibleFact;

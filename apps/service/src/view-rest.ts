@@ -441,7 +441,7 @@ function* encodePreview(
     }
     if (!messages.length) {
       // A readable row whose originals are all missing still has a preview.
-      let found = false;
+      let found: boolean;
       for (let after = -1; ;) {
         const page = conversationViewCandidatePage(
           db(),
@@ -664,9 +664,11 @@ export function prepareConversationRead(
             const row: ReturnType<typeof ports.row> = replacement
               ? {
                   *value(name) {
+                    yield;
                     return replacement.value(name);
                   },
                   *detail() {
+                    yield;
                     return undefined;
                   },
                 }

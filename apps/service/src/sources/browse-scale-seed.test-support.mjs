@@ -243,6 +243,7 @@ export async function makeTemplate(path, mode, setupDeadline) {
           ]);
       });
     }
+    setupProgress('setup-source-records');
     const { formation, views } = attachViews();
     const structuralFacts = new Map();
     const placeIds = [...messages.keys()];
@@ -253,39 +254,45 @@ export async function makeTemplate(path, mode, setupDeadline) {
             access: [{ key: keyOf(id), viewer, visible: true }],
           });
       });
-    for (const [place, groups] of messages) {
+    for (let at = 0; at < placeIds.length; at += 32) {
+      checkSetup('record structural facts ' + at);
       db.transaction((tx) => {
-        const rows = tx.db
-          .all(
-            sql`
+        for (const place of placeIds.slice(at, at + 32)) {
+          const groups = messages.get(place);
+          const rows = tx.db
+            .all(
+              sql`
           SELECT id, source_id AS sourceId, place_id AS placeId, identifier,
             timestamp, parent_id AS parentId, material_version AS materialVersion,
             deleted, source_version AS sourceVersion
           FROM source_messages WHERE source_id = ${sourceId} AND place_id = ${place}
         `,
-          )
-          .map((row) =>
-            fact(
-              { ...row, sourceVersion: JSON.parse(row.sourceVersion) },
-              null,
-            ),
-          );
-        for (const row of rows) structuralFacts.set(row.id, row);
-        for (let i = 0; i < rows.length || i === 0; i += 32)
-          append(tx, 'placement', 'source-messages', {
-            facts: rows.slice(i, i + 32),
-            ...(i === 0 && { tuning: { key: keyOf(place), value: gaps() } }),
-          });
+            )
+            .map((row) =>
+              fact(
+                { ...row, sourceVersion: JSON.parse(row.sourceVersion) },
+                null,
+              ),
+            );
+          for (const row of rows) structuralFacts.set(row.id, row);
+          for (let i = 0; i < rows.length || i === 0; i += 32)
+            append(tx, 'placement', 'source-messages', {
+              facts: rows.slice(i, i + 32),
+              ...(i === 0 && { tuning: { key: keyOf(place), value: gaps() } }),
+            });
+          for (const group of groups)
+            if (place !== privatePlace) visible.push(group);
+        }
       });
-      for (const group of groups)
-        if (place !== privatePlace) visible.push(group);
     }
+    setupProgress('setup-structural-facts');
     if (mode === 'padded') {
       // This creates an offline seed, so group more appends per transaction.
       // Keep each tuning change as its own routed ledger operation.
       repeatTuning([['CUNRELATED', 32_769]], 256);
     }
     if (large) repeatTuning([['CA', 16_384], ...remote.map((id) => [id, 768])]);
+    setupProgress('setup-tuning');
     witness = messages.get(privatePlace)[0][0];
     const [a, b] = ['CA', 'CB'].map((place) => messages.get(place)[0]);
     const proof = (tx, id) =>
@@ -324,21 +331,24 @@ export async function makeTemplate(path, mode, setupDeadline) {
         }
       });
     }
-    for (let i = 0; i < controls; i++) {
-      const [left, right] = messages.get('CCONTROL' + i);
-      controlPairs.push([...left, ...right]);
-      db.transaction((tx) =>
-        append(tx, 'merge', 'explicit-join', {
-          opened: [
-            {
-              id: 'control-' + i,
-              left,
-              right,
-              proof: [[proof(tx, left[0])], [proof(tx, right[0])]],
-            },
-          ],
-        }),
-      );
+    for (let at = 0; at < controls; at += 32) {
+      checkSetup('record control joins ' + at);
+      db.transaction((tx) => {
+        for (let i = at; i < Math.min(at + 32, controls); i++) {
+          const [left, right] = messages.get('CCONTROL' + i);
+          controlPairs.push([...left, ...right]);
+          append(tx, 'merge', 'explicit-join', {
+            opened: [
+              {
+                id: 'control-' + i,
+                left,
+                right,
+                proof: [[proof(tx, left[0])], [proof(tx, right[0])]],
+              },
+            ],
+          });
+        }
+      });
     }
     const address = (db, message) => {
       const id = currentConversationAddress(

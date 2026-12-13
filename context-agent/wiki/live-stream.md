@@ -162,13 +162,21 @@ Use the unchanged seed and witness edit in
 `apps/service/src/sources/source-prefix-rebuild.int.test.ts` (10,507 messages,
 All 1,500 before and 1,501 after). Start on runners that can install the pinned
 dependencies and bind authenticated IPv4 loopback, on both macOS and Ubuntu.
-The focused target is:
+Run the opt-in settled baseline capture on unchanged production code with the
+test-only probe. Repeat it in three fresh invocations per platform and record
+the source SHA, OS version, and runner alongside the output:
 
 ```sh
-NX_DAEMON=false pnpm nx run @accomplice/service:test:integration --parallel=1 --skip-nx-cache -- src/sources/source-prefix-rebuild.int.test.ts
+ACCOMPLICE_PROBE_PREFIX_BASELINE=1 NX_DAEMON=false \
+  pnpm nx run @accomplice/service:test:integration --parallel=1 --skip-nx-cache -- \
+  src/sources/source-prefix-rebuild.int.test.ts -t 'captures the unchanged prefix rebuild Catch up baseline'
 ```
 
-For the baseline probe, change fixture observation only:
+The probe records both settled HTTP states with the exact counts, ordered
+refs, stable source-message keys, snapshot markers, and terminal permit
+hold. It brackets the paired reads with the same read fence. It does not
+exercise either route during the gap or time the standalone reconcile.
+It does not replace the following fixture-only observations:
 
 - Run at least three fresh fixtures per platform **without** the existing
   final-publication hold. Trace the terminal commit and the standalone
@@ -178,9 +186,9 @@ For the baseline probe, change fixture observation only:
   Browse response with its actual admission or refusal attempt, with a shared
   monotonic clock or a measured mapping. Record the admitted log head for the
   markerless directory under the permit; use the snapshot marker for Catch up.
-  Capture the settled snapshots on either side. The prepublication Catch up
-  count is one; the postpublication count and ordered refs are **unmeasured**.
-  Pin both states from unchanged-main outputs before changing production.
+  The prepublication Catch up count is one; the postpublication count and
+  ordered refs are **unmeasured**. Pin both states from unchanged-main
+  outputs before changing production.
 - In a separate deterministic probe, block only the separate reconcile job's
   admission. Request both Browse routes after the committed split and before
   releasing the barrier, then verify recovery. The expected readiness codes
@@ -189,9 +197,9 @@ For the baseline probe, change fixture observation only:
   `view_read_invalidated` (exhausted restarts), work-budget failures, and
   permit/storage failures. All can look like `storage_unavailable` on the wire.
 
-Build round 1 did not modify production or collect a baseline. On macOS 27.2.1
-(26B131), arm64, Node 26.13.1 and pnpm 12.23.0, the focused target could not
-start because Nx was not installed. The frozen install failed with
+The capture has not run on an eligible host. On macOS 27.2.1 (26B131), arm64,
+Node 26.13.1 and pnpm 12.23.0, the focused target could not start because Nx
+was not installed. The frozen install failed with
 `ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK` even with a writable workspace store.
 `pnpm verify --all` confirmed that static-unit and native-mac were blocked by
 the store lock, browser and integration by loopback `listen EPERM`, and

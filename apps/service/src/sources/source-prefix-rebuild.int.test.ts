@@ -19,6 +19,7 @@ import {
   ConfigurationStore,
   NamespaceRegistry,
   openCommittedReader,
+  readViewReadFence,
 } from '@accomplice/store';
 import { viewMembers, viewOwner, viewSettled } from '@accomplice/views';
 import { sql } from 'drizzle-orm';
@@ -28,6 +29,7 @@ import { join } from 'node:path';
 import { afterAll, expect, test } from 'vitest';
 import type { z } from 'zod';
 import type { RebuildTrace } from '../database-protocol.js';
+import { decodeMarker } from '../live/marker.js';
 import { acquireLocks, LockContended } from '../lock.js';
 import { canonicalDirectory } from '../settings.js';
 import { attachConversationViews } from '../view-writer.js';
@@ -285,7 +287,7 @@ async function fixture() {
         },
       ],
     });
-  return { account, data, state, startState, trigger, start, service };
+  return { account, data, reader, state, startState, trigger, start, service };
 }
 
 const samples = (trace: RebuildTrace[]) =>
@@ -325,6 +327,139 @@ const paths = [
   '/v1/settings',
   '/v1/views/' + smallView + '/snapshot',
 ] as const;
+
+// Capture settled membership on the unchanged writer. This is not the
+// through-publication test: neither read is meant to cross a commit.
+async function captureSettled(
+  f: Awaited<ReturnType<typeof fixture>>,
+  all: number,
+) {
+  const basis = () =>
+    f.reader.readCommitted((db) => {
+      expect(viewSettled(db, viewOwner)).toBe(true);
+      return readViewReadFence(db);
+    });
+  const before = basis();
+  const read = (path: string) =>
+    f.service.request(
+      path,
+      'GET',
+      undefined,
+      undefined,
+      AbortSignal.timeout(2000),
+    );
+  const [directoryReply, snapshotReply] = await Promise.all([
+    read(paths[0]),
+    read(paths[2]),
+  ]);
+  for (const reply of [directoryReply, snapshotReply])
+    expect(reply.status, reply.status === 200 ? '' : reply.body).toBe(200);
+  const directory = routes.listViews.responses[200].schema.parse(
+    directoryReply.json(),
+  );
+  const snapshot = routes.getViewSnapshot.responses[200].schema.parse(
+    snapshotReply.json(),
+  );
+  expect(snapshot.viewId).toBe(smallView);
+  expect(decodeMarker(snapshot.marker)).toEqual({
+    databaseId: before.databaseId,
+    position: before.head,
+  });
+  expect(basis()).toEqual(before);
+  expect(snapshot.directory).toEqual(directory);
+  expect(directory.views.find(({ key }) => key === 'all')?.counts.total).toBe(
+    all,
+  );
+  expect(
+    directory.views.find(({ definition }) => definition.id === smallView)
+      ?.counts,
+  ).toEqual({
+    total: snapshot.items.length,
+    unread: snapshot.items.filter(({ unread }) => unread).length,
+  });
+  const refs = snapshot.items.map(({ itemRef }) => itemRef);
+  expect(snapshot.count).toBe(refs.length);
+  expect(new Set(refs.map(({ id }) => id)).size).toBe(refs.length);
+  const seedKeys = f.reader.readCommitted((db) => {
+    expect(readViewReadFence(db)).toEqual(before);
+    // Pick a stable message key from the conversation projection, not from
+    // saved view placement. Later runs can resolve it back to a current ref.
+    return refs.map(({ kind, id }) => {
+      expect(kind).toBe('conversation');
+      expect(id.startsWith('r-')).toBe(true);
+      const row = db.get<{ identifier: string }>(
+        sql`SELECT m.identifier
+        FROM conversation_projected_members AS p
+        JOIN source_messages AS m ON m.id = p.message_id
+        WHERE p.viewer = ${viewer} AND p.address = ${id.slice(2)}
+          AND m.source_id = ${sourceId}
+        ORDER BY p.ordinal, m.identifier LIMIT 1`,
+      );
+      if (!row) throw new Error('Missing synthetic conversation for ' + id);
+      return row.identifier;
+    });
+  });
+  return {
+    marker: snapshot.marker,
+    head: before.head,
+    directory: directory.views.map(({ key, counts }) => ({ key, counts })),
+    count: snapshot.count,
+    refs,
+    seedKeys,
+  };
+}
+
+test.runIf(process.env.ACCOMPLICE_PROBE_PREFIX_BASELINE === '1')(
+  'captures the unchanged prefix rebuild Catch up baseline',
+  async ({ onTestFailed }) => {
+    const f = await fixture();
+    onTestFailed(async () => console.error(await f.service.diagnostics()));
+    expect(f.startState.messages).toBe(10_507);
+    const before = await captureSettled(f, 1500);
+    expect(before.count).toBe(1);
+
+    await f.trigger();
+    const terminal = await waitFor(
+      () => final(f.service.trace),
+      settle('baseline terminal publication', 90_000),
+    );
+    await waitFor(
+      () =>
+        f.reader.readCommitted((db) => viewSettled(db, viewOwner)) || undefined,
+      settle('baseline ordinary reconciliation'),
+    );
+    const state = f.state();
+    expect(state).toMatchObject({
+      messages: 10_507,
+      work: null,
+      rows: 1501,
+      position: terminal.tag.target,
+      published: terminal.tag.target,
+    });
+    expect(new Set(state.owners).size).toBe(2);
+    const after = await captureSettled(f, 1501);
+    expect(after.head).toBeGreaterThan(before.head);
+    assertTrace(f.service.trace);
+    const terminalHoldMs = terminal.released - terminal.acquired;
+    f.service.child.kill('SIGTERM');
+    await f.service.verifyExit();
+    console.info(
+      'Unchanged prefix rebuild settled baseline:',
+      JSON.stringify({
+        platform: process.platform,
+        arch: process.arch,
+        node: process.version,
+        terminal,
+        terminalHoldMs,
+        terminalHeadroomMs: 250 - terminalHoldMs,
+        before,
+        after,
+      }),
+    );
+  },
+  200_000,
+);
+
 async function read(
   service: Awaited<ReturnType<typeof launchPrefixRebuild>>,
   path: (typeof paths)[number],

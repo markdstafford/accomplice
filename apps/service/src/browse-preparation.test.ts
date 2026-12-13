@@ -1,0 +1,317 @@
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { sql } from 'drizzle-orm';
+import { afterEach, expect, test } from 'vitest';
+import {
+  browseCoverage,
+  browseRoutingCertified,
+} from '@accomplice/conversations';
+import { ApplicationDatabase, readViewReadFence } from '@accomplice/store';
+import {
+  installedBrowseAllowed,
+  persistPreparationBlocker,
+  prepareBrowseRouting,
+  restoreBrowseRoutingBackup,
+} from './browse-preparation.js';
+import { acquireLocks } from './lock.js';
+import { canonicalDirectory } from './settings.js';
+import { boot } from './boot.js';
+
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0))
+    rmSync(root, { recursive: true, force: true });
+});
+
+function legacyStore() {
+  const home = mkdtempSync(join(tmpdir(), 'browse-preparation-'));
+  roots.push(home);
+  const account = canonicalDirectory(home);
+  mkdirSync(account, { recursive: true, mode: 0o700 });
+  const path = join(account, 'accomplice.sqlite');
+  const migrations = join(home, 'legacy-migrations');
+  cpSync(
+    fileURLToPath(
+      new URL('../../../packages/store/migrations', import.meta.url),
+    ),
+    migrations,
+    { recursive: true },
+  );
+  const journalPath = join(migrations, 'meta/_journal.json');
+  const journal = JSON.parse(readFileSync(journalPath, 'utf8'));
+  journal.entries = journal.entries.slice(0, 35);
+  writeFileSync(journalPath, JSON.stringify(journal));
+  const db = new ApplicationDatabase(path);
+  db.migrate(migrations);
+  chmodSync(path, 0o600);
+  db.transaction((tx) =>
+    tx.db.run(sql`
+    INSERT INTO conversation_history (id, time, log_position, kind, reason, affected, support, delta)
+    VALUES ('access', 0, 1, 'visibility', 'place-access', '[]', '[]',
+      ${JSON.stringify({
+        access: Array.from({ length: 35 }, (_, i) => ({
+          key: JSON.stringify(['synthetic', 'place-' + i]),
+          viewer: 'reader',
+          visible: true,
+        })),
+      })})
+  `),
+  );
+  const authority = db.readCommitted(readViewReadFence);
+  db.close();
+  const hold = () =>
+    writeFileSync(
+      join(account, 'background-service.json'),
+      '{"version":1,"intent":"maintenance-hold"}',
+      { mode: 0o600 },
+    );
+  return { home, account, path, hold, authority };
+}
+
+// Model only the two exit/load rules of the shipped policy. An explicit
+// load is independent of the decision made on the child exit.
+function installedSupervisor() {
+  const policy = readFileSync(
+    new URL(
+      '../../mac/src-tauri/LaunchAgents/com.accomplice.service.installed.plist',
+      import.meta.url,
+    ),
+    'utf8',
+  );
+  const load = policy.match(/<key>RunAtLoad<\/key>\s*<(true|false)\s*\/>/)?.[1];
+  const keepAlive = policy.match(
+    /<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<(true|false)\s*\/>\s*<\/dict>/,
+  )?.[1];
+  expect({ load, keepAlive }).toEqual({ load: 'true', keepAlive: 'false' });
+  return {
+    restart(exit: number) {
+      return (exit === 0) === (keepAlive === 'true');
+    },
+    load(spawn: () => Promise<number>) {
+      return load === 'true' ? spawn() : undefined;
+    },
+  };
+}
+
+test.each(['legacy', 'stale-certified'])(
+  'installed %s boot refuses successfully without a supervisor restart, including on an explicit reload',
+  async (kind) => {
+    const { home, account, path, hold } = legacyStore();
+    if (kind === 'stale-certified') {
+      hold();
+      await prepareBrowseRouting({ accountHome: home });
+      const db = new ApplicationDatabase(path);
+      try {
+        db.transaction((tx) =>
+          tx.db.run(sql`
+          INSERT INTO conversation_projection_generation (viewer, position, permission)
+          VALUES ('reader', 1, '')
+        `),
+        );
+      } finally {
+        db.close();
+      }
+    }
+    writeFileSync(
+      join(account, 'background-service.json'),
+      '{"version":1,"intent":"enabled"}',
+      { mode: 0o600 },
+    );
+    const db = new ApplicationDatabase(path);
+    const authority = db.readCommitted(readViewReadFence);
+    db.close();
+    const supervisor = installedSupervisor();
+    expect(supervisor.restart(1)).toBe(true);
+    let invocations = 0;
+    let credentialCalls = 0;
+    const credential = () => {
+      credentialCalls++;
+      throw new Error('must not access credentials');
+    };
+    const blocker = join(account, 'browse-preparation.json');
+    for (let load = 0; load < 2; load++) {
+      // Opening the check handle on an untrusted store fails. A latched
+      // refusal on an independent load must not even try that handle.
+      if (load === 1) chmodSync(path, 0o644);
+      let result: number | undefined;
+      try {
+        result = await supervisor.load(() => {
+          invocations++;
+          return boot('standard', {
+            accountHome: home,
+            installed: true,
+            secrets: {
+              get: credential,
+              set: credential,
+              delete: credential,
+              has: credential,
+            },
+          });
+        });
+      } finally {
+        if (load === 1) chmodSync(path, 0o600);
+      }
+      expect(result).toBe(0);
+      expect(supervisor.restart(result!)).toBe(false);
+      const release = acquireLocks(account, account);
+      release();
+      expect(readFileSync(blocker, 'utf8')).toBe(
+        '{"version":1,"code":"preparation_required"}\n',
+      );
+      expect(statSync(blocker).mode & 0o077).toBe(0);
+      expect(statSync(blocker).uid).toBe(process.geteuid?.());
+    }
+    expect(invocations).toBe(2);
+    expect(credentialCalls).toBe(0);
+    const log = readFileSync(
+      join(home, 'Library/Logs/Accomplice/service.log'),
+      'utf8',
+    );
+    expect(log.match(/preparation_required/g)).toHaveLength(2);
+    expect(log).not.toContain('service starting');
+    const after = new ApplicationDatabase(path);
+    try {
+      expect(after.readCommitted(readViewReadFence)).toEqual(authority);
+      if (kind === 'legacy')
+        expect(() => after.assertCurrentSchema()).toThrow(
+          'Incompatible installation schema',
+        );
+      else expect(after.readCommitted(browseRoutingCertified)).toBe(false);
+    } finally {
+      after.close();
+    }
+  },
+);
+
+test('maintenance refuses without a hold or lock and certifies without starting the service', async () => {
+  const { home, account, path, hold, authority } = legacyStore();
+  expect(installedBrowseAllowed(account, path)).toBe(false);
+  persistPreparationBlocker(account);
+  await expect(prepareBrowseRouting({ accountHome: home })).rejects.toThrow(
+    'maintenance_hold_required',
+  );
+  hold();
+  const release = acquireLocks(account, account);
+  try {
+    await expect(prepareBrowseRouting({ accountHome: home })).rejects.toThrow();
+  } finally {
+    release();
+  }
+  await prepareBrowseRouting({ accountHome: home });
+  expect(installedBrowseAllowed(account, path)).toBe(true);
+  expect(
+    readFileSync(join(account, 'background-service.json'), 'utf8'),
+  ).toContain('maintenance-hold');
+  const db = new ApplicationDatabase(path);
+  try {
+    expect(db.readCommitted(readViewReadFence)).toEqual(authority);
+    expect(db.readCommitted(browseRoutingCertified)).toBe(true);
+    expect(
+      db.readCommitted((scope) =>
+        scope.get(sql`
+      SELECT count(*) as total FROM browse_routing_entries
+    `),
+      ),
+    ).toEqual({ total: 35 });
+    // Same ledger head, changed publication: the prepared boundary is stale.
+    db.transaction((tx) =>
+      tx.db.run(sql`
+      INSERT INTO conversation_projection_generation (viewer, position, permission)
+      VALUES ('reader', 1, '')
+    `),
+    );
+  } finally {
+    db.close();
+  }
+  expect(installedBrowseAllowed(account, path)).toBe(false);
+});
+
+test('interruption preserves a verified backup and preparation resumes under the held locks', async () => {
+  const { home, account, path, hold } = legacyStore();
+  hold();
+  const abort = new AbortController();
+  await expect(
+    prepareBrowseRouting({
+      accountHome: home,
+      signal: abort.signal,
+      report(progress) {
+        if ('phase' in progress && progress.phase === 'routing') abort.abort();
+      },
+    }),
+  ).rejects.toThrow('interrupted');
+  expect(installedBrowseAllowed(account, path)).toBe(false);
+  const before = new ApplicationDatabase(path);
+  try {
+    expect(before.readCommitted(browseCoverage)?.through).toBe(0);
+  } finally {
+    before.close();
+  }
+  const record = join(account, 'browse-routing-preparation/verified.json');
+  const original = readFileSync(record, 'utf8');
+  await prepareBrowseRouting({ accountHome: home });
+  expect(readFileSync(record, 'utf8')).toBe(original);
+  expect(installedBrowseAllowed(account, path)).toBe(true);
+});
+
+test('restore preserves the failed store, keeps the hold and refuses diverged authority', async () => {
+  const { home, account, path, hold } = legacyStore();
+  hold();
+  await prepareBrowseRouting({ accountHome: home });
+  await restoreBrowseRoutingBackup({ accountHome: home });
+  expect(installedBrowseAllowed(account, path)).toBe(false);
+  await prepareBrowseRouting({ accountHome: home });
+  expect(installedBrowseAllowed(account, path)).toBe(true);
+  const db = new ApplicationDatabase(path);
+  try {
+    db.transaction((tx) =>
+      tx.db.run(sql`
+      UPDATE view_read_fence SET revision = revision + 1 WHERE id = 1
+    `),
+    );
+  } finally {
+    db.close();
+  }
+  await expect(
+    restoreBrowseRoutingBackup({ accountHome: home }),
+  ).rejects.toThrow('authority_changed');
+});
+
+test('publication position and same-position permission have separate read fences', () => {
+  const db = new ApplicationDatabase(':memory:');
+  try {
+    db.migrate();
+    db.transaction(({ db }) =>
+      db.run(sql`
+        INSERT INTO conversation_projection_generation (viewer, position, permission)
+        VALUES ('reader', 1, 'original')
+      `),
+    );
+    const before = db.readCommitted(readViewReadFence);
+    db.transaction(({ db }) =>
+      db.run(sql`UPDATE conversation_projection_generation SET position = 2`),
+    );
+    expect(db.readCommitted(readViewReadFence)).toEqual(before);
+    db.transaction(({ db }) =>
+      db.run(
+        sql`UPDATE conversation_projection_generation SET permission = 'changed'`,
+      ),
+    );
+    expect(db.readCommitted(readViewReadFence)).toEqual({
+      ...before,
+      revision: (BigInt(before.revision) + 1n).toString(),
+    });
+  } finally {
+    db.close();
+  }
+});

@@ -1,3 +1,7 @@
+import {
+  installedBrowseAllowed,
+  persistPreparationBlocker,
+} from './browse-preparation.js';
 import { ViewsHttp } from './views-http.js';
 import {
   backgroundWorkAllowed,
@@ -181,6 +185,20 @@ export async function boot(
       return 0;
     }
 
+    const filename = join(settings.dataDirectory, 'accomplice.sqlite');
+    if (
+      injected.installed &&
+      !installedBrowseAllowed(accountDirectory, filename)
+    ) {
+      try {
+        persistPreparationBlocker(accountDirectory);
+        log('info', 'startup', 'preparation_required');
+      } catch {
+        log('info', 'startup', 'preparation_blocker_unavailable');
+      }
+      return 0;
+    }
+
     stage = 'secrets';
     // Only keychain mode constructs and invokes the native adapter.
     const secrets =
@@ -206,7 +224,6 @@ export async function boot(
         ...(scratch ? [scratchProvider] : []),
         ...(injected.liveProviders ?? []),
       ]);
-      const filename = join(settings.dataDirectory, 'accomplice.sqlite');
       const deps: AppDependencies = {
         settings,
         scratch,
@@ -321,7 +338,7 @@ export async function boot(
             worker,
             app.log,
           );
-          deps.views = new ViewsHttp(reader, permit, worker);
+          deps.views = new ViewsHttp(worker);
           deps.attention = new AttentionHttp(reader, permit, worker);
           deps.profile = new ProfileHttp(reader, permit, worker);
           deps.topics = new TopicsHttp(reader, permit, worker, accessSecret);

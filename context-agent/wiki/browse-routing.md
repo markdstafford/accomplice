@@ -1,0 +1,107 @@
+# Browse proof withdrawal (#98)
+
+## Read path
+
+The conversation ledger remains the authority for structural history.
+`identity/routing.ts` appends indexed structural entries, proof lookups,
+and directed place links in the operation's transaction. A coverage cursor
+advances with each complete operation. Related places are linked with a star;
+closing an edge or withdrawing a cut does not remove the historical link.
+Neither appends nor terminal publication reconstruct a component.
+
+`visibility/browse-routing.ts` pages projected rows that have explanations
+using the partial candidate index. It distinguishes a loss of access from
+a readable edit. A flat list is not enough to admit the entire row when a
+bundle loses access. Resolve that component through serving position `P`,
+load witness-only material by key, and use `visibility/replay.ts` for the
+placement/identity recurrence. Validate that the result disjointly refines
+the current readable published memberships; a reused ID is not permission
+to reuse a different cohort's fields. Historic preview hints are candidates,
+not redirects or access grants.
+
+The read-side cache retains identifiers and current-authorization dependency
+stamps, not bodies, titles, or explanations. Check dependencies on each use.
+The transport stages directory, snapshot and preview bytes under the same
+head, read revision, routing position and readiness fence; no commit scope
+survives a yield. Check coverage through the pinned publication independently
+of the private read revision. A covered suffix does not change the proof at
+that publication, and a position-only publish changes the publication fence
+without advancing the same-head input revision. Live admission does not traverse historical routes or
+invent a split. It checks the changed row by key before the broader placement
+check, so a known stale move can return recovery without scanning control joins.
+
+Pure replay has checkpoints inside fact application, partitioning, cut checks,
+graph construction, stable sorting, and identity assignment. The writer drives
+the same rules synchronously and retains native sorting. A cold reader proves
+that some tuning revisions do not change a partition by checking the adjacent
+gap interval; see [the replay decision](../decisions/browse-replay-steps.md).
+
+## Offline path
+
+Installed boot checks the certificate under the existing locks before
+credentials, worker creation or HTTP. An uncertified installation refuses
+with exit 0 and writes `browse-preparation.json` beside
+`background-service.json`. The negative record never activates a store.
+The app and service intentionally do not share a lock for reading it.
+
+The signed app's `background-service prepare-browse-routing` command checks
+the persisted hold and stopped job before dispatching the candidate's
+bundled runtime. Maintenance acquires the account and data locks, takes a
+SQLite backup and checks a separate copy, then writes route batches with a
+resumable cursor. It certifies the exact ledger and publication boundary
+before clearing the blocker. The hold remains set. Only
+`start-after-replacement` starts the helper.
+
+`background-service restore-browse-routing-backup` requires the same hold
+and verified stop. It refuses if the fence or original application tables
+differ from the verified backup, preserves the failed store, and does not
+clear the blocker. Prepare and certify again before starting the candidate.
+
+## Scale fixtures and release evidence
+
+The scale fixtures build closed synthetic stores before HTTP. They use the
+ledger append, route generation, serving projection, and view writer. They
+run full replay on a separate oracle copy and do not start intake or a replay
+worker for the probes. A settled view and authenticated health check are the
+barriers; neither performs a Browse read.
+
+| File under service `src/sources/` | Setup and probes | Local Vitest 5.1.2 discovery |
+| --- | --- | --- |
+| `browse-join-heavy-recovery.int.test.ts` | 1,500 control joins, 10,507 source messages, and 32,769 unrelated tuning revisions. Compare three cold reads to an unpadded template, then exercise three SDK recoveries and a changed authority epoch on a separate copy. | 1/4 |
+| `browse-large-closure.int.test.ts` | 34,895 structural operations across 26 places, including 12 closed joins and 12 withdrawn cuts. Four fresh processes first request directory, All, preview A, or preview B. | 4/4 |
+
+`tools/verify/parity.test.mjs` enforces the separation by discovery. The same
+local list put `sources.int.test.ts` on 2/4, `source-history-import.int.test.ts`
+on 3/4, and the unchanged `view-read-populated.int.test.ts` on 4/4. The
+required hosted headroom of at most 560 s of other work on each target shard
+is not verified. Do not infer it from this map or extend the job cap.
+
+- The in-process held-import tests in `conversation-asks.int.test.ts` still
+  exercise exact original rows, counts and previews, unchanged publication,
+  independent support, and safe live recovery. `replay-browse.test.ts`
+  exercises a real tuning boundary, a late bridge, an absent older fact,
+  and checkpoints within a single bulk placement.
+- Supplementary local checks with pinned Node and cached dependencies passed
+  the focused service and conversation tests, shard parity, and six native
+  installed-control tests. The native tests assert that a latch stops
+  supervisor commands and ends a readiness poll with the typed refusal.
+  The deterministic supervisor fixture reads the shipped plist and exercises
+  legacy and stale-certified boot. It is not real launchd evidence.
+- The two scale templates and full replay oracles completed within their setup
+  caps locally. The real HTTP tests stopped at `listen EPERM` during probe
+  boot. Separate fresh-process Fastify injection exercised the cold directory,
+  All, and both exact previews for the large slice. All four returned exact
+  200s locally (under 460 ms injected elapsed, maximum measured reader turn
+  16.5 ms CPU, rounded). The original populated fixture also completed
+  in injection mode, with a 56.7 ms maximum measured rebuild writer hold.
+  Its assertions are unchanged; its worker now routes the synthetic
+  no-op ledger entries so it exercises valid coverage. Neither run
+  establishes the full-body TCP gate or hosted writer and reader timing.
+- `pnpm verify` could not run static-unit, browser, integration, or native-mac
+  because the sandbox denied the pnpm store operation lock. Packaging is
+  CI-only on this host. The supplementary tests do not replace those groups.
+- Obtain first-attempt hosted loopback results under Common checks and the
+  existing writer, import, and shutdown limits. A failed cold large-component
+  gate goes back to review, not to a smaller seed or larger budget. No
+  installed synthetic launchd gate has run. Do not roll out or replace a live
+  installation on the basis of this build.

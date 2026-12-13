@@ -17,6 +17,7 @@ export type BackgroundStatus =
   | 'enabled'
   | 'approval-required'
   | 'maintenance-hold'
+  | 'preparation-required'
   | 'removal-pending'
   | 'removed'
   | 'setup-pending';

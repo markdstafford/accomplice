@@ -346,6 +346,21 @@ test.each(['access issue', 'disconnect', 'identity change'] as const)(
       'recovered topic obligations settle',
       () => topicStates(w).length === 0 || undefined,
     );
+    if (mode === 'identity change') {
+      const generations = w.rows<{ viewer: string; position: number }>(
+        'SELECT viewer, position FROM conversation_projection_generation ORDER BY viewer',
+      );
+      expect(generations.map(({ viewer }) => viewer)).toEqual([
+        'UOTHER',
+        groupingViewer,
+      ]);
+      expect(
+        w.rows(`
+          SELECT value->>'viewer' AS viewer, value->>'position' AS position
+          FROM browse_routing_coverage, json_each(certification, '$[2]')
+        `),
+      ).toEqual([generations[0]]);
+    }
     expect(await resumed.signals(address)).toEqual([]);
     expect(
       w.rows(

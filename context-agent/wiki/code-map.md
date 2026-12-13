@@ -716,8 +716,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   The view port prepares keyed visibility and title lookups once per database
   scope. Visibility needs a projected row and an authorized non-deleted member;
   title fallback also requires an available original and selects only its text.
-  The Browse lookup does not recheck join proofs; see the
-  [known gap tracked in #98](conversations.md#known-browse-gap-98-member-access-does-not-prove-a-join).
+  Member lookups alone do not recheck join proofs. The Browse/preview
+  reader layers the indexed closure check over them; see [#98 routing and
+  activation](browse-routing.md).
   The existing snapshot CPU cap also fails the
   [large All snapshot baseline, tracked in #99](conversations.md#accepted-browse-snapshot-limit-99).
   Origin-only checkpoint hydration does not notify model observers.
@@ -906,3 +907,32 @@ job and foreground replay reconcile generated work from that suffix. The separat
   `browser.int.test.ts` checks geometry and accessibility, including the grouped list before
   triage entry, and runs a 12-item queue through all three non-calm styles in Chromium.
   The fake service also runs in the Mac unit suite.
+
+## Browse join-proof withdrawal and offline activation
+
+- `packages/conversations/src/identity/routing.ts` owns route format, append,
+  coverage and certification; migration 0035 adds its place, lifetime and
+  proof-key indexes and the projected join-candidate index.
+  With a Slack binding, certification checks that viewer's generation by key.
+  A previous viewer's retained generation must not block publication and
+  strand topic scans after an identity transition.
+- `packages/conversations/src/visibility/browse-routing.ts` finds withdrawn
+  proof, closes the component at committed publication, and validates cached
+  cohort IDs. `visibility/replay.ts` applies the shared serving rules to that
+  slice in bounded steps; `units/steps.ts` provides stable stepped sorts and
+  the synchronous driver used by the writer. `apps/service/src/live/transport.ts`
+  uses one admission fence for directory, snapshot and exact preview.
+- `apps/service/src/browse-preparation.ts` owns the boot refusal, backup,
+  resumable offline batches, certification and guarded restore. The bundled
+  `prepare-browse-routing.ts` entry point is separate from service startup.
+  Native installed control checks the hold and stopped job before dispatch;
+  `connection/intent.rs` reads the private status record without taking that
+  control lock. The existing offline Background Service surface gives
+  ordered commands. See [current verification limits](browse-routing.md).
+- `apps/service/src/sources/browse-scale-{seed,process,probe}.test-support.mjs`
+  builds offline templates and separate full replay oracles, then launches
+  fresh authenticated HTTP probes. The two integration files keep the cold
+  join-heavy/recovery and large-closure cases separate. `tools/verify/parity.test.mjs`
+  checks their shard ownership. `browse-preparation.test.ts` models the shipped
+  supervisor exit/load policy; native `installed.rs` tests the refusal path
+  without starting a launch agent.

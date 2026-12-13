@@ -12,10 +12,12 @@ import {
 import {
   compatibleParts,
   cutPart,
+  cuts,
   retainCuts,
   structuralParts,
 } from '../units/boundaries.js';
 import { compareSource, grouped } from '../units/partition.js';
+import { complete } from '../units/steps.js';
 import { Components, continueIdentities } from './components.js';
 import { admitProof, InvalidConversationOperation } from './proof.js';
 import {
@@ -210,26 +212,55 @@ export function connectEdge(
   ids: string[],
   part: (id: string) => string | null,
 ) {
-  const set = new Set(ids);
-  const left = edge.left.find((id) => set.has(id)),
-    right = edge.right.find((id) => set.has(id));
+  return complete(connectEdgeSteps(graph, edge, new Set(ids), part, false));
+}
+
+export function* connectEdgeSteps(
+  graph: Components,
+  edge: Edge,
+  visible: Pick<ReadonlySet<string>, 'has' | 'keys'>,
+  part: (id: string) => string | null,
+  paced: boolean,
+): Generator<void, string | undefined> {
+  function* endpoint(members: string[]) {
+    for (const [i, id] of members.entries()) {
+      if (visible.has(id)) return id;
+      if (paced && (i & 127) === 127) yield;
+    }
+    return undefined;
+  }
+  const left = yield* endpoint(edge.left);
+  const right = yield* endpoint(edge.right);
   if (!left || !right) return;
-  const a = graph.root(left),
-    b = graph.root(right);
+  const a = paced ? yield* graph.rootSteps(left) : graph.root(left);
+  const b = paced ? yield* graph.rootSteps(right) : graph.root(right);
   // The explicit formation API can deliberately join across a trusted cut.
   // Only model fences apply during edge replay; structural placement still
   // honors all cuts, and new automatic joins are checked separately.
-  const fences = (id: string) =>
-    retainCuts(part(id), (cut) => cut.includes(':'));
-  if (
-    a !== b &&
-    !compatibleParts(
-      ids.filter((id) => graph.root(id) === a).map(fences),
-      ids.filter((id) => graph.root(id) === b).map(fences),
-    )
-  )
-    return;
-  graph.join(left, right);
+  if (a !== b) {
+    const fences = new Map<string, number>();
+    const rightFences: [string, number][] = [];
+    let work = 0;
+    for (const id of visible.keys()) {
+      const root = paced ? yield* graph.rootSteps(id) : graph.root(id);
+      if (root === a || root === b) {
+        for (const [key, side] of cuts(part(id))) {
+          if (key.includes(':')) {
+            if (root === a) fences.set(key, side);
+            else rightFences.push([key, side]);
+          }
+          if (paced && (++work & 127) === 0) yield;
+        }
+      }
+      if (paced && (++work & 127) === 0) yield;
+    }
+    for (const [key, side] of rightFences) {
+      if (fences.has(key) && fences.get(key) !== side) return;
+      if (paced && (++work & 127) === 0) yield;
+    }
+  }
+  if (paced) yield* graph.joinSteps(left, right);
+  else graph.join(left, right);
   return left;
 }
 

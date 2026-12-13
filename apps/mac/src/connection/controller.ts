@@ -23,6 +23,7 @@ type Phase =
   | 'unavailable'
   | 'approval-required'
   | 'maintenance-hold'
+  | 'preparation-required'
   | 'removal-pending'
   | 'removed'
   | 'setup-pending';
@@ -64,12 +65,14 @@ const blocked = (
   Phase,
   | 'approval-required'
   | 'maintenance-hold'
+  | 'preparation-required'
   | 'removal-pending'
   | 'removed'
   | 'setup-pending'
 > =>
   status === 'approval-required' ||
   status === 'maintenance-hold' ||
+  status === 'preparation-required' ||
   status === 'removal-pending' ||
   status === 'removed' ||
   status === 'setup-pending';
@@ -305,7 +308,11 @@ export class ConnectionController {
   }
 
   #fail(error: unknown) {
-    if (error === 'background-service-off' || error === 'approval-required') {
+    if (
+      error === 'background-service-off' ||
+      error === 'approval-required' ||
+      error === 'preparation-required'
+    ) {
       void this.#readBackground();
     } else if (error === 'not-installed') {
       this.log({ code: 'agent-absent' });
@@ -521,7 +528,11 @@ export class ConnectionController {
         return this.native.startService();
       });
     } catch (error) {
-      if (error !== 'approval-required' && error !== 'background-service-off')
+      if (
+        error !== 'approval-required' &&
+        error !== 'background-service-off' &&
+        error !== 'preparation-required'
+      )
         throw error;
       if ((await this.#readBackground()) && this.#current(attempt)) throw error;
     }

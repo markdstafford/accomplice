@@ -21,6 +21,8 @@ pub enum NativeError {
     InvalidAccount,
     InvalidBackgroundIntent,
     InvalidMaintenanceCommand,
+    PreparationRequired,
+    PreparationFailed,
     NotMainWindow,
     ReadinessDeadline,
     RegistrationFailed,
@@ -83,8 +85,14 @@ pub async fn connection_info(
     let base_url = connection.origin()?.to_owned();
     let installed = connection.installed;
     spawn_blocking(move || {
-        if installed && intent::Account::current()?.read()? != intent::Intent::Enabled {
-            return Err(NativeError::BackgroundServiceOff);
+        if installed {
+            let account = intent::Account::current()?;
+            if account.read()? != intent::Intent::Enabled {
+                return Err(NativeError::BackgroundServiceOff);
+            }
+            if account.preparation_required()? {
+                return Err(NativeError::PreparationRequired);
+            }
         }
         Ok(ConnectionInfo {
             base_url,

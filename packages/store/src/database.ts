@@ -314,8 +314,10 @@ export class ApplicationDatabase {
     }
   }
 
-  assertCurrentSchema(): void {
-    const expected = readMigrationFiles({ migrationsFolder }).at(-1);
+  assertCurrentSchema(previous = false): void {
+    const expected = readMigrationFiles({ migrationsFolder }).at(
+      previous ? -2 : -1,
+    );
     const installed = this.readCommitted((db) =>
       db.get<{ hash: string; createdAt: number }>(
         sql`SELECT hash, created_at AS createdAt FROM __drizzle_migrations ORDER BY created_at DESC LIMIT 1`,
@@ -347,6 +349,22 @@ export class ApplicationDatabase {
           VALUES (${migration.hash}, ${migration.folderMillis})`);
       }
     });
+  }
+
+  /** Consistent copy including committed WAL content. Offline maintenance only. */
+  async backup(
+    filename: string,
+    progress?: (remaining: number, total: number) => number,
+  ) {
+    if (this.#closed || this.#scope || this.#reading)
+      throw new Error('Database busy');
+    await this.#sqlite.backup(
+      filename,
+      progress && {
+        progress: ({ remainingPages, totalPages }) =>
+          progress(remainingPages, totalPages),
+      },
+    );
   }
 
   /** Writer startup only. An explicit trusted path is reserved for native fixtures. */

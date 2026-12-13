@@ -72,17 +72,19 @@ import {
   type RowState,
 } from './storage.js';
 
-const slot = 'asks';
-const flag = 'asksChecking';
+import {
+  askCheckingSlot,
+  askSlot,
+  askSnapshot as snapshotSchema,
+} from './view-read.js';
+
+const slot = askSlot.name;
+const flag = askCheckingSlot.name;
 const pending: ConversationAsks = {
   state: 'pending',
   stale: false,
   checking: false,
 };
-const snapshotSchema = z.strictObject({
-  ids: z.array(z.uuid()).min(1),
-  headlineAskId: z.uuid(),
-});
 const generate = 'attention.asks.generate';
 const check = 'attention.asks.check';
 const seed = 'attention.asks.seed';
@@ -161,24 +163,8 @@ export class Attention {
     private readonly options: AttentionOptions,
   ) {
     this.#now = options.now ?? Date.now;
-    const common = {
-      itemKind: 'conversation',
-      scope: 'personal',
-      viewOperations: false,
-    } as const;
-    properties.defineProperty({
-      ...common,
-      name: slot,
-      kind: 'structured',
-      origin: 'model',
-      schema: snapshotSchema,
-    });
-    properties.defineProperty({
-      ...common,
-      name: flag,
-      kind: 'flag',
-      origin: 'rule',
-    });
+    properties.defineProperty(askSlot);
+    properties.defineProperty(askCheckingSlot);
     this.#model = properties.registerAsksProjection((material) =>
       material.startsWith(profileClock('')),
     );

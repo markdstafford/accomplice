@@ -19,6 +19,7 @@ use super::NativeError;
 
 const RECORD: &str = "background-service.json";
 const LIMIT: u64 = 512;
+const PREPARATION: &str = "browse-preparation.json";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -49,6 +50,18 @@ impl Account {
             uid: unsafe { libc::geteuid() },
             directory,
         }
+    }
+
+    #[cfg(test)]
+    pub fn latch_preparation_for_test(&self) {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(self.directory.join(PREPARATION))
+            .unwrap()
+            .write_all(br#"{"version":1,"code":"preparation_required"}"#)
+            .unwrap();
     }
 
     pub fn current() -> Result<Self, NativeError> {
@@ -106,6 +119,41 @@ impl Account {
         decode(&contents)
     }
 
+    pub fn preparation_required(&self) -> Result<bool, NativeError> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Preparation {
+            version: u32,
+            code: String,
+        }
+        if !self.check_directory()? {
+            return Ok(false);
+        }
+        let file = match OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(self.directory.join(PREPARATION))
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(false),
+            Err(_) => return Err(NativeError::InvalidBackgroundIntent),
+        };
+        self.check_file(&file)?;
+        let mut bytes = Vec::new();
+        file.take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| NativeError::InvalidBackgroundIntent)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(NativeError::InvalidBackgroundIntent);
+        }
+        let record: Preparation =
+            serde_json::from_slice(&bytes).map_err(|_| NativeError::InvalidBackgroundIntent)?;
+        if record.version != 1 || record.code != "preparation_required" {
+            return Err(NativeError::InvalidBackgroundIntent);
+        }
+        Ok(true)
+    }
+
     pub fn lock(&self) -> Result<Control<'_>, NativeError> {
         // Do not chmod an existing directory or repair an invalid record.
         if !self.check_directory()? {
@@ -155,6 +203,19 @@ pub struct Control<'a> {
 impl Control<'_> {
     pub fn read(&self) -> Result<Intent, NativeError> {
         self.account.read()
+    }
+
+    /// The offline CLI replaces itself with the bundled runtime so a
+    /// signal sent to its PID reaches SQLite maintenance directly. Keep
+    /// native control serialized until that process exits.
+    pub fn inherit_for_exec(&self) -> Result<(), NativeError> {
+        let fd = self._guard.as_raw_fd();
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags & !libc::FD_CLOEXEC) } == -1
+        {
+            return Err(NativeError::BackgroundStateUnavailable);
+        }
+        Ok(())
     }
 
     pub fn write(&self, intent: Intent) -> Result<(), NativeError> {

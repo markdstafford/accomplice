@@ -20,6 +20,7 @@ import type {
   ProofMaterial,
 } from '../visibility/facts.js';
 import type { Assignment, PartIdentity } from './components.js';
+import { routeOperation } from './routing.js';
 import { grouped } from '../units/partition.js';
 
 const event = {
@@ -86,6 +87,7 @@ export function recordOperation(
     })
     .returning()
     .get();
+  routeOperation(tx, operation);
   return operation;
 }
 

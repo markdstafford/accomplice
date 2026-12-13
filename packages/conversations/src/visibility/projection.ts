@@ -6,6 +6,7 @@ import {
   conversationProjectedMembers,
   conversationProjectedRows,
 } from '../schema/conversations.js';
+import { browseCoverage, certifyBrowseRouting } from '../identity/routing.js';
 import { grouped, partition, placeKey } from '../units/partition.js';
 import type { Facts, Retirement, Row } from './replay.js';
 
@@ -299,6 +300,7 @@ export function writeGeneration(
       set: generation,
     })
     .run();
+  if (browseCoverage(db)?.certification) certifyBrowseRouting(tx);
 }
 
 /** Compare keys and encode row/member/retirement writes before admission. */

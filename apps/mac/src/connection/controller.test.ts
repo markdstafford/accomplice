@@ -514,6 +514,7 @@ test('a caught-up without a healthy service is still withheld until health recov
 
 test.each([
   'maintenance-hold',
+  'preparation-required',
   'approval-required',
   'removal-pending',
   'removed',

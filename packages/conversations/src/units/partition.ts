@@ -1,5 +1,6 @@
 import { compareTime } from '@accomplice/sources';
 import type { Gaps } from '../tuning.js';
+import { complete, sortSteps } from './steps.js';
 
 export type PlaceKind = 'channel' | 'private-channel' | 'dm' | 'group-dm';
 export type UnitKind = 'thread' | 'run' | 'segment' | 'provisional';
@@ -45,28 +46,43 @@ export function partition<T extends Structure>(
   messages: readonly T[],
   tuning: Neighborhood,
 ): Unit<T>[] {
-  const sorted = [...messages].sort(compareSource);
-  if (!tuning.kind)
-    return sorted.map((m) => ({
-      kind: 'provisional',
-      key: m.identifier,
-      members: [m],
-    }));
-  const dm = tuning.kind === 'dm' || tuning.kind === 'group-dm';
-  const roots = new Set(
-    dm
-      ? []
-      : sorted.flatMap((m) =>
-          m.parentId && m.parentId !== m.identifier ? [m.parentId] : [],
-        ),
-  );
-  const threads = new Map<string, Unit<T>>();
+  return complete(partitionSteps(messages, tuning, false));
+}
+
+export function* partitionSteps<T extends Structure>(
+  messages: readonly T[],
+  tuning: Neighborhood,
+  paced: boolean,
+  observeGap?: (distance: bigint, threshold: bigint) => void,
+): Generator<void, Unit<T>[]> {
+  const input: T[] = [];
+  for (const message of messages) {
+    input.push(message);
+    if (paced && (input.length & 127) === 0) yield;
+  }
+  const sorted = yield* sortSteps(input, compareSource, paced);
   const units: Unit<T>[] = [];
+  if (!tuning.kind) {
+    for (const m of sorted) {
+      units.push({ kind: 'provisional', key: m.identifier, members: [m] });
+      if (paced && (units.length & 127) === 0) yield;
+    }
+    return units;
+  }
+  const dm = tuning.kind === 'dm' || tuning.kind === 'group-dm';
+  const roots = new Set<string>();
+  if (!dm)
+    for (const [i, m] of sorted.entries()) {
+      if (m.parentId && m.parentId !== m.identifier) roots.add(m.parentId);
+      if (paced && (i & 127) === 127) yield;
+    }
+  const threads = new Map<string, Unit<T>>();
   const gap =
     BigInt(dm ? tuning.dmSegmentGapMs : tuning.runGapMs) * 1_000_000_000n;
-  let prior: T | undefined;
+  let priorTime: bigint | undefined;
   let run: Unit<T> | undefined;
-  for (const message of sorted) {
+  for (const [i, message] of sorted.entries()) {
+    if (paced && (i & 127) === 127) yield;
     const root = roots.has(message.identifier)
       ? message.identifier
       : message.parentId;
@@ -79,11 +95,10 @@ export function partition<T extends Structure>(
       }
       thread.members.push(message);
     } else {
-      if (
-        !prior ||
-        !run ||
-        ticks(message.timestamp) - ticks(prior.timestamp) > gap
-      ) {
+      const time = ticks(message.timestamp);
+      const distance = priorTime === undefined ? undefined : time - priorTime;
+      if (distance !== undefined) observeGap?.(distance, gap);
+      if (!run || distance === undefined || distance > gap) {
         run = {
           kind: dm ? 'segment' : 'run',
           key: message.identifier,
@@ -92,7 +107,7 @@ export function partition<T extends Structure>(
         units.push(run);
       }
       run.members.push(message);
-      prior = message;
+      priorTime = time;
     }
   }
   return units;

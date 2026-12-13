@@ -608,9 +608,14 @@ test.each(['snapshot', 'directory'] as const)(
   },
 );
 
-test.each(['head', 'revision'])(
-  'a changed %s after encoding discards the old response under the final fence',
-  async (changed) => {
+test.each([
+  ['head', 'snapshot'],
+  ['revision', 'snapshot'],
+  ['head', 'preview'],
+  ['revision', 'preview'],
+])(
+  'a changed %s after encoding discards the old %s under the final fence',
+  async (changed, route) => {
     writer.transaction(({ db }) =>
       db.run(
         sql`INSERT INTO config_records VALUES ('ui', 'timeZone', '"UTC"', 1, 0)`,
@@ -655,7 +660,9 @@ test.each(['head', 'revision'])(
       },
     );
     const socket = new SocketResponse();
-    await transport.snapshot('scratch', socket.reply());
+    if (route === 'preview')
+      await transport.preview('scratch', 'one', socket.reply());
+    else await transport.snapshot('scratch', socket.reply());
     expect(renders).toBe(2);
     const { marker, revision } = JSON.parse(String(socket.bytes[0]));
     expect(decodeMarker(marker)?.position).toBe(writer.read(readLogHead).head);

@@ -114,6 +114,13 @@ db.transaction(({ db }) => {
 });
 jobs.start();
 
+// The no-op ledger events deliberately leave the public log head unchanged.
+// Route them in their transaction so the fixture still proves coverage at P.
+const route = workerData.baseline
+  ? undefined
+  : (
+      await import('../../../../packages/conversations/dist/identity/routing.js')
+    ).routeOperation;
 const access = JSON.stringify({
   access: [
     {
@@ -135,9 +142,12 @@ function trigger() {
     // prefix and give the stepped implementation real rebuild work.
     for (let i = 0; i < 3; i++) {
       const n = ++serial;
-      tx.db
-        .run(sql`INSERT INTO conversation_history (id, time, log_position, kind, reason, affected, support, delta)
-        VALUES (${'fixture-noop-' + n}, ${Date.now()}, ${-n}, 'visibility', 'fixture no-op access', '[]', '[]', ${access})`);
+      const operation = tx.db.get(sql`
+        INSERT INTO conversation_history (id, time, log_position, kind, reason, affected, support, delta)
+        VALUES (${'fixture-noop-' + n}, ${Date.now()}, ${-n}, 'visibility', 'fixture no-op access', '[]', '[]', ${access})
+        RETURNING sequence, id, kind
+      `);
+      route?.(tx, { ...operation, delta: JSON.parse(access) });
     }
     jobs.enqueue(tx, {
       type: 'conversations.refresh',

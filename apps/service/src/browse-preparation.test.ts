@@ -34,7 +34,7 @@ afterEach(() => {
     rmSync(root, { recursive: true, force: true });
 });
 
-function legacyStore() {
+function legacyStore(migration = 34) {
   const home = mkdtempSync(join(tmpdir(), 'browse-preparation-'));
   roots.push(home);
   const account = canonicalDirectory(home);
@@ -50,12 +50,15 @@ function legacyStore() {
   );
   const journalPath = join(migrations, 'meta/_journal.json');
   const journal = JSON.parse(readFileSync(journalPath, 'utf8'));
-  journal.entries = journal.entries.slice(0, 35);
+  journal.entries = journal.entries.slice(0, migration + 1);
   writeFileSync(journalPath, JSON.stringify(journal));
   const db = new ApplicationDatabase(path);
   db.migrate(migrations);
   chmodSync(path, 0o600);
-  db.transaction((tx) =>
+  db.transaction((tx) => {
+    tx.db.run(
+      sql`INSERT INTO lifecycle_rows (address, topology) VALUES ('row', 1)`,
+    );
     tx.db.run(sql`
     INSERT INTO conversation_history (id, time, log_position, kind, reason, affected, support, delta)
     VALUES ('access', 0, 1, 'visibility', 'place-access', '[]', '[]',
@@ -66,8 +69,8 @@ function legacyStore() {
           visible: true,
         })),
       })})
-  `),
-  );
+  `);
+  });
   const authority = db.readCommitted(readViewReadFence);
   db.close();
   const hold = () =>
@@ -237,6 +240,38 @@ test('maintenance refuses without a hold or lock and certifies without starting 
   expect(installedBrowseAllowed(account, path)).toBe(false);
 });
 
+test('preparation and restore accept a store from the Browse routing migration', async () => {
+  const { home, account, path, hold } = legacyStore(35);
+  hold();
+  expect(installedBrowseAllowed(account, path)).toBe(false);
+  await prepareBrowseRouting({ accountHome: home });
+  expect(installedBrowseAllowed(account, path)).toBe(true);
+  await restoreBrowseRoutingBackup({ accountHome: home });
+  expect(installedBrowseAllowed(account, path)).toBe(false);
+});
+
+test('maintenance refuses an unrecognized migration hash before backing up', async () => {
+  const { home, account, path, hold } = legacyStore(35);
+  hold();
+  const db = new ApplicationDatabase(path);
+  try {
+    db.transaction(({ db: tx }) =>
+      tx.run(sql`
+        UPDATE __drizzle_migrations SET hash = 'unknown'
+        WHERE created_at = (SELECT max(created_at) FROM __drizzle_migrations)
+      `),
+    );
+  } finally {
+    db.close();
+  }
+  await expect(prepareBrowseRouting({ accountHome: home })).rejects.toThrow(
+    'Incompatible installation schema',
+  );
+  expect(() => statSync(join(account, 'browse-routing-preparation'))).toThrow(
+    /ENOENT/,
+  );
+});
+
 test('interruption preserves a verified backup and preparation resumes under the held locks', async () => {
   const { home, account, path, hold } = legacyStore();
   hold();
@@ -279,6 +314,34 @@ test('restore preserves the failed store, keeps the hold and refuses diverged au
       UPDATE view_read_fence SET revision = revision + 1 WHERE id = 1
     `),
     );
+  } finally {
+    db.close();
+  }
+  await expect(
+    restoreBrowseRoutingBackup({ accountHome: home }),
+  ).rejects.toThrow('authority_changed');
+});
+
+test('restore refuses to discard an evidence gate written after migration', async () => {
+  const { home, path, hold, authority } = legacyStore();
+  hold();
+  await prepareBrowseRouting({ accountHome: home });
+  const db = new ApplicationDatabase(path);
+  try {
+    expect(
+      db.readCommitted((scope) =>
+        scope.get(
+          sql`SELECT evidence_gate FROM lifecycle_rows WHERE address = 'row'`,
+        ),
+      ),
+    ).toEqual({ evidence_gate: null });
+    db.transaction(({ db: tx }) =>
+      tx.run(sql`
+        UPDATE lifecycle_rows SET evidence_gate = '{"phase":"released"}'
+        WHERE address = 'row'
+      `),
+    );
+    expect(db.readCommitted(readViewReadFence)).toEqual(authority);
   } finally {
     db.close();
   }

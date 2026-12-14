@@ -126,6 +126,10 @@ both kind and property name in the canonical key. Never share a key across types
 attempt reads its immutable `ctx.job.lastTriggerSeq`; enqueueing a successor never changes
 that claim's sequence. Use it as a domain guard rather than as a clock.
 
+Use `hasObligation` with an exact key to observe pending, running, or parked work.
+A cursor producer can also narrow that lookup to matching payloads. First evidence
+uses it only for its short-properties key and the single generated seed cursor.
+
 ## Runtime waits and wake retention
 
 - `ai.endpoint.probe` waits for the persisted endpoint deadline. Binding retirement
@@ -171,7 +175,8 @@ Registration parity alone is not execution coverage for the import matrix.
 | `conversations.generated-seed` | Configured route, import and projection readiness; setup, history/seed readiness or continuation. |
 | `conversations.conversation-properties` | Model and property inputs; recipe material change or matching readiness. |
 | `conversations.conversation-summary` | Model and summary inputs; recipe material change or matching readiness. |
-| `lifecycle.evidence` | Model and outcome inputs; evidence/activity change or matching readiness. |
+| `lifecycle.evidence` | Current recipe and model; evidence/activity change, changed outcome text, or the scoped first-evidence readiness wake. |
+| `lifecycle.first-evidence-deadline` | Current row and source-open dependency window; clock plus source-barrier wake. Wakes the row evidence key, never dispatches itself. |
 | `lifecycle.inactivity` | Current row and deadline; activity replaces deadline and clock fires it. |
 | `lifecycle.seed` | Current projection and admitted rows; recovery/setup/history/seed or continuation. |
 | `lifecycle.original` | Slack read readiness and retry deadline; session readiness, changed missing-original work or clock. |

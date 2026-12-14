@@ -24,8 +24,15 @@ import { sql } from 'drizzle-orm';
 import { expect, test } from 'vitest';
 import {
   installGroupingRoute,
+  pairAnswer,
+  type GeneratedTurn,
+  type OutcomeTurn,
   type PolicyTurn,
 } from '../grouping.test-support.js';
+import {
+  outcomeWalkthrough,
+  groupingViewer,
+} from './source-outcome.test-support.js';
 import { waitFor } from '../wait-for.test-support.js';
 
 function generatedDone(filename: string) {
@@ -585,3 +592,312 @@ test.each([false, true])(
   },
   45_000,
 );
+
+const modelKeyPrefixes = [
+  'conversations.conversation-summary:',
+  'conversations.conversation-properties:',
+  'lifecycle.evidence:',
+];
+const unsettled = {
+  verdict: 'unsettled',
+  witnesses: [],
+  reason: 'No confirmation',
+};
+function recipeCounts(
+  generated: readonly GeneratedTurn[],
+  evidence: readonly OutcomeTurn[],
+) {
+  return [
+    generated.filter(({ task }) => task === 'conversation-summary').length,
+    generated.filter(({ task }) => task === 'conversation-properties').length,
+    evidence.length,
+  ];
+}
+const generatedAnswer = ({ task }: GeneratedTurn) =>
+  task === 'conversation-summary'
+    ? { summary: 'Work continues.' }
+    : {
+        title: 'Fixture',
+        state: 'Open',
+        outcome: 'Get a sign-off',
+        mover: [],
+        progress: null,
+      };
+type Walkthrough = Awaited<ReturnType<typeof outcomeWalkthrough>>;
+const rowClock = (w: Walkthrough, address: string) =>
+  w.rows<{ current_version: number }>(
+    'SELECT current_version FROM material_state WHERE material_ref=?',
+    'conversation-row:r-' + address,
+  )[0]!.current_version;
+const recipeCommits = (w: Walkthrough, address: string) =>
+  modelKeyPrefixes.map(
+    (prefix) =>
+      w.rows(
+        "SELECT a.id FROM job_attempts a JOIN jobs j ON a.job_id=j.id WHERE j.key=? AND a.outcome='committed-current'",
+        prefix + address,
+      ).length,
+  );
+
+async function settleRecipes(
+  w: Walkthrough,
+  address: string,
+  previous: readonly number[],
+) {
+  await w.advanceWork(61_100);
+  await w.wait(
+    'all three recipe obligations reached guarded publication',
+    () =>
+      recipeCommits(w, address).every((count, i) => count > previous[i]!) ||
+      undefined,
+  );
+}
+
+test('unused place metadata and omitted directory resolution are independent zero-call refreshes', async () => {
+  const generated: GeneratedTurn[] = [];
+  const evidence: OutcomeTurn[] = [];
+  const w = await outcomeWalkthrough(
+    (turn) =>
+      turn.kind === 'pair'
+        ? pairAnswer(turn, 'neither')
+        : {
+            segments: [
+              {
+                messageIds: turn.messages.map(({ id }) => id),
+                outcome: 'Work continues',
+              },
+            ],
+          },
+    undefined,
+    (turn) => {
+      evidence.push(turn);
+      return unsettled;
+    },
+    groupingViewer,
+    undefined,
+    [],
+    undefined,
+    undefined,
+    undefined,
+    (turn) => {
+      generated.push(turn);
+      return generatedAnswer(turn);
+    },
+  );
+  await w.places([['CLONG', 'channel']]);
+  const omitted = 55;
+  const late = 'ULATE';
+  const selected = 'USELECTED';
+  const authors = Array.from({ length: 90 }, (_, i) =>
+    i === omitted ? late : i === 0 || i === 89 ? selected : 'UA' + i,
+  );
+  await w.send({
+    accounts: authors
+      .filter((id) => id !== late && id !== selected)
+      .map((id) => w.account(id)),
+  });
+  // Account projection is a deferred writer job. Settle the existing directory
+  // before the first message so that it cannot move the recipe debounce.
+  await w.wait(
+    'the existing directory is projected',
+    () =>
+      w.rows('SELECT view_id FROM participant_view_accounts').length ===
+        authors.length - 3 || undefined,
+  );
+  const message = (i: number, parent?: ReturnType<typeof w.post>) =>
+    w.post(
+      'CLONG',
+      i * 500,
+      'Synthetic update ' + i + ': ' + 'x'.repeat(1400),
+      { author: authors[i]!, ...(parent ? { parent } : {}) },
+    );
+  const root = message(0);
+  const members = await w.send({
+    messages: [root, ...authors.slice(1).map((_, i) => message(i + 1, root))],
+  });
+  const address = await w.address(members[0]!);
+  await w.said(address, members);
+  await w.idle();
+  await settleRecipes(w, address, [0, 0, 0]);
+  expect(recipeCounts(generated, evidence)).toEqual([1, 1, 1]);
+  const participantIds = async () => {
+    const result = await w.detail(address);
+    if (result.kind !== 'row') throw new Error('Missing readable row');
+    const { participants } = result.row.properties;
+    return participants.state === 'set'
+      ? participants.value.map(({ itemId }) => itemId)
+      : [];
+  };
+  const beforeAuthor = await participantIds();
+  for (const turn of generated) {
+    expect(turn.messages).toContainEqual({ omitted: true });
+    expect(
+      turn.messages.some(
+        (entry) => 'id' in entry && entry.id === members[omitted],
+      ),
+    ).toBe(false);
+    // The producer packs place and participant metadata in a shared 1900 byte prefix.
+    const bytes = [...turn.places, ...turn.participants].reduce(
+      (sum, item) => sum + Buffer.byteLength(JSON.stringify(item)) + 1,
+      0,
+    );
+    expect(bytes).toBeGreaterThan(1840);
+    expect(turn.participants.every(({ id }) => beforeAuthor.includes(id))).toBe(
+      true,
+    );
+  }
+  expect(evidence[0]!.entries.some(({ id }) => id === members[omitted])).toBe(
+    false,
+  );
+
+  let row = rowClock(w, address);
+  let previous = recipeCommits(w, address);
+  await w.send({
+    places: [
+      {
+        ...w.identity('CLONG'),
+        name: 'Renamed',
+        type: 'channel',
+        link: null,
+        sourceVersion: { kind: 'snapshot', sequence: 2 },
+      },
+    ],
+  });
+  expect(rowClock(w, address)).toBeGreaterThan(row);
+  await settleRecipes(w, address, previous);
+  expect(recipeCounts(generated, evidence)).toEqual([1, 1, 1]);
+
+  row = rowClock(w, address);
+  previous = recipeCommits(w, address);
+  await w.send({ accounts: [w.account(late)] });
+  await w.wait(
+    'the omitted author projection notified generated work',
+    () => rowClock(w, address) > row || undefined,
+  );
+  await w.idle();
+  const resolved = (await participantIds()).filter(
+    (id) => !beforeAuthor.includes(id),
+  );
+  expect(resolved).toHaveLength(1);
+  expect(
+    generated.every((turn) =>
+      turn.participants.every(({ id }) => id !== resolved[0]),
+    ),
+  ).toBe(true);
+  await w.said(address, members);
+  await settleRecipes(w, address, previous);
+  expect(recipeCounts(generated, evidence)).toEqual([1, 1, 1]);
+
+  // The first message admits this new author to generated metadata. The
+  // author's last message is also selected by evidence.
+  previous = recipeCommits(w, address);
+  row = rowClock(w, address);
+  await w.send({ accounts: [w.account(selected)] });
+  await w.wait(
+    'the selected author projection notified generated work',
+    () => rowClock(w, address) > row || undefined,
+  );
+  await w.idle();
+  await settleRecipes(w, address, previous);
+  expect(recipeCounts(generated, evidence)).toEqual([2, 2, 2]);
+  expect(
+    generated
+      .slice(-2)
+      .every((turn) =>
+        turn.messages.some(
+          (entry) => 'id' in entry && entry.id === members[0] && !!entry.author,
+        ),
+      ),
+  ).toBe(true);
+  expect(
+    evidence.at(-1)!.entries.find(({ id }) => id === members.at(-1))?.actor,
+  ).toBeTruthy();
+
+  previous = recipeCommits(w, address);
+  const last = message(authors.length - 1, root);
+  await w.send({
+    messages: [w.edit(last, w.post('CLONG', 44_500, 'Edited final reply'))],
+  });
+  await settleRecipes(w, address, previous);
+  expect(recipeCounts(generated, evidence)).toEqual([3, 3, 3]);
+
+  const response = await w.client.getConversation({
+    params: { address },
+    query: { properties: 'generated' },
+  });
+  expect(response.kind).toBe('row');
+  expect(JSON.stringify(response)).not.toMatch(
+    /inputFingerprint|witnessSelector/,
+  );
+}, 60_000);
+
+test('a grouping judgment can commit another proof for the same members without a model refresh', async () => {
+  const release = Promise.withResolvers<void>();
+  let held = false;
+  const generated: GeneratedTurn[] = [];
+  const evidence: OutcomeTurn[] = [];
+  const w = await outcomeWalkthrough(
+    async (turn) => {
+      if (turn.kind !== 'pair')
+        return {
+          segments: [
+            {
+              messageIds: turn.messages.map(({ id }) => id),
+              outcome: 'Same work',
+            },
+          ],
+        };
+      held = true;
+      await release.promise;
+      return pairAnswer(turn);
+    },
+    undefined,
+    (turn) => {
+      evidence.push(turn);
+      return unsettled;
+    },
+    groupingViewer,
+    undefined,
+    [],
+    undefined,
+    undefined,
+    undefined,
+    (turn) => {
+      generated.push(turn);
+      return generatedAnswer(turn);
+    },
+  );
+  try {
+    await w.places([
+      ['CLEFT', 'channel'],
+      ['CRIGHT', 'channel'],
+    ]);
+    const root = w.post('CLEFT', 0, 'Request review');
+    const reply = w.post('CRIGHT', 1000, 'Ready for sign-off', {
+      cites: [root],
+    });
+    const [left, right] = await w.send({ messages: [root, reply] });
+    await w.wait('grouping pair dispatched and held', () => held || undefined);
+    await w.merge(left!, right!);
+    const address = await w.address(left!);
+    await w.said(address, [left!, right!]);
+    await settleRecipes(w, address, [0, 0, 0]);
+    const baseline = recipeCounts(generated, evidence);
+    const clock = rowClock(w, address);
+    const previous = recipeCommits(w, address);
+    release.resolve();
+    await w.wait(
+      'same-members grouping proof was committed',
+      () =>
+        (w.rows(
+          "SELECT id FROM conversation_grouping_judgments WHERE kind='pair'",
+        ).length > 0 &&
+          rowClock(w, address) > clock) ||
+        undefined,
+    );
+    await w.said(address, [left!, right!]);
+    await settleRecipes(w, address, previous);
+    expect(recipeCounts(generated, evidence)).toEqual(baseline);
+  } finally {
+    release.resolve();
+  }
+}, 60_000);

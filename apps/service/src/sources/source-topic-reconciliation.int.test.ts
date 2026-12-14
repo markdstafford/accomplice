@@ -3,6 +3,7 @@ import { type TopicTurn } from '../grouping.test-support.js';
 import {
   groupingSource,
   groupingViewer,
+  outcomeWalkthrough,
 } from './source-outcome.test-support.js';
 import {
   topicWalkthrough,
@@ -10,6 +11,7 @@ import {
   topicMemberChanges,
   topicDetailFor,
   topicStates,
+  noAutomaticJoin,
 } from './source-topics.test-support.js';
 
 test('ordinary source edits and unchanged topic scans do not enqueue row work or call the judge again', async () => {
@@ -269,9 +271,22 @@ test('removing a historical Docs mapping withdraws only Docs across REST, signal
 test.each(['access issue', 'disconnect', 'identity change'] as const)(
   'a source %s withdraws settled topic evidence and restart cannot restore it',
   async (mode) => {
-    const w = await topicWalkthrough((turn) =>
-      judgeTopics(turn, () => true, 'Withdrawable source reason'),
-    );
+    const judge = (turn: TopicTurn) =>
+      judgeTopics(turn, () => true, 'Withdrawable source reason');
+    const w =
+      mode === 'identity change'
+        ? await topicWalkthrough(judge)
+        : await outcomeWalkthrough(
+            noAutomaticJoin,
+            undefined,
+            () => ({
+              verdict: 'unsettled',
+              witnesses: [],
+              reason: 'No confirmation',
+            }),
+            groupingViewer,
+            judge,
+          );
     await w.places([['GLOSS', 'private-channel']]);
     const [id] = await w.send({
       messages: [w.post('GLOSS', 0, 'Old private topic text')],
@@ -280,10 +295,30 @@ test.each(['access issue', 'disconnect', 'identity change'] as const)(
     const body = { name: 'Private notes' };
     const identity = 'create-with-replay';
     const topic = await w.client.createTopic({ body, identity });
+    if (mode !== 'identity change') await w.advanceWork(61_100);
     await w.wait(
       'model assignment commits before losing authority',
       async () => (await topicDetailFor(w, topic.id)).assignments[0],
     );
+    if (mode !== 'identity change') {
+      // Exercise the wider replay fence with an accepted lifecycle projection.
+      // Topic settlement can now precede the first lifecycle evidence call.
+      await w.wait(
+        'lifecycle projection settles before source withdrawal',
+        async () => {
+          const result = await w.client.getConversation({
+            params: { address },
+            query: { properties: 'lifecycle' },
+          });
+          return (
+            (result.kind === 'row' &&
+              result.row.properties.lifecycleState.state === 'set' &&
+              !result.row.properties.lifecycleState.stale) ||
+            undefined
+          );
+        },
+      );
+    }
     const checkpoint = w.checkpoint();
     await w.holdTopics(true);
     if (mode === 'access issue')
@@ -342,6 +377,11 @@ test.each(['access issue', 'disconnect', 'identity change'] as const)(
     expect(
       (await resumed.client.createTopic({ body, identity })).assignments,
     ).toEqual([]);
+    if (mode !== 'identity change') {
+      // Restart starts at real fixture time. Pass the previously advanced clock
+      // so recovery can claim its persisted obligations.
+      await resumed.advanceWork(65_000);
+    }
     await w.wait(
       'recovered topic obligations settle',
       () => topicStates(w).length === 0 || undefined,

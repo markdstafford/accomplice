@@ -5,6 +5,11 @@ import type {
 } from '@accomplice/store';
 import { z } from 'zod';
 
+export const firstEvidenceTiming = Object.freeze({
+  initialMs: 120_000,
+  maximumMs: 1_800_000,
+});
+
 export const day = 86_400_000;
 export const lifecycleDefaults = Object.freeze({
   inactivityMs: 7 * day,

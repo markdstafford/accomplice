@@ -59,7 +59,22 @@ export type ModelTurn =
   | { kind: 'split'; messages: ShownMessage[] };
 
 export type OutcomeTurn = {
-  entries: (ShownMessage & { kind: 'message' | 'activity'; at: number })[];
+  outcome?: string;
+  entries: (ShownMessage & {
+    kind: 'message' | 'activity';
+    at: number;
+    actor?: string;
+  })[];
+};
+
+export type GeneratedTurn = {
+  task: 'conversation-summary' | 'conversation-properties';
+  places: { id: string; kind: string }[];
+  participants: { id: string; kind: string }[];
+  messages: (
+    | { omitted: true }
+    | (ShownMessage & { author: string | null; version: number })
+  )[];
 };
 
 export type AskTurn = {
@@ -107,6 +122,7 @@ export function groupingTransport(
   asks?: (turn: AskTurn) => unknown | Promise<unknown>,
   topics?: (turn: TopicTurn) => unknown | Promise<unknown>,
   attention?: (turn: PolicyTurn) => unknown | Promise<unknown>,
+  generated?: (turn: GeneratedTurn) => unknown | Promise<unknown>,
 ): AiFetch {
   return async (request, init) => {
     const url = new URL(
@@ -195,6 +211,14 @@ export function groupingTransport(
               witnesses: [],
               reason: 'No confirmation',
             },
+      );
+    const task =
+      /^Conversation task (conversation-summary|conversation-properties),/.exec(
+        prompt,
+      )?.[1];
+    if (task && generated)
+      return reply(
+        await generated({ ...JSON.parse(prompt.split('\n').at(-1)!), task }),
       );
     if (prompt.startsWith('Conversation task conversation-properties'))
       return reply({

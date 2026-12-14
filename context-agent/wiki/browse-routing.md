@@ -57,6 +57,16 @@ and verified stop. It refuses if the fence or original application tables
 differ from the verified backup, preserves the failed store, and does not
 clear the blocker. Prepare and certify again before starting the candidate.
 
+Preparation accepts the known 0034 and 0035 migration hashes as well as the
+current schema. Do not use a relative "previous migration" check: adding 0036
+would otherwise exclude installations that have not yet prepared Browse.
+When restoring after 0036, apply the pending additive migrations to the
+verified comparison copy only. Comparing every original table at the same
+schema lets a newly added, still-null `evidence_gate` match while refusing a
+restore that would erase a recorded gate. The restored bytes still come from
+the untouched backup. Review this comparison before allowing a later schema
+change to normalize backups.
+
 ## Scale fixtures and release evidence
 
 The scale fixtures build closed synthetic stores before HTTP. They use the

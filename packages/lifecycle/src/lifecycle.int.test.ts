@@ -34,6 +34,19 @@ import type { OutcomeEvidence } from './status.js';
 const sourceId = 'test-source';
 const viewer = 'Priya';
 const epoch = 1_800_000_000_000;
+const route = { profileId: 'fast', profileRevision: 1 };
+const fakeProvenance = {
+  ...route,
+  provider: 'scripted',
+  model: 'lifecycle-test',
+};
+const shortReply = (outcome: string | null) => ({
+  title: 'Fixture',
+  state: 'Open',
+  mover: [],
+  progress: null,
+  outcome,
+});
 const snapshot = (sequence: number) =>
   ({ kind: 'snapshot', sequence }) as const;
 const identity = (identifier: string) => ({ sourceId, identifier });
@@ -78,8 +91,15 @@ function fixture(
     existing?: boolean;
     script?: (input: {
       entries: Input[];
+      outcome?: string;
     }) => OutcomeEvidence | Promise<OutcomeEvidence>;
     fetch?: ExactOriginals;
+    gateEnabled?: boolean;
+    short?: () => unknown | Promise<unknown>;
+    shortPauseMs?: number;
+    evidencePaused?: boolean;
+    providerHeld?: () => boolean;
+    summaryEnabled?: boolean;
   } = {},
 ) {
   const who = options.viewer ?? viewer;
@@ -105,9 +125,19 @@ function fixture(
   registerConversationTuning(registry);
   registerLifecycleTuning(registry);
   const config = new ConfigurationStore(db, registry);
-  const generated = vi.fn(
-    async () => ({ kind: 'blocked', reason: 'fixture-unconfigured' }) as const,
-  );
+  const generated = vi.fn(async (task: string) => {
+    if (!options.short)
+      return { kind: 'blocked', reason: 'fixture-unconfigured' } as const;
+    const value =
+      task === 'conversation-summary'
+        ? { summary: 'Summary' }
+        : await options.short();
+    return {
+      kind: 'result',
+      value,
+      provenance: { ...fakeProvenance, task },
+    } as const;
+  });
   const formation = new Conversations(
     db,
     jobs,
@@ -119,7 +149,24 @@ function fixture(
     undefined,
     {
       priority: () => 0,
-      generate: generated,
+      selectRoute: () => route,
+      ...(options.shortPauseMs !== undefined && {
+        tuning: {
+          pauseMs: options.shortPauseMs,
+          maxWaitMs: options.shortPauseMs,
+        },
+      }),
+      ...(options.gateEnabled && {
+        modelConfigured: (_tx, task) =>
+          (task === 'conversation-properties' && !!options.short) ||
+          (task === 'conversation-summary' && options.summaryEnabled === true),
+      }),
+      async generate(_job, task, _prompt, schema) {
+        const result = await generated(task);
+        return result.kind === 'result'
+          ? { ...result, value: schema.parse(result.value) }
+          : result;
+      },
     },
   );
   const model = vi.fn(options.script ?? scenario);
@@ -130,8 +177,17 @@ function fixture(
   const lifecycle = new Lifecycle(db, properties, jobs, config, records, {
     now: Date.now,
     priority: () => 0,
+    selectRoute: () => route,
+    ...(options.gateEnabled && {
+      generatedOutcome: true,
+      propertiesOutstanding: (tx, address) =>
+        formation.hasGeneratedPropertiesObligation(tx, address),
+      modelConfigured: () => !options.evidencePaused,
+    }),
     prepareProjection: (tx, viewer) => formation.prepareProjection(tx, viewer),
     async generate(_job, prompt, schema, _guards, _payload, validate) {
+      if (options.providerHeld?.())
+        return { kind: 'blocked', reason: 'fixture-evidence-provider' };
       const result = schema.parse(
         await model(JSON.parse(prompt.split('\n').at(-1)!)),
       );
@@ -222,6 +278,7 @@ function fixture(
         })
         .run();
       records.setSourceGate(tx, sourceId, held, null, null);
+      if (!held) lifecycle.wakeSource(tx, sourceId);
     });
   const place = (id: string, visible = true) => {
     access(id, visible, 1);
@@ -322,6 +379,15 @@ function fixture(
     component,
     merge,
     settle,
+    firstGate: (address: string) =>
+      db.read(
+        (db) =>
+          db
+            .select()
+            .from(lifecycleRows)
+            .where(eq(lifecycleRows.address, address))
+            .get()?.evidenceGate,
+      ),
     semantics,
     stop,
   };
@@ -1198,4 +1264,373 @@ test('absent target ACL is unknown and rechecked without requesting an unauthori
   f.access('UNCHECKED', true, 1);
   await vi.advanceTimersByTimeAsync(1);
   expect(f.fetch).toHaveBeenCalledTimes(1);
+});
+
+test('the soft deadline starts only after source admission and releases once without properties work', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(epoch);
+  const f = fixture({ gateEnabled: true });
+  f.place('C');
+  f.gate(true);
+  const address = f.address(f.post('C', epoch, 'Is it ready?'));
+  await vi.advanceTimersByTimeAsync(180_000);
+  expect(f.firstGate(address) ?? null).toBeNull();
+  expect(f.model).not.toHaveBeenCalled();
+
+  f.gate(false);
+  await f.settle();
+  const gate = f.firstGate(address);
+  expect(gate).toMatchObject({ phase: 'initial' });
+  if (!gate || gate.phase !== 'initial')
+    throw new Error('Expected an open window');
+  expect(gate.startedAt).toBeGreaterThanOrEqual(epoch + 180_000);
+  await vi.advanceTimersByTimeAsync(gate.deadline - Date.now() - 1);
+  expect(f.model).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(20);
+  expect(f.model).toHaveBeenCalledExactlyOnceWith({
+    entries: [expect.objectContaining({ text: 'Is it ready?' })],
+  });
+  expect(f.firstGate(address)).toEqual({ phase: 'released' });
+});
+
+test('a hold spanning a deadline invalidates the open window instead of authorizing first evidence', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(epoch);
+  const f = fixture({ gateEnabled: true });
+  f.place('C');
+  const address = f.address(f.post('C', epoch, 'Can we ship?'));
+  await f.settle();
+  const initial = f.firstGate(address);
+  if (!initial || initial.phase !== 'initial')
+    throw new Error('Expected an open window');
+
+  f.gate(true);
+  await vi.advanceTimersByTimeAsync(initial.deadline - Date.now() + 100);
+  expect(f.model).not.toHaveBeenCalled();
+  expect(f.firstGate(address)).toEqual(initial);
+  f.gate(false);
+  await f.settle();
+  const reopened = f.firstGate(address);
+  if (!reopened || reopened.phase !== 'initial')
+    throw new Error('Expected a new window');
+  expect(reopened.startedAt).toBeGreaterThan(initial.deadline);
+  expect(reopened.gateGeneration).toBe(initial.gateGeneration + 1);
+  expect(reopened.accessGeneration).toBe(initial.accessGeneration + 1);
+  expect(f.model).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(reopened.deadline - Date.now() + 100);
+  expect(f.model).toHaveBeenCalledTimes(1);
+});
+
+test('outstanding queued properties get time beyond the soft deadline and release evidence once', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(epoch);
+  const short = vi.fn(() => shortReply('Get a sign-off'));
+  const f = fixture({ gateEnabled: true, short, shortPauseMs: 180_000 });
+  f.place('C');
+  const address = f.address(f.post('C', epoch, 'The patch is ready.'));
+  await f.settle();
+  await vi.advanceTimersByTimeAsync(121_000);
+  expect(f.model).not.toHaveBeenCalled();
+  expect(short).not.toHaveBeenCalled();
+  expect(
+    f.db.read((db) =>
+      db.get(sql`SELECT state FROM jobs
+    WHERE key = ${'conversations.conversation-properties:' + address} ORDER BY id DESC LIMIT 1`),
+    ),
+  ).toEqual({ state: 'pending' });
+  expect(f.firstGate(address)).toMatchObject({ phase: 'extended' });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(short).toHaveBeenCalledTimes(1);
+  expect(f.model).toHaveBeenCalledExactlyOnceWith({
+    outcome: 'Get a sign-off',
+    entries: [expect.objectContaining({ text: 'The patch is ready.' })],
+  });
+  expect(f.firstGate(address)).toEqual({ phase: 'released' });
+});
+
+test.each([null, 'Get a sign-off'])(
+  'the hard deadline survives restart; the late outcome %j adds only a changed-text call',
+  async (outcome) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(epoch);
+    const directory = mkdtempSync(join(tmpdir(), 'evidence-deadline-'));
+    cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+    const call = vi.fn(() => shortReply(outcome));
+    const options = {
+      file: join(directory, 'db.sqlite'),
+      gateEnabled: true,
+      short: call,
+      shortPauseMs: 1_850_000,
+    };
+    const first = fixture(options);
+    first.place('C');
+    const address = first.address(first.post('C', epoch, 'Still working.'));
+    await first.settle();
+    await vi.advanceTimersByTimeAsync(121_000);
+    const extended = first.firstGate(address);
+    if (!extended || extended.phase !== 'extended')
+      throw new Error('Expected an extension');
+    expect(extended.deadline - extended.startedAt).toBe(1_800_000);
+    await first.stop();
+
+    const next = fixture({ ...options, existing: true });
+    await next.settle();
+    expect(next.firstGate(address)).toEqual(extended);
+    await vi.advanceTimersByTimeAsync(extended.deadline - Date.now() - 1);
+    expect(next.model).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(20);
+    expect(call).not.toHaveBeenCalled();
+    expect(next.model).toHaveBeenCalledExactlyOnceWith({
+      entries: [expect.objectContaining({ text: 'Still working.' })],
+    });
+    expect(next.firstGate(address)).toEqual({ phase: 'released' });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(next.model).toHaveBeenCalledTimes(outcome === null ? 1 : 2);
+    if (outcome)
+      expect(next.model).toHaveBeenLastCalledWith({
+        outcome,
+        entries: [expect.objectContaining({ text: 'Still working.' })],
+      });
+  },
+);
+
+test('a durable properties release survives a stale slot and restart before first evidence', async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(epoch);
+  const directory = mkdtempSync(join(tmpdir(), 'evidence-released-'));
+  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+  let title = 'Initial title';
+  const short = vi.fn(() => ({ ...shortReply('Same goal'), title }));
+  const options = {
+    file: join(directory, 'db.sqlite'),
+    gateEnabled: true,
+    short,
+  };
+  const first = fixture({ ...options, evidencePaused: true });
+  first.place('C');
+  const address = first.address(first.post('C', epoch, 'Draft.'));
+  await vi.advanceTimersByTimeAsync(61_000);
+  expect(short).toHaveBeenCalledTimes(1);
+  expect(first.model).not.toHaveBeenCalled();
+  expect(first.firstGate(address)).toEqual({ phase: 'released' });
+
+  first.post('C', epoch, 'Edited draft.', undefined, Date.now());
+  expect(
+    first.db.read((db) =>
+      first.properties.readValue(
+        db,
+        {
+          itemKind: 'conversation',
+          itemId: rowItemId(address),
+        },
+        'outcome',
+      ),
+    ),
+  ).toMatchObject({ state: 'set', stale: true });
+  await first.stop();
+
+  title = 'Revised title';
+  const resumed = fixture({ ...options, existing: true });
+  await vi.advanceTimersByTimeAsync(lifecycleDefaults.pauseMs + 500);
+  expect(resumed.model).toHaveBeenCalledExactlyOnceWith({
+    outcome: 'Same goal',
+    entries: [expect.objectContaining({ text: 'Edited draft.' })],
+  });
+  expect(short).toHaveBeenCalledTimes(1);
+  expect(resumed.firstGate(address)).toEqual({ phase: 'released' });
+  const evidenceJobs = () =>
+    resumed.db.read((db) =>
+      db.all(
+        sql`SELECT id, last_trigger_seq FROM jobs WHERE type = 'lifecycle.evidence' ORDER BY id`,
+      ),
+    );
+  const before = evidenceJobs();
+  await vi.advanceTimersByTimeAsync(61_000);
+  expect(short).toHaveBeenCalledTimes(2);
+  expect(resumed.model).toHaveBeenCalledTimes(1);
+  expect(evidenceJobs()).toEqual(before);
+});
+
+test('a timeout that was ready before a closed-and-reopened source cannot authorize first dispatch', async () => {
+  workClock();
+  let providerHeld = true;
+  const f = fixture({ gateEnabled: true, providerHeld: () => providerHeld });
+  f.place('C');
+  const address = f.address(f.post('C', epoch, 'Await review.'));
+  await f.settle();
+  const initial = f.firstGate(address);
+  if (!initial || initial.phase !== 'initial')
+    throw new Error('Expected an open window');
+  await vi.advanceTimersByTimeAsync(initial.deadline - Date.now() + 100);
+  expect(f.firstGate(address)).toMatchObject({
+    phase: 'timeout-ready',
+    startedAt: initial.startedAt,
+  });
+  expect(f.model).not.toHaveBeenCalled();
+  f.gate(true);
+  f.gate(false);
+  providerHeld = false;
+  f.db.transaction((tx) => f.jobs.unblock(tx, 'fixture-evidence-provider'));
+  await f.settle();
+  const next = f.firstGate(address);
+  if (!next || next.phase !== 'initial')
+    throw new Error('Expected a fresh window');
+  expect(next.startedAt).toBeGreaterThan(initial.deadline);
+  expect(f.model).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(next.deadline - Date.now() + 100);
+  expect(f.model).toHaveBeenCalledTimes(1);
+});
+
+test('legacy model slots make no boot or unchanged obligation calls and learn only on a normal changed-input refresh', async () => {
+  workClock();
+  const directory = mkdtempSync(join(tmpdir(), 'legacy-model-slots-'));
+  cleanup.push(() => rmSync(directory, { recursive: true, force: true }));
+  const options = {
+    file: join(directory, 'db.sqlite'),
+    gateEnabled: true,
+    summaryEnabled: true,
+    short: () => shortReply('Same goal'),
+  };
+  const seed = fixture(options);
+  seed.place('C');
+  const id = seed.post('C', epoch, 'Draft.');
+  const address = seed.address(id);
+  await vi.advanceTimersByTimeAsync(63_000);
+  expect(seed.generated).toHaveBeenCalledTimes(2);
+  expect(seed.model).toHaveBeenCalledTimes(1);
+  await seed.stop();
+  const offline = new ApplicationDatabase(options.file);
+  try {
+    offline.transaction((tx) =>
+      tx.db.run(sql`UPDATE property_provenance
+      SET details=json_remove(details, '$.inputFingerprint', '$.witnessSelector')
+      WHERE origin='model'`),
+    );
+  } finally {
+    offline.close();
+  }
+  const f = fixture({ ...options, existing: true });
+  const counts = () => [
+    f.generated.mock.calls.filter(([task]) => task === 'conversation-summary')
+      .length,
+    f.generated.mock.calls.filter(
+      ([task]) => task === 'conversation-properties',
+    ).length,
+    f.model.mock.calls.length,
+  ];
+  const stored = () =>
+    f.db.read((db) =>
+      db.all<{
+        task: string;
+        computed_at: number;
+        fingerprint: string | null;
+      }>(sql`
+    SELECT json_extract(details, '$.task') AS task, computed_at,
+      json_extract(details, '$.inputFingerprint') AS fingerprint
+    FROM property_provenance WHERE origin='model' ORDER BY property_ref
+  `),
+    );
+  await vi.advanceTimersByTimeAsync(61_100);
+  expect(counts()).toEqual([0, 0, 0]);
+  const legacy = stored();
+  expect(legacy).toHaveLength(7);
+  expect(legacy.every(({ fingerprint }) => fingerprint === null)).toBe(true);
+
+  // Explicitly exercise the settled-slot branch in each normal handler. These
+  // are the unchanged v1 manifests that current main also skips.
+  f.db.transaction((tx) => {
+    for (const type of [
+      'lifecycle.evidence',
+      'conversations.conversation-summary',
+      'conversations.conversation-properties',
+    ])
+      f.jobs.enqueue(tx, {
+        type,
+        key: type + ':' + address,
+        payload: { address },
+      });
+  });
+  await vi.advanceTimersByTimeAsync(61_100);
+  expect(counts()).toEqual([0, 0, 0]);
+  expect(stored()).toEqual(legacy);
+
+  f.post('C', epoch, 'Edited draft.', undefined, Date.now());
+  await vi.advanceTimersByTimeAsync(63_000);
+  expect(counts()).toEqual([1, 1, 1]);
+  const accepted = stored();
+  expect(accepted).toHaveLength(7);
+  expect(new Set(accepted.map(({ fingerprint }) => fingerprint)).size).toBe(3);
+  expect(accepted.every(({ fingerprint }) => fingerprint?.length === 64)).toBe(
+    true,
+  );
+
+  f.db.transaction((tx) =>
+    f.records.place(
+      tx,
+      {
+        ...identity('C'),
+        name: 'New name',
+        type: 'channel',
+        link: null,
+        sourceVersion: snapshot(2),
+      },
+      Date.now(),
+      f.who,
+    ),
+  );
+  await vi.advanceTimersByTimeAsync(63_000);
+  expect(counts()).toEqual([1, 1, 1]);
+  expect(stored()).toEqual(accepted);
+  expect(f.read(address)).toMatchObject({ outcomeStatus: set('unachieved') });
+});
+
+test('an accepted witness change does not by itself replace the selector that admitted the request', async () => {
+  workClock();
+  const script = ({ entries }: { entries: Input[] }): OutcomeEvidence => {
+    const { kind, id } = entries.at(-1)!;
+    return {
+      verdict: 'unsettled',
+      reason: 'Still open',
+      witnesses: [{ kind, id }],
+    };
+  };
+  const f = fixture({ script });
+  f.place('C');
+  const root = f.post('C', epoch, 'Original request');
+  const address = f.address(root);
+  await f.settle();
+  const replies = Array.from({ length: 36 }, (_, i) =>
+    f.post('C', epoch + (i + 1) * 1000, 'Reply ' + i, epoch),
+  );
+  await f.settle();
+  expect(f.model).toHaveBeenCalledTimes(2);
+  const latestRequest = f.model.mock.calls.at(-1)![0];
+  expect(latestRequest.entries).toHaveLength(lifecycleDefaults.maxEntries);
+  expect(latestRequest.entries[0]?.id).toBe(root);
+  expect(f.read(address)).toMatchObject({
+    outcomeStatus: {
+      explanation: { witnesses: [{ id: replies.at(-1), kind: 'message' }] },
+    },
+  });
+
+  f.db.transaction((tx) =>
+    f.records.place(
+      tx,
+      {
+        ...identity('C'),
+        name: 'Renamed',
+        type: 'channel',
+        link: null,
+        sourceVersion: snapshot(2),
+      },
+      Date.now(),
+      f.who,
+    ),
+  );
+  await f.settle();
+  // Ranking only by the newly accepted witness would omit the original
+  // request and yield a different fingerprint on this unrelated touch.
+  expect(f.model).toHaveBeenCalledTimes(2);
+  expect(f.read(address)).toMatchObject({ outcomeStatus: set('unachieved') });
 });

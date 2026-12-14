@@ -41,6 +41,7 @@ import {
   type AskTurn,
   type TopicTurn,
   type PolicyTurn,
+  type GeneratedTurn,
 } from '../grouping.test-support.js';
 import type { ConversationFixture } from '../database-protocol.js';
 import { waitFor } from '../wait-for.test-support.js';
@@ -60,6 +61,7 @@ async function outcomeWalkthrough(
   askScript?: (turn: AskTurn) => unknown | Promise<unknown>,
   afterConversationRead?: () => Promise<void>,
   policyScript?: (turn: PolicyTurn) => unknown | Promise<unknown>,
+  generatedScript?: (turn: GeneratedTurn) => unknown | Promise<unknown>,
 ) {
   const f = await fixture(true);
   const now = f.now();
@@ -99,6 +101,10 @@ async function outcomeWalkthrough(
         tx.db.run(sql`PRAGMA ignore_check_constraints = OFF`);
       }
       installGroupingRoute(tx, vector ? 4 : undefined);
+      if (generatedScript)
+        tx.db.run(
+          sql`UPDATE ai_routes SET profile_id='fast' WHERE task='conversation-summary'`,
+        );
       expect(
         config.putInTransaction(tx, 'conversations', 'groupingQuietMs', 20, now)
           .ok,
@@ -124,7 +130,7 @@ async function outcomeWalkthrough(
       collect: false,
       conversations: true,
       ...(afterConversationRead ? { afterConversationRead } : {}),
-      ...(lifecycleScript || askScript
+      ...(lifecycleScript || askScript || generatedScript
         ? {
             generatedProvider: groupingTransport(
               (turn) => {
@@ -136,6 +142,7 @@ async function outcomeWalkthrough(
               askScript,
               topicJudge,
               policyScript,
+              generatedScript,
             ),
           }
         : {

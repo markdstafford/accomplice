@@ -22,7 +22,13 @@ function slot(value: PropertyValue) {
   const covered = new Set(details.messagesRead.map(({ id }) => id));
   const provenance = {
     origin: 'model' as const,
-    ...details,
+    task: details.task,
+    provider: details.provider,
+    model: details.model,
+    profileId: details.profileId,
+    profileRevision: details.profileRevision,
+    ...('promptVersion' in details && { promptVersion: details.promptVersion }),
+    messagesRead: details.messagesRead,
     computedAt,
     support: support.flatMap(({ materialRef, observedVersion }) => {
       const split = materialRef.indexOf(':');

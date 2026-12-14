@@ -57,6 +57,10 @@ readable.
 
 Only set text enters FTS. Pending and computed empty do not match. The batch writer
 replaces slots, support, provenance, search projections, and invalidations together.
+Generated detail variants optionally store `inputFingerprint`; structured outcome
+evidence also stores an optional `witnessSelector` of at most eight typed IDs.
+Neither is public provenance. Old rows need no backfill. Revalidation retains
+the original compute time and dispatched manifest while replacing checked support.
 
 ### Lifecycle
 

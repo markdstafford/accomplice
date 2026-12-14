@@ -361,6 +361,16 @@ provider response text are not job payloads or live events. Current live provide
 receive identifier-only invalidations; a model withdrawal forces a safe resnapshot
 so a consumer discards its previous copy before reading any current projection.
 
+Each accepted job stores a private SHA-256 of its task, recipe version, selected
+profile/revision (including the execution pin), and packed prompt. A matching
+readable batch revalidates stale proof under the writer fences instead of
+dispatching. A current legacy batch can still hit the old manifest check; it
+does not learn a digest until a legitimate model result publishes. Equivalent
+touches can come from a place rename, redundant grouping proof, or resolution
+of an author omitted from both selected messages and the metadata prefix. A
+selected author resolution is a real recipe change. Test new Slack account
+projection, not a display-name edit: only new views reach the author's row lookup.
+
 The emitted fixture proves routing, request shape, validation, and persistence,
 not model quality. On a configured service, review synthetic decision,
 unresolved, and link-only exchanges separately: check the summary for missing

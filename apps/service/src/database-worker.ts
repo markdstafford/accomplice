@@ -19,6 +19,7 @@ import {
   asksRecipe,
   attentionRulesRecipe,
   modelConfigured,
+  selectRevision,
 } from '@accomplice/ai';
 import { Topics, assignmentTuning } from '@accomplice/topics';
 import { topicRequest } from './topics-writer.js';
@@ -60,6 +61,7 @@ import {
   writeSlackConnection,
   writeSourceHealth,
 } from '@accomplice/sources';
+import type { JobContext } from '@accomplice/jobs';
 import { AiDispatchWriter, AiJobs } from './ai-jobs.js';
 import { registerDeadAudit } from './ai-recover-dead.js';
 import { AiWorkerPort } from './ai-worker-port.js';
@@ -244,6 +246,19 @@ async function start({
     const configuring = new WeakMap<DatabaseTransaction, Set<ModelTask>>();
     const canSchedule = (tx: DatabaseTransaction, task: ModelTask) =>
       (configuring.get(tx) ?? configured).has(task);
+    const selectRoute = (
+      db: ReadDatabase,
+      job: JobContext['job'],
+      task: ModelTask,
+    ) => {
+      const revision = selectRevision(db, job, task).revision;
+      return (
+        revision && {
+          profileId: revision.profileId,
+          profileRevision: revision.revisionNumber,
+        }
+      );
+    };
     const readiness = (tx: DatabaseTransaction) => {
       policyJudgments?.routeChanged(tx);
       const next = readConfigured(tx.db);
@@ -387,6 +402,7 @@ async function start({
       {
         priority: () => jobs.tuning.minBasePriority,
         modelConfigured: canSchedule,
+        selectRoute,
         async generate(job, task, prompt, schema, guards, payload) {
           const result = await calls.generateStructured(
             job,
@@ -434,6 +450,9 @@ async function start({
       author: (snapshot, author, viewer) =>
         participants.visibleAuthor(snapshot, author, viewer),
       generatedOutcome: true,
+      propertiesOutstanding: (tx, address) =>
+        formation.hasGeneratedPropertiesObligation(tx, address),
+      selectRoute: (db, job) => selectRoute(db, job, outcomeEvidenceTask),
       modelConfigured: (tx) => canSchedule(tx, outcomeEvidenceTask),
       prepareProjection: (tx, viewer) =>
         formation.prepareProjection(tx, viewer),

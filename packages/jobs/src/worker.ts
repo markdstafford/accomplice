@@ -149,8 +149,9 @@ export class Jobs {
     tx: DatabaseTransaction,
     key: string,
     includeRunning = true,
+    payloadMatches?: (payload: unknown) => boolean,
   ): boolean {
-    return this.#queue.hasObligation(tx, key, includeRunning);
+    return this.#queue.hasObligation(tx, key, includeRunning, payloadMatches);
   }
 
   retireUnclaimed(

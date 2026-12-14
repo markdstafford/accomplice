@@ -21,14 +21,17 @@ Use unsettled if no evidence settles it. Cite only entries below by kind and ID.
 const order = (a: Entry, b: Entry) =>
   a.at - b.at || a.kind.localeCompare(b.kind) || a.id.localeCompare(b.id);
 
+export const outcomeExcerpt = (outcome: unknown) =>
+  typeof outcome === 'string'
+    ? outcome.trim().slice(0, lifecycleDefaults.maxExcerpt) || undefined
+    : undefined;
+
 export function captureRecipe(
   entries: readonly Entry[],
-  prior: OutcomeEvidence | undefined,
+  selector: OutcomeEvidence['witnesses'] = [],
   outcome?: string,
 ) {
-  const witness = new Set(
-    prior?.witnesses.map(({ kind, id }) => kind + ':' + id),
-  );
+  const witness = new Set(selector.map(({ kind, id }) => kind + ':' + id));
   const preferred = (entry: Entry) =>
     Number(witness.has(entry.kind + ':' + entry.id));
   const recent = [...entries].sort(
@@ -39,14 +42,13 @@ export function captureRecipe(
     ...recent.slice(0, 1),
     ...recent.slice(1).sort((a, b) => preferred(b) - preferred(a)),
   ];
+  const excerpt = outcomeExcerpt(outcome);
   const selected: { entry: Entry; excerptLength: number; wire: object }[] = [];
   const render = () =>
     instructions +
     '\n' +
     JSON.stringify({
-      ...(outcome === undefined
-        ? {}
-        : { outcome: outcome.slice(0, lifecycleDefaults.maxExcerpt) }),
+      ...(excerpt === undefined ? {} : { outcome: excerpt }),
       entries: [...selected]
         .sort((a, b) => order(a.entry, b.entry))
         .map(({ wire }) => wire),
@@ -77,8 +79,7 @@ export function captureRecipe(
   selected.sort((a, b) => order(a.entry, b.entry));
   return {
     prompt: render(),
-    outcomeExcerptLength: outcome?.slice(0, lifecycleDefaults.maxExcerpt)
-      .length,
+    outcomeExcerptLength: excerpt?.length,
     support: selected.flatMap(({ entry }) => entry.support),
     inputs: selected.map(
       ({

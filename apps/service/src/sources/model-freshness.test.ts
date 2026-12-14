@@ -4,6 +4,11 @@ import {
   registerConversationTuning,
 } from '@accomplice/conversations';
 import { Jobs } from '@accomplice/jobs';
+import {
+  Lifecycle,
+  outcomeEvidenceTask,
+  registerLifecycleTuning,
+} from '@accomplice/lifecycle';
 import { Properties } from '@accomplice/properties';
 import { SlackIntake, SlackSession, slackTime } from '@accomplice/source-slack';
 import {
@@ -55,6 +60,7 @@ test.each(['gap', 'endpoint'] as const)(
       const records = new CommonRecords(db, properties, jobs);
       const registry = new NamespaceRegistry();
       registerConversationTuning(registry);
+      registerLifecycleTuning(registry);
       const sourceId = randomUUID();
       const binding = 'synthetic-binding';
       const base = { sourceId, binding };
@@ -117,6 +123,7 @@ test.each(['gap', 'endpoint'] as const)(
       const dispatch = new AiDispatchWriter(db, jobs);
       let quota = false;
       let calls = 0;
+      let evidenceCalls = 0;
       const ai = new AiJobs(
         db,
         jobs,
@@ -127,22 +134,31 @@ test.each(['gap', 'endpoint'] as const)(
           },
           { readAi: async () => null },
           async (_url, init) => {
-            calls++;
-            if (quota) return Response.json({ error: {} }, { status: 402 });
             const { messages } = JSON.parse(String(init?.body)) as {
               messages: { role: string; content: string }[];
             };
-            const output = messages
-              .find(({ role }) => role === 'user')!
-              .content.startsWith('Conversation task conversation-summary')
-              ? { summary: 'Fixture summary' }
-              : {
-                  title: 'Fixture',
-                  state: 'Open',
-                  outcome: null,
-                  mover: [],
-                  progress: null,
-                };
+            const prompt = messages.find(
+              ({ role }) => role === 'user',
+            )!.content;
+            const evidence = prompt.startsWith('Evaluate the latest evidence');
+            if (evidence) evidenceCalls++;
+            else calls++;
+            if (quota) return Response.json({ error: {} }, { status: 402 });
+            const output = evidence
+              ? {
+                  verdict: 'unsettled',
+                  witnesses: [],
+                  reason: 'No confirmation',
+                }
+              : prompt.startsWith('Conversation task conversation-summary')
+                ? { summary: 'Fixture summary' }
+                : {
+                    title: 'Fixture',
+                    state: 'Open',
+                    outcome: null,
+                    mover: [],
+                    progress: null,
+                  };
             return Response.json({
               choices: [
                 {
@@ -155,12 +171,13 @@ test.each(['gap', 'endpoint'] as const)(
         ),
         dispatch,
       );
+      const config = new ConfigurationStore(db, registry);
       const formation = new Conversations(
         db,
         jobs,
         records,
         properties,
-        new ConfigurationStore(db, registry),
+        config,
         () => undefined,
         Date.now,
         undefined,
@@ -190,6 +207,43 @@ test.each(['gap', 'endpoint'] as const)(
           },
         },
       );
+      if (mode === 'gap') {
+        const lifecycle = new Lifecycle(db, properties, jobs, config, records, {
+          now: Date.now,
+          priority: () => 0,
+          generatedOutcome: true,
+          propertiesOutstanding: (tx, address) =>
+            formation.hasGeneratedPropertiesObligation(tx, address),
+          prepareProjection: (tx, viewer) =>
+            formation.prepareProjection(tx, viewer),
+          author: () => undefined,
+          fetchOriginal: async () => ({ status: 'retryable' }),
+          reconsider: () => {},
+          async generate(job, prompt, schema, guards, payload, validate) {
+            const result = await ai.generateStructured(
+              job,
+              outcomeEvidenceTask,
+              prompt,
+              schema,
+              guards,
+              payload,
+              validate,
+            );
+            if (result.kind !== 'result') return result;
+            return {
+              ...result,
+              provenance: {
+                task: outcomeEvidenceTask,
+                provider: 'openai-compatible',
+                model: result.provenance.model,
+                profileId: result.provenance.profileId,
+                profileRevision: result.provenance.revisionNumber,
+              },
+            };
+          },
+        });
+        formation.observeProjection(lifecycle);
+      }
       formation.initialize();
       properties.seal();
       db.transaction((tx) => {
@@ -312,6 +366,17 @@ test.each(['gap', 'endpoint'] as const)(
             reason: 'connection interrupted',
           }),
         ).toEqual({ kind: 'gap' });
+        // Keep the real Slack gap closed past the soft wait before starting
+        // its access barrier. An enqueue-time deadline would already expire.
+        await vi.advanceTimersByTimeAsync(121_000);
+        expect(evidenceCalls).toBe(0);
+        expect(
+          db.read((db) =>
+            db.all(
+              sql`SELECT address FROM lifecycle_rows WHERE evidence_gate IS NOT NULL`,
+            ),
+          ),
+        ).toEqual([]);
         connection = open();
       }
       await vi.advanceTimersByTimeAsync(1_000);
@@ -364,7 +429,7 @@ test.each(['gap', 'endpoint'] as const)(
 
       if (mode === 'gap') {
         accessPage.resolve();
-        await vi.advanceTimersByTimeAsync(60_000); // Two inference permits per second.
+        await vi.advanceTimersByTimeAsync(95_000); // 150 requests at two permits per second.
         expect(accessReads).toBe(1);
         expect(live().held).toBe(false);
         expect(wakes().filter(({ reason }) => reason === parkedReason)).toEqual(
@@ -382,6 +447,7 @@ test.each(['gap', 'endpoint'] as const)(
           })),
         );
         expect(calls).toBe(before.calls + 100);
+        expect(evidenceCalls).toBe(50);
       }
     } finally {
       accessPage.resolve();

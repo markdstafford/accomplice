@@ -1095,6 +1095,10 @@ export class Conversations {
     });
   }
 
+  hasGeneratedPropertiesObligation(tx: DatabaseTransaction, address: string) {
+    return this.#generated?.hasPropertiesObligation(tx, address) ?? false;
+  }
+
   /** Writer-side scope resolution for consumers capturing an atomic user action. */
   rowsForPlace(
     db: ReadDatabase,

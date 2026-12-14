@@ -36,6 +36,7 @@ import {
   work,
 } from './context.js';
 import type { MissingReason } from './fidelity/disposition.js';
+import { FirstEvidenceGate } from './first-evidence-gate.js';
 import { Recovery, sourceHold } from './fidelity/recovery.js';
 import { captureInputs, permitted, type Binding } from './inputs.js';
 import {
@@ -61,6 +62,7 @@ export interface LifecycleOptions extends OutcomeGenerator {
   priority(): number;
   author: AuthorLookup;
   generatedOutcome?: boolean;
+  propertiesOutstanding?(tx: DatabaseTransaction, address: string): boolean;
   modelConfigured?(tx: DatabaseTransaction): boolean;
   prepareProjection(tx: DatabaseTransaction, viewer: string): boolean;
   reconsider(tx: DatabaseTransaction, messageId: string): void;
@@ -101,6 +103,7 @@ export class Lifecycle implements ConversationProjectionObserver {
   readonly #evidence;
   readonly #rules;
   readonly #recovery;
+  readonly #firstEvidence?: FirstEvidenceGate;
   readonly #bulk = new WeakMap<DatabaseTransaction, Set<string>>();
   readonly #pendingChecks = new WeakMap<DatabaseTransaction, Set<string>>();
 
@@ -150,6 +153,14 @@ export class Lifecycle implements ConversationProjectionObserver {
       options.fetchOriginal,
       options.onRecovery,
     );
+    if (options.generatedOutcome)
+      this.#firstEvidence = new FirstEvidenceGate(
+        db,
+        jobs,
+        properties,
+        options.now,
+        (tx, address) => options.propertiesOutstanding?.(tx, address) ?? false,
+      );
     registerOutcomeJob(
       db,
       jobs,
@@ -157,6 +168,7 @@ export class Lifecycle implements ConversationProjectionObserver {
       config,
       this.#evidence,
       options,
+      this.#firstEvidence,
       (tx, address) => this.#evaluate(tx, address),
     );
     jobs.defineJobType({
@@ -226,30 +238,13 @@ export class Lifecycle implements ConversationProjectionObserver {
     properties.onValueChanged('conversation', names.evidence, (tx, subject) => {
       this.#check(tx, subject.itemId.slice(2));
     });
-    if (options.generatedOutcome)
-      properties.onValueChanged('conversation', 'outcome', (tx, subject) => {
-        const address = subject.itemId.slice(2);
-        const captured = properties.readValue(tx, item(address), 'outcome');
-        const consumed = properties.readValue(
-          tx,
-          item(address),
-          names.evidence,
-        );
-        // Ignore freshness-only notifications unless they actually replace the
-        // outcome used in the dispatched prompt. A stale but readable text is data.
-        if (captured.stale && captured.state !== 'pending') return;
-        const revision = consumed.provenance?.details;
-        if (
-          captured.state !== 'set' &&
-          !(revision && 'outcomeVersion' in revision) &&
-          !this.jobs.hasObligation(tx, work(refresh, address).key)
-        )
-          return;
-        db.beforeCommit(tx, () => {
-          const live = binding(tx.db);
-          if (live && row(tx.db, live.viewer, address))
-            this.#refresh(tx, live, address, true);
-        });
+    if (this.#firstEvidence)
+      properties.onConversationOutcomePublished((tx, publication) => {
+        const address = publication.itemId.slice(2);
+        const live = binding(tx.db);
+        if (!live || !row(tx.db, live.viewer, address)) return;
+        if (publication.changed) this.#refresh(tx, live, address, true);
+        if (publication.current) this.#firstEvidence!.release(tx, address);
       });
     records.onProjectionChange((tx, change) =>
       sourceChanged(db, tx, change, {
@@ -329,6 +324,16 @@ export class Lifecycle implements ConversationProjectionObserver {
         this.properties.materialAccessLost(tx, [sourceRef(source)]);
     }
     for (const address of changes.retired) {
+      const topology = (fences(tx.db, address)?.topology ?? 0) + 1;
+      tx.db
+        .insert(metadata)
+        .values({ address, topology })
+        .onConflictDoUpdate({
+          target: metadata.address,
+          set: { topology, evidenceGate: null },
+        })
+        .run();
+      this.#firstEvidence?.retire(tx, address);
       this.#evidence.reset(tx, rowItemId(address));
       this.properties.materialAccessLost(tx, [
         rowMaterial(rowItemId(address)),
@@ -364,6 +369,7 @@ export class Lifecycle implements ConversationProjectionObserver {
             set: { topology: (prev?.topology ?? 0) + 1 },
           })
           .run();
+        this.#firstEvidence?.reshape(tx, address);
         this.#evidence.reset(tx, rowItemId(address));
         this.#evaluate(tx, address);
       }

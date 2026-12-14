@@ -395,22 +395,30 @@ export class Queue {
     tx: DatabaseTransaction,
     key: string,
     includeRunning = true,
+    payloadMatches?: (payload: unknown) => boolean,
   ): boolean {
     this.database.requireTransaction(tx);
-    return !!tx.db
-      .select({ id: jobRows.id })
+    const matching = and(
+      eq(jobRows.key, key),
+      or(
+        eq(jobRows.state, 'pending'),
+        eq(jobRows.state, 'blocked'),
+        includeRunning ? eq(jobRows.state, 'running') : undefined,
+      ),
+    );
+    if (!payloadMatches)
+      return !!tx.db
+        .select({ id: jobRows.id })
+        .from(jobRows)
+        .where(matching)
+        .get();
+    assertSynchronousCallback(payloadMatches);
+    return tx.db
+      .select({ payload: jobRows.payload })
       .from(jobRows)
-      .where(
-        and(
-          eq(jobRows.key, key),
-          or(
-            eq(jobRows.state, 'pending'),
-            eq(jobRows.state, 'blocked'),
-            includeRunning ? eq(jobRows.state, 'running') : undefined,
-          ),
-        ),
-      )
-      .get();
+      .where(matching)
+      .all()
+      .some(({ payload }) => payloadMatches(JSON.parse(payload)));
   }
 
   /** Retire unclaimed replaceable handler work. A live handler remains lease-fenced. */

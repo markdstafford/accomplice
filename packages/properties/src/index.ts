@@ -34,6 +34,7 @@ export type {
 } from './definitions.js';
 export {
   PropertyAccessError,
+  modelRecipeFingerprint,
   materialEvidenceCurrent,
   materialSourceHeld,
   captureExternal as readMaterialEvidence,
@@ -44,6 +45,7 @@ export type {
   SourceDetails,
   RuleDetails,
   ModelDetails,
+  ModelRecipeRoute,
   ConversationModelDetails,
   OutcomeModelDetails,
   AsksModelDetails,

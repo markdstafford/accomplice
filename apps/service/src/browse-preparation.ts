@@ -48,6 +48,8 @@ import { canonicalDirectory, readSettings } from './settings.js';
 const blocker = 'browse-preparation.json';
 const fixedStatus = '{"version":1,"code":"preparation_required"}\n';
 const reserveBytes = 64 * 1024 * 1024;
+const priorBrowseSchemas = [34, 35] as const; // Before and after 0035_browse_routing.
+const evidenceGateSchema = 36;
 
 function exists(filename: string) {
   try {
@@ -157,6 +159,7 @@ async function checkBackup(
   directory: string,
   expected: Boundary,
   check: () => void,
+  checkCopy?: (filename: string) => Promise<void>,
 ) {
   const copy = mkdtempSync(join(directory, 'restore-check-'));
   const checkPath = join(copy, 'restore.sqlite');
@@ -182,6 +185,8 @@ async function checkBackup(
     check();
     if ((await checksum(filename)) !== (await checksum(checkPath)))
       throw new Error('invalid_backup');
+    check();
+    await checkCopy?.(checkPath);
   } finally {
     rmSync(copy, { recursive: true, force: true });
   }
@@ -238,13 +243,7 @@ export async function prepareBrowseRouting(
         throw new Error('insufficient_space');
     };
     database = openReadOnly(filename);
-    let current = true;
-    try {
-      database.assertCurrentSchema();
-    } catch {
-      database.assertCurrentSchema(true);
-      current = false;
-    }
+    const { current } = database.assertCompatibleSchema(...priorBrowseSchemas);
     const snapshot = database.readCommitted(boundary);
     if (current && database.readCommitted(browseRoutingCertified)) {
       clearBlocker(account);
@@ -441,8 +440,7 @@ export async function prepareBrowseRouting(
   }
 }
 
-/** Compare every original application table, not just the routing cursor.
- * The whitelist of differences is limited to this additive migration. */
+/** Compare every application table except the derived Browse routing tables. */
 async function originalDataDigest(filename: string, signal?: AbortSignal) {
   const db = new Sqlite(filename, { readonly: true, fileMustExist: true });
   db.defaultSafeIntegers();
@@ -541,7 +539,9 @@ export async function restoreBrowseRoutingBackup(
       throw new Error('invalid_backup');
 
     const db = openReadOnly(filename);
+    let schema: ReturnType<ApplicationDatabase['assertCompatibleSchema']>;
     try {
+      schema = db.assertCompatibleSchema(...priorBrowseSchemas);
       if (
         !same(authority(db.readCommitted(boundary)), authority(verified.basis))
       )
@@ -549,16 +549,38 @@ export async function restoreBrowseRoutingBackup(
     } finally {
       db.close();
     }
-    if (
-      (await originalDataDigest(filename, options.signal)) !==
-      (await originalDataDigest(backup, options.signal))
-    )
-      throw new Error('authority_changed');
-
     const { bsize, bavail } = statfsSync(data);
     if (bsize * bavail < lstatSync(backup).size + reserveBytes)
       throw new Error('insufficient_space');
-    await checkBackup(backup, directory, verified.basis, check);
+    await checkBackup(
+      backup,
+      directory,
+      verified.basis,
+      check,
+      async (copy) => {
+        // Bring the verified scratch copy up to 0036 for comparison. This
+        // includes the new evidence_gate column (NULL on upgrade) in the
+        // digest, so a gate written since preparation still blocks restore.
+        if (schema.current && schema.index === evidenceGateSchema) {
+          const comparison = new ApplicationDatabase(copy, Date.now, {
+            fileMustExist: true,
+          });
+          try {
+            if (
+              !comparison.assertCompatibleSchema(...priorBrowseSchemas).current
+            )
+              comparison.migrate();
+          } finally {
+            comparison.close();
+          }
+        }
+        if (
+          (await originalDataDigest(filename, options.signal)) !==
+          (await originalDataDigest(copy, options.signal))
+        )
+          throw new Error('authority_changed');
+      },
+    );
     check();
     const restored = join(directory, 'verified-copy-' + randomUUID());
     const failed = join(directory, 'failed-store-' + randomUUID());

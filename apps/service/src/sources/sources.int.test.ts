@@ -653,7 +653,7 @@ test('configured lifecycle and asks park during a source hold and each resume on
   await w.places([['CPARK', 'channel']]);
   const root = w.post('CPARK', 0, 'Can we limit the rollout?');
   await w.send({ messages: [root] });
-  await w.advanceWork(12_000);
+  await w.advanceWork(61_100);
   await w.wait(
     'the configured model evaluated both recipes',
     () => (evidenceCalls > 0 && askCalls > 0) || undefined,

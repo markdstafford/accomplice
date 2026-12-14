@@ -312,13 +312,14 @@ test.each(['access issue', 'disconnect', 'identity change'] as const)(
       'topic.membership.removed',
     ]);
     const events = w.topicEvents(checkpoint);
+    const withdrawal = {
+      type: 'withdrawn',
+      position: changes[1]!.position,
+      early: false,
+      itemRefs: [{ kind: 'topic', id: topic.id }],
+    };
     if (mode === 'identity change') {
-      expect(events).toContainEqual({
-        type: 'withdrawn',
-        position: changes[1]!.position,
-        early: false,
-        itemRefs: [{ kind: 'topic', id: topic.id }],
-      });
+      expect(events).toContainEqual(withdrawal);
       // The same change withdraws this row's attention judgment. That entry
       // must not carry the global resnapshot flag, or no view could replay
       // across it.
@@ -328,14 +329,22 @@ test.each(['access issue', 'disconnect', 'identity change'] as const)(
           checkpoint.position,
         ),
       ).toEqual([{ withdrawal: 1, resnapshot: 0 }]);
-    } else {
-      // The wider source withdrawal can require a new snapshot; it cannot
-      // authorize replay over the old explanations.
+    } else if (events[0]?.type === 'snapshot-required') {
+      // Other settled projections can make a wider source withdrawal
+      // non-replayable. The reset must not replay any old topic data.
       expect(events).toEqual([
         expect.objectContaining({
           type: 'snapshot-required',
           reason: 'not-replayable',
         }),
+      ]);
+    } else {
+      // Topics does not need those other projections to have settled.
+      // With no wider replay fence, withdraw the topic before catching up.
+      expect(events).toMatchObject([
+        withdrawal,
+        { type: 'count', viewId: 'personal-topics', count: 0 },
+        { type: 'caught-up' },
       ]);
     }
     const resumed = await w.restart();

@@ -782,6 +782,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   `app.test.tsx`, and Service's `live/replay.test.ts` and emitted topic walkthroughs in
   `sources/source-topic*.int.test.ts`. The walkthroughs distinguish a liveness-only replay from an
   authoritative source change and use provider barriers for late delete and split results.
+  In the source access-loss walkthrough, Topics may settle before conversation model work:
+  assert a precise topic withdrawal on replay, or a standalone reset when the wider replay is unsafe.
   Run each with its project's normal Nx test target.
 
 ## Attention judgments and To do

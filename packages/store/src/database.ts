@@ -314,22 +314,32 @@ export class ApplicationDatabase {
     }
   }
 
-  assertCurrentSchema(previous = false): void {
-    const expected = readMigrationFiles({ migrationsFolder }).at(
-      previous ? -2 : -1,
-    );
+  assertCurrentSchema(): void {
+    this.assertCompatibleSchema();
+  }
+
+  /** Offline callers may explicitly allow older migration journal indices. */
+  assertCompatibleSchema(...previous: number[]): {
+    index: number;
+    current: boolean;
+  } {
+    const migrations = readMigrationFiles({ migrationsFolder });
     const installed = this.readCommitted((db) =>
       db.get<{ hash: string; createdAt: number }>(
         sql`SELECT hash, created_at AS createdAt FROM __drizzle_migrations ORDER BY created_at DESC LIMIT 1`,
       ),
     );
-    if (
-      !expected ||
-      !installed ||
-      installed.hash !== expected.hash ||
-      installed.createdAt !== expected.folderMillis
-    )
-      throw new Error('Incompatible installation schema');
+    const latest = migrations.length - 1;
+    for (const index of [latest, ...previous]) {
+      const expected = migrations[index];
+      if (
+        expected &&
+        installed?.hash === expected.hash &&
+        installed.createdAt === expected.folderMillis
+      )
+        return { index, current: index === latest };
+    }
+    throw new Error('Incompatible installation schema');
   }
 
   migrate(folder = migrationsFolder): void {

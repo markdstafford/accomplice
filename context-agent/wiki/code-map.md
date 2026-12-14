@@ -934,8 +934,12 @@ job and foreground replay reconcile generated work from that suffix. The separat
   the synchronous driver used by the writer. `apps/service/src/live/transport.ts`
   uses one admission fence for directory, snapshot and exact preview.
 - `apps/service/src/browse-preparation.ts` owns the boot refusal, backup,
-  resumable offline batches, certification and guarded restore. The bundled
-  `prepare-browse-routing.ts` entry point is separate from service startup.
+  resumable offline batches, certification and guarded restore. Preparation
+  and restore accept the explicit 0034 and 0035 source migrations; installed
+  boot still requires the current migration and its certificate. Restore
+  compares a verified scratch copy at 0036 so a newly recorded lifecycle gate
+  cannot be lost. The bundled `prepare-browse-routing.ts` entry point is
+  separate from service startup.
   Native installed control checks the hold and stopped job before dispatch;
   `connection/intent.rs` reads the private status record without taking that
   control lock. The existing offline Background Service surface gives

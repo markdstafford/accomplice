@@ -297,6 +297,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   slot-header statements detect absent values without a second lookup for the payload.
 - `computers.ts` binds definitions to durable jobs and supplies the scoped read context and
   three publication guards. `tuning.ts` owns model debounce and maximum wait.
+  The registered conversation batch owner in `properties.ts` can revalidate
+  matching readable slots without rewriting the dispatched manifest or compute time.
+  Its outcome observer is publication-only; permission withdrawal still uses reverse support.
 - `schema/properties.ts` defines the tables discovered by the store migration glob.
   `packages/store/migrations/0002_properties_core.sql` adds the tables and FTS5 index.
   `search.ts` maintains current projections, name evidence, and guarded FTS matching.
@@ -657,7 +660,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   slots and the two atomic publication groups. `recipe.ts` captures authorized
   message text and evidence, bounds the serialized request, and owns the versioned
   prompts and local Zod checks. `jobs.ts` owns debounce, seeding and the publication
-  fence; `projection.ts` maps effective Properties values to the public slots.
+  fence, compares independent packed-recipe digests, and checks the exact short
+  key and seed cursor for outstanding work. `projection.ts` explicitly maps
+  public provenance; it never copies private fields from model details.
 - `conversations.ts` gathers CommonRecords and author changes before commit.
   `visibility/replay.ts` reports changes to current identities. The model-batch
   registration in `packages/properties/src/properties.ts` uses the standard slot,
@@ -684,7 +689,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - `packages/lifecycle/src/lifecycle.ts` owns writer reconciliation and the evidence, inactivity,
   and bounded seed jobs. `source-changes.ts` identifies rows touched by CommonRecords changes.
   `inputs.ts` admits current support; `outcome-job.ts` publishes fenced background model work
-  using the bounded `recipe.ts` prompt. `projection.ts` maps readable Properties slots to detail. `status.ts`, `state.ts`, and
+  using the bounded `recipe.ts` prompt and saved prior-witness selector.
+  `first-evidence-gate.ts` owns the source-open wait and row deadline;
+  migration 0036 stores a nullable private gate record alongside the topology.
+  `projection.ts` maps readable Properties slots to detail. `status.ts`, `state.ts`, and
   `eligibility.ts` are pure rules; eligibility is not called by production.
 - Conversations `visibility/replay.ts` reports visible cohort moves separately from ordinary
   membership changes. `conversations.ts` delivers resulting row keys, not saved aliases. Service

@@ -10,7 +10,7 @@
   Status/state events contain only a row identifier; a transition to pending requires a safe
   resnapshot even when the conversation survives.
 - Job keys are `lifecycle.evidence:<row>` (debounced), `lifecycle.inactivity:<row>`
-  (replaceable deadline), `lifecycle.seed:installation` (bounded cursor), and
+  (replaceable inactivity deadline), `lifecycle.first-evidence-deadline:<row>` (dependency deadline), `lifecycle.seed:installation` (bounded cursor), and
   `lifecycle.original:<opaque original key>` (retry schedule). Both seed and live evidence
   refreshes share one background job key per row, so imports cannot jump the directory or
   embeddings queue, and live changes still coalesce with seed work. Jobs' timestamps and AI usage
@@ -38,7 +38,7 @@
   parked jobs. Tombstones are terminal, and successful recovery uses CommonRecords precedence.
 - Post-import catch-up is visible to every other background job. The seed pass costs about
   7 ms of writer time per row in 64-row transactions, and each row then gets one
-  `lifecycle.evidence` job that captures its inputs before it parks on a missing AI route.
+  `lifecycle.evidence` job that uses the normal writer gates before dispatch.
   Background jobs with the same base priority run in due-time order, so a multi-step job
   re-queues behind that burst at every step. `slack.participant-directory` now takes the top
   background base priority for that reason (see [jobs](jobs.md)); the figures below predate it.
@@ -51,3 +51,45 @@
   the `emitted detail uses broker evidence` and `emitted detail selector withdraws` cases in
   `apps/service/src/sources/source-lifecycle.int.test.ts`. `exact-originals.test.ts` verifies the
   source-owned request bounds and no writes for other originals in the response.
+
+## First evidence and unchanged requests
+
+- With short properties enabled, current authorized `set` or `empty` outcome is a
+  one-way release for the lifetime of the row. The short batch marks release in
+  the same transaction; subsequent stale or pending properties do not restore the
+  wait. The handler recaptures current messages and any still-readable outcome.
+- Before release, a job parks on its scoped dependency. At the first otherwise
+  eligible source-open turn, time 120 seconds. An outstanding configured short
+  obligation (including its seed if the cursor has not passed the row) gets up to
+  30 minutes total. A timeout wake is not durable release. Both the property source
+  gate generation and Slack access generation must still match at admission; an
+  intervening hold invalidates the window even if it already reopened. The timer
+  parks on the existing source reason when it finds a gap and resumes on the
+  barrier wake. Recovery and repeated enqueue do not extend an open window.
+- The observer enqueues evidence only when authorized trimmed outcome text
+  changes. The evidence recipe compares only its rendered excerpt, while direct
+  property and inherited support still enforce withdrawal. If the accepted
+  digest matches under the saved prior-witness selector, retain the model answer.
+  Revalidate current proof only if needed. A different rendering can use the
+  latest readable witnesses and store that selector with the new result.
+
+### #107 synthetic request counts
+
+Counts below are provider/fake generator invocations, not job claims.
+
+| Exercise | Additional summary / short / evidence calls |
+| --- | --- |
+| Place rename; omitted author resolution; same-members grouping proof | 0 / 0 / 0 each, after the writer touch and guarded jobs settled |
+| Resolve a selected author; edit a selected message | 1 / 1 / 1 each |
+| Recorded Slack gap past 120 seconds, then access barrier opens | 0 / 0 / 0 during hold; 50 / 50 / 50 after release for 50 stable rows |
+| Four rows with queued short work across the soft deadline | 4 / 4 / 4 total; evidence was zero before short release |
+| First evidence at the 120-second or 30-minute deadline | One evidence call each; first late changed outcome adds one, late empty adds none |
+| Released before edit/restart, with stale short properties | One initial evidence call using current messages and the readable outcome; replacing short properties later with identical text adds no evidence obligation |
+| Settled legacy boot and first unchanged obligations | 0 / 0 / 0 on both 1e2ff34 (scratch archive, fake providers) and the upgraded fixture |
+| Legacy changed-message refresh, then equivalent place touch | 1 / 1 / 1 for the changed inputs; 0 / 0 / 0 on the next touch. Three digests learned, with no missing-metadata-only calls |
+
+The baseline's new row had two evidence calls (before and after short properties);
+the new gate normally yields one. This is not a reproduction of #88's aggregate
+import counts. For 1,500 legacy rows, absent fingerprints alone add zero calls;
+necessary healthy calls could learn up to 4,500 fingerprints, and up to 1,500
+late changed outcomes could cause one evidence reassessment each. No paid backfill.

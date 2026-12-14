@@ -23,8 +23,10 @@ import {
   type RecordIdentity,
 } from '@accomplice/sources';
 import {
+  modelRecipeFingerprint,
   PropertyAccessError,
   type ModelDetails,
+  type ModelRecipeRoute,
   type Properties,
   type PublishedValue,
 } from '@accomplice/properties';
@@ -58,6 +60,9 @@ const payload = z.strictObject({
   address: addressSchema,
   revision: z.int().nonnegative().optional(),
 });
+const seedPayload = z.strictObject({
+  after: z.union([z.literal(''), addressSchema]),
+});
 const seedType = 'conversations.generated-seed';
 const seedKey = seedType + ':installation';
 const keys = (task: GeneratedTask, address: string) =>
@@ -77,6 +82,11 @@ const dispatchBlock = (db: ReadDatabase, sourceId: string) =>
   slackModelOpen(db, sourceId) ? undefined : heldReason(sourceId);
 
 export interface GeneratedOptions {
+  selectRoute?(
+    db: ReadDatabase,
+    job: JobContext['job'],
+    task: GeneratedTask,
+  ): ModelRecipeRoute | undefined;
   modelConfigured?(tx: DatabaseTransaction, task: GeneratedTask): boolean;
   generate<T>(
     job: JobContext,
@@ -166,9 +176,7 @@ export class GeneratedJobs {
       });
     jobs.defineJobType({
       type: seedType,
-      payload: z.strictObject({
-        after: z.union([z.literal(''), addressSchema]),
-      }),
+      payload: seedPayload,
       priorityClass: 'background',
       debounceMs: 0,
       maxWaitMs: 0,
@@ -216,6 +224,17 @@ export class GeneratedJobs {
         key: seedKey,
         payload: { after: '' },
       });
+  }
+
+  hasPropertiesObligation(tx: DatabaseTransaction, address: string): boolean {
+    if (this.options.modelConfigured?.(tx, shortTask) === false) return false;
+    return (
+      this.jobs.hasObligation(tx, keys(shortTask, address)) ||
+      this.jobs.hasObligation(tx, seedKey, true, (input) => {
+        const parsed = seedPayload.safeParse(input);
+        return parsed.success && parsed.data.after < address;
+      })
+    );
   }
 
   wakeSource(tx: DatabaseTransaction, sourceId: string) {
@@ -421,27 +440,49 @@ export class GeneratedJobs {
         );
         if (recipe) {
           const item = { itemKind: 'conversation', itemId };
-          if (
-            generatedNames[task].every((name) => {
-              const accepted = this.properties.readValue(tx, item, name);
-              const details =
-                accepted.provenance?.origin === 'model'
-                  ? accepted.provenance.details
-                  : null;
+          const route = this.options.selectRoute?.(tx.db, job.job, task);
+          const fingerprint =
+            route &&
+            modelRecipeFingerprint(task, recipe.version, route, recipe.prompt);
+          const accepted = generatedNames[task].map((name) =>
+            this.properties.readValue(tx, item, name),
+          );
+          const hit =
+            fingerprint !== undefined &&
+            accepted.every((value) => {
+              const details = value.provenance?.details;
               return (
-                accepted.state !== 'pending' &&
-                !accepted.stale &&
+                value.state !== 'pending' &&
                 details &&
-                'messagesRead' in details &&
-                'promptVersion' in details &&
-                details.promptVersion === recipe.version &&
-                JSON.stringify(details.messagesRead) ===
-                  JSON.stringify(recipe.messagesRead)
+                'inputFingerprint' in details &&
+                details.inputFingerprint === fingerprint
               );
-            })
-          )
-            return;
-          return { kind: 'captured', binding, recipe } as const;
+            });
+          // Do not certify old manifests as digests. Preserve only the original
+          // skip for a current legacy batch.
+          const legacyHit = accepted.every((value) => {
+            const details = value.provenance?.details;
+            return (
+              value.state !== 'pending' &&
+              !value.stale &&
+              details &&
+              'messagesRead' in details &&
+              !('inputFingerprint' in details && details.inputFingerprint) &&
+              'promptVersion' in details &&
+              details.promptVersion === recipe.version &&
+              JSON.stringify(details.messagesRead) ===
+                JSON.stringify(recipe.messagesRead)
+            );
+          });
+          return {
+            kind: 'captured',
+            binding,
+            recipe,
+            route,
+            fingerprint,
+            hit,
+            legacyHit,
+          } as const;
         }
       });
     } catch (error) {
@@ -460,14 +501,10 @@ export class GeneratedJobs {
       return;
     }
     if (capture.kind === 'held') return blocked(capture.reason);
-    const { binding, recipe } = capture;
+    const { binding, recipe, route, fingerprint, hit, legacyHit } = capture;
     const seq = job.job.lastTriggerSeq;
     const fence: DispatchGuards = {
-      inputFingerprint: JSON.stringify([
-        recipe.version,
-        recipe.messagesRead,
-        recipe.placeIds,
-      ]),
+      ...(fingerprint === undefined ? {} : { inputFingerprint: fingerprint }),
       dispatchBlock: (db) => dispatchBlock(db, binding.sourceId),
       accessIntact: (db) => {
         const live = installation(db);
@@ -481,9 +518,22 @@ export class GeneratedJobs {
         );
       },
       notSuperseded: (db) => writer.notSuperseded(db, itemId, seq),
-      inputsUnchanged: (db) =>
-        this.properties.materialSnapshotCurrent(db, recipe.support),
+      inputsUnchanged: (db) => {
+        const selected = this.options.selectRoute?.(db, job.job, task);
+        return (
+          selected?.profileId === route?.profileId &&
+          selected?.profileRevision === route?.profileRevision &&
+          this.properties.materialSnapshotCurrent(db, recipe.support)
+        );
+      },
     };
+    if (hit || legacyHit) {
+      job.commitIfCurrent(fence, (tx, { stale }) => {
+        if (hit && fingerprint && !stale)
+          writer.revalidate(tx, itemId, fingerprint, recipe.support, seq);
+      });
+      return;
+    }
     const schema: z.ZodType<GeneratedOutput> =
       task === shortTask ? shortSchema(recipe.participantIds) : summarySchema;
     const result = await this.options.generate(
@@ -504,6 +554,12 @@ export class GeneratedJobs {
         {
           ...result.provenance,
           task,
+          inputFingerprint: modelRecipeFingerprint(
+            task,
+            recipe.version,
+            result.provenance,
+            recipe.prompt,
+          ),
           promptVersion: recipe.version,
           messagesRead: recipe.messagesRead,
         },

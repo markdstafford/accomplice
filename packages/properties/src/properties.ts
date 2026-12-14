@@ -87,6 +87,15 @@ export type PropertyValue = ValueState & {
   stale: boolean;
   provenance: Provenance | null;
 };
+const outcomeText = (value: PropertyValue) =>
+  value.state === 'set' && typeof value.value === 'string'
+    ? value.value.trim() || undefined
+    : undefined;
+type OutcomePublication = {
+  itemId: string;
+  changed: boolean;
+  current: boolean;
+};
 type PropertyReadScope = ReadDatabase | DatabaseTransaction;
 export type ValueChangedHandler = (
   tx: DatabaseTransaction,
@@ -141,6 +150,10 @@ export class Properties {
   readonly #now: () => number;
   readonly #handlers = new Map<string, ValueChangedHandler[]>();
   readonly #batchMembers = new Set<string>();
+  #outcomePublication?: (
+    tx: DatabaseTransaction,
+    outcome: OutcomePublication,
+  ) => void;
   #asksFreshness?: (materialRef: string) => boolean;
   readonly #lastKnownKinds = new Set<string>();
   readonly #computerMembers = new Set<string>();
@@ -345,6 +358,17 @@ export class Properties {
       return load(db, addr).version;
     };
   }
+  /** Observe only accepted short-batch writes, not broad freshness notifications. */
+  onConversationOutcomePublished(
+    handler: (tx: DatabaseTransaction, outcome: OutcomePublication) => void,
+  ) {
+    this.#definitions.assertOpen();
+    if (this.#outcomePublication)
+      throw new TypeError('Duplicate outcome observer');
+    assertSynchronousCallback(handler);
+    this.#outcomePublication = handler;
+  }
+
   /** Register an owner for model slots that are always published together. */
   registerModelBatch(
     itemKind: string,
@@ -399,6 +423,72 @@ export class Properties {
       this.#batchMembers.add(propertyJobType(itemKind, name));
     const addresses = (itemId: string) =>
       [...required].map((name) => this.#addr({ itemKind, itemId }, name));
+    const observesOutcome =
+      itemKind === 'conversation' &&
+      provenanceKind === 'generated-text' &&
+      required.has('outcome');
+    const readOutcome = (db: ReadDatabase, itemId: string) =>
+      this.#read(db, this.#addr({ itemKind, itemId }, 'outcome'), false);
+    const update = (
+      tx: DatabaseTransaction,
+      itemId: string,
+      prepared: readonly { addr: Address; old: Snapshot; base: Slot }[],
+      sequence: number,
+    ) => {
+      const db = this.#writeScope(tx);
+      const observe = observesOutcome && this.#outcomePublication;
+      const previous = observe
+        ? outcomeText(readOutcome(db, itemId))
+        : undefined;
+      this.#atomic(tx, () => {
+        for (const { addr, old, base } of prepared)
+          this.#write(
+            tx,
+            addr,
+            old,
+            { ...old, sequence, base },
+            undefined,
+            !!observe && addr.def.name === 'outcome',
+          );
+      });
+      if (observe) {
+        const outcome = readOutcome(db, itemId);
+        assertSynchronousResult(
+          observe(tx, {
+            itemId,
+            changed: previous !== outcomeText(outcome),
+            current: outcome.state !== 'pending' && !outcome.stale,
+          }),
+        );
+      }
+    };
+    const modelSupport = (
+      db: ReadDatabase,
+      evidence: readonly MaterialEvidence[],
+      upstream: readonly Support[],
+      stale: boolean,
+    ) => {
+      const inputs = new ReadSet();
+      for (const captured of sourceEvidenceSchema.parse(evidence)) {
+        const edge = direct(captured);
+        if (
+          !isAccessible(db, edge, true, lastKnown) ||
+          (!stale && !versionMatches(db, edge))
+        )
+          throw new PropertyAccessError();
+        inputs.add(edge);
+      }
+      for (const edge of upstream) {
+        if (!isAccessible(db, edge, true, lastKnown))
+          throw new PropertyAccessError();
+        if (edge.role === 'direct') {
+          if (!stale && !versionMatches(db, edge))
+            throw new PropertyAccessError();
+          inputs.add(edge);
+        } else inputs.inherit([edge]);
+      }
+      return inputs.snapshot();
+    };
     return {
       reset: (tx: DatabaseTransaction, itemId: string) => {
         const db = this.#writeScope(tx);
@@ -421,6 +511,47 @@ export class Properties {
         addresses(itemId).every(
           (addr) => sequence > (computationSequence(db, addr) ?? 0),
         ),
+      /** Must run inside the same current publication guard as a model result. */
+      revalidate: (
+        tx: DatabaseTransaction,
+        itemId: string,
+        fingerprint: string,
+        evidence: readonly MaterialEvidence[],
+        sequence: number,
+        upstream: readonly Support[] = [],
+      ) => {
+        const db = this.#writeScope(tx);
+        if (provenanceKind === 'asks')
+          throw new TypeError('Expected a recipe batch');
+        const support = modelSupport(db, evidence, upstream, false);
+        const refs = new Set(
+          support
+            .filter(({ role }) => role === 'direct')
+            .map(({ materialRef }) => materialRef),
+        );
+        const prepared = addresses(itemId).flatMap((addr) => {
+          const old = load(db, addr);
+          const accepted = this.#read(db, addr, true);
+          const details = old.base.details;
+          if (
+            !Number.isSafeInteger(sequence) ||
+            sequence <= (old.sequence ?? 0) ||
+            accepted.state === 'pending' ||
+            (provenanceKind === 'outcome-evidence' &&
+              accepted.state !== 'set') ||
+            !details ||
+            !('inputFingerprint' in details) ||
+            details.inputFingerprint !== fingerprint ||
+            !this.#requiredRefs(addr, accepted).every((ref) => refs.has(ref))
+          )
+            throw new PropertyAccessError();
+          assertAcyclic(db, addr.key, support);
+          const base = { ...old.base, support, stale: false };
+          // The accepted values, manifest and original compute time are unchanged.
+          return sameSlot(old.base, base) ? [] : [{ addr, old, base }];
+        });
+        update(tx, itemId, prepared, sequence);
+      },
       publish: (
         tx: DatabaseTransaction,
         itemId: string,
@@ -444,26 +575,7 @@ export class Properties {
             : provenanceKind === 'asks'
               ? asksModelDetails.parse(provenance)
               : conversationModelDetails.parse(provenance);
-        const inputs = new ReadSet();
-        for (const captured of sourceEvidenceSchema.parse(evidence)) {
-          const edge = direct(captured);
-          if (
-            !isAccessible(db, edge, true, lastKnown) ||
-            (!stale && !versionMatches(db, edge))
-          )
-            throw new PropertyAccessError();
-          inputs.add(edge);
-        }
-        for (const edge of upstream) {
-          if (!isAccessible(db, edge, true, lastKnown))
-            throw new PropertyAccessError();
-          if (edge.role === 'direct') {
-            if (!stale && !versionMatches(db, edge))
-              throw new PropertyAccessError();
-            inputs.add(edge);
-          } else inputs.inherit([edge]);
-        }
-        const support = inputs.snapshot();
+        const support = modelSupport(db, evidence, upstream, stale);
         const covered = new Map(
           support
             .filter((edge) => edge.role === 'direct')
@@ -523,10 +635,7 @@ export class Properties {
             base: this.#slot(value, details, support, at, stale),
           };
         });
-        this.#atomic(tx, () => {
-          for (const { addr, old, base } of prepared)
-            this.#write(tx, addr, old, { ...old, sequence, base });
-        });
+        update(tx, itemId, prepared, sequence);
       },
     };
   }
@@ -611,6 +720,10 @@ export class Properties {
   ): number {
     return this.#computers.enqueue(tx, this.#addr(item, name), priority, true)!;
   }
+  sourceGateGeneration(db: ReadDatabase, sourceId: string): number {
+    return materialGate(db, sourceId)?.generation ?? 0;
+  }
+
   setSourceGate(
     tx: DatabaseTransaction,
     sourceId: string,
@@ -1071,6 +1184,7 @@ export class Properties {
     old: Snapshot,
     updated: Snapshot,
     withdrawals?: Address[],
+    observedOutcome = false,
   ): void {
     if (
       old.sequence === updated.sequence &&
@@ -1095,7 +1209,14 @@ export class Properties {
       else {
         this.#notify(tx, addr, false);
         if (contentChanged)
-          this.#invalidateDirect(tx, addr.key, value.state !== 'pending');
+          this.#invalidateDirect(
+            tx,
+            addr.key,
+            value.state !== 'pending',
+            observedOutcome
+              ? propertyKey(addr.item, 'outcomeEvidence')
+              : undefined,
+          );
       }
     });
   }
@@ -1136,6 +1257,7 @@ export class Properties {
     tx: DatabaseTransaction,
     ref: string,
     recoverWithdrawn = false,
+    observedDependent?: string,
   ): void {
     const db = this.database.requireTransaction(tx);
     for (const edge of reverse(
@@ -1155,6 +1277,10 @@ export class Properties {
       )
         continue;
       const old = load(db, addr);
+      // This one dependency tracks the consumed excerpt at its owner.
+      // Keep its old support for access checks and ordinary pending recovery.
+      if (addr.key === observedDependent && old.base.state.state !== 'pending')
+        continue;
       if (old.base.state.state === 'pending') {
         // An immediate rule may already have tried before a withdrawn model could regenerate.
         if (edge.role === 'withdrawn-hint') this.#computers.enqueue(tx, addr);

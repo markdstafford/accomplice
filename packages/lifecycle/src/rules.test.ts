@@ -66,11 +66,7 @@ test('packs exact content versions in source order, preferring the latest change
     };
   });
   const witness = { kind: 'message' as const, id: all[0]!.id };
-  const result = captureRecipe(
-    all.reverse(),
-    { verdict: 'achieved', reason: 'Confirmed.', witnesses: [witness] },
-    'Outcome',
-  );
+  const result = captureRecipe(all.reverse(), [witness], 'Outcome');
   expect(Buffer.byteLength(result.prompt)).toBeLessThanOrEqual(
     lifecycleDefaults.maxInputBytes,
   );

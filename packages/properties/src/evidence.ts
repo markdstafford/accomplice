@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { ReadDatabase, WriteDatabase } from '@accomplice/store';
 import { eq, placeholder } from 'drizzle-orm';
 import { z } from 'zod';
@@ -24,14 +25,53 @@ const modelRoute = z.strictObject({
   profileId: id,
   profileRevision: versionSchema,
 });
+const inputFingerprint = z
+  .string()
+  .regex(/^[a-f0-9]{64}$/)
+  .optional();
+export type ModelRecipeRoute = Pick<
+  z.infer<typeof modelRoute>,
+  'profileId' | 'profileRevision'
+>;
+
+export function modelRecipeFingerprint(
+  task: string,
+  version: number,
+  route: ModelRecipeRoute,
+  prompt: string,
+): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        task,
+        version,
+        route.profileId,
+        route.profileRevision,
+        prompt,
+      ]),
+    )
+    .digest('hex');
+}
+
 export const conversationModelDetails = modelRoute.extend({
   promptVersion: z.int().positive(),
+  inputFingerprint,
   messagesRead: z
     .array(z.strictObject({ id: z.uuid(), version: versionSchema }))
     .min(1),
 });
 export const outcomeModelDetails = modelRoute.extend({
   task: z.literal('outcome-evidence'),
+  inputFingerprint,
+  witnessSelector: z
+    .array(
+      z.strictObject({
+        kind: z.enum(['message', 'activity']),
+        id: z.uuid(),
+      }),
+    )
+    .max(8)
+    .optional(),
   promptVersion: z.int().positive(),
   inputsRead: z.array(
     z.strictObject({

@@ -8,6 +8,7 @@ import { expect, test } from 'vitest';
 import {
   pairAnswer,
   type ModelTurn,
+  type GeneratedTurn,
   type OutcomeTurn,
 } from '../grouping.test-support.js';
 import {
@@ -95,7 +96,7 @@ test('emitted detail uses broker evidence, a durable timer, and finished-outcome
     outcomeStatus: { state: 'pending', stale: false },
     fidelity: { value: 'full' },
   });
-  await w.advanceWork(2100);
+  await w.advanceWork(61_100);
   expect(await waitForStatus('unachieved')).toMatchObject({
     lifecycleState: { value: 'active' },
   });
@@ -387,8 +388,8 @@ test('the emitted detail selector withdraws private outcome evidence while prese
           ? row
           : undefined;
       });
-    await priya.advanceWork(2200);
-    await curtis.advanceWork(2200);
+    await priya.advanceWork(61_100);
+    await curtis.advanceWork(61_100);
     expect((await ready(priya, pa, 'achieved')).properties).toMatchObject({
       lifecycleState: { value: 'complete' },
       lastQualifyingActivityAt: { value: answer.sourceTime },
@@ -446,3 +447,118 @@ test('the emitted detail selector withdraws private outcome evidence while prese
     held.resolve();
   }
 }, 30_000);
+
+test('queued short properties outlast the soft wait and release one broker evidence request per row', async () => {
+  const release = Promise.withResolvers<void>();
+  const short: GeneratedTurn[] = [];
+  const evidence: OutcomeTurn[] = [];
+  const w = await outcomeWalkthrough(
+    (turn) =>
+      turn.kind === 'pair'
+        ? pairAnswer(turn, 'neither')
+        : {
+            segments: [
+              {
+                messageIds: turn.messages.map(({ id }) => id),
+                outcome: 'Open work',
+              },
+            ],
+          },
+    undefined,
+    (turn) => {
+      evidence.push(turn);
+      return {
+        verdict: 'unsettled',
+        witnesses: [],
+        reason: 'Waiting for sign-off',
+      };
+    },
+    groupingViewer,
+    undefined,
+    [],
+    undefined,
+    undefined,
+    undefined,
+    async (turn) => {
+      if (turn.task === 'conversation-summary') return { summary: 'Open work' };
+      short.push(turn);
+      await release.promise;
+      return {
+        title: 'Fixture',
+        state: 'Open',
+        outcome: 'Get a sign-off',
+        progress: null,
+        mover: [],
+      };
+    },
+  );
+  try {
+    const channels: [string, 'channel'][] = Array.from(
+      { length: 4 },
+      (_, i) => ['CBACKLOG' + i, 'channel'],
+    );
+    await w.places(channels);
+    const ids = await w.send({
+      messages: channels.map(([channel], i) =>
+        w.post(channel, 0, 'Open work item ' + i),
+      ),
+    });
+    const addresses = await Promise.all(ids.map((id) => w.address(id)));
+    const gates = () =>
+      w
+        .rows<{ address: string; phase: string }>(
+          "SELECT address, json_extract(evidence_gate, '$.phase') AS phase FROM lifecycle_rows",
+        )
+        .filter(({ address }) => addresses.includes(address));
+    await w.advanceWork(2_200);
+    await w.wait(
+      'the open windows start at eligible evidence turns',
+      () =>
+        gates().filter(({ phase }) => phase === 'initial').length ===
+          addresses.length || undefined,
+    );
+    expect(evidence).toHaveLength(0);
+    await w.advanceWork(114_000);
+    await w.wait(
+      'the first short-properties request enters the provider barrier',
+      () => short.length > 0 || undefined,
+    );
+    await w.advanceWork(9_000);
+    expect(evidence).toHaveLength(0);
+    await w.wait(
+      'the soft deadline sees the properties backlog',
+      () =>
+        gates().filter(({ phase }) => phase === 'extended').length ===
+          addresses.length || undefined,
+    );
+    const outstanding = w.rows(
+      "SELECT id FROM jobs WHERE type='conversations.conversation-properties' AND state IN ('pending','running')",
+    );
+    expect(outstanding).toHaveLength(addresses.length);
+    expect(short.length).toBeLessThan(outstanding.length); // Waiting behind the destination, not in flight.
+    expect(evidence).toHaveLength(0);
+    release.resolve();
+    // A changed outcome keeps the normal evidence debounce. Broker arrivals
+    // are counted only after the captured outcome has been sent.
+    await w.wait(
+      'one healthy evidence request for every released row',
+      () => evidence.length === addresses.length || undefined,
+    );
+    for (const [i, id] of ids.entries()) {
+      expect(
+        evidence.filter(({ entries }) =>
+          entries.some((entry) => entry.id === id),
+        ),
+      ).toEqual([
+        {
+          outcome: 'Get a sign-off',
+          entries: [expect.objectContaining({ text: 'Open work item ' + i })],
+        },
+      ]);
+    }
+    expect(short).toHaveLength(addresses.length);
+    expect(gates().every(({ phase }) => phase === 'released')).toBe(true);
+  } finally {
+    release.resolve();
+  }
+}, 60_000);

@@ -11,10 +11,13 @@ import {
   type JobContext,
   type Jobs,
 } from '@accomplice/jobs';
-import type {
-  MaterialEvidence,
-  ModelDetails,
-  Properties,
+import {
+  modelRecipeFingerprint,
+  type MaterialEvidence,
+  type ModelDetails,
+  type ModelRecipeRoute,
+  type Properties,
+  type PropertyValue,
 } from '@accomplice/properties';
 import { slackModelOpen } from '@accomplice/sources';
 import type {
@@ -36,9 +39,10 @@ import {
   sourceRef,
   work,
 } from './context.js';
+import type { FirstEvidenceGate } from './first-evidence-gate.js';
 import { sourceHold } from './fidelity/recovery.js';
 import { captureInputs, permitted } from './inputs.js';
-import { captureRecipe, recipeVersion } from './recipe.js';
+import { captureRecipe, outcomeExcerpt, recipeVersion } from './recipe.js';
 import {
   evidenceSchema,
   validEvidence,
@@ -49,6 +53,10 @@ import { evidenceTiming, lifecycleDefaults } from './tuning.js';
 export const outcomeEvidenceTask = 'outcome-evidence';
 export const refresh = 'lifecycle.evidence';
 export interface OutcomeGenerator {
+  selectRoute?(
+    db: ReadDatabase,
+    job: JobContext['job'],
+  ): ModelRecipeRoute | undefined;
   generate(
     job: JobContext,
     prompt: string,
@@ -75,6 +83,7 @@ export function registerOutcomeJob(
     author: AuthorLookup;
     generatedOutcome?: boolean;
   },
+  firstEvidence: FirstEvidenceGate | undefined,
   evaluate: (tx: DatabaseTransaction, address: string) => void,
 ) {
   jobs.defineJobType({
@@ -93,6 +102,10 @@ export function registerOutcomeJob(
   });
   async function generate(job: JobContext, address: string) {
     const ref = item(address);
+    const captureOutcome = (tx: DatabaseTransaction) =>
+      options.generatedOutcome
+        ? properties.capturePropertyInput(tx, ref, 'outcome')
+        : undefined;
     const capture = database.transaction((tx) => {
       const live = binding(tx.db);
       const current = live && row(tx.db, live.viewer, address);
@@ -115,6 +128,14 @@ export function registerOutcomeJob(
         if (!parentSupport) throw new Error('Lifecycle proof unavailable');
         basis.push(edge, ...parentSupport);
       }
+      const prior = properties.readValue(tx, ref, names.evidence);
+      const admission = firstEvidence?.admit(
+        tx,
+        address,
+        live.sourceId,
+        prior.state === 'set',
+      );
+      if (admission?.kind === 'held') return admission;
       const { entries } = captureInputs(
         tx,
         properties,
@@ -122,43 +143,62 @@ export function registerOutcomeJob(
         address,
         options.author,
       );
-      const prior = properties.readValue(tx, ref, names.evidence);
-      const outcome = options.generatedOutcome
-        ? properties.capturePropertyInput(tx, ref, 'outcome')
-        : undefined;
-      const text =
-        outcome?.value.state === 'set'
-          ? (outcome.value.value as string)
+      const outcome = captureOutcome(tx);
+      const outcomeText = outcomeValue(outcome?.value);
+      const text = outcomeExcerpt(outcomeText);
+      const route = options.selectRoute?.(tx.db, job.job);
+      const fingerprintFor = (prompt: string) =>
+        route &&
+        modelRecipeFingerprint(
+          outcomeEvidenceTask,
+          recipeVersion,
+          route,
+          prompt,
+        );
+      const details = prior.provenance?.details;
+      const accepted =
+        prior.state === 'set' && details && 'inputsRead' in details
+          ? details
           : undefined;
-      const recipe = captureRecipe(
-        entries,
-        prior.state === 'set' ? evidenceSchema.parse(prior.value) : undefined,
-        text,
-      );
+      const saved = accepted?.witnessSelector;
+      const savedRecipe = saved && captureRecipe(entries, saved, outcomeText);
+      const savedHit =
+        !!accepted?.inputFingerprint &&
+        !!savedRecipe &&
+        fingerprintFor(savedRecipe.prompt) === accepted.inputFingerprint;
+      const selector = savedHit
+        ? saved!
+        : prior.state === 'set'
+          ? evidenceSchema.parse(prior.value).witnesses
+          : [];
+      const recipe = savedHit
+        ? savedRecipe!
+        : captureRecipe(entries, selector, outcomeText);
+      const fingerprint = fingerprintFor(recipe.prompt);
+      const hit =
+        fingerprint !== undefined && accepted?.inputFingerprint === fingerprint;
       const outcomeVersion =
         text === undefined
           ? undefined
           : outcome!.value.provenance?.valueVersion;
-      const accepted =
-        prior.provenance?.origin === 'model'
-          ? prior.provenance.details
-          : undefined;
-      if (
-        prior.state === 'set' &&
+      const legacyHit =
+        !!accepted &&
         !prior.stale &&
-        accepted &&
-        'inputsRead' in accepted &&
-        'promptVersion' in accepted &&
+        !accepted.inputFingerprint &&
         accepted.promptVersion === recipeVersion &&
-        ('outcomeVersion' in accepted ? accepted.outcomeVersion : undefined) ===
-          outcomeVersion &&
-        JSON.stringify(accepted.inputsRead) === JSON.stringify(recipe.inputs)
-      )
-        return;
+        accepted.outcomeVersion === outcomeVersion &&
+        JSON.stringify(accepted.inputsRead) === JSON.stringify(recipe.inputs);
       return {
         kind: 'captured' as const,
         live,
+        route,
         recipe,
+        selector,
+        fingerprint,
+        hit,
+        legacyHit,
+        text,
+        timeout: admission?.kind === 'timeout' ? admission.gate : undefined,
         topology: fences(tx.db, address)?.topology ?? 0,
         support: unique([...basis, ...recipe.support]),
         upstream: text === undefined ? [] : outcome!.support,
@@ -170,15 +210,27 @@ export function registerOutcomeJob(
       return;
     }
     if (capture.kind === 'held') return blocked(capture.reason);
-    const { live, recipe, topology, support, upstream, outcomeVersion } =
-      capture;
+    const {
+      live,
+      route,
+      recipe,
+      selector,
+      topology,
+      support,
+      upstream,
+      outcomeVersion,
+      fingerprint,
+      timeout,
+      hit,
+      legacyHit,
+      text,
+    } = capture;
     const seq = job.job.lastTriggerSeq;
+    const windowIntact = (db: ReadDatabase) =>
+      !timeout ||
+      firstEvidence!.timeoutIntact(db, address, live.sourceId, timeout);
     const guards = {
-      inputFingerprint: JSON.stringify([
-        recipeVersion,
-        recipe.inputs,
-        outcomeVersion,
-      ]),
+      ...(fingerprint === undefined ? {} : { inputFingerprint: fingerprint }),
       dispatchBlock: (db: ReadDatabase) =>
         slackModelOpen(db, live.sourceId)
           ? undefined
@@ -197,12 +249,39 @@ export function registerOutcomeJob(
       },
       notSuperseded: (db: ReadDatabase) =>
         writer.notSuperseded(db, ref.itemId, seq),
-      inputsUnchanged: (db: ReadDatabase) =>
-        properties.materialSnapshotCurrent(db, [
-          ...support,
-          ...upstream.filter((edge) => edge.role === 'direct'),
-        ]),
+      inputsUnchanged: (db: ReadDatabase) => {
+        const selected = options.selectRoute?.(db, job.job);
+        return (
+          selected?.profileId === route?.profileId &&
+          selected?.profileRevision === route?.profileRevision &&
+          windowIntact(db) &&
+          text ===
+            outcomeExcerpt(
+              outcomeValue(
+                options.generatedOutcome
+                  ? properties.readValue(db, ref, 'outcome')
+                  : undefined,
+              ),
+            ) &&
+          properties.materialSnapshotCurrent(db, support)
+        );
+      },
     };
+    if (hit || legacyHit) {
+      job.commitIfCurrent(guards, (tx, { stale }) => {
+        if (hit && fingerprint && !stale) {
+          writer.revalidate(
+            tx,
+            ref.itemId,
+            fingerprint,
+            support,
+            seq,
+            upstream,
+          );
+        }
+      });
+      return;
+    }
     const validate = (value: OutcomeEvidence) =>
       validEvidence(value, recipe.inputs);
     const result = await options.generate(
@@ -221,6 +300,9 @@ export function registerOutcomeJob(
     const value = evidenceSchema.parse(result.value);
     if (!validate(value)) throw new Error('Outcome evidence rejected');
     const publication = job.commitIfCurrent(guards, (tx, { stale }) => {
+      if (!windowIntact(tx.db)) return; // A stale completion must not pass an invalidated window.
+      const currentUpstream =
+        !stale && text !== undefined ? captureOutcome(tx)!.support : upstream;
       writer.publish(
         tx,
         ref.itemId,
@@ -228,6 +310,13 @@ export function registerOutcomeJob(
         {
           ...result.provenance,
           task: outcomeEvidenceTask,
+          inputFingerprint: modelRecipeFingerprint(
+            outcomeEvidenceTask,
+            recipeVersion,
+            result.provenance,
+            recipe.prompt,
+          ),
+          witnessSelector: selector,
           promptVersion: recipeVersion,
           inputsRead: recipe.inputs,
           ...(outcomeVersion === undefined
@@ -240,8 +329,9 @@ export function registerOutcomeJob(
         support,
         seq,
         stale,
-        upstream,
+        currentUpstream,
       );
+      firstEvidence?.release(tx, address);
       evaluate(tx, address);
     });
     if (publication === 'rejected-access') reconcileRejected(address);
@@ -260,6 +350,12 @@ export function registerOutcomeJob(
         jobs.enqueue(tx, obligation);
     });
   }
+}
+
+function outcomeValue(value: PropertyValue | undefined) {
+  return value?.state === 'set' && typeof value.value === 'string'
+    ? value.value
+    : undefined;
 }
 
 function unique(support: readonly MaterialEvidence[]) {

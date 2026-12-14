@@ -1,0 +1,1 @@
+ALTER TABLE `lifecycle_rows` ADD `evidence_gate` text;

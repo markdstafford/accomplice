@@ -1,6 +1,6 @@
 ---
 created: 2026-12-14
-last_updated: 2026-12-14
+last_updated: 2026-12-13
 status: draft
 issue: 107
 specced_by: autocatalyst
@@ -30,7 +30,7 @@ The import recorded in #88 made 885 repeat summary calls, 883 repeat properties 
 - `conversations.conversation-summary`, `conversations.conversation-properties`, and `lifecycle.evidence` persist recipe fingerprints and skip provider dispatch when the fingerprint matches and the accepted slot is not pending.
 - A real participant-resolution event, a place metadata edit, and a same-members grouping commit each cause **zero** additional calls across the three jobs when the event changes no recipe input. Test each trigger separately through its normal producer.
 - Publishing unchanged outcome text does not enqueue `lifecycle.evidence`, even if other properties, provenance, or support change.
-- On a new conversation, evidence waits for the first usable properties result or the timeout. Count exactly one healthy evidence dispatch with stable inputs on each release path. Cover a source hold, queued properties backlog, properties becoming stale after release but before first evidence, and a genuinely changed outcome after a timeout.
+- On a new conversation, evidence waits for the first usable properties result or the timeout. Count exactly one healthy evidence dispatch with stable inputs on each release path. If a later first outcome changes the evidence recipe input, count one follow-up even with identical Slack messages. If the outcome contributes identical text, count zero additional calls. Cover a source hold, queued properties backlog, and properties becoming stale after release but before first evidence.
 
 ### Out of scope
 
@@ -107,13 +107,13 @@ Persist a private, nullable gate record in `lifecycle_rows`. `NULL` means not in
 
 Use one row-keyed deadline handler with `jobs.replaceDeadline`. Evidence parks with `blocked(reason)` on the scoped properties/deadline dependency. If a deadline handler observes a source hold, park on the existing source reason so the existing barrier wake resumes it. Timer and properties transactions use `jobs.unblock` on the scoped reason, including a wake that races park finalization. Recheck the row, topology, and gate state before scheduling or releasing; a stale timer must not overwrite `released`. A timeout makes the existing evidence work eligible, not a direct dispatch. Add no per-row scheduling work to source intake or the barrier commit. Use `LifecycleOptions.now` and the Jobs `WorkerClock`, driven by `advanceConversationFixtureClock` / `advanceWork` in tests.
 
-**Decision for spec review:** Approve the 120-second initial wait, one extension for outstanding work, and 30-minute hard limit per source-open window. A configured but stuck properties job can delay first evidence until that hard limit. If a timeout call starts without an outcome and a later result adds a new consumed excerpt, that real input change can justify one follow-up even if messages did not change. Late empty or equivalent text cannot. A literal one-call guarantee across that late change would require suppressing a real update or removing the bound. This proposal does not claim that #88's full import will drain within the hard limit.
+Use the described 120-second initial wait and 30-minute hard limit only for the first evidence dependency. A configured but stuck properties job can delay first evidence until the hard limit. Mark approved one reassessment when the first late outcome changes the consumed excerpt, even without a Slack message change. A late empty or equivalent excerpt adds zero calls. For example, if evidence initially ran from messages about a ready patch and a pending sign-off, a later outcome of “Ready for review, blocked on sign-off” changes the inputs and can trigger one reassessment. Re-publishing those words does not trigger another. The deadline does not predict #88’s full-import drain time.
 
 #### Upgrade cost, privacy, and verification
 
-Do not infer digests from old manifests or enqueue settled legacy slots solely because metadata is missing. Keep permitted legacy values readable. Normal recovery still handles pending or stale work. On the first legitimate job for a fingerprint-less slot, allow the normal call and record its digest; the next equivalent touch skips dispatch.
+Do not infer digests from old manifests or enqueue settled legacy slots solely because metadata is missing. Keep permitted legacy values readable. Where the existing producer's accepted-slot check would skip an unchanged legacy result, preserve that behavior as a compatibility path without certifying a new digest. Pending and stale slots still use the normal job path. When a legitimate call publishes an accepted result, record its digest. A later equivalent touch skips dispatch. Prove with a current-main comparison that missing digest metadata alone does not convert an existing skip into a paid call.
 
-For **1,500** legacy conversations, boot adds **zero** calls solely because fingerprints are missing. If all rows later reach all three jobs, allow at most **4,500 healthy calls to learn fingerprints**, 1,500 per job. If all 1,500 properties refreshes also introduce a genuinely different evidence excerpt after the first evidence call, allow up to **1,500 more**, for **6,000** under otherwise stable inputs. These are first-success bounds, not retry, repair, or interruption limits. Bring the material re-spend to review; do not run a paid backfill or treat #88's counts as post-upgrade measurements.
+For **1,500** legacy conversations, boot adds **zero** calls solely because fingerprints are missing. If existing inputs or obligations genuinely require new outputs for all three jobs on all rows, their first successful publications can learn up to **4,500** digests from those already-needed calls. Up to **1,500** first-time evidence reassessments could additionally arise if every properties job completes late with a different consumed outcome. Report genuine changed-input calls separately from any increment caused by missing metadata, which must be zero. These figures are conditional upper bounds on healthy first results, independent of retries and interruptions. Do not run a paid backfill or present the historical #88 counts as post-upgrade measurements.
 
 Use synthetic data and fake transports/providers. Count actual requests per task; Jobs and AI usage events are diagnostics, not the acceptance counter. Wait for projection and job barriers before reading a zero. Do not log prompts, outcome text, participant data, or digests. Use a held fake response for an in-flight change, withdrawn support, or superseded attempt. Restart with persisted waits and accepted data, including a released gate before first evidence. Record legacy boot, first-touch, and second-touch counts. Run `pnpm verify` during implementation and report unrun groups and reasons. No implementation checks are claimed at this gate.
 
@@ -170,6 +170,6 @@ A timer from enqueue would run out during a shared source hold or properties bac
   - [ ] **Task: Report the upgrade bound and verify the implementation**
     - **Description**: Run legacy fixtures through boot, first normal touch, and the next equivalent touch. Record call counts, verification results, and agent context.
     - **Acceptance criteria**:
-      - [ ] Settled legacy rows make no missing-digest-only boot calls; first-touch counts are reported per task and the next equal touch makes zero calls. Compare against the 4,500 learning-call and 6,000 late-outcome bounds for 1,500 rows and flag deviations for review.
+      - [ ] Settled legacy rows make no missing-digest-only boot calls. First touches that current main would skip remain free, legitimate new publications learn their digest, and the next equal touch sends zero calls. Report per-task fake counts and compare them with current-main behavior and the stated conditional bounds.
       - [ ] Report `pnpm verify` and any unrun groups accurately; update the code map, decisions, and relevant wiki notes.
     - **Dependencies**: Task: Verify the three no-op producers and changed-input controls; Task: Count first evidence calls across holds and backlog

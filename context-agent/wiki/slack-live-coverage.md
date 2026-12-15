@@ -80,6 +80,12 @@
   and only then pumps the bounded Jobs stop on that clock. Close SQLite only
   after stop succeeds. Clock and spy disposal are independent of SQLite
   disposal. A timeout by itself does not prove a body or worker has exited.
+- Only the gap case gets a 7,000 ms body hang guard; endpoint uses the
+  5,000 ms default. The finish hook has its own deadline and pumps Jobs
+  within its existing virtual drain and clock-turn bounds. See the
+  [decision](../decisions/model-freshness-fixture-clock.md) for the censored
+  Linux measurements that justify the first bound. Record actual successful
+  phase times and whole-case margin before deciding that the guard is adequate.
 - Compare `SLACK_MODEL_FRESHNESS_PHASE` records separately for affected
   static/unit and the uncached built service target filtered to this file. The
   [#110 hosted baseline](https://github.com/markdstafford/accomplice/actions/runs/49428159083/job/152145938941)

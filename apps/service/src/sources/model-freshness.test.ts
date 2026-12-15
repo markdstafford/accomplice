@@ -29,7 +29,7 @@ import {
   NamespaceRegistry,
 } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
-import { expect, test, vi } from 'vitest';
+import { expect, test, type TestContext, vi } from 'vitest';
 import { broker } from '../ai-broker.js';
 import { AiDispatchWriter, AiJobs } from '../ai-jobs.js';
 import { installGroupingRoute } from '../grouping.test-support.js';
@@ -256,7 +256,17 @@ function ownFixture(mode: Mode, deadline: AbortSignal) {
   };
 }
 
-test.for(['gap', 'endpoint'] as const)(
+function testFreshness(
+  name: string,
+  run: (mode: Mode, context: TestContext) => Promise<void>,
+) {
+  for (const mode of ['gap', 'endpoint'] as const) {
+    // Hosted Linux hit the default guard during the full gap release window.
+    test.for([mode])(name, mode === 'gap' ? { timeout: 7_000 } : {}, run);
+  }
+}
+
+testFreshness(
   'ten stale/fresh Slack checkpoints do not disturb 100 model jobs parked on the %s',
   async (mode, { signal, onTestFinished, task }) => {
     const timing = measureCase(mode);

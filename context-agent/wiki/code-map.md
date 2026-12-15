@@ -390,7 +390,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `model-freshness.test.ts` drives the writer and broker in process: two generated recipes
   per row, 100 parked jobs per case, and independent Slack and Jobs clocks. Its
   case-local `FixtureClock` drives the real worker through the full 95-second
-  virtual release window. Its finish hook joins the body before draining and
+  virtual release window. Only the gap body has a 7 s hang guard; endpoint uses
+  the default. Its finish hook joins the body before draining and
   disposing resources. See the [fixture notes](slack-live-coverage.md#model-freshness-fixture)
   for timing and fault evidence. An access page held across heartbeat updates must schedule its
   successor using the latest committed confirmation, not the confirmation

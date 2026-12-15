@@ -166,10 +166,11 @@ function staticUnit({ root, comparison, rt, select, setup }) {
   ]);
   checkMigrations(root, rt);
   checkOpenAPI(root, comparison.base, rt);
-  rt.node('Verification and CI parity fixtures', [
-    '--test',
-    'tools/verify/*.test.mjs',
-  ]);
+  rt.node(
+    'Verification and CI parity fixtures',
+    ['--test', 'tools/verify/*.test.mjs'],
+    { extraEnv: { ACCOMPLICE_MIGRATION_BASE: comparison.packageBase ?? '' } },
+  );
   rt.nx('Build, lint, and type check', [
     ...select.common(),
     '-t',

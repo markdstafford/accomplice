@@ -64,7 +64,12 @@
   The Mac host signing probe and its
   worker live under `tools/mac/`; neither is invoked by the verifier. `workspace-payload.mjs`
   separates workspace staging from third-party folder exclusions; the built-payload fixture
-  checks the emitted Attention coverage module. See [commands](commands.md#verify-a-change).
+  checks the emitted Attention coverage module. The bundle and
+  `tools/verify/staged-migrations.test.mjs` share `stageWorkspacePayload`. Static
+  verification passes the packaging base to check shipped SQL and journal history.
+  The fixture upgrades from that prefix, or from one migration back when the
+  journal is unchanged or no base exists. It uses host dependencies, so a passing
+  fixture alone cannot verify the signed image. See [commands](commands.md#verify-a-change).
 
 ## Nx projects
 

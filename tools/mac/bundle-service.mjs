@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
   cpSync,
-  existsSync,
   mkdirSync,
   readFileSync,
   realpathSync,
@@ -11,7 +10,10 @@ import {
 import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { audit, capture, minimumMacOS, run } from './native-payload.mjs';
-import { copyWorkspaceDist, isOwnRuntimeFile } from './workspace-payload.mjs';
+import {
+  stageWorkspacePayload,
+  isOwnRuntimeFile,
+} from './workspace-payload.mjs';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const output = join(root, 'tools/service/dist/service');
@@ -120,18 +122,8 @@ function stage() {
     mkdirSync(to, { recursive: true });
     cpSync(manifest, join(to, 'package.json'));
     if (workspace) {
-      copyWorkspaceDist(join(from, 'dist'), join(to, 'dist'));
-      // A package can read assets that sit beside dist, such as the Slack
-      // app manifest. It declares them in "files"; ship those too.
-      for (const entry of pkg.files ?? [])
-        if (entry !== 'dist' && existsSync(join(from, entry)))
-          clone(join(from, entry), join(to, entry), isOwnRuntimeFile);
+      stageWorkspacePayload(from, to, pkg);
       if (pkg.name === '@accomplice/store') {
-        clone(
-          join(from, 'migrations'),
-          join(to, 'migrations'),
-          (file) => !/\/\d+_snapshot\.json$/.test(file),
-        );
         run(
           env.CC,
           [

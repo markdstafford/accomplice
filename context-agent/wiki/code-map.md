@@ -24,6 +24,14 @@
 
 ## Workspace verification
 
+- `vitest.config.ts` assigns discovered integration files by estimated cost and keeps
+  the reserved scale cases apart. `tools/verify/parity.test.mjs` checks the real partition.
+- `.github/workflows/speed.yml` builds two revisions. `tools/speed/compare.mjs` applies
+  `import.ts.fixture` to both and compares medians. Only the reporting job can file issues.
+- `tools/quarantine/{registry,setup,report}.mjs` validate project-local entries, skip
+  matching required cases and replay them separately in `.github/workflows/quarantine.yml`.
+  `tools/verify/quarantine.test.mjs` checks registry validation and automatic expiry.
+
 - `tools/verify/verify.mjs` dispatches the stable registry in `groups.mjs`. The same group
   functions serve the public CLI, detached candidate setup/check, and the private CI entry
   point. `comparison.mjs` handles Git comparisons and candidate records; `runtime.mjs` isolates

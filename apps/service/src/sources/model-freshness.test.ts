@@ -28,14 +28,86 @@ import {
   NamespaceRegistry,
 } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
-import { expect, test, vi } from 'vitest';
+import { expect, onTestFinished, test, vi } from 'vitest';
 import { broker } from '../ai-broker.js';
 import { AiDispatchWriter, AiJobs } from '../ai-jobs.js';
 import { installGroupingRoute } from '../grouping.test-support.js';
 
+const phases = [
+  'setup/park',
+  'checkpoints',
+  'release/drain',
+  'cleanup',
+] as const;
+type Phase = (typeof phases)[number];
+
+function measureCase(mode: 'gap' | 'endpoint') {
+  // The fixture fakes Date and timers, not hrtime. Report once, outside the
+  // measured work; the runner can snapshot a phase that never returns.
+  const start = process.hrtime.bigint();
+  const now = () => Number(process.hrtime.bigint() - start) / 1_000_000;
+  const samples = new Map<
+    Phase,
+    { elapsedMs: number; outcome: 'passed' | 'partial' }
+  >();
+  let active: { phase: Phase; since: number } | undefined = {
+    phase: 'setup/park',
+    since: 0,
+  };
+  function finish(at: number, outcome: 'passed' | 'partial') {
+    if (!active) return;
+    samples.set(active.phase, { elapsedMs: at - active.since, outcome });
+    active = undefined;
+  }
+  function report(outcome: 'passed' | 'failed') {
+    const elapsed = now();
+    finish(elapsed, 'partial');
+    const log = (
+      phase: Phase | 'whole-case',
+      elapsedMs: number | null,
+      outcome: string,
+    ) =>
+      console.info(
+        'SLACK_MODEL_FRESHNESS_PHASE ' +
+          JSON.stringify({
+            case: mode,
+            phase,
+            elapsedMs: elapsedMs === null ? null : Number(elapsedMs.toFixed(3)),
+            outcome,
+          }),
+      );
+    for (const phase of phases) {
+      const sample = samples.get(phase);
+      log(
+        phase,
+        sample?.elapsedMs ?? null,
+        sample?.outcome ??
+          (mode === 'endpoint' && phase === 'release/drain'
+            ? 'not-applicable'
+            : 'unreached'),
+      );
+    }
+    log('whole-case', elapsed, outcome);
+  }
+  onTestFinished(({ task }) =>
+    report(task.result?.state === 'pass' ? 'passed' : 'failed'),
+  );
+  return {
+    enter(phase: Phase) {
+      const at = now();
+      finish(at, 'partial');
+      active = { phase, since: at };
+    },
+    complete() {
+      finish(now(), 'passed');
+    },
+  };
+}
+
 test.each(['gap', 'endpoint'] as const)(
   'ten stale/fresh Slack checkpoints do not disturb 100 model jobs parked on the %s',
   async (mode) => {
+    const timing = measureCase(mode);
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
     const db = new ApplicationDatabase(':memory:');
     const jobs = new Jobs(db, {
@@ -401,6 +473,8 @@ test.each(['gap', 'endpoint'] as const)(
       expect(db.read((r) => slackModelOpen(r, sourceId))).toBe(
         mode === 'endpoint',
       );
+      timing.complete();
+      timing.enter('checkpoints');
       for (let cycle = 0; cycle < 10; cycle++) {
         slackElapsed += 20_001;
         expect(intake.execute({ ...connection, kind: 'tick' })).toEqual({
@@ -427,7 +501,10 @@ test.each(['gap', 'endpoint'] as const)(
         });
       }
 
+      timing.complete();
+
       if (mode === 'gap') {
+        timing.enter('release/drain');
         accessPage.resolve();
         await vi.advanceTimersByTimeAsync(95_000); // 150 requests at two permits per second.
         expect(accessReads).toBe(1);
@@ -448,14 +525,17 @@ test.each(['gap', 'endpoint'] as const)(
         );
         expect(calls).toBe(before.calls + 100);
         expect(evidenceCalls).toBe(50);
+        timing.complete();
       }
     } finally {
+      timing.enter('cleanup');
       accessPage.resolve();
       const stopped = jobs.stop();
       await vi.advanceTimersByTimeAsync(jobs.tuning.drainMs + 1);
       await stopped;
       db.close();
       vi.useRealTimers();
+      timing.complete();
     }
   },
 );

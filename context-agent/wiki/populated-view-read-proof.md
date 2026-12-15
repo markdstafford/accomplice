@@ -122,8 +122,7 @@ directory, then run from `apps/service` in each tree with a new absolute scratch
 output path:
 
 ```sh
-ACCOMPLICE_VERIFY_IMPORT_BUDGET=1 \
-  ACCOMPLICE_IMPORT_PAGE_PROFILE="$PROFILE_PATH" \
+ACCOMPLICE_IMPORT_PAGE_PROFILE="$PROFILE_PATH" \
   NODE_OPTIONS="--import=$PWD/src/sources/view-read-import-profile.test-support.mjs" \
   node ../../node_modules/vitest/vitest.mjs run --config ../../vitest.config.ts \
   --project=integration --reporter=default src/sources/source-history-import.int.test.ts

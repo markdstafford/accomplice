@@ -75,32 +75,14 @@
   claims, wakes, provider calls and evidence commits. Stopping at the
   expected commits can hide delayed duplicate dispatches. Keep the
   121-second hold and all ten stale/fresh pairs.
-- The gap case scripts the provider at `AiJobs`' call port, after destination
-  pacing. Count only calls that pass `AiDispatchWriter.begin`; that step
-  still checks the source, inputs, attempt and endpoint, and records the
-  dispatch. Keep structured output validation, settlement and publication
-  real. The endpoint case uses the broker and a fake HTTP 402 because it
-  needs actual provider failure classification to park on the endpoint.
 - The Vitest `test.for` signal cancels further test-body clock steps. The
   awaited `onTestFinished` hook resolves the fake access page, joins the body,
   and only then pumps the bounded Jobs stop on that clock. Close SQLite only
   after stop succeeds. Clock and spy disposal are independent of SQLite
   disposal. A timeout by itself does not prove a body or worker has exited.
-- Only the gap case gets a 7,000 ms body hang guard; endpoint uses the
-  5,000 ms default. The finish hook has its own deadline and pumps Jobs
-  within its existing virtual drain and clock-turn bounds. See the
-  [decision](../decisions/model-freshness-fixture-clock.md) for the censored
-  Linux measurements that justify the first bound. Record actual successful
-  phase times and whole-case margin before deciding that the guard is adequate.
-- Compare `SLACK_MODEL_FRESHNESS_PHASE` records separately for affected
-  static/unit and the uncached built service target filtered to this file. The
-  [#110 hosted baseline](https://github.com/markdstafford/accomplice/actions/runs/49428159083/job/152145938941)
-  hit the five-second deadline during gap release/drain in both modes, not in
-  the checkpoint loop. It did not establish a slowdown in the application.
-  Unreached phases are null, not zero. Keep the matched Linux timing and
-  expected-red fault receipts in the run record, not in the tested tree. Fault
-  runs must check original failure, cleanup and the peer's normal result, not
-  merely the exit code.
+- Both cases have a 60 s hang guard. See the
+  [decision](../decisions/model-freshness-fixture-clock.md) for why tighter
+  guards failed.
 
 The transport observes validated hello, real frames and pongs, not timer-generated
 coverage. It closes on an observation/clock discontinuity and carries the last

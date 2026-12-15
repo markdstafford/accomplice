@@ -136,8 +136,9 @@ jobs:
     runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
     needs: comparison
     if: github.event_name != 'push'
-    # The DMG step retains its separate 25-minute cap.
-    timeout-minutes: ${{ needs.comparison.outputs.packaging == 'true' && 45 || 16 }}
+    # Hang guards: nightly and manual runs add the full service suite, and hosted
+    # Mac speed varies widely. The DMG step retains its separate 25-minute cap.
+    timeout-minutes: ${{ github.event_name != 'pull_request' && 90 || needs.comparison.outputs.packaging == 'true' && 45 || 25 }}
     env:
       VERIFY_HEAD: ${{ needs.comparison.outputs.head }}
       VERIFY_MODE: ${{ needs.comparison.outputs.mode }}

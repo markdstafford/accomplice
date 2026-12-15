@@ -41,7 +41,7 @@
   not distinguish deadline expiry from other `not-replayable` causes.
 - The loopback integration tests freeze only the transport work clock through the
   emitted test launcher, including the 16-stream test. They still use real sockets
-  and a real publication permit, including the 250 ms writer wait assertion.
+  and a real publication permit, and log the longest writer wait (target 250 ms).
   The partial-replay test derives frame positions from the
   retained log, not the SSE events, and rejects snapshot recovery outright.
   `live/transport.test.ts` separately drives the clock to the deadline after

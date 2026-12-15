@@ -334,8 +334,10 @@ uninterrupted import time.
   unmeasured. Do not replace private caches with shared writable paths; see the
   [cache proposal](../decisions/verification-group-entry-points.md).
 
-The macOS job runs on `vars.MACOS_RUNNER`, or `macos-15` (arm64) when that repository
-variable is unset. GitHub's macOS arm64 runners were short on 2026-12-01: three jobs were
+The macOS job runs on GitHub's `macos-15` (arm64). The owner's Mac was used from 2026-12-01
+to 2026-12-15 because GitHub's runners had a bad day; it then went offline mid-job twice and
+left four nightly runs queued for 24 hours. Nightly and manual runs have a 90-minute hang guard.
+Setting the repository variable `MACOS_RUNNER` overrides the runner. GitHub's macOS arm64 runners were short on 2026-12-01: three jobs were
 cancelled unassigned after 15 minutes and others ran 2.3 times slower. To use a registered
 Mac, start its runner (`~/actions-runner/run.sh`) and run
 `gh variable set MACOS_RUNNER --body self-hosted`; `gh variable delete MACOS_RUNNER`

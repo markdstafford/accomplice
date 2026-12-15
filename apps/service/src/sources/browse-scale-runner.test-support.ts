@@ -12,7 +12,7 @@ export async function runBrowseScale(mode: 'join-heavy' | 'large') {
   const { stdout, stderr } = await promisify(execFile)(
     process.execPath,
     [child, mode],
-    { env, timeout: 120_000 },
+    { env, timeout: 300_000 },
   ).catch((error: Error & { stdout?: string; stderr?: string }) => {
     throw new Error(error.message + '\n' + error.stdout + '\n' + error.stderr, {
       cause: error,

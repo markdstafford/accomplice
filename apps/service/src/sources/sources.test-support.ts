@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readFile, rm, readdir, copyFile } from 'node:fs/promises';
-import { constants } from 'node:fs';
+import { constants, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Worker } from 'node:worker_threads';
@@ -892,6 +892,13 @@ export async function launchPrefixRebuild(accountHome: string, data: string) {
     for (const reply of pending.values()) reply.reject(error);
     pending.clear();
   });
+  const log = () => {
+    try {
+      return stdout + readFileSync(join(data, 'service.log'), 'utf8');
+    } catch {
+      return stdout;
+    }
+  };
   const diagnostics = async () =>
     [
       stdout,
@@ -926,6 +933,7 @@ export async function launchPrefixRebuild(accountHome: string, data: string) {
     baseUrl: 'http://127.0.0.1:' + port,
     bearer,
     diagnostics,
+    log,
     request: requester(port, bearer),
     async command(command: ConversationFixture) {
       const id = ++next;

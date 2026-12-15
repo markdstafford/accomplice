@@ -29,80 +29,12 @@ import {
   NamespaceRegistry,
 } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
-import { expect, test, type TestContext, vi } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { broker } from '../ai-broker.js';
-import { AiDispatchWriter, AiJobs, type CallPort } from '../ai-jobs.js';
+import { AiDispatchWriter, AiJobs } from '../ai-jobs.js';
 import { installGroupingRoute } from '../grouping.test-support.js';
 
-const phases = [
-  'setup/park',
-  'checkpoints',
-  'release/drain',
-  'cleanup',
-] as const;
-type Phase = (typeof phases)[number];
 type Mode = 'gap' | 'endpoint';
-
-function measureCase(mode: Mode) {
-  // Same real monotonic phase boundaries as the hosted timing-only baseline.
-  // Report once; the finish hook can snapshot a phase that did not complete.
-  const start = process.hrtime.bigint();
-  const now = () => Number(process.hrtime.bigint() - start) / 1_000_000;
-  const samples = new Map<
-    Phase,
-    { elapsedMs: number; outcome: 'passed' | 'partial' }
-  >();
-  let active: { phase: Phase; since: number } | undefined = {
-    phase: 'setup/park',
-    since: 0,
-  };
-  function finish(at: number, outcome: 'passed' | 'partial') {
-    if (!active) return;
-    samples.set(active.phase, { elapsedMs: at - active.since, outcome });
-    active = undefined;
-  }
-  function report(outcome: 'passed' | 'failed') {
-    const elapsed = now();
-    finish(elapsed, 'partial');
-    const log = (
-      phase: Phase | 'whole-case',
-      elapsedMs: number | null,
-      outcome: string,
-    ) =>
-      console.info(
-        'SLACK_MODEL_FRESHNESS_PHASE ' +
-          JSON.stringify({
-            case: mode,
-            phase,
-            elapsedMs: elapsedMs === null ? null : Number(elapsedMs.toFixed(3)),
-            outcome,
-          }),
-      );
-    for (const phase of phases) {
-      const sample = samples.get(phase);
-      log(
-        phase,
-        sample?.elapsedMs ?? null,
-        sample?.outcome ??
-          (mode === 'endpoint' && phase === 'release/drain'
-            ? 'not-applicable'
-            : 'unreached'),
-      );
-    }
-    log('whole-case', elapsed, outcome);
-  }
-  return {
-    enter(phase: Phase) {
-      const at = now();
-      finish(at, 'partial');
-      active = { phase, since: at };
-    },
-    complete() {
-      finish(now(), 'passed');
-    },
-    report,
-  };
-}
 
 // Drain the real promise continuations between scheduled worker callbacks;
 // only time advances virtually. A case cannot touch its peer's clock.
@@ -256,35 +188,14 @@ function ownFixture(mode: Mode, deadline: AbortSignal) {
   };
 }
 
-function testFreshness(
-  name: string,
-  run: (mode: Mode, context: TestContext) => Promise<void>,
-) {
-  for (const mode of ['gap', 'endpoint'] as const) {
-    // Hosted Linux hit the default guard during the full gap release window.
-    test.for([mode])(name, mode === 'gap' ? { timeout: 7_000 } : {}, run);
-  }
-}
-
-testFreshness(
+test.for(['gap', 'endpoint'] as const)(
   'ten stale/fresh Slack checkpoints do not disturb 100 model jobs parked on the %s',
-  async (mode, { signal, onTestFinished, task }) => {
-    const timing = measureCase(mode);
+  // Catches a hang. The gap case takes 2 to 8 s depending on the runner.
+  { timeout: 60_000 },
+  async (mode, { signal, onTestFinished }) => {
     const fixture = ownFixture(mode, signal);
     const advance = (ms: number) => fixture.clock.advance(ms, fixture.signal);
-    onTestFinished(async () => {
-      timing.enter('cleanup');
-      let clean = false;
-      try {
-        await fixture.shutdown(body);
-        timing.complete();
-        clean = true;
-      } finally {
-        timing.report(
-          clean && task.result?.state === 'pass' ? 'passed' : 'failed',
-        );
-      }
-    });
+    onTestFinished(() => fixture.shutdown(body));
 
     async function exercise() {
       const db = fixture.database();
@@ -377,103 +288,51 @@ testFreshness(
       let quota = false;
       let calls = 0;
       let evidenceCalls = 0;
-      const summary = { summary: 'Fixture summary' };
-      const generated = {
-        title: 'Fixture',
-        state: 'Open',
-        outcome: null,
-        mover: [],
-        progress: null,
-      };
-      const outcome = {
-        verdict: 'unsettled',
-        witnesses: [],
-        reason: 'No confirmation',
-      };
-      // Gap recovery exercises dispatch and publication, not the HTTP adapter.
-      // Skip the SDK round trip and the no-key inspection on this fixed route,
-      // but let the real writer admit and record each paced provider call.
-      const gapProvider: CallPort = async (request, signal) => {
-        signal.throwIfAborted();
-        const admission = dispatch.begin({
-          request,
-          observed: {
-            endpointVersion: 1, // The endpoint installed by installGroupingRoute.
-            credentialVersion: null,
-            keyPresent: false,
-          },
-        });
-        if (admission.status === 'inspect')
-          throw new Error('Unexpected fixture admission result');
-        if (admission.status !== 'dispatch') return admission;
-
-        let output;
-        switch (request.task) {
-          case 'conversation-summary':
-            calls++;
-            output = summary;
-            break;
-          case 'conversation-properties':
-            calls++;
-            output = generated;
-            break;
-          case outcomeEvidenceTask:
-            evidenceCalls++;
-            output = outcome;
-            break;
-          default:
-            throw new Error(
-              `Unexpected gap fixture model task: ${request.task}`,
-            );
-        }
-        return {
-          status: 'response',
-          finishedAtMs: Date.now(),
-          body: JSON.stringify(output),
-          tokens: {
-            input: null,
-            output: null,
-            cacheRead: null,
-            cacheWrite: null,
-          },
-        };
-      };
-      // Keep the endpoint case on the HTTP path: its scripted 402 must cause
-      // the real provider failure classification and endpoint pause.
-      const endpointProvider = broker(
-        {
-          aiInspect: async (request) => dispatch.inspect(request),
-          aiBegin: async (request) => dispatch.begin(request),
-        },
-        { readAi: async () => null },
-        async (_url, init) => {
-          const { messages } = JSON.parse(String(init?.body)) as {
-            messages: { role: string; content: string }[];
-          };
-          const prompt = messages.find(({ role }) => role === 'user')!.content;
-          const evidence = prompt.startsWith('Evaluate the latest evidence');
-          if (evidence) evidenceCalls++;
-          else calls++;
-          if (quota) return Response.json({ error: {} }, { status: 402 });
-          const output = evidence
-            ? outcome
-            : prompt.startsWith('Conversation task conversation-summary')
-              ? summary
-              : generated;
-          return Response.json({
-            choices: [
-              {
-                finish_reason: 'stop',
-                message: { content: JSON.stringify(output) },
-              },
-            ],
-          });
-        },
-      );
       const ai = new AiJobs(
         db,
         jobs,
-        mode === 'gap' ? gapProvider : endpointProvider,
+        broker(
+          {
+            aiInspect: async (request) => dispatch.inspect(request),
+            aiBegin: async (request) => dispatch.begin(request),
+          },
+          { readAi: async () => null },
+          async (_url, init) => {
+            const { messages } = JSON.parse(String(init?.body)) as {
+              messages: { role: string; content: string }[];
+            };
+            const prompt = messages.find(
+              ({ role }) => role === 'user',
+            )!.content;
+            const evidence = prompt.startsWith('Evaluate the latest evidence');
+            if (evidence) evidenceCalls++;
+            else calls++;
+            if (quota) return Response.json({ error: {} }, { status: 402 });
+            const output = evidence
+              ? {
+                  verdict: 'unsettled',
+                  witnesses: [],
+                  reason: 'No confirmation',
+                }
+              : prompt.startsWith('Conversation task conversation-summary')
+                ? { summary: 'Fixture summary' }
+                : {
+                    title: 'Fixture',
+                    state: 'Open',
+                    outcome: null,
+                    mover: [],
+                    progress: null,
+                  };
+            return Response.json({
+              choices: [
+                {
+                  finish_reason: 'stop',
+                  message: { content: JSON.stringify(output) },
+                },
+              ],
+            });
+          },
+        ),
         dispatch,
       );
       const config = new ConfigurationStore(db, registry);
@@ -707,8 +566,6 @@ testFreshness(
       expect(db.read((r) => slackModelOpen(r, sourceId))).toBe(
         mode === 'endpoint',
       );
-      timing.complete();
-      timing.enter('checkpoints');
       for (let cycle = 0; cycle < 10; cycle++) {
         slackElapsed += 20_001;
         expect(intake.execute({ ...connection, kind: 'tick' })).toEqual({
@@ -745,10 +602,7 @@ testFreshness(
         });
       }
 
-      timing.complete();
-
       if (mode === 'gap') {
-        timing.enter('release/drain');
         fixture.accessPage!.resolve();
         // Keep observing after the expected commits: delayed duplicate
         // dispatches can still run in the remainder of this window.
@@ -772,7 +626,6 @@ testFreshness(
         expect(calls).toBe(before.calls + 100);
         expect(evidenceCalls).toBe(50);
         expect(evidenceCommitted).toBe(50);
-        timing.complete();
       }
     }
     const body = exercise();

@@ -24,6 +24,9 @@ export default defineConfig(({ mode }) => ({
                 name: 'unit',
                 include: ['src/**/*.test.{ts,tsx}'],
                 exclude: [...exclude, integration, local],
+                // A hang guard, not a speed limit: hosted runners vary widely.
+                testTimeout: 30_000,
+                hookTimeout: 30_000,
               },
             },
             {
@@ -34,6 +37,7 @@ export default defineConfig(({ mode }) => ({
                 exclude,
                 fileParallelism: false,
                 testTimeout: 30_000,
+                hookTimeout: 30_000,
               },
             },
           ],

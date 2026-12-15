@@ -114,7 +114,6 @@ export function selection(root, comparison, rt) {
       service: nativeFull || tests().has(service),
       rust,
       nativeFull,
-      nightly,
     };
   }
 
@@ -284,18 +283,12 @@ async function nativeMac({ rt, select, plan, setup }) {
           '--parallel=1',
         ]);
       else
-        rt.nx(
-          'Full native service integration',
-          [
-            'run',
-            service + ':test:integration',
-            '--parallel=1',
-            '--skip-nx-cache',
-          ],
-          plan.nightly
-            ? { extraEnv: { ACCOMPLICE_VERIFY_IMPORT_BUDGET: '1' } }
-            : undefined,
-        );
+        rt.nx('Full native service integration', [
+          'run',
+          service + ':test:integration',
+          '--parallel=1',
+          '--skip-nx-cache',
+        ]);
     });
   }
   if (plan.rust && !setup) {

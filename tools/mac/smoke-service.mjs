@@ -130,6 +130,15 @@ function verifyNodeExceptions(node, temp, service, database, env) {
     );
   if (!compiled(spawnSync(node, jit, jitOptions)))
     throw new Error('Signed Node did not execute its JIT probe');
+  // Without System Integrity Protection, macOS does not enforce either limit,
+  // so removing an entitlement proves nothing. GitHub's Mac runners disable it.
+  const sip = spawnSync('/usr/bin/csrutil', ['status'], { encoding: 'utf8' });
+  if (/Integrity Protection status: disabled/.test(sip.stdout ?? '')) {
+    console.log(
+      'Skipped the entitlement-removal checks: System Integrity Protection is disabled on this Mac.',
+    );
+    return;
+  }
   // Positive native loading already ran with both entitlements. Change
   // exactly one entitlement in a copy signed by the same identity.
   for (const [key, probe] of [

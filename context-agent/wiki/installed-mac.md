@@ -126,6 +126,10 @@ It rewrites and restores the runner's search list and detaches job-owned mounts 
 exit. A private `HOME` does not isolate that search-list change on a developer Mac.
 The image smoke uses only the app's Node, relocates the app, and uses synthetic account paths
 and credentials. It checks the loader without model weights and never installs an agent.
+It also re-signs Node without each entitlement and expects macOS to block it. GitHub's Mac runners
+disable System Integrity Protection, so macOS enforces neither limit there and the smoke logs that
+it skipped this part. CI therefore no longer proves the entitlements are needed. Use a Mac with
+protection enabled when changing them.
 
 Stop the development agent first with `pnpm nx run service:uninstall-agent` from its
 checkout. Drag Accomplice from the mounted image to Applications and open it there.

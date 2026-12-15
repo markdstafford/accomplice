@@ -1,193 +1,187 @@
-name: CI
+name: '#110 Linux baseline diagnostic'
 
 on:
-  pull_request:
-  push:
-    branches: [main]
-  # The packaged Mac app builds nightly rather than on every merge.
-  schedule:
-    - cron: '0 10 * * *'
   workflow_dispatch:
+    inputs:
+      overlay_sha:
+        description: Full SHA of the timing-only overlay commit (parent of the workflow commit)
+        required: true
+        type: string
 
 permissions:
-  actions: read
   contents: read
 
-env:
-  NX_DAEMON: 'false'
-
 jobs:
-  comparison:
-    name: Verification comparison
+  baseline:
+    name: '#110 Linux baseline (diagnostic only)'
+    if: github.ref_type == 'branch' && startsWith(github.ref, 'refs/heads/verification/110-linux-baseline-')
     runs-on: ubuntu-latest
-    timeout-minutes: 2
-    outputs:
-      base: ${{ steps.comparison.outputs.base }}
-      head: ${{ steps.comparison.outputs.head }}
-      mode: ${{ steps.comparison.outputs.mode }}
-      package_base: ${{ steps.comparison.outputs.package_base }}
-      packaging: ${{ steps.comparison.outputs.packaging }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-
-      - name: Find the fallback comparison
-        id: fallback
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-          PUSH_BEFORE: ${{ github.event.before }}
-        run: node tools/verify/ci-comparison.mjs fallback
-
-      - uses: nrwl/nx-set-shas@v4
-        if: steps.fallback.outputs.bootstrap != 'true'
-        with:
-          main-branch-name: ${{ github.event.pull_request.base.ref || 'main' }}
-          fallback-sha: ${{ steps.fallback.outputs.base }}
-
-      - name: Verify and publish the comparison
-        id: comparison
-        env:
-          BOOTSTRAP: ${{ steps.fallback.outputs.bootstrap }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: node tools/verify/ci-comparison.mjs publish
-
-  static:
-    name: Static, unit and browser
-    runs-on: ubuntu-latest
-    needs: comparison
-    timeout-minutes: 10
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: bash
     env:
-      VERIFY_HEAD: ${{ needs.comparison.outputs.head }}
-      VERIFY_MODE: ${{ needs.comparison.outputs.mode }}
-      VERIFY_NX_BASE: ${{ needs.comparison.outputs.base }}
-      VERIFY_PACKAGE_BASE: ${{ needs.comparison.outputs.package_base }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - name: Static and unit checks
-        run: node tools/verify/ci.mjs run static-unit
-      - name: Browser fixtures
-        run: node tools/verify/ci.mjs run browser
+      SOURCE_SHA: '0c5de62312d19a787246405f48a26d5f1c96a672'
+      SOURCE_TREE: '2330a46885157ea785663ca10469410765c9ef89'
+      FIXTURE_BLOB: 'bcd3046c01f4ca73a199d5bf2063f8b2dc285c89'
+      PATCH_SHA256: '11408cecde44e434544b777aa65e569b5f0b7ed5241d5d8d4d3d7ff5f907a80f'
+      VERIFY_HEAD: ${{ inputs.overlay_sha }}
+      VERIFY_MODE: affected
+      VERIFY_NX_BASE: '1e2ff34dbd9714f1db52b7a9c85b7ea0720bafd9'
+      VERIFY_PACKAGE_BASE: '1e2ff34dbd9714f1db52b7a9c85b7ea0720bafd9'
+      NX_DAEMON: 'false'
+      NX_ISOLATE_PLUGINS: 'false'
+      NX_NO_CLOUD: 'true'
+      NO_COLOR: '1'
 
-  integration:
-    name: Integration (${{ matrix.shard }})
-    runs-on: ubuntu-latest
-    needs: comparison
-    if: github.event_name != 'push'
-    timeout-minutes: 12
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: ['1/4', '2/4', '3/4', '4/4']
-    env:
-      VERIFY_HEAD: ${{ needs.comparison.outputs.head }}
-      VERIFY_MODE: ${{ needs.comparison.outputs.mode }}
-      VERIFY_NX_BASE: ${{ needs.comparison.outputs.base }}
-      VERIFY_PACKAGE_BASE: ${{ needs.comparison.outputs.package_base }}
-      VERIFY_INTEGRATION_SHARD: ${{ matrix.shard }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version-file: .node-version
-          cache: pnpm
-          cache-dependency-path: pnpm-lock.yaml
-      - name: Common integration
-        run: node tools/verify/ci.mjs run integration
-
-  # Preserve the required Common checks name and include every shard in it.
-  common:
-    name: Common checks
-    runs-on: ubuntu-latest
-    needs: [comparison, static, integration]
-    if: always()
-    timeout-minutes: 2
-    steps:
-      - name: Check required job results
-        env:
-          COMPARISON: ${{ needs.comparison.result }}
-          STATIC: ${{ needs.static.result }}
-          INTEGRATION: ${{ needs.integration.result }}
+      - name: Validate dispatch input
         run: |
-          [[ "$COMPARISON" == success && "$STATIC" == success ]] || exit 1
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            [[ "$INTEGRATION" == skipped ]]
-          else
-            [[ "$INTEGRATION" == success ]]
-          fi
+          [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          [[ "$VERIFY_HEAD" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$GITHUB_WORKFLOW_SHA" == "$GITHUB_SHA" ]]
+          mkdir -p "$RUNNER_TEMP/slack-baseline"
+          printf 'EVIDENCE=%s\n' "$RUNNER_TEMP/slack-baseline" >> "$GITHUB_ENV"
 
-  native:
-    name: macOS native checks
-    runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
-    needs: comparison
-    if: github.event_name != 'push'
-    # The DMG step retains its separate 25-minute cap.
-    timeout-minutes: ${{ needs.comparison.outputs.packaging == 'true' && 45 || 16 }}
-    env:
-      VERIFY_HEAD: ${{ needs.comparison.outputs.head }}
-      VERIFY_MODE: ${{ needs.comparison.outputs.mode }}
-      VERIFY_NX_BASE: ${{ needs.comparison.outputs.base }}
-      VERIFY_PACKAGE_BASE: ${{ needs.comparison.outputs.package_base }}
-    steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.overlay_sha }}
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify the clean timing overlay and record pins
+        id: pins
+        run: |
+          fixture=apps/service/src/sources/model-freshness.test.ts
+          [[ "$(git rev-parse HEAD)" == "$VERIFY_HEAD" ]]
+          [[ -z "$(git status --porcelain=v1 --untracked-files=all)" ]]
+          [[ "$(git rev-list --parents -n 1 HEAD)" == "$VERIFY_HEAD $SOURCE_SHA" ]]
+          [[ "$(git rev-parse "$SOURCE_SHA^{tree}")" == "$SOURCE_TREE" ]]
+          [[ "$(git diff --name-only --no-renames "$SOURCE_SHA" HEAD --)" == "$fixture" ]]
+          [[ "$(git rev-parse "HEAD:$fixture")" == "$FIXTURE_BLOB" ]]
+          [[ "$(git rev-list --parents -n 1 "$GITHUB_WORKFLOW_SHA")" == "$GITHUB_WORKFLOW_SHA $VERIFY_HEAD" ]]
+          [[ "$(git diff --name-only --no-renames HEAD "$GITHUB_WORKFLOW_SHA" --)" == .github/workflows/ci.yml ]]
+          [[ "$(git merge-base "$VERIFY_NX_BASE" "$SOURCE_SHA")" == "$VERIFY_NX_BASE" ]]
+          {
+            printf 'source=%s\nsource_tree=%s\noverlay=%s\noverlay_tree=%s\n' \
+              "$SOURCE_SHA" "$SOURCE_TREE" "$VERIFY_HEAD" "$(git rev-parse 'HEAD^{tree}')"
+            printf 'patch_sha256=%s\nfixture_blob=%s\n' "$PATCH_SHA256" "$FIXTURE_BLOB"
+            printf 'workflow_ref=%s\nworkflow_sha=%s\nworkflow_tree=%s\nevent=%s\n' \
+              "$GITHUB_WORKFLOW_REF" "$GITHUB_WORKFLOW_SHA" "$(git rev-parse "$GITHUB_WORKFLOW_SHA^{tree}")" "$GITHUB_EVENT_NAME"
+            printf 'selection=%s\nbase=%s\npackage_base=%s\n' "$VERIFY_MODE" "$VERIFY_NX_BASE" "$VERIFY_PACKAGE_BASE"
+            printf 'run=%s/%s/actions/runs/%s\nattempt=%s\njob=%s\n' \
+              "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_JOB"
+            printf 'runner=%s %s %s\nimage=%s %s\n' "$RUNNER_ENVIRONMENT" "$RUNNER_OS" "$RUNNER_ARCH" "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+            uname -sr
+            grep -E '^(NAME|VERSION)=' /etc/os-release
+            printf '%s\n' 'No restored dependency store or Nx remote cache. Suite keeps normal task caching; focused skips Nx cache.'
+          } | tee "$EVIDENCE/pins.txt"
+
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version-file: .node-version
-          # Never upload the owner's store to this public repository's cache.
-          cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
-          cache-dependency-path: pnpm-lock.yaml
-      - name: Select native preparation and caches
-        id: select
-        run: node tools/verify/ci.mjs native-plan
 
-      - uses: actions/cache@v4
-        if: (steps.select.outputs.rust == 'true' || steps.select.outputs.packaging == 'true') && runner.environment == 'github-hosted'
-        with:
-          path: .verify/cargo/registry
-          key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/mac/src-tauri/Cargo.lock') }}
+      - name: Verify the pinned toolchain
+        id: tools
+        run: |
+          node_pin=$(cat .node-version)
+          pnpm_pin=$(node -p 'require("./package.json").packageManager.replace(/^pnpm@/, "")')
+          [[ "$(node --version)" == "v$node_pin" && "$(pnpm --version)" == "$pnpm_pin" ]]
+          printf 'node=%s\npnpm=%s\nstore=%s\n' "$node_pin" "$pnpm_pin" "$(pnpm store path)" | tee "$EVIDENCE/tools.txt"
 
-      - name: Cache Cargo target
-        uses: actions/cache@v4
-        if: (steps.select.outputs.rust == 'true' || steps.select.outputs.packaging == 'true') && runner.environment == 'github-hosted'
+      - name: Normal static/unit entry point with the historical affected selection
+        id: suite
+        run: |
+          # The verifier deliberately widens actual workflow_dispatch to run-many.
+          # Adapt the event name for this child process only. The hosted event,
+          # ref, event payload and check statuses remain a manual diagnostic.
+          TIMEFORMAT='suite elapsed=%3R seconds'
+          set +e
+          { time GITHUB_EVENT_NAME=pull_request node tools/verify/ci.mjs run static-unit; } 2>&1 | tee "$EVIDENCE/suite.log"
+          codes=("${PIPESTATUS[@]}")
+          set -e
+          printf 'suite exit=%s tee=%s\n' "${codes[@]}" | tee "$EVIDENCE/suite-exit.txt"
+          [[ "${codes[1]}" == 0 ]]
+          exit "${codes[0]}"
+
+      - name: Focused built service unit target (uncached)
+        id: focused
+        if: ${{ !cancelled() && steps.pins.outcome == 'success' && steps.tools.outcome == 'success' }}
+        run: |
+          # Normally the static/unit entry point performed this install. Still
+          # attempt the focused run if suite setup failed before it could do so.
+          if [[ ! -f .verify/dependencies.json || ! -x node_modules/.bin/nx ]]; then
+            pnpm install --frozen-lockfile 2>&1 | tee "$EVIDENCE/focused-install.log"
+          fi
+          TIMEFORMAT='focused elapsed=%3R seconds'
+          set +e
+          {
+            time pnpm exec nx run @accomplice/service:test:unit --parallel=1 --skip-nx-cache --output-style=static -- \
+              src/sources/model-freshness.test.ts --reporter=default --reporter=json --outputFile.json="$EVIDENCE/focused-vitest.json"
+          } 2>&1 | tee "$EVIDENCE/focused.log"
+          codes=("${PIPESTATUS[@]}")
+          set -e
+          printf 'focused exit=%s tee=%s\n' "${codes[@]}" | tee "$EVIDENCE/focused-exit.txt"
+          [[ "${codes[1]}" == 0 ]]
+          exit "${codes[0]}"
+
+      - name: Verify the focused selection and capture both cases
+        if: ${{ !cancelled() && (steps.focused.outcome == 'success' || steps.focused.outcome == 'failure') }}
+        run: |
+          node --input-type=module <<'JS' | tee "$EVIDENCE/focused-selection.txt"
+          import assert from 'node:assert/strict';
+          import { readFileSync } from 'node:fs';
+          const { testResults } = JSON.parse(
+            readFileSync(process.env.EVIDENCE + '/focused-vitest.json', 'utf8'),
+          );
+          assert.equal(testResults.length, 1, 'expected exactly one Vitest file');
+          const [{ name, assertionResults }] = testResults;
+          assert.ok(name.endsWith('/apps/service/src/sources/model-freshness.test.ts'), name);
+          assert.equal(assertionResults.length, 2, 'expected exactly two cases');
+          const cases = assertionResults.map(({ title, status }) => {
+            assert.match(status, /^(passed|failed)$/, 'case must actually execute');
+            const mode = / (gap|endpoint)$/.exec(title)?.[1];
+            console.log(mode + ': ' + status);
+            return mode;
+          }).sort();
+          assert.deepEqual(cases, ['endpoint', 'gap']);
+          JS
+
+      - name: Record outcomes and phase markers
+        if: ${{ always() }}
         env:
-          TARGET_KEY: cargo-target-macos15-${{ runner.arch }}-${{ hashFiles('apps/mac/src-tauri/Cargo.lock', 'apps/mac/src-tauri/rust-toolchain.toml', 'apps/mac/src-tauri/tauri.installed.conf.json') }}
+          SUITE: ${{ steps.suite.outcome }}
+          FOCUSED: ${{ steps.focused.outcome }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/slack-baseline"
+          evidence="$RUNNER_TEMP/slack-baseline"
+          {
+            printf '# #110 hosted Linux baseline\n\n'
+            printf -- '- Suite: %s\n- Focused: %s\n- Overlay: `%s`\n' "${SUITE:-not-run}" "${FOCUSED:-not-run}" "$VERIFY_HEAD"
+          } | tee "$evidence/outcomes.md" >> "$GITHUB_STEP_SUMMARY"
+          missing_successful_case=0
+          for mode in suite focused; do
+            outcome=$SUITE
+            if [[ "$mode" == focused ]]; then outcome=$FOCUSED; fi
+            if [[ -f "$evidence/$mode.log" ]]; then
+              sed -n 's/^SLACK_MODEL_FRESHNESS_PHASE //p' "$evidence/$mode.log" > "$evidence/$mode-phases.jsonl"
+            fi
+            # Preserve the original red and its logs; absence is not a zero or a passing sample.
+            for scenario in gap endpoint; do
+              if ! grep -q "\"case\":\"$scenario\",\"phase\":\"whole-case\"" "$evidence/$mode-phases.jsonl" 2>/dev/null; then
+                printf '::warning::%s: no whole-case timing observed for %s\n' "$mode" "$scenario"
+                if [[ "$outcome" == success ]]; then missing_successful_case=1; fi
+              fi
+            done
+          done
+          (( missing_successful_case == 0 ))
+
+      - name: Preserve baseline evidence even on red
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
         with:
-          path: apps/mac/src-tauri/target
-          key: ${{ env.TARGET_KEY }}-${{ github.sha }}
-          restore-keys: ${{ env.TARGET_KEY }}-
-
-      - name: Run selected macOS service and Rust checks
-        run: node tools/verify/ci.mjs run native-mac
-
-      - name: Cache the Tauri packaging CLI binary
-        uses: actions/cache@v4
-        if: steps.select.outputs.packaging == 'true' && runner.environment == 'github-hosted'
-        with:
-          path: ${{ runner.temp }}/accomplice-tauri-cli/bin/cargo-tauri
-          key: cargo-tauri-macos15-${{ runner.arch }}-${{ steps.select.outputs.tauri }}
-
-      - name: Prepare pinned packaging tools and audit the unsigned payload
-        if: steps.select.outputs.packaging == 'true'
-        run: node tools/verify/ci.mjs prepare packaging
-
-      - name: Check packaged arm64 app and service with disposable signing
-        timeout-minutes: 25
-        run: node tools/verify/ci.mjs run packaging
+          name: '110-linux-baseline-${{ github.run_id }}-${{ github.run_attempt }}'
+          path: ${{ runner.temp }}/slack-baseline/
+          if-no-files-found: error
+          retention-days: 14

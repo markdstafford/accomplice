@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
+import { setImmediate as nextTurn } from 'node:timers/promises';
 import {
   Conversations,
   registerConversationTuning,
 } from '@accomplice/conversations';
-import { Jobs } from '@accomplice/jobs';
+import { Jobs, type JobEvent, type WorkerClock } from '@accomplice/jobs';
 import {
   Lifecycle,
   outcomeEvidenceTask,
@@ -33,26 +34,264 @@ import { broker } from '../ai-broker.js';
 import { AiDispatchWriter, AiJobs } from '../ai-jobs.js';
 import { installGroupingRoute } from '../grouping.test-support.js';
 
-test.each(['gap', 'endpoint'] as const)(
-  'ten stale/fresh Slack checkpoints do not disturb 100 model jobs parked on the %s',
-  async (mode) => {
-    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
-    const db = new ApplicationDatabase(':memory:');
-    const jobs = new Jobs(db, {
-      clock: {
-        now: Date.now,
-        timer(delay, run) {
-          const timer = setTimeout(run, delay);
-          return () => clearTimeout(timer);
-        },
-      },
-    });
-    const unblock = vi.spyOn(jobs, 'unblock');
-    const accessPage = Promise.withResolvers<void>();
+const phases = [
+  'setup/park',
+  'checkpoints',
+  'release/drain',
+  'cleanup',
+] as const;
+type Phase = (typeof phases)[number];
+type Mode = 'gap' | 'endpoint';
+
+function measureCase(mode: Mode) {
+  // Same real monotonic phase boundaries as the hosted timing-only baseline.
+  // Report once; the finish hook can snapshot a phase that did not complete.
+  const start = process.hrtime.bigint();
+  const now = () => Number(process.hrtime.bigint() - start) / 1_000_000;
+  const samples = new Map<
+    Phase,
+    { elapsedMs: number; outcome: 'passed' | 'partial' }
+  >();
+  let active: { phase: Phase; since: number } | undefined = {
+    phase: 'setup/park',
+    since: 0,
+  };
+  function finish(at: number, outcome: 'passed' | 'partial') {
+    if (!active) return;
+    samples.set(active.phase, { elapsedMs: at - active.since, outcome });
+    active = undefined;
+  }
+  function report(outcome: 'passed' | 'failed') {
+    const elapsed = now();
+    finish(elapsed, 'partial');
+    const log = (
+      phase: Phase | 'whole-case',
+      elapsedMs: number | null,
+      outcome: string,
+    ) =>
+      console.info(
+        'SLACK_MODEL_FRESHNESS_PHASE ' +
+          JSON.stringify({
+            case: mode,
+            phase,
+            elapsedMs: elapsedMs === null ? null : Number(elapsedMs.toFixed(3)),
+            outcome,
+          }),
+      );
+    for (const phase of phases) {
+      const sample = samples.get(phase);
+      log(
+        phase,
+        sample?.elapsedMs ?? null,
+        sample?.outcome ??
+          (mode === 'endpoint' && phase === 'release/drain'
+            ? 'not-applicable'
+            : 'unreached'),
+      );
+    }
+    log('whole-case', elapsed, outcome);
+  }
+  return {
+    enter(phase: Phase) {
+      const at = now();
+      finish(at, 'partial');
+      active = { phase, since: at };
+    },
+    complete() {
+      finish(now(), 'passed');
+    },
+    report,
+  };
+}
+
+// Drain the real promise continuations between scheduled worker callbacks;
+// only time advances virtually. A case cannot touch its peer's clock.
+class FixtureClock implements WorkerClock {
+  #at = Date.now();
+  #advancing = false;
+  #closed = false;
+  readonly #alarms = new Set<{ at: number; run: () => void }>();
+
+  now = () => this.#at;
+
+  timer(delay: number, run: () => void) {
+    if (this.#closed) throw new Error('Slack fixture clock is closed');
+    // A zero-delay timer created during a pump belongs to the next tick.
+    const alarm = {
+      at: this.#at + Math.max(this.#advancing ? 1 : 0, delay),
+      run,
+    };
+    this.#alarms.add(alarm);
+    return () => {
+      this.#alarms.delete(alarm);
+    };
+  }
+
+  async advance(ms: number, signal?: AbortSignal, until?: () => boolean) {
+    if (this.#closed || this.#advancing)
+      throw new Error('Slack fixture clock cannot advance');
+    this.#advancing = true;
+    const end = this.#at + ms;
     try {
+      for (let turns = 0; turns < 8_192; turns++) {
+        signal?.throwIfAborted();
+        await nextTurn();
+        signal?.throwIfAborted();
+        if (until?.()) return;
+
+        let next;
+        for (const alarm of this.#alarms)
+          if (!next || alarm.at < next.at) next = alarm;
+        if (!next || next.at > end) {
+          this.#at = end;
+          return;
+        }
+        this.#at = next.at;
+        this.#alarms.delete(next);
+        next.run();
+      }
+      throw new Error('Slack fixture exceeded its worker timer turn bound');
+    } finally {
+      this.#advancing = false;
+    }
+  }
+
+  dispose() {
+    if (this.#advancing)
+      throw new Error('Slack fixture clock is still advancing');
+    this.#closed = true;
+    this.#alarms.clear();
+  }
+}
+
+function ownFixture(mode: Mode, deadline: AbortSignal) {
+  const clock = new FixtureClock();
+  const cancel = new AbortController();
+  const signal = AbortSignal.any([deadline, cancel.signal]);
+  const accessPage = mode === 'gap' ? Promise.withResolvers<void>() : undefined;
+  let db: ApplicationDatabase | undefined;
+  let jobs: Jobs | undefined;
+  let unblock: ReturnType<typeof spyUnblock> | undefined;
+  let shutdown: Promise<void> | undefined;
+
+  function spyUnblock(worker: Jobs) {
+    return vi.spyOn(worker, 'unblock');
+  }
+
+  async function dispose(body: Promise<void>) {
+    cancel.abort();
+    accessPage?.resolve();
+    // The runner owns the original failure. Joining also makes sure no body
+    // advancement overlaps with the stop pump, even after a runner timeout.
+    await body.catch(() => undefined);
+
+    const failures: Error[] = [];
+    async function attempt(
+      resource: string,
+      release: () => void | Promise<void>,
+    ) {
+      try {
+        await release();
+      } catch (cause) {
+        failures.push(
+          new Error(`Slack ${mode} cleanup: ${resource}`, { cause }),
+        );
+      }
+    }
+    let drained = !jobs;
+    if (jobs) {
+      const worker = jobs;
+      await attempt('worker drain', async () => {
+        let settled = false;
+        const stopped = worker.stop().then(
+          () => {
+            settled = drained = true;
+          },
+          (cause: unknown) => {
+            settled = true;
+            failures.push(
+              new Error(`Slack ${mode} cleanup: worker stop`, { cause }),
+            );
+          },
+        );
+        await clock.advance(
+          worker.tuning.drainMs + worker.tuning.abortGraceMs + 1,
+          undefined,
+          () => settled,
+        );
+        if (!settled)
+          throw new Error('Worker did not settle within its drain window');
+        await stopped;
+      });
+    }
+    // On a worker failure, closing under an unjoined handler is not safe.
+    if (drained) await attempt('SQLite close', () => db?.close());
+    await attempt('clock disposal', () => clock.dispose());
+    await attempt('spy restore', () => {
+      unblock?.mockRestore();
+    });
+    if (failures.length) throw new AggregateError(failures);
+  }
+
+  return {
+    clock,
+    signal,
+    accessPage,
+    database() {
+      return (db = new ApplicationDatabase(':memory:', clock.now));
+    },
+    worker(database: ApplicationDatabase, log: (event: JobEvent) => void) {
+      return (jobs = new Jobs(database, {
+        clock,
+        log,
+        onFatal: () => cancel.abort(new Error(`Slack ${mode} worker failed`)),
+      }));
+    },
+    watchUnblock(worker: Jobs) {
+      return (unblock = spyUnblock(worker));
+    },
+    shutdown(body: Promise<void>) {
+      return (shutdown ??= dispose(body));
+    },
+  };
+}
+
+test.for(['gap', 'endpoint'] as const)(
+  'ten stale/fresh Slack checkpoints do not disturb 100 model jobs parked on the %s',
+  async (mode, { signal, onTestFinished, task }) => {
+    const timing = measureCase(mode);
+    const fixture = ownFixture(mode, signal);
+    const advance = (ms: number, until?: () => boolean) =>
+      fixture.clock.advance(ms, fixture.signal, until);
+    onTestFinished(async () => {
+      timing.enter('cleanup');
+      let clean = false;
+      try {
+        await fixture.shutdown(body);
+        timing.complete();
+        clean = true;
+      } finally {
+        timing.report(
+          clean && task.result?.state === 'pass' ? 'passed' : 'failed',
+        );
+      }
+    });
+
+    async function exercise() {
+      const db = fixture.database();
+      let evidenceCommitted = 0;
+      const jobs = fixture.worker(db, ({ event, type, outcome }) => {
+        if (
+          event === 'commit' &&
+          type === 'lifecycle.evidence' &&
+          outcome === 'committed-current'
+        )
+          evidenceCommitted++;
+      });
+      const unblock = fixture.watchUnblock(jobs);
       db.migrate();
       registerSourceChanges(db);
-      const properties = new Properties(db, jobs);
+      const properties = new Properties(db, jobs, { now: fixture.clock.now });
       properties.registerItemKind(
         'participant',
         ({ itemId }) => 'actor:' + itemId,
@@ -75,11 +314,11 @@ test.each(['gap', 'endpoint'] as const)(
       };
       const viewer = identity.slackUserId;
       const place = { sourceId, identifier: 'CFIXTURE' };
-      const at = Date.now();
+      const at = fixture.clock.now();
       // Exercise freshness without advancing the independent Job clock past
       // the provider-probe deadline or the held Slack call's lease.
       let slackElapsed = 0;
-      const wall = () => Date.now() + slackElapsed;
+      const wall = () => fixture.clock.now() + slackElapsed;
       const mono = () => wall() - at;
       let accessReads = 0;
       jobs.defineDestination('slack.users.conversations', {
@@ -93,7 +332,7 @@ test.each(['gap', 'endpoint'] as const)(
         async (request) => {
           expect(request.method).toBe('users.conversations');
           accessReads++;
-          await accessPage.promise;
+          await fixture.accessPage?.promise;
           return {
             kind: 'page',
             page: {
@@ -120,7 +359,12 @@ test.each(['gap', 'endpoint'] as const)(
         () => binding,
         mono,
       );
-      const dispatch = new AiDispatchWriter(db, jobs);
+      const dispatch = new AiDispatchWriter(
+        db,
+        jobs,
+        undefined,
+        fixture.clock.now,
+      );
       let quota = false;
       let calls = 0;
       let evidenceCalls = 0;
@@ -179,7 +423,7 @@ test.each(['gap', 'endpoint'] as const)(
         properties,
         config,
         () => undefined,
-        Date.now,
+        fixture.clock.now,
         undefined,
         {
           priority: () => 0,
@@ -209,7 +453,7 @@ test.each(['gap', 'endpoint'] as const)(
       );
       if (mode === 'gap') {
         const lifecycle = new Lifecycle(db, properties, jobs, config, records, {
-          now: Date.now,
+          now: fixture.clock.now,
           priority: () => 0,
           generatedOutcome: true,
           propertiesOutstanding: (tx, address) =>
@@ -339,13 +583,13 @@ test.each(['gap', 'endpoint'] as const)(
 
       jobs.start();
       let connection = open();
-      await vi.advanceTimersByTimeAsync(1_000);
+      await advance(1_000);
       if (mode === 'endpoint') {
         // Stale Slack RPC admission does not stop otherwise runnable inference.
         slackElapsed += 20_001;
         expect(fresh()).toBe(false);
         post(1);
-        await vi.advanceTimersByTimeAsync(1_000);
+        await advance(1_000);
         expect(state().map(({ state }) => state)).toEqual(['done', 'done']);
         expect(calls).toBe(2);
         expect(
@@ -368,7 +612,7 @@ test.each(['gap', 'endpoint'] as const)(
         ).toEqual({ kind: 'gap' });
         // Keep the real Slack gap closed past the soft wait before starting
         // its access barrier. An enqueue-time deadline would already expire.
-        await vi.advanceTimersByTimeAsync(121_000);
+        await advance(121_000);
         expect(evidenceCalls).toBe(0);
         expect(
           db.read((db) =>
@@ -379,7 +623,7 @@ test.each(['gap', 'endpoint'] as const)(
         ).toEqual([]);
         connection = open();
       }
-      await vi.advanceTimersByTimeAsync(1_000);
+      await advance(1_000);
       const parkedReason =
         mode === 'gap'
           ? 'conversation-source-held:' + sourceId
@@ -394,21 +638,32 @@ test.each(['gap', 'endpoint'] as const)(
       ).toBe(true);
       expect(accessReads).toBe(mode === 'gap' ? 1 : 0);
       if (mode === 'gap') expect(calls).toBe(0);
-      const before = { jobs: state(), wakes: wakes(), calls };
+      expect(evidenceCalls).toBe(0);
+      const before = { jobs: state(), wakes: wakes(), calls, evidenceCalls };
       const { held, gapRunId, accessGeneration, connectionGeneration } = live();
       expect(held).toBe(mode === 'gap');
       expect(gapRunId !== null).toBe(mode === 'gap');
       expect(db.read((r) => slackModelOpen(r, sourceId))).toBe(
         mode === 'endpoint',
       );
+      timing.complete();
+      timing.enter('checkpoints');
       for (let cycle = 0; cycle < 10; cycle++) {
         slackElapsed += 20_001;
         expect(intake.execute({ ...connection, kind: 'tick' })).toEqual({
           kind: 'ok',
         });
         expect(fresh()).toBe(false);
-        await vi.advanceTimersByTimeAsync(1);
-        expect({ jobs: state(), wakes: wakes(), calls }).toEqual(before);
+        await advance(1);
+        expect({ jobs: state(), wakes: wakes(), calls, evidenceCalls }).toEqual(
+          before,
+        );
+        expect(live()).toMatchObject({
+          held,
+          gapRunId,
+          accessGeneration,
+          connectionGeneration,
+        });
         expect(
           intake.execute({
             ...connection,
@@ -417,8 +672,10 @@ test.each(['gap', 'endpoint'] as const)(
           }),
         ).toEqual({ kind: 'ok' });
         expect(fresh()).toBe(true);
-        await vi.advanceTimersByTimeAsync(1);
-        expect({ jobs: state(), wakes: wakes(), calls }).toEqual(before);
+        await advance(1);
+        expect({ jobs: state(), wakes: wakes(), calls, evidenceCalls }).toEqual(
+          before,
+        );
         expect(live()).toMatchObject({
           held,
           gapRunId,
@@ -427,9 +684,20 @@ test.each(['gap', 'endpoint'] as const)(
         });
       }
 
+      timing.complete();
+
       if (mode === 'gap') {
-        accessPage.resolve();
-        await vi.advanceTimersByTimeAsync(95_000); // 150 requests at two permits per second.
+        timing.enter('release/drain');
+        fixture.accessPage!.resolve();
+        // Observe the publication barrier without pumping unrelated timers
+        // after all 150 paced requests have completed.
+        await advance(
+          95_000,
+          () =>
+            calls >= before.calls + 100 &&
+            evidenceCommitted >= 50 &&
+            state().every(({ state }) => state === 'done'),
+        );
         expect(accessReads).toBe(1);
         expect(live().held).toBe(false);
         expect(wakes().filter(({ reason }) => reason === parkedReason)).toEqual(
@@ -448,14 +716,11 @@ test.each(['gap', 'endpoint'] as const)(
         );
         expect(calls).toBe(before.calls + 100);
         expect(evidenceCalls).toBe(50);
+        expect(evidenceCommitted).toBe(50);
+        timing.complete();
       }
-    } finally {
-      accessPage.resolve();
-      const stopped = jobs.stop();
-      await vi.advanceTimersByTimeAsync(jobs.tuning.drainMs + 1);
-      await stopped;
-      db.close();
-      vi.useRealTimers();
     }
+    const body = exercise();
+    await body;
   },
 );

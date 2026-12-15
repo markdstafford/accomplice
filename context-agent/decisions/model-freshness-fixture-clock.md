@@ -1,0 +1,16 @@
+---
+date: 2026-12-14
+status: accepted
+superseded_by: null
+---
+# Slack model-freshness fixture clock
+
+**Decision:** Drive Jobs with a case-local virtual clock and join the case body in Vitest's awaited finish hook before draining Jobs.
+
+**Rationale:**
+- The #110 hosted baseline timed out inside gap release/drain in both the suite and focused runs; the checkpoint loop was not the bottleneck.
+- Yield between scheduled callbacks so real promise continuations and Vitest cancellation run. Stop release advancement at the committed publications instead of driving unrelated callbacks through the rest of the virtual window.
+
+**Constraints:** Keep the five-second case limit, Job admission and time rules, the 121-second source hold, and all generated-work proofs. Close SQLite only after the worker drains.
+
+**Rejected:** Resetting global fake timers between cases, which does not join a timed-out body; changing worker pacing or raising the deadline before successful hosted measurements justify it.

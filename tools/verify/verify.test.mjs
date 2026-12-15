@@ -114,6 +114,41 @@ test('ref-free all, local fallback, and invalid local or CI comparisons', (t) =>
   );
 });
 
+test('migration PRs keep service coverage and a rename cannot conceal a packaging deletion', (t) => {
+  const f = fixture(t);
+  f.write('packages/store/migrations/0037_added.sql');
+  f.write('packages/store/migrations/meta/_journal.json');
+  const head = f.snapshot('migration', f.head);
+  const comparison = ciComparison(
+    f.cwd,
+    ciEnv(head, f.head, 'pull_request', f.head),
+  );
+  const select = selection(f.cwd, comparison, {
+    dependencies() {},
+    nx() {
+      return JSON.stringify(['@accomplice/service']);
+    },
+  });
+  assert.equal(select.group('static-unit').selected, true);
+  assert.equal(select.group('integration').service, true);
+  assert.equal(select.group('native-mac').service, true);
+  assert.equal(select.group('packaging').selected, false);
+  assert.equal(packageSelected(f.cwd, { full: true }), true);
+  f.runGit(
+    'mv',
+    'tools/mac/renamed.mjs',
+    'packages/store/migrations/0038_moved.sql',
+  );
+  const moved = f.snapshot('move packaging file into migrations', head);
+  assert.equal(
+    packageSelected(
+      f.cwd,
+      ciComparison(f.cwd, ciEnv(moved, head, 'pull_request', head)),
+    ),
+    true,
+  );
+});
+
 test('CI packaging keeps its own PR range and event policy', (t) => {
   const f = fixture(t);
   f.write('tools/mac/package-only.mjs');

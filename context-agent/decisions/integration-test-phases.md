@@ -19,3 +19,6 @@ the integration matrix, and Mac native checks start. The stable Common checks st
 all Linux jobs to succeed. Main pushes run static checks; nightly and manual runs are full.
 A PR or candidate Mac only reruns native service smoke (startup and secret processes) and
 compiles Rust if native/shared build inputs changed. It does not rerun the common Slack suite.
+
+**Update (2026-12-15):** Browser fixtures run in their own Linux job. On a slow runner a full
+static and browser run passed 10 minutes in one job and was canceled while still working.

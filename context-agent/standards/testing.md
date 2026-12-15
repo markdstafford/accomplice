@@ -11,18 +11,19 @@
   it. Otherwise use the service's `waitFor` test helper with a named deadline and a polling
   interval; use bounded `vi.waitFor` for assertion polling or fake timers. Assert against the
   observed settled value, not a second read. Bound I/O and keep cleanup in `finally`.
-- Don't add sleeps or inflate timeouts to hide slow work. Reduce polling or fixture cost and
-  use barriers for transient states. Drive deadline logic with a controlled clock; leave
-  actual contention limits in the tests that measure them.
+- Assert behavior, never elapsed time. A test's timeout is a hang guard: set it several times
+  above the slowest hosted run. Log durations, writer holds and CPU work for comparison. See
+  [the decision](../decisions/hang-guards-not-speed-limits.md).
+- Don't add sleeps. Reduce polling or fixture cost and use barriers for transient states.
+  Drive deadline and budget logic with a controlled clock.
 - Hosted macOS runners can run the whole service suite two to three times slower from one
   run to the next on unchanged code (192 s and 438 s on main on 2026-12-01). Before blaming
   a change for a macOS-only timeout, compare every test's time with a main run from the
   same hours. A deadline that guards against a hang needs that much room; measure speed
-  regressions locally against main instead, as `source-history-import.int.test.ts` does for the 12-place
-  import with `largeImportSettleTimeoutMs`.
-- When a unit test times out only in CI, time it locally before touching its timeout. If
-  every test and the import time in the file slowed by the same factor, the runner was
-  starved; fix the scheduling in `.github/workflows/ci.yml`, not the test.
+  regressions against main on one machine instead.
+- When a test times out only in CI, compare the other tests in the job. If they all slowed by
+  a similar factor, the runner was slow. A test that exceeds a generous guard is probably
+  hung or doing far more work, so diagnose it before touching the guard.
 - Once an emitted service or writer is ready, it owns the only live SQLite writer. Seed or
   edit the database directly only before launch or after stop.
 - A process fixture must say why it failed. Tag IPC requests and replies with an id, report

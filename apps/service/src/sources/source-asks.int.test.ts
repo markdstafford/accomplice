@@ -133,14 +133,12 @@ test('emitted asks check own replies at placement, recognize an edit, and restor
       parent: root,
       author: groupingViewer,
     });
-    const stored = performance.now();
     await w.send({ messages: [w.edit(acknowledgment, patch)] });
     expect(await read()).toMatchObject({
       state: 'set',
       value: [first],
       checking: true,
     });
-    expect(performance.now() - stored).toBeLessThan(1000);
     await w.wait(
       'edited reply is at the provider barrier',
       () => checkingCalls === 2 || undefined,

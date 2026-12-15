@@ -63,6 +63,27 @@
   The gap-held test pauses only the staging disposition transaction; the
   scoped-only test pauses the independent membership request instead.
 
+### Model-freshness fixture
+
+- `apps/service/src/sources/model-freshness.test.ts` uses a local
+  `WorkerClock` per case. Each clock step runs one scheduled callback, then
+  yields a real event-loop turn so promise continuations settle and Vitest can
+  deliver cancellation. It does not replace or accelerate Jobs' token
+  admission. Inject its time into the store, generated work, and AI pause
+  scheduling; advance Slack freshness separately across the checkpoint loop.
+- Advance the full 95-second virtual release window before checking exact
+  claims, wakes, provider calls and evidence commits. Stopping at the
+  expected commits can hide delayed duplicate dispatches. Keep the
+  121-second hold and all ten stale/fresh pairs.
+- The Vitest `test.for` signal cancels further test-body clock steps. The
+  awaited `onTestFinished` hook resolves the fake access page, joins the body,
+  and only then pumps the bounded Jobs stop on that clock. Close SQLite only
+  after stop succeeds. Clock and spy disposal are independent of SQLite
+  disposal. A timeout by itself does not prove a body or worker has exited.
+- Both cases have a 60 s hang guard. See the
+  [decision](../decisions/model-freshness-fixture-clock.md) for why tighter
+  guards failed.
+
 The transport observes validated hello, real frames and pongs, not timer-generated
 coverage. It closes on an observation/clock discontinuity and carries the last
 covered time into the fenced gap command. Writer checkpoint delay alone does not

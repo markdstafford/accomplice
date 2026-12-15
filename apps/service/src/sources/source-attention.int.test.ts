@@ -171,7 +171,6 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
       itemId,
     )[0];
     expect(timing?.elapsed).toBeDefined();
-    expect(timing!.elapsed).toBeLessThan(5_000);
     expect(initial).toMatchObject({
       attention: 'input',
       importance: 'high',

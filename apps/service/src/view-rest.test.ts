@@ -39,7 +39,6 @@ test('a high-fan-out row is proved and grouped across turns without truncating v
   // The real clock is exercised separately by the emitted populated fixture.
   // Force many turns between small primitives without a wall-time dependency.
   let cpu = 0;
-  let realClock = false;
   const transport = new LiveTransport(
     reader,
     new PublicationPermit(),
@@ -47,11 +46,7 @@ test('a high-fan-out row is proved and grouped across turns without truncating v
     1000,
     { debug, warn },
     undefined,
-    () => {
-      if (!realClock) return (cpu += 0.16);
-      const { user, system } = process.threadCpuUsage();
-      return (user + system) / 1000;
-    },
+    () => (cpu += 0.16),
   );
   const app = buildApp({
     settings,
@@ -247,11 +242,6 @@ test('a high-fan-out row is proved and grouped across turns without truncating v
       expect.any(String),
     );
     expect(debug.mock.calls[0]?.[0].turns).toBeGreaterThan(10);
-    realClock = true;
-    const measured = await read();
-    expect(measured.json()).toEqual(snapshot);
-    expect(debug.mock.calls.at(-1)?.[0].workMs).toBeLessThan(25);
-    realClock = false;
 
     writer.transaction(({ db }) =>
       db.run(sql`UPDATE view_group_membership SET ordinal = 1

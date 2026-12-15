@@ -51,6 +51,11 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+# Verification runs with an empty private HOME. Without this folder macOS 15
+# reports success but does not save the search list, and codesign cannot find
+# the key.
+mkdir -p "$HOME/Library/Preferences"
+
 # Record the list before creating the keychain: security can add newly
 # created keychains to the search list itself.
 search=$(/usr/bin/security list-keychains -d user)
@@ -81,6 +86,8 @@ printf '%s\n' '[req]' 'distinguished_name = dn' 'x509_extensions = codesign' \
 restore_search_list=true
 /usr/bin/security create-keychain -p "$pass" "$keychain" >/dev/null
 /usr/bin/security list-keychains -d user -s "$keychain" ${original_keychains[@]+"${original_keychains[@]}"}
+/usr/bin/security list-keychains -d user | grep -qF "/${keychain##*/}\"" ||
+  { echo 'macOS did not save the signing keychain search list.' >&2; exit 1; }
 /usr/bin/security unlock-keychain -p "$pass" "$keychain" >/dev/null
 /usr/bin/security set-keychain-settings -lut 3600 "$keychain"
 /usr/bin/security import "$scratch/signing.p12" -k "$keychain" -f pkcs12 \

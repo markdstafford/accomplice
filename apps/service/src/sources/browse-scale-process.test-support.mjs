@@ -10,8 +10,9 @@ import { makeTemplate } from './browse-scale-seed.test-support.mjs';
 const mode = process.argv[2];
 assert.ok(mode === 'join-heavy' || mode === 'large');
 const start = performance.now();
-const setupDeadline = start + (mode === 'large' ? 90_000 : 75_000);
-const childDeadline = start + 120_000;
+// Hang guards. Phase times are logged for comparison, not asserted.
+const setupDeadline = start + 240_000;
+const childDeadline = start + 300_000;
 const root = mkdtempSync(join(tmpdir(), 'browse-scale-'));
 const helper = fileURLToPath(
   new URL('./browse-scale-probe.test-support.mjs', import.meta.url),
@@ -37,7 +38,8 @@ async function probe(template, metadata, kind, suffix = '') {
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line))
-      .find(({ phase }) => phase === 'probe-complete').reconstructions;
+      .find(({ phase }) => phase === 'probe-complete')
+      .reconstructions.at(-1);
   } catch (error) {
     if (error.stdout) process.stdout.write(error.stdout);
     failures.push(

@@ -255,9 +255,9 @@ minutes, and the integration group alone takes 6.9.
 | Check | PR CI | Main push | Nightly / dispatch | Owner Mac |
 | --- | --- | --- | --- | --- |
 | Comparison and required-status checks | 2 min cap each; together aim for ≤1 min of the critical path | Same | Same | Candidate comparison is budgeted with each group |
-| Static + browser | Independent Linux job; 5 min budget, 10 min cap | Static checks only | Both full | Static-unit 2 min; browser 2.5 min |
-| Common integration | 4 parallel Linux shards; 6 min per shard, 12 min cap | Skip | 4 shards over every project | 7 min for the serial affected integration group (over; the 10-minute target needs about 3.5) |
-| Native Mac | Independent; 8 min budget, 16 min cap without packaging | Skip | Full service integration and Rust | 1.5 min for a representative web + service change (native service smoke only); 2 min when native inputs change and Rust runs with warm crates |
+| Static and browser | Two parallel Linux jobs; 5 min budget each, 25 min hang guard | Static checks only | Both full | Static-unit 2 min; browser 2.5 min |
+| Common integration | 4 parallel Linux shards; 6 min per shard, 25 min hang guard | Skip | 4 shards over every project | 7 min for the serial affected integration group (over; the 10-minute target needs about 3.5) |
+| Native Mac | Independent; 8 min budget, 25 min hang guard without packaging | Skip | Full service integration and Rust | 1.5 min for a representative web + service change (native service smoke only); 2 min when native inputs change and Rust runs with warm crates |
 | Signed package | Only packaging inputs | Skip | Sign, mount and smoke a real DMG | Disabled |
 
 With packaging the macOS job has a 45-minute cap, including the unchanged 25-minute
@@ -334,8 +334,10 @@ uninterrupted import time.
   unmeasured. Do not replace private caches with shared writable paths; see the
   [cache proposal](../decisions/verification-group-entry-points.md).
 
-The macOS job runs on `vars.MACOS_RUNNER`, or `macos-15` (arm64) when that repository
-variable is unset. GitHub's macOS arm64 runners were short on 2026-12-01: three jobs were
+The macOS job runs on GitHub's `macos-15` (arm64). The owner's Mac was used from 2026-12-01
+to 2026-12-15 because GitHub's runners had a bad day; it then went offline mid-job twice and
+left four nightly runs queued for 24 hours. Nightly and manual runs have a 90-minute hang guard.
+Setting the repository variable `MACOS_RUNNER` overrides the runner. GitHub's macOS arm64 runners were short on 2026-12-01: three jobs were
 cancelled unassigned after 15 minutes and others ran 2.3 times slower. To use a registered
 Mac, start its runner (`~/actions-runner/run.sh`) and run
 `gh variable set MACOS_RUNNER --body self-hosted`; `gh variable delete MACOS_RUNNER`

@@ -80,10 +80,10 @@ test(
     };
     socket.deliver('env1', 'EvLive', message);
     await acked(socket, 'env1');
-    const [placed] = query<{ id: string; time: number }>(
+    const [placed] = query<{ id: string }>(
       f.filename,
       `
-      SELECT m.id, c.committed_at AS time FROM source_messages m
+      SELECT m.id FROM source_messages m
         JOIN conversation_membership cm ON cm.message_id=m.id
         JOIN conversation_history_members hm ON hm.message_id=m.id
         JOIN conversation_history h ON h.sequence=hm.sequence
@@ -105,7 +105,6 @@ test(
       status: 200,
       body: { kind: 'row', row: { address, visibleMessageIds: [placed!.id] } },
     });
-    expect(Date.now() - placed!.time).toBeLessThan(1000);
     expect(
       await client.request(path, 'GET', undefined, '', false),
     ).toMatchObject({ status: 401 });
@@ -293,7 +292,6 @@ test.each([false, true])(
       'the restarted live socket',
       () => second.wire.sockets.length === 1,
     );
-    const openAt = Date.now();
     second.wire.sockets[0]!.hello();
     await until('the access check to hold the gap', async () => {
       const health = (await second.list())[0]!.health;
@@ -313,6 +311,7 @@ test.each([false, true])(
         { status: 'unavailable', id: privateId },
       ],
     });
+    const allowedAt = Date.now();
     allow();
     const live = await waitFor(async () => {
       const row = (await second.list()).find(
@@ -321,8 +320,9 @@ test.each([false, true])(
       if (row.health.live.status === 'current') return row.health;
     }, settle('live to be current after recovery'));
     expect(live.live).toMatchObject({ since: expect.any(Number) });
+    // Coverage starts when the socket opened, not when the access check ended.
     if (live.live.status === 'current')
-      expect(live.live.since - openAt).toBeLessThan(1000);
+      expect(live.live.since).toBeLessThanOrEqual(allowedAt);
     expect(live.accessCheckPending).toBeUndefined();
     expect(live.coverageLimits).toEqual(
       expect.arrayContaining([

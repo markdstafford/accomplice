@@ -118,11 +118,18 @@ A dedicated trusted build Keychain can be selected with `ACCOMPLICE_SIGN_KEYCHAI
 A configured invalid or ambiguous identity fails the build. With no identity, the output is
 `tools/mac/dist/package/Accomplice-unsigned-for-distribution.dmg`, ad hoc only.
 The owner-signed image is `tools/mac/dist/package/Accomplice.dmg`.
-The CI-only signing step uses a one-run identity in a disposable Keychain instead.
+The CI-only signing step uses a one-run identity in a disposable Keychain instead. It creates
+`$HOME/Library/Preferences` first: with the empty `HOME` that verification supplies, macOS 15.8
+reports success for `security list-keychains -s` but saves nothing, and `codesign` then fails with
+"The specified item could not be found in the keychain."
 It rewrites and restores the runner's search list and detaches job-owned mounts on catchable
 exit. A private `HOME` does not isolate that search-list change on a developer Mac.
 The image smoke uses only the app's Node, relocates the app, and uses synthetic account paths
 and credentials. It checks the loader without model weights and never installs an agent.
+It also re-signs Node without each entitlement and expects macOS to block it. GitHub's Mac runners
+disable System Integrity Protection, so macOS enforces neither limit there and the smoke logs that
+it skipped this part. CI therefore no longer proves the entitlements are needed. Use a Mac with
+protection enabled when changing them.
 
 Stop the development agent first with `pnpm nx run service:uninstall-agent` from its
 checkout. Drag Accomplice from the mounted image to Applications and open it there.

@@ -32,9 +32,9 @@
   installs into the private pnpm store before Nx selection. Host Rust uses direct pinned
   binaries; only CI can provision a toolchain.
 - `ci-comparison.mjs` publishes GitHub's comparison; `ci.mjs` checks the workflow context
-  before reaching CI signing. Linux runs static/browser and a four-way Vitest integration
+  before reaching CI signing. Linux runs static, browser and a four-way Vitest integration
   matrix in parallel with the Mac job. The required Common checks status depends on every
-  Linux shard. The Mac uses the uncached service `test-native-smoke` target and reserves
+  Linux job. The Mac uses the uncached service `test-native-smoke` target and reserves
   its full service rerun for nightly/manual/explicit full verification. `parity.test.mjs`
   checks dispatch, the matrix and the status gate. The packaging selector stays in
   `tools/mac/package-selected.mjs`, independent of Nx.
@@ -388,9 +388,13 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `source-live*.int.test.ts` drives the emitted worker through access holds,
   paging failures, absence inference, staged promotion, and restart.
   `model-freshness.test.ts` drives the writer and broker in process: two generated recipes
-  per row, 100 parked jobs per case, and independent Slack and Jobs clocks. An access page
-  held across heartbeat updates must schedule its successor using the latest committed
-  confirmation, not the confirmation captured when the page was requested.
+  per row, 100 parked jobs per case, and independent Slack and Jobs clocks. Its
+  case-local `FixtureClock` drives the real worker through the full 95-second
+  virtual release window, and its finish hook joins the body before draining and
+  disposing resources. See the [fixture notes](slack-live-coverage.md#model-freshness-fixture).
+  An access page held across heartbeat updates must schedule its
+  successor using the latest committed confirmation, not the confirmation
+  captured when the page was requested.
 
 ## Participants
 

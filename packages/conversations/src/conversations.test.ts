@@ -2311,7 +2311,7 @@ const groupingIdle = (f: ReturnType<typeof fixture>) =>
         ),
       ).toEqual([]);
     },
-    { timeout: 5000 },
+    { timeout: 20_000 },
   );
 
 test('live author and place-access changes only schedule discovery for affected parts', async () => {
@@ -2464,8 +2464,8 @@ test('an unchanged grouping pair waits for its own route and dispatches once', a
   f.write(citing('B', '2.000000', 'A/1.000000'));
   const pair = () =>
     f.db.read((db) =>
-      db.all<{ id: number; state: string; claims: number }>(sql`
-    SELECT j.id, j.state, count(a.id) AS claims FROM jobs j
+      db.all<{ id: number; state: string; error: string; claims: number }>(sql`
+    SELECT j.id, j.state, j.last_error AS error, count(a.id) AS claims FROM jobs j
     LEFT JOIN job_attempts a ON a.job_id = j.id
     WHERE j.type = 'conversations.grouping.judge' AND json_extract(j.payload, '$.kind') = 'pair'
     GROUP BY j.id ORDER BY j.id
@@ -2473,12 +2473,17 @@ test('an unchanged grouping pair waits for its own route and dispatches once', a
     );
   f.jobs.start();
   try {
-    await vi.waitFor(() =>
-      expect(pair()).toEqual([
-        { id: expect.any(Number), state: 'blocked', claims: 1 },
-      ]),
-    );
+    // Discovery can ask for the pair again while its first job is running. The
+    // queue then completes that job as coalesced and parks one successor (#97).
+    await vi.waitFor(() => expect(pair().at(-1)?.state).toBe('blocked'), {
+      timeout: 20_000,
+    });
+    await groupingIdle(f);
     const parked = pair();
+    const waiting = parked.at(-1)!;
+    expect(waiting.state).toBe('blocked');
+    for (const row of parked.slice(0, -1))
+      expect(row).toMatchObject({ state: 'done', error: 'coalesced' });
     f.db.transaction((tx) => {
       f.jobs.unblock(tx, 'needs-setup:route:summary');
       f.conversations.authorsChanged(tx, [identity('author')]);
@@ -2489,7 +2494,15 @@ test('an unchanged grouping pair waits for its own route and dispatches once', a
     ready = true;
     f.db.transaction((tx) => f.jobs.unblock(tx, reason));
     await groupingIdle(f);
-    expect(pair()[0]).toEqual({ id: parked[0]!.id, state: 'done', claims: 2 });
+    expect(pair()).toEqual([
+      ...parked.slice(0, -1),
+      {
+        id: waiting.id,
+        state: 'done',
+        error: null,
+        claims: waiting.claims + 1,
+      },
+    ]);
     expect(calls).toBe(1);
   } finally {
     await f.jobs.stop();

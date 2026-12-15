@@ -14,7 +14,7 @@ export const hostPackagingBlocker =
 
 export const groups = new Map([
   ['static-unit', { ciJob: 'static', run: staticUnit }],
-  ['browser', { ciJob: 'static', run: browser }],
+  ['browser', { ciJob: 'browser', run: browser }],
   ['integration', { ciJob: 'integration', run: integration }],
   ['native-mac', { ciJob: 'native', run: nativeMac }],
   ['packaging', { ciJob: 'native', run: packaging }],

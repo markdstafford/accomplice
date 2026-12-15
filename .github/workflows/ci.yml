@@ -57,10 +57,11 @@ jobs:
         run: node tools/verify/ci-comparison.mjs publish
 
   static:
-    name: Static, unit and browser
+    name: Static and unit
     runs-on: ubuntu-latest
     needs: comparison
-    timeout-minutes: 10
+    # Linux job caps are hang guards: runner speed varies about 2x.
+    timeout-minutes: 25
     env:
       VERIFY_HEAD: ${{ needs.comparison.outputs.head }}
       VERIFY_MODE: ${{ needs.comparison.outputs.mode }}
@@ -78,6 +79,28 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - name: Static and unit checks
         run: node tools/verify/ci.mjs run static-unit
+
+  browser:
+    name: Browser
+    runs-on: ubuntu-latest
+    needs: comparison
+    if: github.event_name != 'push'
+    timeout-minutes: 25
+    env:
+      VERIFY_HEAD: ${{ needs.comparison.outputs.head }}
+      VERIFY_MODE: ${{ needs.comparison.outputs.mode }}
+      VERIFY_NX_BASE: ${{ needs.comparison.outputs.base }}
+      VERIFY_PACKAGE_BASE: ${{ needs.comparison.outputs.package_base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
       - name: Browser fixtures
         run: node tools/verify/ci.mjs run browser
 
@@ -86,7 +109,7 @@ jobs:
     runs-on: ubuntu-latest
     needs: comparison
     if: github.event_name != 'push'
-    timeout-minutes: 12
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
@@ -114,7 +137,7 @@ jobs:
   common:
     name: Common checks
     runs-on: ubuntu-latest
-    needs: [comparison, static, integration]
+    needs: [comparison, static, browser, integration]
     if: always()
     timeout-minutes: 2
     steps:
@@ -122,13 +145,14 @@ jobs:
         env:
           COMPARISON: ${{ needs.comparison.result }}
           STATIC: ${{ needs.static.result }}
+          BROWSER: ${{ needs.browser.result }}
           INTEGRATION: ${{ needs.integration.result }}
         run: |
           [[ "$COMPARISON" == success && "$STATIC" == success ]] || exit 1
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            [[ "$INTEGRATION" == skipped ]]
+            [[ "$BROWSER" == skipped && "$INTEGRATION" == skipped ]]
           else
-            [[ "$INTEGRATION" == success ]]
+            [[ "$BROWSER" == success && "$INTEGRATION" == success ]]
           fi
 
   native:

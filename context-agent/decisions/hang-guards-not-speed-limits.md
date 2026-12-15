@@ -14,6 +14,7 @@ superseded_by: null
 
 **How it applies:**
 - Unit and integration tests default to 30 s. Set a longer guard where a normal run needs it, several times the slowest hosted run.
+- CI job caps are hang guards too. Keep PRs inside the 10-minute target by splitting or cutting work, not with a tight cap.
 - Log elapsed, hold, and work times. Do not assert them.
 - The 25 ms reader-turn CPU limit stays in `apps/service/src/live/transport.ts`. `live/transport.test.ts` checks its logic with a controlled clock. The large Browse fixtures retry a `*_work_budget_exceeded` or `view_request_timeout` 503 up to four times, as the app does, and log each retry. Any other 503, or a fifth refusal, fails.
 - A handoff timeout is not retried: that would hide a lost wake.

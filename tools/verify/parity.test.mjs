@@ -13,6 +13,7 @@ const orchestration = {
     ['node tools/verify/ci-comparison.mjs publish', 'comparison'],
   ]),
   static: new Map(),
+  browser: new Map(),
   integration: new Map(),
   native: new Map([
     ['node tools/verify/ci.mjs native-plan', 'select'],
@@ -26,6 +27,11 @@ const actions = {
     'nrwl/nx-set-shas@v4',
   ],
   static: [
+    'actions/checkout@v4',
+    'pnpm/action-setup@v4',
+    'actions/setup-node@v4',
+  ],
+  browser: [
     'actions/checkout@v4',
     'pnpm/action-setup@v4',
     'actions/setup-node@v4',
@@ -52,6 +58,7 @@ const cachePaths = [
 
 function checkWorkflow({ jobs }) {
   assert.deepEqual(Object.keys(jobs).sort(), [
+    'browser',
     'common',
     'comparison',
     'integration',
@@ -59,7 +66,12 @@ function checkWorkflow({ jobs }) {
     'static',
   ]);
   assert.equal(jobs.common.name, 'Common checks');
-  assert.deepEqual(jobs.common.needs, ['comparison', 'static', 'integration']);
+  assert.deepEqual(jobs.common.needs, [
+    'comparison',
+    'static',
+    'browser',
+    'integration',
+  ]);
   assert.equal(jobs.common.if, 'always()');
   assert.equal(jobs.common.steps.length, 1);
   assert.deepEqual(jobs.integration.strategy, {
@@ -70,7 +82,7 @@ function checkWorkflow({ jobs }) {
     jobs.integration.env.VERIFY_INTEGRATION_SHARD,
     '${{ matrix.shard }}',
   );
-  for (const name of ['static', 'integration', 'native']) {
+  for (const name of ['static', 'browser', 'integration', 'native']) {
     assert.equal(jobs[name].needs, 'comparison');
     assert.ok(jobs[name]['timeout-minutes']);
     for (const [key, value] of Object.entries({
@@ -84,6 +96,7 @@ function checkWorkflow({ jobs }) {
         '${{ needs.comparison.outputs.' + value + ' }}',
       );
   }
+  assert.equal(jobs.browser.if, "github.event_name != 'push'");
   assert.equal(jobs.integration.if, "github.event_name != 'push'");
   assert.equal(jobs.native.if, "github.event_name != 'push'");
   const seen = [];
@@ -246,22 +259,27 @@ test('the workflow check rejects missing, extra, duplicate, misplaced and inline
   }
 });
 
-test('the required check cannot pass with a failed, cancelled, or accidentally skipped shard', () => {
+test('the required check cannot pass with a failed, cancelled, or accidentally skipped job', () => {
   const [gate] = workflow().jobs.common.steps;
-  for (const [event, comparison, staticResult, integration, pass] of [
-    ['pull_request', 'success', 'success', 'success', true],
-    ['pull_request', 'success', 'success', 'failure', false],
-    ['pull_request', 'success', 'success', 'cancelled', false],
-    ['pull_request', 'success', 'success', 'skipped', false],
-    ['push', 'success', 'success', 'skipped', true],
-    ['push', 'success', 'failure', 'skipped', false],
-    ['push', 'failure', 'skipped', 'skipped', false],
+  for (const [event, comparison, staticResult, browser, integration, pass] of [
+    ['pull_request', 'success', 'success', 'success', 'success', true],
+    ['pull_request', 'success', 'failure', 'success', 'success', false],
+    ['pull_request', 'success', 'success', 'failure', 'success', false],
+    ['pull_request', 'success', 'success', 'cancelled', 'success', false],
+    ['pull_request', 'success', 'success', 'skipped', 'success', false],
+    ['pull_request', 'success', 'success', 'success', 'failure', false],
+    ['pull_request', 'success', 'success', 'success', 'cancelled', false],
+    ['pull_request', 'success', 'success', 'success', 'skipped', false],
+    ['push', 'success', 'success', 'skipped', 'skipped', true],
+    ['push', 'success', 'failure', 'skipped', 'skipped', false],
+    ['push', 'failure', 'skipped', 'skipped', 'skipped', false],
   ]) {
     const run = spawnSync('/bin/bash', ['-c', gate.run], {
       env: {
         GITHUB_EVENT_NAME: event,
         COMPARISON: comparison,
         STATIC: staticResult,
+        BROWSER: browser,
         INTEGRATION: integration,
       },
     });

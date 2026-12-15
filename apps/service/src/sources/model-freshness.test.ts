@@ -261,8 +261,7 @@ test.for(['gap', 'endpoint'] as const)(
   async (mode, { signal, onTestFinished, task }) => {
     const timing = measureCase(mode);
     const fixture = ownFixture(mode, signal);
-    const advance = (ms: number, until?: () => boolean) =>
-      fixture.clock.advance(ms, fixture.signal, until);
+    const advance = (ms: number) => fixture.clock.advance(ms, fixture.signal);
     onTestFinished(async () => {
       timing.enter('cleanup');
       let clean = false;
@@ -689,15 +688,9 @@ test.for(['gap', 'endpoint'] as const)(
       if (mode === 'gap') {
         timing.enter('release/drain');
         fixture.accessPage!.resolve();
-        // Observe the publication barrier without pumping unrelated timers
-        // after all 150 paced requests have completed.
-        await advance(
-          95_000,
-          () =>
-            calls >= before.calls + 100 &&
-            evidenceCommitted >= 50 &&
-            state().every(({ state }) => state === 'done'),
-        );
+        // Keep observing after the expected commits: delayed duplicate
+        // dispatches can still run in the remainder of this window.
+        await advance(95_000);
         expect(accessReads).toBe(1);
         expect(live().held).toBe(false);
         expect(wakes().filter(({ reason }) => reason === parkedReason)).toEqual(

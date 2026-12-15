@@ -9,7 +9,7 @@ superseded_by: null
 
 **Rationale:**
 - The #110 hosted baseline timed out inside gap release/drain in both the suite and focused runs; the checkpoint loop was not the bottleneck.
-- Yield between scheduled callbacks so real promise continuations and Vitest cancellation run. Stop release advancement at the committed publications instead of driving unrelated callbacks through the rest of the virtual window.
+- Yield between scheduled callbacks so real promise continuations and Vitest cancellation run. Drive the full 95-second virtual release window before checking exact counts; the expected publications do not rule out a delayed duplicate dispatch.
 
 **Constraints:** Keep the five-second case limit, Job admission and time rules, the 121-second source hold, and all generated-work proofs. Close SQLite only after the worker drains.
 

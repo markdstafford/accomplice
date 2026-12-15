@@ -71,10 +71,10 @@
   deliver cancellation. It does not replace or accelerate Jobs' token
   admission. Inject its time into the store, generated work, and AI pause
   scheduling; advance Slack freshness separately across the checkpoint loop.
-- The release pump stops when the original generated jobs and the lifecycle
-  evidence have committed. Keep the 121-second hold, all ten stale/fresh
-  pairs, and the exact claims, wakes and provider calls. Do not use job timer
-  jumps as a shortcut for those assertions.
+- Advance the full 95-second virtual release window before checking exact
+  claims, wakes, provider calls and evidence commits. Stopping at the
+  expected commits can hide delayed duplicate dispatches. Keep the
+  121-second hold and all ten stale/fresh pairs.
 - The Vitest `test.for` signal cancels further test-body clock steps. The
   awaited `onTestFinished` hook resolves the fake access page, joins the body,
   and only then pumps the bounded Jobs stop on that clock. Close SQLite only

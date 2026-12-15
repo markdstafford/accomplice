@@ -52,3 +52,31 @@
   web assets first. If you run `cargo test --locked` directly from `apps/mac/src-tauri`,
   build the web assets yourself. Smoke-test the native window separately with the unsigned
   bundle. The React test cannot verify the native title.
+
+## Unrelated test failures
+
+Before editing, identify the exact case and failure signature. Check the PR diff, including
+dependencies, fixture inputs, shared configuration and ordering effects. Require both
+evidence that the change cannot affect the failure and independent evidence of the same
+failure on main or another PR, or mixed results on an identical revision. A green retry
+alone proves neither. Runner acquisition errors have no test result. Keep plausible races
+and regressions required. Fix a faulty assertion when both outcomes can be proved valid,
+as in #113's one-model-call case. Leave #97 open for wider coverage.
+
+For a confirmed unrelated failure, remove just that case from required checks **that day**.
+File an issue with the signature, failing and comparison runs, diff analysis, owner, UTC
+deadline and restoration criteria. Add a project-local `quarantine.json` entry in the same
+change. For example, with a real issue number and future date substituted:
+
+```json
+[{"file":"src/example.test.ts","name":"suite > case","issue":123,"until":"2026-12-22"}]
+```
+
+Use the exact project-relative Vitest file and full test name including parent suites.
+No patterns, whole files or silent skips. Confirm the adjacent tests still fail when broken.
+The nightly and manual Quarantined tests workflow runs the isolated cases and reports
+passes, failures and missing cases. Fix the cause, exercise both outcomes and remove the
+entry before its deadline. At midnight UTC on that date the case is required again and
+the separate nightly report flags overdue entries. Run the restored test uncached locally. Do not extend an entry to get a green run.
+This mechanism covers the shared Node Vitest configuration. Never use it for an entire
+job, an unavailable runner or an unclassified failure.

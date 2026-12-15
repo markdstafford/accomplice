@@ -1,0 +1,29 @@
+import { expect, test } from 'vitest';
+import {
+  fixture,
+  syntheticHistory,
+  connected,
+  pair,
+  tokens,
+  waitForHistory,
+  largeImportSettleTimeoutMs,
+} from './sources.test-support.js';
+
+test('measure the uninterrupted 12-place import', async () => {
+  const f = await fixture(true);
+  f.slack.history.workspace = syntheticHistory();
+  const client = await f.restart({ history: true });
+  const start = performance.now();
+  const source = connected((await client.request(tokens, 'POST', pair)).body);
+  const result = await waitForHistory(
+    client.list,
+    source.id,
+    largeImportSettleTimeoutMs,
+  );
+  expect(result.health.history.status).toBe('complete');
+  console.log(
+    '12-place uninterrupted import: ' +
+      Math.round(performance.now() - start) +
+      ' ms',
+  );
+}, 240_000);

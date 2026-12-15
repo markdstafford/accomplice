@@ -727,3 +727,19 @@ scored counts, expected-by-predicted confusion tables, and case IDs and rule nam
 disagreements. The report and cache are private, gitignored artifacts under `data/lab/`.
 The guarded suite is `vitest run --config ../../vitest.config.ts --mode local-model` from
 `packages/attention`; it skips in CI or when the owner files are absent.
+
+## Import speed and quarantine
+
+- Run **Import speed** in Actions on a branch to compare it with main, or on main to compare
+  with the last green schedule. Nightly at 08:37 UTC. Inspect the summary for both SHAs,
+  pairs and ratios. A confirmed regression fails only this workflow. Close its tracking issue
+  after recovery. If a toolchain or fixture change makes the builds incompatible, investigate
+  the setup error before deliberately updating the comparison baseline.
+- Locally, build two clean worktrees with the pinned tools, frozen install and
+  `pnpm nx run @accomplice/service:build --skip-nx-cache`. Run
+  `node tools/speed/compare.mjs /absolute/base /absolute/change` and
+  `node --test tools/speed/*.test.mjs`. The local comparison prints the verdict and never
+  files issues. The harness temporarily copies one synthetic test to each tree.
+- Run `node tools/quarantine/report.mjs` from the installed root, or dispatch **Quarantined
+  tests** (also daily 09:17 UTC). With no entries there are no tests to build or run.
+  See [the admission and expiry rule](../standards/testing.md#unrelated-test-failures).

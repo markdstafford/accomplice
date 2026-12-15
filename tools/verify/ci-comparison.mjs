@@ -1,3 +1,4 @@
+import { reportMacShadow } from './mac-shadow.mjs';
 import { appendFileSync } from 'node:fs';
 import { commit, mergeBase } from './comparison.mjs';
 import { packageSelected } from './groups.mjs';
@@ -44,13 +45,16 @@ try {
         event === 'pull_request'
           ? mergeBase(root, commit(root, env.PR_BASE), head)
           : undefined;
+      const comparison = { head, base, packageBase, event };
+      const packaging = packageSelected(root, comparison);
       output({
         head,
         base,
         mode: 'affected',
         ...(packageBase ? { package_base: packageBase } : {}),
-        packaging: packageSelected(root, { head, packageBase, event }),
+        packaging,
       });
+      reportMacShadow(root, comparison, packaging);
     }
   } else {
     throw new Error('expected fallback or publish');

@@ -24,6 +24,14 @@
 
 ## Workspace verification
 
+- During #115, `tools/verify/mac-shadow.mjs` reports a PR-only prediction from both
+  the Nx and packaging diffs in the Linux comparison summary. Compare it with the
+  same commit’s Mac plan and final job result. Missing or conflicting predictions
+  or bases are inconclusive. Components include native drag and WebKit behavior,
+  so the trial only considers Markdown docs, design lab and token sources.
+  Neither report controls job selection. A proposed skip that omits selected work
+  needs investigation before rollout.
+
 - `vitest.config.ts` assigns discovered integration files by estimated cost and keeps
   the reserved scale cases apart. `tools/verify/parity.test.mjs` checks the real partition.
 - `.github/workflows/speed.yml` builds two revisions. `tools/speed/compare.mjs` applies

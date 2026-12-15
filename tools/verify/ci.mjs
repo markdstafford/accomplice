@@ -1,3 +1,4 @@
+import { reportMacShadow } from './mac-shadow.mjs';
 import { appendFileSync, existsSync, realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { CheckFailed, ciComparison, reportComparison } from './comparison.mjs';
@@ -74,6 +75,7 @@ async function main([action, name, ...rest]) {
     const select = selection(root, comparison, rt);
     const native = select.group('native-mac');
     const packaging = select.group('packaging');
+    reportMacShadow(root, comparison, packaging.selected, native);
     const cli = packaging.selected ? tauriVersion(rt) : '';
     console.log(
       'Native service: ' +

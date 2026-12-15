@@ -118,7 +118,10 @@ A dedicated trusted build Keychain can be selected with `ACCOMPLICE_SIGN_KEYCHAI
 A configured invalid or ambiguous identity fails the build. With no identity, the output is
 `tools/mac/dist/package/Accomplice-unsigned-for-distribution.dmg`, ad hoc only.
 The owner-signed image is `tools/mac/dist/package/Accomplice.dmg`.
-The CI-only signing step uses a one-run identity in a disposable Keychain instead.
+The CI-only signing step uses a one-run identity in a disposable Keychain instead. It creates
+`$HOME/Library/Preferences` first: with the empty `HOME` that verification supplies, macOS 15.8
+reports success for `security list-keychains -s` but saves nothing, and `codesign` then fails with
+"The specified item could not be found in the keychain."
 It rewrites and restores the runner's search list and detaches job-owned mounts on catchable
 exit. A private `HOME` does not isolate that search-list change on a developer Mac.
 The image smoke uses only the app's Node, relocates the app, and uses synthetic account paths

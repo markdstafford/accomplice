@@ -69,7 +69,12 @@
   verification passes the packaging base to check shipped SQL and journal history.
   The fixture upgrades from that prefix, or from one migration back when the
   journal is unchanged or no base exists. It uses host dependencies, so a passing
-  fixture alone cannot verify the signed image. See [commands](commands.md#verify-a-change).
+  fixture alone cannot verify the signed image. Numbered migration SQL, the journal
+  and numbered snapshots no longer trigger that image by themselves. Unknown
+  migration assets, mixed migration and `tools/verify/` changes, and other
+  packaging inputs still do. This does not suppress
+  service tests or Mac allocation. To restore broad selection, remove the
+  `checkedMigration` exception in `tools/mac/package-selected.mjs` and update its tests. See [commands](commands.md#verify-a-change).
 
 ## Nx projects
 

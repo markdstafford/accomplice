@@ -17,13 +17,24 @@ const files = new Set([
   'packages/store/src/keychain-helper.m',
 ]);
 
+// Static verification exercises the staged store on fresh and upgraded databases.
+// Keep unfamiliar migration assets on the signed-image path.
+const checkedMigration =
+  /^packages\/store\/migrations\/(?:\d+_[\w-]+\.sql|meta\/(?:_journal|\d+_snapshot)\.json)$/;
+
 export function affectsPackage(paths) {
+  // Do not rely on a replacement check being edited in the same change.
+  if (
+    paths.some((path) => checkedMigration.test(path)) &&
+    paths.some((path) => path.startsWith('tools/verify/'))
+  )
+    return true;
   return paths.some(
     (path) =>
       files.has(path) ||
-      /^(?:tools\/(?:mac|service)|apps\/mac\/src-tauri|packages\/store\/migrations)\//.test(
-        path,
-      ) ||
+      (path.startsWith('packages/store/migrations/') &&
+        !checkedMigration.test(path)) ||
+      /^(?:tools\/(?:mac|service)|apps\/mac\/src-tauri)\//.test(path) ||
       /^packages\/(?:store|embeddings)\/.*\.(?:c|cc|cpp|h|hpp|m|mm|rs|gyp|node|dylib|so)$/.test(
         path,
       ),

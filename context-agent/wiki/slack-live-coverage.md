@@ -75,6 +75,12 @@
   claims, wakes, provider calls and evidence commits. Stopping at the
   expected commits can hide delayed duplicate dispatches. Keep the
   121-second hold and all ten stale/fresh pairs.
+- The gap case scripts the provider at `AiJobs`' call port, after destination
+  pacing. Count only calls that pass `AiDispatchWriter.begin`; that step
+  still checks the source, inputs, attempt and endpoint, and records the
+  dispatch. Keep structured output validation, settlement and publication
+  real. The endpoint case uses the broker and a fake HTTP 402 because it
+  needs actual provider failure classification to park on the endpoint.
 - The Vitest `test.for` signal cancels further test-body clock steps. The
   awaited `onTestFinished` hook resolves the fake access page, joins the body,
   and only then pumps the bounded Jobs stop on that clock. Close SQLite only

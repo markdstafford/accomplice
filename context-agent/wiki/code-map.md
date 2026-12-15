@@ -387,8 +387,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `apps/service/src/sources/live-mapping.test.ts` and `live-retention.test.ts`.
   `source-live*.int.test.ts` drives the emitted worker through access holds,
   paging failures, absence inference, staged promotion, and restart.
-  `model-freshness.test.ts` drives the writer and broker in process: two generated recipes
-  per row, 100 parked jobs per case, and independent Slack and Jobs clocks. Its
+  `model-freshness.test.ts` drives the writer in process: two generated recipes
+  per row, 100 parked jobs per case, and independent Slack and Jobs clocks.
+  The endpoint case uses the real broker with fake HTTP; the gap scripts
+  results only after real final dispatch admission. Its
   case-local `FixtureClock` drives the real worker through the full 95-second
   virtual release window. Only the gap body has a 7 s hang guard; endpoint uses
   the default. Its finish hook joins the body before draining and

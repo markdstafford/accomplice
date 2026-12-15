@@ -31,7 +31,7 @@ import {
 import { sql } from 'drizzle-orm';
 import { expect, test, type TestContext, vi } from 'vitest';
 import { broker } from '../ai-broker.js';
-import { AiDispatchWriter, AiJobs } from '../ai-jobs.js';
+import { AiDispatchWriter, AiJobs, type CallPort } from '../ai-jobs.js';
 import { installGroupingRoute } from '../grouping.test-support.js';
 
 const phases = [
@@ -377,51 +377,103 @@ testFreshness(
       let quota = false;
       let calls = 0;
       let evidenceCalls = 0;
+      const summary = { summary: 'Fixture summary' };
+      const generated = {
+        title: 'Fixture',
+        state: 'Open',
+        outcome: null,
+        mover: [],
+        progress: null,
+      };
+      const outcome = {
+        verdict: 'unsettled',
+        witnesses: [],
+        reason: 'No confirmation',
+      };
+      // Gap recovery exercises dispatch and publication, not the HTTP adapter.
+      // Skip the SDK round trip and the no-key inspection on this fixed route,
+      // but let the real writer admit and record each paced provider call.
+      const gapProvider: CallPort = async (request, signal) => {
+        signal.throwIfAborted();
+        const admission = dispatch.begin({
+          request,
+          observed: {
+            endpointVersion: 1, // The endpoint installed by installGroupingRoute.
+            credentialVersion: null,
+            keyPresent: false,
+          },
+        });
+        if (admission.status === 'inspect')
+          throw new Error('Unexpected fixture admission result');
+        if (admission.status !== 'dispatch') return admission;
+
+        let output;
+        switch (request.task) {
+          case 'conversation-summary':
+            calls++;
+            output = summary;
+            break;
+          case 'conversation-properties':
+            calls++;
+            output = generated;
+            break;
+          case outcomeEvidenceTask:
+            evidenceCalls++;
+            output = outcome;
+            break;
+          default:
+            throw new Error(
+              `Unexpected gap fixture model task: ${request.task}`,
+            );
+        }
+        return {
+          status: 'response',
+          finishedAtMs: Date.now(),
+          body: JSON.stringify(output),
+          tokens: {
+            input: null,
+            output: null,
+            cacheRead: null,
+            cacheWrite: null,
+          },
+        };
+      };
+      // Keep the endpoint case on the HTTP path: its scripted 402 must cause
+      // the real provider failure classification and endpoint pause.
+      const endpointProvider = broker(
+        {
+          aiInspect: async (request) => dispatch.inspect(request),
+          aiBegin: async (request) => dispatch.begin(request),
+        },
+        { readAi: async () => null },
+        async (_url, init) => {
+          const { messages } = JSON.parse(String(init?.body)) as {
+            messages: { role: string; content: string }[];
+          };
+          const prompt = messages.find(({ role }) => role === 'user')!.content;
+          const evidence = prompt.startsWith('Evaluate the latest evidence');
+          if (evidence) evidenceCalls++;
+          else calls++;
+          if (quota) return Response.json({ error: {} }, { status: 402 });
+          const output = evidence
+            ? outcome
+            : prompt.startsWith('Conversation task conversation-summary')
+              ? summary
+              : generated;
+          return Response.json({
+            choices: [
+              {
+                finish_reason: 'stop',
+                message: { content: JSON.stringify(output) },
+              },
+            ],
+          });
+        },
+      );
       const ai = new AiJobs(
         db,
         jobs,
-        broker(
-          {
-            aiInspect: async (request) => dispatch.inspect(request),
-            aiBegin: async (request) => dispatch.begin(request),
-          },
-          { readAi: async () => null },
-          async (_url, init) => {
-            const { messages } = JSON.parse(String(init?.body)) as {
-              messages: { role: string; content: string }[];
-            };
-            const prompt = messages.find(
-              ({ role }) => role === 'user',
-            )!.content;
-            const evidence = prompt.startsWith('Evaluate the latest evidence');
-            if (evidence) evidenceCalls++;
-            else calls++;
-            if (quota) return Response.json({ error: {} }, { status: 402 });
-            const output = evidence
-              ? {
-                  verdict: 'unsettled',
-                  witnesses: [],
-                  reason: 'No confirmation',
-                }
-              : prompt.startsWith('Conversation task conversation-summary')
-                ? { summary: 'Fixture summary' }
-                : {
-                    title: 'Fixture',
-                    state: 'Open',
-                    outcome: null,
-                    mover: [],
-                    progress: null,
-                  };
-            return Response.json({
-              choices: [
-                {
-                  finish_reason: 'stop',
-                  message: { content: JSON.stringify(output) },
-                },
-              ],
-            });
-          },
-        ),
+        mode === 'gap' ? gapProvider : endpointProvider,
         dispatch,
       );
       const config = new ConfigurationStore(db, registry);

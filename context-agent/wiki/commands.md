@@ -7,7 +7,12 @@ It compares the working tree to the merge base of `HEAD` and `origin/main`
 (local `main` only if `origin/main` is absent). Refresh it first with
 `git fetch origin main` if you need the current upstream comparison. Verification does not fetch
 in working-tree mode. It reports staged, unstaged and nonignored new paths and checks
-the files on disk. Do not edit or stage files during the run.
+the files on disk. Do not edit or stage files during the run. Run groups serially in
+one checkout. A concurrent static check can replace compiled store files while a service
+fixture imports them, causing a transient ERR_MODULE_NOT_FOUND. Use separate worktrees
+for parallel builds. On an idle Mac, use `caffeinate -i pnpm verify` to keep the machine
+awake for this command. If a timer fires far beyond its guard, check `pmset -g log` for
+sleep spanning the failure before classifying the test.
 
 ```sh
 pnpm verify --list

@@ -73,6 +73,7 @@ export function MacShell({
   warning,
   settingsActive,
   heading,
+  list,
   settingsButton,
   warningButton,
   warningPanel,
@@ -100,6 +101,7 @@ export function MacShell({
   warning: string | undefined;
   settingsActive: boolean;
   heading: RefObject<HTMLHeadingElement | null>;
+  list: RefObject<HTMLDivElement | null>;
   settingsButton: RefObject<HTMLButtonElement | null>;
   warningButton: RefObject<HTMLButtonElement | null>;
   warningPanel: RefObject<HTMLDivElement | null>;
@@ -252,7 +254,7 @@ export function MacShell({
   const [warningOpen, setWarningOpen] = useState(false);
   const shellAvailable = !settingsActive && !(showWarning && warningOpen);
   const [portal, setPortal] = useState<HTMLDivElement | null>(null);
-  const list = useRef<HTMLDivElement>(null);
+
   const previewId = useId();
   const [previewShown, setPreviewShown] = useState(true);
   const preview = useRef<HTMLElement>(null);

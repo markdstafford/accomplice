@@ -186,6 +186,7 @@ export function App({
   );
   const heading = useRef<HTMLHeadingElement>(null);
   const settingsHeading = useRef<HTMLHeadingElement>(null);
+  const conversationList = useRef<HTMLDivElement>(null);
   const settingsButton = useRef<HTMLButtonElement>(null);
   const warningButton = useRef<HTMLButtonElement>(null);
   const warningPanel = useRef<HTMLDivElement>(null);
@@ -449,6 +450,12 @@ export function App({
     if (active.current || activeModal()) return;
     const target = restore.current;
     restore.current = undefined;
+    if (
+      target === 'settings' &&
+      conversationList.current?.hasAttribute('aria-activedescendant') &&
+      focusAvailable(conversationList.current)
+    )
+      return;
     if (target === 'warning' && focusAvailable(warningButton.current)) return;
     if (target instanceof HTMLElement && focusAvailable(target)) return;
     if (
@@ -508,6 +515,7 @@ export function App({
             warning={warning?.detail}
             settingsActive={settingsActive || firstRun}
             heading={heading}
+            list={conversationList}
             settingsButton={settingsButton}
             warningButton={warningButton}
             warningPanel={warningPanel}

@@ -4,6 +4,7 @@ import {
   SettingsActions,
   Checkbox,
   ChoiceField,
+  Typeahead,
   Checklist,
   ChecklistStep,
   RadioGroup,
@@ -46,6 +47,8 @@ export function FirstRunSpecimen({
   density: 'compact' | 'regular';
   reducedMotion: boolean;
 }) {
+  const [search, setSearch] = useState('');
+  const [channel, setChannel] = useState('');
   const [step, select] = useState('Welcome');
   const [slack, setSlack] = useState(false);
   const [validated, setValidated] = useState(false);
@@ -156,7 +159,16 @@ export function FirstRunSpecimen({
               )}
               {step === 'Important channels' && (
                 <>
-                  <SettingsTextField label="Search Slack channels" />
+                  <SettingsField label="Important channels">
+                    <Typeahead
+                      label="Add important channel"
+                      placeholder="Search Slack channels"
+                      value={channel}
+                      onChange={setChannel}
+                      options={[]}
+                      onSelect={() => {}}
+                    />
+                  </SettingsField>
                   <p role="status">Suggestions will appear as history loads.</p>
                 </>
               )}
@@ -201,15 +213,19 @@ export function FirstRunSpecimen({
                 <p>
                   Casey Example <Tag>User</Tag>
                 </p>
+                <Typeahead
+                  label="Select manager"
+                  placeholder="Search Slack people"
+                  value={search}
+                  onChange={setSearch}
+                  options={sample.filter((item) =>
+                    item.label.toLowerCase().includes(search.toLowerCase()),
+                  )}
+                  onSelect={() =>
+                    setFeedback({ kind: 'saved', at: Date.now() })
+                  }
+                />
               </SettingsField>
-              <SettingsTextField label="Search Slack people" />
-              <ChoiceField
-                label="Select manager"
-                options={sample}
-                onValueChange={() =>
-                  setFeedback({ kind: 'saved', at: Date.now() })
-                }
-              />
             </>
           )}
           {(sectionMode || step === 'VIPs') && (

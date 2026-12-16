@@ -84,7 +84,9 @@
   /* Keep the centerline aligned with the native window buttons at either density. */
   --ui-toolbar-size: 40px;
   --ui-glyph-size: 14px;
-  --ui-selection-width: 1.5px;
+  --ui-selection-width: 2px;
+  /* 16pt inset + 60pt native button group + matching 16pt clearance. */
+  --ui-window-controls-space: 92px;
   --ui-focus-width: 2px;
   --ui-focus-offset: 2px;
   --ui-press-travel: 1px;

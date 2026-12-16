@@ -13,6 +13,7 @@ import {
   Dialog,
   FieldNote,
   Keys,
+  SettingsHeading,
   ShortcutControls,
   ShortcutRow,
   spokenKeys,
@@ -122,16 +123,19 @@ export function KeyboardSettings({
           Shortcuts changed. Review the current bindings before saving.
         </p>
       )}
-      <ShortcutControls>
-        <Button
-          disabled={!editing || Object.keys(value).length === 0}
-          onClick={(event) => confirm({ id: 'all' }, event.currentTarget)}
-        >
-          Reset all
-        </Button>
-        <FieldNote feedback={feedback('all')} />
-      </ShortcutControls>
+      <SettingsHeading title="Shortcuts">
+        <ShortcutControls>
+          <Button
+            disabled={!editing || Object.keys(value).length === 0}
+            onClick={(event) => confirm({ id: 'all' }, event.currentTarget)}
+          >
+            Reset all
+          </Button>
+          <FieldNote feedback={feedback('all')} />
+        </ShortcutControls>
+      </SettingsHeading>
       <ShortcutGroups
+        heading="h3"
         render={(id) => {
           const changed = isEditableShortcut(id) && value[id] !== undefined;
           const action = shortcutAction(id);

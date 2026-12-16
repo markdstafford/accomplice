@@ -1263,7 +1263,7 @@ test.each(matrix)(
             ]);
             expect(css).toEqual([
               schemeColor(shippedTheme(theme).colors.accent) +
-                ' 0px 0px 0px 1.5px inset',
+                ' 0px 0px 0px 2px inset',
               '6px',
             ]);
           }
@@ -2031,7 +2031,7 @@ test('shell specimens exercise listbox focus, both separators, stacked panes and
       const current = beside.getByRole('option', { selected: true });
       expect(
         await current.evaluate((row) => getComputedStyle(row).boxShadow),
-      ).toContain('1.5px inset');
+      ).toContain('2px inset');
       expect(
         await current.evaluate((row) => getComputedStyle(row).outlineStyle),
       ).toBe('none');
@@ -2229,7 +2229,7 @@ test.each(matrix)(
         .filter({ hasText: 'Suggestions will appear as history loads.' })
         .waitFor();
       await setup
-        .getByRole('textbox', { name: 'Search Slack channels' })
+        .getByRole('combobox', { name: 'Add important channel' })
         .fill('platform');
       await action('Skip').press('Enter');
       await expectFocus(heading('Get started › Set up AI'));

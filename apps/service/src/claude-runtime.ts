@@ -14,6 +14,11 @@ import { modelInputWait } from '@accomplice/jobs';
 import type { CallResult, DispatchIdentity, Inference } from './ai-jobs.js';
 import type { DispatchDatabase } from './ai-broker.js';
 import {
+  validateClaudeRejection,
+  type AppendClaudeRejection,
+  type ClaudeRejectionDiagnostic,
+} from './claude-diagnostics.js';
+import {
   checkedClaudeSession,
   framedTokensUpperBound,
   type ClaudeBoundary,
@@ -34,8 +39,13 @@ export type ClaudeCompletion =
   | ({ kind: 'complete'; text: string } & Reported)
   | ({ kind: 'refused' | 'truncated' } & Reported)
   | {
-      kind: 'quota' | 'pre-send' | 'ambiguous' | 'identity-or-billing';
+      kind: 'quota' | 'pre-send' | 'ambiguous';
       handedOff?: boolean;
+    }
+  | {
+      kind: 'identity-or-billing';
+      handedOff?: boolean;
+      diagnostic?: ClaudeRejectionDiagnostic;
     };
 
 export interface ClaudeSeat {
@@ -193,6 +203,24 @@ export class ClaudeHandoff {
     { generation: number; task: string; profileId?: string }
   >();
   #closedGeneration = -1;
+
+  constructor(private readonly appendDiagnostic?: AppendClaudeRejection) {}
+
+  #recordRejection(metadata: () => unknown, handedOff: unknown): void {
+    const append = this.appendDiagnostic;
+    if (!append) return;
+    try {
+      const record = validateClaudeRejection(metadata(), handedOff);
+      if (record)
+        setImmediate(() => {
+          void Promise.resolve()
+            .then(() => append(record))
+            .catch(() => {});
+        });
+    } catch {
+      // A malformed injected reply cannot affect the original outcome.
+    }
+  }
 
   /** Serialize writer configuration commits with final admission and handoff,
    * not preparation, inference, or database transactions across I/O. */
@@ -354,6 +382,7 @@ export class ClaudeHandoff {
         // Do not await inference in the handoff lock.
         try {
           return {
+            expiry,
             completion: seat
               .submit(input, abortSignal, expiry)
               .catch((): ClaudeCompletion => ({ kind: 'ambiguous' })),
@@ -370,16 +399,28 @@ export class ClaudeHandoff {
         result.kind === 'identity-or-billing' ||
         result.kind === 'quota' ||
         result.kind === 'pre-send'
-      )
-        return {
-          ...failed(result.kind),
+      ) {
+        const { kind } = result;
+        // failed() closes the generation and aborts all its active permits.
+        const recordRejection =
+          kind === 'identity-or-billing' &&
+          !abortSignal.aborted &&
+          Date.now() < handed.expiry!;
+        const failure = failed(kind);
+        const { handedOff } = result;
+        const outcome = {
+          ...failure,
           teamHandoff:
-            result.handedOff === true || result.kind === 'quota'
+            handedOff === true || kind === 'quota'
               ? 'confirmed'
-              : result.kind === 'pre-send' || result.handedOff === false
+              : kind === 'pre-send' || handedOff === false
                 ? 'not-sent'
                 : 'indeterminate',
         } as CallResult;
+        if (recordRejection)
+          this.#recordRejection(() => result.diagnostic, handedOff);
+        return outcome;
+      }
       if (
         result.kind !== 'refused' &&
         result.kind !== 'truncated' &&

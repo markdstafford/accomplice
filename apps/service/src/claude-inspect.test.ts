@@ -17,6 +17,7 @@ import { afterEach, expect, test, vi } from 'vitest';
 import { claudeCandidate, claudeRuntime } from '@accomplice/ai';
 import { installedClaude } from './claude-runtime.js';
 import { installedBoundary, type ClaudeBoundary } from './claude-inspect.js';
+import { incrementObservedStreamStarts } from './claude-diagnostics.js';
 
 vi.mock('node:os', async (importOriginal) => {
   const os = await importOriginal<typeof import('node:os')>();
@@ -31,9 +32,11 @@ afterEach(() => {
 function fixture({
   beforeTerminal,
   childReady,
+  beforePrompt = false,
 }: {
   beforeTerminal?: () => Promise<void>;
   childReady?: (child: unknown) => Promise<unknown>;
+  beforePrompt?: boolean;
 } = {}) {
   const account: {
     apiProvider: string;
@@ -55,7 +58,7 @@ function fixture({
     subscriptionType: 'Team',
     loggedIn: true,
   };
-  const frames = [
+  const frames: Record<string, unknown>[] = [
     {
       type: 'system',
       subtype: 'init',
@@ -107,11 +110,13 @@ function fixture({
       });
       const ready = childReady?.(child);
       const stream = prompt[Symbol.asyncIterator]();
-      const consumed = stream.next().then((turn) => {
-        if (!turn.done) prompts(turn.value);
-        return turn;
-      });
-      reads.push(consumed);
+      const consumed = beforePrompt
+        ? undefined
+        : stream.next().then((turn) => {
+            if (!turn.done) prompts(turn.value);
+            return turn;
+          });
+      if (consumed) reads.push(consumed);
       return {
         async accountInfo() {
           await ready;
@@ -124,10 +129,10 @@ function fixture({
         setModel: current,
         close,
         async *[Symbol.asyncIterator]() {
-          if (!(await consumed).done) {
+          if (!consumed || !(await consumed).done) {
             await beforeTerminal?.();
             for (const frame of frames)
-              yield { ...frame, session_id: 'fixture-session' };
+              yield { session_id: 'fixture-session', ...frame };
           }
         },
       };
@@ -531,4 +536,203 @@ test('abort does not prove that activity behind a confirmed handoff stopped', as
     upstream.resolve();
     await rm(temp, { recursive: true, force: true });
   }
+});
+
+const startWithoutMessage = {
+  type: 'stream_event',
+  event: { type: 'message_start' },
+};
+const rejectedBlock = {
+  type: 'stream_event',
+  event: { type: 'content_block_start', content_block: { type: 'tool_use' } },
+};
+const badUsage = { 'invented-model': {} };
+
+async function submitFrames(f: ReturnType<typeof fixture>) {
+  const temp = await mkdtemp(join(tmpdir(), 'claude-fixture-'));
+  const signal = new AbortController().signal;
+  try {
+    const runtime = installedClaude(temp, temp, f.boundary);
+    const check = (await runtime.inspect())!;
+    const seat = (await runtime.prepare(
+      {
+        ...claudeRuntime,
+        identity: check.identity,
+        label: check.label,
+        plan: 'team',
+        revision: 1,
+        model: claudeCandidate,
+      },
+      signal,
+      'summary',
+      4096,
+    ))!;
+    try {
+      return await seat.submit(
+        { prompt: 'Invented prompt', recipe: 'summary', completionLimit: 4096 },
+        signal,
+      );
+    } finally {
+      seat.close();
+      await f.settlePrompts();
+    }
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}
+
+test.each([
+  [
+    'session-changed',
+    'session',
+    0,
+    true,
+    ([init]: Record<string, unknown>[]) => [
+      init,
+      { ...init, session_id: 'other', model: 'also-invalid' },
+    ],
+  ],
+  [
+    'session-changed',
+    'session',
+    1,
+    true,
+    ([init]: Record<string, unknown>[]) => [
+      init,
+      { ...startWithoutMessage, session_id: 'other' },
+    ],
+  ],
+  [
+    'invalid-init',
+    'init',
+    0,
+    false,
+    ([init]: Record<string, unknown>[]) => [{ ...init, model: 'wrong' }],
+  ],
+  [
+    'invalid-init',
+    'init',
+    0,
+    true,
+    ([init]: Record<string, unknown>[]) => [init, init, startWithoutMessage],
+  ],
+  [
+    'invalid-stream-model',
+    'stream',
+    1,
+    true,
+    ([init]: Record<string, unknown>[]) => [init, startWithoutMessage],
+  ],
+  [
+    'invalid-stream-model',
+    'stream',
+    2,
+    true,
+    ([init, accepted]: Record<string, unknown>[]) => [
+      init,
+      accepted,
+      startWithoutMessage,
+    ],
+  ],
+  [
+    'invalid-content-block',
+    'stream',
+    0,
+    true,
+    ([init]: Record<string, unknown>[]) => [init, rejectedBlock],
+  ],
+  [
+    'assistant-error',
+    'assistant',
+    0,
+    true,
+    ([init]: Record<string, unknown>[]) => [
+      init,
+      { type: 'assistant', error: 'oauth_org_not_allowed' },
+    ],
+  ],
+  [
+    'invalid-assistant-payload',
+    'assistant',
+    0,
+    true,
+    ([init]: Record<string, unknown>[]) => [
+      init,
+      {
+        type: 'assistant',
+        message: { model: claudeCandidate, content: [{ type: 'tool_use' }] },
+      },
+    ],
+  ],
+  [
+    'invalid-terminal-model-usage',
+    'result',
+    2,
+    true,
+    (frames: Record<string, unknown>[]) => [
+      ...frames.slice(0, -1),
+      { ...frames.at(-1), modelUsage: badUsage },
+    ],
+  ],
+] as const)(
+  '%s at %s logs %i observed starts and handoff %s',
+  async (reasonCode, stage, observedStreamStarts, handedOff, frames) => {
+    const f = fixture({ beforePrompt: !handedOff });
+    f.frames.splice(
+      0,
+      f.frames.length,
+      ...frames(f.frames).map((frame) => ({
+        ...frame,
+        arbitraryProviderField: 'invented-event-secret',
+      })),
+    );
+    const reply = await submitFrames(f);
+    expect(JSON.stringify(reply).includes('invented-event-secret')).toBe(false);
+    expect(reply).toEqual({
+      kind: 'identity-or-billing',
+      handedOff,
+      diagnostic: {
+        reasonCode,
+        stage,
+        handoffObserved: handedOff,
+        observedStreamStarts,
+      },
+    });
+    expect(f.prompts).toHaveBeenCalledTimes(Number(handedOff));
+  },
+);
+
+test('an earlier malformed success is ambiguous even with invalid model usage', async () => {
+  const f = fixture();
+  Object.assign(f.frames.at(-1)!, {
+    modelUsage: badUsage,
+    permission_denials: [{}],
+  });
+  expect(await submitFrames(f)).toEqual({ kind: 'ambiguous', handedOff: true });
+});
+
+test('a malformed outer stream frame is not a rejection diagnostic', async () => {
+  const f = fixture();
+  f.frames[1] = { ...startWithoutMessage, session_id: 123 };
+  expect(await submitFrames(f)).toEqual({ kind: 'ambiguous', handedOff: true });
+});
+
+test('quota after zero accepted starts is not a rejection diagnostic', async () => {
+  const f = fixture();
+  f.frames.splice(
+    1,
+    f.frames.length - 1,
+    { type: 'assistant', error: 'rate_limit' },
+    { type: 'result', is_error: true, num_turns: 0 },
+  );
+  expect(await submitFrames(f)).toEqual({ kind: 'quota', handedOff: true });
+});
+
+test('the observational count becomes and stays unknown after overflow', () => {
+  expect(incrementObservedStreamStarts(0)).toBe(1);
+  expect(incrementObservedStreamStarts(Number.MAX_SAFE_INTEGER - 1)).toBe(
+    Number.MAX_SAFE_INTEGER,
+  );
+  expect(incrementObservedStreamStarts(Number.MAX_SAFE_INTEGER)).toBeNull();
+  expect(incrementObservedStreamStarts(null)).toBeNull();
 });

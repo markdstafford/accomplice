@@ -1012,7 +1012,11 @@ job and foreground replay reconcile generated work from that suffix. The separat
   launch descriptor with OS-derived `USER` across both installed child-launch methods
   (`execFile` and the SDK spawn callback). Only the SDK accepts the exact case-folded
   `claude team` label in addition to bare `team` or a nullish label. `claude-runtime.ts` serializes
-  final handoff against configuration commits; `ai-subscription.ts` owns receipt-backed policy,
+  final handoff against configuration commits. The worker's private submit reply can carry a
+  four-field rejection record; `claude-diagnostics.ts` owns its allowlist, parent validation and
+  private file projection. `ClaudeHandoff` schedules the append outside admission and settlement;
+  `boot.ts` supplies the same live `service.log` descriptor getter for either runtime selection.
+  `ai-subscription.ts` owns receipt-backed policy,
   route grants and cross-route holds. `ai-jobs.ts` links the private Team window budget to the
   grouping writer, including guarded placement rejection.
 - `packages/contract/src/ai/index.ts` and `routes.ts` add subscription and extended catalog
@@ -1020,6 +1024,13 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - `claude-inspect.test.ts` composes installed version, account and spawn methods with a fake
   SDK and disposable `claude-inspect.test-fixture.sh` at the pinned versions path. The shell
   fixture checks the actual child environments without invoking Claude or passing a prompt.
-  The emitted `ai-process.int.test.ts`, broker race fixtures and staged migration tests
-  cover the wider admission and storage boundaries.
+  `claude-runtime.test.ts` redirects the fork to `claude-private-worker.test-support.mjs` to
+  exercise the real private IPC handler with a synthetic seat. `ai-process.int.test.ts`
+  exercises emitted adapter and writer settlement with the production appender; the separate
+  `claude-diagnostics-boot.int.test.ts` talks over loopback to a fixture launching emitted
+  `boot()` to prove destination ownership. It uses the development-only conversation fixture
+  and its worker clock, not prefix-rebuild tracing, which parks generated work. Both emitted
+  tests share invented events and setup
+  through `claude-events.test-support.mjs` and `claude-team.test-support.ts`. The broker race
+  fixtures and staged migration tests cover the wider admission and storage boundaries.
   See [Team integration notes](ai.md#claude-team-104).

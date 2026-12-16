@@ -20,6 +20,7 @@ import {
   installedClaude,
   type ClaudeRuntime,
 } from './claude-runtime.js';
+import { claudeDiagnosticAppender } from './claude-diagnostics.js';
 import { AiHttp } from './ai-http.js';
 import type { AiFetch } from '@accomplice/ai';
 import {
@@ -84,6 +85,10 @@ interface BootDependencies {
   downloadLocalModel?: true;
   installed?: true;
   liveWorkNow?: () => number;
+  conversationFixture?: {
+    clock?: true;
+    ready(worker: DatabaseWorker): void;
+  };
   prefixRebuildFixture?: {
     trace(event: RebuildTrace): void;
     rest?: RestReadFixture;
@@ -182,6 +187,7 @@ export async function boot(
       : settings.dataDirectory;
     logFd = openPrivateLog(join(logs, 'service.log'));
     const fd = logFd;
+    const appendDiagnostic = claudeDiagnosticAppender(() => logFd);
     stage = 'lock';
     releaseLocks = acquireLocks(accountDirectory, settings.dataDirectory);
 
@@ -218,6 +224,10 @@ export async function boot(
     if (!stopping) {
       stage = 'bind';
       const scratch = composition === 'development' && settings.devFixtures;
+      const conversationFixture =
+        composition === 'development'
+          ? injected.conversationFixture
+          : undefined;
       const rebuildFixture =
         composition === 'development'
           ? injected.prefixRebuildFixture
@@ -284,10 +294,13 @@ export async function boot(
             publicationGate: permit.buffer,
             receiptRetentionMs: settings.receiptRetentionMs,
             composition,
-            ...(rebuildFixture && {
+            ...((conversationFixture || rebuildFixture) && {
               conversationFixture: true,
-              tracePrefixRebuild: true,
             }),
+            ...(conversationFixture?.clock && {
+              conversationFixtureClock: true,
+            }),
+            ...(rebuildFixture && { tracePrefixRebuild: true }),
             ...(injected.downloadLocalModel && { downloadLocalModel: true }),
             ...(injected.jobFixture ? { jobFixture: injected.jobFixture } : {}),
           },
@@ -369,14 +382,14 @@ export async function boot(
               ),
           );
           managedSecrets.start();
-          const claude = injected.claudeRuntime
-            ? { runtime: injected.claudeRuntime, handoff: new ClaudeHandoff() }
-            : memoryMode
+          const runtime =
+            injected.claudeRuntime ??
+            (memoryMode
               ? undefined
-              : {
-                  runtime: installedClaude(home, settings.dataDirectory),
-                  handoff: new ClaudeHandoff(),
-                };
+              : installedClaude(home, settings.dataDirectory));
+          const claude = runtime
+            ? { runtime, handoff: new ClaudeHandoff(appendDiagnostic) }
+            : undefined;
           deps.ai = ai = new AiHttp(
             worker,
             managedSecrets,
@@ -431,6 +444,7 @@ export async function boot(
           slackLive?.start();
           sources.start();
           worker.startEmbeddings();
+          conversationFixture?.ready(worker);
           rebuildFixture?.ready(worker);
           await stopRequested;
         }
@@ -487,7 +501,9 @@ export async function boot(
       }
     }
     if (stopping) log('info', 'shutdown', 'service stopped');
-    if (logFd !== undefined) closeSync(logFd);
+    const fd = logFd;
+    logFd = undefined;
+    if (fd !== undefined) closeSync(fd);
     process.off('SIGTERM', stop);
     process.off('SIGINT', stop);
   }

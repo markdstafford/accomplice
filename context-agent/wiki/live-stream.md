@@ -39,8 +39,8 @@
   new head from the current denial set. This is recovery, not successful replay
   of the original withdrawal and ordinary rows. The rejection log alone does
   not distinguish deadline expiry from other `not-replayable` causes.
-- The Slack locale continuity fixture passes a fixed `liveWorkNow` to
-  `LiveTransport` through `sources.test-support.ts`. Inspect the first frame and
+- The Slack locale continuity fixture uses the real transport clock. On failure,
+  inspect warnings (including CPU work), changes since the snapshot, first frame and
   state sequence before attributing a replacement to a Slack event. The first
   append waits for live, so an earlier rejection belongs to initial replay.
 - The loopback integration tests freeze only the transport work clock through the

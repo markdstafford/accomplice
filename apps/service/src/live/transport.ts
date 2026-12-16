@@ -1,6 +1,7 @@
 /// <reference lib="es2024.promise" />
 import {
   browseCoverage,
+  currentConversationBinding,
   currentConversationHistoryImport,
   currentConversationPublication,
   UnprovedBrowseProjection,
@@ -8,7 +9,8 @@ import {
 import type { FastifyReply } from 'fastify';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
 import { routes } from '@accomplice/contract';
-import type { ViewHandoff } from '@accomplice/views';
+import { viewIds, type ViewHandoff } from '@accomplice/views';
+import { slackAccessOpen } from '@accomplice/sources';
 import {
   readLogHead,
   readViewReadFence,
@@ -77,6 +79,11 @@ class HandoffPending extends Error {
     super();
   }
 }
+function browseGateOpen(db: ReadDatabase) {
+  const binding = currentConversationBinding(db);
+  return !binding || slackAccessOpen(db, binding.sourceId);
+}
+
 function readBrowseFence(db: ReadDatabase) {
   const publication = currentConversationPublication(db);
   const coverage = browseCoverage(db);
@@ -364,6 +371,11 @@ export class LiveTransport {
       changed: boolean,
       finish: () => number,
     ) => {
+      if (
+        (viewId === undefined || viewIds.includes(viewId)) &&
+        !browseGateOpen(db)
+      )
+        throw new PublicationUnavailable();
       if (!this.providers.restReady(db, viewId)) {
         if (
           handoffStarted === undefined &&
@@ -654,6 +666,7 @@ export class LiveTransport {
     let tick = false;
     let cancelHeartbeat = () => {};
     let checkpoint = after;
+    const browse = viewIds.some((id) => views.has(id));
 
     const detach = () => {
       if (closed) return;
@@ -685,6 +698,8 @@ export class LiveTransport {
         let observedHead = 0;
         let batch = this.reader.readCommitted((db) => {
           ({ databaseId, head: observedHead } = readLogHead(db));
+          if (browse && !browseGateOpen(db))
+            return rejection(observedHead, 'not-replayable');
           return renderBatch(
             db,
             this.providers,

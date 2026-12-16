@@ -138,6 +138,8 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
   let arrivals: ViewRow[] = [];
   const settings = new Map<BuiltinViewKey, ViewPatch>();
   const denied = new Set<string>();
+  let allSnapshots = 0;
+  let replacement: { promise: Promise<void>; release: () => void } | undefined;
   const watching = new Set([rows[3]!.itemRef.id]);
   const choices = new Map<
     string,
@@ -347,7 +349,7 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
   function handle(
     url: URL,
     init: RequestInit | undefined,
-  ): Response | undefined {
+  ): Response | Promise<Response> | undefined {
     const path = url.pathname;
     if (path === '/v1/settings')
       return Response.json({ openDwellThresholdMs: 1500 });
@@ -371,15 +373,21 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
     if (snapshot) {
       const key = keyFor(snapshot[1]!);
       if (!key) return missing();
-      const items = member(key).map(readyRow);
-      return Response.json({
-        viewId: 'local-' + key,
-        items,
-        count: items.length,
-        marker: checkpoint(position),
-        directory: directory(),
-        groups: groupsFor(key),
-      });
+      if (key === 'all') allSnapshots++;
+      const respond = () => {
+        const items = member(key).map(readyRow);
+        return Response.json({
+          viewId: 'local-' + key,
+          items,
+          count: items.length,
+          marker: checkpoint(position),
+          directory: directory(),
+          groups: groupsFor(key),
+        });
+      };
+      return key === 'all' && replacement
+        ? replacement.promise.then(respond)
+        : respond();
     }
     const subscribed =
       path === '/v1/stream' ? keyFor(url.searchParams.get('views')) : undefined;
@@ -443,7 +451,9 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
           messages: [
             {
               id: 'fixture-message',
-              text: 'The draft is ready for review.',
+              text: row.itemRef.id.startsWith('r-extra-')
+                ? 'Preview for ' + String(row.fields.title)
+                : 'The draft is ready for review.',
               at,
               author: 'Jamie',
             },
@@ -483,13 +493,35 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
     }
   }
   return Object.assign(handle, {
+    allSnapshots: () => allSnapshots,
+    followingAll: () => [...subscribers].some(({ key }) => key === 'all'),
+    receiptOnly: () => {
+      for (const { send } of subscribers)
+        send([{ type: 'heartbeat', position }]);
+    },
+    holdAll: () => {
+      let release!: () => void;
+      const promise = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      replacement = { promise, release };
+      for (const { key, send } of subscribers)
+        if (key === 'all')
+          send([
+            { type: 'snapshot-required', position, reason: 'not-replayable' },
+          ]);
+    },
+    releaseAll: () => {
+      replacement?.release();
+      replacement = undefined;
+    },
     rename: (index: number, title: string) => {
       const previous = before();
       const row = rows[index]!;
       row.fields = { ...row.fields, title };
       publish(previous, row);
     },
-    arrive: () => {
+    arrive: (atEnd = false) => {
       const prior = before();
       const row = {
         ...rows[0]!,
@@ -497,7 +529,8 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
         occurrenceId: 'r-' + '9'.repeat(43),
         fields: { title: 'New input arrived' },
       };
-      arrivals = [row];
+      if (atEnd) rows.push(row);
+      else arrivals = [row];
       publish(prior, row);
     },
     withdraw: (index: number) => {

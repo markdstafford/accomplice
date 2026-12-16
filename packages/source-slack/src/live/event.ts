@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { SlackIdentity } from '@accomplice/contract';
 import { exactTime } from '@accomplice/sources';
 import { lifecycleAccessIssue } from '../lifecycle.js';
+import { mapMarkup } from '../map/markup.js';
 import { slackId, slackMember, slackMessage } from '../read.js';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
@@ -46,8 +47,51 @@ const reaction = z.object({
 const rename = z.object({
   channel: z.object({ id: slackId, name: z.string().max(256) }),
 });
-const entry = { eventId: id, time: z.int().nonnegative(), revision: exactTime };
+const identityFields = { eventId: id, time: z.int().nonnegative() };
+const entry = { ...identityFields, revision: exactTime };
+const text = z.string().max(65_536);
+const locale = z
+  .string()
+  .max(64)
+  .regex(/^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/i);
+const notDeleted = {
+  deleted: z.literal(false).optional(),
+  is_deleted: z.literal(false).optional(),
+};
+const localeCopy = z.strictObject({
+  type: z.literal('message'),
+  ts: exactTime,
+  user: slackId,
+  text,
+  locale: locale.optional(),
+  channel: slackId.optional(),
+  files: z.tuple([]).optional(),
+  reactions: z.tuple([]).optional(),
+  reply_count: z.literal(0).optional(),
+  hidden: z.literal(false).optional(),
+  ...notDeleted,
+});
+const localeChange = z.strictObject({
+  type: z.literal('message'),
+  subtype: z.literal('message_changed'),
+  channel: slackId,
+  ts: exactTime.optional(),
+  event_ts: exactTime.optional(),
+  hidden: z.boolean().optional(),
+  ...notDeleted,
+  message: localeCopy,
+  previous_message: localeCopy,
+});
+export const localeEvent = z.strictObject({
+  ...identityFields,
+  kind: z.literal('locale-candidate'),
+  place: slackId,
+  ts: exactTime,
+  user: slackId,
+  text,
+});
 export const liveEvent = z.discriminatedUnion('kind', [
+  localeEvent,
   z.strictObject({
     ...entry,
     kind: z.literal('message'),
@@ -91,6 +135,13 @@ export const liveEvent = z.discriminatedUnion('kind', [
   z.strictObject({ ...entry, kind: z.literal('revoked'), user: z.boolean() }),
 ]);
 export type LiveEvent = z.infer<typeof liveEvent>;
+export type LiveGapCause =
+  | 'malformed-envelope'
+  | 'rejected-known-event'
+  | 'writer-failure'
+  | 'queue-overflow'
+  | 'transport-loss'
+  | 'unknown';
 export type Delivery =
   | { kind: 'event'; envelopeId: string; event: LiveEvent }
   | {
@@ -98,7 +149,7 @@ export type Delivery =
       envelopeId: string;
       reason: 'invalid-attribution' | 'ignored';
     }
-  | { kind: 'gap' };
+  | { kind: 'gap'; cause: 'malformed-envelope' | 'rejected-known-event' };
 const envelope = z.object({
   type: z.literal('events_api'),
   envelope_id: id,
@@ -110,10 +161,10 @@ export function decodeDelivery(
   identity: SlackIdentity,
 ): Delivery {
   const outer = envelope.safeParse(input);
-  if (!outer.success) return { kind: 'gap' };
+  if (!outer.success) return { kind: 'gap', cause: 'malformed-envelope' };
   const { envelope_id: envelopeId, payload } = outer.data;
   const cb = callback.safeParse(payload);
-  if (!cb.success) return { kind: 'gap' };
+  if (!cb.success) return { kind: 'gap', cause: 'malformed-envelope' };
   const body = cb.data;
   const authed = body.authorizations.some((candidate) => {
     const auth = authorization.safeParse(candidate);
@@ -126,6 +177,7 @@ export function decodeDelivery(
   if (body.api_app_id !== identity.appId || !authed)
     return { kind: 'drop', envelopeId, reason: 'invalid-attribution' };
   const e = body.event;
+  const rejected = { kind: 'gap', cause: 'rejected-known-event' } as const;
   const base = {
     eventId: body.event_id,
     time: body.event_time * 1000,
@@ -138,7 +190,7 @@ export function decodeDelivery(
     const result = liveEvent.safeParse(normalized);
     return result.success
       ? { kind: 'event', envelopeId, event: result.data }
-      : { kind: 'gap' };
+      : rejected;
   };
   const ignore = (): Delivery => ({
     kind: 'drop',
@@ -163,6 +215,46 @@ export function decodeDelivery(
       }
       case 'message': {
         const { channel } = place.parse(e);
+        if (
+          e.subtype === 'message_changed' &&
+          !(
+            e.message &&
+            typeof e.message === 'object' &&
+            Object.hasOwn(e.message, 'edited')
+          )
+        ) {
+          const { message: next, previous_message: prior } =
+            localeChange.parse(e);
+          if (
+            next.ts !== prior.ts ||
+            next.user !== prior.user ||
+            next.text !== prior.text ||
+            next.locale === prior.locale ||
+            next.channel !== prior.channel ||
+            (next.channel !== undefined && next.channel !== channel) ||
+            (['files', 'reactions', 'reply_count'] as const).some(
+              (field) =>
+                Object.hasOwn(next, field) !== Object.hasOwn(prior, field),
+            )
+          )
+            return rejected;
+          const markup = mapMarkup(next.text);
+          if (
+            markup.links.length ||
+            markup.mentions.length ||
+            /<[!@#][^<>]+>/.test(next.text)
+          )
+            return rejected;
+          return accept({
+            kind: 'locale-candidate',
+            eventId: base.eventId,
+            time: base.time,
+            place: channel,
+            ts: next.ts,
+            user: next.user,
+            text: next.text,
+          });
+        }
         if (e.subtype === 'message_replied') {
           const m = thread.parse(e).message;
           return accept({
@@ -234,6 +326,6 @@ export function decodeDelivery(
       }
     }
   } catch {
-    return { kind: 'gap' };
+    return rejected;
   }
 }

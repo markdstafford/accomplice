@@ -10,14 +10,15 @@ export type LiveSocket = {
   ack(envelopeId: string): void;
   coveragePoint(): { wall: number; mono: number };
 };
+type SocketLoss = {
+  cause: 'socket-loss' | 'clock-discontinuity' | 'malformed-envelope';
+  since: number;
+};
 export type SocketCallbacks = {
   hello(point?: { wall: number; mono: number }): void;
   delivery(delivery: Delivery): void;
   refresh(): void;
-  closed(loss?: {
-    cause: 'socket-loss' | 'clock-discontinuity';
-    since: number;
-  }): void;
+  closed(loss?: SocketLoss): void;
   credential(issue: AccessIssue): void;
   delayed(until: number | null): void;
   ackFailed?(): void;
@@ -147,9 +148,7 @@ export function createLiveSocket(
       observedAt = now;
       if (trusted) point = now;
     };
-    function close(
-      cause: 'socket-loss' | 'clock-discontinuity' = 'socket-loss',
-    ) {
+    function close(cause: SocketLoss['cause'] = 'socket-loss') {
       if (closed) return;
       closed = true;
       clearInterval(timer);
@@ -168,49 +167,61 @@ export function createLiveSocket(
       }
     }, 5_000);
     timer.unref();
-    socket.on('error', stopSocket);
+    socket.on('error', (error: NodeJS.ErrnoException) =>
+      close(
+        error.code?.startsWith('WS_ERR_')
+          ? 'malformed-envelope'
+          : 'socket-loss',
+      ),
+    );
     socket.once('close', stopSocket);
     socket.on('pong', observed);
+    const malformed = () => {
+      if (trusted)
+        callbacks.delivery({ kind: 'gap', cause: 'malformed-envelope' });
+      else close('malformed-envelope');
+    };
     socket.on('message', (data, binary) => {
       if (closed) return;
       if (trusted) observed();
       if (closed) return;
+      let message: Record<string, unknown>;
       try {
         const bytes = Array.isArray(data)
           ? Buffer.concat(data)
           : Buffer.from(data as Buffer);
         if (binary || bytes.length > maximum) {
-          close();
+          malformed();
           return;
         }
-        const message = asObject(JSON.parse(bytes.toString()));
-        if (!trusted) {
-          const info = asObject(message.connection_info);
-          if (
-            message.type !== 'hello' ||
-            info.app_id !== identity.appId ||
-            (info.team_id !== undefined &&
-              info.team_id !== identity.workspaceId)
-          ) {
-            close();
-            return;
-          }
-          trusted = true;
-          point = observedAt = clock();
-          callbacks.hello(point);
-        } else if (message.type === 'disconnect') {
-          if (
-            message.reason === 'warning' ||
-            message.reason === 'refresh_requested'
-          )
-            callbacks.refresh();
-          else close();
-        } else if (message.type === 'events_api')
-          callbacks.delivery(decodeDelivery(message, identity));
-        else if (message.type !== 'hello') callbacks.delivery({ kind: 'gap' });
+        message = asObject(JSON.parse(bytes.toString()));
       } catch {
-        close();
+        malformed();
+        return;
       }
+      if (!trusted) {
+        const info = asObject(message.connection_info);
+        if (
+          message.type !== 'hello' ||
+          info.app_id !== identity.appId ||
+          (info.team_id !== undefined && info.team_id !== identity.workspaceId)
+        ) {
+          malformed();
+          return;
+        }
+        trusted = true;
+        point = observedAt = clock();
+        callbacks.hello(point);
+      } else if (message.type === 'disconnect') {
+        if (
+          message.reason === 'warning' ||
+          message.reason === 'refresh_requested'
+        )
+          callbacks.refresh();
+        else close();
+      } else if (message.type === 'events_api')
+        callbacks.delivery(decodeDelivery(message, identity));
+      else if (message.type !== 'hello') malformed();
     });
     stop.addEventListener('abort', stopSocket, { once: true });
     return {

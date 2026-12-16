@@ -220,7 +220,10 @@ by private workspace manifests. This is inferred package metadata, not a configu
   service routes and writer without a GUI or socket.
   `apps/service/src/live/` owns the publication permit, markers, provider registry,
   replay planning and socket lifecycle. `live/transport.ts` owns the elapsed work
-  budget and logs why a snapshot could not be published. The partial-replay test
+  budget and logs why a snapshot could not be published. In `main.int.test.ts`,
+  all marker-sensitive SDK tests use `waitForReplayReady` before reading
+  baselines because built-in views can publish a change after health is ready.
+  The partial-replay test
   and other loopback correctness tests inject a fixed work clock through `boot.ts`
   and `process-launcher.test-support.mjs`, without changing permit timing.
   `apps/service/src/dev/scratch/` supplies

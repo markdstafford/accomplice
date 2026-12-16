@@ -21,6 +21,8 @@ type Candidate = {
     }
 );
 export type SourceEffect =
+  | { kind: 'client-open' }
+  | { kind: 'sync'; id: string }
   | Candidate
   | { kind: 'check'; id: string; version: PairVersion; check: SlackCheck }
   | { kind: 'suppress'; id: string; version: PairVersion }

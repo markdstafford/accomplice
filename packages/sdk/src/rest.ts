@@ -387,6 +387,7 @@ export function createTransport(options: ClientOptions) {
                 id === 'updateAiCredential' ||
                 id === 'updateAiSubscription' ||
                 id === 'submitSlackTokens' ||
+                id === 'notifySlackClientOpen' ||
                 isReconciledUiWrite(id, input.params) ||
                 attempt >= 3 ||
                 !isTemporary(error)

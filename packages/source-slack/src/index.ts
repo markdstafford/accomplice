@@ -12,3 +12,5 @@ export * from './live/intake.js';
 export * from './live/socket.js';
 
 export { SlackDirectory, type VipReader } from './directory.js';
+
+export { SlackReconciliation } from './catch-up/reconciliation.js';

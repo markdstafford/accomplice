@@ -18,6 +18,7 @@ import {
 import { App } from './app.js';
 import {
   createSettingsFixture,
+  sampleSlackReconciliation,
   unconnectedTeam,
 } from './settings/fixture.test-support.js';
 import { ScratchList } from './live/scratch-list.js';
@@ -2012,7 +2013,11 @@ test('Slack setup gives three steps, explains permissions, clears the form and s
     expect(dialog.textContent).not.toContain('No sources connected yet.');
     expect(
       [...dialog.querySelectorAll('dd')].map((el) => el.textContent),
-    ).toEqual(['Not started', 'Not started']);
+    ).toEqual([
+      'Not started',
+      'Not started',
+      'Background check status unavailable.',
+    ]);
     expect(passwordFields()).toEqual([]);
     expect(
       JSON.stringify(
@@ -3690,7 +3695,7 @@ test('Topics keeps explanations during Slack reconnect and handles Escape inside
   expect(host.querySelector('[role="dialog"]')).toBeNull();
   expect(settingsPage().textContent).toContain(explanation);
   expect(document.activeElement).toBe(button('Archive'));
-  expect(writes).toEqual([]);
+  expect(writes).toEqual(['/v1/sources/slack/client-open']);
   await press('Escape', button('Archive'));
   expect(settingsPage()).toBeNull();
   expect(document.activeElement).toBe(toolbarButton('More'));
@@ -3789,4 +3794,65 @@ test('Cancel is the safe initial removal choice and successful removal requires 
   expect(setup).not.toHaveBeenCalled();
   await act(async () => button('Set up background service').click());
   expect(setup).toHaveBeenCalledOnce();
+});
+
+test('client_open_joins_background_sync_without_waiting', async () => {
+  const service = new Fixture();
+  const reply = deferred<Response>();
+  const identities: string[] = [];
+  const fetch = service.fetch;
+  service.fetch = async (input, init) => {
+    if (new URL(String(input)).pathname === '/v1/sources/slack/client-open') {
+      identities.push(new Headers(init?.headers).get('idempotency-key')!);
+      if (identities.length === 1) return reply.promise;
+      return new Response(null, { status: 204 });
+    }
+    return fetch(input, init);
+  };
+  await mount(service);
+  await send(service, caught(1));
+  expect(count()?.textContent).toBe('3 total');
+  expect(identities).toHaveLength(1);
+  await act(async () => {
+    reply.resolve(failure(503, 'storage_unavailable'));
+  });
+  await tick();
+  expect(identities).toEqual([identities[0], identities[0]]);
+  act(() => window.dispatchEvent(new Event('focus')));
+  await tick(15_000);
+  expect(identities).toHaveLength(2);
+});
+
+test('sources_sync_now_shows_coverage_separately', async () => {
+  const service = new Fixture(),
+    source = slackSource();
+  source.health.live = { status: 'behind', reason: 'Fixture gap' };
+  source.health.reconciliation = sampleSlackReconciliation;
+  let presses = 0;
+  service.sources = (url) =>
+    url.pathname.endsWith('/sync')
+      ? Response.json(
+          { outcome: presses++ ? 'joined' : 'queued' },
+          { status: 202 },
+        )
+      : json({ sources: [source] });
+  await mount(service);
+  await send(service, caught(1));
+  act(() => toolbarButton('Source warning').click());
+  await click('Open Sources');
+  await tick();
+  expect(settingsPage().textContent).toContain('Last accepted event:');
+  expect(settingsPage().textContent).toContain('Last checked:');
+  expect(settingsPage().textContent).toContain(
+    'Still looking for conversations',
+  );
+  const sync = button('Sync now');
+  act(() => sync.focus());
+  await click('Sync now');
+  expect(settingsPage().textContent).toContain('Slack sync queued');
+  expect(document.activeElement).toBe(sync);
+  await tick(10_000);
+  expect(presses).toBe(1);
+  await click('Sync now');
+  expect(settingsPage().textContent).toContain('Joined the current Slack sync');
 });

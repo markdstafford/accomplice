@@ -128,6 +128,8 @@ export interface DatabaseStartup {
   /** Composition-only acceleration for synthetic emitted-worker tests. */
   slackHistoryTestSpeed?: number;
   conversationFixtureClock?: true;
+  /** Development-only work clock; Socket Mode still uses real wall and monotonic time. */
+  reconciliationFixtureStart?: number;
   conversationFixture?: true | 'pause-seed-after-first-place';
   tracePrefixRebuild?: true;
   syntheticParticipantDirectory?: true;

@@ -210,6 +210,12 @@ export class Jobs {
       Math.min(at, pending?.runAfter ?? at),
     );
   }
+  /** Schedule a relative delay in the worker's clock domain. */
+  enqueueAfter(tx: DatabaseTransaction, input: Enqueue, delay: number): number {
+    if (!Number.isSafeInteger(delay) || delay < 0)
+      throw new TypeError('Invalid schedule delay');
+    return this.enqueueAt(tx, input, this.#clock.now() + delay);
+  }
   /** Move an unclaimed deadline in either direction. Running work rereads its basis. */
   replaceDeadline(tx: DatabaseTransaction, input: Enqueue, at: number): number {
     if (!Number.isSafeInteger(at) || at < 0)

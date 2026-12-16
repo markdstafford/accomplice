@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-11-28
+last_updated: 2026-12-15
 status: active
 roadmap: foundation
 ---
@@ -183,6 +183,12 @@ Slack is the first source. Its connector maps:
 
 The connector uses the user's own Slack access, so it sees exactly the channels and conversations the
 user can see in Slack.
+
+**Slack connection and coverage.** Sources shows socket status, the last accepted event, known
+delivery gaps and checked API history separately. A connected socket or no known gap does not prove
+that every event arrived. Background checks recover new messages and sample older edits and replies
+that Slack still exposes. Queued or unreadable history is not checked history, and the API checks
+cannot verify missed deletions.
 
 ## How later sources fit
 

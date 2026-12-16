@@ -145,17 +145,12 @@ export class SlackIntake {
           },
           (tx) => {
             const more = !suspect && this.#clockTrusted && this.#prune(tx, now);
-            this.#scheduleExpiry(
-              tx,
-              now + (more ? checkpointInterval : 60_000),
-            );
+            this.#scheduleExpiry(tx, more ? checkpointInterval : 60_000);
           },
         );
       },
     });
-    jobs.registerRecovery((tx) =>
-      this.#scheduleExpiry(tx, this.session.now() + 60_000),
-    );
+    jobs.registerRecovery((tx) => this.#scheduleExpiry(tx, 60_000));
     jobs.defineJobType({
       type: jobType,
       payload: z.strictObject({ sourceId: z.uuid() }),
@@ -409,6 +404,9 @@ export class SlackIntake {
     const next = this.#set(tx, state, {
       gapRunId,
       binding: state.binding,
+      ...(getLive(tx.db, record.id)?.binding === state.binding
+        ? {}
+        : { lastAcceptedAt: null }),
       held: true,
       opening: null,
       gapStart,
@@ -582,11 +580,11 @@ export class SlackIntake {
       return { kind: 'ok' };
     });
   }
-  #scheduleExpiry(tx: DatabaseTransaction, at: number) {
-    this.jobs.enqueueAt(
+  #scheduleExpiry(tx: DatabaseTransaction, delay: number) {
+    this.jobs.enqueueAfter(
       tx,
       { type: expiryType, key: expiryType + ':global', payload: {} },
-      at,
+      delay,
     );
   }
   #prune(tx: DatabaseTransaction, now: number) {
@@ -721,6 +719,70 @@ export class SlackIntake {
         expiresAt: Math.max(now, event.time) + retention,
       })
       .run();
+    tx.db
+      .update(slackLiveState)
+      .set({
+        lastAcceptedAt: sql`max(coalesce(${slackLiveState.lastAcceptedAt}, 0), ${now})`,
+      })
+      .where(eq(slackLiveState.sourceId, sourceId))
+      .run();
+  }
+  /** API discovery is positive-only and uses the same ordering as access confirmation. */
+  discover(
+    tx: DatabaseTransaction,
+    binding: NonNullable<ReturnType<SlackSession['binding']>>,
+    raw: z.infer<typeof slackPlace>,
+    sequence: number,
+    observed: number,
+  ) {
+    if (!this.session.contentCurrent(tx.db, binding)) return;
+    this.#grantPositive(
+      tx,
+      binding.record,
+      raw,
+      sequence,
+      this.session.now(),
+      observed,
+      false,
+    );
+  }
+
+  #grantPositive(
+    tx: DatabaseTransaction,
+    record: SourceRecord,
+    raw: z.infer<typeof slackPlace>,
+    sequence: number,
+    now: number,
+    observed: number,
+    recover = true,
+  ) {
+    const sourceId = record.id;
+    const viewer = record.identity.slackUserId;
+    const place = { sourceId, identifier: raw.id };
+    const prior = placeOrder(tx.db, sourceId, raw.id);
+    if (prior?.deleted || (prior && prior.sequence > sequence)) return;
+    const context = { sourceId, identity: record.identity, sequence };
+    const mapped = mapPlace(context, raw);
+    if (!mapped) return;
+    const old = placeAccessEvidence(tx.db, place, viewer);
+    this.records.access(
+      tx,
+      { place, viewer, sourceVersion: mapped.sourceVersion, visible: true },
+      now,
+    );
+    this.records.place(tx, mapped, now, viewer);
+    this.records.evidence(tx, membership(context, place));
+    const gained = !old?.visible;
+    writePlaceOrder(tx, {
+      ...prior,
+      sourceId,
+      place: raw.id,
+      denied: false,
+      checkedAt: observed,
+      sequence,
+      initialExcluded: prior?.initialExcluded || gained,
+    });
+    if (gained && recover) this.recovery.added(tx, record, raw.id, sequence);
   }
   #queueAccess(tx: DatabaseTransaction, state: LiveState) {
     if (state.opening === null || !this.#fresh(state)) return;
@@ -1071,38 +1133,16 @@ export class SlackIntake {
       tx: DatabaseTransaction,
       member: typeof slackAccessEvidence.$inferSelect,
     ) => {
-      const place = accessKey(member.nativeId);
-      const prior = placeOrder(tx.db, sourceId, member.nativeId);
-      if (prior?.deleted || (prior && prior.sequence > member.sequence)) return;
       const parsed = slackPlace.safeParse(member.data);
-      if (!parsed.success) return;
-      const context = {
-        sourceId,
-        identity: record.identity,
-        sequence: member.sequence,
-      };
-      const mapped = mapPlace(context, parsed.data);
-      if (!mapped) return;
-      const old = placeAccessEvidence(tx.db, place, viewer);
-      this.records.access(
-        tx,
-        { place, viewer, sourceVersion: mapped.sourceVersion, visible: true },
-        now,
-      );
-      this.records.place(tx, mapped, now, viewer);
-      this.records.evidence(tx, membership(context, place));
-      const gained = !old?.visible;
-      writePlaceOrder(tx, {
-        ...prior,
-        sourceId,
-        place: member.nativeId,
-        denied: false,
-        checkedAt: scan.startedAt,
-        sequence: member.sequence,
-        initialExcluded: prior?.initialExcluded || gained,
-      });
-      if (gained)
-        this.recovery.added(tx, record, member.nativeId, member.sequence);
+      if (parsed.success)
+        this.#grantPositive(
+          tx,
+          record,
+          parsed.data,
+          member.sequence,
+          now,
+          scan.startedAt,
+        );
     };
     const drain = (
       tx: DatabaseTransaction,

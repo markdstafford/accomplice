@@ -10,6 +10,7 @@ import {
   contributorKind,
   defaultPolicy,
   judgmentTiming,
+  listImportantPlaceIds,
 } from '@accomplice/attention';
 import {
   attentionActionResult,
@@ -47,6 +48,7 @@ import { sql } from 'drizzle-orm';
 import { composeEmbeddings } from './embeddings-worker.js';
 import {
   SlackBackfill,
+  SlackReconciliation,
   SlackIntake,
   liveBindingKey,
   SlackConnector,
@@ -117,6 +119,7 @@ async function start({
   syntheticParticipantDirectory: directoryFixture,
   conversationFixture,
   conversationFixtureClock: enableFixtureClock,
+  reconciliationFixtureStart,
   tracePrefixRebuild,
 }: DatabaseStartup): Promise<void> {
   let database: ApplicationDatabase | undefined;
@@ -200,9 +203,9 @@ async function start({
     const aiFixture = jobFixture === 'seed-ai' || jobFixture === 'resume-ai';
     const fixtureClock =
       composition === 'development' &&
-      enableFixtureClock &&
-      (conversationFixture || aiFixture)
-        ? conversationFixtureClock()
+      ((enableFixtureClock && (conversationFixture || aiFixture)) ||
+        reconciliationFixtureStart !== undefined)
+        ? conversationFixtureClock(reconciliationFixtureStart)
         : undefined;
     const jobs = composeJobs(
       db,
@@ -1017,12 +1020,29 @@ async function start({
       if (source) conversations.bindingChanged(tx, source.id);
       if (visible && directory) directory.configure(tx, restart);
     };
+    const reconciliation =
+      intake &&
+      new SlackReconciliation(
+        intake,
+        jobs,
+        listImportantPlaceIds,
+        reconciliationFixtureStart === undefined
+          ? undefined
+          : fixtureClock?.logicalNow,
+      );
+    if (reconciliation)
+      db.transaction((tx) => reconciliation.request(tx, true));
     const sources = new SourceWriter(
       db,
       metadata,
       history && ((tx, record) => history.seed(tx, record)),
-      intake && ((tx, record, kind) => intake.changed(tx, record, kind)),
+      intake &&
+        ((tx, record, kind) => {
+          intake.changed(tx, record, kind);
+          reconciliation?.changed(tx, record, kind);
+        }),
       bindingChange,
+      reconciliation || undefined,
     );
     const profile = new ProfileWriter(
       db,

@@ -433,6 +433,23 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   successor using the latest committed confirmation, not the confirmation
   captured when the page was requested.
 
+## Slack background reconciliation
+
+- `packages/source-slack/src/catch-up/reconciliation.ts` owns recent targets, per-place plans,
+  durable discovery/history/replies continuations and the separate daily selection. It uses
+  `SlackIntake.discover` for positive membership and `CommonRecords.reconcileMessage` for
+  positive writes. `reconciliation-status.ts` projects authorized committed summaries.
+  A newer partial pass leaves the last all-known-eligible summary intact; its pending and limited
+  spans show the newer work separately.
+  The scheduler does not change known-gap lifecycle or run a second importer.
+- Migration 0038 adds the reconciliation ledger, import-page proof provenance and last event
+  receipt timing. No upgraded import page or live confirmation becomes proof by migration.
+- `sources/writer.ts` records both trigger actions with installation receipts. The worker owns
+  startup admission. The Mac connection controller sends the independent once-per-open signal;
+  Sources polls committed coverage and sends explicit sync actions.
+- See [the decision](../decisions/slack-reconciliation.md) and the emitted
+  `apps/service/src/sources/source-reconciliation.int.test.ts` fixture.
+
 ## Participants
 
 - `packages/participants/src/projector.ts` composes Properties and jobs, seeds existing

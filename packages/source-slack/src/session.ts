@@ -5,7 +5,11 @@ import {
   writeSourceHealth,
   type SourceRecord,
 } from '@accomplice/sources';
-import type { ApplicationDatabase, ReadDatabase } from '@accomplice/store';
+import type {
+  ApplicationDatabase,
+  DatabaseTransaction,
+  ReadDatabase,
+} from '@accomplice/store';
 import {
   clearElapsedFloor,
   destination,
@@ -140,6 +144,7 @@ export class SlackSession {
     captured: SlackBinding,
     request: SlackReadRequest,
     guard: (db: ReadDatabase) => boolean,
+    admit?: (tx: DatabaseTransaction) => { deadline: number } | null,
   ): Promise<BoundRead> {
     const now = this.now;
     const preflight = () =>
@@ -159,16 +164,31 @@ export class SlackSession {
             return { kind: 'blocked' } as const;
           const until = retryFloor(tx.db, captured.record, request.method);
           if (until > now()) return { kind: 'wait', until } as const;
+          const admission = admit?.(tx);
+          if (admission === null) return { kind: 'blocked' } as const;
           return {
+            deadline: admission?.deadline,
             kind: 'dispatch',
             sequence: reserveObservation(tx, captured.record.id),
           } as const;
         });
         if (dispatch.kind !== 'dispatch') return dispatch;
-        const outcome = await this.transport(request, captured.slot, signal);
+        const timeout =
+          dispatch.deadline === undefined
+            ? signal
+            : AbortSignal.any([
+                signal,
+                AbortSignal.timeout(
+                  Math.max(1, Math.min(15_000, dispatch.deadline - now())),
+                ),
+              ]);
+        const outcome = await this.transport(request, captured.slot, timeout);
         signal.throwIfAborted();
         return this.database.transaction((tx): BoundRead => {
-          const stillCurrent = this.current(tx.db, captured) && guard(tx.db);
+          const stillCurrent =
+            this.current(tx.db, captured) &&
+            guard(tx.db) &&
+            (dispatch.deadline === undefined || now() < dispatch.deadline);
           if (outcome.kind === 'rate-limited') {
             const at = now();
             const until = recordRateLimit(
@@ -187,6 +207,12 @@ export class SlackSession {
             return stillCurrent ? { kind: 'wait', until } : { kind: 'blocked' };
           }
           if (!stillCurrent) return { kind: 'blocked' };
+          if (timeout.aborted)
+            return {
+              kind: 'observed',
+              sequence: dispatch.sequence,
+              outcome: { kind: 'retry' },
+            };
           if (outcome.kind === 'credential') {
             this.recordIssue(tx, captured, outcome.issue);
             this.afterCommit(tx, {

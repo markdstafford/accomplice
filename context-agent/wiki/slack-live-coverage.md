@@ -90,3 +90,8 @@ covered time into the fenced gap command. Writer checkpoint delay alone does not
 open a gap. A connection generation names a trusted coverage epoch; handover
 preserves it while continuity holds. The access generation changes on an actual
 break. `slack.live-access:<sourceId>` resumes the scan's persisted phase and cursor.
+
+## Background API coverage
+The reconciliation ledger is independent of known-gap recovery. It parks behind the live/access
+owner; gap completion wakes it. Only receipt insertion advances the binding-scoped accepted-event
+time; duplicates, staging, heartbeat and reconciliation reads do not.

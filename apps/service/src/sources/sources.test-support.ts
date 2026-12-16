@@ -213,6 +213,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     groupingFetch,
     generatedProvider,
     teamRuntime,
+    reconciliationFixtureStart,
   }: {
     start?: boolean;
     collect?: boolean;
@@ -225,6 +226,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     groupingFetch?: AiFetch;
     generatedProvider?: typeof fetch;
     teamRuntime?: ClaudeRuntime;
+    reconciliationFixtureStart?: number;
     afterRead?: (...args: Parameters<SlackReadTransport>) => Promise<void>;
   } = {}) {
     const read = createSlackReadTransport(
@@ -237,6 +239,9 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       {
         filename,
         composition: 'development',
+        ...(reconciliationFixtureStart === undefined
+          ? {}
+          : { reconciliationFixtureStart }),
         ...(permit
           ? {
               publicationGate: permit.buffer,

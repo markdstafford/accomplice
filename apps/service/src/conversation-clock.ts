@@ -1,9 +1,14 @@
 import type { WorkerClock } from '@accomplice/jobs';
 
-/** An offset on the work clock only; Slack access still uses wall and monotonic time. */
-export function conversationFixtureClock() {
+/**
+ * Jobs use an offset clock. A reconciliation fixture can also pin its target
+ * clock between explicit steps. Slack access still uses wall and monotonic time.
+ */
+export function conversationFixtureClock(start?: number) {
   let offset = 0;
-  const now = () => Date.now() + offset;
+  const skew = start === undefined ? 0 : start - Date.now();
+  const now = () => Date.now() + skew + offset;
+  const logicalNow = () => (start === undefined ? now() : start + offset);
   const active = new Set<() => void>();
   const clock: WorkerClock = {
     now,
@@ -30,6 +35,7 @@ export function conversationFixtureClock() {
   };
   return {
     clock,
+    logicalNow,
     advance(ms: number) {
       if (!Number.isSafeInteger(ms) || ms < 0 || ms > 31 * 86_400_000)
         throw new TypeError('Invalid fixture clock advance');

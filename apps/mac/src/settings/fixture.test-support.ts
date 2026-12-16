@@ -24,6 +24,30 @@ import {
   language,
 } from './ai.test-support.js';
 
+export const sampleSlackReconciliation = {
+  socket: 'connected',
+  opening: 1,
+  lastAcceptedEvent: 2,
+  gap: null,
+  recent: {
+    phase: 'delayed',
+    successorPending: true,
+    checked: { from: 4, to: 5, scope: 'partial', places: 1 },
+    discovery: 'pending',
+    outstandingPlaces: 3,
+    oldestPendingAt: 3,
+    olderHistoryUnknown: true,
+    intervals: [],
+    retryAt: 4_000_000_000_000,
+  },
+  older: {
+    edits: { phase: 'partial', checked: { from: 1, to: 2 }, selected: 1 },
+    replies: { phase: 'queued', checked: null, selected: 0 },
+  },
+  deletionRecovery: 'unsupported',
+  recovered: { count: 2, since: 1 },
+} satisfies NonNullable<Source['health']['reconciliation']>;
+
 export const unconnectedTeam = {
   version: 0,
   evidence: 0,
@@ -48,6 +72,7 @@ export function createSettingsFixture(
   const checklist = fakeChecklist();
   const firstRun = query.has('firstRun');
   let fixtureSlack: Source | undefined;
+  let syncRequests = 0;
   let validated = !firstRun;
   const profile = emptyProfile();
   const person = {
@@ -198,6 +223,13 @@ export function createSettingsFixture(
         ? json(set(key, JSON.parse(String(init?.body)).value))
         : failure('invalid_config', 400);
     }
+    if (path === '/v1/sources/slack/client-open')
+      return new Response(null, { status: 204 });
+    if (path === '/v1/sources/example-slack/sync' && init?.method === 'POST')
+      return json(
+        { outcome: syncRequests++ ? 'joined' : 'queued' },
+        { status: 202 },
+      );
     if (path === '/v1/sources') {
       sourceReads++;
       return json({ sources: fixtureSlack ? [fixtureSlack] : [] });
@@ -232,6 +264,7 @@ export function createSettingsFixture(
           validationNotice: null,
           rateLimitDelay: null,
           updatedAt: 1,
+          reconciliation: sampleSlackReconciliation,
           live: { status: 'current', since: 1 },
           history: {
             status: 'loading',

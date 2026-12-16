@@ -19,6 +19,11 @@ import {
   type Recipe,
   type RuntimeCheck,
 } from '@accomplice/ai';
+import {
+  claudeRejection,
+  incrementObservedStreamStarts,
+  projectClaudeRejection,
+} from './claude-diagnostics.js';
 import type {
   ClaudeCompletion,
   ClaudeInput,
@@ -208,6 +213,19 @@ function wait<T>(fn: () => Promise<T>, signal: AbortSignal): Promise<T> {
   });
 }
 
+function isObservedStart(frame: unknown): boolean {
+  try {
+    // Observe only the discriminator, without reading the message or invoking an accessor.
+    return (
+      typeof frame === 'object' &&
+      frame !== null &&
+      Object.getOwnPropertyDescriptor(frame, 'type')?.value === 'message_start'
+    );
+  } catch {
+    return false; // Observation must not affect classification.
+  }
+}
+
 async function terminal(
   session: Session,
   signal: AbortSignal,
@@ -215,17 +233,31 @@ async function terminal(
 ): Promise<ClaudeCompletion> {
   let sessionId: string | undefined;
   let streams = 0;
+  let observedStreamStarts: number | null = 0;
   let quota = false;
   let lastStop: string | undefined;
   const ambiguous = () => ({ kind: 'ambiguous' as const, handedOff: handed() });
+  const reject = (
+    reason: Parameters<typeof claudeRejection>[0],
+  ): ClaudeCompletion => {
+    const handedOff = handed();
+    return {
+      kind: 'identity-or-billing',
+      handedOff,
+      diagnostic: claudeRejection(reason, handedOff, observedStreamStarts),
+    };
+  };
   try {
     for await (const raw of session) {
       if (signal.aborted) return ambiguous();
       const item = event.safeParse(raw);
       if (!item.success) return ambiguous();
       const m = item.data;
+      if (m.type === 'stream_event' && isObservedStart(m.event))
+        observedStreamStarts =
+          incrementObservedStreamStarts(observedStreamStarts);
       if (m.session_id && sessionId && m.session_id !== sessionId)
-        return { kind: 'identity-or-billing', handedOff: handed() };
+        return reject('session-changed');
       if (m.type === 'system' && m.subtype === 'init') {
         const init = z
           .object({
@@ -239,8 +271,7 @@ async function terminal(
             skills: z.array(z.unknown()).max(0).optional(),
           })
           .safeParse(raw);
-        if (!init.success || sessionId)
-          return { kind: 'identity-or-billing', handedOff: handed() };
+        if (!init.success || sessionId) return reject('invalid-init');
         sessionId = init.data.session_id;
       }
       if (m.type === 'stream_event') {
@@ -254,7 +285,7 @@ async function terminal(
               .object({ model: z.literal(claudeCandidate) })
               .safeParse(frame.message).success
           )
-            return { kind: 'identity-or-billing', handedOff: handed() };
+            return reject('invalid-stream-model');
           streams++;
           lastStop = undefined;
         } else if (frame.type === 'message_delta') {
@@ -269,7 +300,7 @@ async function terminal(
             !block.success ||
             !['thinking', 'redacted_thinking', 'text'].includes(block.data.type)
           )
-            return { kind: 'identity-or-billing', handedOff: handed() };
+            return reject('invalid-content-block');
         }
       }
       if (m.type === 'assistant') {
@@ -281,7 +312,7 @@ async function terminal(
             'model_not_found',
           ].includes(String(m.error))
         )
-          return { kind: 'identity-or-billing', handedOff: handed() };
+          return reject('assistant-error');
         if (
           m.error &&
           m.error !== 'max_output_tokens' &&
@@ -302,7 +333,7 @@ async function terminal(
             })
             .safeParse(m.message).success
         )
-          return { kind: 'identity-or-billing', handedOff: handed() };
+          return reject('invalid-assistant-payload');
       }
       if (
         m.type === 'rate_limit_event' &&
@@ -335,7 +366,7 @@ async function terminal(
             details === null,
         )
       )
-        return { kind: 'identity-or-billing', handedOff: true };
+        return reject('invalid-terminal-model-usage');
       const usage = end.data.usage;
       // The terminal SDK aggregate is already cumulative and includes
       // thinking in output. Do not add partial-stream counters to it.
@@ -610,9 +641,13 @@ export type ClaudeCommand =
     }
   | { action: 'submit'; input: ClaudeInput; expiresAt: number | null };
 
-if (process.argv[2] === '--private-claude-worker' && process.send) {
-  const home = process.env.HOME!;
-  const temp = process.cwd();
+/** Existing worker protocol; fixture children can serve it without launching the SDK. */
+export function serveClaudeWorker(
+  prepare: (
+    signal: AbortSignal,
+    expected: Extract<ClaudeCommand, { action: 'prepare' }>['expected'],
+  ) => Promise<ClaudeSeat | null>,
+): void {
   const stop = new AbortController();
   let seat: ClaudeSeat | null = null;
   let prepared = false;
@@ -624,12 +659,7 @@ if (process.argv[2] === '--private-claude-worker' && process.send) {
     void (async () => {
       if (message.action === 'prepare' && !prepared) {
         prepared = true;
-        seat = await checkedClaudeSession(
-          home,
-          temp,
-          stop.signal,
-          message.expected,
-        );
+        seat = await prepare(stop.signal, message.expected);
         process.send?.(
           seat ? { observation: seat.observation, model: seat.model } : null,
         );
@@ -639,8 +669,26 @@ if (process.argv[2] === '--private-claude-worker' && process.send) {
           stop.signal,
           message.expiresAt ?? Infinity,
         );
-        process.send?.(result);
+        process.send?.(
+          result.kind === 'identity-or-billing'
+            ? {
+                kind: result.kind,
+                handedOff: result.handedOff,
+                ...(result.diagnostic && {
+                  diagnostic: projectClaudeRejection(result.diagnostic),
+                }),
+              }
+            : result,
+        );
       }
     })().catch(() => process.disconnect?.());
   });
+}
+
+if (process.argv[2] === '--private-claude-worker' && process.send) {
+  const home = process.env.HOME!;
+  const temp = process.cwd();
+  serveClaudeWorker((signal, expected) =>
+    checkedClaudeSession(home, temp, signal, expected),
+  );
 }

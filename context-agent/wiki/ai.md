@@ -158,6 +158,40 @@
 - Required PR CI, including the self-hosted Mac checks, was not run in this build round.
   CI and Mac lead coordination require a separate authorized PR step.
 
+### Private runtime rejection diagnostics (#123)
+
+- Only the seven `identity-or-billing` branches in `terminal()` annotate the existing
+  private submit reply. The fixed code/stage pairs are `session-changed`/session,
+  `invalid-init`/init, `invalid-stream-model` and `invalid-content-block`/stream,
+  `assistant-error` and `invalid-assistant-payload`/assistant, and
+  `invalid-terminal-model-usage`/result. They name the first failing check, not its cause.
+- `handoffObserved` is the local prompt-yield snapshot, not receipt or debit. The separate
+  `observedStreamStarts` counter sees recognizable starts after the outer parse and before the
+  session/model checks, even if later rejected. It becomes unknown on overflow. Explicit
+  nulls stay unknown; accepted starts still own quota, success and continuation.
+- `ClaudeHandoff` projects a validated record only after computing the outcome. The injected
+  and installed runtimes share the same boot-owned appender; it writes only to the existing
+  private `service.log` (`~/Library/Logs/Accomplice/service.log` when installed) and drops
+  records on missing metadata, invalidation or sink failure without fallback. Boot clears
+  the live descriptor before closing it. No runtime event, payload or identifier is logged.
+- The writer never receives the record. It settles the unchanged classification and handoff:
+  ambiguity and possible consumption keep the hold even on definite no-handoff. Diagnostic
+  availability cannot authorize fallback, replay or publication. See
+  [the decision](../decisions/claude-runtime-rejection-diagnostics.md).
+- The private IPC test waits for child exit and both capture pipes separately. On Node 26.13.1,
+  parent-initiated IPC disconnect can omit the child's aggregate `close` event.
+
+Verification in the #123 build workspace:
+
+- The emitted service build, service typecheck and lint, 86 focused adapter/runtime unit tests,
+  and all 55 `ai-process.int.test.ts` cases passed with cached dependencies and invented inputs.
+- The separate emitted boot test could not start: IPv4 port allocation failed with
+  `listen EPERM` on `127.0.0.1`. The destination assertion and appender-removal check still
+  need a runner that permits loopback.
+- `pnpm verify`: `static-unit`, `browser`, `integration`, and `native-mac` could not run.
+  Frozen dependency setup failed at the sandboxed pnpm store operation lock
+  (`ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK`). `packaging` was not selected.
+
 ### Recovery build verification
 
 Focused verification used the candidate source and cached workspace dependencies with a fake SDK

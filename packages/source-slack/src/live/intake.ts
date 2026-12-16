@@ -44,7 +44,7 @@ import {
   liveEvent,
   localeEvent,
   type LiveEvent,
-  type LiveGapCause,
+  type LiveGapDiagnostic,
 } from './event.js';
 import {
   checkpointInterval,
@@ -82,7 +82,7 @@ export type LiveCommand =
   | ({
       kind: 'gap';
       reason: 'connection interrupted' | 'Mac woke' | 'intake interrupted';
-      cause?: LiveGapCause;
+      diagnostic?: LiveGapDiagnostic;
       boundary?: number;
     } & Generation)
   | ({ kind: 'tick'; point?: { wall: number; mono: number } } & Generation)
@@ -515,7 +515,7 @@ export class SlackIntake {
     now: number,
     boundary?: number,
     issue?: AccessIssue,
-    cause: LiveGapCause = 'unknown',
+    diagnostic: LiveGapDiagnostic = { reason: 'unknown' },
   ) {
     const gapStart = Math.min(
       now,
@@ -570,7 +570,7 @@ export class SlackIntake {
       issue,
     );
     if (!state.held)
-      this.session.afterCommit(tx, { code: 'live-gap-opened', reason: cause });
+      this.session.afterCommit(tx, { ...diagnostic, code: 'live-gap-opened' });
   }
   #open(
     tx: DatabaseTransaction,
@@ -675,13 +675,14 @@ export class SlackIntake {
           now,
           cmd.boundary,
           undefined,
-          cmd.cause,
+          cmd.diagnostic,
         );
         return { kind: 'gap' };
       }
       if (cmd.kind === 'event') {
         const parsed = liveEvent.safeParse(cmd.event);
-        if (!parsed.success) return this.#reject(tx, record, state, now);
+        if (!parsed.success)
+          return this.#reject(tx, record, state, now, 'normalized-validation');
         return this.#accept(tx, record, state, parsed.data, now);
       }
       if (cmd.kind === 'receipts')
@@ -779,7 +780,7 @@ export class SlackIntake {
       return { kind: 'staged' };
     if (event.time < now - retention) return { kind: 'ignored' };
     if (event.time > now + 5 * 60_000)
-      return this.#reject(tx, record, state, now);
+      return this.#reject(tx, record, state, now, 'future-time');
     const place = 'place' in event ? event.place : '';
     const access = place
       ? placeAccessEvidence(
@@ -842,7 +843,7 @@ export class SlackIntake {
           now,
           undefined,
           undefined,
-          'queue-overflow',
+          { reason: 'queue-overflow' },
         );
         return { kind: 'gap' };
       }
@@ -868,7 +869,13 @@ export class SlackIntake {
     }
     if (event.kind === 'locale-candidate') {
       if (!denied && !corroboratesLocale(tx.db, record, event))
-        return this.#reject(tx, record, state, now);
+        return this.#reject(
+          tx,
+          record,
+          state,
+          now,
+          'immediate-locale-corroboration',
+        );
       this.#writeReceipt(tx, record.id, event, now);
       return { kind: 'ack' };
     }
@@ -881,6 +888,10 @@ export class SlackIntake {
     record: SourceRecord,
     state: LiveState,
     now: number,
+    rejectionSite: Exclude<
+      LiveGapDiagnostic['rejectionSite'],
+      'decoder' | undefined
+    >,
   ): LiveResult {
     this.#gap(
       tx,
@@ -890,7 +901,7 @@ export class SlackIntake {
       now,
       undefined,
       undefined,
-      'rejected-known-event',
+      { reason: 'rejected-known-event', rejectionSite },
     );
     return { kind: 'gap' };
   }
@@ -1385,7 +1396,13 @@ export class SlackIntake {
                 remove();
                 // commitIfCurrent still owns this attempt until the end of
                 // the transaction. Clear its pointer without retiring it.
-                this.#reject(tx, record, { ...working, accessJob: null }, now);
+                this.#reject(
+                  tx,
+                  record,
+                  { ...working, accessJob: null },
+                  now,
+                  'staged-locale-corroboration',
+                );
                 return;
               }
               this.#writeReceipt(tx, sourceId, event, now);

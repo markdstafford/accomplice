@@ -18,7 +18,7 @@ import {
   retryFloor,
 } from './pacing.js';
 import { getLive } from './live/state.js';
-import type { LiveGapCause } from './live/event.js';
+import type { LiveGapDiagnostic } from './live/event.js';
 import type {
   ReadMethod,
   SlackReadOutcome,
@@ -54,7 +54,7 @@ export type LookupBinding = (
   record: SourceRecord,
 ) => string | null;
 export type SlackHistoryEvent =
-  | { code: 'live-gap-opened'; reason: LiveGapCause }
+  | ({ code: 'live-gap-opened' } & LiveGapDiagnostic)
   | {
       code:
         | 'scan-started'

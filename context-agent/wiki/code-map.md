@@ -415,17 +415,21 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   staged membership checks. catch-up/ owns bounded recovery obligations,
   thread discovery, traversal evidence and interval coverage.
 - `live/event.ts` classifies revision-free plain-text locale candidates before
-  the shared Slack message parser. `live/intake.ts` owns committed baseline
+  the shared Slack message parser. It defines the closed gap diagnostic and
+  labels rejected known events by decoder family. `live/intake.ts` owns committed baseline
   proof and pending disposition, including terminal no-content receipts fenced
   to the actual gap. Its shared receipt writer checks the insert before advancing
   `lastAcceptedAt` in the same transaction. It registers gap starts through
-  `SlackSession.afterCommit`.
+  `SlackSession.afterCommit` with a fixed writer rejection site where applicable.
 - apps/service/src/sources/live.ts owns socket lifetimes, refresh handover,
   and ephemeral ack handles, including receipt-backed staged retries. It passes
   fixed gap causes to the writer rather than logging speculative starts.
   database-worker.ts installs the boot hold and
   registers the live and recovery jobs before lease recovery. It owns the
   opt-in Slack fault fixture's temporary triggers.
+  The existing `slack_history_event` callback in `boot.ts` calls
+  `apps/service/src/sources/history-log.ts`, which projects the fixed gap fields
+  at `info` and leaves other Slack history diagnostics at `debug`.
   `apps/service/src/live/transport.ts` checks the committed Slack gate before
   admitting built-in Browse reads and streams, including replacement snapshots.
   Restart recovery uses the last durable live confirmation as its start anchor;
@@ -441,6 +445,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `apps/service/src/sources/live-mapping.test.ts` and `live-retention.test.ts`.
   `source-live*.int.test.ts` drives the emitted worker through access holds,
   paging failures, absence inference, staged promotion, and restart.
+  `source-live-recovery.int.test.ts` counts and checks serialized gap records;
+  `live-writer.test.ts` covers rollback after registration and generation fences,
+  and `main.int.test.ts` checks the startup record in the real service log.
   `model-freshness.test.ts` drives the writer and broker in process: two generated recipes
   per row, 100 parked jobs per case, and independent Slack and Jobs clocks. Its
   case-local `FixtureClock` drives the real worker through the full 95-second

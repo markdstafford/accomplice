@@ -450,8 +450,12 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - See [the decision](../decisions/slack-reconciliation.md) and the emitted
   `apps/service/src/sources/source-reconciliation.int.test.ts` fixture. Its admission
   test counts seed writes by the durable seek key and holds the first successor read to
-  inspect the original committed frontier. The worker's development-only clock can
-  expire a reconciliation slice without expiring its Jobs claim.
+  inspect the original committed frontier. Wait for the 101-place first import separately
+  from the first frozen read; the two have different workloads. The 120-place daily
+  fixture steps the clock between reconciliation Jobs claims using committed SQLite
+  state and reads Sources once the cycle settles. Polling Sources on every step queues
+  projection work on the same writer. The worker's development-only clock can expire a
+  reconciliation slice without expiring its Jobs claim.
 
 ## Participants
 

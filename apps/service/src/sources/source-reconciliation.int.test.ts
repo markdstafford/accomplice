@@ -101,6 +101,22 @@ test('sync_now_burst_keeps_one_successor', async () => {
   ).toMatchObject({ status: 401 });
   const source = connected((await client.request(tokens, 'POST', pair)).body);
   await hello(client);
+  // Reconciliation is gated on first import. Give its 101 places × 30
+  // daily windows a separate guard from the first reconciliation dispatch.
+  await waitFor(
+    () =>
+      query<{ phase: string }>(
+        f.filename,
+        'SELECT phase FROM slack_history_run',
+      )[0]?.phase === 'done'
+        ? true
+        : undefined,
+    {
+      description: 'the 101-place first import to finish',
+      deadlineMs: 120_000,
+      intervalMs: 100,
+    },
+  );
   await until(
     'the first frozen history page held outside SQLite',
     () => !!initialWindow,
@@ -381,7 +397,7 @@ test('sync_now_burst_keeps_one_successor', async () => {
         6000,
       );
   }
-}, 120_000);
+}, 420_000);
 
 test('healthy_socket_and_exact_replay_do_not_duplicate_work', async () => {
   const f = await fixture(true);
@@ -931,38 +947,40 @@ test('deep_targets_older_threads_and_reuses_recent_history', async () => {
   const recoveredBefore = (await client.list())[0]!.health.reconciliation!
     .recovered.count;
   await client.database.advanceConversationFixtureClock(6000);
-  const admitted = () =>
-    query<{ deep_id: number; deep_target_ms: number | null }>(
-      f.filename,
-      'SELECT deep_id,deep_target_ms FROM slack_reconciliation',
-    )[0]!;
-  const older = await waitFor(
-    async () => {
-      const cycle = admitted();
-      const result = (await client.list())[0]!.health.reconciliation!.older;
-      if (cycle.deep_id > 0 && cycle.deep_target_ms === null) return result;
-      if (cycle.deep_target_ms !== target) return;
-      // Advance between provider attempts, not inside a held call. A
-      // virtual jump there can expire a sibling method's lease.
-      const claimed = query<{ state: string }>(
+  await waitFor(
+    async (signal) => {
+      const cycle = query<{
+        deep_id: number;
+        deep_target_ms: number | null;
+        running: number;
+      }>(
         f.filename,
-        `SELECT j.state FROM slack_reconciliation_unit u
-        JOIN jobs j ON j.current_attempt_id=u.owner AND j.state='running'
-        LIMIT 1`,
-      )[0];
-      if (!claimed) await client.database.advanceConversationFixtureClock(6000);
+        `SELECT deep_id, deep_target_ms, EXISTS (
+           SELECT 1 FROM jobs WHERE type='slack.reconcile' AND state='running'
+         ) AS running FROM slack_reconciliation`,
+      )[0]!;
+      if (!cycle.deep_id) return;
+      expect(cycle.deep_id).toBe(1);
+      if (cycle.deep_target_ms === null) return true;
+      expect(cycle.deep_target_ms).toBe(target);
+      // Drive pacing from the committed ledger, without queueing a Sources
+      // projection read on the writer for every clock step. A pump can own a
+      // Jobs claim before it assigns an owner to a provider unit.
+      signal.throwIfAborted();
+      if (!cycle.running)
+        await client.database.advanceConversationFixtureClock(6000);
     },
     {
       description: 'daily 120-place selection',
-      deadlineMs: 150_000,
+      deadlineMs: 300_000,
       intervalMs: 20,
     },
   );
+  const status = (await client.list())[0]!.health.reconciliation!;
+  const older = status.older;
   expect(older.edits.phase).toBe('complete');
   expect(older.replies.phase).toBe('complete');
-  expect((await client.list())[0]!.health.reconciliation!.recovered.count).toBe(
-    recoveredBefore + 240,
-  );
+  expect(status.recovered.count).toBe(recoveredBefore + 240);
   expect(older.edits.selected).toBe(120);
   expect(older.replies.selected).toBe(240);
   expect(sampled.size).toBe(90);
@@ -992,7 +1010,7 @@ test('deep_targets_older_threads_and_reuses_recent_history', async () => {
       "SELECT count(*) AS n FROM source_messages WHERE text='Older reply'",
     ),
   ).toEqual([{ n: 240 }]);
-}, 520_000);
+}, 720_000);
 
 test('limits_rate_floors_and_permission_changes_preserve_coverage', async () => {
   const f = await fixture(true);

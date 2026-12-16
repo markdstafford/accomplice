@@ -20,6 +20,7 @@ import {
   scriptedGrouping,
 } from '../grouping.test-support.js';
 import { waitFor } from '../wait-for.test-support.js';
+import { gapLogRecords } from './history-log.test-support.js';
 import {
   pair,
   syntheticHistory,
@@ -403,6 +404,7 @@ test(
       await finished.promise;
     };
     const pending = c.request('/v1/conversations/' + left);
+    expect(gapLogRecords(f.logs.join(''))).toEqual([]);
     try {
       await held.promise;
       socket.deliver('revoke-conversation-proof', 'EvRevokeConversationProof', {
@@ -435,6 +437,7 @@ test(
       status: 200,
       body: { row: { visibleMessageIds: [b2.id], mergeExplanations: [] } },
     });
+    expect(gapLogRecords(f.logs.join(''))).toEqual([]);
   },
   liveTestTimeoutMs,
 );

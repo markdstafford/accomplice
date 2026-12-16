@@ -135,13 +135,32 @@ export const liveEvent = z.discriminatedUnion('kind', [
   z.strictObject({ ...entry, kind: z.literal('revoked'), user: z.boolean() }),
 ]);
 export type LiveEvent = z.infer<typeof liveEvent>;
-export type LiveGapCause =
+type NonRejectionGapReason =
   | 'malformed-envelope'
-  | 'rejected-known-event'
   | 'writer-failure'
   | 'queue-overflow'
   | 'transport-loss'
   | 'unknown';
+type DecoderRejection = {
+  rejectionSite: 'decoder';
+  eventFamily: 'changed-message' | 'other-known-event';
+};
+type WriterRejection = {
+  rejectionSite:
+    | 'normalized-validation'
+    | 'future-time'
+    | 'immediate-locale-corroboration'
+    | 'staged-locale-corroboration';
+  eventFamily?: never;
+};
+export type LiveGapDiagnostic =
+  | {
+      reason: NonRejectionGapReason;
+      rejectionSite?: never;
+      eventFamily?: never;
+    }
+  | ({ reason: 'rejected-known-event' } & (DecoderRejection | WriterRejection));
+export type LiveGapCause = LiveGapDiagnostic['reason'];
 export type Delivery =
   | { kind: 'event'; envelopeId: string; event: LiveEvent }
   | {
@@ -149,7 +168,8 @@ export type Delivery =
       envelopeId: string;
       reason: 'invalid-attribution' | 'ignored';
     }
-  | { kind: 'gap'; cause: 'malformed-envelope' | 'rejected-known-event' };
+  | { kind: 'gap'; cause: 'malformed-envelope' }
+  | ({ kind: 'gap'; cause: 'rejected-known-event' } & DecoderRejection);
 const envelope = z.object({
   type: z.literal('events_api'),
   envelope_id: id,
@@ -177,7 +197,15 @@ export function decodeDelivery(
   if (body.api_app_id !== identity.appId || !authed)
     return { kind: 'drop', envelopeId, reason: 'invalid-attribution' };
   const e = body.event;
-  const rejected = { kind: 'gap', cause: 'rejected-known-event' } as const;
+  const rejected = {
+    kind: 'gap',
+    cause: 'rejected-known-event',
+    rejectionSite: 'decoder',
+    eventFamily:
+      e.type === 'message' && e.subtype === 'message_changed'
+        ? 'changed-message'
+        : 'other-known-event',
+  } as const;
   const base = {
     eventId: body.event_id,
     time: body.event_time * 1000,

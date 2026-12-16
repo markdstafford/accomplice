@@ -11,6 +11,13 @@ import type {
 } from '@accomplice/contract';
 import { defaultMotionPreference } from '@accomplice/contract';
 import {
+  initialHealth,
+  registerSourceChanges,
+  slackLiveState,
+  writeSlackConnection,
+  writeSourceHealth,
+} from '@accomplice/sources';
+import {
   invalidMotionValues,
   motionValues,
 } from './motion-config.test-support.js';
@@ -56,6 +63,10 @@ import {
 import { ScratchCache } from './scratch-cache.test-support.js';
 import { canonicalDirectory } from './settings.js';
 import { waitFor } from './wait-for.test-support.js';
+import {
+  gapLogRecords,
+  gapRecord,
+} from './sources/history-log.test-support.js';
 
 const forState = (description: string) => ({
   deadlineMs: serviceStateDeadlineMs,
@@ -92,6 +103,7 @@ function launch(
     viewFixture?: boolean;
     secret?: string;
     replayLimit?: number;
+    defaultLogLevel?: true;
   } = {},
 ) {
   const bearer = options.secret ?? randomBytes(32).toString('base64url');
@@ -107,7 +119,7 @@ function launch(
       ACCOMPLICE_PORT: String(port),
       ACCOMPLICE_DATA_DIR: data,
       ACCOMPLICE_SECRET_STORE: 'memory',
-      ACCOMPLICE_LOG_LEVEL: 'trace',
+      ACCOMPLICE_LOG_LEVEL: options.defaultLogLevel ? undefined : 'trace',
       ACCOMPLICE_DEV_FIXTURES: options.fixtures ? '1' : '0',
       ACCOMPLICE_STREAM_REPLAY_LIMIT: String(options.replayLimit ?? 1000),
       HOME: join(root, 'changed-home'),
@@ -163,6 +175,67 @@ function launch(
     },
   };
 }
+
+test('compiled boot logs the newly committed Slack startup hold at the default level', async () => {
+  const port = await freePort();
+  mkdirSync(dataDirectory);
+  const filename = join(dataDirectory, 'accomplice.sqlite');
+  const db = new ApplicationDatabase(filename);
+  try {
+    db.migrate();
+    registerSourceChanges(db);
+    const sourceId = randomUUID();
+    const now = Date.now();
+    db.transaction((tx) => {
+      writeSlackConnection(
+        tx,
+        sourceId,
+        {
+          appId: 'AFIXTUREBOOT',
+          workspaceId: 'TFIXTUREBOOT',
+          workspaceName: 'Synthetic boot workspace',
+          workspaceDomain: 'fixture',
+          slackUserId: 'UFIXTUREBOOT',
+          slackUserDisplayName: null,
+          grantedScopes: [],
+        },
+        now,
+        false,
+      );
+      writeSourceHealth(tx, sourceId, initialHealth(now), now);
+      tx.db
+        .insert(slackLiveState)
+        .values({
+          sourceId,
+          binding: 'synthetic-previous-binding',
+          opening: now - 2000,
+          confirmed: now - 1000,
+        })
+        .run();
+    });
+  } finally {
+    db.close();
+  }
+  // The memory store has no Slack credentials; only the durable startup
+  // transition runs, with no contact with Slack.
+  const service = launch(port, dataDirectory, 'standard', undefined, {
+    defaultLogLevel: true,
+  });
+  await waitForHealth(service.request, 'ready');
+  const reader = new Sqlite(filename, { readonly: true });
+  try {
+    expect(reader.prepare('SELECT held FROM slack_live_state').all()).toEqual([
+      { held: 1 },
+    ]);
+  } finally {
+    reader.close();
+  }
+  service.child.kill('SIGTERM');
+  await service.verifyExit(0);
+  expect(gapLogRecords(service.logs())).toEqual([
+    gapRecord({ reason: 'unknown' }),
+  ]);
+});
 
 test('compiled duplicate exits before binding or opening SQLite, even with another data directory', async () => {
   const canonical = canonicalDirectory(accountHome);

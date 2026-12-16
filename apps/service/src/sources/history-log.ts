@@ -1,0 +1,27 @@
+import type { SlackHistoryEvent } from '@accomplice/source-slack';
+import type { FastifyBaseLogger } from 'fastify';
+
+export function logSlackHistory(
+  log: Pick<FastifyBaseLogger, 'info' | 'debug'>,
+  event: SlackHistoryEvent,
+): void {
+  const stage = 'slack-history';
+  const message = 'Slack history';
+  if (event.code !== 'live-gap-opened') {
+    log.debug({ stage, ...event }, message);
+    return;
+  }
+
+  const fields = { stage, code: event.code, reason: event.reason };
+  if (event.reason !== 'rejected-known-event') log.info(fields, message);
+  else if (event.rejectionSite === 'decoder')
+    log.info(
+      {
+        ...fields,
+        rejectionSite: event.rejectionSite,
+        eventFamily: event.eventFamily,
+      },
+      message,
+    );
+  else log.info({ ...fields, rejectionSite: event.rejectionSite }, message);
+}

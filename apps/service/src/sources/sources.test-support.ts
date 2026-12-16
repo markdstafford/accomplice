@@ -213,6 +213,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     history = false,
     live = false,
     liveFaults = false,
+    liveWorkNow,
     afterRead,
     conversations = false,
     views = false,
@@ -228,6 +229,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     history?: boolean;
     live?: boolean;
     liveFaults?: boolean;
+    liveWorkNow?: () => number;
     conversations?: boolean;
     views?: boolean;
     pauseConversationSeed?: boolean;
@@ -332,7 +334,14 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
         permit,
         new LiveProviders([topicsLive, attentionLive]),
         settings.replayLimit,
-        { debug() {}, warn() {} },
+        {
+          debug() {},
+          warn(value) {
+            if (liveWorkNow) events.push(JSON.stringify(value));
+          },
+        },
+        undefined,
+        liveWorkNow,
       );
     const teamAi =
       claude &&

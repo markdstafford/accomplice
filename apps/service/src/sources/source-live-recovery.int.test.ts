@@ -296,6 +296,9 @@ test(
       history: true,
       live: true,
       liveFaults: true,
+      // Check continuity independently of the transport's CPU deadline.
+      // The real publication permit and replay fences still apply.
+      liveWorkNow: () => 0,
     });
     const saved = connected((await c.request(tokens, 'POST', pair)).body);
     const socket = await hello(c);
@@ -338,7 +341,9 @@ test(
     const replacements: ViewSnapshot[] = [];
     onTestFailed(() => {
       console.error({
-        frames: frames.map(({ type }) => type),
+        frames: frames.map((frame) =>
+          frame.type === 'snapshot-required' ? frame : frame.type,
+        ),
         states,
         requests: c.viewRequests,
         diagnostics: f.events,

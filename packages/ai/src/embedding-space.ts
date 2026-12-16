@@ -24,6 +24,8 @@ export function identityKey({
   target,
   settings,
 }: Pick<Revision, 'model' | 'target' | 'settings'>): string {
+  if (target.kind === 'subscription')
+    throw new Error('Subscription embeddings are not supported');
   const { dimension, unitRecipeId, topicRecipeId } =
     embeddingSettings.parse(settings);
   return JSON.stringify([

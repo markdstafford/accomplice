@@ -192,6 +192,14 @@ function stage() {
       ...optional,
     };
     for (const name of Object.keys(dependencies).sort()) {
+      // Match the exact SDK package extension in pnpm-workspace.yaml. The
+      // installed Team adapter opens no MCP sessions and ships no MCP peer.
+      if (
+        pkg.name === '@anthropic-ai/claude-agent-sdk' &&
+        pkg.version === '0.3.346' &&
+        name === '@modelcontextprotocol/sdk'
+      )
+        continue;
       if (pkg.name === 'better-sqlite3' && name === 'prebuild-install')
         continue;
       if (
@@ -227,6 +235,17 @@ function stage() {
   try {
     visit(join(root, 'apps/service/package.json'), true);
     const node = join(output, 'bin/node');
+    // Verify the actual staged SDK resolution without opening any session.
+    // This detects missing peer files or an unsuitable package export.
+    run(
+      node,
+      [
+        '--input-type=module',
+        '-e',
+        `import { query } from '@anthropic-ai/claude-agent-sdk'; if (typeof query !== 'function') process.exit(1);`,
+      ],
+      { cwd: join(output, 'app'), env },
+    );
     audit(output, () => node);
     // Record what was verified, without putting host paths into the bundle.
     console.log(

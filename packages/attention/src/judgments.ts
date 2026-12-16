@@ -158,12 +158,29 @@ const getRefresh = (db: ReadDatabase, viewer: string) =>
 // (including a temporarily unreadable Keychain slot) only gates dispatch.
 function policyRoute(db: ReadDatabase) {
   const configuration = snapshot(db);
-  const profile = configuration.routes.find(
-    (route) => route.task === task,
-  )?.profileId;
+  const selected = configuration.routes.find((route) => route.task === task);
+  const profile = selected?.profileId;
   const revision = configuration.revisions.find(
     (row) => row.profileId === profile,
   );
+  if (revision?.target.kind === 'subscription') {
+    const activated = configuration.team.previouslyEnabled.some(
+      (grant) =>
+        grant.task === task &&
+        grant.revisionId === revision.id &&
+        grant.routeVersion === selected?.version,
+    );
+    return {
+      setup: !activated,
+      dispatchConfigured: !!configuration.team.grant?.selections.some(
+        (grant) =>
+          grant.task === task &&
+          grant.revisionId === revision.id &&
+          grant.routeVersion === selected?.version,
+      ),
+      identity: digest([revision.id, activated]),
+    };
+  }
   const endpoint = configuration.endpoints.find(
     (row) => row.id === revision?.endpointId,
   );
@@ -180,6 +197,7 @@ function policyRoute(db: ReadDatabase) {
         (!credential.keyPresent && credential.status !== 'invalid')));
   return {
     setup,
+    dispatchConfigured: !setup,
     identity: setup
       ? 'needs-setup'
       : digest([revision?.id, endpoint?.version, credential?.version ?? null]),
@@ -1585,7 +1603,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       topology,
       signals,
     } = current;
-    const { identity: route, setup } = policyRoute(tx.db);
+    const { identity: route, setup, dispatchConfigured } = policyRoute(tx.db);
     const routeGeneration = getRefresh(tx.db, viewer)?.routeGeneration ?? 0;
     const input = recipeInput(defaultPolicy, signals);
     const recipe = fingerprint(
@@ -1715,7 +1733,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     }
     if (
       !settled &&
-      !setup &&
+      dispatchConfigured &&
       signals.asks !== null &&
       prior?.manifest?.semantic !== recipe
     ) {

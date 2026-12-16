@@ -967,8 +967,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   resumable offline batches, certification and guarded restore. Preparation
   and restore accept the explicit 0034 and 0035 source migrations; installed
   boot still requires the current migration and its certificate. Restore
-  compares a verified scratch copy at 0036 so a newly recorded lifecycle gate
-  cannot be lost. The bundled `prepare-browse-routing.ts` entry point is
+  compares a verified scratch copy at the live migration index so newly recorded
+  lifecycle gates and Team evidence cannot be lost. The bundled `prepare-browse-routing.ts` entry point is
   separate from service startup.
   Native installed control checks the hold and stopped job before dispatch;
   `connection/intent.rs` reads the private status record without taking that
@@ -981,3 +981,20 @@ job and foreground replay reconcile generated work from that suffix. The separat
   checks their shard ownership. `browse-preparation.test.ts` models the shipped
   supervisor exit/load policy; native `installed.rs` tests the refusal path
   without starting a launch agent.
+
+### Claude Team subscription
+
+- `packages/ai/src/subscription.ts` defines checked bindings, expiring policy and authorization,
+  recipe compatibility and Team-only caps. `schema/subscription.ts` and migration 0037 store the slot,
+  immutable bindings and possible/held sends; `usage.ts` projects handoffs, continuation and
+  soft estimates separately from existing provider accounting.
+- `apps/service/src/claude-inspect.ts` runs the pinned SDK in a private process and validates the
+  CLI identity, exact model selection, options and terminal result. `claude-runtime.ts` serializes
+  final handoff against configuration commits; `ai-subscription.ts` owns receipt-backed policy,
+  route grants and cross-route holds. `ai-jobs.ts` links the private Team window budget to the
+  grouping writer, including guarded placement rejection.
+- `packages/contract/src/ai/index.ts` and `routes.ts` add subscription and extended catalog
+  projections. `apps/mac/src/ai/{subscription,usage}.tsx` use shared Settings controls.
+- Assembly tests use the injected installed boundary (`claude-inspect.test.ts` and the emitted
+  `ai-process.int.test.ts`), broker race fixtures and staged migration verification.
+  See [Team integration notes](ai.md#claude-team-104).

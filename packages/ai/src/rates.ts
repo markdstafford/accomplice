@@ -47,13 +47,17 @@ export function cost(
   model: string,
   tokens: Tokens,
   reported?: Charge,
+  teamListPriceEligible = false,
 ) {
   if (target.kind === 'local')
     return { costKind: 'local-zero' as const, amount: 0, currency: null };
-  if (reported) return { costKind: 'reported' as const, ...reported };
+  if (target.kind !== 'subscription' && reported)
+    return { costKind: 'reported' as const, ...reported };
   const row =
-    target.protocol === 'anthropic-messages' &&
-    target.baseAddress === 'https://api.anthropic.com'
+    (target.kind === 'subscription' && teamListPriceEligible) ||
+    (target.kind === 'remote' &&
+      target.protocol === 'anthropic-messages' &&
+      target.baseAddress === 'https://api.anthropic.com')
       ? rates[model]
       : undefined;
   const { input, output, cacheRead, cacheWrite } = tokens;

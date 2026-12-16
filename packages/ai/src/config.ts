@@ -78,12 +78,20 @@ const localInput = z.strictObject({
   fileName: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,254}\.gguf$/),
   checksum: z.string().regex(/^(sha256:[a-f0-9]{64}|owner-pending-checksum)$/),
 });
+export const subscriptionTarget = z.strictObject({
+  kind: z.literal('subscription'),
+  connectionId: z.literal('claude-team'),
+  bindingRevision: version,
+});
 export const profileInput = z.discriminatedUnion('kind', [
   z.strictObject({
     name,
     kind: z.literal('language'),
     model: name,
-    target: remoteInput.omit({ pinnedModelVersion: true }),
+    target: z.union([
+      remoteInput.omit({ pinnedModelVersion: true }),
+      subscriptionTarget,
+    ]),
     settings: languageSettings,
   }),
   z.strictObject({
@@ -97,7 +105,9 @@ export const profileInput = z.discriminatedUnion('kind', [
 export type ProfileInput = z.infer<typeof profileInput>;
 export type Settings = ProfileInput['settings'];
 export type Target =
-  (z.infer<typeof remoteInput> & Destination) | z.infer<typeof localInput>;
+  | (z.infer<typeof remoteInput> & Destination)
+  | z.infer<typeof localInput>
+  | z.infer<typeof subscriptionTarget>;
 export const targetSnapshot = z.union([
   remoteInput.extend({
     protocol: z.enum(protocols),
@@ -106,6 +116,7 @@ export const targetSnapshot = z.union([
     allowInsecureLoopback: z.boolean(),
   }),
   localInput,
+  subscriptionTarget,
 ]);
 export const targetSettings = z.union([languageSettings, embeddingSettings]);
 export class ConfigError extends Error {

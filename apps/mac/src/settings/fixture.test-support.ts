@@ -24,6 +24,22 @@ import {
   language,
 } from './ai.test-support.js';
 
+export const unconnectedTeam = {
+  version: 0,
+  evidence: 0,
+  status: 'not-connected',
+  candidate: null,
+  checkedAt: null,
+  binding: null,
+  billing: 'unknown',
+  policyStatus: 'missing',
+  policy: null,
+  authorized: null,
+  enabled: [],
+  pause: null,
+  routes: [],
+} as const;
+
 export function createSettingsFixture(
   query = new URLSearchParams(),
   waitForSave: (key: string) => Promise<boolean> = async () => true,
@@ -281,7 +297,8 @@ export function createSettingsFixture(
         reason: route.reason,
       });
     }
-    if (path === '/v1/ai/profiles')
+    if (path === '/v1/ai/subscription') return json(unconnectedTeam);
+    if (path === '/v1/ai/profiles' || path === '/v1/ai/catalog/profiles')
       return json({
         items: [
           language,

@@ -1,5 +1,9 @@
 import { useQuery, type QueryClient } from '@tanstack/react-query';
-import { createProfileBody, type RouteOutput } from '@accomplice/contract';
+import {
+  createProfileBody,
+  type RouteOutput,
+  type AiSubscriptionState,
+} from '@accomplice/contract';
 import {
   ApiError,
   TransportError,
@@ -29,6 +33,8 @@ export type EditProps = {
 export function ProfileEditor({
   profile,
   endpoints,
+  binding,
+  extended,
   disabled,
   primary,
   change,
@@ -38,6 +44,8 @@ export function ProfileEditor({
 }: EditProps & {
   profile?: Profile | undefined;
   endpoints: Endpoint[];
+  binding?: AiSubscriptionState['binding'] | undefined;
+  extended?: boolean;
   cache: QueryClient;
   sessionId: number;
 }) {
@@ -52,9 +60,10 @@ export function ProfileEditor({
   const [kind, setKind] = useState<'language' | 'embedding'>(
     profile?.kind ?? 'language',
   );
-  const [target, setTarget] = useState<'local' | 'remote'>(
+  const [target, setTarget] = useState<'local' | 'remote' | 'subscription'>(
     rev?.target.kind ?? 'remote',
   );
+  const subscription = kind === 'language' && target === 'subscription';
   const [error, setError] = useState('');
   const [history, setHistory] = useState(false);
   const [before, setBefore] = useState<number>();
@@ -64,7 +73,9 @@ export function ProfileEditor({
       enabled: history && !!profile,
       retry: false,
       queryFn: ({ signal }) =>
-        client.listAiProfileRevisions({
+        (extended
+          ? client.listAiExtendedProfileRevisions
+          : client.listAiProfileRevisions)({
           params: { id: profile!.id },
           query: {
             limit: '10',
@@ -81,10 +92,15 @@ export function ProfileEditor({
     const value = (key: string) => String(fields.get(key) ?? '');
     const parsed = createProfileBody.safeParse({
       name: value('name'),
-      model: value('model'),
+      model: subscription ? binding?.model : value('model'),
       kind,
-      target:
-        target === 'local' && kind === 'embedding'
+      target: subscription
+        ? {
+            kind: 'subscription',
+            connectionId: 'claude-team',
+            bindingRevision: binding?.revision,
+          }
+        : target === 'local' && kind === 'embedding'
           ? {
               kind: 'local',
               runtime: 'node-llama-cpp',
@@ -153,30 +169,44 @@ export function ProfileEditor({
               { value: 'language', label: 'Language' },
               { value: 'embedding', label: 'Embedding' },
             ]}
-            onValueChange={(value) => setKind(value as typeof kind)}
+            onValueChange={(value) => {
+              setKind(value as typeof kind);
+              setTarget('remote');
+            }}
           />
-          <TextField
-            label="Model"
-            name="model"
-            required
-            placeholder="Choose a model"
-            defaultValue={
-              rev && labelModel(rev.model) !== 'Choose a model' ? rev.model : ''
-            }
-          />
-          {kind === 'embedding' && (
+          {subscription ? (
+            <p>
+              Exact model: {binding?.model ?? rev?.model}. Select the checked
+              seat in Claude Team settings.
+            </p>
+          ) : (
+            <TextField
+              label="Model"
+              name="model"
+              required
+              placeholder="Choose a model"
+              defaultValue={
+                rev && labelModel(rev.model) !== 'Choose a model'
+                  ? rev.model
+                  : ''
+              }
+            />
+          )}
+          {(kind === 'embedding' || !!binding || target === 'subscription') && (
             <ChoiceField
               label="Target"
               value={target}
               disabled={disabled}
               options={[
                 { value: 'remote', label: 'Endpoint' },
-                { value: 'local', label: 'Local runtime' },
+                ...(kind === 'embedding'
+                  ? [{ value: 'local', label: 'Local runtime' }]
+                  : [{ value: 'subscription', label: 'Claude Team' }]),
               ]}
               onValueChange={(value) => setTarget(value as typeof target)}
             />
           )}
-          {kind === 'language' || target === 'remote' ? (
+          {subscription ? null : kind === 'language' || target === 'remote' ? (
             <>
               <ChoiceField
                 label="Endpoint"
@@ -314,7 +344,9 @@ export function ProfileEditor({
                 <div>
                   {revision.target.kind === 'remote'
                     ? revision.target.baseAddress
-                    : revision.target.fileName}
+                    : revision.target.kind === 'local'
+                      ? revision.target.fileName
+                      : 'Claude Team'}
                 </div>
                 <div>
                   {Object.entries(revision.settings)

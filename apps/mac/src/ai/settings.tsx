@@ -28,12 +28,14 @@ import {
 } from './editors.js';
 import { taskLabels, reasonLabels, stateLabels, labelModel } from './labels.js';
 import { Usage } from './usage.js';
+import { ClaudeTeamSettings, SubscriptionNotice } from './subscription.js';
 import { EmbeddingStatus } from './embedding-status.js';
 
 const allSections = [
   'Routing',
   'Profiles',
   'Endpoints and credentials',
+  'Claude Team',
   'Usage',
 ] as const;
 type Section = (typeof allSections)[number];
@@ -128,7 +130,7 @@ export function AiSettings({
   reportBusy?: (busy: boolean) => void;
   reportFailure?: ((failed: boolean) => void) | undefined;
 }) {
-  const sections = setupOnly ? allSections.slice(0, -1) : allSections;
+  const sections = setupOnly ? allSections.slice(0, 3) : allSections;
   const client = session?.client;
   const [section, setSection] = useState<Section>('Routing');
   const [editor, setEditor] = useState<Editor>();
@@ -165,7 +167,7 @@ export function AiSettings({
   const triggers = useRef<(HTMLButtonElement | null)[]>([]);
   const query = useQuery(
     {
-      queryKey: ['ai', session?.id, 'settings'],
+      queryKey: ['ai', session?.id, setupOnly ? 'setup-settings' : 'settings'],
       enabled: healthy && !!client,
       refetchInterval: 1000,
       refetchOnWindowFocus: 'always',
@@ -177,7 +179,9 @@ export function AiSettings({
             const [routes, profiles, endpoints, credentials] =
               await Promise.all([
                 client!.listAiRoutes({ signal }),
-                client!.listAiProfiles({ signal }),
+                setupOnly
+                  ? client!.listAiProfiles({ signal })
+                  : client!.listAiExtendedProfiles({ signal }),
                 client!.listAiEndpoints({ signal }),
                 client!.listAiCredentials({ signal }),
               ]);
@@ -190,6 +194,16 @@ export function AiSettings({
           },
           2,
         ),
+    },
+    cache,
+  );
+  const team = useQuery(
+    {
+      queryKey: ['ai', session?.id, 'subscription'],
+      queryFn: ({ signal }) => client!.getAiSubscription({ signal }),
+      enabled: healthy && !!client && !setupOnly,
+      retry: false,
+      refetchInterval: 2000,
     },
     cache,
   );
@@ -448,10 +462,13 @@ export function AiSettings({
                               options={data.profiles
                                 .filter(
                                   (item) =>
+                                    (task !== 'embedding' ||
+                                      item.current.target.kind !==
+                                        'subscription') &&
                                     item.kind ===
-                                    (task === 'embedding'
-                                      ? 'embedding'
-                                      : 'language'),
+                                      (task === 'embedding'
+                                        ? 'embedding'
+                                        : 'language'),
                                 )
                                 .map((item) => ({
                                   value: item.id,
@@ -459,7 +476,25 @@ export function AiSettings({
                                 }))}
                             />
                           </SettingsControl>
-                          {route.runtime ? (
+                          {profile.current.target.kind === 'subscription' &&
+                          team.data ? (
+                            <>
+                              <SubscriptionNotice
+                                state={team.data}
+                                route={team.data.routes.find(
+                                  (r) => r.task === task,
+                                )}
+                              />
+                              <Button
+                                onClick={() => {
+                                  setSection('Claude Team');
+                                  triggers.current[3]?.focus();
+                                }}
+                              >
+                                Review Claude Team
+                              </Button>
+                            </>
+                          ) : route.runtime ? (
                             <>
                               <RuntimeNotice runtime={route.runtime} />
                               <Button
@@ -500,7 +535,8 @@ export function AiSettings({
                               }
                             />
                           )}
-                          {!route.runtime &&
+                          {profile.current.target.kind !== 'subscription' &&
+                            !route.runtime &&
                             route.reason &&
                             route.reason !== 'runtime-unavailable' &&
                             route.reason !== 'model-file-missing' && (
@@ -521,6 +557,28 @@ export function AiSettings({
               </DataTable>
             </>
           )}
+          {section === 'Claude Team' &&
+            (team.data && !team.isError ? (
+              <ClaudeTeamSettings
+                state={team.data}
+                client={client}
+                change={change}
+                disabled={busy}
+              />
+            ) : (
+              <>
+                <p role="status">
+                  {team.isError
+                    ? 'Claude Team settings are unavailable.'
+                    : 'Loading Claude Team settings…'}
+                </p>
+                {team.isError && (
+                  <Button onClick={() => void team.refetch()}>
+                    Retry Claude Team settings
+                  </Button>
+                )}
+              </>
+            ))}
           {section === 'Profiles' && (
             <>
               <DetailList label="Profiles">
@@ -550,13 +608,15 @@ export function AiSettings({
                       Target:{' '}
                       {profile.current.target.kind === 'local'
                         ? profile.current.target.fileName
-                        : data.endpoints.find(
-                            (e) =>
-                              e.id ===
-                              (profile.current.target.kind === 'remote'
-                                ? profile.current.target.endpointId
-                                : ''),
-                          )?.name}
+                        : profile.current.target.kind === 'subscription'
+                          ? 'Claude Team'
+                          : data.endpoints.find(
+                              (e) =>
+                                e.id ===
+                                (profile.current.target.kind === 'remote'
+                                  ? profile.current.target.endpointId
+                                  : ''),
+                            )?.name}
                     </div>
                   </DetailListItem>
                 ))}
@@ -572,6 +632,8 @@ export function AiSettings({
                   key={editor.id + ':' + formGeneration}
                   profile={data.profiles.find((row) => row.id === editor.id)}
                   endpoints={data.endpoints}
+                  binding={team.data?.binding}
+                  extended={!setupOnly}
                   primary={primaryEditor}
                   disabled={busy}
                   client={client}

@@ -96,3 +96,57 @@
   conservative: an old charge cannot establish a fresh budget for that key/revision.
   Automatic re-drive of mixed legacy model cases with proven replay-safe inputs still
   needs direct producer integration.
+
+## Claude Team (#104)
+
+- The host's byte-identical recovery bundle verified in the run workspace. SHA-256:
+  `2a7a2645a242f0207fd962666e0d821c95cef36d17320015a7d83bda69a72ace`.
+  Its only ref was `bd2f4ad79068e1296a3f70291a75404b5ea9fb56`; main
+  `8a960e1543b61a6a43d8f201ef6e3ce60b4e5452` and that candidate share prerequisite
+  `1e2ff34dbd9714f1db52b7a9c85b7ea0720bafd9`. Recovered the app/package changes onto
+  current main without changing the canceled branch, old spec, lifecycle 0036, or CI selection.
+- A language revision may target `subscription:claude-team`: an immutable binding revision, not
+  an endpoint or a secret. Extended catalog reads expose that target to Settings. Embeddings
+  cannot use it. ChatGPT Business has no enabled runtime target.
+- `claude-inspect.ts` owns the isolated child. It compares first-party CLI Team sign-in against the
+  SDK session's named account and organization, requires the exact selected model to be acknowledged,
+  checks MCP status, and yields one prompt on that same session. It also verifies terminal session,
+  model and completion evidence. A denied check yields nothing. SDK 0.3.346 is a pinned service
+  dependency; the SDK's bundled executable and unused MCP peer are excluded. The separate published
+  Code executable is checked at `~/.local/share/claude/versions/2.1.328`. The known pair and
+  `claude-haiku-5-5` are the only supported execution path.
+- An owner attestation has two observations, the checked binding, writer-computed expiry
+  (30 days from the earlier observation), and a revision. Only current affirmative evidence can
+  enable selected routes. Charged and unknown ranges need separate, shorter-lived authorization.
+  No SDK account response supplies permission or actual billing. Route, binding, evidence, expiry,
+  source and lease fences apply both before dispatch and at publication.
+- `ai_subscription_calls` links the reservation to usage and distinguishes confirmed, indeterminate
+  and definite no-handoff. Measured tokens and observed continuation do not give a provider
+  request count. Estimates require complete disjoint counters and exact list-price support; the
+  initial Haiku 5.5 model has no entry in the local rate table. Actual Team debit remains unknown.
+- Regular Team split uses 16,384 and one consumed/possibly consumed submission per stable window
+  basis. Cut rechecks and pair judgments keep their prior caps. The Team-only budget key is distinct
+  from API budgets and revision pins. An invalid terminal reply parks that exact Team window before
+  repair, including a placement rejection in its guarded writer turn. Rejected windows do not move
+  the reviewed cursor. Material wakes recompute the same window selection. Explicit remote rerouting
+  can admit a known invalid window, never a possibly sent input. No auto-fallback.
+- Migration 0037 rebuilds the revision table and preserves parent references and immutability
+  triggers. SQLite ignores `foreign_keys=OFF` inside a transaction; defer references, rebuild,
+  verify `foreign_key_check`, then clear deferrals. The new snapshot extends main's 0036.
+- Verification uses synthetic adapter and writer fixtures, never owner sign-in, live requests,
+  real Slack data, or rollout. See `claude-inspect.test.ts`, `claude-runtime.test.ts`,
+  `ai-process.int.test.ts`, the source walkthroughs, and the existing staged migration tests.
+
+### Recovery build verification
+
+Focused verification used the candidate source and cached workspace dependencies with a fake SDK
+boundary. Service unit, emitted Team/remote split and source tests, Mac unit tests, affected
+package unit tests and type/lint checks passed. Fresh and upgraded staged stores passed, and
+Drizzle found no migration drift. The Team-only contract rejects ChatGPT Business and subscription
+embedding targets.
+
+`pnpm verify --all` stopped in dependency setup: npm DNS was unavailable and the exact published
+Agent SDK 0.3.346 tarball was not cached. The frozen offline install independently confirmed
+`ERR_PNPM_NO_OFFLINE_TARBALL` for that pin. The full static-unit group, browser, integration,
+native Mac, and packaging groups did not run. In particular, packaged SDK resolution and the
+required CI and review gates remain unverified. The focused tests do not substitute for those gates.

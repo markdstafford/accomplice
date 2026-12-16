@@ -71,7 +71,11 @@ export function embeddingRevisionUsable(
   db: AiReader,
   revision: Revision,
 ): boolean {
-  if (!supportsEmbeddingSettings(revision.settings)) return false;
+  if (
+    revision.target.kind === 'subscription' ||
+    !supportsEmbeddingSettings(revision.settings)
+  )
+    return false;
   const target = dispatchTarget(db, revision);
   const check = db
     .select()
@@ -169,6 +173,8 @@ export function pinExecution(
 }
 export function dispatchTarget(db: AiReader, revision: Revision) {
   if (revision.target.kind === 'local') return { kind: 'local' as const };
+  if (revision.target.kind === 'subscription')
+    return { kind: 'subscription' as const };
   const state = snapshot(db);
   const endpoint = state.endpoints.find(
     (row) => row.id === revision.endpointId,
@@ -207,6 +213,11 @@ export function provenance(task: Task, revision: Revision) {
             configuredModelVersion: target.pinnedModelVersion,
           }),
         }
-      : { runtime: target.runtime }),
+      : target.kind === 'subscription'
+        ? {
+            provider: 'claude-team' as const,
+            bindingRevision: target.bindingRevision,
+          }
+        : { runtime: target.runtime }),
   };
 }

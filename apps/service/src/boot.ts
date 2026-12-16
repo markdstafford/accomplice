@@ -15,6 +15,11 @@ import { topicsLive } from './topics-live.js';
 import { AttentionHttp } from './attention-http.js';
 import { ConversationHttp } from './conversation-http.js';
 import { broker } from './ai-broker.js';
+import {
+  ClaudeHandoff,
+  installedClaude,
+  type ClaudeRuntime,
+} from './claude-runtime.js';
 import { AiHttp } from './ai-http.js';
 import type { AiFetch } from '@accomplice/ai';
 import {
@@ -75,6 +80,7 @@ interface BootDependencies {
   jobFixture?: JobFixture;
   liveProviders?: readonly LiveProvider[];
   aiFetch?: AiFetch;
+  claudeRuntime?: ClaudeRuntime;
   downloadLocalModel?: true;
   installed?: true;
   liveWorkNow?: () => number;
@@ -363,19 +369,33 @@ export async function boot(
               ),
           );
           managedSecrets.start();
+          const claude = injected.claudeRuntime
+            ? { runtime: injected.claudeRuntime, handoff: new ClaudeHandoff() }
+            : memoryMode
+              ? undefined
+              : {
+                  runtime: installedClaude(home, settings.dataDirectory),
+                  handoff: new ClaudeHandoff(),
+                };
           deps.ai = ai = new AiHttp(
             worker,
             managedSecrets,
             reader,
             injected.aiFetch,
             permit,
+            claude,
           );
           const aiHttp = deps.ai;
           worker.attachBroker(
-            broker(worker, managedSecrets, injected.aiFetch, (credential) =>
-              aiHttp.credentialUnavailable(credential),
+            broker(
+              worker,
+              managedSecrets,
+              injected.aiFetch,
+              (credential) => aiHttp.credentialUnavailable(credential),
+              claude,
             ),
           );
+          void deps.ai.recoverSubscription(accessSecret).catch(() => {});
           void deps.ai.reconcile().catch(() => {
             if (!stopping)
               app?.log.warn(

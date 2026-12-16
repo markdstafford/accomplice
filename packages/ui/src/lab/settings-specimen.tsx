@@ -214,6 +214,12 @@ export function SettingsSpecimen({
                 </DetailListItem>
               </DetailList>
               <TextField
+                label="Observed at"
+                type="datetime-local"
+                defaultValue="2026-12-14T10:30"
+                help="Enter the date and time in your local time zone."
+              />
+              <TextField
                 ref={exampleName}
                 label="Example name"
                 defaultValue="Fast example"

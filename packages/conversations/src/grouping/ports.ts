@@ -18,10 +18,17 @@ export interface GroupingJudge {
     guards: DomainGuards,
     payload: unknown,
     validate: (value: T) => boolean,
+    recipe: 'grouping-pair' | 'grouping-split' | 'grouping-cut-recheck',
+    onTeamSplitStopped?: (tx: DatabaseTransaction) => void,
   ): Promise<
     | Disposition
     | { kind: 'finished' }
-    | { kind: 'result'; value: T; provenance: GroupingProvenance }
+    | {
+        kind: 'result';
+        value: T;
+        provenance: GroupingProvenance;
+        rejectPlacement?: (tx: DatabaseTransaction) => void;
+      }
   >;
 }
 export interface UnitEmbeddingSnapshot {

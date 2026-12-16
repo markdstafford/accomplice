@@ -2,6 +2,7 @@ import { expect, test } from 'vitest';
 import { z } from 'zod';
 import { routes } from '../routes.js';
 import { errorResponse } from '../service.js';
+import { createProfileBody } from './index.js';
 
 const secretField =
   /^(?:secret(?:ref|slot|bytes|value)?|slot|(?:api)?key|password|authorization|bearer|(?:access|refresh)?token)$/i;
@@ -47,6 +48,34 @@ test('AI reply schemas reject secret fields, including on nested rows, lists and
     response.safeParse({
       ...safe,
       check: { ...safe.check, secretRef: 'unexpected' },
+    }).success,
+  ).toBe(false);
+});
+
+test('the subscription profile target accepts Team only and cannot serve embeddings', () => {
+  const profile = {
+    kind: 'language',
+    name: 'Synthetic subscription',
+    model: 'claude-haiku-5-5',
+    settings: {},
+    target: {
+      kind: 'subscription',
+      connectionId: 'claude-team',
+      bindingRevision: 1,
+    },
+  };
+  expect(createProfileBody.safeParse(profile).success).toBe(true);
+  expect(
+    createProfileBody.safeParse({
+      ...profile,
+      target: { ...profile.target, connectionId: 'chatgpt-business' },
+    }).success,
+  ).toBe(false);
+  expect(
+    createProfileBody.safeParse({
+      ...profile,
+      kind: 'embedding',
+      settings: { dimension: 4 },
     }).success,
   ).toBe(false);
 });

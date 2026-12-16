@@ -220,6 +220,7 @@ export class OutcomeGrouping {
     private now: () => number,
     private topologyChanged: (tx: DatabaseTransaction, ids: string[]) => void,
     private vectors?: GroupingVectors,
+    private teamSplitPending?: (db: ReadDatabase, key: string) => boolean,
   ) {
     jobs.defineJobType({
       ...run,
@@ -701,6 +702,15 @@ export class OutcomeGrouping {
           .set({ state: 'dirty' })
           .where(eq(groupingWork.key, work.key))
           .run();
+      if (
+        work.kind === 'split' &&
+        !reconsiderSplit &&
+        !options.denied &&
+        work.operands.kind === 'split' &&
+        !work.operands.cut &&
+        this.teamSplitPending?.(tx.db, work.key)
+      )
+        this.#considerSplit(tx, work.operands.conversation, true);
       if (work.kind !== 'split' || reconsiderSplit) {
         if (work.kind !== 'similarity' && !options.denied)
           this.jobs.wakeChangedModelInput(tx, work.key);
@@ -1589,6 +1599,7 @@ export class OutcomeGrouping {
       { ...guards, inputFingerprint: snapshot.revision },
       o,
       (value) => validatePair(value, prompt.left, prompt.right),
+      'grouping-pair',
     );
     if (judged.kind !== 'result')
       return judged.kind === 'finished' ? undefined : judged;
@@ -1901,8 +1912,11 @@ export class OutcomeGrouping {
         id,
         readGroupingTuning(this.config, tx.db).splitMessageCount,
       )
-    )
+    ) {
+      if (this.teamSplitPending?.(tx.db, keyOf(o)))
+        this.jobs.wakeChangedModelInput(tx, keyOf(o));
       this.#enqueue(tx, o, live);
+    }
   }
   reconsiderAfterOutcome(
     tx: DatabaseTransaction,
@@ -2001,6 +2015,8 @@ export class OutcomeGrouping {
       { ...guards, inputFingerprint: revision },
       o,
       (value) => validateSplit(value, ids),
+      'grouping-split',
+      (tx) => this.#depend(tx, key, [], manifest),
     );
     if (result.kind !== 'result')
       return result.kind === 'finished' ? undefined : result;
@@ -2008,24 +2024,34 @@ export class OutcomeGrouping {
       throw new Error('Invalid split decision');
     ctx.commitIfCurrent(guards, (tx, { stale }) => {
       if (stale) return;
-      const judgment = this.#judgment(
-        tx,
-        work,
-        result.provenance,
-        splitPromptVersion,
-        result.value,
-        manifest,
-        [...context.map((message) => message.id), ...ids],
-      );
+      let judgment: string | undefined;
+      const recordJudgment = () =>
+        (judgment ??= this.#judgment(
+          tx,
+          work,
+          result.provenance,
+          splitPromptVersion,
+          result.value,
+          manifest,
+          [...context.map((message) => message.id), ...ids],
+        ));
       const placement = this.#applySplitWindow(
         tx,
         o.conversation,
         viewer,
         input,
-        judgment,
+        recordJudgment,
         result.value,
+        !!result.rejectPlacement,
       );
       const accepted = placement !== false;
+      if (!accepted && result.rejectPlacement) {
+        result.rejectPlacement(tx);
+        // The next claim parks on the consumed Team basis. The continuation
+        // doesn't move the scan cursor or publish an invalid judgment.
+        return continueWith(o);
+      }
+      recordJudgment();
       if (accepted) {
         // Only fresh messages in an accepted window consume progress. Both
         // previously reviewed context and in-flight appends are unaffected.
@@ -2070,8 +2096,9 @@ export class OutcomeGrouping {
     conversation: string,
     viewer: string,
     input: NonNullable<ReturnType<typeof splitWindow>>,
-    judgment: string,
+    recordJudgment: () => string,
     value: z.infer<typeof splitDecision>,
+    strictWitnesses: boolean,
   ) {
     const [root, ...later] = value.segments;
     // Overlap anchors the original outcome; it is never a movable message.
@@ -2099,17 +2126,20 @@ export class OutcomeGrouping {
     const ids = input.reviewed.map((m) => m.id);
     const side = { rows: input.rows, references: references(tx.db, ids) };
     if (
-      !input.full &&
       !later.every(
         (segment) =>
-          'supportingMessageIds' in segment &&
-          this.#splitLink(
-            tx.db,
-            side,
-            root!.messageIds,
-            segment.messageIds,
-            segment.supportingMessageIds,
-          ),
+          (input.full &&
+            (!strictWitnesses ||
+              !('relation' in segment) ||
+              segment.relation !== 'related')) ||
+          ('supportingMessageIds' in segment &&
+            this.#splitLink(
+              tx.db,
+              side,
+              root!.messageIds,
+              segment.messageIds,
+              segment.supportingMessageIds,
+            )),
       )
     )
       return false;
@@ -2119,6 +2149,7 @@ export class OutcomeGrouping {
       .map(({ row }) => row.id);
     if (rootIds[0] !== current[0]?.row.id) return false;
     const segments = [rootIds, ...later.map((s) => s.messageIds)];
+    const judgment = recordJudgment();
     const cut = applyModelCut(
       tx,
       this.properties,
@@ -2305,6 +2336,7 @@ export class OutcomeGrouping {
       { ...guards, inputFingerprint: revision },
       o,
       exact,
+      'grouping-cut-recheck',
     );
     if (result.kind !== 'result')
       return result.kind === 'finished' ? undefined : result;

@@ -1,3 +1,4 @@
+import type { ClaudeRuntime } from '../claude-runtime.js';
 import { createClient } from '@accomplice/sdk';
 import { randomUUID } from 'node:crypto';
 import { fork } from 'node:child_process';
@@ -60,6 +61,9 @@ const { PublicationPermit } = (await import(
 const { AiHttp } = (await import(
   /* @vite-ignore */ dist('ai-http.js')
 )) as typeof import('../ai-http.js');
+const { ClaudeHandoff } = (await import(
+  /* @vite-ignore */ dist('claude-runtime.js')
+)) as typeof import('../claude-runtime.js');
 const { broker } = (await import(
   /* @vite-ignore */ dist('ai-broker.js')
 )) as typeof import('../ai-broker.js');
@@ -208,6 +212,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     afterConversationRead,
     groupingFetch,
     generatedProvider,
+    teamRuntime,
   }: {
     start?: boolean;
     collect?: boolean;
@@ -219,6 +224,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     afterConversationRead?: () => Promise<void>;
     groupingFetch?: AiFetch;
     generatedProvider?: typeof fetch;
+    teamRuntime?: ClaudeRuntime;
     afterRead?: (...args: Parameters<SlackReadTransport>) => Promise<void>;
   } = {}) {
     const read = createSlackReadTransport(
@@ -271,7 +277,14 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       () => events.push('cleanup-failed'),
     );
     const provider = groupingFetch ?? generatedProvider;
-    if (provider) database.attachBroker(broker(database, secrets, provider));
+    const claude = teamRuntime && {
+      handoff: new ClaudeHandoff(),
+      runtime: teamRuntime,
+    };
+    if (provider || claude)
+      database.attachBroker(
+        broker(database, secrets, provider, undefined, claude),
+      );
     const wire = fakeSocketMode();
     const coordinator = live
       ? new SlackLiveCoordinator(
@@ -291,10 +304,17 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       () => coordinator?.refresh(),
     );
     const reader = permit ? openCommittedReader(filename) : undefined;
+    const teamAi =
+      claude &&
+      reader &&
+      new AiHttp(database, secrets, reader, generatedProvider, permit, claude);
+    if (teamAi) await teamAi.recoverSubscription(bearer);
     const app = buildApp({
-      ...(generatedProvider && reader
-        ? { ai: new AiHttp(database, secrets, reader, generatedProvider) }
-        : {}),
+      ...(teamAi
+        ? { ai: teamAi }
+        : generatedProvider && reader
+          ? { ai: new AiHttp(database, secrets, reader, generatedProvider) }
+          : {}),
       ...(reader && permit
         ? {
             topics: new TopicsHttp(reader, permit, database, bearer),

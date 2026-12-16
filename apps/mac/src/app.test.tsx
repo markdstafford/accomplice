@@ -16,7 +16,10 @@ import {
   anotherSpace,
 } from './settings/ai.test-support.js';
 import { App } from './app.js';
-import { createSettingsFixture } from './settings/fixture.test-support.js';
+import {
+  createSettingsFixture,
+  unconnectedTeam,
+} from './settings/fixture.test-support.js';
 import { ScratchList } from './live/scratch-list.js';
 import type { ViewPresentation } from './live/use-live-view.js';
 import {
@@ -1432,7 +1435,8 @@ test('AI settings uses the typed client, reports failed connections, keeps the k
       newProfiles.push(JSON.parse(String(init.body)));
       return json(language, 201);
     }
-    if (path === '/v1/ai/profiles')
+    if (path === '/v1/ai/subscription') return json(unconnectedTeam);
+    if (path === '/v1/ai/profiles' || path === '/v1/ai/catalog/profiles')
       return json({ items: [language, embedding, anotherSpace] });
     if (path === '/v1/ai/endpoints')
       return json({

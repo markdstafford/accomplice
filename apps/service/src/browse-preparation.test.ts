@@ -240,15 +240,18 @@ test('maintenance refuses without a hold or lock and certifies without starting 
   expect(installedBrowseAllowed(account, path)).toBe(false);
 });
 
-test('preparation and restore accept a store from the Browse routing migration', async () => {
-  const { home, account, path, hold } = legacyStore(35);
-  hold();
-  expect(installedBrowseAllowed(account, path)).toBe(false);
-  await prepareBrowseRouting({ accountHome: home });
-  expect(installedBrowseAllowed(account, path)).toBe(true);
-  await restoreBrowseRoutingBackup({ accountHome: home });
-  expect(installedBrowseAllowed(account, path)).toBe(false);
-});
+test.each([35, 36])(
+  'preparation and restore accept a store at migration %s',
+  async (migration) => {
+    const { home, account, path, hold } = legacyStore(migration);
+    hold();
+    expect(installedBrowseAllowed(account, path)).toBe(false);
+    await prepareBrowseRouting({ accountHome: home });
+    expect(installedBrowseAllowed(account, path)).toBe(true);
+    await restoreBrowseRoutingBackup({ accountHome: home });
+    expect(installedBrowseAllowed(account, path)).toBe(false);
+  },
+);
 
 test('maintenance refuses an unrecognized migration hash before backing up', async () => {
   const { home, account, path, hold } = legacyStore(35);
@@ -340,6 +343,26 @@ test('restore refuses to discard an evidence gate written after migration', asyn
         UPDATE lifecycle_rows SET evidence_gate = '{"phase":"released"}'
         WHERE address = 'row'
       `),
+    );
+    expect(db.readCommitted(readViewReadFence)).toEqual(authority);
+  } finally {
+    db.close();
+  }
+  await expect(
+    restoreBrowseRoutingBackup({ accountHome: home }),
+  ).rejects.toThrow('authority_changed');
+});
+
+test('restore refuses to discard Team consent written after migration', async () => {
+  const { home, path, hold, authority } = legacyStore(36);
+  hold();
+  await prepareBrowseRouting({ accountHome: home });
+  const db = new ApplicationDatabase(path);
+  try {
+    db.transaction(({ db: tx }) =>
+      tx.run(
+        sql`INSERT INTO ai_subscription (id, state) VALUES ('claude-team', '{"version":1,"evidence":1}')`,
+      ),
     );
     expect(db.readCommitted(readViewReadFence)).toEqual(authority);
   } finally {

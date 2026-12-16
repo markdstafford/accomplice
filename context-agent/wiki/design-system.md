@@ -574,3 +574,6 @@ the listener, lab code, and lab assets.
 Do not guess these; ask the owner.
 
 - Whether each kind of item gets its own entry in the left column.
+
+Workspace observations use the shared `TextField` with the native `datetime-local` input.
+It uses the same label, hint, error, and focus rules as the date field. See the Settings lab.

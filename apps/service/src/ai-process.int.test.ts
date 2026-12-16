@@ -6,6 +6,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Sqlite from 'better-sqlite3';
 import { afterEach, beforeEach, expect, onTestFailed, test, vi } from 'vitest';
+import {
+  initialHealth,
+  registerSourceChanges,
+  writeSlackConnection,
+  writeSourceHealth,
+} from '@accomplice/sources';
+import type { ConversationFixture } from './database-protocol.js';
+import { waitFor } from './wait-for.test-support.js';
 import { ApiError, createClient } from '@accomplice/sdk';
 import { aiTasks, type AiEmbeddingConflict } from '@accomplice/contract';
 import { ApplicationDatabase, openCommittedReader } from '@accomplice/store';
@@ -44,6 +52,7 @@ async function launch(
   guardPublisher = false,
   transfer = false,
   count?: number,
+  team: boolean | 'installed' = false,
 ) {
   const child = fork(
     new URL('./ai-process.test-support.mjs', import.meta.url),
@@ -131,7 +140,15 @@ async function launch(
     });
   }
   expect(
-    await send({ directory, bearer, fixture, trackedKeys, transfer, count }),
+    await send({
+      directory,
+      bearer,
+      fixture,
+      trackedKeys,
+      transfer,
+      count,
+      team,
+    }),
   ).toEqual({
     ready: true,
   });
@@ -164,6 +181,16 @@ async function launch(
           ...(request as { headers?: object }).headers,
         },
       }),
+    conversation: async <T>(command: ConversationFixture) =>
+      (await send<{ result: T }>({ op: 'conversation', command })).result,
+    conversationRead: async (address: string) =>
+      (await send<{ result: unknown }>({ op: 'conversation-read', address }))
+        .result,
+    crash: async () => {
+      const closed = once(child, 'close');
+      child.kill('SIGKILL');
+      await closed;
+    },
     state: (command: object = {}) =>
       send<{
         calls: {
@@ -174,6 +201,9 @@ async function launch(
           probe?: boolean;
           time?: number;
         }[];
+        teamCalls: { recipe: string; limit: number }[];
+        teamRuntime: { prepares: number; inputCounts: number };
+        preparing: boolean;
         safe: boolean;
         secretReads: number;
         presenceChecks: number;
@@ -1445,7 +1475,7 @@ test('five distinct bare 400s pause inference and one successful probe re-drives
   await server.stop();
 }, 20_000);
 
-test.each([undefined, 1000])(
+test.each([undefined, 1000, 4096, 8192])(
   'the emitted grouping job bills once for a length stop with profile ceiling %s',
   async (cap) => {
     const server = await launch('seed-ai');
@@ -1502,7 +1532,7 @@ test.each([undefined, 1000])(
       ({ task }) => task === 'grouping-judge',
     );
     expect(route?.outputWarning).toEqual(
-      cap === undefined
+      cap === undefined || cap >= 4096
         ? null
         : {
             limit: 1000,
@@ -1514,4 +1544,1047 @@ test.each([undefined, 1000])(
     await server.stop();
   },
   15_000,
+);
+
+const teamSource = 'synthetic-team-source';
+const exactTeamModel = 'claude-haiku-5-5';
+function seedTeamSource() {
+  const database = new ApplicationDatabase(join(directory, 'db.sqlite'));
+  try {
+    database.migrate();
+    registerSourceChanges(database);
+    const now = Date.now();
+    database.transaction((tx) => {
+      writeSlackConnection(
+        tx,
+        teamSource,
+        {
+          workspaceId: 'TSYNTH',
+          workspaceName: 'Invented workspace',
+          workspaceDomain: 'synthetic',
+          slackUserId: 'UOWNER',
+          slackUserDisplayName: null,
+          appId: 'ASYNTH',
+          grantedScopes: [],
+        },
+        now,
+        false,
+      );
+      writeSourceHealth(tx, teamSource, initialHealth(now), now);
+    });
+  } finally {
+    database.close();
+  }
+}
+
+async function configureTeam(
+  server: Awaited<ReturnType<typeof launch>>,
+  policy: 'included' | 'unknown',
+) {
+  const { client } = server;
+  const empty = await client.getAiSubscription({});
+  expect(empty.status).toBe('not-connected');
+  const action = { action: 'check', expectedVersion: empty.version } as const;
+  const identity = 'b740447b-c991-4dcd-853a-23db4ff0400e';
+  const checked = await client.updateAiSubscription({ body: action, identity });
+  expect(await client.updateAiSubscription({ body: action, identity })).toEqual(
+    checked,
+  );
+  expect(checked.candidate).toMatchObject({
+    label: expect.stringContaining('Invented Team'),
+    models: [exactTeamModel],
+  });
+  expect(JSON.stringify(checked)).not.toContain('fixture-seat');
+  const binding = await client.updateAiSubscription({
+    body: {
+      action: 'select',
+      expectedVersion: checked.version,
+      model: exactTeamModel,
+    },
+  });
+  expect(binding.status).toBe('dispatch-off');
+  const profile = await client.createAiProfile({
+    body: {
+      name: 'Invented Team summary',
+      kind: 'language',
+      target: {
+        kind: 'subscription',
+        connectionId: 'claude-team',
+        bindingRevision: binding.binding!.revision,
+      },
+      model: exactTeamModel,
+      settings: {},
+    },
+  });
+  expect(
+    (await client.listAiProfiles({})).items.some((p) => p.id === profile.id),
+  ).toBe(false);
+  expect((await client.listAiExtendedProfiles({})).items).toContainEqual(
+    profile,
+  );
+  const routes = (await client.listAiRoutes({})).items;
+  const embedding = routes.find((r) => r.task === 'embedding')!;
+  const decline = client.updateAiRoute({
+    params: { task: 'embedding' },
+    body: { profileId: profile.id, expectedVersion: embedding.version },
+  });
+  await expect(decline).rejects.toMatchObject({ status: 400 });
+  expect((await client.listAiRoutes({})).items).toEqual(routes);
+  const before = routes.find((r) => r.task === 'conversation-summary')!;
+  const routed = await client.updateAiRoute({
+    params: { task: 'conversation-summary' },
+    body: { profileId: profile.id, expectedVersion: before.version },
+  });
+  expect(routed.status).toBe('needs-setup');
+  const attest = await client.updateAiSubscription({
+    body: {
+      action: 'attest',
+      binding: binding.binding!.revision,
+      expectedVersion: binding.version,
+      policy: {
+        permissionSource: 'workspace-admin',
+        permissionObservedAt: Date.now(),
+        source: 'workspace-admin',
+        observedAt: Date.now(),
+        permission: true,
+        allowance: 'available',
+        extraUsage: policy === 'included' ? 'disabled' : 'enabled',
+        usesCredits: false,
+      },
+    },
+  });
+  expect(attest.billing).toBe(policy);
+  return {
+    attest,
+    profile,
+    scope: {
+      binding: binding.binding!.revision,
+      evidence: attest.evidence,
+      selections: [
+        {
+          task: 'conversation-summary' as const,
+          revisionId: profile.current.id,
+          routeVersion: routed.version,
+        },
+      ],
+    },
+  };
+}
+
+async function postTeamMessage(
+  server: Awaited<ReturnType<typeof launch>>,
+  count = 1,
+  channel = 'CPLAN',
+  text = 'A synthetic decision: use the blue cover.',
+  sourceTime = Date.now() - 5_000,
+) {
+  const place = { sourceId: teamSource, identifier: channel };
+  const messages = Array.from({ length: count }, (_, i) => {
+    const at = sourceTime + i * 100;
+    const timestamp = (at / 1000).toFixed(6);
+    return {
+      sourceId: teamSource,
+      identifier: channel + '/' + timestamp,
+      place,
+      timestamp,
+      sourceTime: at,
+      link: null,
+      sourceVersion: { kind: 'original' as const },
+      markup: {
+        text,
+        mentions: [],
+        links: [],
+        references: [],
+      },
+    };
+  });
+  const messageIds = await server.conversation<string[]>({
+    kind: 'grouping-inputs',
+    access: [
+      {
+        place,
+        viewer: 'UOWNER',
+        visible: true,
+        sourceVersion: { kind: 'snapshot', sequence: 1 },
+      },
+    ],
+    places: [
+      {
+        ...place,
+        name: 'Invented planning',
+        type: 'channel',
+        link: null,
+        sourceVersion: { kind: 'snapshot', sequence: 1 },
+      },
+    ],
+    messages,
+  });
+  const [messageId] = messageIds;
+  const address = await waitFor(
+    async () =>
+      (await server.conversation<string | null>({
+        kind: 'address',
+        messageId: messageId!,
+      })) ?? undefined,
+    {
+      description: 'published synthetic conversation',
+      deadlineMs: 6000,
+      intervalMs: 40,
+    },
+  );
+  return { address, messageId, messageIds, messages };
+}
+
+function teamSummaryAttempts() {
+  return db((db) =>
+    db
+      .prepare(
+        `SELECT j.state, j.blocked_reason, a.outcome
+         FROM jobs j JOIN job_attempts a ON a.job_id = j.id
+         WHERE j.type = 'conversations.conversation-summary'`,
+      )
+      .all(),
+  );
+}
+
+test('Team writer fences stale observations and does not renew evidence by inspecting or resaving', async () => {
+  seedTeamSource();
+  const server = await launch(undefined, false, false, undefined, true);
+  const { client } = server;
+  const { attest, scope } = await configureTeam(server, 'unknown');
+  const { owner, expiresAt, binding, ...policy } = attest.policy!;
+  expect(owner).toBe('owner');
+  expect(expiresAt).toBe(
+    Math.min(policy.observedAt, policy.permissionObservedAt) + 30 * 86400_000,
+  );
+
+  const checked = await client.updateAiSubscription({
+    body: { action: 'check', expectedVersion: attest.version },
+  });
+  expect(checked.policy?.expiresAt).toBe(expiresAt);
+  const save = (
+    observed = policy,
+    scoped = binding,
+    version = checked.version,
+  ) =>
+    client.updateAiSubscription({
+      body: {
+        action: 'attest',
+        binding: scoped,
+        expectedVersion: version,
+        policy: observed,
+      },
+    });
+  await expect(save(policy, binding + 1)).rejects.toMatchObject({
+    status: 409,
+  });
+  await expect(
+    save({ ...policy, observedAt: policy.observedAt - 1 }),
+  ).rejects.toMatchObject({ status: 409 });
+  await expect(
+    save({ ...policy, permissionObservedAt: Date.now() + 60_000 }),
+  ).rejects.toMatchObject({ status: 409 });
+  const same = await save();
+  expect(same.policy?.expiresAt).toBe(expiresAt);
+  expect(same.evidence).toBe(checked.evidence);
+  await expect(
+    client.updateAiSubscription({
+      body: {
+        ...scope,
+        action: 'authorize',
+        expectedVersion: same.version,
+        category: 'unknown',
+        expiresAt: expiresAt + 1,
+      },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  const denied = await save(
+    { ...policy, permission: false },
+    binding,
+    same.version,
+  );
+  expect(denied.policyStatus).toBe('denied');
+  await expect(
+    client.updateAiSubscription({
+      body: {
+        ...scope,
+        action: 'enable',
+        evidence: denied.evidence,
+        expectedVersion: denied.version,
+      },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  expect((await server.state()).teamCalls).toEqual([]);
+  await server.stop();
+}, 30_000);
+
+test('emitted Team summary waits for scoped consent and publishes through the normal job', async () => {
+  seedTeamSource();
+  const server = await launch(undefined, false, false, undefined, 'installed');
+  const { client } = server;
+  const { attest, scope, profile } = await configureTeam(server, 'unknown');
+  const { address, messageId } = await postTeamMessage(server);
+  await expect(
+    client.updateAiSubscription({
+      body: { ...scope, action: 'enable', expectedVersion: attest.version },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  const authorized = await client.updateAiSubscription({
+    body: {
+      ...scope,
+      action: 'authorize',
+      expectedVersion: attest.version,
+      category: 'unknown',
+      expiresAt: Date.now() + 60 * 60_000,
+    },
+  });
+  expect(authorized.status).toBe('ready-to-enable');
+  expect((await server.state()).teamCalls).toEqual([]);
+  expect(
+    db((db) =>
+      db
+        .prepare(
+          "SELECT count(*) AS count FROM jobs WHERE type = 'conversations.conversation-summary'",
+        )
+        .get(),
+    ),
+  ).toEqual({ count: 0 });
+  expect(
+    (
+      await client.updateAiSubscription({
+        body: {
+          ...scope,
+          action: 'enable',
+          expectedVersion: authorized.version,
+        },
+      })
+    ).enabled,
+  ).toEqual(scope.selections);
+  await vi
+    .waitFor(
+      async () => {
+        await server.state({ advance: 10_000 });
+        expect(await server.conversationRead(address)).toMatchObject({
+          row: {
+            properties: {
+              summary: {
+                state: 'set',
+                value: 'Synthetic Team summary.',
+                provenance: {
+                  task: 'conversation-summary',
+                  provider: 'claude-team',
+                  model: exactTeamModel,
+                  profileId: profile.id,
+                  profileRevision: profile.current.revisionNumber,
+                  messagesRead: [
+                    { id: messageId, version: expect.any(Number) },
+                  ],
+                },
+              },
+            },
+          },
+        });
+      },
+      { timeout: 4_000, interval: 50 },
+    )
+    .catch(async (error: unknown) => {
+      const details = db((db) => ({
+        jobs: db
+          .prepare(
+            "SELECT type, state, attempts, blocked_reason, last_error FROM jobs WHERE type LIKE '%summary%' OR type LIKE '%generated-seed%'",
+          )
+          .all(),
+        usage: db
+          .prepare(
+            'SELECT outcome, invalid_output_reason, provider_error_code FROM ai_usage',
+          )
+          .all(),
+      }));
+      throw new Error(
+        JSON.stringify({
+          ...details,
+          teamCalls: (await server.state()).teamCalls,
+        }),
+        { cause: error },
+      );
+    });
+  expect(await server.state()).toMatchObject({
+    calls: [],
+    teamCalls: [{ recipe: 'summary', limit: 4096 }],
+    secretReads: 0,
+    safe: true,
+  });
+  expect(
+    db((db) =>
+      db
+        .prepare(
+          'SELECT outcome, input_tokens, output_tokens, cost_kind, amount_millionths, endpoint_id, recipe FROM ai_usage u JOIN ai_subscription_calls c ON c.id = u.id',
+        )
+        .all(),
+    ),
+  ).toEqual([
+    {
+      outcome: 'success',
+      input_tokens: 8,
+      output_tokens: 12,
+      cost_kind: 'unknown',
+      amount_millionths: null,
+      endpoint_id: null,
+      recipe: 'summary',
+    },
+  ]);
+  const usage = await client.getAiUsage({
+    query: {
+      from: new Date(0).toISOString(),
+      to: new Date(Date.now() + 60_000).toISOString(),
+      groupBy: 'task',
+    },
+  });
+  expect(usage.items).toMatchObject([
+    {
+      id: 'conversation-summary',
+      calls: 1,
+      team: {
+        reservations: 1,
+        submissions: 1,
+        indeterminate: 0,
+        continued: 1,
+        unknownContinuation: 0,
+        missingEstimate: 1,
+        listPrice: [],
+      },
+      unknownCost: 1,
+      estimated: [],
+      reported: [],
+    },
+  ]);
+  await server.stop();
+}, 30_000);
+
+test('an unsettled send stays held across restart, disconnect, and reassignment', async () => {
+  seedTeamSource();
+  const before = await launch(undefined, false, false, undefined, true);
+  const { attest, scope } = await configureTeam(before, 'included');
+  await before.state({ mode: 'barrier' });
+  const { address } = await postTeamMessage(before);
+  const active = await before.client.updateAiSubscription({
+    body: { ...scope, action: 'enable', expectedVersion: attest.version },
+  });
+  await vi.waitFor(
+    async () => {
+      await before.state({ advance: 5000 });
+      expect((await before.state()).teamCalls).toHaveLength(1);
+    },
+    { timeout: 6_000, interval: 50 },
+  );
+  expect(
+    db((db) => db.prepare('SELECT status FROM ai_subscription_calls').all()),
+  ).toEqual([{ status: 'possible' }]);
+  await before.crash();
+  const after = await launch(undefined, false, false, undefined, true);
+  const paused = await after.client.getAiSubscription({});
+  expect(paused.pause?.reason).toBe('ambiguous');
+  expect(
+    db((db) => db.prepare('SELECT status FROM ai_subscription_calls').all()),
+  ).toEqual([{ status: 'held' }]);
+  expect(
+    db((db) => db.prepare('SELECT outcome, cost_kind FROM ai_usage').all()),
+  ).toEqual([{ outcome: 'indeterminate', cost_kind: 'unknown' }]);
+  const retired = await after.client.updateAiSubscription({
+    body: { action: 'disconnect', expectedVersion: paused.version },
+  });
+  expect(retired.binding).toBeNull();
+  expect(retired.pause?.reason).toBe('ambiguous');
+  expect(retired.version).toBeGreaterThan(active.version);
+  expect(await after.conversationRead(address)).toMatchObject({
+    row: { properties: { summary: { state: 'pending' } } },
+  });
+  const endpoint = await after.client.createAiEndpoint({
+    body: {
+      name: 'Fixture alternate endpoint',
+      protocol: 'openai-compatible',
+      baseAddress: 'http://127.0.0.1:9999/v1',
+      allowInsecureLoopback: true,
+      credentialId: null,
+    },
+  });
+  const alternate = await after.client.createAiProfile({
+    body: {
+      kind: 'language',
+      name: 'Fixture alternate',
+      model: 'fixture-chat',
+      settings: {},
+      target: { kind: 'remote', endpointId: endpoint.id },
+    },
+  });
+  await after.client.updateAiRoute({
+    params: { task: 'conversation-summary' },
+    body: {
+      profileId: alternate.id,
+      expectedVersion: scope.selections[0]!.routeVersion,
+    },
+  });
+  await vi.waitFor(
+    async () => {
+      await after.state({ advance: 5000 });
+      expect(
+        db((db) =>
+          db
+            .prepare(
+              "SELECT state, blocked_reason FROM jobs WHERE type='conversations.conversation-summary' ORDER BY id DESC LIMIT 1",
+            )
+            .get(),
+        ),
+      ).toMatchObject({
+        state: 'blocked',
+        blocked_reason: expect.stringMatching(/^ai-failed-input:/),
+      });
+    },
+    { timeout: 5000 },
+  );
+  const calls = await after.state();
+  expect(calls.teamCalls).toEqual([]);
+  expect(calls.calls.every((call) => call.path.endsWith('/models'))).toBe(true);
+  expect(
+    db((db) => db.prepare('SELECT outcome, cost_kind FROM ai_usage').all()),
+  ).toEqual([{ outcome: 'indeterminate', cost_kind: 'unknown' }]);
+  await after.stop();
+}, 30_000);
+
+test.each(['prepare-barrier', 'barrier'] as const)(
+  'disabling Team fences %s without losing its summary job',
+  async (mode) => {
+    seedTeamSource();
+    const server = await launch(undefined, false, false, undefined, true);
+    const { attest, scope } = await configureTeam(server, 'included');
+    await server.state({ mode });
+    const { address } = await postTeamMessage(server);
+    const enabled = await server.client.updateAiSubscription({
+      body: { ...scope, action: 'enable', expectedVersion: attest.version },
+    });
+    await vi.waitFor(
+      async () => {
+        const observed = await server.state({ advance: 5000 });
+        if (mode === 'prepare-barrier') expect(observed.preparing).toBe(true);
+        else expect(observed.teamCalls).toHaveLength(1);
+      },
+      { timeout: 5_000 },
+    );
+    expect(
+      await server.client.updateAiSubscription({
+        body: { action: 'disable', expectedVersion: enabled.version },
+      }),
+    ).toMatchObject({ status: 'dispatch-off', enabled: [] });
+    await server.state({ releasePreparation: true, releaseTeam: true });
+    await vi.waitFor(
+      async () => {
+        await server.state({ advance: 1000 });
+        expect(
+          db((db) =>
+            db
+              .prepare(
+                "SELECT state, blocked_reason FROM jobs WHERE type = 'conversations.conversation-summary' ORDER BY id DESC LIMIT 1",
+              )
+              .get(),
+          ),
+        ).toEqual({
+          state: 'blocked',
+          blocked_reason: 'needs-setup:route:conversation-summary',
+        });
+      },
+      { timeout: 5_000 },
+    );
+    expect((await server.state()).teamCalls).toHaveLength(
+      mode === 'barrier' ? 1 : 0,
+    );
+    expect(
+      db((db) => db.prepare('SELECT outcome FROM ai_usage').all()),
+    ).toEqual(mode === 'barrier' ? [{ outcome: 'success' }] : []);
+    expect(await server.conversationRead(address)).toMatchObject({
+      row: { properties: { summary: { state: 'pending' } } },
+    });
+    await server.stop();
+  },
+  30_000,
+);
+
+test('Team quota parks until scoped recovery, a fresh check, and explicit Resume', async () => {
+  seedTeamSource();
+  const server = await launch(undefined, false, false, undefined, true);
+  const { attest, scope } = await configureTeam(server, 'included');
+  await server.state({ mode: 'quota' });
+  const { address } = await postTeamMessage(server);
+  await server.client.updateAiSubscription({
+    body: { ...scope, action: 'enable', expectedVersion: attest.version },
+  });
+  const paused = await waitFor(
+    async () => {
+      await server.state({ advance: 5000 });
+      const s = await server.client.getAiSubscription({});
+      return s.pause?.reason === 'quota' ? s : undefined;
+    },
+    { description: 'quota pause', deadlineMs: 5_000, intervalMs: 50 },
+  );
+  await vi.waitFor(
+    () =>
+      expect(teamSummaryAttempts()).toEqual([
+        {
+          state: 'blocked',
+          blocked_reason: 'needs-setup:route:conversation-summary',
+          outcome: 'blocked',
+        },
+      ]),
+    { timeout: 5_000 },
+  );
+  const resume = {
+    ...scope,
+    action: 'resume',
+    pauseGeneration: paused.pause!.generation,
+  } as const;
+  await expect(
+    server.client.updateAiSubscription({
+      body: { ...resume, expectedVersion: paused.version },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  const recovery = await server.client.updateAiSubscription({
+    body: {
+      action: 'record-quota-recovery',
+      expectedVersion: paused.version,
+      binding: scope.binding,
+      pauseGeneration: paused.pause!.generation,
+      observedAt: Date.now(),
+      observation: 'available',
+      source: 'quota-settings',
+      noBillingChange: true,
+    },
+  });
+  await expect(
+    server.client.updateAiSubscription({
+      body: { ...resume, expectedVersion: recovery.version },
+    }),
+  ).rejects.toMatchObject({ status: 409 });
+  const rechecked = await server.client.updateAiSubscription({
+    body: { action: 'check', expectedVersion: recovery.version },
+  });
+  expect(rechecked.status).toBe('paused');
+  expect((await server.state({ mode: 'ok' })).teamCalls).toHaveLength(1);
+  await server.client.updateAiSubscription({
+    body: { ...resume, expectedVersion: rechecked.version },
+  });
+  await vi.waitFor(
+    async () => {
+      await server.state({ advance: 5000 });
+      expect(await server.conversationRead(address)).toMatchObject({
+        row: { properties: { summary: { state: 'set' } } },
+      });
+    },
+    { timeout: 5_000 },
+  );
+  expect((await server.state()).teamCalls).toHaveLength(2);
+  await server.stop();
+}, 30_000);
+
+test.each([
+  ['invalid', 'schema-mismatch', 2],
+  ['refused', 'refusal', 1],
+  ['truncated', 'truncated', 1],
+] as const)(
+  'Team summary %s records %s without publishing',
+  async (mode, reason, attempts) => {
+    seedTeamSource();
+    const server = await launch(undefined, false, false, undefined, true);
+    const { attest, scope } = await configureTeam(server, 'included');
+    await server.state({ mode });
+    const { address } = await postTeamMessage(server);
+    await server.client.updateAiSubscription({
+      body: { ...scope, action: 'enable', expectedVersion: attest.version },
+    });
+    await vi.waitFor(
+      async () => {
+        await server.state({ advance: 5000 });
+        expect(
+          db((db) =>
+            db
+              .prepare('SELECT outcome, invalid_output_reason FROM ai_usage')
+              .all(),
+          ),
+        ).toEqual(
+          Array.from({ length: attempts }, () => ({
+            outcome: 'invalid-output',
+            invalid_output_reason: reason,
+          })),
+        );
+      },
+      { timeout: 5000 },
+    );
+    expect(await server.conversationRead(address)).toMatchObject({
+      row: { properties: { summary: { state: 'pending' } } },
+    });
+    if (mode !== 'invalid') {
+      await vi.waitFor(
+        () =>
+          expect(teamSummaryAttempts()).toEqual([
+            {
+              state: 'blocked',
+              blocked_reason: expect.stringMatching(/^ai-failed-input:/),
+              outcome: 'blocked',
+            },
+          ]),
+        { timeout: 5_000 },
+      );
+    }
+    const { teamCalls, teamRuntime } = await server.state();
+    expect(teamCalls).toHaveLength(attempts);
+    if (mode !== 'invalid')
+      expect(teamRuntime).toEqual({ prepares: 1, inputCounts: 1 });
+    await server.stop();
+  },
+  30_000,
+);
+
+async function enableTeamSplit(server: Awaited<ReturnType<typeof launch>>) {
+  const { client } = server;
+  const { scope, profile } = await configureTeam(server, 'included');
+  const before = (await client.listAiRoutes({})).items.find(
+    (route) => route.task === 'grouping-judge',
+  )!;
+  const route = await client.updateAiRoute({
+    params: { task: 'grouping-judge' },
+    body: { profileId: profile.id, expectedVersion: before.version },
+  });
+  const current = await client.getAiSubscription({});
+  await client.updateAiSubscription({
+    body: {
+      ...scope,
+      evidence: current.evidence,
+      selections: [
+        ...scope.selections,
+        {
+          task: 'grouping-judge',
+          revisionId: profile.current.id,
+          routeVersion: route.version,
+        },
+      ],
+      action: 'enable',
+      expectedVersion: current.version,
+    },
+  });
+  return profile;
+}
+
+function splitUsage() {
+  return db((db) =>
+    db
+      .prepare(
+        "SELECT outcome, invalid_output_reason AS reason FROM ai_usage WHERE task = 'grouping-judge'",
+      )
+      .all(),
+  );
+}
+
+test.each([
+  ['split-truncated', 'truncated'],
+  ['split-invalid', 'schema-mismatch'],
+  ['split-malformed', 'schema-mismatch'],
+  ['split-semantic', 'schema-mismatch'],
+] as const)(
+  'isolated Team split acceptance: %s leaves grouping intact and keeps unrelated work moving',
+  async (mode, reason) => {
+    seedTeamSource();
+    const server = await launch(undefined, false, false, undefined, true);
+    await enableTeamSplit(server);
+    await server.state({ mode });
+    const affected = await postTeamMessage(server, 5);
+    await vi.waitFor(
+      async () => {
+        await server.state({ advance: 5000 });
+        expect(splitUsage()).toContainEqual({
+          outcome: 'invalid-output',
+          reason,
+        });
+      },
+      { timeout: 7000 },
+    );
+    // Post this only after the split fails. A separate conversation's summary
+    // must still be able to dispatch and publish through the same fake Team seat.
+    const independent = await postTeamMessage(server, 1, 'CUNRELATED');
+    await vi.waitFor(
+      async () => {
+        await server.state({ advance: 5000 });
+        expect(
+          await server.conversationRead(independent.address),
+        ).toMatchObject({
+          row: { properties: { summary: { state: 'set' } } },
+        });
+      },
+      { timeout: 7000 },
+    );
+    const state = await server.state({ advance: 90_000 });
+    expect(await server.conversationRead(affected.address)).toMatchObject({
+      row: { visibleMessageIds: affected.messageIds },
+    });
+    expect(
+      db((reader) =>
+        reader
+          .prepare('SELECT message_id FROM conversation_grouping_reviewed')
+          .all(),
+      ),
+    ).toEqual([]);
+    expect(
+      state.teamCalls.filter(
+        ({ recipe }: { recipe: string }) => recipe === 'grouping-split',
+      ),
+    ).toHaveLength(1);
+    expect(splitUsage()).toEqual([{ outcome: 'invalid-output', reason }]);
+    await server.stop();
+  },
+  30_000,
+);
+
+test.each(['split-large', 'split-multi'] as const)(
+  'isolated Team split acceptance: %s at 16384 tokens',
+  async (mode) => {
+    seedTeamSource();
+    const server = await launch(undefined, false, false, undefined, true);
+    await enableTeamSplit(server);
+    await server.state({ mode });
+    const affected = await postTeamMessage(server, 5);
+    await vi.waitFor(
+      async () => {
+        await server.state({ advance: 5000 });
+        expect(splitUsage()).toHaveLength(1);
+      },
+      { timeout: 7000 },
+    );
+    const state = await server.state();
+    expect(
+      state.teamCalls.filter(
+        ({ recipe }: { recipe: string }) => recipe === 'grouping-split',
+      ),
+    ).toEqual([{ recipe: 'grouping-split', limit: 16384 }]);
+    await vi.waitFor(
+      () => {
+        expect(splitUsage()).toEqual([{ outcome: 'success', reason: null }]);
+        expect(
+          db((reader) =>
+            reader
+              .prepare('SELECT message_id FROM conversation_grouping_reviewed')
+              .all(),
+          ),
+        ).toEqual(
+          expect.arrayContaining(
+            affected.messageIds.map((message_id) => ({ message_id })),
+          ),
+        );
+      },
+      { timeout: 7000 },
+    );
+    if (mode === 'split-multi') {
+      expect(
+        db((reader) =>
+          reader
+            .prepare(
+              'SELECT count(DISTINCT conversation_id) AS rows FROM conversation_membership',
+            )
+            .get(),
+        ),
+      ).toEqual({ rows: 2 });
+    }
+    await server.stop();
+  },
+  30_000,
+);
+
+test('a failed Team continuation survives restart and an append outside the window, but a material edit can send', async () => {
+  seedTeamSource();
+  const before = await launch(undefined, false, false, undefined, true);
+  await enableTeamSplit(before);
+  await before.state({ mode: 'split-progress-fail' });
+  const { messages, messageIds } = await postTeamMessage(
+    before,
+    40,
+    'CPLAN',
+    'A synthetic long excerpt. '.repeat(60),
+  );
+  const progress = () =>
+    db((reader) => ({
+      reviewed: reader
+        .prepare(
+          'SELECT message_id FROM conversation_grouping_reviewed ORDER BY message_id',
+        )
+        .all(),
+      work: reader
+        .prepare(
+          `SELECT cursor, watermark FROM conversation_grouping_work
+      WHERE kind='split' AND cursor IS NOT NULL`,
+        )
+        .all(),
+    }));
+  await vi.waitFor(
+    async () => {
+      await before.state({ advance: 5000 });
+      expect(splitUsage()).toEqual([
+        { outcome: 'success', reason: null },
+        { outcome: 'invalid-output', reason: 'truncated' },
+      ]);
+    },
+    { timeout: 12_000 },
+  );
+  const saved = progress();
+  expect(saved.reviewed.length).toBeGreaterThan(0);
+  expect(saved.reviewed.length).toBeLessThan(messageIds.length);
+  expect(saved.work).toHaveLength(1);
+  await before.stop();
+
+  const after = await launch(undefined, false, false, undefined, true);
+  await vi.waitFor(async () =>
+    expect((await after.client.getAiSubscription({})).status).toBe('enabled'),
+  );
+  await after.state({ mode: 'split-invalid' });
+  const last = messages.at(-1)!;
+  await postTeamMessage(
+    after,
+    1,
+    'CPLAN',
+    last.markup.text,
+    last.sourceTime + 100,
+  );
+  await vi.waitFor(async () => {
+    await after.state({ advance: 5000 });
+    expect(
+      db((reader) =>
+        reader
+          .prepare(
+            `SELECT state FROM jobs
+      WHERE type='conversations.grouping.judge' AND state='blocked'
+      AND blocked_reason LIKE 'ai-failed-input:%' LIMIT 1`,
+          )
+          .get(),
+      ),
+    ).toEqual({ state: 'blocked' });
+  });
+  expect(progress()).toEqual(saved);
+  expect(splitUsage()).toHaveLength(2);
+
+  const checked = new Set(
+    saved.reviewed.map((row) => (row as { message_id: string }).message_id),
+  );
+  const edited = messages[messageIds.findIndex((id) => !checked.has(id))]!;
+  await after.state({ mode: 'split-large' });
+  await after.conversation({
+    kind: 'grouping-inputs',
+    messages: [
+      {
+        ...edited,
+        sourceVersion: {
+          kind: 'edited',
+          edited: ((last.sourceTime + 500) / 1000).toFixed(6),
+          observation: 2,
+        },
+        markup: {
+          ...edited.markup,
+          text: 'Material change. ' + edited.markup.text,
+        },
+      },
+    ],
+  });
+  await vi.waitFor(
+    async () => {
+      await after.state({ advance: 5000 });
+      expect(splitUsage()).toContainEqual({ outcome: 'success', reason: null });
+      expect(progress().reviewed.length).toBeGreaterThan(saved.reviewed.length);
+    },
+    { timeout: 12_000 },
+  );
+  await after.stop();
+}, 45_000);
+
+test.each([undefined, 4096, 8192])(
+  'an explicit remote reroute of a known invalid Team window sends the prior cap %s',
+  async (cap) => {
+    seedTeamSource();
+    const server = await launch(undefined, false, false, undefined, true);
+    const teamProfile = await enableTeamSplit(server);
+    await server.state({ mode: 'split-invalid' });
+    await postTeamMessage(server, 5);
+    await vi.waitFor(async () => {
+      await server.state({ advance: 5000 });
+      expect(splitUsage()).toEqual([
+        { outcome: 'invalid-output', reason: 'schema-mismatch' },
+      ]);
+    });
+    const { client } = server;
+    const target = teamProfile.current.target;
+    if (target.kind !== 'subscription')
+      throw new Error('Expected Team profile');
+    const revised = await client.updateAiProfile({
+      params: { id: teamProfile.id },
+      body: {
+        name: 'Edited synthetic Team',
+        kind: 'language',
+        target,
+        model: exactTeamModel,
+        settings: {},
+        expectedRevisionId: teamProfile.current.id,
+      },
+    });
+    const getRoute = async () =>
+      (await client.listAiRoutes({})).items.find(
+        ({ task }) => task === 'grouping-judge',
+      )!;
+    const team = await client.getAiSubscription({});
+    const selection = {
+      task: 'grouping-judge' as const,
+      revisionId: revised.current.id,
+      routeVersion: (await getRoute()).version,
+    };
+    await client.updateAiSubscription({
+      body: {
+        action: 'enable',
+        expectedVersion: team.version,
+        binding: team.binding!.revision,
+        evidence: team.evidence,
+        selections: [selection],
+      },
+    });
+    await server.state({ advance: 5000 });
+    expect(splitUsage()).toHaveLength(1);
+    await connect(client, providerKey);
+    const remote = await client.createAiProfile({
+      body: {
+        name: 'Synthetic remote grouping',
+        kind: 'language',
+        target: { kind: 'remote', endpointId: 'anthropic-default' },
+        model: 'claude-haiku-4-5-20251001',
+        settings: cap === undefined ? {} : { maxOutputTokens: cap },
+      },
+    });
+    await server.state({ mode: 'split-remote' });
+    const route = await getRoute();
+    await client.updateAiRoute({
+      params: { task: 'grouping-judge' },
+      body: { expectedVersion: route.version, profileId: remote.id },
+    });
+    await vi.waitFor(
+      async () => {
+        await server.state({ advance: 5000 });
+        expect(splitUsage()).toEqual([
+          { outcome: 'invalid-output', reason: 'schema-mismatch' },
+          { outcome: 'success', reason: null },
+        ]);
+      },
+      { timeout: 8_000 },
+    );
+    const { calls, teamCalls } = await server.state();
+    expect(
+      teamCalls.filter(
+        ({ recipe }: { recipe: string }) => recipe === 'grouping-split',
+      ),
+    ).toHaveLength(1);
+    expect(
+      calls.filter(({ model }) => model).map(({ outputLimit }) => outputLimit),
+    ).toEqual([cap ?? 4096]);
+    await server.stop();
+  },
+  30_000,
 );

@@ -1,112 +1,122 @@
 import { expect, test } from 'vitest';
 import { pairAnswer } from '../grouping.test-support.js';
-import { outcomeWalkthrough } from './source-outcome.test-support.js';
+import {
+  outcomeWalkthrough,
+  teamWalkthrough,
+} from './source-outcome.test-support.js';
 
-test('outcome walkthrough: DM continuation, tangent, uncertainty, disconnected Amp, and digest', async () => {
-  const w = await outcomeWalkthrough((turn) => {
-    if (turn.kind !== 'pair') throw new Error('Unexpected split');
-    const text = [...turn.left, ...turn.right].map((m) => m.text).join(' ');
-    return text.includes('Views tangent')
-      ? pairAnswer(turn, 'related')
-      : text.includes('Uncertain continuation')
-        ? pairAnswer(turn, 'same', 'low')
-        : pairAnswer(turn);
-  });
-  await w.places([
-    ['GSPEND', 'group-dm'],
-    ['DSPEND', 'dm'],
-    ['CDOCS', 'channel'],
-    ['DVIEWS', 'dm'],
-    ['CUNCERTAIN', 'channel'],
-    ['DUNCERTAIN', 'dm'],
-    ['CAMP', 'channel'],
-    ['CDIGEST', 'channel'],
-    ...Array.from({ length: 6 }, (_, i): [string, 'channel'] => [
-      'CTARGET' + i,
-      'channel',
-    ]),
-  ]);
-  const first = w.post('GSPEND', -86_400_000, 'AI spend question');
-  const second = w.post('DSPEND', 1_000, 'AI spend continued elsewhere');
-  const [a, b] = await w.send({ messages: [first, second] });
-  const ba = await w.address(b!);
-  await w.idle();
-  await w.said(await w.address(a!), [a!]);
-  await w.said(ba, [b!]);
-  expect(w.calls).toHaveLength(0);
-  await w.send({
-    messages: [
-      w.edit(
-        second,
-        w.post('DSPEND', 1_000, 'AI spend with context', { cites: [first] }),
-      ),
-    ],
-  });
-  await w.said(ba, [a!, b!]);
-  expect(w.calls).toHaveLength(1);
+test.each([
+  ['HTTP', outcomeWalkthrough],
+  ['Claude Team', teamWalkthrough],
+] as const)(
+  '(%s) outcome walkthrough: DM continuation, tangent, uncertainty, disconnected Amp, and digest',
+  async (_transport, walkthrough) => {
+    const w = await walkthrough((turn) => {
+      if (turn.kind !== 'pair') throw new Error('Unexpected split');
+      const text = [...turn.left, ...turn.right].map((m) => m.text).join(' ');
+      return text.includes('Views tangent')
+        ? pairAnswer(turn, 'related')
+        : text.includes('Uncertain continuation')
+          ? pairAnswer(turn, 'same', 'low')
+          : pairAnswer(turn);
+    });
+    await w.places([
+      ['GSPEND', 'group-dm'],
+      ['DSPEND', 'dm'],
+      ['CDOCS', 'channel'],
+      ['DVIEWS', 'dm'],
+      ['CUNCERTAIN', 'channel'],
+      ['DUNCERTAIN', 'dm'],
+      ['CAMP', 'channel'],
+      ['CDIGEST', 'channel'],
+      ...Array.from({ length: 6 }, (_, i): [string, 'channel'] => [
+        'CTARGET' + i,
+        'channel',
+      ]),
+    ]);
+    const first = w.post('GSPEND', -86_400_000, 'AI spend question');
+    const second = w.post('DSPEND', 1_000, 'AI spend continued elsewhere');
+    const [a, b] = await w.send({ messages: [first, second] });
+    const ba = await w.address(b!);
+    await w.idle();
+    await w.said(await w.address(a!), [a!]);
+    await w.said(ba, [b!]);
+    expect(w.calls).toHaveLength(0);
+    await w.send({
+      messages: [
+        w.edit(
+          second,
+          w.post('DSPEND', 1_000, 'AI spend with context', { cites: [first] }),
+        ),
+      ],
+    });
+    await w.said(ba, [a!, b!]);
+    expect(w.calls).toHaveLength(1);
 
-  const config = w.post('CDOCS', 10_000, 'Configuration question');
-  const question = w.post('CUNCERTAIN', 20_000, 'A different question');
-  const roots = await w.send({ messages: [config, question] });
-  const children = await w.send({
-    messages: [
-      w.post('DVIEWS', 11_000, 'Views tangent', { cites: [config] }),
-      w.post('DUNCERTAIN', 21_000, 'Uncertain continuation', {
-        cites: [question],
-      }),
-    ],
-  });
-  for (const [i, root] of roots.entries()) {
-    const child = children[i]!;
-    const aa = await w.address(root),
-      ab = await w.address(child);
-    await w.said(aa, [root], [{ kind: 'related', address: ab }]);
-    await w.said(ab, [child], [{ kind: 'related', address: aa }]);
-  }
-  expect(w.calls).toHaveLength(3);
+    const config = w.post('CDOCS', 10_000, 'Configuration question');
+    const question = w.post('CUNCERTAIN', 20_000, 'A different question');
+    const roots = await w.send({ messages: [config, question] });
+    const children = await w.send({
+      messages: [
+        w.post('DVIEWS', 11_000, 'Views tangent', { cites: [config] }),
+        w.post('DUNCERTAIN', 21_000, 'Uncertain continuation', {
+          cites: [question],
+        }),
+      ],
+    });
+    for (const [i, root] of roots.entries()) {
+      const child = children[i]!;
+      const aa = await w.address(root),
+        ab = await w.address(child);
+      await w.said(aa, [root], [{ kind: 'related', address: ab }]);
+      await w.said(ab, [child], [{ kind: 'related', address: aa }]);
+    }
+    expect(w.calls).toHaveLength(3);
 
-  const countRows = () =>
-    w.rows('SELECT id FROM conversations WHERE retired IS NULL').length;
-  const beforeAmp = countRows();
-  const amp = w.post('CAMP', 30_000, 'Slack links an Amp thread', {
-    references: ['T-synthetic-amp'],
-  });
-  const ampIds = await w.send({
-    messages: [
-      amp,
-      w.post('CAMP', 31_000, 'Slack relay found the cause', { parent: amp }),
-    ],
-  });
-  const ampRow = await w.said(await w.address(ampIds[0]!), ampIds);
-  expect(ampRow.messages.map(({ text }) => text)).toEqual([
-    'Slack links an Amp thread',
-    'Slack relay found the cause',
-  ]);
-  expect(countRows()).toBe(beforeAmp + 1);
+    const countRows = () =>
+      w.rows('SELECT id FROM conversations WHERE retired IS NULL').length;
+    const beforeAmp = countRows();
+    const amp = w.post('CAMP', 30_000, 'Slack links an Amp thread', {
+      references: ['T-synthetic-amp'],
+    });
+    const ampIds = await w.send({
+      messages: [
+        amp,
+        w.post('CAMP', 31_000, 'Slack relay found the cause', { parent: amp }),
+      ],
+    });
+    const ampRow = await w.said(await w.address(ampIds[0]!), ampIds);
+    expect(ampRow.messages.map(({ text }) => text)).toEqual([
+      'Slack links an Amp thread',
+      'Slack relay found the cause',
+    ]);
+    expect(countRows()).toBe(beforeAmp + 1);
 
-  const targets = Array.from({ length: 6 }, (_, i) =>
-    w.post('CTARGET' + i, 40_000 + i, 'Synthetic cited thread ' + i),
-  );
-  const targetIds = await w.send({ messages: targets });
-  const [digest] = await w.send({
-    messages: [
-      w.post('CDIGEST', 50_000, 'Weekly digest', {
-        cites: targets,
-        references: ['T-work-item-only'],
-      }),
-    ],
-  });
-  const da = await w.address(digest!);
-  for (const id of targetIds)
-    await w.said(
-      await w.address(id),
-      [id],
-      [{ kind: 'mentioned_in', address: da }],
+    const targets = Array.from({ length: 6 }, (_, i) =>
+      w.post('CTARGET' + i, 40_000 + i, 'Synthetic cited thread ' + i),
     );
-  await w.said(da, [digest!]);
-  await w.idle();
-  expect(w.calls).toHaveLength(3);
-}, 40_000);
+    const targetIds = await w.send({ messages: targets });
+    const [digest] = await w.send({
+      messages: [
+        w.post('CDIGEST', 50_000, 'Weekly digest', {
+          cites: targets,
+          references: ['T-work-item-only'],
+        }),
+      ],
+    });
+    const da = await w.address(digest!);
+    for (const id of targetIds)
+      await w.said(
+        await w.address(id),
+        [id],
+        [{ kind: 'mentioned_in', address: da }],
+      );
+    await w.said(da, [digest!]);
+    await w.idle();
+    expect(w.calls).toHaveLength(3);
+  },
+  40_000,
+);
 
 test('outcome walkthrough: serving similarity, automated and recurring starts, and independent explicit evidence', async () => {
   const w = await outcomeWalkthrough(

@@ -609,6 +609,9 @@ export class Jobs {
   async #run(active: Active): Promise<void> {
     const { claim } = active;
     const signal = active.abort.signal;
+    const dependencies: Parameters<
+      NonNullable<JobContext['protectPublication']>
+    >[0][] = [];
     const ctx: JobContext = Object.freeze({
       signal,
       job: Object.freeze({
@@ -632,6 +635,13 @@ export class Jobs {
         void promise.catch(() => undefined);
         return promise;
       },
+      protectPublication: (
+        dependency: Parameters<
+          NonNullable<JobContext['protectPublication']>
+        >[0],
+      ) => {
+        dependencies.push(dependency);
+      },
       commitIfCurrent: (...args: Parameters<JobContext['commitIfCurrent']>) => {
         const reject = () => {
           this.#log({
@@ -651,7 +661,18 @@ export class Jobs {
           return reject();
         }
         if (!active.slot) throw new Error('Job has no active publication slot');
-        const outcome = this.#queue.publish(claim, ...args);
+        const outcome = this.#queue.publish(
+          claim,
+          ...args,
+          dependencies.length
+            ? (db) => {
+                for (const check of dependencies) {
+                  const reason = check(db);
+                  if (reason) return reason;
+                }
+              }
+            : undefined,
+        );
         if (outcome !== 'rejected-lease') active.completed = true;
         return outcome;
       },

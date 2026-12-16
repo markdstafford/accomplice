@@ -11,7 +11,8 @@ export type Publication =
   | 'committed-stale'
   | 'rejected-lease'
   | 'rejected-access'
-  | 'rejected-superseded';
+  | 'rejected-superseded'
+  | 'blocked';
 export interface DomainGuards {
   /** Content-free or transient recipe basis; only an opaque digest is persisted by AI. */
   inputFingerprint?: string;
@@ -62,6 +63,10 @@ export interface JobContext {
     destination: string,
     fn: (signal: AbortSignal) => T | PromiseLike<T>,
   ): Promise<T>;
+  /** Attach a dependency to the result, checked inside its publication transaction. */
+  protectPublication?(
+    dependency: (db: ReadDatabase) => string | undefined,
+  ): void;
   commitIfCurrent(
     guards: DomainGuards | typeof noDomainGuards,
     write: (

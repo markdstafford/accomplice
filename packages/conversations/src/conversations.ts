@@ -209,7 +209,11 @@ export class Conversations {
     config: ConfigurationStore,
     authors: AuthorLookup,
     private now = Date.now,
-    grouping?: { judge: GroupingJudge; vectors?: GroupingVectors },
+    grouping?: {
+      judge: GroupingJudge;
+      vectors?: GroupingVectors;
+      teamSplitPending?(db: ReadDatabase, key: string): boolean;
+    },
     generated?: GeneratedOptions,
     private readonly traceRebuild?: (
       tag: RebuildWrite,
@@ -233,6 +237,7 @@ export class Conversations {
           this.#schedule(tx);
         },
         grouping.vectors,
+        grouping.teamSplitPending,
       );
     this.#maintenance = new Maintenance(
       db,

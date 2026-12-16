@@ -385,6 +385,7 @@ export function createTransport(options: ClientOptions) {
                 route.action !== 'receipt' ||
                 id === 'createAiCredential' ||
                 id === 'updateAiCredential' ||
+                id === 'updateAiSubscription' ||
                 id === 'submitSlackTokens' ||
                 isReconciledUiWrite(id, input.params) ||
                 attempt >= 3 ||

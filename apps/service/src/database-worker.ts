@@ -1407,7 +1407,7 @@ async function start({
           case 'conversation_clock':
             if (!fixtureClock)
               throw new Error('Conversation fixture clock disabled');
-            fixtureClock.advance(operation.ms);
+            fixtureClock.advance(operation.ms, operation.reconciliationOnly);
             value = null;
             break;
           case 'conversation_read': {

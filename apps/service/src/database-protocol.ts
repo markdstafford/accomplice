@@ -189,7 +189,7 @@ export type Operation =
   | { op: 'setup_request'; request: SetupRequest }
   | { op: 'slack_live'; command: LiveCommand }
   | { op: 'slack_test_fault'; fault: SlackTestFault; enabled: boolean }
-  | { op: 'conversation_clock'; ms: number }
+  | { op: 'conversation_clock'; ms: number; reconciliationOnly?: boolean }
   | {
       op: 'conversation_read';
       address: string;

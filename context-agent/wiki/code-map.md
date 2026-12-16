@@ -448,7 +448,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   startup admission. The Mac connection controller sends the independent once-per-open signal;
   Sources polls committed coverage and sends explicit sync actions.
 - See [the decision](../decisions/slack-reconciliation.md) and the emitted
-  `apps/service/src/sources/source-reconciliation.int.test.ts` fixture.
+  `apps/service/src/sources/source-reconciliation.int.test.ts` fixture. Its admission
+  test counts seed writes by the durable seek key and holds the first successor read to
+  inspect the original committed frontier. The worker's development-only clock can
+  expire a reconciliation slice without expiring its Jobs claim.
 
 ## Participants
 

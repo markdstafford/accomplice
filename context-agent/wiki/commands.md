@@ -758,5 +758,7 @@ only synthetic Slack transport and a disposable database.
 For the large Slack reconciliation cases, the emitted fixture advances its work clock
 between provider attempts. Leave Socket Mode on wall and monotonic time. A large virtual
 jump inside a held call can expire an unrelated provider lease and count a false retry.
+The deadline fixture uses the reconciliation-only clock advance to expire just the slice
+while leaving Jobs ownership intact; use the regular advance to drive due Jobs timers.
 The daily fixture drains the real restart gap before exposing its older edit and replies,
 so it verifies recovery by the daily selection rather than by gap recovery.

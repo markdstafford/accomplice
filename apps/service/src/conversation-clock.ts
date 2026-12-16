@@ -6,9 +6,11 @@ import type { WorkerClock } from '@accomplice/jobs';
  */
 export function conversationFixtureClock(start?: number) {
   let offset = 0;
+  let reconciliationOffset = 0;
   const skew = start === undefined ? 0 : start - Date.now();
   const now = () => Date.now() + skew + offset;
-  const logicalNow = () => (start === undefined ? now() : start + offset);
+  const logicalNow = () =>
+    start === undefined ? now() : start + offset + reconciliationOffset;
   const active = new Set<() => void>();
   const clock: WorkerClock = {
     now,
@@ -36,9 +38,16 @@ export function conversationFixtureClock(start?: number) {
   return {
     clock,
     logicalNow,
-    advance(ms: number) {
+    advance(ms: number, reconciliationOnly = false) {
       if (!Number.isSafeInteger(ms) || ms < 0 || ms > 31 * 86_400_000)
         throw new TypeError('Invalid fixture clock advance');
+      if (reconciliationOnly) {
+        if (start === undefined)
+          throw new Error('Reconciliation clock disabled');
+        // Expire a provider slice without also expiring the Jobs claim.
+        reconciliationOffset += ms;
+        return;
+      }
       offset += ms;
       for (const arm of active) arm();
     },

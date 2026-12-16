@@ -147,6 +147,7 @@ uses it only for its short-properties key and the single generated seed cursor.
 
 `apps/service/src/database-client.int.test.ts` checks the table below and the fixture names against
 sealed registrations reported on private worker IPC, with full Slack composition enabled.
+The fixture inventory ends at the `Fixture-only registration names:` line; later prose is not parsed.
 Registration parity alone is not execution coverage for the import matrix.
 
 ## Expected production registrations
@@ -201,3 +202,25 @@ Registration parity alone is not execution coverage for the import matrix.
 | `ai.recover-dead` | Versioned upgrade audit; startup or bounded continuation. Uncertain billing is held for review. |
 
 Fixture-only registration names: `fixture.refresh`, `property.fixture.number`, and `fixture.grouping-judge`.
+
+### Subscription publication and recovery
+
+Team reuses `AiJobs.generateStructured` and the normal queue, not a new inference job. The writer
+reserves one possible send before the broker hands the framed recipe to its checked runtime context.
+A permit expires with the exact connection generation, route revision, policy expiry or billing authorization.
+`JobContext.protectPublication` synchronously checks this dependency alongside producer publication
+guards. A blocked publication skips the producer write and coalesces the newest obligation through
+normal Jobs parking. Known stale completions may account for their own usage, not publish.
+
+`ai_subscription_calls` links usage to immutable binding and recipe, retaining the opaque
+destination-independent input digest for possible/held attempts. Holds use the same normalized
+input wait across background and live unstructured attention. A changed recipe input may recheck
+this wait; a route change or new authorization cannot erase the original hold. An unresolved
+possible send closes Team admission until settlement or restart recovery. No periodic
+`ai.endpoint.probe` is created for Team.
+
+For regular Team split only, the budget ID is made from the logical key and captured window, not
+the selected model revision. It allows one possibly consumed submission and survives job recreation.
+Known invalid output only blocks that Team basis. Material changes can wake the grouping job without
+marking the failed window checked; a committed remote route edit can independently wake it for
+normal API admission. Possible sends still hold across either route.

@@ -25,3 +25,4 @@ The architecture decision records, in order. See each ADR's frontmatter for its 
 | [ADR-013 — Design settings](adr-013-design-settings.md) | Theme mode, accent, density, motion style and speed, shortcuts, and preview width are user settings with shipped defaults, stored in the service. |
 | [ADR-014 — Design system enforcement](adr-014-design-system-enforcement.md) | A lint rule against one-off styling, a contrast test over the derivation function, and accessibility checks on the design lab, all failing the build. |
 | [ADR-015 — Design system library](adr-015-design-system-library.md) | Tokens, the derivation function, shared components, and the design lab live in their own client library, `packages/ui`. |
+| [ADR-016 — Claude Team submission admission](adr-016-claude-team-submission-admission.md) | Proposed record of the approved Team-only submission limits, admission checks, and ambiguous-send holds. |

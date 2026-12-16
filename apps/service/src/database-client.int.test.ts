@@ -58,7 +58,7 @@ test('the job inventory names match the sealed emitted worker registrations', as
       expect(match, line).not.toBeNull();
       return match![1]!;
     });
-  const fixtureTypes = names(fixtures!);
+  const fixtureTypes = names(fixtures!.split('\n', 1)[0]!);
   const root = mkdtempSync(join(tmpdir(), 'accomplice-job-inventory-'));
   const actualFixtures: string[] = [];
   try {

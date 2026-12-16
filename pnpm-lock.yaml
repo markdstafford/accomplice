@@ -181,6 +181,8 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+packageExtensionsChecksum: sha256-xE+asOxdvSgMoEwf8oEyQVRAz/itTEhxfDg0NRd9uI8=
+
 importers:
 
   .:
@@ -318,6 +320,9 @@ importers:
       '@accomplice/views':
         specifier: workspace:*
         version: link:../../packages/views
+      '@anthropic-ai/claude-agent-sdk':
+        specifier: 0.3.346
+        version: 0.3.346(@anthropic-ai/sdk@0.93.0(zod@4.4.3))(zod@4.4.3)
       better-sqlite3:
         specifier: 12.10.0
         version: 12.10.0
@@ -714,6 +719,17 @@ importers:
         version: 4.4.3
 
 packages:
+
+  '@anthropic-ai/claude-agent-sdk@0.3.346':
+    resolution: {integrity: sha512-WLrQu0V0WxareDXVlzk352Cv7Vmuri4GGyUIf1doTs9PfdIuk4zhbN6XzVbrNMJ0KIVIx6te/Fk0QcmPkCx0AQ==}
+    engines: {node: '>=18.14.0'}
+    peerDependencies:
+      '@anthropic-ai/sdk': '>=0.93.0'
+      '@modelcontextprotocol/sdk': ^1.29.0
+      zod: ^4.0.0
+    peerDependenciesMeta:
+      '@modelcontextprotocol/sdk':
+        optional: true
 
   '@anthropic-ai/sdk@0.93.0':
     resolution: {integrity: sha512-q9vaSZQVFx6B/gPxetGYfLXSJD5v0sOmh0OpZDq7yCrTSA+Rscvrtyol7JJTW40wEpQB4U1B4JXzxQitbQ3CAA==}
@@ -4956,7 +4972,15 @@ packages:
   zod@4.4.3:
     resolution: {integrity: sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ==}
 
+ignoredOptionalDependencies:
+  - '@anthropic-ai/claude-agent-sdk-*'
+
 snapshots:
+
+  '@anthropic-ai/claude-agent-sdk@0.3.346(@anthropic-ai/sdk@0.93.0(zod@4.4.3))(zod@4.4.3)':
+    dependencies:
+      '@anthropic-ai/sdk': 0.93.0(zod@4.4.3)
+      zod: 4.4.3
 
   '@anthropic-ai/sdk@0.93.0(zod@4.4.3)':
     dependencies:

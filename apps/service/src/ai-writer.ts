@@ -38,6 +38,7 @@ import {
 } from '@accomplice/store';
 import type { Jobs } from '@accomplice/jobs';
 import { canonical, errorReply } from './actions.js';
+import { safeSubscription, SubscriptionWriter } from './ai-subscription.js';
 import type { AiRuntime } from './ai-runtime.js';
 
 export type AiEditRequest = {
@@ -56,7 +57,10 @@ export type AiCommit = {
   results: CheckResult[];
 };
 export type AiRead =
-  Read | ({ kind: 'usage' } & UsageQuery) | { kind: 'embeddings-status' };
+  | Read
+  | { kind: 'subscription' }
+  | ({ kind: 'usage' } & UsageQuery)
+  | { kind: 'embeddings-status' };
 export type BindingObservation = {
   id: string;
   version: number;
@@ -66,6 +70,7 @@ export type BindingObservation = {
 const stamp = (value: string) =>
   createHash('sha256').update(value).digest('hex');
 export class AiWriter {
+  readonly subscription: SubscriptionWriter;
   readonly #confirmationKey = randomBytes(32);
   constructor(
     readonly database: ApplicationDatabase,
@@ -88,7 +93,14 @@ export class AiWriter {
       spaceId: 'id',
       status: ['serving', 'building', 'discarded', 'retired'],
     });
+    this.subscription = new SubscriptionWriter(
+      database,
+      metadata,
+      jobs,
+      readinessChanged,
+    );
     database.transaction((tx) => {
+      this.subscription.recover(tx, Date.now());
       recoverAi(tx, Date.now(), this.unblock(tx));
       this.readinessChanged?.(tx);
     });
@@ -120,7 +132,9 @@ export class AiWriter {
             ? this.embeddingsStatus(db)
             : read.kind === 'usage'
               ? readUsage(db, read)
-              : readConfiguration(db, read),
+              : read.kind === 'subscription'
+                ? safeSubscription(db)
+                : readConfiguration(db, read),
         ),
       };
     } catch (error) {
@@ -228,6 +242,7 @@ export class AiWriter {
               at,
               this.unblock(tx),
             );
+            this.subscription.configurationChanged(tx, plan.current);
             if (plan.endpoint) {
               const previous = plan.current.endpoints.find(
                 (row) => row.id === plan.endpoint?.id,

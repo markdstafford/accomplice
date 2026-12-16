@@ -48,7 +48,8 @@ import { canonicalDirectory, readSettings } from './settings.js';
 const blocker = 'browse-preparation.json';
 const fixedStatus = '{"version":1,"code":"preparation_required"}\n';
 const reserveBytes = 64 * 1024 * 1024;
-const priorBrowseSchemas = [34, 35] as const; // Before and after 0035_browse_routing.
+// The Browse routing and first-evidence migration hashes remain recognized.
+const priorBrowseSchemas = [34, 35, 36] as const;
 const evidenceGateSchema = 36;
 
 function exists(filename: string) {
@@ -558,18 +559,21 @@ export async function restoreBrowseRoutingBackup(
       verified.basis,
       check,
       async (copy) => {
-        // Bring the verified scratch copy up to 0036 for comparison. This
-        // includes the new evidence_gate column (NULL on upgrade) in the
-        // digest, so a gate written since preparation still blocks restore.
-        if (schema.current && schema.index === evidenceGateSchema) {
+        // Compare at the original's actual migration, not the bundled latest.
+        // This includes lifecycle gates and Team evidence written since
+        // preparation, while still allowing restore of a verified 0036 store.
+        if (schema.index >= evidenceGateSchema) {
           const comparison = new ApplicationDatabase(copy, Date.now, {
             fileMustExist: true,
           });
           try {
-            if (
-              !comparison.assertCompatibleSchema(...priorBrowseSchemas).current
-            )
-              comparison.migrate();
+            const index = comparison.assertCompatibleSchema(
+              ...priorBrowseSchemas,
+            ).index;
+            if (index < schema.index)
+              comparison.migrate(undefined, schema.index);
+            else if (index !== schema.index)
+              throw new Error('authority_changed');
           } finally {
             comparison.close();
           }

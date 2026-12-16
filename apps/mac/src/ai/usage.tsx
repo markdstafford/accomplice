@@ -91,6 +91,7 @@ export function Usage({
                 {[
                   'Group',
                   'Calls',
+                  'Claude Team submissions',
                   'Input tokens',
                   'Output tokens',
                   'Cache read',
@@ -121,6 +122,37 @@ export function Usage({
                         : row.id}
                   </th>
                   <td>{row.calls}</td>
+                  <td>
+                    {row.team ? (
+                      <>
+                        <p>
+                          {row.team.submissions} confirmed ·{' '}
+                          {row.team.reservations} reservations
+                        </p>
+                        {!!row.team.indeterminate && (
+                          <p>{row.team.indeterminate} handoffs unknown</p>
+                        )}
+                        <p>
+                          Continuation observed: {row.team.continued}
+                          {row.team.unknownContinuation
+                            ? ` · ${row.team.unknownContinuation} unknown`
+                            : ''}
+                        </p>
+                        <p>
+                          List-price estimate for reported usage:{' '}
+                          {row.team.listPrice.length
+                            ? costLabel(row.team.listPrice)
+                            : 'Unknown'}
+                          {!!row.team.listPrice.length &&
+                            !!row.team.missingEstimate &&
+                            ` (${row.team.missingEstimate} unknown)`}
+                        </p>
+                        <p>Actual Team debit: Unknown</p>
+                      </>
+                    ) : (
+                      '—'
+                    )}
+                  </td>
                   <td>{tokens(row, 'input')}</td>
                   <td>{tokens(row, 'output')}</td>
                   <td>{tokens(row, 'cacheRead')}</td>

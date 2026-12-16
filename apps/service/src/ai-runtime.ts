@@ -59,7 +59,8 @@ export function callBasis(
   inference: Inference,
   spaceId?: string,
   fingerprint?: string,
-): BasisReference {
+  splitBasis?: string,
+): BasisReference & { input: string } {
   const key = job.key.replace(
     /^attention\.unstructured\.background:/,
     'attention.unstructured:',
@@ -67,6 +68,10 @@ export function callBasis(
   const logicalKey = modelInputKey(key);
   return {
     logicalKey,
+    // Route/model digests belong to the API budget and publication identity,
+    // not to a cross-route Team possible-send hold. Split validation also
+    // depends on the exact captured window and witnesses.
+    input: hash([task, logicalKey, splitBasis ?? null, inference]),
     id: hash([
       task,
       logicalKey,

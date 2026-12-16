@@ -342,8 +342,18 @@ export class ApplicationDatabase {
     throw new Error('Incompatible installation schema');
   }
 
-  migrate(folder = migrationsFolder): void {
+  /** Offline comparison may normalize a backup through a known journal index. */
+  migrate(folder = migrationsFolder, throughIndex?: number): void {
     const migrations = readMigrationFiles({ migrationsFolder: folder });
+    if (
+      throughIndex !== undefined &&
+      (!Number.isSafeInteger(throughIndex) || !migrations[throughIndex])
+    )
+      throw new Error('Unknown migration index');
+    const pending =
+      throughIndex === undefined
+        ? migrations
+        : migrations.slice(0, throughIndex + 1);
     this.transaction(({ db }) => {
       // Keep even creation of Drizzle's bookkeeping table in the pending batch.
       db.run(sql`CREATE TABLE IF NOT EXISTS "__drizzle_migrations" (
@@ -352,7 +362,7 @@ export class ApplicationDatabase {
       const last = db.get<{ created_at: number }>(
         sql`SELECT created_at FROM "__drizzle_migrations" ORDER BY created_at DESC LIMIT 1`,
       );
-      for (const migration of migrations) {
+      for (const migration of pending) {
         if (last && migration.folderMillis <= last.created_at) continue;
         for (const statement of migration.sql) db.run(sql.raw(statement));
         db.run(sql`INSERT INTO "__drizzle_migrations" (hash, created_at)

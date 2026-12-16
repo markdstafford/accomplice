@@ -16,6 +16,7 @@ import type {
   CallObservation,
   CallPort,
 } from './ai-jobs.js';
+import type { SubscriptionMutation } from './ai-subscription.js';
 import type {
   AiCommit,
   AiEditRequest,
@@ -252,6 +253,16 @@ export class DatabaseWorker
   }
   async aiBegin(request: BeginCall) {
     return (await this.#call({ op: 'ai_begin', request })) as CallObservation;
+  }
+  async aiSubscription(
+    input: SubscriptionMutation,
+    phase: 'prepare' | 'commit',
+  ) {
+    return (await this.#call({
+      op: 'ai_subscription',
+      input,
+      phase,
+    })) as ContractReply | null;
   }
   async aiRead(read: AiRead) {
     return (await this.#call({ op: 'ai_read', read })) as ContractReply;

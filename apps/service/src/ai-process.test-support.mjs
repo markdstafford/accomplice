@@ -3,16 +3,19 @@
 import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
+import { sql } from 'drizzle-orm';
 import { openCommittedReader, MemorySecretStore } from '@accomplice/store';
 import { buildApp } from '../dist/app.js';
 import { DatabaseWorker } from '../dist/database-client.js';
 import { AiHttp } from '../dist/ai-http.js';
+import { ClaudeHandoff, installedClaude } from '../dist/claude-runtime.js';
 import { broker } from '../dist/ai-broker.js';
 import { ManagedSecrets } from '../dist/managed-secrets.js';
 import { readSettings } from '../dist/settings.js';
 
 process.once('message', async (init) => {
-  const { directory, bearer, fixture, trackedKeys, transfer, count } = init;
+  const { directory, bearer, fixture, trackedKeys, transfer, count, team } =
+    init;
   const safe = (value) =>
     !trackedKeys.some((key) => JSON.stringify(value).includes(key));
   // Say why before exiting; the parent prints stderr when its test fails.
@@ -36,6 +39,10 @@ process.once('message', async (init) => {
       composition: 'development',
       ...(transfer && { downloadLocalModel: true }),
       ...(fixture && { jobFixture: fixture }),
+      ...(team && {
+        conversationFixture: true,
+        conversationFixtureClock: true,
+      }),
       ...(count !== undefined && {
         aiFixtureCount: count,
         conversationFixtureClock: true,
@@ -90,6 +97,16 @@ process.once('message', async (init) => {
     'fixture-embed',
     'fixture-chat',
   ];
+  const reviewedIds = (prompt) =>
+    JSON.parse(
+      prompt
+        .split('\nREVIEWED\n')
+        .at(-1)
+        .split(
+          '\nReturn one complete JSON value without Markdown. Match this schema:',
+          1,
+        )[0],
+    ).map(({ id }) => id);
   const provider = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
     const headers = new Headers(init.headers);
@@ -152,13 +169,27 @@ process.once('message', async (init) => {
         : mode === 'invalid' || mode === 'invalid-once'
           ? '{"same":"not boolean"}'
           : '{"same":true}';
+    const prompt = data?.messages?.find(({ role }) => role === 'user')?.content;
+    const output =
+      mode === 'split-remote' &&
+      typeof prompt === 'string' &&
+      prompt.includes('\nREVIEWED\n')
+        ? JSON.stringify({
+            segments: [
+              {
+                messageIds: reviewedIds(prompt),
+                outcome: 'Synthetic remote partition',
+              },
+            ],
+          })
+        : content;
     if (mode === 'echo-once' || mode === 'invalid-once') mode = 'ok';
     if (url.pathname.endsWith('/chat/completions'))
       return Response.json({
         choices: [
           {
             finish_reason: mode === 'length-always' ? 'length' : 'stop',
-            message: { content },
+            message: { content: output },
           },
         ],
         usage: {
@@ -176,7 +207,7 @@ process.once('message', async (init) => {
       type: 'message',
       role: 'assistant',
       stop_reason: mode === 'length-always' ? 'max_tokens' : 'end_turn',
-      content: [{ type: 'text', text: content }],
+      content: [{ type: 'text', text: output }],
       usage: {
         input_tokens: 20,
         output_tokens: 10,
@@ -192,13 +223,294 @@ process.once('message', async (init) => {
     slots,
     () => {},
   );
-  const ai = new AiHttp(worker, secrets, reader, provider);
+  const teamCalls = [];
+  const teamRuntime = { prepares: 0, inputCounts: 0 };
+  const teamReview = {
+    identity: 'fixture-seat',
+    label: 'Invented Team',
+    models: ['claude-haiku-5-5'],
+    code: '2.1.328',
+    sdk: '0.3.346',
+    isolation: true,
+    sameContext: true,
+    recipes: Object.fromEntries(
+      [
+        'grouping-pair',
+        'grouping-split',
+        'grouping-cut-recheck',
+        'properties',
+        'summary',
+        'outcome-evidence',
+        'topic-assignment',
+        'ask-generation',
+        'ask-reply',
+        'unstructured-rules',
+      ].map((name) => [
+        name,
+        {
+          completion: name === 'grouping-split' ? 16384 : 8192,
+          context: 65536,
+        },
+      ]),
+    ),
+  };
+  let releaseTeam;
+  let releasePreparation;
+  const checkedRuntime = installedClaude(directory, directory, {
+    async version() {
+      return '2.1.328 (Claude Code)';
+    },
+    async account() {
+      return {
+        loggedIn: true,
+        apiProvider: 'firstParty',
+        subscriptionType: 'team',
+        authMethod: 'oauth',
+        email: 'invented@example.test',
+        orgId: 'invented-org',
+        orgName: 'Invented Team',
+      };
+    },
+    spawn() {
+      /* No executable or provider is started in this fixture. */
+    },
+    async sdk() {
+      return {
+        version: '0.3.346',
+        query({ prompt, options }) {
+          options.spawnClaudeCodeProcess({
+            command: options.pathToClaudeCodeExecutable,
+            args: [],
+          });
+          const model = 'claude-haiku-5-5';
+          return {
+            async accountInfo() {
+              return {
+                email: 'invented@example.test',
+                apiProvider: 'firstParty',
+                organization: 'Invented Team',
+              };
+            },
+            async supportedModels() {
+              return [{ value: model }];
+            },
+            async mcpServerStatus() {
+              return [];
+            },
+            async setModel(exact) {
+              if (exact !== model) throw new Error('Fixture model mismatch');
+            },
+            close() {},
+            async *[Symbol.asyncIterator]() {
+              const turn = await prompt[Symbol.asyncIterator]().next();
+              if (turn.done) throw new Error('Fixture missing handoff');
+              const session_id = 'synthetic-checked-session';
+              const reserved = reader.readCommitted((db) =>
+                db.get(sql`
+                SELECT id FROM ai_subscription_calls WHERE recipe = 'summary' AND status = 'possible'
+              `),
+              );
+              if (!reserved)
+                throw new Error('Handoff without a committed possible send');
+              teamCalls.push({
+                recipe: 'summary',
+                limit: +options.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS,
+              });
+              yield {
+                type: 'system',
+                subtype: 'init',
+                session_id,
+                model,
+                claude_code_version: '2.1.328',
+                apiKeySource: 'oauth',
+                tools: [],
+                mcp_servers: [],
+              };
+              for (let i = 0; i < 2; i++) {
+                yield {
+                  type: 'stream_event',
+                  session_id,
+                  event: { type: 'message_start', message: { model } },
+                };
+                yield {
+                  type: 'stream_event',
+                  session_id,
+                  event: {
+                    type: 'message_delta',
+                    delta: { stop_reason: 'end_turn' },
+                  },
+                };
+              }
+              yield {
+                type: 'result',
+                session_id,
+                subtype: 'success',
+                is_error: false,
+                stop_reason: 'end_turn',
+                result: '{"summary":"Synthetic Team summary."}',
+                usage: {
+                  input_tokens: 8,
+                  output_tokens: 12,
+                  cache_creation_input_tokens: 0,
+                  cache_read_input_tokens: 0,
+                },
+              };
+            },
+          };
+        },
+      };
+    },
+  });
+  const claude = team
+    ? {
+        handoff: new ClaudeHandoff(),
+        runtime:
+          team === 'installed'
+            ? checkedRuntime
+            : {
+                async inspect() {
+                  return teamReview;
+                },
+                async prepare() {
+                  teamRuntime.prepares++;
+                  const observation = structuredClone(teamReview);
+                  if (mode === 'prepare-barrier')
+                    await new Promise((done) => {
+                      releasePreparation = done;
+                    });
+                  if (mode === 'account-changed')
+                    observation.identity = 'different-fixture-seat';
+                  return {
+                    observation,
+                    model: teamReview.models[0],
+                    async countInput(input) {
+                      teamRuntime.inputCounts++;
+                      return Buffer.byteLength(input.prompt);
+                    },
+                    async submit(input) {
+                      teamCalls.push({
+                        recipe: input.recipe,
+                        limit: input.completionLimit,
+                      });
+                      if (
+                        input.recipe === 'grouping-split' &&
+                        mode === 'split-truncated'
+                      )
+                        return {
+                          kind: 'truncated',
+                          tokens: { output: input.completionLimit },
+                        };
+                      if (
+                        input.recipe === 'grouping-split' &&
+                        [
+                          'split-invalid',
+                          'split-malformed',
+                          'split-semantic',
+                        ].includes(mode)
+                      )
+                        return {
+                          kind: 'complete',
+                          text:
+                            mode === 'split-malformed'
+                              ? '{'
+                              : mode === 'split-semantic'
+                                ? '{"segments":[{"messageIds":["wrong-id"],"outcome":"Synthetic"}]}'
+                                : '{"segments":[]}',
+                          tokens: { output: 7 },
+                        };
+                      if (
+                        input.recipe === 'grouping-split' &&
+                        [
+                          'split-large',
+                          'split-multi',
+                          'split-progress-fail',
+                        ].includes(mode)
+                      ) {
+                        if (
+                          mode === 'split-progress-fail' &&
+                          teamCalls.filter(
+                            ({ recipe }) => recipe === 'grouping-split',
+                          ).length > 1
+                        )
+                          return {
+                            kind: 'truncated',
+                            tokens: { output: input.completionLimit },
+                          };
+                        if (input.completionLimit < 5000)
+                          return {
+                            kind: 'truncated',
+                            tokens: { output: input.completionLimit },
+                          };
+                        const ids = reviewedIds(input.prompt);
+                        const segments =
+                          mode === 'split-multi'
+                            ? [
+                                {
+                                  messageIds: ids.slice(0, 2),
+                                  outcome: 'First sample outcome',
+                                },
+                                {
+                                  messageIds: ids.slice(2),
+                                  outcome: 'Second sample outcome',
+                                  relation: 'unrelated',
+                                  supportingMessageIds: [],
+                                },
+                              ]
+                            : [
+                                {
+                                  messageIds: ids,
+                                  outcome: 'Synthetic partition',
+                                },
+                              ];
+                        return {
+                          kind: 'complete',
+                          text: JSON.stringify({ segments }),
+                          tokens: { output: 5000 },
+                        };
+                      }
+                      if (mode === 'barrier' || mode === 'drop-barrier') {
+                        const completion =
+                          mode === 'drop-barrier'
+                            ? { kind: 'ambiguous' }
+                            : undefined;
+                        await new Promise((done) => {
+                          releaseTeam = done;
+                        });
+                        if (completion) return completion;
+                      }
+                      if (
+                        ['quota', 'ambiguous', 'refused', 'truncated'].includes(
+                          mode,
+                        )
+                      )
+                        return { kind: mode };
+                      return {
+                        kind: 'complete',
+                        text: JSON.stringify({
+                          summary:
+                            mode === 'invalid' ? '' : 'Synthetic Team summary.',
+                        }),
+                        tokens: { output: 7 },
+                      };
+                    },
+                    close() {},
+                  };
+                },
+              },
+      }
+    : undefined;
+  const ai = new AiHttp(worker, secrets, reader, provider, undefined, claude);
   worker.attachBroker(
-    broker(worker, secrets, provider, (credential) =>
-      ai.credentialUnavailable(credential),
+    broker(
+      worker,
+      secrets,
+      provider,
+      (credential) => ai.credentialUnavailable(credential),
+      claude,
     ),
   );
   worker.startEmbeddings();
+  void ai.recoverSubscription(Buffer.from(bearer, 'base64url'));
   const settings = readSettings({});
   const app = buildApp({
     settings,
@@ -228,8 +540,21 @@ process.once('message', async (init) => {
         await worker.close();
         reader.close();
         process.disconnect();
+      } else if (command.op === 'conversation') {
+        process.send({
+          id: command.id,
+          result: await worker.conversationFixture(command.command),
+        });
+      } else if (command.op === 'conversation-read') {
+        process.send({
+          id: command.id,
+          result: (await worker.conversation(command.address, 'generated'))
+            .reply.body,
+        });
       } else if (command.op === 'state') {
         if (command.mode) mode = command.mode;
+        if (command.releaseTeam) releaseTeam?.();
+        if (command.releasePreparation) releasePreparation?.();
         if (command.failStage !== undefined) failStage = command.failStage;
         if (command.failPresenceFor !== undefined) {
           failPresenceSlot =
@@ -245,6 +570,9 @@ process.once('message', async (init) => {
         process.send({
           id: command.id,
           calls,
+          teamCalls,
+          teamRuntime,
+          preparing: !!releasePreparation,
           secretReads,
           presenceChecks,
           safe: !leaked && safe(logs) && !logs.includes(bearer),

@@ -12,6 +12,7 @@ import type {
   DispatchIdentity,
 } from './ai-jobs.js';
 import { StorageUnavailable } from './database-client.js';
+import type { ClaudeRuntime, ClaudeHandoff } from './claude-runtime.js';
 import type { ManagedSecrets } from './managed-secrets.js';
 
 export interface DispatchDatabase {
@@ -49,6 +50,7 @@ export function broker(
     id: string;
     version: number;
   }) => Promise<void>,
+  claude?: { runtime: ClaudeRuntime; handoff: ClaudeHandoff },
 ): CallPort {
   return async (request, signal) => {
     // Read and reserve using a credential generation, never a stored Keychain slot.
@@ -59,6 +61,20 @@ export function broker(
     if (inspected.status !== 'inspect') return inspected;
     const { revision, endpointVersion, credential, nativeSchema } =
       inspected.value;
+    if (revision.target.kind === 'subscription') {
+      const check = inspected.value.subscription;
+      return claude && check
+        ? claude.handoff.call(
+            database,
+            claude.runtime,
+            identity,
+            inference,
+            check,
+            revision,
+            signal,
+          )
+        : { status: 'blocked', reason: 'needs-setup:route:' + request.task };
+    }
     let key: string | null;
     try {
       key = credential ? await secrets.readAi(credential.secretRef) : null;

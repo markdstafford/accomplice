@@ -1145,7 +1145,9 @@ export class Queue {
     claim: Claim,
     guards: Parameters<JobContext['commitIfCurrent']>[0],
     write: Parameters<JobContext['commitIfCurrent']>[1],
+    dependency?: (db: ReadDatabase) => string | undefined,
   ): Publication {
+    let blocked: string | undefined;
     const publish = () =>
       this.database.transaction((tx): Publication => {
         const row = this.#owns(tx, claim, this.now());
@@ -1179,11 +1181,15 @@ export class Queue {
         }
 
         if (!this.#owns(tx, claim, this.now())) return 'rejected-lease';
+        blocked = dependency && this.database.read(dependency);
+        if (blocked) return 'blocked';
         assertSynchronousCallback(write);
         const result = write(tx, { stale });
         assertSynchronousResult(result);
         if (result !== undefined && !isContinuation(result))
           throw new TypeError('Invalid continuation');
+        blocked = dependency && this.database.read(dependency);
+        if (blocked) throw dependencyExpiredDuringPublication;
         const now = this.now();
         // Synchronous work must not cross the expiry deadline either.
         if (!this.#owns(tx, claim, now)) throw expiredDuringPublication;
@@ -1226,9 +1232,12 @@ export class Queue {
     try {
       outcome = publish();
     } catch (error) {
-      if (error !== expiredDuringPublication) throw error;
-      outcome = 'rejected-lease';
+      if (error === dependencyExpiredDuringPublication) outcome = 'blocked';
+      else if (error === expiredDuringPublication) outcome = 'rejected-lease';
+      else throw error;
     }
+    if (outcome === 'blocked')
+      this.finalize(claim, { kind: 'blocked', reason: blocked! }, false);
     if (outcome === 'rejected-access' || outcome === 'rejected-superseded') {
       const rejection = outcome;
       const recorded = this.database.transaction((tx) => {
@@ -1253,4 +1262,7 @@ export class Queue {
     return outcome;
   }
 }
+const dependencyExpiredDuringPublication = Symbol(
+  'Publication dependency changed',
+);
 const expiredDuringPublication = new Error('Lease expired during publication');

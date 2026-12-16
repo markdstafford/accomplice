@@ -93,7 +93,7 @@ export function TextField({
   type = 'text',
   ...input
 }: TextFieldProps & {
-  type?: 'text' | 'number' | 'date' | 'url';
+  type?: 'text' | 'number' | 'date' | 'datetime-local' | 'url';
   min?: number;
 }) {
   const a11y = useFieldDescription(id, help, error);

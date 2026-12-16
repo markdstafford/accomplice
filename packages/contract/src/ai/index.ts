@@ -138,11 +138,19 @@ const embeddingSettings = z.strictObject({
   unitRecipeId: name,
   topicRecipeId: name,
 });
+const subscriptionTarget = z.strictObject({
+  kind: z.literal('subscription'),
+  connectionId: z.literal('claude-team'),
+  bindingRevision: version,
+});
 const language = z.strictObject({
   name,
   model: name,
   kind: z.literal('language'),
-  target: remote.omit({ pinnedModelVersion: true }),
+  target: z.union([
+    remote.omit({ pinnedModelVersion: true }),
+    subscriptionTarget,
+  ]),
   settings: languageSettings,
 });
 const embedding = z.strictObject({
@@ -226,6 +234,20 @@ export const aiProfile = z.strictObject({
     modelVerified: z.boolean(),
   }),
 });
+export const aiExtendedRevision = z.union([
+  aiRevision,
+  z.strictObject({
+    ...revisionBase,
+    target: subscriptionTarget,
+    settings: languageSettings,
+  }),
+]);
+export const aiExtendedProfile = aiProfile.extend({
+  current: aiExtendedRevision,
+});
+export const aiExtendedHistory = aiHistory.extend({
+  items: z.array(aiExtendedRevision),
+});
 export const updateRouteBody = z.strictObject({
   profileId: id,
   expectedVersion: version,
@@ -263,6 +285,17 @@ export const aiUsageGroup = z.strictObject({
   reported: totals,
   estimated: totals,
   unknownCost: time,
+  team: z
+    .strictObject({
+      reservations: time,
+      submissions: time,
+      indeterminate: time,
+      continued: time,
+      unknownContinuation: time,
+      missingEstimate: time,
+      listPrice: totals,
+    })
+    .optional(),
   localZero: time,
 });
 export const aiEmbeddingConflict = z.strictObject({
@@ -355,3 +388,139 @@ export function projectAiEmbeddingsStatus(
 
 export type AiEmbeddingsStatus = z.infer<typeof aiEmbeddingsStatus>;
 export type AiTask = z.infer<typeof aiTask>;
+
+export const aiSubscriptionSelection = z.strictObject({
+  task: aiTask.exclude(['embedding']),
+  revisionId: id,
+  routeVersion: version,
+});
+const selections = z
+  .array(aiSubscriptionSelection)
+  .min(1)
+  .max(6)
+  .refine(
+    (items) => new Set(items.map((item) => item.task)).size === items.length,
+  );
+const source = z.enum(['workspace-admin', 'quota-settings']);
+const policy = z.strictObject({
+  permissionSource: z.enum(['workspace-admin', 'workspace-policy']),
+  permissionObservedAt: time,
+  observedAt: time,
+  source,
+  permission: z.boolean(),
+  allowance: z.enum(['available', 'unavailable', 'unknown']),
+  extraUsage: z.enum(['disabled', 'enabled', 'unknown']),
+  usesCredits: z.boolean().nullable(),
+});
+const expected = { expectedVersion: time };
+const scope = { binding: version, evidence: time, selections };
+const category = z.enum(['charged', 'unknown']);
+export const aiSubscriptionAction = z.discriminatedUnion('action', [
+  z.strictObject({ ...expected, action: z.literal('check') }),
+  z.strictObject({ ...expected, action: z.literal('select'), model: name }),
+  z.strictObject({
+    ...expected,
+    action: z.literal('attest'),
+    binding: version,
+    policy,
+  }),
+  z.strictObject({
+    ...expected,
+    ...scope,
+    action: z.literal('authorize'),
+    category,
+    expiresAt: time,
+  }),
+  z.strictObject({ ...expected, ...scope, action: z.literal('enable') }),
+  z.strictObject({
+    ...expected,
+    ...scope,
+    action: z.literal('resume'),
+    pauseGeneration: version,
+    acknowledgeHold: z.boolean().optional(),
+  }),
+  z.strictObject({
+    ...expected,
+    action: z.literal('record-quota-recovery'),
+    binding: version,
+    pauseGeneration: version,
+    source,
+    observedAt: time,
+    observation: z.enum(['reset', 'available']),
+    noBillingChange: z.literal(true),
+  }),
+  z.strictObject({ ...expected, action: z.literal('disable') }),
+  z.strictObject({ ...expected, action: z.literal('disconnect') }),
+]);
+export const aiSubscriptionState = z.strictObject({
+  version: time,
+  evidence: time,
+  status: z.enum([
+    'not-connected',
+    'dispatch-off',
+    'ready-to-enable',
+    'enabled',
+    'paused',
+  ]),
+  candidate: z
+    .strictObject({
+      label: name,
+      models: z.array(name),
+      code: name,
+      sdk: name,
+    })
+    .nullable(),
+  checkedAt: time.nullable(),
+  binding: z
+    .strictObject({
+      revision: version,
+      label: name,
+      model: name,
+      code: name,
+      sdk: name,
+    })
+    .nullable(),
+  billing: z.enum(['included', 'charged', 'unknown']),
+  policyStatus: z.enum([
+    'missing',
+    'mismatched',
+    'expired',
+    'denied',
+    'current',
+  ]),
+  policy: policy
+    .extend({ owner: z.literal('owner'), binding: version, expiresAt: time })
+    .nullable(),
+  authorized: z
+    .strictObject({ category, selections, expiresAt: time })
+    .nullable(),
+  enabled: z.array(aiSubscriptionSelection),
+  pause: z
+    .strictObject({
+      reason: z.enum([
+        'permission',
+        'runtime',
+        'quota',
+        'billing',
+        'pre-send',
+        'ambiguous',
+        'restart',
+      ]),
+      generation: version,
+      at: time,
+      independentReview: z.boolean(),
+    })
+    .nullable(),
+  routes: z.array(
+    aiSubscriptionSelection.extend({
+      profileName: name,
+      compatible: z.array(z.string()),
+      unavailable: z.array(z.string()),
+      reason: z
+        .enum(['binding', 'isolation', 'controls', 'settings'])
+        .nullable(),
+    }),
+  ),
+});
+export type AiSubscriptionAction = z.infer<typeof aiSubscriptionAction>;
+export type AiSubscriptionState = z.infer<typeof aiSubscriptionState>;

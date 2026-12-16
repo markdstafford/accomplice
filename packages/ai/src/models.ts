@@ -62,6 +62,11 @@ export function validateOperation(
     if (kind !== 'embedding') throw new ConfigError('invalid_config');
     return;
   }
+  if (target.kind === 'subscription') {
+    if (kind !== 'language' || 'dimension' in settings)
+      throw new ConfigError('invalid_config');
+    return;
+  }
   if (kind === 'embedding' && target.protocol === 'anthropic-messages')
     throw new ConfigError('invalid_config');
   // Reject options this adapter cannot express. Model-dependent fallback

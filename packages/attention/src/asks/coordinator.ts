@@ -1301,7 +1301,8 @@ export class Attention {
         }
       });
       this.options.onOutcome?.(publication);
-      if (publication === 'committed-current') return;
+      if (publication === 'committed-current' || publication === 'blocked')
+        return;
     }
     this.database.transaction((tx) => {
       const live = currentConversationBinding(tx.db);

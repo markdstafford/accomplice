@@ -1,5 +1,7 @@
 import {
   aiEmbeddingsProgress,
+  aiSubscriptionState,
+  type AiSubscriptionAction,
   projectAiEmbeddingsStatus,
 } from '@accomplice/contract';
 import { randomUUID } from 'node:crypto';
@@ -20,6 +22,8 @@ import {
   secretReceiptKey,
   type InFlightActions,
 } from './actions.js';
+import { safeSubscription } from './ai-subscription.js';
+import type { ClaudeRuntime, ClaudeHandoff } from './claude-runtime.js';
 import type { AiDatabase } from './database-protocol.js';
 import type { AiRead } from './ai-writer.js';
 import type { Input } from './http-contract.js';
@@ -61,6 +65,10 @@ export class AiHttp {
     private readonly reader: CommittedReader,
     private readonly fetchPort?: AiFetch,
     private readonly permit?: PublicationPermit,
+    private readonly claude?: {
+      runtime: ClaudeRuntime;
+      handoff: ClaudeHandoff;
+    },
   ) {}
 
   reconcile() {
@@ -112,7 +120,11 @@ export class AiHttp {
       try {
         return await this.permit.run(() => ({
           status: 200 as const,
-          body: this.reader.readCommitted((db) => readConfiguration(db, query)),
+          body: this.reader.readCommitted((db) =>
+            query.kind === 'subscription'
+              ? safeSubscription(db)
+              : readConfiguration(db, query),
+          ),
         }));
       } catch (error) {
         if (error instanceof ConfigError) return errorReply(error.code);
@@ -120,6 +132,54 @@ export class AiHttp {
       }
     }
     return this.db.aiRead(query);
+  }
+  async updateSubscription(
+    identity: ActionIdentity,
+    action: AiSubscriptionAction,
+  ) {
+    if (!this.db.aiSubscription) return errorReply('storage_unavailable');
+    const input = { identity, action };
+    const previous = await this.db.aiSubscription(input, 'prepare');
+    if (previous) return previous;
+    const checked =
+      action.action === 'check'
+        ? ((await this.claude?.runtime.inspect().catch(() => null)) ?? null)
+        : undefined;
+    const commit = async () => {
+      const reply = await this.db.aiSubscription!(
+        { ...input, ...(checked !== undefined && { checked }) },
+        'commit',
+      );
+      if (
+        reply?.status === 200 &&
+        (action.action === 'disable' ||
+          action.action === 'disconnect' ||
+          action.action === 'attest' ||
+          action.action === 'select' ||
+          action.action === 'authorize' ||
+          (action.action === 'check' &&
+            aiSubscriptionState.parse(reply.body).pause?.reason === 'runtime'))
+      )
+        this.claude?.handoff.cancel();
+      return reply ?? errorReply('storage_unavailable');
+    };
+    return this.claude ? this.claude.handoff.serialize(commit) : commit();
+  }
+  async recoverSubscription(access: Buffer) {
+    if (!this.claude || !this.db.aiSubscription) return;
+    const snapshot = await this.read({ kind: 'subscription' });
+    if (snapshot.status !== 200) return;
+    const state = aiSubscriptionState.parse(snapshot.body);
+    if (state.pause?.reason !== 'restart') return;
+    const action = { action: 'check', expectedVersion: state.version } as const;
+    const identity = actionIdentity(
+      randomUUID(),
+      'updateAiSubscription',
+      {},
+      action,
+      secretReceiptKey(access),
+    );
+    await this.updateSubscription(identity, action);
   }
   async mutate(
     action: ActionIdentity,
@@ -155,12 +215,24 @@ export class AiHttp {
           return checkProvider(check, key, this.fetchPort);
         }),
       );
-      return this.db.aiCommit({
-        request,
-        stamp: prepared.stamp,
-        slot,
-        results,
-      });
+      const finish = async () => {
+        const reply = await this.db.aiCommit({
+          request,
+          stamp: prepared.stamp,
+          slot,
+          results,
+        });
+        if (reply.status >= 200 && reply.status < 300) {
+          if (edit.kind === 'profile' && edit.expectedRevisionId)
+            this.claude?.handoff.cancel({ profileId: edit.id });
+          if (edit.kind === 'route')
+            this.claude?.handoff.cancel({ task: edit.task });
+        }
+        return reply;
+      };
+      return this.claude && (edit.kind === 'profile' || edit.kind === 'route')
+        ? this.claude.handoff.serialize(finish)
+        : finish();
     };
     return secret === undefined
       ? commit(null)
@@ -195,6 +267,35 @@ export function aiHandlers(
     );
   }
   return {
+    getAiSubscription: () => get().read({ kind: 'subscription' }),
+    updateAiSubscription(input: Input<'updateAiSubscription'>) {
+      const identity = actionIdentity(
+        input.identity,
+        'updateAiSubscription',
+        input.params,
+        input.body,
+        secretReceiptKey(access),
+      );
+      return actions.run(
+        identity,
+        () => get().updateSubscription(identity, input.body),
+        conflict,
+      );
+    },
+    listAiExtendedProfiles: () => get().read({ kind: 'subscription-profiles' }),
+    listAiExtendedProfileRevisions: ({
+      params,
+      query,
+    }: Input<'listAiExtendedProfileRevisions'>) =>
+      get().read({
+        kind: 'history',
+        id: params.id,
+        includeSubscription: true,
+        ...(query.beforeRevision && {
+          beforeRevision: Number(query.beforeRevision),
+        }),
+        ...(query.limit && { limit: Number(query.limit) }),
+      }),
     listAiCredentials: () => get().read({ kind: 'credentials' }),
     listAiEndpoints: () => get().read({ kind: 'endpoints' }),
     listAiProfiles: () => get().read({ kind: 'profiles' }),

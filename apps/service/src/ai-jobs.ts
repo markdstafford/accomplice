@@ -22,6 +22,14 @@ import {
   type Task,
   type Tokens,
   type Reason,
+  type Recipe,
+  type Binding,
+  type RuntimeCheck,
+  aiSubscriptionCalls,
+  rejectCallPlacement,
+  snapshot,
+  subscription,
+  subscriptionRecipes,
 } from '@accomplice/ai';
 import {
   continueWith,
@@ -30,18 +38,32 @@ import {
   type JobContext,
   type JobEvent,
   type Jobs,
+  modelInputWait,
 } from '@accomplice/jobs';
 import type {
   ApplicationDatabase,
   DatabaseTransaction,
   ReadDatabase,
 } from '@accomplice/store';
+import { eq } from 'drizzle-orm';
+import {
+  currentSubscription,
+  subscriptionInputWait,
+  possiblySent,
+  recordPreSendFailure,
+  teamSplitBudgetId,
+  teamSplitInputWait,
+  stopTeamSplitPlacement,
+  reserveSubscription,
+  settleSubscription,
+} from './ai-subscription.js';
 import { z } from 'zod';
 import { AiRuntime, callBasis, type Admission } from './ai-runtime.js';
 
 type Job = JobContext['job'];
 type AiGuards = DomainGuards & {
   dispatchBlock?(db: ReadDatabase): string | undefined;
+  onTeamSplitStopped?(tx: DatabaseTransaction): void;
 };
 export type Inference =
   | {
@@ -57,7 +79,8 @@ export type DispatchIdentity = {
   task: Task;
   revisionId: string;
   spaceId?: string;
-  basis?: BasisReference;
+  basis?: BasisReference & { input?: string };
+  recipe?: Recipe;
   probe?: { endpointId: string; generation: number };
 };
 export type CallRequest = DispatchIdentity & { inference: Inference };
@@ -67,11 +90,18 @@ export type CallInspection = {
   endpointVersion: number;
   nativeSchema: boolean | null;
   credential?: { id: string; version: number; secretRef: string };
+  subscription?: {
+    binding: Binding;
+    generation: number;
+    check: RuntimeCheck;
+    recipe: Recipe;
+  };
 };
 type Observed = {
   endpointVersion: number;
   credentialVersion: number | null;
   keyPresent: boolean;
+  subscription?: { binding: number; generation: number; check: RuntimeCheck };
 };
 export type BeginCall = { request: DispatchIdentity; observed: Observed };
 type Unusable =
@@ -83,8 +113,9 @@ type Unusable =
   | { status: 'stopped' };
 export type CallObservation =
   | Unusable
-  | { status: 'dispatch' }
+  | { status: 'dispatch'; subscriptionExpiresAt?: number | null }
   | { status: 'inspect'; value: CallInspection };
+type TeamHandoff = 'confirmed' | 'not-sent' | 'indeterminate';
 export type CallResult =
   | Unusable
   | {
@@ -93,12 +124,24 @@ export type CallResult =
       body: string | number[][] | null;
       tokens: Tokens;
       charge?: Charge;
+      continuation?: boolean;
+      listPriceEligible?: boolean;
       diagnostics?: OutputDiagnostics;
+      subscriptionGeneration?: number;
+      teamHandoff?: TeamHandoff;
     }
   | {
       status: 'failure';
       finishedAtMs: number;
       retryAfterMs?: number;
+      subscriptionGeneration?: number;
+      teamHandoff?: TeamHandoff;
+      subscriptionFailure?:
+        | 'quota'
+        | 'ambiguous'
+        | 'identity-or-billing'
+        | 'pre-send'
+        | 'withdrawn-before-send';
       diagnostics?: FailureDiagnostics;
       rejected?: {
         reason: Reason;
@@ -195,6 +238,40 @@ export class AiDispatchWriter {
       if (!current) return { status: 'recheck' };
       if (current.target.kind === 'withdrawn') return { status: 'withdrawn' };
       if (current.target.kind === 'local') return { status: 'stopped' };
+      const held = request.basis && subscriptionInputWait(db, request.basis);
+      if (held) return { status: 'blocked', reason: held };
+      if (current.target.kind === 'subscription') {
+        if (current.revision.id !== request.revisionId)
+          return { status: 'recheck' };
+        const stopped =
+          request.recipe === 'grouping-split' &&
+          request.basis &&
+          teamSplitInputWait(db, request.basis);
+        if (stopped) return { status: 'blocked', reason: stopped };
+        if (possiblySent(db, this.#requests))
+          return { status: 'blocked', reason: blockedRoute(request.task) };
+        const ready =
+          request.task !== 'embedding' &&
+          request.recipe &&
+          currentSubscription(
+            db,
+            request.task,
+            current.revision,
+            request.recipe,
+            Date.now(),
+          );
+        return ready
+          ? {
+              status: 'inspect',
+              value: {
+                revision: current.revision,
+                endpointVersion: 0,
+                nativeSchema: null,
+                subscription: ready,
+              },
+            }
+          : { status: 'blocked', reason: blockedRoute(request.task) };
+      }
       if (current.revision.id !== request.revisionId)
         return { status: 'recheck' };
       const reason =
@@ -251,6 +328,75 @@ export class AiDispatchWriter {
       if (revision.id !== request.revisionId) return { status: 'recheck' };
       if (target.kind === 'withdrawn') return { status: 'withdrawn' };
       if (target.kind === 'local') return { status: 'stopped' };
+      const basis = state.request.basis;
+      const held = basis && subscriptionInputWait(tx.db, basis);
+      if (held) return { status: 'blocked', reason: held };
+      if (target.kind === 'subscription') {
+        if (possiblySent(tx.db, this.#requests))
+          return { status: 'blocked', reason: blockedRoute(request.task) };
+        const task = request.task;
+        const recipe = state.request.recipe;
+        const seen = observed.subscription;
+        if (
+          task === 'embedding' ||
+          !recipe ||
+          !seen ||
+          !basis?.input ||
+          state.request.inference.kind !== 'language'
+        )
+          return { status: 'blocked', reason: blockedRoute(task) };
+        const ready = currentSubscription(
+          tx.db,
+          task,
+          revision,
+          recipe,
+          Date.now(),
+        );
+        if (
+          !ready ||
+          ready.generation !== seen.generation ||
+          ready.binding.revision !== seen.binding ||
+          JSON.stringify(ready.check) !== JSON.stringify(seen.check)
+        )
+          return { status: 'blocked', reason: blockedRoute(task) };
+        const row = snapshot(tx.db).routes.find(
+          (route) => route.task === task,
+        )!;
+        const budgetId =
+          recipe === 'grouping-split'
+            ? teamSplitBudgetId(basis.input)
+            : basis.id;
+        const wait = reserveSubscription(
+          tx,
+          {
+            id: request.id,
+            recipe,
+            basis: budgetId,
+            input: basis.input,
+            binding: ready.binding.revision,
+            generation: ready.generation,
+            status: 'possible',
+          },
+          { id: budgetId, logicalKey: basis.logicalKey },
+          request.job.key,
+          { task, revisionId: revision.id, routeVersion: row.version },
+        );
+        if (wait) return { status: 'blocked', reason: wait };
+        const now = Date.now();
+        pinExecution(tx.db, request.job, task, revision.id, now);
+        startCall(
+          tx.db,
+          {
+            id: request.id,
+            jobId: request.job.id,
+            attemptId: request.job.attemptId,
+            task,
+            revision,
+          },
+          now,
+        );
+        return { status: 'dispatch', subscriptionExpiresAt: ready.expiresAt };
+      }
       if (
         target.endpoint.version !== observed.endpointVersion ||
         (target.credential?.version ?? null) !== observed.credentialVersion
@@ -471,6 +617,7 @@ export class AiJobs {
     payload: unknown,
     validate: (value: T) => boolean = () => true,
     outputLimit?: number,
+    recipe: Recipe = subscriptionRecipes[task][0]!,
   ) {
     const jsonSchema = z.toJSONSchema(schema, { target: 'draft-7' });
     delete jsonSchema.$schema;
@@ -496,6 +643,8 @@ export class AiJobs {
       guards,
       payload,
       1,
+      undefined,
+      recipe,
     );
   }
   embed(
@@ -525,6 +674,7 @@ export class AiJobs {
     payload: unknown,
     repairs: number,
     embeddingTarget?: { spaceId: string; revisionId: string },
+    recipe?: Recipe,
   ) {
     const spaceId = embeddingTarget?.spaceId;
     const blockedReason = spaceId ? blockedSpace(spaceId) : blockedRoute(task);
@@ -552,8 +702,25 @@ export class AiJobs {
       const revision = resolved.revision;
       if (embeddingTarget && revision.id !== embeddingTarget.revisionId)
         return this.#refreshSelection(ctx, guards, payload);
-      if (revision.target.kind !== 'remote')
+      if (revision.target.kind === 'local')
         return { kind: 'blocked', reason: blockedReason } as const;
+      const team = revision.target.kind === 'subscription';
+      const teamSplit = team && recipe === 'grouping-split';
+      if (team && (task === 'embedding' || !recipe || !ctx.protectPublication))
+        return { kind: 'blocked', reason: blockedReason } as const;
+      if (
+        team &&
+        resolved.pinned &&
+        ctx.read((db) => {
+          const state = snapshot(db);
+          const route = state.routes.find((r) => r.task === task);
+          return (
+            state.profiles.find((p) => p.id === route?.profileId)
+              ?.currentRevisionId !== revision.id
+          );
+        })
+      )
+        return this.#refreshSelection(ctx, guards, payload);
       const basis = callBasis(
         ctx.job,
         task,
@@ -561,8 +728,11 @@ export class AiJobs {
         inference,
         spaceId,
         guards.inputFingerprint,
+        recipe === 'grouping-split' ? guards.inputFingerprint : undefined,
       );
       const runtimeBlock = ctx.read((db) => {
+        const held = subscriptionInputWait(db, basis);
+        if (held) return held;
         const target = dispatchTarget(db, revision);
         if (target.kind === 'remote')
           return this.dispatch.runtime.block(db, target, basis, {
@@ -572,7 +742,11 @@ export class AiJobs {
       });
       if (runtimeBlock)
         return { kind: 'blocked', reason: runtimeBlock } as const;
-      const destination = this.#destination(revision.target.endpointId);
+      const destination = this.#destination(
+        revision.target.kind === 'remote'
+          ? revision.target.endpointId
+          : 'subscription:claude-team',
+      );
       const response = await ctx.call(destination, async (signal) => {
         let parsed: { value: T } | undefined;
         let invalidReason: InvalidOutputReason | undefined;
@@ -583,6 +757,7 @@ export class AiJobs {
           task,
           revisionId: revision.id,
           basis,
+          ...(recipe && { recipe }),
           ...(spaceId && { spaceId }),
           inference:
             inference.kind === 'language' && invalid > 0
@@ -620,6 +795,97 @@ export class AiJobs {
                 task,
                 revision,
               };
+              const accepted = !!parsed;
+              if (team) {
+                const reserved = tx.db
+                  .select()
+                  .from(aiSubscriptionCalls)
+                  .where(eq(aiSubscriptionCalls.id, request.id))
+                  .get();
+                if (
+                  !reserved &&
+                  !(
+                    result.status === 'failure' &&
+                    ['pre-send', 'withdrawn-before-send'].includes(
+                      result.subscriptionFailure ?? '',
+                    )
+                  )
+                )
+                  throw new Error('Subscription response without admission');
+                if (
+                  !reserved &&
+                  result.status === 'failure' &&
+                  result.subscriptionGeneration !== undefined &&
+                  result.subscriptionFailure === 'pre-send'
+                )
+                  recordPreSendFailure(
+                    tx,
+                    result.subscriptionGeneration,
+                    Date.now(),
+                  );
+                const current =
+                  result.status === 'response' &&
+                  reserved?.status === 'possible' &&
+                  subscription(tx.db).generation === reserved.generation &&
+                  task !== 'embedding' &&
+                  recipe &&
+                  currentSubscription(
+                    tx.db,
+                    task,
+                    revision,
+                    recipe,
+                    Date.now(),
+                  ) &&
+                  !signal.aborted &&
+                  this.jobs.ownsAttempt(tx, request.job) &&
+                  this.database.read(
+                    (db) =>
+                      guards.accessIntact(db) &&
+                      guards.notSuperseded(db) &&
+                      guards.inputsUnchanged(db),
+                  );
+                if (reserved)
+                  settleSubscription(
+                    tx,
+                    request.id,
+                    Date.now(),
+                    result.status === 'response'
+                      ? 'settled'
+                      : (result.subscriptionFailure ?? 'ambiguous'),
+                    current &&
+                      invalidReason &&
+                      (teamSplit ||
+                        !['empty', 'schema-mismatch'].includes(invalidReason))
+                      ? invalidReason
+                      : undefined,
+                    {
+                      handoff:
+                        result.teamHandoff ??
+                        (result.status === 'response'
+                          ? 'confirmed'
+                          : result.subscriptionFailure ===
+                                'withdrawn-before-send' ||
+                              result.subscriptionFailure === 'pre-send'
+                            ? 'not-sent'
+                            : 'indeterminate'),
+                      continuation:
+                        result.status === 'response'
+                          ? (result.continuation ?? null)
+                          : null,
+                    },
+                  );
+                if (!current) {
+                  parsed = undefined;
+                  settledReason = blockedReason;
+                } else if (
+                  invalidReason &&
+                  (teamSplit ||
+                    !['empty', 'schema-mismatch'].includes(invalidReason))
+                ) {
+                  if (teamSplit) guards.onTeamSplitStopped?.(tx);
+                  settledReason = modelInputWait(basis.logicalKey);
+                }
+              }
               const settled =
                 admission &&
                 this.dispatch.runtime.settle(
@@ -639,7 +905,8 @@ export class AiJobs {
                       signal.aborted || !this.jobs.ownsAttempt(tx, request.job),
                   },
                 );
-              settledReason = settled?.reason;
+              // Team settlement can park without a remote admission.
+              settledReason ??= settled?.reason;
               this.#logOutcome(
                 tx,
                 request,
@@ -649,7 +916,7 @@ export class AiJobs {
                     ? 'input-stopped'
                     : result.status === 'failure'
                       ? 'failed'
-                      : parsed
+                      : accepted
                         ? 'success'
                         : 'invalid-output',
                 settled?.failure ??
@@ -663,25 +930,33 @@ export class AiJobs {
                   tx.db,
                   call,
                   result.finishedAtMs,
-                  parsed ? 'success' : 'invalid-output',
+                  accepted ? 'success' : 'invalid-output',
                   result.tokens,
                   result.charge,
                   {
                     ...result.diagnostics,
                     invalidOutputReason: invalidReason ?? null,
                   },
+                  result.listPriceEligible === true,
                 );
               } else {
                 finishCall(
                   tx.db,
                   call,
                   result.finishedAtMs,
-                  'failed',
+                  result.subscriptionFailure === 'ambiguous' ||
+                    result.subscriptionFailure === 'identity-or-billing'
+                    ? 'indeterminate'
+                    : 'failed',
                   undefined,
                   undefined,
                   {
                     ...result.diagnostics,
                     ...settled?.failure,
+                    ...(result.subscriptionFailure && {
+                      providerErrorCode:
+                        'claude-team-' + result.subscriptionFailure,
+                    }),
                     ...(settled?.repeat && {
                       failureDetail: 'repeat-after-healthy-probe',
                     }),
@@ -721,7 +996,12 @@ export class AiJobs {
           throw new Error('AI inference failed');
         }
         if (result.status !== 'response') return result;
-        return { status: 'checked' as const, parsed };
+        return {
+          status: 'checked' as const,
+          parsed,
+          generation: result.subscriptionGeneration,
+          callId: request.id,
+        };
       });
       if (response.status === 'recheck') {
         rechecks++;
@@ -809,12 +1089,41 @@ export class AiJobs {
           continue;
         }
       }
-      if (response.parsed)
+      if (response.parsed) {
+        if (
+          team &&
+          task !== 'embedding' &&
+          recipe &&
+          response.generation !== undefined
+        ) {
+          const generation = response.generation;
+          ctx.protectPublication?.((db) => {
+            const current = currentSubscription(
+              db,
+              task,
+              revision,
+              recipe,
+              Date.now(),
+            );
+            return current?.generation === generation
+              ? undefined
+              : blockedReason;
+          });
+        } else if (team)
+          return { kind: 'blocked', reason: blockedReason } as const;
         return {
           kind: 'result',
           value: response.parsed.value,
+          ...(teamSplit && {
+            rejectPlacement(tx: DatabaseTransaction) {
+              rejectCallPlacement(tx.db, response.callId);
+              stopTeamSplitPlacement(tx, basis.input);
+              guards.onTeamSplitStopped?.(tx);
+            },
+          }),
           provenance: provenance(task, revision),
         } as const;
+      }
       if (invalid++ >= repairs) throw new Error('AI output validation failed');
     }
     // Every recheck saw a changed capture; let a fresh execution reselect

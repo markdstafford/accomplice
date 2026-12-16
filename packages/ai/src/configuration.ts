@@ -36,6 +36,15 @@ import {
 import { blockedRoute, deriveReadiness, localValidators } from './readiness.js';
 import { validateOperation } from './models.js';
 import { tasks, languageOutputNeeds, type Task } from './tasks.js';
+import {
+  compatible,
+  enabled,
+  hasSelection,
+  matchesBinding,
+  sameRuntime,
+  subscription,
+  subscriptionRecipes,
+} from './subscription.js';
 import { isPendingModel } from './defaults.js';
 
 export type AiReader = Pick<BetterSQLite3Database, 'select'>;
@@ -127,6 +136,7 @@ export function snapshot(db: AiReader) {
       .map(({ check }) => check),
     routes: db.select().from(aiRoutes).orderBy(aiRoutes.task).all(),
     spaces: activeSpaces(db),
+    team: subscription(db),
   };
 }
 type Snapshot = ReturnType<typeof snapshot>;
@@ -161,11 +171,22 @@ const replace = <T extends { id: string }>(rows: T[], row: T) => [
 function routeFor(state: Snapshot, task: Task) {
   const row = required(state.routes.find((row) => row.task === task));
   const revision = required(requiredRevision(state, row.profileId));
-  return {
-    ...row,
-    revisionId: revision.id,
-    ...profileReadiness(state, revision),
-  };
+  const readiness =
+    revision.target.kind === 'subscription'
+      ? task !== 'embedding' &&
+        find(state.profiles, row.profileId)?.kind === 'language' &&
+        enabled(
+          state.team,
+          { task, revisionId: revision.id, routeVersion: row.version },
+          Date.now(),
+        ) &&
+        subscriptionRecipes[task].some((recipe) =>
+          compatible(state.team, task, revision, recipe),
+        )
+        ? { status: 'ready' as const, reason: null }
+        : { status: 'needs-setup' as const, reason: 'unchecked' as const }
+      : profileReadiness(state, revision);
+  return { ...row, revisionId: revision.id, ...readiness };
 }
 function requiredRevision(state: Snapshot, profileId: string) {
   const profile = required(find(state.profiles, profileId));
@@ -180,6 +201,21 @@ function profileReadiness(state: Snapshot, revision: Revision) {
     !supportsEmbeddingSettings(revision.settings)
   )
     return { status: 'invalid', reason: 'invalid-settings' } as const;
+  if (revision.target.kind === 'subscription') {
+    if (
+      Object.entries(subscriptionRecipes).some(([task, recipes]) =>
+        recipes.some((recipe) =>
+          compatible(
+            state.team,
+            task as Exclude<Task, 'embedding'>,
+            revision,
+            recipe,
+          ),
+        ),
+      )
+    )
+      return { status: 'ready', reason: null } as const;
+  }
   const endpoint = find(state.endpoints, revision.endpointId ?? '');
   return deriveReadiness(
     revision.target,
@@ -248,14 +284,18 @@ export function safeRevision(row: Revision) {
 function safeProfile(state: Snapshot, row: Profile) {
   const revision = requiredRevision(state, row.id);
   const rowCheck = state.checks.find((c) => c.revisionId === revision.id);
+  const team = revision.target.kind === 'subscription' ? state.team : undefined;
   return {
     id: row.id,
     kind: row.kind,
     current: safeRevision(revision),
     check: {
       ...profileReadiness(state, revision),
-      checkedAt: rowCheck?.checkedAt ?? null,
-      modelVerified: rowCheck?.modelVerified ?? false,
+      checkedAt: rowCheck?.checkedAt ?? team?.check?.at ?? null,
+      modelVerified: team?.binding
+        ? matchesBinding(team, revision) &&
+          sameRuntime(team.binding, team.check?.value)
+        : (rowCheck?.modelVerified ?? false),
     },
   };
 }
@@ -297,7 +337,14 @@ export type Read =
         | 'readiness'
         | 'spaces';
     }
-  | { kind: 'history'; id: string; beforeRevision?: number; limit?: number };
+  | { kind: 'subscription-profiles' }
+  | {
+      kind: 'history';
+      includeSubscription?: boolean;
+      id: string;
+      beforeRevision?: number;
+      limit?: number;
+    };
 export function readConfiguration(db: AiReader, read: Read): unknown {
   if (read.kind === 'spaces') {
     return {
@@ -326,6 +373,15 @@ export function readConfiguration(db: AiReader, read: Read): unknown {
         })),
       };
     case 'profiles':
+      return {
+        items: state.profiles
+          .filter(
+            (row) =>
+              requiredRevision(state, row.id).target.kind !== 'subscription',
+          )
+          .map((row) => safeProfile(state, row)),
+      };
+    case 'subscription-profiles':
       return { items: state.profiles.map((row) => safeProfile(state, row)) };
     case 'routes':
       return {
@@ -384,7 +440,12 @@ export function readConfiguration(db: AiReader, read: Read): unknown {
         }),
       };
     case 'history': {
-      required(find(state.profiles, read.id));
+      const profile = required(find(state.profiles, read.id));
+      if (
+        !read.includeSubscription &&
+        requiredRevision(state, profile.id).target.kind === 'subscription'
+      )
+        throw new ConfigError('not_found');
       const limit = read.limit ?? 25;
       const revisions = db
         .select()
@@ -392,6 +453,9 @@ export function readConfiguration(db: AiReader, read: Read): unknown {
         .where(
           and(
             eq(aiProfileRevisions.profileId, read.id),
+            read.includeSubscription
+              ? undefined
+              : sql`json_extract(${aiProfileRevisions.target}, '$.kind') <> 'subscription'`,
             read.beforeRevision === undefined
               ? undefined
               : lt(aiProfileRevisions.revisionNumber, read.beforeRevision),
@@ -420,7 +484,9 @@ export function modelConfigured(
 ) {
   const route = db
     .select({
-      model: aiProfileRevisions.model,
+      revision: aiProfileRevisions,
+      routeVersion: aiRoutes.version,
+      kind: aiProfiles.kind,
       loopback: aiEndpoints.allowInsecureLoopback,
       keyPresent: aiCredentials.keyPresent,
       credentialStatus: aiCredentials.status,
@@ -431,13 +497,27 @@ export function modelConfigured(
       aiProfileRevisions,
       eq(aiProfiles.currentRevisionId, aiProfileRevisions.id),
     )
-    .innerJoin(aiEndpoints, eq(aiProfileRevisions.endpointId, aiEndpoints.id))
+    .leftJoin(aiEndpoints, eq(aiProfileRevisions.endpointId, aiEndpoints.id))
     .leftJoin(aiCredentials, eq(aiEndpoints.credentialId, aiCredentials.id))
     .where(eq(aiRoutes.task, task))
     .get();
+  if (route?.revision.target.kind === 'subscription') {
+    const team = subscription(db);
+    const revision = route.revision;
+    return (
+      route.kind === 'language' &&
+      !!team.grant &&
+      matchesBinding(team, revision) &&
+      hasSelection(team.grant.selections, {
+        task,
+        revisionId: revision.id,
+        routeVersion: route.routeVersion,
+      })
+    );
+  }
   return (
     !!route &&
-    !isPendingModel(route.model) &&
+    !isPendingModel(route.revision.model) &&
     (route.loopback ||
       route.keyPresent === true ||
       route.credentialStatus === 'invalid')
@@ -481,6 +561,14 @@ function revise(
 }
 function targetFor(state: Snapshot, value: ProfileInput): Target {
   if (value.target.kind === 'local') return value.target;
+  if (value.target.kind === 'subscription') {
+    if (
+      state.team.binding?.revision !== value.target.bindingRevision ||
+      state.team.binding.model !== value.model
+    )
+      throw new ConfigError('ai_edit_conflict');
+    return value.target;
+  }
   const endpoint = find(state.endpoints, value.target.endpointId);
   if (!endpoint) throw new ConfigError('invalid_config');
   return { ...value.target, ...normalizeEndpoint(endpoint) };
@@ -644,6 +732,8 @@ export function planEdit(db: AiReader, raw: Edit, nonce: string, now: number) {
       );
       let revision = requiredRevision(state, profile.id);
       if (raw.task === 'embedding') {
+        if (revision.target.kind === 'subscription')
+          throw new ConfigError('invalid_config');
         const existing = spaceMembership(db, revision.id);
         if (
           existing?.status === 'discarded' ||
@@ -679,6 +769,10 @@ export function planEdit(db: AiReader, raw: Edit, nonce: string, now: number) {
   // probe to a local target. Only edits selecting a space depend on the registry.
   const stamp = JSON.stringify({
     ...current,
+    team:
+      edit.kind === 'profile' && edit.value.target.kind === 'subscription'
+        ? current.team.version
+        : undefined,
     checks: current.checks.filter(
       (check) => !localRevisions.has(check.revisionId),
     ),

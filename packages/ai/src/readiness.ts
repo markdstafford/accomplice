@@ -26,6 +26,8 @@ export function deriveReadiness(
   credential?: Credential,
   validatorVersion = localValidators['node-llama-cpp'].version,
 ): Readiness {
+  if (target.kind === 'subscription')
+    return { status: 'needs-setup', reason: 'unchecked' };
   if (target.kind === 'remote') {
     if (!target.allowInsecureLoopback && !credential?.keyPresent)
       return credential?.status === 'invalid'

@@ -148,7 +148,7 @@ export const aiProfileRevisions = sqliteTable(
     check('ai_revision_settings_json', validJson(t.settings)),
     check(
       'ai_revision_target_ref',
-      sql`(json_extract(${t.target}, '$.kind') = 'local' AND ${t.endpointId} IS NULL) OR
+      sql`(json_extract(${t.target}, '$.kind') IN ('local', 'subscription') AND ${t.endpointId} IS NULL) OR
     (json_extract(${t.target}, '$.kind') = 'remote' AND ${t.endpointId} IS NOT NULL AND ${t.endpointId} = json_extract(${t.target}, '$.endpointId'))`,
     ),
   ],

@@ -1,3 +1,4 @@
+import { teamSplitPending } from './ai-subscription.js';
 import { attachConversationViews } from './view-writer.js';
 import { readLogHead } from '@accomplice/store';
 import { viewOwner, viewSettled } from '@accomplice/views';
@@ -357,15 +358,27 @@ async function start({
         participants.visibleAuthor(snapshot, author, viewer),
       Date.now,
       {
-        judge: async (ctx, input, schema, guards, payload, validate) => {
+        teamSplitPending,
+        judge: async (
+          ctx,
+          input,
+          schema,
+          guards,
+          payload,
+          validate,
+          recipe,
+          onTeamSplitStopped,
+        ) => {
           const result = await calls.generateStructured(
             ctx,
             'grouping-judge',
             input,
             schema,
-            guards,
+            { ...guards, ...(onTeamSplitStopped && { onTeamSplitStopped }) },
             payload,
             validate,
+            undefined,
+            recipe,
           );
           return result.kind !== 'result'
             ? result
@@ -374,9 +387,11 @@ async function start({
                 provenance: {
                   ...result.provenance,
                   provider:
-                    'protocol' in result.provenance
-                      ? result.provenance.protocol
-                      : result.provenance.runtime,
+                    'provider' in result.provenance
+                      ? result.provenance.provider
+                      : ('protocol' in result.provenance
+                          ? result.provenance.protocol
+                          : result.provenance.runtime)!,
                 },
               };
         },
@@ -416,15 +431,19 @@ async function start({
           );
           if (result.kind !== 'result') return result;
           const route = result.provenance;
-          if (!('protocol' in route) || !route.protocol)
-            throw new Error(
-              'Conversation generation requires a remote provider',
-            );
+          const provider =
+            'provider' in route
+              ? route.provider
+              : 'protocol' in route
+                ? route.protocol
+                : undefined;
+          if (!provider)
+            throw new Error('Language provider provenance required');
           return {
             ...result,
             provenance: {
               task,
-              provider: route.protocol,
+              provider,
               model: route.model,
               profileId: route.profileId,
               profileRevision: route.revisionNumber,
@@ -490,13 +509,18 @@ async function start({
         );
         if (result.kind !== 'result') return result;
         const route = result.provenance;
-        if (!('protocol' in route) || !route.protocol)
-          throw new Error('Outcome evidence requires a remote provider');
+        const provider =
+          'provider' in route
+            ? route.provider
+            : 'protocol' in route
+              ? route.protocol
+              : undefined;
+        if (!provider) throw new Error('Language provider provenance required');
         return {
           ...result,
           provenance: {
             task: outcomeEvidenceTask,
-            provider: route.protocol,
+            provider,
             model: route.model,
             profileId: route.profileId,
             profileRevision: route.revisionNumber,
@@ -533,16 +557,28 @@ async function start({
           payload,
           validate,
           asksTiming.outputTokens,
+          job.job.key.startsWith('attention.asks.check:')
+            ? 'ask-reply'
+            : 'ask-generation',
         );
         if (result.kind !== 'result') return result;
         const route = result.provenance;
-        if (!('protocol' in route) || !route.protocol)
-          throw new Error('Ask generation requires a remote provider');
+        const provider =
+          'provider' in route
+            ? route.provider
+            : 'protocol' in route
+              ? route.protocol
+              : undefined;
+        if (!provider) throw new Error('Language provider provenance required');
         return {
           ...result,
           provenance: {
-            task: asksRecipe.task,
-            provider: route.protocol,
+            task:
+              provider === 'claude-team' &&
+              job.job.key.startsWith('attention.asks.check:')
+                ? 'asks-reply-check'
+                : asksRecipe.task,
+            provider,
             model: route.model,
             profileId: route.profileId,
             profileRevision: route.revisionNumber,
@@ -575,13 +611,18 @@ async function start({
         );
         if (result.kind !== 'result') return result;
         const route = result.provenance;
-        if (!('protocol' in route) || !route.protocol)
-          throw new Error('Topic assignment requires a remote provider');
+        const provider =
+          'provider' in route
+            ? route.provider
+            : 'protocol' in route
+              ? route.protocol
+              : undefined;
+        if (!provider) throw new Error('Language provider provenance required');
         return {
           ...result,
           provenance: {
             task: 'topic-assignment',
-            provider: route.protocol,
+            provider,
             model: route.model,
             profileId: route.profileId,
             profileRevision: route.revisionNumber,
@@ -683,15 +724,22 @@ async function start({
             payload,
             validate,
             judgmentTiming.outputTokens,
+            'unstructured-rules',
           );
           if (result.kind !== 'result') return result;
           const route = result.provenance;
-          if (!('protocol' in route) || !route.protocol)
-            throw new Error('Attention rules require a remote provider');
+          const provider =
+            'provider' in route
+              ? route.provider
+              : 'protocol' in route
+                ? route.protocol
+                : undefined;
+          if (!provider)
+            throw new Error('Language provider provenance required');
           return {
             ...result,
             provenance: {
-              provider: route.protocol,
+              provider,
               profileId: route.profileId,
               profileRevision: route.revisionNumber,
               model: route.model,
@@ -1489,6 +1537,12 @@ async function start({
             break;
           case 'ai_begin':
             value = dispatch.begin(operation.request);
+            break;
+          case 'ai_subscription':
+            value =
+              operation.phase === 'prepare'
+                ? ai.subscription.prepare(operation.input)
+                : ai.subscription.commit(operation.input);
             break;
           case 'ai_read':
             value = ai.read(operation.read);

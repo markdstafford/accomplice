@@ -1,6 +1,7 @@
-import { and, count, eq, gte, lt, sum } from 'drizzle-orm';
+import { and, count, eq, gte, lt, sql, sum } from 'drizzle-orm';
 import type { AiReader, AiWriter, Revision } from './configuration.js';
 import { aiProfileRevisions, aiUsage } from './schema.js';
+import { aiSubscriptionCalls } from './schema/subscription.js';
 import { cost, emptyTokens, type Charge, type Tokens } from './rates.js';
 import type { Task } from './tasks.js';
 import type { FailureDiagnostics, OutputDiagnostics } from './outcomes.js';
@@ -37,12 +38,13 @@ export function finishCall(
   db: AiWriter,
   call: UsageCall,
   finishedAtMs: number,
-  outcome: 'success' | 'invalid-output' | 'failed',
+  outcome: 'success' | 'invalid-output' | 'failed' | 'indeterminate',
   tokens: Tokens = emptyTokens,
   reported?: Charge,
   diagnostics?: Partial<FailureDiagnostics & OutputDiagnostics> & {
     failureDetail?: 'repeat-after-healthy-probe';
   },
+  teamListPriceEligible = false,
 ) {
   db.update(aiUsage)
     .set({
@@ -50,9 +52,22 @@ export function finishCall(
       outcome,
       ...diagnostics,
       ...tokens,
-      ...cost(call.revision.target, call.revision.model, tokens, reported),
+      ...cost(
+        call.revision.target,
+        call.revision.model,
+        tokens,
+        reported,
+        teamListPriceEligible,
+      ),
     })
     .where(and(eq(aiUsage.id, call.id), eq(aiUsage.outcome, 'started')))
+    .run();
+}
+/** Called only from the producer's guarded placement transaction. */
+export function rejectCallPlacement(db: AiWriter, id: string) {
+  db.update(aiUsage)
+    .set({ outcome: 'invalid-output', invalidOutputReason: 'schema-mismatch' })
+    .where(and(eq(aiUsage.id, id), eq(aiUsage.outcome, 'success')))
     .run();
 }
 const tokenKeys = ['input', 'output', 'cacheRead', 'cacheWrite'] as const;
@@ -69,11 +84,27 @@ function group(id: string) {
   };
 }
 export function readUsage(db: AiReader, { from, to, groupBy }: UsageQuery) {
+  const team = sql<number>`(${aiSubscriptionCalls.id} IS NOT NULL)`;
+  const teamBuckets = new Map<
+    string,
+    {
+      reservations: number;
+      submissions: number;
+      indeterminate: number;
+      continued: number;
+      unknownContinuation: number;
+      missingEstimate: number;
+      listPrice: Map<string, number>;
+    }
+  >();
   const groups = new Map<string, ReturnType<typeof group>>();
   const dimension = groupBy === 'task' ? aiUsage.task : aiUsage.revisionId;
   const rows = db
     .select({
       id: dimension,
+      team,
+      handoff: aiSubscriptionCalls.handoff,
+      continuation: aiSubscriptionCalls.continuation,
       costKind: aiUsage.costKind,
       currency: aiUsage.currency,
       calls: count(),
@@ -89,13 +120,21 @@ export function readUsage(db: AiReader, { from, to, groupBy }: UsageQuery) {
       cacheWriteCount: count(aiUsage.cacheWrite),
     })
     .from(aiUsage)
+    .leftJoin(aiSubscriptionCalls, eq(aiUsage.id, aiSubscriptionCalls.id))
     .where(
       and(
         gte(aiUsage.startedAtMs, Date.parse(from)),
         lt(aiUsage.startedAtMs, Date.parse(to)),
       ),
     )
-    .groupBy(dimension, aiUsage.costKind, aiUsage.currency)
+    .groupBy(
+      dimension,
+      aiUsage.costKind,
+      aiUsage.currency,
+      team,
+      aiSubscriptionCalls.handoff,
+      aiSubscriptionCalls.continuation,
+    )
     .all();
   for (const row of rows) {
     const bucket = groups.get(row.id) ?? group(row.id);
@@ -105,7 +144,36 @@ export function readUsage(db: AiReader, { from, to, groupBy }: UsageQuery) {
       bucket.tokens[token] += Number(row[token] ?? 0);
       bucket.missing[token] += row.calls - row[`${token}Count`];
     }
-    if (row.costKind === 'local-zero') bucket.localZero += row.calls;
+    if (row.team) {
+      const stats = teamBuckets.get(row.id) ?? {
+        reservations: 0,
+        submissions: 0,
+        indeterminate: 0,
+        continued: 0,
+        unknownContinuation: 0,
+        missingEstimate: 0,
+        listPrice: new Map(),
+      };
+      teamBuckets.set(row.id, stats);
+      stats.reservations += row.calls;
+      bucket.unknownCost += row.calls;
+      if (row.handoff === 'confirmed') stats.submissions += row.calls;
+      else if (row.handoff !== 'not-sent') stats.indeterminate += row.calls;
+      if (row.continuation === true) stats.continued += row.calls;
+      else if (row.continuation === null && row.handoff !== 'not-sent')
+        stats.unknownContinuation += row.calls;
+      if (
+        row.costKind === 'estimate' &&
+        row.currency !== null &&
+        row.amount !== null
+      ) {
+        stats.listPrice.set(
+          row.currency,
+          (stats.listPrice.get(row.currency) ?? 0) + Number(row.amount),
+        );
+        stats.missingEstimate += row.calls - row.priced;
+      } else stats.missingEstimate += row.calls;
+    } else if (row.costKind === 'local-zero') bucket.localZero += row.calls;
     else if (row.costKind === 'unknown' || row.currency === null)
       bucket.unknownCost += row.calls;
     else {
@@ -140,8 +208,12 @@ export function readUsage(db: AiReader, { from, to, groupBy }: UsageQuery) {
                 .where(eq(aiProfileRevisions.id, bucket.id))
                 .get()
             : undefined;
+        const stats = teamBuckets.get(bucket.id);
         return {
           ...bucket,
+          ...(stats && {
+            team: { ...stats, listPrice: totals(stats.listPrice) },
+          }),
           ...(profileRevision && { profileRevision }),
           reported: totals(bucket.reported),
           estimated: totals(bucket.estimated),

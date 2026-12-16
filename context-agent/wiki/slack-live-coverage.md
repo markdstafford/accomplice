@@ -1,5 +1,9 @@
 # Slack live intake and recovery
 
+- In `source-live-recovery.int.test.ts`, terminal Slack history can precede
+  publication of All. Probe the snapshot route for readiness before starting
+  the SDK snapshot and stream assertions. Only 409 `view_catching_up` means wait.
+
 - The service process owns Socket Mode, the app-token slot, and ack handles. The
   worker sees normalized attributed events and a hash of the active slot pair.
   A validated hello starts coverage; a replacement hello during refresh keeps
@@ -124,3 +128,8 @@ covered time into the fenced gap command. Writer checkpoint delay alone does not
 open a gap. A connection generation names a trusted coverage epoch; handover
 preserves it while continuity holds. The access generation changes on an actual
 break. `slack.live-access:<sourceId>` resumes the scan's persisted phase and cursor.
+
+## Background API coverage
+The reconciliation ledger is independent of known-gap recovery. It parks behind the live/access
+owner; gap completion wakes it. Only receipt insertion advances the binding-scoped accepted-event
+time; duplicates, staging, heartbeat and reconciliation reads do not.

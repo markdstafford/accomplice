@@ -76,6 +76,15 @@ export class SourceCoordinator {
     return { status: 200, body: { sources: state ? [state.source] : [] } };
   }
 
+  requestSync(action: ActionIdentity, id?: string): Promise<ContractReply> {
+    this.#available();
+    return this.database.commitSource({
+      action,
+      now: this.now(),
+      effect: id === undefined ? { kind: 'client-open' } : { kind: 'sync', id },
+    });
+  }
+
   #clear(reset = false): void {
     if (this.#pending) clearTimeout(this.#pending.timer);
     this.#pending = undefined;

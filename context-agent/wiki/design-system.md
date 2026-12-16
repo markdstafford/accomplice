@@ -613,3 +613,7 @@ Do not guess these; ask the owner.
 
 Workspace observations use the shared `TextField` with the native `datetime-local` input.
 It uses the same label, hint, error, and focus rules as the date field. See the Settings lab.
+
+Sources places **Sync now** beside **Recheck** in the existing `SettingsActions` group.
+Use the shared busy state to keep focus on submission, and a polite note for the committed
+outcome. Coverage polling is not a live announcement.

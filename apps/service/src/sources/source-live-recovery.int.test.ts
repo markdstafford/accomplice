@@ -2,6 +2,7 @@ import Sqlite from 'better-sqlite3';
 import { slackTime } from '@accomplice/source-slack';
 import { expect, onTestFailed, test, vi } from 'vitest';
 import type { StreamEvent, ViewSnapshot } from '@accomplice/contract';
+import { decodeMarker } from '../live/marker.js';
 import {
   query,
   liveTestTimeoutMs,
@@ -286,6 +287,7 @@ test(
     ]);
     const privateStamp = slackTime(Date.now() - 2 * 60 * 60_000);
     const privateText = 'Invented private Slack material';
+    const warnings: object[] = [];
     workspace.messages.set('G1', [
       { ts: privateStamp, user: 'UPRIYA', text: privateText },
     ]);
@@ -296,6 +298,7 @@ test(
       history: true,
       live: true,
       liveFaults: true,
+      onLiveWarning: (value) => warnings.push(value),
     });
     const saved = connected((await c.request(tokens, 'POST', pair)).body);
     const socket = await hello(c);
@@ -304,6 +307,19 @@ test(
     const sdk = c.sdk!;
     const viewId = 'local-all';
     const path = '/v1/views/local-all/snapshot';
+    // History can finish before All is published. Probe readiness before the
+    // SDK takes the single snapshot whose continuity this test checks.
+    await until('All to be ready after history import', async () => {
+      const response = await c.request(path);
+      if (response.status === 409) {
+        expect(response.body).toMatchObject({
+          error: { code: 'view_catching_up' },
+        });
+        return false;
+      }
+      expect(response.status).toBe(200);
+      return true;
+    });
     const snapshot = await sdk.getViewSnapshot({ params: { viewId } });
     expect(snapshot.items).toHaveLength(2);
     const privateId = gapMessage(f.filename, 'G1', privateStamp)!.id;
@@ -323,9 +339,16 @@ test(
     const frames: StreamEvent[] = [];
     const states: string[] = [];
     const replacements: ViewSnapshot[] = [];
+    const baseline = decodeMarker(snapshot.marker)!.position;
+    let changesAtRejection: unknown[] | undefined;
     onTestFailed(() => {
       console.error({
-        frames: frames.map(({ type }) => type),
+        warnings,
+        baseline,
+        changesAtRejection,
+        frames: frames.map((frame) =>
+          frame.type === 'snapshot-required' ? frame : frame.type,
+        ),
         states,
         requests: c.viewRequests,
         diagnostics: f.events,
@@ -341,6 +364,13 @@ test(
       },
       onEvent: (frame) => {
         frames.push(frame);
+        if (frame.type === 'snapshot-required' && !changesAtRejection) {
+          changesAtRejection = query(
+            f.filename,
+            'SELECT position, kind, requires_resnapshot FROM change_log WHERE position > ? ORDER BY position LIMIT 40',
+            baseline,
+          );
+        }
       },
     });
     let streamError: unknown;

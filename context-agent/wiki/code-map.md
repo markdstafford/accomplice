@@ -417,7 +417,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `live/event.ts` classifies revision-free plain-text locale candidates before
   the shared Slack message parser. `live/intake.ts` owns committed baseline
   proof and pending disposition, including terminal no-content receipts fenced
-  to the actual gap. It registers gap starts through `SlackSession.afterCommit`.
+  to the actual gap. Its shared receipt writer checks the insert before advancing
+  `lastAcceptedAt` in the same transaction. It registers gap starts through
+  `SlackSession.afterCommit`.
 - apps/service/src/sources/live.ts owns socket lifetimes, refresh handover,
   and ephemeral ack handles, including receipt-backed staged retries. It passes
   fixed gap causes to the writer rather than logging speculative starts.
@@ -447,6 +449,30 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   An access page held across heartbeat updates must schedule its
   successor using the latest committed confirmation, not the confirmation
   captured when the page was requested.
+
+## Slack background reconciliation
+
+- `packages/source-slack/src/catch-up/reconciliation.ts` owns recent targets, per-place plans,
+  durable discovery/history/replies continuations and the separate daily selection. It uses
+  `SlackIntake.discover` for positive membership and `CommonRecords.reconcileMessage` for
+  positive writes. `reconciliation-status.ts` projects authorized committed summaries.
+  A newer partial pass leaves the last all-known-eligible summary intact; its pending and limited
+  spans show the newer work separately.
+  The scheduler does not change known-gap lifecycle or run a second importer.
+- Migration 0038 adds the reconciliation ledger, import-page proof provenance and last event
+  receipt timing. No upgraded import page or live confirmation becomes proof by migration.
+- `sources/writer.ts` records both trigger actions with installation receipts. The worker owns
+  startup admission. The Mac connection controller sends the independent once-per-open signal;
+  Sources polls committed coverage and sends explicit sync actions.
+- See [the decision](../decisions/slack-reconciliation.md) and the emitted
+  `apps/service/src/sources/source-reconciliation.int.test.ts` fixture. Its admission
+  test counts seed writes by the durable seek key and holds the first successor read to
+  inspect the original committed frontier. Wait for the 101-place first import separately
+  from the first frozen read; the two have different workloads. The 120-place daily
+  fixture steps the clock between reconciliation Jobs claims using committed SQLite
+  state and reads Sources once the cycle settles. Polling Sources on every step queues
+  projection work on the same writer. The worker's development-only clock can expire a
+  reconciliation slice without expiring its Jobs claim.
 
 ## Participants
 

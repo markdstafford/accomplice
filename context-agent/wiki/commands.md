@@ -748,3 +748,17 @@ The guarded suite is `vitest run --config ../../vitest.config.ts --mode local-mo
 - Run `node tools/quarantine/report.mjs` from the installed root, or dispatch **Quarantined
   tests** (also daily 09:17 UTC). With no entries there are no tests to build or run.
   See [the admission and expiry rule](../standards/testing.md#unrelated-test-failures).
+
+Slack reconciliation uses the normal service integration and Mac unit/browser entry points.
+For a focused emitted run, select `src/sources/source-reconciliation.int.test.ts` with
+Vitest's integration project from `apps/service` after building the service. The fixture uses
+only synthetic Slack transport and a disposable database.
+
+
+For the large Slack reconciliation cases, the emitted fixture advances its work clock
+between provider attempts. Leave Socket Mode on wall and monotonic time. A large virtual
+jump inside a held call can expire an unrelated provider lease and count a false retry.
+The deadline fixture uses the reconciliation-only clock advance to expire just the slice
+while leaving Jobs ownership intact; use the regular advance to drive due Jobs timers.
+The daily fixture drains the real restart gap before exposing its older edit and replies,
+so it verifies recovery by the daily selection rather than by gap recovery.

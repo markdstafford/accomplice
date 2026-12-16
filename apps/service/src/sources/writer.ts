@@ -27,6 +27,7 @@ import {
   type ReadDatabase,
   type SecretMetadata,
 } from '@accomplice/store';
+import type { SlackReconciliation } from '@accomplice/source-slack';
 import { eq } from 'drizzle-orm';
 import { resetSlackChecklist } from '../onboarding.js';
 import { errorReply } from '../actions.js';
@@ -41,6 +42,10 @@ import type { ActionIdentity } from '@accomplice/store';
 
 function routeFor(effect: SourceEffect) {
   switch (effect.kind) {
+    case 'client-open':
+      return routes.notifySlackClientOpen;
+    case 'sync':
+      return routes.syncSource;
     case 'candidate':
       return routes.submitSlackTokens;
     case 'disconnect':
@@ -70,6 +75,7 @@ export class SourceWriter {
       visibility: boolean,
       restart: boolean,
     ) => void,
+    private readonly reconciliation?: SlackReconciliation,
   ) {}
 
   #version(db: ReadDatabase, record: SourceRecord): PairVersion {
@@ -101,12 +107,15 @@ export class SourceWriter {
         accessCheckPending: true,
       };
     }
+    const source = projectSource(
+      record,
+      now,
+      version.every((slot) => slot === null),
+    );
+    const reconciliation = this.reconciliation?.status(db, record, now);
+    if (reconciliation) source.health.reconciliation = reconciliation;
     return {
-      source: projectSource(
-        record,
-        now,
-        version.every((slot) => slot === null),
-      ),
+      source,
       version,
       readable: [
         this.secrets.readableSlot(version[0]),
@@ -166,6 +175,25 @@ export class SourceWriter {
       status: 200,
       body: { source: this.#state(tx.db, now)?.source },
     });
+    if (effect.kind === 'client-open') {
+      this.reconciliation?.request(tx);
+      return { status: 204 };
+    }
+    if (effect.kind === 'sync') {
+      if (!record || record.id !== effect.id) return errorReply('not_found');
+      if (
+        record.status !== 'connected' ||
+        record.health.accessIssue ||
+        this.#version(tx.db, record).some(
+          (slot) => !this.secrets.readableSlot(slot),
+        )
+      )
+        return errorReply('source_state_conflict');
+      const outcome = this.reconciliation?.request(tx);
+      return outcome
+        ? { status: 202, body: { outcome } }
+        : errorReply('source_state_conflict');
+    }
     if (effect.kind === 'candidate') {
       const conflict = sourceConflict(
         record && {

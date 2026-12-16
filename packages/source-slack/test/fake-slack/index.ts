@@ -133,14 +133,36 @@ export function fakeSlack(now?: () => number) {
         case 'users.profile.get':
           return { ok: true, profile: {} };
 
-        case 'users.conversations':
+        case 'users.conversations': {
+          const types = form.get('types')?.split(',') ?? [];
           if (
             form.get('user') !== state.userId ||
-            form.get('types') !== 'public_channel,private_channel,im,mpim' ||
+            !types.length ||
+            types.some(
+              (type) =>
+                !['im', 'mpim', 'private_channel', 'public_channel'].includes(
+                  type,
+                ),
+            ) ||
             form.get('exclude_archived') !== 'false'
           )
             return { ok: false, error: 'invalid_arguments' };
-          return paginate('channels', fixture?.places ?? [], 4);
+          return paginate(
+            'channels',
+            (fixture?.places ?? []).filter((raw) =>
+              types.includes(
+                raw.is_im
+                  ? 'im'
+                  : raw.is_mpim
+                    ? 'mpim'
+                    : raw.is_private
+                      ? 'private_channel'
+                      : 'public_channel',
+              ),
+            ),
+            4,
+          );
+        }
         case 'search.messages': {
           const page = Number(form.get('page'));
           const matches = history.search ?? [];
@@ -178,7 +200,17 @@ export function fakeSlack(now?: () => number) {
             form.get('channel') + '/' + form.get('ts'),
           );
           return rows
-            ? paginate('messages', rows, 2)
+            ? paginate(
+                'messages',
+                rows.filter(
+                  (row) =>
+                    row.ts === form.get('ts') ||
+                    !form.has('oldest') ||
+                    (Number(row.ts) >= Number(form.get('oldest')) &&
+                      Number(row.ts) <= Number(form.get('latest'))),
+                ),
+                2,
+              )
             : { ok: false, error: 'thread_not_found' };
         }
       }

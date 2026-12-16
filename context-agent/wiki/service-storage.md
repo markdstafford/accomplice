@@ -133,3 +133,7 @@ indexed running-claim wake watermarks, Slack scan retry deadlines, and the versi
 dead-work audit. The Slack data migration retires legacy nonce access jobs without
 erasing scans or attempts. It releases old freshness-only model waits before
 workers start and preserves waits on a recorded gap.
+
+Migration 0038 adds source-cascading reconciliation targets, place plans, traversals and cursor
+digests. Last-accepted receipt time and import proof are nullable on upgrade. A reconciliation
+binding change retires the old ledger; the read projection does not update it.

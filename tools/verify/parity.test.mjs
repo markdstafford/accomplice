@@ -200,23 +200,25 @@ test('Vitest discovers each emitted service file in exactly one CI shard', () =>
   ];
   const reserved = ['sources.int.test.ts', 'source-history-import.int.test.ts'];
   const placement = new Map(
-    [...scales, ...reserved].map((file) => {
-      const matches = (path) => path.endsWith('/' + file);
-      assert.equal(
-        full.filter(matches).length,
-        1,
-        file + ': expected one unsharded discovery',
-      );
-      const owners = shards.flatMap(({ name, files }) =>
-        files.filter(matches).map(() => name),
-      );
-      assert.equal(
-        owners.length,
-        1,
-        file + ': expected one shard; got ' + owners.join(', '),
-      );
-      return [file, owners[0]];
-    }),
+    [...scales, ...reserved, 'source-reconciliation.int.test.ts'].map(
+      (file) => {
+        const matches = (path) => path.endsWith('/' + file);
+        assert.equal(
+          full.filter(matches).length,
+          1,
+          file + ': expected one unsharded discovery',
+        );
+        const owners = shards.flatMap(({ name, files }) =>
+          files.filter(matches).map(() => name),
+        );
+        assert.equal(
+          owners.length,
+          1,
+          file + ': expected one shard; got ' + owners.join(', '),
+        );
+        return [file, owners[0]];
+      },
+    ),
   );
   for (const [left, right] of [
     scales,

@@ -73,6 +73,13 @@ export const slackHistoryPages = sqliteTable(
     state: text({ enum: ['pending', 'covered', 'limited'] })
       .notNull()
       .default('pending'),
+    historyProof: text('history_proof', { mode: 'json' }).$type<{
+      binding: string;
+      epoch: number;
+      from: number;
+      to: number;
+      admitted: number;
+    }>(),
     rootSeen: integer('root_seen', { mode: 'boolean' })
       .notNull()
       .default(false),

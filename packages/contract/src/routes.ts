@@ -26,6 +26,7 @@ import {
   sourceIdParams,
   sourceList,
   sourceResult,
+  sourceSyncResult,
 } from './sources/index.js';
 import {
   configBody,
@@ -498,6 +499,22 @@ export const routes = {
     body: slackTokens,
     responses: { 200: json(slackSubmitResult) },
     errors: ['slack_source_exists', 'not_found', 'source_state_conflict'],
+  }),
+  notifySlackClientOpen: endpoint({
+    operationId: 'notifySlackClientOpen',
+    method: 'POST',
+    path: '/v1/sources/slack/client-open',
+    action: 'receipt',
+    responses: { 204: noContent },
+  }),
+  syncSource: endpoint({
+    operationId: 'syncSource',
+    method: 'POST',
+    path: '/v1/sources/:id/sync',
+    action: 'receipt',
+    params: sourceIdParams,
+    responses: { 202: json(sourceSyncResult) },
+    errors: ['not_found', 'source_state_conflict'],
   }),
   recheckSource: endpoint({
     operationId: 'recheckSource',

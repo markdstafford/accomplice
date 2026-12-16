@@ -176,6 +176,8 @@ export class Fixture {
         }),
         { headers: { 'content-type': 'text/event-stream' } },
       );
+    if (url.pathname === '/v1/sources/slack/client-open')
+      return new Response(null, { status: 204 });
     if (url.pathname.startsWith('/v1/sources')) return this.sources(url, init);
     if (url.pathname === '/health') return this.readHealth(init);
     if (url.pathname === '/v1/views/local-todo/snapshot')

@@ -30,7 +30,7 @@ import {
 } from './map/index.js';
 import { refreshDelay, registerPacing } from './pacing.js';
 import type { SlackPage, SlackReadRequest } from './read.js';
-import { placeOrder } from './live/state.js';
+import { getLive, placeOrder } from './live/state.js';
 import { SlackSession } from './session.js';
 import {
   slackCursorHistory,
@@ -385,6 +385,7 @@ export class SlackBackfill {
             generation: page.generation + 1,
             jobId: null,
             rootSeen: false,
+            historyProof: null,
           };
           this.#setPage(tx, page, reset);
           this.#enqueue(tx, reset);
@@ -406,7 +407,15 @@ export class SlackBackfill {
             );
           this.#limit(tx, run, page, 'source-restriction');
         } else if (outcome.kind === 'page') {
-          this.#commitPage(tx, run, page, outcome.page, mapping);
+          this.#commitPage(
+            tx,
+            run,
+            page,
+            outcome.page,
+            mapping,
+            before,
+            admitted,
+          );
           this.session.afterCommit(tx, {
             code: 'page-committed',
             method: request.method,
@@ -424,6 +433,8 @@ export class SlackBackfill {
     page: Page,
     response: SlackPage,
     ctx: MappingContext,
+    admitted: number,
+    accessEpoch: number | undefined,
   ) {
     const now = this.session.now();
     const viewer = ctx.identity.slackUserId;
@@ -534,6 +545,29 @@ export class SlackBackfill {
             });
         }
     }
+    const binding =
+      page.phase === 'history'
+        ? getLive(tx.db, run.sourceId)?.binding
+        : undefined;
+    const prior = page.historyProof;
+    const historyProof =
+      binding &&
+      accessEpoch !== undefined &&
+      !limited &&
+      !('inconsistent' in response && response.inconsistent) &&
+      (!page.cursor ||
+        (prior?.binding === binding &&
+          prior.epoch === accessEpoch &&
+          prior.from === page.window &&
+          prior.to === run.windowTo))
+        ? {
+            binding,
+            epoch: accessEpoch,
+            from: page.window,
+            to: run.windowTo,
+            admitted: prior?.admitted ?? admitted,
+          }
+        : null;
     if (cursor) {
       const next = {
         ...page,
@@ -541,6 +575,7 @@ export class SlackBackfill {
         generation: page.generation + 1,
         jobId: null,
         rootSeen,
+        historyProof,
         limited,
       };
       this.#setPage(tx, page, next);
@@ -548,7 +583,13 @@ export class SlackBackfill {
     } else if (limited || (page.phase === 'thread' && !rootSeen)) {
       this.#limit(tx, run, page, 'source-restriction');
     } else {
-      this.#setPage(tx, page, { state: 'covered', rootSeen, limited });
+      this.#setPage(tx, page, {
+        state: 'covered',
+        cursor: '',
+        rootSeen,
+        limited,
+        historyProof,
+      });
       if (page.phase === 'discovery')
         tx.db
           .update(slackHistoryRuns)
@@ -744,10 +785,10 @@ export class SlackBackfill {
     }
   }
   #scheduleSweep(tx: DatabaseTransaction, id: string) {
-    this.jobs.enqueueAt(
+    this.jobs.enqueueAfter(
       tx,
       { type: sweepType, key: `${sweepType}:${id}`, payload: { id } },
-      this.session.now() + Math.max(25, Math.ceil(60_000 / this.speed)),
+      Math.max(25, Math.ceil(60_000 / this.speed)),
     );
   }
   hasWork(db: ReadDatabase, runId: string) {

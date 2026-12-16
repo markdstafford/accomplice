@@ -61,6 +61,36 @@ class Clock implements WorkerClock {
   }
 }
 
+test('relative maintenance wakes use the worker clock and keep the earlier deadline', async () => {
+  const { jobs, db, clock, define } = harness();
+  const runs: number[] = [];
+  define(
+    (ctx) => {
+      ctx.commitIfCurrent(noDomainGuards, () => {
+        runs.push(clock.now());
+      });
+    },
+    { debounceMs: 0, maxWaitMs: 0 },
+  );
+  const input = {
+    type: 'fixture',
+    key: 'fixture:expiry',
+    payload: { version: 1 },
+  };
+  db.transaction((tx) => {
+    jobs.enqueueAfter(tx, input, 600);
+    jobs.enqueueAfter(tx, input, 1200);
+  });
+  jobs.start();
+  await clock.to(1599);
+  expect(runs).toEqual([]);
+  await clock.to(1600);
+  expect(runs).toEqual([1600]);
+  const stopped = jobs.stop();
+  await clock.to();
+  await stopped;
+});
+
 test('reserved background turn admits replay before its bounded batch without skipping visible work', async () => {
   const fixture = harness({ tuning: { sharedSlots: 1 } });
   const { jobs, queue, clock, define, events } = fixture;

@@ -392,6 +392,10 @@ export class CommonRecords {
   isOriginalsFetch(tx: DatabaseTransaction): boolean {
     return this.#originalsFetches.has(tx);
   }
+  readonly #reconciliationPages = new WeakSet<DatabaseTransaction>();
+  isReconciliationPage(tx: DatabaseTransaction): boolean {
+    return this.#reconciliationPages.has(tx);
+  }
   readonly #historyPages = new WeakSet<DatabaseTransaction>();
   /** Heavy projections may batch historical messages behind a durable quiet trigger. */
   markHistoryPage(tx: DatabaseTransaction): void {
@@ -595,6 +599,68 @@ export class CommonRecords {
       this.db.markRollbackOnly(tx);
       throw error;
     }
+  }
+
+  /**
+   * An API observation is not a live snapshot. It may fill an omission, but
+   * equal provider revisions never replace fields already populated by live.
+   */
+  reconcileMessage(
+    tx: DatabaseTransaction,
+    input: z.input<typeof messageInput>,
+    now: number,
+    viewer: string,
+  ): boolean {
+    const row = tx.db
+      .select()
+      .from(sourceMessages)
+      .where(find(sourceMessages, input))
+      .get();
+    const message = { ...input };
+    delete message.reactions;
+    this.#reconciliationPages.add(tx);
+    const version = message.sourceVersion;
+    if (version.kind !== 'original' && version.kind !== 'edited') return false;
+    if (row?.sourceVersion.kind === 'deleted') return false;
+    if (
+      !row ||
+      row.sourceVersion.kind === 'inferred-deleted' ||
+      (version.kind === 'edited' &&
+        (row.edited === null || compareTime(version.edited, row.edited) > 0))
+    ) {
+      this.message(tx, message, now, viewer);
+      return !row;
+    }
+    if (
+      (version.kind === 'original' && row.edited !== null) ||
+      (version.kind === 'edited' &&
+        row.edited !== null &&
+        compareTime(version.edited, row.edited) !== 0) ||
+      (row.observation ?? 0) >= (version.observation ?? 0)
+    )
+      return false;
+    const { markup, attachmentNames, author, parent, link, ...identity } =
+      message;
+    delete identity.threadMetadata;
+    const omission = {
+      ...(row.text === null && markup !== undefined ? { markup } : {}),
+      ...(row.text === null && attachmentNames !== undefined
+        ? { attachmentNames }
+        : {}),
+      ...(row.author === null && author != null ? { author } : {}),
+      ...(row.link === null && link != null ? { link } : {}),
+      ...(row.parentId === null && parent != null && version.kind === 'original'
+        ? { parent }
+        : {}),
+    };
+    if (Object.keys(omission).length > 0)
+      this.message(
+        tx,
+        { ...identity, link: row.link ?? link, ...omission },
+        now,
+        viewer,
+      );
+    return false;
   }
 
   message(

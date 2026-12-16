@@ -353,8 +353,15 @@ export class DatabaseWorker
     return (await this.#call({ op: 'source_commit', write })) as ContractReply;
   }
 
-  async advanceConversationFixtureClock(ms: number): Promise<void> {
-    await this.#call({ op: 'conversation_clock', ms });
+  async advanceConversationFixtureClock(
+    ms: number,
+    reconciliationOnly = false,
+  ): Promise<void> {
+    await this.#call({
+      op: 'conversation_clock',
+      ms,
+      ...(reconciliationOnly && { reconciliationOnly }),
+    });
   }
 
   async conversationFixture(

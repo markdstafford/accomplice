@@ -11,6 +11,14 @@ const cursor = z
   .string()
   .max(2048)
   .regex(/^[\x21-\x7e]*$/);
+export const memberTypes = [
+  'im',
+  'mpim',
+  'private_channel',
+  'public_channel',
+] as const;
+export type SlackMemberType = (typeof memberTypes)[number];
+const reconciliation = { reconciliation: z.literal(true).optional() };
 const bounds = { oldest: exactTime, latest: exactTime };
 const withCursor = { cursor };
 export const slackReadRequest = z
@@ -18,6 +26,8 @@ export const slackReadRequest = z
     z.strictObject({
       method: z.literal('users.conversations'),
       user: slackId,
+      memberType: z.enum(memberTypes).optional(),
+      ...reconciliation,
       ...withCursor,
     }),
     z.strictObject({
@@ -34,6 +44,7 @@ export const slackReadRequest = z
       method: z.literal('conversations.history'),
       channel: slackId,
       ...bounds,
+      ...reconciliation,
       ...withCursor,
     }),
     z.strictObject({
@@ -41,16 +52,21 @@ export const slackReadRequest = z
       channel: slackId,
       ts: exactTime,
       at: exactTime.optional(),
+      interval: z.strictObject(bounds).optional(),
+      ...reconciliation,
       ...withCursor,
     }),
   ])
-  .refine(
-    (r) =>
-      r.method !== 'conversations.history' ||
-      (exactTime.safeParse(r.oldest).success &&
-        exactTime.safeParse(r.latest).success &&
-        compareTime(r.oldest, r.latest) <= 0),
-  );
+  .refine((r) => {
+    const ordered = ({ oldest, latest }: { oldest: string; latest: string }) =>
+      exactTime.safeParse(oldest).success &&
+      exactTime.safeParse(latest).success &&
+      compareTime(oldest, latest) <= 0;
+    if (r.method === 'conversations.history') return ordered(r);
+    if (r.method === 'conversations.replies' && r.interval)
+      return r.at === undefined && ordered(r.interval);
+    return true;
+  });
 export type SlackReadRequest = z.infer<typeof slackReadRequest>;
 export type ReadMethod = SlackReadRequest['method'];
 
@@ -116,6 +132,7 @@ export const slackBot = z.object({
 });
 const fields = z.object({
   type: z.literal('message').optional(),
+  channel: slackId.optional(),
   ts: exactTime,
   thread_ts: exactTime.optional(),
   text: title.optional(),
@@ -162,6 +179,9 @@ const fields = z.object({
 export const slackMessage = fields
   .extend({
     deleted_ts: exactTime.optional(),
+    is_deleted: z.boolean().optional(),
+    deleted: z.boolean().optional(),
+    hidden: z.boolean().optional(),
     event_ts: exactTime.optional(),
     message: fields.optional(),
     previous_message: fields.optional(),
@@ -242,6 +262,7 @@ export type SlackPage =
   | { method: 'bots.info'; row: z.infer<typeof slackBot> }
   | {
       method: 'conversations.history' | 'conversations.replies';
+      inconsistent?: true;
       rows: z.infer<typeof slackMessage>[];
       cursor: string;
       limited: boolean;
@@ -282,6 +303,13 @@ export function validatePage(
       ].includes(head.data.error ?? '')
     )
       return { kind: 'restricted' };
+    if (
+      'reconciliation' in request &&
+      request.reconciliation &&
+      head.data.error === 'missing_scope' &&
+      request.method === 'conversations.replies'
+    )
+      return { kind: 'restricted' };
     return errorOutcome(head.data.error, head.data.needed);
   }
   try {
@@ -315,7 +343,10 @@ export function validatePage(
           page: {
             method: request.method,
             rows: data.channels,
-            ...pagingFields(data),
+            ...pagingFields(
+              data,
+              'reconciliation' in request && request.reconciliation === true,
+            ),
           },
         };
       }
@@ -374,7 +405,10 @@ export function validatePage(
           page: {
             method: request.method,
             rows: data.members,
-            ...pagingFields(data),
+            ...pagingFields(
+              data,
+              'reconciliation' in request && request.reconciliation === true,
+            ),
           },
         };
       }
@@ -385,7 +419,10 @@ export function validatePage(
           page: {
             method: request.method,
             rows: data.messages,
-            ...pagingFields(data),
+            ...pagingFields(
+              data,
+              'reconciliation' in request && request.reconciliation === true,
+            ),
           },
         };
       }
@@ -394,11 +431,19 @@ export function validatePage(
     return { kind: 'retry' };
   }
 }
-function pagingFields(data: z.infer<typeof paging>) {
+function pagingFields(data: z.infer<typeof paging>, strict?: boolean) {
   const next = data.response_metadata?.next_cursor ?? '';
+  const inconsistent =
+    data.has_more !== undefined && data.has_more !== Boolean(next);
+  if (strict && inconsistent)
+    return { cursor: next, limited: true, inconsistent: true as const };
   if (data.has_more && !next && !data.is_limited)
     throw new Error('Missing Slack continuation');
-  return { cursor: next, limited: data.is_limited ?? false };
+  return {
+    cursor: next,
+    limited: data.is_limited ?? false,
+    ...(inconsistent ? { inconsistent: true as const } : {}),
+  };
 }
 
 function errorOutcome(
@@ -478,7 +523,7 @@ function formFor(r: SlackReadRequest): URLSearchParams {
     case 'users.conversations':
       return new URLSearchParams({
         user: r.user,
-        types: 'public_channel,private_channel,im,mpim',
+        types: r.memberType ?? 'public_channel,private_channel,im,mpim',
         exclude_archived: 'false',
         limit: '100',
         cursor: r.cursor,
@@ -508,7 +553,7 @@ function formFor(r: SlackReadRequest): URLSearchParams {
         channel: r.channel,
         ts: r.ts,
         ...(r.at === undefined
-          ? {}
+          ? r.interval && { ...r.interval, inclusive: 'true' }
           : { oldest: r.at, latest: r.at, inclusive: 'true' }),
         include_all_metadata: 'true',
         limit: '100',

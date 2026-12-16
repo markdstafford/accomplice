@@ -415,6 +415,32 @@ export function buildApp(deps: AppDependencies) {
           conflict,
         );
       },
+      notifySlackClientOpen({ identity }) {
+        const action = actionIdentity(
+          identity,
+          'notifySlackClientOpen',
+          undefined,
+          undefined,
+        );
+        return actions.run(
+          action,
+          () => sources().requestSync(action),
+          conflict,
+        );
+      },
+      syncSource({ identity, params }) {
+        const action = actionIdentity(
+          identity,
+          'syncSource',
+          params,
+          undefined,
+        );
+        return actions.run(
+          action,
+          () => sources().requestSync(action, params.id),
+          conflict,
+        );
+      },
       recheckSource({ identity, params }) {
         const action = actionIdentity(
           identity,

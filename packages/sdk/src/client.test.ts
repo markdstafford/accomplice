@@ -502,3 +502,34 @@ test('selected embedding progress accepts exact legacy status or a 400 fallback,
   );
   expect(fetched).toHaveBeenCalledTimes(7);
 });
+
+test('Slack background triggers send only the local path and action identity', async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockResolvedValueOnce(new Response(null, { status: 204 }))
+    .mockResolvedValueOnce(json({ outcome: 'joined' }, 202))
+    .mockResolvedValueOnce(json({ outcome: 'checked' }, 202));
+  const client = createClient({ baseUrl: base, secret: 'synthetic', fetch });
+  await expect(
+    client.notifySlackClientOpen({ identity: 'app-open' }),
+  ).resolves.toBeUndefined();
+  const input = { params: { id: 'local-source' }, identity: 'manual-sync' };
+  await expect(client.syncSource(input)).resolves.toEqual({
+    outcome: 'joined',
+  });
+  await expect(client.syncSource(input)).rejects.toBeInstanceOf(
+    InvalidReplyError,
+  );
+  expect(
+    fetch.mock.calls.map(([url, options]) => [
+      url,
+      options?.method,
+      options?.body,
+      new Headers(options?.headers).get('idempotency-key'),
+    ]),
+  ).toEqual([
+    [base + '/v1/sources/slack/client-open', 'POST', undefined, 'app-open'],
+    [base + '/v1/sources/local-source/sync', 'POST', undefined, 'manual-sync'],
+    [base + '/v1/sources/local-source/sync', 'POST', undefined, 'manual-sync'],
+  ]);
+});

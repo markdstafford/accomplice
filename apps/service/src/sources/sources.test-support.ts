@@ -213,6 +213,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     history = false,
     live = false,
     liveFaults = false,
+    onLiveWarning,
     afterRead,
     conversations = false,
     views = false,
@@ -221,12 +222,14 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     groupingFetch,
     generatedProvider,
     teamRuntime,
+    reconciliationFixtureStart,
   }: {
     start?: boolean;
     collect?: boolean;
     history?: boolean;
     live?: boolean;
     liveFaults?: boolean;
+    onLiveWarning?: (value: object) => void;
     conversations?: boolean;
     views?: boolean;
     pauseConversationSeed?: boolean;
@@ -234,6 +237,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     groupingFetch?: AiFetch;
     generatedProvider?: typeof fetch;
     teamRuntime?: ClaudeRuntime;
+    reconciliationFixtureStart?: number;
     afterRead?: (...args: Parameters<SlackReadTransport>) => Promise<void>;
   } = {}) {
     const read = createSlackReadTransport(
@@ -247,6 +251,9 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       {
         filename,
         composition: 'development',
+        ...(reconciliationFixtureStart === undefined
+          ? {}
+          : { reconciliationFixtureStart }),
         ...(permit
           ? {
               publicationGate: permit.buffer,
@@ -327,7 +334,12 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
         permit,
         new LiveProviders([topicsLive, attentionLive]),
         settings.replayLimit,
-        { debug() {}, warn() {} },
+        {
+          debug() {},
+          warn(value) {
+            onLiveWarning?.(value);
+          },
+        },
       );
     const teamAi =
       claude &&

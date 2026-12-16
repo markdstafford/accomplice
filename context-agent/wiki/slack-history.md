@@ -33,3 +33,8 @@
   checks the retry floor without trying to sample the brief delay in the health response.
   Focused package tests cover mapping, version ordering, properties withdrawal, and health at
   the retry floor using a controlled clock.
+
+## Reusable import proof
+New per-place history pages can record exact half-open bounds, the live binding key and place
+epoch. Reconciliation proves the contiguous terminal import range against pages and limits;
+an upgraded row without this provenance is not a checkpoint.

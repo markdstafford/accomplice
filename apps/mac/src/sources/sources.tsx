@@ -15,6 +15,7 @@ import {
   type SlackSetup,
   type Source,
   type SourceHealth,
+  type SlackReconciliationStatus,
 } from '@accomplice/contract';
 import { ApiError, type RestClient } from '@accomplice/sdk';
 import {
@@ -40,13 +41,143 @@ function issueStepFor(issue: AccessIssue) {
 
 const date = (value: number) => new Date(value).toLocaleString();
 
+const recentStatus = {
+  'not-started': 'Not checked yet',
+  queued: 'Queued',
+  running: 'Checking Slack',
+  delayed: 'Waiting',
+  checked: 'Checked',
+  partial: 'Some history could not be checked',
+  unavailable: 'Check unavailable',
+} as const;
+const sampledStatus = {
+  'not-started': 'Not checked yet',
+  queued: 'Queued',
+  running: 'Checking Slack',
+  delayed: 'Waiting',
+  partial: 'Partially checked',
+  complete: 'Selection checked',
+} as const;
+const intervalReason = {
+  pending: 'Queued',
+  access: 'Waiting for access',
+  'provider-limit': 'Slack did not provide complete history',
+  pagination: 'Pagination could not finish',
+  retry: 'Waiting to retry',
+  uncertain: 'Approximate range still to check',
+} as const;
+const dates = (from: number, to: number) => `${date(from)} to ${date(to)}`;
+const syncHelp =
+  'Starts or joins the background check for new Slack messages. You can keep using Accomplice while it catches up.';
+
+function BackgroundCoverage({ state }: { state: SlackReconciliationStatus }) {
+  const { recent, older, recovered, gap } = state;
+  return (
+    <>
+      <dt>Slack socket</dt>
+      <dd>
+        {state.opening !== null
+          ? `Connected since ${date(state.opening)}`
+          : 'Not connected'}
+        <div>
+          {state.lastAcceptedEvent === null
+            ? 'No event recorded yet.'
+            : `Last accepted event: ${date(state.lastAcceptedEvent)}`}
+        </div>
+      </dd>
+      <dt>Known delivery gap</dt>
+      <dd>
+        {gap ? (
+          <>
+            {gap.to === null
+              ? `Since ${date(gap.from)}`
+              : dates(gap.from, gap.to)}
+            {gap.pending ? ' · Recovery pending' : ' · Recovery finished'}
+          </>
+        ) : (
+          'No known gap'
+        )}
+      </dd>
+      <dt>History catch-up</dt>
+      <dd>
+        <div>
+          {recent.checked
+            ? `Last checked: ${dates(recent.checked.from, recent.checked.to)} · ${recent.checked.places} conversations (${recent.checked.scope === 'partial' ? 'partial scope' : 'all known eligible'})`
+            : 'Not checked yet.'}
+        </div>
+        {recent.phase !== 'not-started' && (
+          <div>
+            {recent.phase === 'delayed' && recent.retryAt !== undefined
+              ? `Waiting until ${date(recent.retryAt)}`
+              : recentStatus[recent.phase]}
+          </div>
+        )}
+        {recent.successorPending && <div>Another check is queued.</div>}
+        {recent.discovery === 'pending' && (
+          <div>Still looking for conversations.</div>
+        )}
+        {recent.discovery === 'partial' && (
+          <div>Slack did not provide a complete conversation list.</div>
+        )}
+        {recent.outstandingPlaces > 0 && (
+          <div>
+            Known conversations with work left: {recent.outstandingPlaces}.
+          </div>
+        )}
+        {recent.oldestPendingAt !== null && (
+          <div>
+            Oldest known unchecked time: {date(recent.oldestPendingAt)}.
+          </div>
+        )}
+        {recent.olderHistoryUnknown && (
+          <div>Older history may be unavailable or unchecked.</div>
+        )}
+        {!!recent.intervals.length && (
+          <ul>
+            {recent.intervals.map(({ from, to, reason, retryAt }, index) => (
+              <li key={`${from}:${to}:${index}`}>
+                {intervalReason[reason]}: {dates(from, to)}
+                {retryAt !== undefined && ` · Retry at ${date(retryAt)}`}
+              </li>
+            ))}
+          </ul>
+        )}
+      </dd>
+      <dt>Older replies and edits</dt>
+      <dd>
+        <div>
+          Edits: {sampledStatus[older.edits.phase]}
+          {older.edits.checked &&
+            ` · Last checked selection: ${dates(older.edits.checked.from, older.edits.checked.to)}`}
+        </div>
+        <div>
+          Replies: {sampledStatus[older.replies.phase]}
+          {older.replies.checked &&
+            ` · Last checked selection: ${dates(older.replies.checked.from, older.replies.checked.to)}`}
+        </div>
+        <div>
+          Older threads and edits outside the selection may be missed.
+          Background checks can’t verify deleted messages.
+        </div>
+      </dd>
+      <dt>Recovered messages</dt>
+      <dd>
+        New messages found by background checks: {recovered.count} since{' '}
+        {date(recovered.since)}.
+      </dd>
+    </>
+  );
+}
+
 function Coverage({
   live,
   history,
   accessCheckPending,
   conversationCheckPending,
   coverageLimits,
-}: SourceHealth) {
+  reconciliation,
+  connected,
+}: SourceHealth & { connected: boolean }) {
   const limits = new Map<string, Set<string>>();
   for (const limit of [
     ...(history.status === 'limited' ? history.limits : []),
@@ -136,6 +267,16 @@ function Coverage({
           </details>
         )}
       </dd>
+      {reconciliation ? (
+        <BackgroundCoverage state={reconciliation} />
+      ) : (
+        connected && (
+          <>
+            <dt>History catch-up</dt>
+            <dd>Background check status unavailable.</dd>
+          </>
+        )
+      )}
     </dl>
   );
 }
@@ -170,6 +311,9 @@ export function Sources({
   const [rows, setRows] = useState<Source[]>();
   const [screen, setScreen] = useState<Screen>({ kind: 'list' });
   const [pending, setPending] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncMessage, setSyncMessage] = useState('');
+  const syncInFlight = useRef<AbortSignal | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [message, setMessage] = useState('');
   const [issue, setIssue] = useState<AccessIssue>();
@@ -236,6 +380,8 @@ export function Sources({
   useLayoutEffect(() => {
     const live = new AbortController();
     lifetime.current = live;
+    setSyncing(false);
+    setSyncMessage('');
     const poll = () => {
       setNow(Date.now());
       if (!running.current) void refresh(live.signal);
@@ -423,6 +569,34 @@ export function Sources({
     );
   }
 
+  async function sync(source: Source) {
+    const life = lifetime.current?.signal;
+    if (!life || life.aborted || syncInFlight.current === life) return;
+    syncInFlight.current = life;
+    setSyncing(true);
+    setSyncMessage('');
+    try {
+      const { outcome } = await client.syncSource({
+        params: { id: source.id },
+        signal: bounded(life, 5000),
+      });
+      if (!life.aborted) {
+        setSyncMessage(
+          outcome === 'queued'
+            ? 'Slack sync queued'
+            : 'Joined the current Slack sync',
+        );
+        if (!running.current) void refresh(life);
+      }
+    } catch {
+      if (!life.aborted)
+        setSyncMessage('Could not confirm the Slack sync request. Try again.');
+    } finally {
+      if (syncInFlight.current === life) syncInFlight.current = null;
+      if (!life.aborted) setSyncing(false);
+    }
+  }
+
   const source = rows?.[0];
   const offline = unavailable || rows === undefined;
   useEffect(() => {
@@ -541,7 +715,10 @@ export function Sources({
               {source.slackUserDisplayName ?? source.slackUserId} in{' '}
               {source.workspaceName}
             </p>
-            <Coverage {...source.health} />
+            <Coverage
+              {...source.health}
+              connected={source.status === 'connected'}
+            />
             {source.status === 'connected' && renderImportant?.(source)}
             {source.health.validationNotice && !validationDelayed && (
               <p role="status">Couldn’t check Slack access. We’ll try again.</p>
@@ -561,6 +738,16 @@ export function Sources({
                     >
                       Recheck
                     </Button>
+                    {source.health.reconciliation && (
+                      <Button
+                        busy={syncing}
+                        disabled={!!source.health.accessIssue}
+                        aria-describedby="slack-sync-help"
+                        onClick={() => void sync(source)}
+                      >
+                        Sync now
+                      </Button>
+                    )}
                     {source.canReplaceCredentials && (
                       <Button disabled={pending} onClick={() => start(source)}>
                         Replace credentials
@@ -596,6 +783,9 @@ export function Sources({
                 )}
               </SettingsActions>
             )}
+            {source.health.reconciliation &&
+              source.status === 'connected' &&
+              screen.kind !== 'form' && <p id="slack-sync-help">{syncHelp}</p>}
           </>
         ) : (
           <>
@@ -803,6 +993,7 @@ export function Sources({
         }}
       />
       <p role="status">{message}</p>
+      <p role="status">{syncMessage}</p>
     </section>
   );
 }

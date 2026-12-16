@@ -61,6 +61,7 @@ const get = (db: ReadDatabase, run: string) =>
     .get();
 
 export class SlackRecovery {
+  onGapFinished?: (tx: DatabaseTransaction) => void;
   constructor(
     readonly session: SlackSession,
     readonly jobs: Jobs,
@@ -1078,5 +1079,6 @@ export class SlackRecovery {
       .set({ state: 'complete' })
       .where(and(eq(runs.id, run.id), ne(runs.state, 'obsolete')))
       .run();
+    if (run.kind === 'gap') this.onGapFinished?.(tx);
   }
 }

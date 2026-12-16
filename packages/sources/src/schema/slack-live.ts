@@ -34,6 +34,7 @@ export const slackEventReceipts = sqliteTable(
 export const slackLiveState = sqliteTable('slack_live_state', {
   sourceId: sourceId().primaryKey(),
   binding: text().notNull(),
+  lastAcceptedAt: integer('last_accepted_at_ms'),
   connectionGeneration: number('connection_generation'),
   accessGeneration: number('access_generation'),
   membershipFence: number('membership_fence'),

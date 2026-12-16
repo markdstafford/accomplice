@@ -109,6 +109,7 @@ export class ConnectionController {
   #session: Session | undefined;
   #id = 0;
   #readyOnce = false;
+  #clientOpen: AbortController | undefined;
   #closed = true;
   #asleep = false;
   #background: ConnectionState['background'];
@@ -128,7 +129,9 @@ export class ConnectionController {
   ) {}
 
   open() {
+    if (!this.#closed) return;
     this.#closed = false;
+    this.#clientOpen = new AbortController();
     this.#generation += 1;
     this.retry();
     if (this.native.backgroundStatus) {
@@ -140,6 +143,8 @@ export class ConnectionController {
 
   close() {
     this.#closed = true;
+    this.#clientOpen?.abort();
+    this.#clientOpen = undefined;
     this.#generation += 1;
     clearInterval(this.#lifecycleTimer);
     this.#readingBackground = undefined;
@@ -494,7 +499,9 @@ export class ConnectionController {
             )
               return;
             if (attempt.reread) continue;
+            const firstReady = !this.#readyOnce;
             this.#ready(attempt);
+            if (firstReady) void this.#notifyClientOpen(this.#session);
             this.#followView(this.#session, this.#idle!.signal);
             return;
           }
@@ -558,6 +565,22 @@ export class ConnectionController {
     });
     this.#publish('ready', true);
     this.#watchContent();
+  }
+
+  async #notifyClientOpen(session: Session) {
+    const life = this.#clientOpen?.signal;
+    if (!life || life.aborted) return;
+    const identity = crypto.randomUUID();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await bounded(life, callMs, (signal) =>
+          session.client.notifySlackClientOpen({ identity, signal }),
+        );
+        return;
+      } catch (error) {
+        if (life.aborted || (!noAnswer(error) && !notReady(error))) return;
+      }
+    }
   }
 
   #followView(session: Session, signal: AbortSignal) {

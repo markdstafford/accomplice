@@ -165,6 +165,19 @@ test.each([1280, 900, 680, 360])(
               .first()
               .evaluate((el) => getComputedStyle(el).marginInlineStart),
           ).toBe('0px');
+          const sync = button(page, 'Sync now');
+          await keyboardClick(sync);
+          await page.getByText('Slack sync queued', { exact: true }).waitFor();
+          expect(
+            await sync.evaluate((node) => node === document.activeElement),
+          ).toBe(true);
+          await keyboardClick(sync);
+          await page
+            .getByText('Joined the current Slack sync', { exact: true })
+            .waitFor();
+          await page.getByText(/Last accepted event:/).waitFor();
+          await page.getByText(/Still looking for conversations/).waitFor();
+          await audit(page);
           await keyboardClick(button(page, 'Continue'));
           await checkLayout('Important channels');
           await page

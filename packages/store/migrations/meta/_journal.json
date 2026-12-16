@@ -267,6 +267,13 @@
       "when": 1797381255000,
       "tag": "0037_ai_subscription",
       "breakpoints": true
+    },
+    {
+      "idx": 38,
+      "version": "6",
+      "when": 1797398593436,
+      "tag": "0038_slack_reconciliation",
+      "breakpoints": true
     }
   ]
 }

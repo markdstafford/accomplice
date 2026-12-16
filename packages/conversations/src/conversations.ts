@@ -597,7 +597,8 @@ export class Conversations {
         if (!imported) {
           const changes = this.#collect(tx);
           if (changes) {
-            const live = !this.records.isOriginalsFetch(tx);
+            const restored = this.records.isOriginalsFetch(tx);
+            const live = !restored && !this.records.isReconciliationPage(tx);
             const previous = changes.acceptedMessages.get(message.id);
             changes.messages.add(message.id);
             if (
@@ -617,7 +618,7 @@ export class Conversations {
                 previous?.replyContentChanged === true,
               live: live || previous?.live === true,
             });
-            if (input.change === 'new' && live)
+            if (input.change === 'new' && !restored)
               changes.newMessages.add(message.id);
           }
         }

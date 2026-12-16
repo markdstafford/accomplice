@@ -161,6 +161,7 @@ Registration parity alone is not execution coverage for the import matrix.
 | `slack.live-access` | Trusted current session and method floor; usable session, staged evidence, real gap or scan continuation. |
 | `slack.receipt-expiry` | Maintenance deadline and trustworthy time; clock/startup or prune continuation. |
 | `slack.catch-up` | Session, scan-to time, staged-run drain and method floor; readiness, drain commit, clock or checkpoint continuation. |
+| `slack.reconcile` | One clock/ledger key and one background pump key per read method and source. Shared method waits and binding-local dispatch floors remain durable. |
 | `participants.seed` | Missing seed; startup/seed and continuation. |
 | `participants.refresh` | Dirty participant evidence; record/projector change and continuation. |
 | `participants.importance` | Dirty scoring inputs; participant, behavior or relationship change. |
@@ -202,6 +203,11 @@ Registration parity alone is not execution coverage for the import matrix.
 | `ai.recover-dead` | Versioned upgrade audit; startup or bounded continuation. Uncertain billing is held for review. |
 
 Fixture-only registration names: `fixture.refresh`, `property.fixture.number`, and `fixture.grouping-judge`.
+
+Use `Jobs.enqueueAfter` for relative maintenance wakes. Slack receipt expiry evaluates
+eligibility against trusted wall time, but schedules the next sweep in the worker's
+clock domain. Using a Slack receipt timestamp as a Jobs deadline can repeatedly queue
+already-due work when the emitted fixture advances Jobs independently of Socket Mode.
 
 ### Subscription publication and recovery
 

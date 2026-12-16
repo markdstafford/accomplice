@@ -87,7 +87,81 @@ export const coverageLimit = z.strictObject({
   period,
   description: text,
 });
+const sampledCoverage = z.strictObject({
+  phase: z.enum([
+    'not-started',
+    'queued',
+    'running',
+    'delayed',
+    'partial',
+    'complete',
+  ]),
+  checked: period.nullable(),
+  selected: z.int().nonnegative(),
+});
+export const slackReconciliationStatus = z.strictObject({
+  socket: z.enum(['connected', 'disconnected']),
+  opening: timestamp.nullable(),
+  lastAcceptedEvent: timestamp.nullable(),
+  gap: z
+    .strictObject({
+      from: timestamp,
+      to: timestamp.nullable(),
+      pending: z.boolean(),
+    })
+    .refine(({ from, to }) => to === null || from <= to)
+    .nullable(),
+  recent: z.strictObject({
+    phase: z.enum([
+      'not-started',
+      'queued',
+      'running',
+      'delayed',
+      'checked',
+      'partial',
+      'unavailable',
+    ]),
+    successorPending: z.boolean(),
+    checked: period
+      .safeExtend({
+        scope: z.enum(['all-known-eligible', 'partial']),
+        places: z.int().positive(),
+      })
+      .nullable(),
+    discovery: z.enum(['not-started', 'pending', 'complete', 'partial']),
+    outstandingPlaces: z.int().nonnegative(),
+    oldestPendingAt: timestamp.nullable(),
+    olderHistoryUnknown: z.boolean(),
+    intervals: z
+      .array(
+        period.safeExtend({
+          reason: z.enum([
+            'pending',
+            'access',
+            'provider-limit',
+            'pagination',
+            'retry',
+            'uncertain',
+          ]),
+          retryAt: timestamp.optional(),
+        }),
+      )
+      .max(8),
+    retryAt: timestamp.optional(),
+  }),
+  older: z.strictObject({ edits: sampledCoverage, replies: sampledCoverage }),
+  deletionRecovery: z.literal('unsupported'),
+  recovered: z.strictObject({ count: z.int().nonnegative(), since: timestamp }),
+});
+export type SlackReconciliationStatus = z.infer<
+  typeof slackReconciliationStatus
+>;
+export const sourceSyncResult = z.strictObject({
+  outcome: z.enum(['queued', 'joined']),
+});
+
 export const sourceHealth = z.strictObject({
+  reconciliation: slackReconciliationStatus.optional(),
   accessCheckPending: z.boolean().optional(),
   conversationCheckPending: z.boolean().optional(),
   coverageLimits: z.array(coverageLimit).optional(),

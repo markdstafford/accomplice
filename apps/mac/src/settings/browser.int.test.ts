@@ -1433,7 +1433,9 @@ test('All keeps its list, selection, preview and scroll until coverage is held',
     await open(page, 'light', 'compact', 'inter', { longAll: '1' });
     await button(page, 'All conversations').click();
     const list = page.getByRole('listbox', { name: 'Conversations' });
-    const selected = list.getByRole('option', { name: /^Extra review 12/ });
+    const selected = list
+      .getByRole('option')
+      .filter({ has: page.getByText('Extra review 12', { exact: true }) });
     const preview = page.getByText('Preview for Extra review 12', {
       exact: true,
     });

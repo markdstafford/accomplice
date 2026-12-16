@@ -8,6 +8,8 @@
 - `apps/mac/src/settings/browser.int.test.ts` mounts the real App with synthetic transports.
   Check Browse with the active chip, overflow, pane controls, pointer and keyboard selection,
   first-run actions and coverage spacing here. The UI gallery's full-size reference uses a plain title.
+  The All continuity case locates its selected option by exact title text inside the row:
+  its accessible name can start with `Unread:` and change after it is opened.
 - `packages/ui/src/components/live-view.tsx` owns `PreviewMessage`. The service currently
   emits null authors in `apps/service/src/view-rest.ts`. The fixture also exercises named authors.
   `components/settings.tsx` exports `SettingsActions` for source and setup button groups.

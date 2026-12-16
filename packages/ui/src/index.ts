@@ -72,6 +72,7 @@ export type { MenuItem, MenuOption } from './components/menus.tsx';
 export {
   Dialog,
   OverlayScope,
+  restoreFocusWithoutTooltip,
   Popover,
   Tooltip,
 } from './components/overlays.tsx';
@@ -103,6 +104,7 @@ export {
 
 export {
   SettingsPage,
+  SettingsActions,
   SettingsControl,
   SettingsField,
   SettingsTextField,
@@ -133,9 +135,11 @@ export {
   FeedbackSurface,
   firstFeedbackSlot,
   PreviewHeader,
+  PreviewMessage,
   PreviewProperties,
   ViewChips,
   ViewSettingsPanel,
+  ViewSettingLink,
   ViewSettingRow,
   viewIcons,
 } from './components/live-view.tsx';

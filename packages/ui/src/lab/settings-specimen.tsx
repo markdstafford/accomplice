@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   Button,
+  SettingsActions,
   ChoiceField,
   CheckField,
   CodeExcerpt,
@@ -188,9 +189,17 @@ export function SettingsSpecimen({
                   <SecretField label="Example app key" />
                 </ChecklistStep>
               </Checklist>
-              <Button ref={confirm} onClick={() => setOpen(true)}>
-                Disconnect sample
-              </Button>
+              <dl>
+                <dt>Live coverage</dt>
+                <dd>Current</dd>
+                <dt>History</dt>
+                <dd>One of four channels loaded</dd>
+              </dl>
+              <SettingsActions>
+                <Button ref={confirm} onClick={() => setOpen(true)}>
+                  Disconnect sample
+                </Button>
+              </SettingsActions>
               <Confirmation
                 open={open}
                 onOpenChange={setOpen}

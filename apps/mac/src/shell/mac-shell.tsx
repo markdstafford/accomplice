@@ -113,6 +113,14 @@ export function MacShell({
   access: ReadonlyMap<string, number>;
   triageActive: RefObject<boolean>;
 }) {
+  const moreTrigger = (
+    <IconButton
+      label="More"
+      icon={viewIcons.more}
+      ref={settingsButton}
+      variant="ghost"
+    />
+  );
   const width = useShellWidth();
   const stacked = width <= geometry.stackAt;
   const state = contentState(connection, view);
@@ -131,8 +139,10 @@ export function MacShell({
       ? triageEntry
       : undefined;
   const [triageDone, setTriageDone] = useState(false);
-  const triageButton = useRef<HTMLButtonElement>(null);
+  const pendingViewFocus = useRef<string | null>(null);
+  const menuView = useRef<string | null>(null);
   const triageCommands = useRef<Commands>({});
+  const [selectFirstVersion, resetSelection] = useState(0);
   const returningFromTriage = useRef(false);
   const [superseded, setSuperseded] = useState<ReadonlyMap<string, number>>(
     new Map(),
@@ -148,11 +158,13 @@ export function MacShell({
     if (!triage) setTriageDone(false);
     if (!triage && returningFromTriage.current) {
       returningFromTriage.current = false;
-      if (!focusAvailable(triageButton.current))
-        focusAvailable(heading.current);
+      if (view.status !== 'live')
+        pendingViewFocus.current = viewIdentity ?? null;
+      focusContent();
     }
   }, [triageEntry, triage, heading]);
   function exitTriage() {
+    resetSelection((n) => n + 1);
     returningFromTriage.current = true;
     setTriageEntry(undefined);
   }
@@ -179,6 +191,7 @@ export function MacShell({
       return new Map(prior).set(key, Math.max(prior.get(key) ?? -1, submitted));
     });
   }
+  const afterMenu = useRef<'settings' | 'viewSettings' | null>(null);
   const [viewMenu, setViewMenu] = useState(false);
   const [browse, setBrowse] = useState(false);
   const [draft, setDraft] = useState<{ id: string; share: number }>();
@@ -251,9 +264,50 @@ export function MacShell({
   const attachHandle = useRemovalFocus<HTMLDivElement>(previewHandleHadFocus);
   const focusedRetry = useRef<HTMLButtonElement | null>(null);
 
+  // On launch or reload there is no previous view to hand focus to the list.
+  // Consume this opportunity once, even if the first result is empty or an error.
+  const initialFocusPending = useRef(true);
+  useLayoutEffect(() => {
+    if (!initialFocusPending.current) return;
+    if (settingsActive || triage || document.activeElement !== document.body) {
+      initialFocusPending.current = false;
+      return;
+    }
+    if (state.kind === 'loading') return;
+    initialFocusPending.current = false;
+    if (state.kind === 'live' && preset) focusAvailable(list.current);
+  }, [state.kind, settingsActive, triage, preset]);
+
   function focusContent() {
-    if (!focusAvailable(list.current)) focusAvailable(heading.current);
+    if (pendingViewFocus.current || !focusAvailable(list.current))
+      focusAvailable(heading.current);
   }
+  function navigateView(id: string) {
+    if (id === viewIdentity) {
+      focusContent();
+      return;
+    }
+    pendingViewFocus.current = id;
+    focusAvailable(heading.current);
+    selectView?.(id);
+  }
+  useLayoutEffect(() => {
+    const pending = pendingViewFocus.current;
+    if (!pending) return;
+    // A view may load asynchronously. Only transfer focus if the user left it
+    // on the heading while the old list was replaced.
+    if (
+      settingsActive ||
+      triage ||
+      document.activeElement !== heading.current ||
+      state.kind === 'error'
+    ) {
+      pendingViewFocus.current = null;
+    } else if (view.status === 'live' && view.viewId === pending) {
+      pendingViewFocus.current = null;
+      focusContent();
+    }
+  });
 
   const views = useViewsColumn({
     width,
@@ -265,18 +319,26 @@ export function MacShell({
     directory,
     onView: (id) => {
       setBrowse(false);
-      selectView?.(id);
+      navigateView(id);
     },
     onBrowse: () => {
       setBrowse(true);
       const all = directory?.find((entry) => entry.key === 'all');
-      if (!browse && all) selectView?.(all.definition.id);
+      if (!browse && all) navigateView(all.definition.id);
     },
   });
   const inPlace = !triage && views.mode === 'in-place';
   const contentWidth = width - (inPlace ? views.columnWidth : 0);
   const chipLimit =
     contentWidth > 900 ? (directory?.length ?? 0) : contentWidth > 680 ? 1 : 0;
+  // Keep the current view visible when the remaining chips move into the menu.
+  const visibleChips = directory?.slice(0, chipLimit) ?? [];
+  if (
+    chipLimit &&
+    preset &&
+    !visibleChips.some((entry) => entry.key === preset.key)
+  )
+    visibleChips.splice(0, 1, preset);
   const usable = contentWidth - geometry.paneGap - geometry.previewMargin;
   const previewMax = Math.max(geometry.paneMin, usable - geometry.paneMin);
   const previewWidth = clampWidth(
@@ -439,20 +501,6 @@ export function MacShell({
                   onPressedChange={views.toggle}
                 />
                 <IconButton
-                  label={shortcutAction('togglePreview').label}
-                  icon={shellIcons.preview}
-                  {...(shellAvailable &&
-                    controlHint(shortcuts, 'togglePreview'))}
-                  variant="ghost"
-                  pressed={previewShown}
-                  aria-controls={
-                    previewShown && state.kind === 'live'
-                      ? previewId
-                      : undefined
-                  }
-                  onPressedChange={togglePreview}
-                />
-                <IconButton
                   label="Chat"
                   icon={shellIcons.chat}
                   variant="ghost"
@@ -477,11 +525,11 @@ export function MacShell({
               {triage && <TriageViewTag>{triage.name}</TriageViewTag>}
               {!triage && browse && directory && (
                 <ViewChips>
-                  {directory.slice(0, chipLimit).map((entry) => (
+                  {visibleChips.map((entry) => (
                     <Chip
                       key={entry.key}
                       active={preset?.key === entry.key}
-                      onActivate={() => selectView?.(entry.definition.id)}
+                      onActivate={() => navigateView(entry.definition.id)}
                     >
                       {entry.definition.name}
                       {entry.counts.unread > 0 && (
@@ -495,7 +543,9 @@ export function MacShell({
                       selectionMark="current"
                       trigger={
                         <Button variant="ghost">
-                          {directory.length - chipLimit} more…
+                          {chipLimit
+                            ? `${directory.length - chipLimit} more…`
+                            : `${preset?.definition.name ?? 'Views'} ▾`}
                         </Button>
                       }
                       options={directory.map((entry) => ({
@@ -503,7 +553,16 @@ export function MacShell({
                         label: entry.definition.name,
                       }))}
                       value={viewToken ?? ''}
-                      onValueChange={(id) => selectView?.(id)}
+                      onValueChange={(id) => {
+                        menuView.current = id;
+                      }}
+                      onCloseAutoFocus={(event) => {
+                        const id = menuView.current;
+                        menuView.current = null;
+                        if (!id) return;
+                        event.preventDefault();
+                        navigateView(id);
+                      }}
                     />
                   )}
                 </ViewChips>
@@ -559,17 +618,19 @@ export function MacShell({
               )}
               {(preset || triage) && !(triage && triageDone) && (
                 <IconButton
-                  ref={triageButton}
-                  label={shortcutAction('triage').label}
-                  icon={viewIcons.triage}
+                  label={
+                    triage ? 'Exit triage' : shortcutAction('triage').label
+                  }
+                  icon={triage ? viewIcons.exitTriage : viewIcons.triage}
                   variant="ghost"
                   {...controlHint(shortcuts, 'triage')}
                   pressed={!!triage}
                   onPressedChange={toggleTriage}
                 />
               )}
-              {!triage &&
-                (preset && shellAvailable ? (
+              {!settingsActive &&
+                !triage &&
+                (viewMenu && preset && shellAvailable ? (
                   <ViewSettings
                     key={preset.definition.id}
                     preset={preset}
@@ -582,32 +643,55 @@ export function MacShell({
                     saving={savingSettings === viewToken}
                     open={viewMenu}
                     setOpen={setViewMenu}
-                    trigger={
-                      <IconButton
-                        label="View settings"
-                        icon={shellIcons.viewSettings}
-                        variant="ghost"
-                        {...controlHint(shortcuts, 'viewSettings')}
-                      />
-                    }
+                    trigger={moreTrigger}
+                    returnFocus={() => focusAvailable(settingsButton.current)}
                   />
                 ) : (
-                  <IconButton
-                    label="View settings"
-                    icon={shellIcons.viewSettings}
-                    variant="ghost"
-                    disabled
+                  <Menu
+                    label="More"
+                    trigger={moreTrigger}
+                    onCloseAutoFocus={(event) => {
+                      // Wait for the dropdown to release focus before opening another overlay.
+                      const next = afterMenu.current;
+                      afterMenu.current = null;
+                      if (!next) return;
+                      event.preventDefault();
+                      if (next === 'settings') openSettings();
+                      else setViewMenu(true);
+                    }}
+                    items={[
+                      {
+                        kind: 'action',
+                        id: 'togglePreview',
+                        label: previewShown ? 'Hide preview' : 'Show preview',
+                        icon: shellIcons.preview,
+                        ...controlHint(shortcuts, 'togglePreview'),
+                        onSelect: togglePreview,
+                      },
+                      {
+                        kind: 'action',
+                        id: 'viewSettings',
+                        label: 'View settings',
+                        icon: shellIcons.viewSettings,
+                        ...controlHint(shortcuts, 'viewSettings'),
+                        disabled: !preset,
+                        onSelect: () => {
+                          afterMenu.current = 'viewSettings';
+                        },
+                      },
+                      { kind: 'separator', id: 'settings-divider' },
+                      {
+                        kind: 'action',
+                        id: 'settings',
+                        ...shellActions.appSettings,
+                        ...controlHint(shortcuts, 'settings'),
+                        onSelect: () => {
+                          afterMenu.current = 'settings';
+                        },
+                      },
+                    ]}
                   />
                 ))}
-              {!settingsActive && !triage && (
-                <IconButton
-                  {...shellActions.appSettings}
-                  {...(shellAvailable && controlHint(shortcuts, 'settings'))}
-                  ref={settingsButton}
-                  variant="ghost"
-                  onClick={openSettings}
-                />
-              )}
             </>
           }
         />
@@ -670,6 +754,7 @@ export function MacShell({
             list={list}
             movement={movement}
             shortcuts={shortcuts}
+            selectFirstVersion={selectFirstVersion}
             suspended={settingsActive || !!triage}
             superseded={superseded}
             motion={motion}

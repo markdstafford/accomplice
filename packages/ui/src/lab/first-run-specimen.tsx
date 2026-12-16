@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import {
   Button,
+  SettingsActions,
   Checkbox,
   ChoiceField,
   Checklist,
@@ -263,23 +264,25 @@ export function FirstRunSpecimen({
           )}
           {!sectionMode && (
             <>
-              {(step !== 'Set up AI' || validated) && (
-                <Button
-                  variant="primary"
-                  onClick={
-                    step === 'Topics you own' ? () => showProfile(true) : next
-                  }
-                >
-                  {step === 'Welcome'
-                    ? 'Get started'
-                    : step === 'Topics you own'
-                      ? 'Finish'
-                      : 'Continue'}
+              <SettingsActions>
+                {(step !== 'Set up AI' || validated) && (
+                  <Button
+                    variant="primary"
+                    onClick={
+                      step === 'Topics you own' ? () => showProfile(true) : next
+                    }
+                  >
+                    {step === 'Welcome'
+                      ? 'Get started'
+                      : step === 'Topics you own'
+                        ? 'Finish'
+                        : 'Continue'}
+                  </Button>
+                )}
+                <Button variant="ghost" onClick={next}>
+                  Skip
                 </Button>
-              )}
-              <Button variant="ghost" onClick={next}>
-                Skip
-              </Button>
+              </SettingsActions>
             </>
           )}
         </SettingsPage>

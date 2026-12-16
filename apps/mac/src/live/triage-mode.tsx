@@ -15,6 +15,8 @@ import {
   ActionFailure,
   Button,
   CenterPane,
+  Icon,
+  viewIcons,
   Keys,
   TriageActions,
   TriageCompletion,
@@ -224,6 +226,11 @@ export function TriageMode({
   useLayoutEffect(() => {
     if (showItem) focusAvailable(panel.current);
   }, [showItem]);
+  useLayoutEffect(() => {
+    // The source button unmounts between messages, unlike the action bar.
+    if (showItem && document.activeElement === document.body)
+      focusAvailable(panel.current);
+  }, [showItem, key]);
   useLayoutEffect(() => onCompletion(complete), [complete, onCompletion]);
   function move(delta: -1 | 1) {
     if (!ready || !ref || (delta < 0 && queue.cursor === 0)) return;
@@ -321,6 +328,7 @@ export function TriageMode({
     );
   return (
     <TriagePanel
+      place={actions.preview?.place ?? 'Conversation'}
       ref={panel}
       entries={queue.refs.map((candidate) => {
         const candidateKey = itemKey(candidate);
@@ -334,7 +342,7 @@ export function TriageMode({
       playback={motion}
       actions={
         <TriageActions>
-          {(['done', 'mute', 'openInSource'] as const).map((id) => (
+          {(['done', 'mute'] as const).map((id) => (
             <Button
               key={id}
               aria-label={shortcutAction(id).label}
@@ -342,13 +350,10 @@ export function TriageMode({
                 ? { 'aria-keyshortcuts': controlHint(shortcuts, id).shortcut }
                 : {})}
               variant={id === 'done' ? 'primary' : 'secondary'}
-              disabled={
-                id === 'openInSource'
-                  ? !actions.canOpenSource
-                  : !actions.canChoose
-              }
+              disabled={!actions.canChoose}
               onClick={actions.buttons[id]}
             >
+              <Icon icon={viewIcons[id]} />
               {shortcutAction(id).label} <Keys hint={hintFor(shortcuts, id)} />
             </Button>
           ))}

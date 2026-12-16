@@ -8,7 +8,7 @@ import type { KeyboardEvent, ReactElement } from 'react';
 import { Icon, Keys } from './keys.tsx';
 import type { KeyHint } from './keys.tsx';
 import type { ChoiceOption } from './choices.tsx';
-import { useOverlayTarget } from './overlays.tsx';
+import { suppressReturnTooltip, useOverlayTarget } from './overlays.tsx';
 
 export type MenuOption = ChoiceOption & { hint?: KeyHint };
 type ChoiceMenu = {
@@ -192,16 +192,24 @@ function MenuContents({
 
 export function Menu({
   trigger,
+  onCloseAutoFocus,
   label,
   ...contents
-}: MenuProps & SelectionMark) {
+}: MenuProps & SelectionMark & { onCloseAutoFocus?: (event: Event) => void }) {
   const target = useOverlayTarget();
+  const origin = useRef<HTMLButtonElement>(null);
   return (
     <Dropdown.Root>
-      <Dropdown.Trigger asChild>{trigger}</Dropdown.Trigger>
+      <Dropdown.Trigger asChild ref={origin}>
+        {trigger}
+      </Dropdown.Trigger>
       {target && (
         <Dropdown.Portal container={target}>
           <Dropdown.Content
+            onCloseAutoFocus={(event) => {
+              suppressReturnTooltip(origin.current);
+              onCloseAutoFocus?.(event);
+            }}
             aria-labelledby={undefined}
             aria-label={label}
             className="ac-ui-overlay ac-ui-dropdown"

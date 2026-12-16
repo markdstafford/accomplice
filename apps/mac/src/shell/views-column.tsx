@@ -108,7 +108,7 @@ export function useViewsColumn({
         !activeModal() &&
         document.activeElement === document.body
       )
-        button.current?.focus();
+        focusAvailable(button.current);
     }
   }, [mode, modal]);
 

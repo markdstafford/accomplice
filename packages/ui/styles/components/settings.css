@@ -73,6 +73,40 @@
   font-size: var(--text-ui-heading);
   font-weight: var(--font-weight-ui-semibold);
 }
+.ac-ui-settings-content h2 {
+  margin-block: var(--spacing-ui-5) var(--spacing-ui-2);
+  font-size: var(--text-ui-title);
+  line-height: var(--spacing-ui-6);
+}
+.ac-ui-settings-content h2:first-child {
+  margin-block-start: 0;
+}
+.ac-ui-settings-content dl:not([class]) {
+  display: grid;
+  grid-template-columns: var(--settings-label) minmax(0, 1fr);
+  gap: var(--spacing-ui-2);
+  margin-block: var(--spacing-ui-4);
+}
+.ac-ui-settings-content dl:not([class]) dt {
+  color: var(--color-text-muted);
+}
+.ac-ui-settings-content dl:not([class]) dd {
+  margin: 0;
+}
+.ac-ui-settings-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-ui-2);
+  margin-block: var(--spacing-ui-4);
+}
+.ac-ui-settings-input > div:has(> .ac-ui-tag) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--spacing-ui-2);
+  margin-block-end: var(--spacing-ui-2);
+}
 .ac-ui-settings-content :is(fieldset, .ac-ui-checklist) {
   padding: 0;
   margin: var(--spacing-ui-3) 0;
@@ -207,7 +241,23 @@
   list-style: none;
 }
 .ac-ui-checklist-step {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--spacing-ui-2);
   margin-block: var(--spacing-ui-2);
+  padding-block: var(--spacing-ui-2);
+}
+.ac-ui-checklist-step > div {
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+.ac-ui-checklist-step > div > p:first-child {
+  margin-block-start: 0;
+}
+.ac-ui-checklist-step details {
+  margin-block: var(--spacing-ui-3);
 }
 .ac-ui-checklist-step h3 {
   display: inline-block;
@@ -227,7 +277,7 @@
   background: var(--color-bg-sunken);
   border-radius: var(--radius-ui-panel);
   /* Extend the panel without moving any control's field edges. */
-  outline: var(--spacing-ui-1) solid var(--color-bg-sunken);
+  outline: var(--spacing-ui-2) solid var(--color-bg-sunken);
 }
 .ac-ui-code-excerpt {
   max-block-size: 12rem;
@@ -246,6 +296,13 @@
 }
 
 @container (max-width: 560px) {
+  .ac-ui-settings-content dl:not([class]) {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--spacing-ui-1);
+  }
+  .ac-ui-settings-content dl:not([class]) dd + dt {
+    margin-block-start: var(--spacing-ui-2);
+  }
   .ac-ui-settings-control {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;

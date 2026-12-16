@@ -164,7 +164,7 @@ test.each([
           'Radius: panel · 8px',
           `Size: control · ${density === 'regular' ? '32px' : '28px'}`,
           `Size: row · ${density === 'regular' ? '40px' : '32px'}`,
-          `Size: toolbar · ${density === 'regular' ? '44px' : '40px'}`,
+          'Size: toolbar · 40px',
           'Size: chat column · 320px',
         ]) {
           expect(
@@ -2036,7 +2036,12 @@ test('shell specimens exercise listbox focus, both separators, stacked panes and
         await current.evaluate((row) => getComputedStyle(row).outlineStyle),
       ).toBe('none');
       await tabTo(page, beside.getByRole('listbox'));
-      await expectOutline(current);
+      expect(
+        await current.evaluate((el) => {
+          const css = getComputedStyle(el);
+          return [css.outlineStyle, css.outlineWidth, css.outlineOffset];
+        }),
+      ).toEqual(['solid', '2px', '-2px']);
       await page.keyboard.press('ArrowDown');
       expect(
         await beside.getByRole('option', { selected: true }).textContent(),

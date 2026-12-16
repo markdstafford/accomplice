@@ -7,6 +7,7 @@ import {
   Select,
   Switch,
   TextField,
+  ViewSettingLink,
   ViewSettingRow,
   ViewSettingsPanel,
 } from '@accomplice/ui';
@@ -36,6 +37,7 @@ export function ViewSettings({
   open,
   setOpen,
   trigger,
+  returnFocus,
 }: {
   preset: ViewPreset;
   save: (patch: ViewPatch) => void;
@@ -44,6 +46,7 @@ export function ViewSettings({
   open: boolean;
   setOpen: (value: boolean) => void;
   trigger: ReactElement;
+  returnFocus: () => void;
 }) {
   const [panel, setPanel] = useState<Panel>('main');
   const [search, setSearch] = useState('');
@@ -69,6 +72,7 @@ export function ViewSettings({
   ) => (
     <>
       <Button
+        variant="ghost"
         aria-label={`Move ${name} up`}
         disabled={i === 0}
         onClick={() => move(i, i - 1)}
@@ -76,6 +80,7 @@ export function ViewSettings({
         ↑
       </Button>
       <Button
+        variant="ghost"
         aria-label={`Move ${name} down`}
         disabled={i === length - 1}
         onClick={() => move(i, i + 1)}
@@ -95,6 +100,12 @@ export function ViewSettings({
       width="view-settings"
       title={labels[panel]}
       trigger={trigger}
+      onCloseAutoFocus={(event) => {
+        if (document.activeElement === document.body) {
+          event.preventDefault();
+          returnFocus();
+        }
+      }}
       open={open}
       onOpenChange={(v) => {
         setOpen(v);
@@ -107,6 +118,7 @@ export function ViewSettings({
       <ViewSettingsPanel busy={saving}>
         {panel !== 'main' && (
           <Button
+            variant="ghost"
             aria-label="Back to view settings"
             onClick={() => {
               setPanel(panel === 'pins' ? 'properties' : 'main');
@@ -119,25 +131,34 @@ export function ViewSettings({
         {panel === 'main' && (
           <>
             <ViewSettingRow label="Name">{def.name}</ViewSettingRow>
-            <ViewSettingRow label="Properties">
-              <Button onClick={() => setPanel('properties')}>
-                {def.rowProperties.length} shown ›
-              </Button>
-            </ViewSettingRow>
-            <ViewSettingRow label="Filter">
-              <Button onClick={() => setPanel('filter')}>{filter} ›</Button>
-            </ViewSettingRow>
-            <ViewSettingRow label="Sort">
-              <Button onClick={() => setPanel('sort')}>
-                {def.sort.map((s) => label(s.property)).join(', ') || 'Default'}{' '}
-                ›
-              </Button>
-            </ViewSettingRow>
-            <ViewSettingRow label="Group">
-              <Button aria-label="Group" onClick={() => setPanel('group')}>
-                {def.group ? label(def.group) : 'None'} ›
-              </Button>
-            </ViewSettingRow>
+            <ViewSettingLink
+              kind="properties"
+              label={labels.properties}
+              onClick={() => setPanel('properties')}
+            >
+              {def.rowProperties.length} shown
+            </ViewSettingLink>
+            <ViewSettingLink
+              kind="filter"
+              label={labels.filter}
+              onClick={() => setPanel('filter')}
+            >
+              {filter}
+            </ViewSettingLink>
+            <ViewSettingLink
+              kind="sort"
+              label={labels.sort}
+              onClick={() => setPanel('sort')}
+            >
+              {def.sort.map((s) => label(s.property)).join(', ') || 'Default'}
+            </ViewSettingLink>
+            <ViewSettingLink
+              kind="group"
+              label={labels.group}
+              onClick={() => setPanel('group')}
+            >
+              {def.group ? label(def.group) : 'None'}
+            </ViewSettingLink>
             <Switch
               label="Pin to sidebar"
               checked={def.pinned}
@@ -147,7 +168,9 @@ export function ViewSettings({
               <p>To do is always shown in the sidebar.</p>
             )}
             <ViewSettingRow label="Built in">
-              <Button disabled>Delete view</Button>
+              <Button variant="ghost" disabled>
+                Delete view
+              </Button>
             </ViewSettingRow>
           </>
         )}
@@ -181,6 +204,7 @@ export function ViewSettings({
                       (i, j) => writeProperties(reorder(propertyList, i, j)),
                     )}
                     <Button
+                      variant="ghost"
                       aria-label={`Hide ${label(name)}`}
                       disabled={panel === 'properties' && name === 'title'}
                       onClick={() =>
@@ -201,6 +225,7 @@ export function ViewSettings({
               .map((p) => (
                 <ViewSettingRow key={p.property} label={p.label}>
                   <Button
+                    variant="ghost"
                     aria-label={`Show ${p.label}`}
                     onClick={() =>
                       writeProperties([...propertyList, p.property])
@@ -212,6 +237,7 @@ export function ViewSettings({
               ))}
             {panel === 'properties' && (
               <Button
+                variant="ghost"
                 onClick={() => {
                   setPanel('pins');
                   setSearch('');
@@ -264,6 +290,7 @@ export function ViewSettings({
                   (i, j) => save({ sort: reorder(def.sort, i, j) }),
                 )}
                 <Button
+                  variant="ghost"
                   aria-label={`Remove ${label(sort.property)} sort`}
                   onClick={() =>
                     save({ sort: def.sort.filter((_, n) => n !== i) })

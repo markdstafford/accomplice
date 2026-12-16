@@ -5,10 +5,13 @@ import {
   Button,
   Chip,
   KeyCap,
+  Menu,
   PreviewHeader,
+  PreviewMessage,
   PreviewProperties,
   ViewChips,
   ViewSettingsPanel,
+  ViewSettingLink,
   ViewSettingRow,
   viewIcons,
   CenterPane,
@@ -107,16 +110,6 @@ export function ShellSpecimen({
                 onPressedChange={() => setOpen(!open)}
               />
               <IconButton
-                label="Sample preview"
-                icon={shellIcons.preview}
-                variant="ghost"
-                pressed={previewShown}
-                aria-controls={
-                  previewShown && (live || loading) ? previewId : undefined
-                }
-                onPressedChange={setPreviewShown}
-              />
-              <IconButton
                 label="Sample chat"
                 icon={shellIcons.chat}
                 variant="ghost"
@@ -163,16 +156,45 @@ export function ShellSpecimen({
                 </ShellIndicator>
               ) : null}
               <IconButton
-                label="Sample view settings"
-                icon={shellIcons.viewSettings}
+                label="Sample triage"
+                icon={viewIcons.triage}
                 variant="ghost"
                 disabled
               />
-              <IconButton
-                label="Sample app settings"
-                icon={shellIcons.appSettings}
-                variant="ghost"
-                disabled
+              <Menu
+                label="Sample more"
+                trigger={
+                  <IconButton
+                    label="Sample more"
+                    icon={viewIcons.more}
+                    variant="ghost"
+                  />
+                }
+                items={[
+                  {
+                    kind: 'action',
+                    id: 'preview',
+                    label: previewShown ? 'Hide preview' : 'Show preview',
+                    icon: shellIcons.preview,
+                    onSelect: () => setPreviewShown(!previewShown),
+                  },
+                  {
+                    kind: 'action',
+                    id: 'view',
+                    label: 'View settings',
+                    icon: shellIcons.viewSettings,
+                    disabled: true,
+                    onSelect: () => undefined,
+                  },
+                  {
+                    kind: 'action',
+                    id: 'settings',
+                    label: 'App settings',
+                    icon: shellIcons.appSettings,
+                    disabled: true,
+                    onSelect: () => undefined,
+                  },
+                ]}
               />
             </>
           }
@@ -407,9 +429,13 @@ export function LiveViewSpecimen({
       <PreviewHeader
         actions={
           <>
-            <IconButton icon={viewIcons.done} label="Done" />
-            <IconButton icon={viewIcons.mute} label="Mute" />
-            <IconButton icon={viewIcons.openInSource} label="Open in source" />
+            <IconButton variant="ghost" icon={viewIcons.done} label="Done" />
+            <IconButton variant="ghost" icon={viewIcons.mute} label="Mute" />
+            <IconButton
+              variant="ghost"
+              icon={viewIcons.openInSource}
+              label="Open in source"
+            />
           </>
         }
       >
@@ -421,6 +447,12 @@ export function LiveViewSpecimen({
           { label: 'State', value: 'Reviewing options' },
         ]}
       />
+      <PreviewMessage author="Sam" at={Date.UTC(2026, 10, 30, 17)}>
+        The lanterns are ready.
+      </PreviewMessage>
+      <PreviewMessage author={null} at={Date.UTC(2026, 10, 30, 18)}>
+        Which path should we light first?
+      </PreviewMessage>
       <Popover
         width="view-settings"
         title="View settings"
@@ -428,8 +460,20 @@ export function LiveViewSpecimen({
       >
         <ViewSettingsPanel>
           <ViewSettingRow label="Name">{current}</ViewSettingRow>
-          <ViewSettingRow label="Properties">Title, State</ViewSettingRow>
-          <ViewSettingRow label="Filter">Set by attention</ViewSettingRow>
+          <ViewSettingLink
+            kind="properties"
+            label="Properties"
+            onClick={() => undefined}
+          >
+            Title, State
+          </ViewSettingLink>
+          <ViewSettingLink
+            kind="filter"
+            label="Filter"
+            onClick={() => undefined}
+          >
+            Set by attention
+          </ViewSettingLink>
           <ViewSettingRow label="Built in">
             <Button disabled>Delete view</Button>
           </ViewSettingRow>

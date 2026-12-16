@@ -617,9 +617,12 @@
 .ac-ui-row[role='option'] :is(.ac-ui-row-properties, time) {
   margin-inline-start: var(--spacing-ui-2);
 }
-.ac-ui-row-list:focus > .ac-ui-row[aria-selected='true'] {
+.ac-ui-row-list:focus-visible .ac-ui-row[aria-selected='true'] {
+  box-shadow: none;
+  --ui-row-ring: 0 0 0 transparent;
   outline: var(--ui-focus-width) solid var(--color-ring);
-  outline-offset: var(--ui-focus-offset);
+  outline-offset: calc(-1 * var(--ui-focus-width));
+  background: var(--color-accent-tint-strong);
 }
 .ac-ui-row[data-unread='true'] strong {
   font-weight: var(--font-weight-ui-semibold);
@@ -628,7 +631,12 @@
 .ac-ui-row time {
   color: var(--color-text-muted);
 }
+.ac-ui-row time {
+  font-size: var(--text-ui-small);
+  white-space: nowrap;
+}
 .ac-ui-row-text > span {
+  flex: 1 1 40%;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;

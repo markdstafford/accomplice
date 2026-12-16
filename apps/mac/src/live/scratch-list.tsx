@@ -57,6 +57,7 @@ export function ScratchList({
   motionPreferenceKey,
   motionLayout,
   suspended,
+  selectFirstVersion = 0,
   list,
   onEmptyFocus,
   renderPanes,
@@ -74,6 +75,7 @@ export function ScratchList({
   motionPreferenceKey: string;
   motionLayout: string;
   suspended?: boolean;
+  selectFirstVersion?: number;
   list: RefObject<HTMLDivElement | null>;
   onEmptyFocus: () => void;
   movement?: RefObject<((delta: 1 | -1) => void) | null>;
@@ -91,6 +93,8 @@ export function ScratchList({
   ) => ReactNode;
 }) {
   const [selected, setSelected] = useState<string>();
+  // Reset the cursor without remounting the list, which would discard Undo.
+  const [version, setVersion] = useState(selectFirstVersion);
   const previous = useRef<readonly Occurrence[]>([]);
   const previousRows = useRef<
     readonly import('@accomplice/contract').ViewRow[]
@@ -101,6 +105,12 @@ export function ScratchList({
     key: string;
     revision: number;
   }>();
+  if (version !== selectFirstVersion) {
+    setVersion(selectFirstVersion);
+    setSelected(undefined);
+    setLingering(undefined);
+    setRestoreIntent(undefined);
+  }
   const interaction = useRef(0);
   const returning =
     restoreIntent?.revision === interaction.current
@@ -170,7 +180,11 @@ export function ScratchList({
     returning && occurrences?.find(({ item }) => item === returning)?.key;
   const active =
     occurrences &&
-    (restored || pickOccurrence(selected, previous.current, occurrences));
+    (restored ||
+      pickOccurrence(selected, previous.current, occurrences) ||
+      (live?.projection.directory && selected === undefined
+        ? occurrences[0]?.key
+        : undefined));
   const selectedRow = rows?.find((row) => keyFor(row) === active);
   const preset = live?.projection.directory?.views.find(
     (v) => v.definition.id === live.viewId,

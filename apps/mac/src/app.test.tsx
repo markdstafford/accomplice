@@ -240,7 +240,6 @@ test('a current built-in preview dwells only after settings arrive, lingers on o
   await mount(service, true, undefined, viewId);
   await send(service, caught(1, checkpoint(1)));
   act(() => list().focus());
-  await press('ArrowDown');
   expect(host.textContent).toContain('Authorized preview');
   await tick(1000);
   expect(open).not.toHaveBeenCalled();
@@ -628,7 +627,7 @@ test('a refused initial snapshot holds content, retries, and leaves Settings ava
   expect(host.textContent).not.toContain('Accomplice service is unavailable.');
   expect(options()).toHaveLength(0);
   expect(count()).toBeNull();
-  await act(async () => toolbarButton('App settings').click());
+  await chooseMore('App settings');
   await act(async () => button('AI').click());
   expect(settingsPage().textContent).toContain('Settings › AI');
   await act(async () => button('Back to app').click());
@@ -691,7 +690,7 @@ test.each([true, false])(
     else expect(host.textContent).not.toContain(label);
     expect(count()).toBeNull();
     expect(options()).toHaveLength(0);
-    await act(async () => toolbarButton('App settings').click());
+    await chooseMore('App settings');
     await act(async () => button('AI').click());
     expect(settingsPage().textContent).toContain('Settings › AI');
   },
@@ -773,7 +772,7 @@ test('uses only the SDK replacement snapshot after replay rejection and never an
   expect(host.textContent).toContain('Catching up…');
   expect(options()).toHaveLength(0);
   expect(count()).toBeNull();
-  await act(async () => toolbarButton('App settings').click());
+  await chooseMore('App settings');
   expect(settingsPage()).not.toBeNull();
   await act(async () => button('Back to app').click());
   await tick(200);
@@ -2301,6 +2300,17 @@ test('Sources separates a new Slack place check, the global hold, and settled li
   );
 });
 
+async function chooseMore(name: string) {
+  if (toolbarButton('More').getAttribute('aria-expanded') !== 'true')
+    await press('Enter', toolbarButton('More'));
+  await tick(1);
+  const action = [
+    ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+  ].find((el) => el.textContent?.startsWith(name));
+  expect(action, name).toBeDefined();
+  await act(async () => action!.click());
+  await tick(1);
+}
 const toolbarButton = (name: string) =>
   host.querySelector<HTMLButtonElement>(
     `button[aria-label="${name}"]:not([hidden] *)`,
@@ -2327,7 +2337,7 @@ test('separates the saved in-place choice from overlays at 901/900 and 681/680',
   await send(service, caught(1));
   const originalList = list();
   const views = toolbarButton('Views');
-  const nav = () => button('Browse all conversations');
+  const nav = () => button('All conversations');
   expect(column()?.dataset.mode).toBe('in-place');
   expect(views.getAttribute('aria-pressed')).toBe('true');
 
@@ -2354,7 +2364,7 @@ test('separates the saved in-place choice from overlays at 901/900 and 681/680',
 
   act(() => views.click());
   expect(document.activeElement).toBe(nav());
-  await click('Browse all conversations');
+  await click('All conversations');
   expect(column()).toBeNull();
   expect(document.activeElement).toBe(originalList);
   resize(901);
@@ -2378,7 +2388,7 @@ test('nonmodal overlay yields its focus to Tab or a clicked control, and handles
   await mount(service);
   const views = toolbarButton('Views');
   const chat = toolbarButton('Chat');
-  const appSettings = toolbarButton('App settings');
+  const appSettings = toolbarButton('More');
   act(() => views.click());
   act(() => chat.focus());
   expect(column()).toBeNull();
@@ -2395,7 +2405,7 @@ test('nonmodal overlay yields its focus to Tab or a clicked control, and handles
   expect(document.activeElement).toBe(views);
 
   act(() => views.click());
-  const browse = button('Browse all conversations');
+  const browse = button('All conversations');
   expect(document.activeElement).toBe(browse);
   act(() => views.click());
   expect(column()).toBeNull();
@@ -2407,17 +2417,17 @@ test('nonmodal overlay yields its focus to Tab or a clicked control, and handles
       new PointerEvent('pointerdown', { bubbles: true }),
     );
     appSettings.focus();
-    appSettings.click();
   });
+  await chooseMore('App settings');
   expect(settingsPage()?.textContent).toContain('Settings › Profile');
   expect(column()).toBeNull();
-  expect(toolbarButton('App settings')).toBeNull();
+  expect(toolbarButton('More')).toBeNull();
   await click('Back to app');
   await tick(1);
-  expect(document.activeElement).toBe(toolbarButton('App settings'));
+  expect(document.activeElement).toBe(toolbarButton('More'));
 
-  await press('[', toolbarButton('App settings'));
-  await click('Browse all conversations');
+  await press('[', toolbarButton('More'));
+  await click('All conversations');
   expect(document.activeElement).toBe(heading());
   expect(column()).toBeNull();
 });
@@ -2459,10 +2469,10 @@ test('peek holds over the panel and handle, does not press Views, and opens expl
   pointer(edge(), 'pointerover');
   await press('[', heading());
   expect(column()?.dataset.mode).toBe('overlay');
-  expect(document.activeElement).toBe(button('Browse all conversations'));
+  expect(document.activeElement).toBe(button('All conversations'));
   pointer(column()!, 'pointerout', host.querySelector('main')!);
   expect(column()?.dataset.mode).toBe('overlay');
-  await press('Escape', button('Browse all conversations'));
+  await press('Escape', button('All conversations'));
   expect(document.activeElement).toBe(views);
   expect(column()).toBeNull();
 });
@@ -2508,7 +2518,7 @@ test('splitter ranges, arrows, and reset preserve the view-keyed share through s
   await send(service, caught(2));
   expect(read(handle())).toBe(820);
 
-  act(() => toolbarButton('App settings').click());
+  await chooseMore('App settings');
   await click('Back to app');
   await tick(1);
   expect(read(handle())).toBe(820);
@@ -2560,7 +2570,7 @@ test('withdrawing every row leaves focus on an unrelated control', async () => {
   const service = new Fixture();
   await mount(service);
   await send(service, caught(1));
-  const settings = toolbarButton('App settings');
+  const settings = toolbarButton('More');
   act(() => settings.focus());
   await send(service, {
     type: 'withdrawn',
@@ -2698,7 +2708,7 @@ test.each([true, false])(
     expect(title.textContent).toBe('Settings › Sources');
     expect(title.closest('.ac-ui-settings')).toBe(settingsPage());
     expect(toolbarButton('Source warning')).toBeNull();
-    expect(toolbarButton('App settings')).toBeNull();
+    expect(toolbarButton('More')).toBeNull();
     expect(button('Open Sources')).toBeUndefined();
     if (!keepWarning) source.health.live = { status: 'current', since: 1 };
     const before = sourceReads(service).length;
@@ -2709,7 +2719,7 @@ test.each([true, false])(
     await tick(1);
     expect(sourceReads(service)).toHaveLength(before + 7);
     expect(document.activeElement).toBe(
-      toolbarButton(keepWarning ? 'Source warning' : 'App settings'),
+      toolbarButton(keepWarning ? 'Source warning' : 'More'),
     );
   },
 );
@@ -2755,7 +2765,7 @@ test('source read timeout, visibility, and an old credential response cannot dri
     await tick(5_000);
     expect(sourceReads(service)[2]?.init.signal?.aborted).toBe(true);
     expect(toolbarButton('Source warning')).toBeNull();
-    expect(document.activeElement).toBe(toolbarButton('App settings'));
+    expect(document.activeElement).toBe(toolbarButton('More'));
     await act(async () => {
       late.resolve(json({ sources: [source] }));
       slow.resolve(json({ sources: [source] }));
@@ -2791,7 +2801,7 @@ test('service down supersedes warning and never carries rows, preview or count',
   expect(preview()).toBeNull();
   expect(count()).toBeNull();
   expect(options()).toHaveLength(0);
-  expect(document.activeElement).toBe(toolbarButton('App settings'));
+  expect(document.activeElement).toBe(toolbarButton('More'));
 });
 
 test('classifies only current source trouble and prioritizes access over recoverable delays', () => {
@@ -2872,13 +2882,13 @@ test('stacking after a deliberate blur does not focus the list; the menu restore
   resize(680);
   expect(document.activeElement).toBe(document.body);
 
-  const settings = toolbarButton('App settings');
+  const settings = toolbarButton('More');
   act(() => settings.focus());
   await act(async () => service.menu?.());
   expect(settings.isConnected).toBe(false);
   await click('Back to app');
   await tick(1);
-  expect(document.activeElement).toBe(toolbarButton('App settings'));
+  expect(document.activeElement).toBe(toolbarButton('More'));
 });
 
 test('the Views shortcut ignores editable targets and Escape closes only the active Settings page over an overlay', async () => {
@@ -2895,7 +2905,7 @@ test('the Views shortcut ignores editable targets and Escape closes only the act
 
   act(() => toolbarButton('Views').focus());
   await press('[', toolbarButton('Views'));
-  const browse = button('Browse all conversations');
+  const browse = button('All conversations');
   await act(async () => service.menu?.());
   const done = button('Back to app');
   await press('Escape', done);
@@ -2949,12 +2959,11 @@ test.each(['toolbar', 'native'])(
     await mount(service);
     await send(service, caught(1));
     const initial = sourceReads(service)[0]!;
-    const invoker = toolbarButton('App settings');
+    const invoker = toolbarButton('More');
     hold = false;
     act(() => invoker.focus());
-    await act(async () =>
-      from === 'toolbar' ? invoker.click() : service.menu?.(),
-    );
+    if (from === 'toolbar') await chooseMore('App settings');
+    else await act(async () => service.menu?.());
     expect(document.activeElement?.textContent).toBe('Settings › Profile');
     await click('Sources');
     expect(initial.init.signal?.aborted).toBe(true);
@@ -2987,7 +2996,7 @@ test.each(['toolbar', 'native'])(
     expect(configReads()).toHaveLength(2);
     await press('Escape', document.activeElement as HTMLElement);
     expect(settingsPage()).toBeNull();
-    expect(document.activeElement).toBe(toolbarButton('App settings'));
+    expect(document.activeElement).toBe(toolbarButton('More'));
     expect(service.streams).toHaveLength(1);
   },
 );
@@ -3059,6 +3068,28 @@ test('appearance applies confirmed settings to the mounted shell and survives se
   ).toHaveLength(1);
 });
 
+test('the first snapshot respects focus moved to the toolbar while loading', async () => {
+  const fixture = createSettingsFixture();
+  const gate = deferred<void>();
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    if (new URL(String(input)).pathname === '/v1/views/local-todo/snapshot')
+      await gate.promise;
+    return fixture.fetch(input, init);
+  };
+  root = createRoot(host);
+  await act(async () =>
+    root!.render(<App native={fixture.native} fetch={fetch} />),
+  );
+  await tick();
+  expect(list()).toBeNull();
+  const more = toolbarButton('More');
+  act(() => more.focus());
+  await act(async () => gate.resolve());
+  await tick();
+  expect(selection()).toContain('Approve launch checklist');
+  expect(document.activeElement).toBe(more);
+});
+
 test('the browser fixture serves To do, preview pins, and live Done, Mute and Undo through the real client', async () => {
   const { native, fetch } = createSettingsFixture();
   root = createRoot(host);
@@ -3068,7 +3099,7 @@ test('the browser fixture serves To do, preview pins, and live Done, Mute and Un
   expect(options()).toHaveLength(3);
   expect(count()?.textContent).toBe('2 unread | 3 total');
   act(() => list().focus());
-  await press('ArrowDown');
+  expect(selection()).toContain('Approve launch checklist');
   expect(preview()?.textContent).toContain('The draft is ready for review.');
   expect(
     [...preview()!.querySelectorAll('dt')].map((el) => el.textContent),
@@ -3118,7 +3149,6 @@ test('grouped occurrences share one decision and select the next distinct row', 
   ).toHaveLength(2);
   expect(count()?.textContent).toBe('2 unread | 3 total');
   act(() => list().focus());
-  await press('ArrowDown');
   expect(selection()).toContain('Approve launch checklist');
   await act(async () =>
     preview()?.querySelector<HTMLButtonElement>('[aria-label="Done"]')!.click(),
@@ -3138,15 +3168,16 @@ test('triage keeps the original To do queue, replaces decisions, and returns to 
   await act(async () => root!.render(<App native={native} fetch={fetch} />));
   await tick();
   act(() => list().focus());
-  await press('ArrowDown');
   expect(selection()).toContain('Approve launch checklist');
-  const toggle = () =>
-    host.querySelector<HTMLButtonElement>('button[aria-label="Triage"]')!;
   const triage = () => host.querySelector('section[aria-label="Triage item"]');
   const key = (key: string) =>
     press(key, document.activeElement as HTMLElement);
   await key('t');
-  expect(toggle().getAttribute('aria-pressed')).toBe('true');
+  expect(
+    host
+      .querySelector('button[aria-label="Exit triage"]')
+      ?.getAttribute('aria-pressed'),
+  ).toBe('true');
   expect(document.activeElement).toBe(triage());
   expect(triage()?.textContent).toContain('1 of 3');
   expect(host.querySelector('button[aria-label="App settings"]')).toBeNull();
@@ -3177,9 +3208,9 @@ test('triage keeps the original To do queue, replaces decisions, and returns to 
   expect(tally?.textContent).toContain('0 done · 1 muted · 2 not decided');
   expect(tally?.querySelectorAll('button')).toHaveLength(1);
   await key('Enter');
-  expect(document.activeElement).toBe(toggle());
+  expect(document.activeElement).toBe(list());
   expect(options()[0]?.textContent).toContain('New input arrived');
-  expect(selection()).toContain('Review deployment notes');
+  expect(selection()).toContain('New input arrived');
   expect(host.textContent).not.toContain('Undo');
 });
 
@@ -3189,7 +3220,7 @@ test('Undo after triage still restores an eligible list decision, never the tria
   await act(async () => root!.render(<App native={native} fetch={fetch} />));
   await tick();
   act(() => list().focus());
-  await press('ArrowDown');
+  expect(selection()).toContain('Approve launch checklist');
   await press('e');
   expect(
     options()
@@ -3260,9 +3291,7 @@ test('a withdrawn off-view decision leaves the triage rail and tally', async () 
     host.querySelector('section[aria-label="Triage tally"]')?.textContent,
   ).toContain('To do is clear2 done · 0 muted');
   await press('Escape', document.activeElement as HTMLElement);
-  expect(document.activeElement).toBe(
-    host.querySelector('button[aria-label="Triage"]'),
-  );
+  expect(document.activeElement).toBe(heading());
 });
 
 test('Catch up triage ignores quick passes and keeps a post-dwell row reachable', async () => {
@@ -3306,9 +3335,7 @@ test('pinning a view updates the sidebar without removing collection chips', asy
   const sidebar = () => host.querySelector('nav[aria-label="Views"]')!;
   await act(async () =>
     [...sidebar().querySelectorAll('button')]
-      .find((button) =>
-        button.textContent?.includes('Browse all conversations'),
-      )!
+      .find((button) => button.textContent?.includes('All conversations'))!
       .click(),
   );
   await tick();
@@ -3320,11 +3347,8 @@ test('pinning a view updates the sidebar without removing collection chips', asy
     )!;
   await act(async () => catchUpChip().click());
   await tick();
-  await act(async () =>
-    host
-      .querySelector<HTMLButtonElement>('button[aria-label="View settings"]')!
-      .click(),
-  );
+  expect(selection()).toContain('Read rollout digest');
+  await chooseMore('View settings');
   const pin = () =>
     document.querySelector<HTMLButtonElement>(
       'button[role="switch"][aria-label="Pin to sidebar"]',
@@ -3409,10 +3433,11 @@ test('the shortcuts sheet restores its invoker and opens Keyboard without a conf
   await press(']', preview()!);
   expect(preview()).toBeNull();
   expect(document.activeElement).toBe(list());
-  act(() => toolbarButton('Toggle preview').click());
+  await chooseMore('Show preview');
   expect(preview()?.textContent).toBe('Second');
   expect(animate).not.toHaveBeenCalled();
 
+  act(() => list().focus());
   const sheet = () => host.querySelector('[role="dialog"]');
   await press('?');
   await tick();
@@ -3642,8 +3667,7 @@ test('Topics keeps explanations during Slack reconnect and handles Escape inside
     ),
   );
   await tick();
-  const invoker = toolbarButton('App settings');
-  await act(async () => invoker.click());
+  await chooseMore('App settings');
   expect(document.activeElement?.textContent).toBe('Settings › Profile');
   expect(button('Profile').getAttribute('aria-current')).toBe('page');
   await click('Launch');
@@ -3669,7 +3693,7 @@ test('Topics keeps explanations during Slack reconnect and handles Escape inside
   expect(writes).toEqual([]);
   await press('Escape', button('Archive'));
   expect(settingsPage()).toBeNull();
-  expect(document.activeElement).toBe(toolbarButton('App settings'));
+  expect(document.activeElement).toBe(toolbarButton('More'));
 });
 
 test('held startup links to the exact offline copyable start command', async () => {

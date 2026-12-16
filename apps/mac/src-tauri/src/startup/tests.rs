@@ -211,5 +211,7 @@ fn main_window_uses_native_controls_with_an_overlay_and_a_fixed_system_title() {
     assert!(window.hidden_title);
     assert!(window.decorations && window.resizable);
     assert_eq!(window.title_bar_style, tauri::TitleBarStyle::Overlay);
-    assert_eq!(window.traffic_light_position.as_ref().unwrap().x, 16.0);
+    // With the overlay, Tauri inset 22 puts the button centers at 20 pt.
+    let position = window.traffic_light_position.as_ref().unwrap();
+    assert_eq!((position.x, position.y), (16.0, 22.0));
 }

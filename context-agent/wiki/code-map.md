@@ -3,6 +3,15 @@
 > How agents navigate the codebase. Keep this current: whenever you add, move, or significantly
 > change a module, update the relevant section in the same change.
 
+## Visual regression checks
+
+- `apps/mac/src/settings/browser.int.test.ts` mounts the real App with synthetic transports.
+  Check Browse with the active chip, overflow, pane controls, pointer and keyboard selection,
+  first-run actions and coverage spacing here. The UI gallery's full-size reference uses a plain title.
+- `packages/ui/src/components/live-view.tsx` owns `PreviewMessage`. The service currently
+  emits null authors in `apps/service/src/view-rest.ts`. The fixture also exercises named authors.
+  `components/settings.tsx` exports `SettingsActions` for source and setup button groups.
+
 ## Parking and interactive reads
 
 - `packages/jobs/src/queue.ts` and migration `0029_job_parking.sql` enforce a single
@@ -237,6 +246,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `src/connection/settings.rs` reads the account's installed launch-agent plist and the optional
   explicit port. `keychain.rs` reads the reserved item, `supervisor.rs` handles non-forcing
   kickstart and coalescing, and `mod.rs` exposes the two main-window-only commands.
+  `tauri.conf.json` positions the native window buttons against the fixed toolbar height in
+  `packages/ui/styles/fixed.css`. See the design system for the native alignment check.
   `src/startup.rs` adds the exact-origin HTTP capability to the local main window (if settings
   resolved) before creating it; it owns the navigation and new-window restrictions.
   `src/main.rs` initializes the HTTP plugin and the native menu; Settings emits `open-settings`.
@@ -928,10 +939,18 @@ job and foreground replay reconcile generated work from that suffix. The separat
   agreement at the marker in the in-memory Query cache. `occurrences.ts` expands grouped
   placements and reconciles selection by occurrence and then distinct item. `scratch-list.tsx`
   controls list selection, Catch up linger and focus, including the hidden list during triage.
+  A selection version resets the first visible occurrence on exit without remounting and losing Undo.
+  The toolbar’s More menu hands off to settings after the dropdown releases focus.
+  At launch the first populated built-in view takes focus only if the document body still
+  has it. The one-time check expires on the first settled state, including an empty list.
+  During a view switch the heading holds focus until the next list is live. Moving focus
+  elsewhere cancels the handoff. Shell focus restoration uses the UI tooltip suppression helper.
   `item-actions.tsx` owns shared preview reads, dwell, and choice intents; only list receipts
   create Undo feedback. `triage-session.ts` owns fixed queue state, title capture and withdrawal;
   `triage-mode.tsx` refreshes session-local titles from authorized rows and previews and owns
-  revalidation, item entry focus and dispatch. `view-settings.tsx`
+  revalidation, item entry focus and dispatch. The UI package’s `triage.tsx` measures rail capacity
+  from the available height and circle pitch. Only the thread scrolls between header and actions.
+  The synthetic live-view stream mirrors service heartbeats so idle previews stay connected. `view-settings.tsx`
   saves Group, Hide empty groups and Pin. `shell/mac-shell.tsx` owns focus return, navigation
   origin and splitters; `shell/views-column.tsx` uses the live directory for pin shortcuts.
   `settings/time-zone.ts` observes the OS zone without rewriting an already configured zone. `motion/row-motion.ts` passes committed

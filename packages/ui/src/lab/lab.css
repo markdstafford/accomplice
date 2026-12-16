@@ -411,3 +411,7 @@
 .ui-lab-triage-narrow {
   max-inline-size: 360px;
 }
+
+.ui-lab-triage-narrow .ac-ui-triage-panel {
+  block-size: 360px;
+}

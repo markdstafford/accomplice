@@ -384,6 +384,7 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
     const subscribed =
       path === '/v1/stream' ? keyFor(url.searchParams.get('views')) : undefined;
     if (subscribed) {
+      init?.signal?.throwIfAborted();
       let detach: (() => void) | undefined;
       const body = new ReadableStream<Uint8Array>({
         start(wire) {
@@ -399,7 +400,12 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
               );
             },
           };
+          // Mirror the service heartbeat so an idle fixture does not trigger SDK reconnects.
+          const heartbeat = setInterval(() => {
+            subscribe.send([{ type: 'heartbeat', position }]);
+          }, 15_000);
           detach = () => {
+            clearInterval(heartbeat);
             subscribers.delete(subscribe);
             init?.signal?.removeEventListener('abort', detach!);
           };

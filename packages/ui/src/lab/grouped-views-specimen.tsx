@@ -1,5 +1,8 @@
 import {
   Button,
+  IconButton,
+  Icon,
+  viewIcons,
   Keys,
   ListOption,
   NavItem,
@@ -43,7 +46,7 @@ export function GroupedViewsSpecimen({ scheme }: { scheme: 'light' | 'dark' }) {
         <NavItem current count={3}>
           To do
         </NavItem>
-        <NavItem>Browse all conversations</NavItem>
+        <NavItem>All conversations</NavItem>
       </nav>
       <nav aria-label={`Sidebar with pins (${scheme})`}>
         <NavItem count={3}>To do</NavItem>
@@ -52,29 +55,38 @@ export function GroupedViewsSpecimen({ scheme }: { scheme: 'light' | 'dark' }) {
           Catch up
         </NavItem>
         <NavItem count={0}>All</NavItem>
-        <NavItem>Browse all conversations</NavItem>
+        <NavItem>All conversations</NavItem>
       </nav>
       <div className="ui-lab-triage-narrow">
         <TriagePanel
+          place="#release"
           label={`Triage item (${scheme})`}
+          messagesLabel={`Conversation messages (${scheme})`}
           entries={entries}
           cursor={7}
           playback={{ style: 'calm' }}
           actions={
             <TriageActions>
               <Button variant="primary">
+                <Icon icon={viewIcons.done} />
                 Done <Keys hint={{ kind: 'key', keys: ['E'] }} />
               </Button>
               <Button>
+                <Icon icon={viewIcons.mute} />
                 Mute <Keys hint={{ kind: 'key', keys: ['M'] }} />
-              </Button>
-              <Button>
-                Open in source <Keys hint={{ kind: 'key', keys: ['V'] }} />
               </Button>
             </TriageActions>
           }
         >
-          <h4>Review the release notes</h4>
+          <div className="ac-ui-triage-title">
+            <h4>Review the release notes</h4>
+            <IconButton
+              label="Open in source"
+              variant="ghost"
+              icon={viewIcons.openInSource}
+              hint={{ kind: 'key', keys: ['V'] }}
+            />
+          </div>
           <PreviewProperties
             pins={[{ label: 'State', value: 'Ready for review' }]}
           />

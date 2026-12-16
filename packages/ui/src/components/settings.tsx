@@ -18,6 +18,10 @@ export type SetupSectionState = {
   source?: string;
 };
 
+export function SettingsActions({ children }: { children: ReactNode }) {
+  return <div className="ac-ui-settings-actions">{children}</div>;
+}
+
 export function SettingsPage({
   title,
   sections,

@@ -93,7 +93,7 @@ Produced from the palette by the derivation function.
 | Spacing | A 4px unit: 4, 8, 12, 16, 20, 24. |
 | Radius | 4 (controls, tags, key caps), 6 (rows, cards), 8 (panels, overlays), full (pills, dots). |
 | Sizes, compact | Control 28, row 32, toolbar 40, left column 244 (chat: 320). |
-| Sizes, regular | Control 32, row 40, toolbar 44, base text 14. |
+| Sizes, regular | Control 32, row 40, toolbar 40, base text 14. |
 | Motion | Fast 120ms, base 180ms, edge peek 220ms, ease-out `cubic-bezier(.2, .8, .2, 1)`. |
 
 Density is one global user setting with two steps (ADR-013). It is a block of token overrides.
@@ -117,12 +117,14 @@ Density is one global user setting with two steps (ADR-013). It is a block of to
 
 - **Toolbar.** One sunken bar across the window, toolbar height. Left group over the left column: the
   macOS window buttons, then a views button and a chat button. The selected one is highlighted; pressing
-  it again hides the left column. Main group: the title with its counts, or view chips; the search field,
-  centered on the content column; then triage, view settings, and app settings.
+  it again hides the left column. Main group: the title with its counts, or view chips; the search field
+  centered on the content column, then source status when applicable, Triage and More.
+  More contains Show or Hide preview, View settings and App settings, with their keyboard hints. Pressed toolbar icons use accent ink and tint with a separate
+  keyboard focus outline. Keep the control hit area at the density token.
 - **Counts.** "N unread | N total", on the same text baseline as the title. Hidden whenever the list may
   be stale or unknown (loading, a failed view, the service down). They change when the user acts.
 - **Chips.** Shown when browsing a collection. Each chip carries the view's unread count as a key cap,
-  and no number when it is zero. Chips never wrap: the search field moves right to make room, and the
+  and no number when it is zero. Use 4px horizontal padding, 12px gaps and a stable label weight. Chips never wrap: the search field moves right to make room, and the
   last chip is "N more…", which opens a menu of every view (search, drag to reorder, pin, New view). The
   menu shows no counts and no check mark; the current view is highlighted.
 - **No footer.**
@@ -139,9 +141,11 @@ Density is one global user setting with two steps (ADR-013). It is a block of to
 ### Mac scratch shell
 
 The native Mac title bar is an overlay with the system title **Accomplice** and the AppKit
-traffic lights. Only the empty WebView drag layer opts into Tauri dragging. The design above
-also shows future features: the scratch shell omits triage, view chips, chat mode, and view
-settings. Chat, View settings, and Search or ask are unavailable and show no active hint.
+traffic lights. The shared toolbar stays 40px high at both densities. With the pinned Tauri
+overlay on macOS, the inset (16, 22) places button centers 20pt below the window top.
+The inset is not top padding. After runtime upgrades, check a native window in both densities
+because browser fixtures omit these buttons. Only the empty WebView drag layer opts into Tauri dragging. The scratch view omits triage, view chips and view settings.
+Directory-backed views have all three. Chat and Search or ask remain disabled without active hints.
 The toolbar title and count come from the committed view, not the list length
 or the native window title. Settings reuses the toolbar with just its section title.
 
@@ -159,8 +163,8 @@ or the native window title. Settings reuses the toolbar with just its section ti
 - `RowList` and `ListOption` share the `Row` presentation without changing the caller's
   listbox semantics. The unread gutter stays reserved even if the dot is absent.
   Unsupported state, properties, and time slots are omitted. A selected option retains
-  its 1.5px inset ring when the list loses focus; the focused active option adds the
-  separate 2px outboard outline. A focused list without an active descendant gets
+  its 1.5px inset ring when the list loses focus. Keyboard focus replaces it with a
+  2px inset outline and stronger tint. A focused list without an active descendant gets
   its own outline.
 - `ShellStatus` announces a wait separately from any skeletons. `Skeleton decorative`
   contributes no live region or controls. Use “Catching up…” for view holdback after
@@ -187,7 +191,7 @@ At 1280×800, compact:
 ### Live conversation views
 
 - Directory-backed sidebar shortcuts show To do once and pinned views in directory order,
-  with distinct counts including zero. Pin entries do not expand. Browse all conversations
+  with distinct counts including zero. Pin entries do not expand. All conversations
   remains the entry to view chips, even when All has a separate shortcut.
 - `RowGroup` places a muted title and distinct count at the 16px text edge, with space
   between groups. That text labels the ARIA group without adding a heading to the
@@ -195,8 +199,12 @@ At 1280×800, compact:
 - The production shell shows To do in title mode and uses `ViewChips` when
   browsing conversations. An unread count is a key cap only when nonzero.
   The overflow menu has every view, marks the current one, and omits counts.
+  Prioritize the active chip when space runs out. With no room for chips, the menu trigger
+  names the active view. The disabled search placeholder yields to actions on small screens.
   Holdback removes counts and item-bearing content rather than covering it.
-- `PreviewHeader` places the source name beside action icon buttons.
+- `PreviewHeader` places the source name beside ghost action icons. `PreviewMessage` preserves
+  plain text and line breaks, with a local timestamp and an author only when supplied.
+  Separate title, metadata and messages by 12px.
   `PreviewProperties` uses a 72px label column and the saved pin order. The
   compact shell stacks the preview rather than removing it. A completed
   splitter gesture, not a resize of the window, writes the preferred fraction.
@@ -234,6 +242,12 @@ the unavailable Chat button to preserve room for the title and active controls. 
 the left column over the content must not change the list's or the preview's width. See [verification](design-system-verification.md)
 for measured scratch-shell offsets and the separate native measurement procedure.
 
+## Scrollbars
+
+The shared base stylesheet uses a transparent track on every surface. The thumb uses
+`color-border-control` from the nearest theme. Use native forced colors and preserve native
+scrollbar dimensions where the browser supports `scrollbar-color`.
+
 ## Rows and selection
 
 - A row: unread dot, title (600 weight when unread), state line (muted, takes the remaining width and
@@ -241,9 +255,12 @@ for measured scratch-shell offsets and the separate native measurement procedure
   the sunken fill on hover.
 - **Selected row:** `color-accent-tint` fill, an inset 1.5px `color-accent` ring, 6px radius. Row content
   keeps its own colors.
-- **Current nav item and active chip:** tint and 600-weight text, no ring or check mark. A nav item
+- **Current nav item and active chip:** tint with 600-weight nav text and medium chip text, no ring or check mark. A nav item
   fills its row at the 8px fill edge, starts text at 16px, and may show a right-aligned count.
-- **Keyboard focus:** a 2px `color-ring` outline, offset 2px outside the row. Never the same as selected.
+- List dates use small type and omit the current year. The state shares remaining space with
+  the title. Selection stays visible on pointer input. Grouped and flat lists use focus-visible.
+- **Keyboard focus:** keep the selection edge inside the row. Use a 2px inset focus outline and the stronger tint so focus never expands the rectangle.
+  A built-in view starts on its first visible row and resets there after Triage. Launch, reload, view navigation and Triage exit focus the list for immediate J/K movement. Respect focus already moved elsewhere during loading. Empty views focus the heading.
 - **Tags** (multi-select values such as topics): squared, neutral fill, muted text. **Single-select
   values** with a meaning: a tag with a colored dot; the label stays neutral. **Attention** is a property
   like any other: a pill on the row by default, which each view can show, hide, or group by.
@@ -280,7 +297,7 @@ lab in every state listed.
 | Section label | 11px, 600, uppercase, 0.06em tracking, muted. |
 | Card, panel | Sunken, 6 or 8px radius, no border. |
 | Dialog, popover | The overlay treatment for the theme; 8px radius. Dialogs have a scrim. |
-| Tooltip | One inverted surface in both themes: `color-text` fills to the edge; `color-bg` colors text and key glyphs. Use the standard overlay edge and shadow, but no `overlay-bg` frame or separate inner surface. Opens on hover and keyboard focus, dismisses with Escape, and contains no interactive controls. |
+| Tooltip | One inverted surface in both themes: `color-text` fills to the edge; `color-bg` colors text and key glyphs. Use the standard overlay edge and shadow, but no `overlay-bg` frame or separate inner surface. Opens on pointer movement or keyboard focus, stays closed on programmatic focus return, dismisses with Escape or window blur, and contains no interactive controls. |
 | Toast | Overlay treatment; bottom center of the content area; one at a time. |
 | Badge (pill) | ok, warn, danger, accent, plain; with or without a dot. Plain uses a control outline and muted text without a fill. |
 | Tag, select value | See Rows. |
@@ -342,6 +359,11 @@ what is wrong and links to Sources. Broken: the icon and a banner at the top of 
 is held back (service down), the centered error state takes the banner's place.
 
 ## Settings pages
+
+- Page headings use title type. Source coverage labels share the field label column, stacking
+  above values in narrow containers. Checklist status sits opposite the step name.
+  `SettingsActions` wraps buttons with an 8px gap and 16px block margins. Keep onboarding
+  navigation separate from editor actions.
 
 - Page mode: the left column lists Profile, Sources, AI, Keyboard, Appearance, and Background Service
   (installed app only), with "Back to app" first. The
@@ -426,24 +448,25 @@ result on the right with its related items numbered 1 to 9; a footer of key hint
 
 ## Triage
 
-- A toggle button in the toolbar on any view; Escape also leaves. Left column hidden; toolbar title
+- A toolbar toggle changes to an X labeled “Exit triage” during review; Escape also leaves. Left column hidden; toolbar title
   "Triage" with the view name as a tag. Focus goes to the named item region on entry, not to
   the toggle's tooltip. An empty queue goes straight to the completion Back button.
 - The item is a centered column up to 720px on a sunken panel. The item and tally panels
   both use an 8px gutter and the preview's 8px radius. Progress ("3 of 7") is at the item's top right.
-- The queue is a rail of 16px outer-diameter circles 8px left of the item, no titles: a check for done, a gray mark for
+- The queue is a rail of 16px outer-diameter circles in a separate track with a 16px gap. Use a check for done, a centered bell-off for
   muted, an empty ring for undecided, a ring around the current one. The title is a tooltip, using the
   app's tooltip, not the system's. Keep the latest authorized title for each captured item,
   including items that have stopped matching the view.
-- A long queue shows at most nine full circles, with the current one centered when possible.
+- The rail fits as many complete circles as the window allows, centering the current one when possible.
+  The current circle carries the region’s focus cue. Individual controls retain keyboard outlines.
   Reserve space for muted +N labels, clip without a fade, and slide one step when navigation
-  shifts the window. Under Reduce Motion, update without animation.
-- Actions under the item are labeled buttons with key caps: Done (E), Mute (M), Open in source (V). A
+  shifts the window. Animate shifts and newly visible circles on resize. Under Reduce Motion, update without animation.
+- Keep place and progress above the scrolling thread. Anchor Done (E) and Mute (M) below it. Put Open in source beside the title as an icon with its name and shortcut in a tooltip. A
   decision saves at once and moves to the next item. J and K move without deciding, which is how an item
   is skipped; there is no Skip action and no undo, because the user goes back and decides again.
 - The end has one Back to the source view action. Show a green check and “<view> is clear” when
   no item is undecided; otherwise show “N left undecided” and add the undecided count to the tally.
-  Return and Escape use the same exit and restore focus to the toolbar trigger.
+  Return and Escape use the same exit and return focus to the list or empty view heading.
 - `TriagePanel`, `TriageActions`, and `TriageCompletion` present these data-driven states.
   The Grouped views, pins and triage lab specimen covers the multi-topic list, empty and pending
   headings, both sidebar states, the long rail, a narrow action row, and both tallies. The lab
@@ -451,8 +474,10 @@ result on the right with its related items numbered 1 to 9; a footer of key hint
 
 ## View settings menu
 
-Opened by the view settings button; 360px; the overlay treatment. Modeled on Notion's. The owner accepted
+Opened from More or with the View settings shortcut; 360px; the overlay treatment. Modeled on Notion's. The owner accepted
 this first design as close enough to build from; expect refinement.
+Use full-width ghost buttons with a leading icon, label, trailing value and chevron for the
+implemented navigation rows. Stack them without gaps and retain the density’s minimum control height. Align the pin switch to the right. The list below includes planned controls.
 
 - Main: a name field; rows for Layout, Properties, Filter, Sort, Group, each showing its current value
   and a chevron; then Pin to sidebar (switch), Duplicate view, Delete view.

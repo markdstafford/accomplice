@@ -146,6 +146,18 @@ test.each([1280, 900, 680, 360])(
             .getByLabel('App-level token', { exact: true })
             .fill('xapp-invented');
           await keyboardClick(button(page, 'Check and save'));
+          const recheck = await button(page, 'Recheck').boundingBox();
+          const disconnect = await button(page, 'Disconnect').boundingBox();
+          expect(
+            disconnect!.x >= recheck!.x + recheck!.width + 8 ||
+              disconnect!.y >= recheck!.y + recheck!.height + 8,
+          ).toBe(true);
+          expect(
+            await page
+              .locator('dd')
+              .first()
+              .evaluate((el) => getComputedStyle(el).marginInlineStart),
+          ).toBe('0px');
           await keyboardClick(button(page, 'Continue'));
           await checkLayout('Important channels');
           await page
@@ -165,11 +177,19 @@ test.each([1280, 900, 680, 360])(
             await keyboardClick(button(page, 'Skip'));
             await checkLayout(step);
           }
+          const create = await button(page, 'New topic').boundingBox();
+          const finish = await button(page, 'Finish').boundingBox();
+          expect(finish!.y).toBeGreaterThanOrEqual(
+            create!.y + create!.height + 8,
+          );
           await keyboardClick(button(page, 'Finish'));
           await page
             .getByRole('heading', { name: 'To do', exact: true })
             .waitFor();
-          await keyboardClick(button(page, 'App settings'));
+          await keyboardClick(button(page, 'More'));
+          await keyboardClick(
+            page.getByRole('menuitem', { name: /App settings/ }),
+          );
           await page
             .getByRole('heading', { name: 'Settings › Profile', exact: true })
             .waitFor();
@@ -330,8 +350,9 @@ test.each(
     try {
       await open(page, scheme, density, 'inter');
       await page.addScriptTag({ path: axe });
-      await button(page, 'View settings').click();
-      await button(page, 'Group').click();
+      await button(page, 'More').click();
+      await page.getByRole('menuitem', { name: /View settings/ }).click();
+      await button(page, 'Group None').click();
       await choose(page, 'Group by', 'Topics');
       const list = page.getByRole('listbox', { name: 'Conversations' });
       const launch = list.getByRole('group', { name: /^Launch/ });
@@ -352,10 +373,15 @@ test.each(
         .getByRole('dialog', { name: 'View settings' })
         .waitFor({ state: 'hidden' });
       await audit(page, list);
-      await list.press('ArrowDown');
+      await list.press('Home');
       await list
         .getByRole('option', { name: new RegExp(item), selected: true })
         .waitFor();
+      expect(
+        await launch
+          .getByRole('option', { selected: true })
+          .evaluate((row) => getComputedStyle(row).outlineStyle),
+      ).toBe('solid');
       await button(page, 'Triage').click();
       const triage = page.getByRole('region', { name: 'Triage item' });
       await triage.getByRole('heading', { name: item }).waitFor();
@@ -363,6 +389,13 @@ test.each(
         await triage.evaluate((node) => node === document.activeElement),
       ).toBe(true);
       expect(await page.getByRole('tooltip').count()).toBe(0);
+      expect(
+        await triage
+          .getByRole('region', { name: 'Conversation messages' })
+          .evaluate((node) =>
+            getComputedStyle(node).getPropertyValue('scrollbar-color'),
+          ),
+      ).toContain('rgba(0, 0, 0, 0)');
       const progress = triage.getByText('1 of 3', { exact: true });
       expect(await progress.isVisible()).toBe(true);
       expect(
@@ -388,7 +421,12 @@ test.each(
         await triage.evaluate((node) => node.scrollWidth - node.clientWidth),
       ).toBeLessThanOrEqual(1);
       await audit(page);
+      await triage.getByRole('button', { name: 'Open in source' }).focus();
       await page.keyboard.press('j');
+      await triage.getByText('2 of 3', { exact: true }).waitFor();
+      expect(
+        await triage.evaluate((node) => node === document.activeElement),
+      ).toBe(true);
       await page.keyboard.press('j');
       await page.keyboard.press('j');
       const tally = page.getByRole('region', { name: 'Triage tally' });
@@ -397,10 +435,9 @@ test.each(
       expect(await tally.getByRole('button').count()).toBe(1);
       await page.keyboard.press('Enter');
       await list.waitFor();
+      expect(await page.getByRole('tooltip').count()).toBe(0);
       expect(
-        await button(page, 'Triage').evaluate(
-          (node) => node === document.activeElement,
-        ),
+        await list.evaluate((node) => node === document.activeElement),
       ).toBe(true);
       expect(
         await list.locator('[aria-selected="true"]').textContent(),
@@ -430,10 +467,18 @@ test.each(['slide', 'lift', 'crossfade'] as const)(
         triage.getByRole('heading', { name, exact: true });
       await item(firstTitle).waitFor();
       const rail = triage.getByRole('list', { name: 'Triage queue' });
-      expect(await rail.getByRole('listitem').count()).toBe(9);
+      const dots = rail.getByRole('listitem');
+      await dots.nth(11).waitFor();
+      await page.setViewportSize({ width: 1280, height: 360 });
+      await dots.nth(9).waitFor({ state: 'detached' });
+      expect(await dots.count()).toBe(9);
+      const actions = triage.getByRole('button', { name: 'Done', exact: true });
+      const top = (await actions.boundingBox())?.y;
+      expect(top).toBeLessThan(360);
       // Decide the first item; it immediately leaves To do but keeps its rail tooltip.
       await page.keyboard.press('e');
       await item('Review deployment notes').waitFor();
+      expect((await actions.boundingBox())?.y).toBe(top);
       const decided = rail.getByRole('img', { name: 'Item 1 of 12: Done' });
       expect(await decided.getAttribute('tabindex')).toBe('0');
       await decided.focus();
@@ -565,6 +610,13 @@ test.each(
         expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1);
 
       await first.waitFor();
+      for (const surface of [list, preview]) {
+        expect(
+          await surface.evaluate((node) =>
+            getComputedStyle(node).getPropertyValue('scrollbar-color'),
+          ),
+        ).toContain('rgba(0, 0, 0, 0)');
+      }
       const listX = await x(list);
       const rowX = await x(first);
       const textEdge = (await x(first.locator('.ac-ui-row-gutter'))) - listX;
@@ -613,7 +665,10 @@ test.each(
       }
 
       await list.focus();
-      await page.keyboard.press('ArrowDown');
+      expect(await first.getAttribute('aria-selected')).toBe('true');
+      await page.keyboard.press('j');
+      expect(await second.getAttribute('aria-selected')).toBe('true');
+      await page.keyboard.press('k');
       await preview
         .getByRole('heading', { name: 'Approve launch checklist' })
         .waitFor();
@@ -640,15 +695,15 @@ test.each(
           };
         });
       const focused = await ring();
-      expect(focused.shadow).toContain('inset');
+      expect(focused.shadow).toBe('none');
       expect(focused.outline).toBe('solid');
-      expect(focused.offset).toBeGreaterThan(0);
+      expect(focused.offset).toBe(-2);
       expect(await list.getAttribute('aria-activedescendant')).toBe(
         await first.getAttribute('id'),
       );
       await preview.focus();
       const inactive = await ring();
-      expect(inactive.shadow).toBe(focused.shadow);
+      expect(inactive.shadow).toContain('inset');
       expect(inactive.outline).toBe('none');
       await audit(page);
 
@@ -818,9 +873,10 @@ test.each(
       const appOffset = await toolbarTitleOffset(
         page.getByRole('heading', { name: 'To do', exact: true }),
       );
-      const invoker = button(page, 'App settings');
+      const invoker = button(page, 'More');
       await invoker.focus();
       await page.keyboard.press('Enter');
+      await keyboardClick(page.getByRole('menuitem', { name: /App settings/ }));
       expect(
         await page
           .getByRole('heading', { name: 'Settings › Profile' })
@@ -1100,8 +1156,10 @@ test('discovers shortcuts from the list, edits without an optimistic change, and
     await open(page, 'dark', 'regular', 'system');
     await page.addScriptTag({ path: axe });
     await list.focus();
+    const initial = await list.getAttribute('aria-activedescendant');
+    expect(initial).not.toBeNull();
     await page.keyboard.press('Alt+j');
-    expect(await list.getAttribute('aria-activedescendant')).toBeNull();
+    expect(await list.getAttribute('aria-activedescendant')).toBe(initial);
     await page.keyboard.press('j');
     const selection = await list.getAttribute('aria-activedescendant');
     expect(selection).not.toBeNull();
@@ -1110,7 +1168,8 @@ test('discovers shortcuts from the list, edits without an optimistic change, and
     await page.keyboard.press(']');
     await preview.waitFor({ state: 'hidden' });
     await focused(list);
-    await button(page, 'Toggle preview').click();
+    await button(page, 'More').click();
+    await page.getByRole('menuitem', { name: /Show preview/ }).click();
     await preview.waitFor();
     expect(await list.getAttribute('aria-activedescendant')).toBe(selection);
     await page.setViewportSize({ width: 1280, height: 850 });
@@ -1284,8 +1343,9 @@ test.each([1280, 480])(
         width === 1280 ? 'compact' : 'regular',
         'inter',
       );
-      const invoker = button(page, 'App settings');
+      const invoker = button(page, 'More');
       await invoker.click();
+      await page.getByRole('menuitem', { name: /App settings/ }).click();
       const count = () =>
         page.evaluate(() =>
           (window as unknown as { topicReads: () => number }).topicReads(),
@@ -1326,6 +1386,135 @@ test.each([1280, 480])(
       expect(
         await invoker.evaluate((node) => document.activeElement === node),
       ).toBe(true);
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+test('J and K navigate the first view on launch and after reload without a click', async () => {
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
+  page.setDefaultTimeout(5000);
+  try {
+    await open(page, 'light', 'compact', 'inter');
+    const list = page.getByRole('listbox', { name: 'Conversations' });
+    const rows = list.getByRole('option');
+    for (const reload of [false, true]) {
+      if (reload) await page.reload();
+      await rows.first().waitFor();
+      expect(await list.evaluate((el) => el === document.activeElement)).toBe(
+        true,
+      );
+      expect(await rows.first().getAttribute('aria-selected')).toBe('true');
+      await page.keyboard.press('j');
+      expect(await rows.nth(1).getAttribute('aria-selected')).toBe('true');
+      await page.keyboard.press('k');
+      expect(await rows.first().getAttribute('aria-selected')).toBe('true');
+    }
+  } finally {
+    await page.close();
+  }
+});
+
+test.each(['compact', 'regular'])(
+  'Browse keeps the active view, search center and distinct focus at %s density',
+  async (density) => {
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 800 },
+      reducedMotion: 'reduce',
+    });
+    page.setDefaultTimeout(5000);
+    try {
+      await open(page, 'light', density, 'inter');
+      await button(page, 'All conversations').click();
+      const list = page.getByRole('listbox', { name: 'Conversations' });
+      await list.waitFor();
+      await expect
+        .poll(() => list.evaluate((node) => node === document.activeElement))
+        .toBe(true);
+      await page.keyboard.press('j');
+      expect(
+        await list.getByRole('option').nth(1).getAttribute('aria-selected'),
+      ).toBe('true');
+      await page.keyboard.press('k');
+      await button(page, 'More').press('Enter');
+      await page.getByRole('menu', { name: 'More' }).waitFor();
+      await page.keyboard.press('Escape');
+      await expect
+        .poll(() =>
+          button(page, 'More').evaluate(
+            (node) => node === document.activeElement,
+          ),
+        )
+        .toBe(true);
+      expect(await page.getByRole('tooltip').count()).toBe(0);
+      await button(page, 'More').click();
+      await page.getByRole('menuitem', { name: /View settings/ }).click();
+      await page.getByRole('dialog', { name: 'View settings' }).waitFor();
+      await page.keyboard.press('Escape');
+      await expect
+        .poll(() =>
+          button(page, 'More').evaluate(
+            (node) => node === document.activeElement,
+          ),
+        )
+        .toBe(true);
+      expect(await page.getByRole('tooltip').count()).toBe(0);
+      await button(page, 'More').click();
+      await page.getByRole('menuitem', { name: /View settings/ }).click();
+      const dialog = page.getByRole('dialog', { name: 'View settings' });
+      await dialog.getByRole('switch').press('Tab');
+      await dialog.waitFor({ state: 'hidden' });
+      expect(
+        await button(page, 'More').evaluate(
+          (node) => node === document.activeElement,
+        ),
+      ).toBe(false);
+      const chips = page.getByRole('navigation', {
+        name: 'Conversation views',
+      });
+      await chips
+        .getByRole('button', { name: /^All/, pressed: true })
+        .waitFor();
+      const search = (await page.getByRole('searchbox').boundingBox())!;
+      const content = (await page
+        .locator('.ac-ui-shell-content')
+        .boundingBox())!;
+      expect(
+        Math.abs(search.x + search.width / 2 - content.x - content.width / 2),
+      ).toBeLessThanOrEqual(1);
+      expect((await button(page, 'Triage').boundingBox())!.x).toBeGreaterThan(
+        search.x + search.width,
+      );
+      const first = page.getByRole('option', {
+        name: /Approve launch checklist/,
+      });
+      await first.click();
+      await page.getByText('The draft is ready for review.').waitFor();
+      expect(
+        await first.evaluate((el) => getComputedStyle(el).outlineStyle),
+      ).toBe('none');
+      expect(
+        await page
+          .locator('.ac-ui-preview-message time')
+          .getAttribute('datetime'),
+      ).toBe('2026-12-02T19:00:00.000Z');
+      for (const width of [880, 680, 360]) {
+        await page.setViewportSize({ width, height: 700 });
+        const active =
+          width > 680
+            ? chips.getByRole('button', { name: /^All/, pressed: true })
+            : chips.getByRole('button', { name: 'All ▾', exact: true });
+        await active.waitFor();
+        const bounds = (await active.boundingBox())!;
+        expect(bounds.width).toBeGreaterThan(0);
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(
+          (await button(page, 'Triage').boundingBox())!.x,
+        );
+        expect((await button(page, 'More').boundingBox())!.x).toBeLessThan(
+          width,
+        );
+      }
     } finally {
       await page.close();
     }

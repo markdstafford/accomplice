@@ -14,6 +14,7 @@ const {
   openNativeShortcuts,
   fixtureReads,
   topicReads,
+  viewFixture,
 } = createSettingsFixture(
   query,
   query.has('holdSaves')
@@ -31,6 +32,7 @@ Object.assign(window, {
   openNativeShortcuts,
   fixtureReads,
   topicReads,
+  viewFixture,
 });
 
 createRoot(document.getElementById('root')!).render(

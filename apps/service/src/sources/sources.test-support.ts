@@ -7,6 +7,7 @@ import { mkdtemp, readFile, rm, readdir, copyFile } from 'node:fs/promises';
 import { constants, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { Readable } from 'node:stream';
 import { Worker } from 'node:worker_threads';
 import Sqlite from 'better-sqlite3';
 import {
@@ -95,6 +96,12 @@ const { renderBatch } = (await import(
 const { LiveProviders } = (await import(
   /* @vite-ignore */ dist('live/providers.js')
 )) as typeof import('../live/providers.js');
+const { LiveTransport } = (await import(
+  /* @vite-ignore */ dist('live/transport.js')
+)) as typeof import('../live/transport.js');
+const { ViewsHttp } = (await import(
+  /* @vite-ignore */ dist('views-http.js')
+)) as typeof import('../views-http.js');
 const { topicsLive } = (await import(
   /* @vite-ignore */ dist('topics-live.js')
 )) as typeof import('../topics-live.js');
@@ -208,6 +215,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     liveFaults = false,
     afterRead,
     conversations = false,
+    views = false,
     pauseConversationSeed = false,
     afterConversationRead,
     groupingFetch,
@@ -220,6 +228,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     live?: boolean;
     liveFaults?: boolean;
     conversations?: boolean;
+    views?: boolean;
     pauseConversationSeed?: boolean;
     afterConversationRead?: () => Promise<void>;
     groupingFetch?: AiFetch;
@@ -232,7 +241,8 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       slack.send,
     );
 
-    const permit = conversations ? new PublicationPermit() : undefined;
+    const permit = conversations || views ? new PublicationPermit() : undefined;
+    let liveTransport: InstanceType<typeof LiveTransport> | undefined;
     const database = new DatabaseWorker(
       {
         filename,
@@ -260,7 +270,13 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
         throw new Error('Worker exited');
       },
       undefined,
-      undefined,
+      views
+        ? {
+            wake: () => liveTransport?.wake(),
+            writerWait() {},
+            gateTimeout() {},
+          }
+        : undefined,
       history
         ? async (...args) => {
             const result = await read(...args);
@@ -268,6 +284,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
             return result;
           }
         : undefined,
+      (event) => events.push(JSON.stringify(event)),
     );
     expect(await database.ready).toBeUndefined();
     const secrets = new ManagedSecrets(
@@ -304,6 +321,14 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       () => coordinator?.refresh(),
     );
     const reader = permit ? openCommittedReader(filename) : undefined;
+    if (views && reader && permit)
+      liveTransport = new LiveTransport(
+        reader,
+        permit,
+        new LiveProviders([topicsLive, attentionLive]),
+        settings.replayLimit,
+        { debug() {}, warn() {} },
+      );
     const teamAi =
       claude &&
       reader &&
@@ -343,6 +368,9 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
           }
         : {}),
       settings,
+      ...(liveTransport
+        ? { live: liveTransport, views: new ViewsHttp(database) }
+        : {}),
       database,
       sources,
       secrets,
@@ -364,6 +392,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       closed = true;
       sources.beginDrain();
       secrets.beginDrain();
+      liveTransport?.closeStreams();
       await app.close();
       reader?.close();
       await coordinator?.close();
@@ -372,6 +401,43 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       await database.close();
     };
     cleanups.push(stop);
+    const viewRequests: string[] = [];
+    const sdk = views
+      ? createClient({
+          baseUrl: `http://127.0.0.1:${settings.port}`,
+          secret: bearer.toString('base64url'),
+          // Keep the authenticated routes, publication permit, and SSE
+          // writer. Only replace the loopback network connection.
+          fetch: async (input, init) => {
+            const url = new URL(String(input));
+            viewRequests.push(url.pathname);
+            const headers = new Headers(init?.headers);
+            headers.set('host', url.host);
+            const signal = init?.signal ?? undefined;
+            const response = await app.inject({
+              url: url.pathname + url.search,
+              headers: Object.fromEntries(headers),
+              remoteAddress: '127.0.0.1',
+              payloadAsStream: true,
+              ...(signal && { signal }),
+            });
+            const raw = response.raw.res;
+            const cancel = () => raw.destroy();
+            if (signal?.aborted) cancel();
+            else signal?.addEventListener('abort', cancel, { once: true });
+            raw.once('close', () =>
+              signal?.removeEventListener('abort', cancel),
+            );
+            return new Response(
+              Readable.toWeb(response.stream()) as ReadableStream<Uint8Array>,
+              {
+                status: response.statusCode,
+                headers: response.headers as Record<string, string>,
+              },
+            );
+          },
+        })
+      : undefined;
     const request = async (
       url: string,
       method: 'POST' | 'GET' | 'PUT' | 'PATCH' | 'DELETE' = 'GET',
@@ -411,6 +477,8 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       sources,
       secrets,
       wire,
+      sdk,
+      viewRequests,
       bearer: bearer.toString('base64url'),
       stop,
       request,

@@ -407,10 +407,18 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   manual-ack wire adapter, and applies durable intake, receipt maintenance and
   staged membership checks. catch-up/ owns bounded recovery obligations,
   thread discovery, traversal evidence and interval coverage.
+- `live/event.ts` classifies revision-free plain-text locale candidates before
+  the shared Slack message parser. `live/intake.ts` owns committed baseline
+  proof and pending disposition, including terminal no-content receipts fenced
+  to the actual gap. It registers gap starts through `SlackSession.afterCommit`.
 - apps/service/src/sources/live.ts owns socket lifetimes, refresh handover,
-  and ephemeral ack handles. database-worker.ts installs the boot hold and
+  and ephemeral ack handles, including receipt-backed staged retries. It passes
+  fixed gap causes to the writer rather than logging speculative starts.
+  database-worker.ts installs the boot hold and
   registers the live and recovery jobs before lease recovery. It owns the
   opt-in Slack fault fixture's temporary triggers.
+  `apps/service/src/live/transport.ts` checks the committed Slack gate before
+  admitting built-in Browse reads and streams, including replacement snapshots.
   Restart recovery uses the last durable live confirmation as its start anchor;
   the initial history cutoff is only a fallback before any live confirmation.
 - packages/sources/src/schema/slack-live.ts defines live and catch-up state.

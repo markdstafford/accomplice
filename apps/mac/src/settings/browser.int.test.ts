@@ -8,6 +8,13 @@ import {
 } from 'playwright-core';
 import { build } from 'vite';
 import { afterAll, beforeAll, expect, test } from 'vitest';
+import type { createLiveViewsFixture } from './live-views.test-support.js';
+
+declare global {
+  interface Window {
+    viewFixture: ReturnType<typeof createLiveViewsFixture>;
+  }
+}
 
 const mac = fileURLToPath(new URL('../../', import.meta.url));
 const entry = 'src/settings/browser.test-support.html';
@@ -1411,6 +1418,77 @@ test('J and K navigate the first view on launch and after reload without a click
       await page.keyboard.press('k');
       expect(await rows.first().getAttribute('aria-selected')).toBe('true');
     }
+  } finally {
+    await page.close();
+  }
+});
+
+test('All keeps its list, selection, preview and scroll until coverage is held', async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 720 },
+    reducedMotion: 'reduce',
+  });
+  page.setDefaultTimeout(5000);
+  try {
+    await open(page, 'light', 'compact', 'inter', { longAll: '1' });
+    await button(page, 'All conversations').click();
+    const list = page.getByRole('listbox', { name: 'Conversations' });
+    const selected = list.getByRole('option', { name: /^Extra review 12/ });
+    const preview = page.getByText('Preview for Extra review 12', {
+      exact: true,
+    });
+    await selected.scrollIntoViewIfNeeded();
+    await selected.click();
+    await preview.waitFor();
+    await page.waitForFunction(() => window.viewFixture.followingAll());
+    const mounted = await list.elementHandle();
+    const selection = await list.getAttribute('aria-activedescendant');
+    const offset = await list.evaluate((node) => node.scrollTop);
+    expect(offset).toBeGreaterThan(0);
+    expect(selection).toBeTruthy();
+    expect(await selected.getAttribute('aria-selected')).toBe('true');
+    const snapshots = await page.evaluate(() =>
+      window.viewFixture.allSnapshots(),
+    );
+    expect(snapshots).toBeGreaterThan(0);
+
+    await page.evaluate(() => {
+      window.viewFixture.arrive(true);
+      window.viewFixture.receiptOnly();
+      window.viewFixture.rename(35, 'A normal edit at the end');
+    });
+    await list.getByRole('option', { name: /New input arrived/ }).waitFor();
+    await list
+      .getByRole('option', { name: /A normal edit at the end/ })
+      .waitFor();
+    expect(await list.evaluate((node, old) => node === old, mounted)).toBe(
+      true,
+    );
+    expect(await list.getAttribute('aria-activedescendant')).toBe(selection);
+    expect(await selected.getAttribute('aria-selected')).toBe('true');
+    expect(await list.evaluate((node) => node.scrollTop)).toBe(offset);
+    expect(await preview.count()).toBe(1);
+    expect(await page.evaluate(() => window.viewFixture.allSnapshots())).toBe(
+      snapshots,
+    );
+
+    await page.evaluate(() => {
+      window.viewFixture.withdraw(15);
+      window.viewFixture.holdAll();
+    });
+    await preview.waitFor({ state: 'hidden' });
+    await selected.waitFor({ state: 'hidden' });
+    await page.waitForFunction(
+      (n) => window.viewFixture.allSnapshots() > n,
+      snapshots,
+    );
+    expect(await list.getByRole('option').count()).toBe(0);
+    await page.evaluate(() => window.viewFixture.releaseAll());
+    await list
+      .getByRole('option', { name: /A normal edit at the end/ })
+      .waitFor();
+    expect(await selected.count()).toBe(0);
+    expect(await preview.count()).toBe(0);
   } finally {
     await page.close();
   }

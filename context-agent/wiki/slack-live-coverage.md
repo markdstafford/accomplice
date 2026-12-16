@@ -10,6 +10,27 @@
   hold normalized data only, with byte and row caps; connection-local handles
   are not persisted. Thirty-day receipt expiry is indexed and maintained by its
   own recurrence; order evidence and tombstones are independent.
+- A missing edit on `message_changed` is not a revision. The live decoder
+  admits only the closed plain-text locale pair (including outer `hidden: true`),
+  with exact nested identity and paired presence for files, reactions and reply
+  count. Paired omission does not mean empty. The writer compares the ordinary
+  mapping against the current authorized original, source references, live
+  reactions and both message and separate thread evidence. A verified candidate
+  writes only a receipt, not a message or an observation. History and replies
+  still use the strict shared parser.
+- A locale candidate awaiting access uses normal bounded pending intake and
+  does not restart a traversal. At drain, a confirmed denial needs no content
+  proof. Failed proof can also settle without content only if the pending
+  payload names the same current gap run and callback time is inside its
+  actual interval (`from..to`, not the overlap). Reassigning a pending row for
+  recovery accounting does not transfer that eligibility. This terminal receipt
+  settles the delivery, not the message or the coverage limit. Otherwise drain
+  stops and starts recovery without a receipt. Pending removal and receipt
+  insertion are atomic; the coordinator's staged receipt lookup is the only
+  source of staged wire acks.
+  When failure opens a gap in the drain job's publication transaction, that
+  transaction finishes its own lease; retiring the attempt inside the write
+  would make the job framework reject and roll back the transition.
 - A new-place check runs at live priority through the existing user-token
   method gate. A positive page may release its staged deliveries; absence
   requires a complete traversal. Its flag comes from durable pending work and
@@ -20,6 +41,11 @@
   publication guards reject expired or skewed anchors. A new opening anchors
   the end of the actual interval. The default overlap is two minutes on either
   side, and the default recent-thread lookback is seven days.
+- The writer registers `{ code: 'live-gap-opened', reason }` with
+  `SlackSession.afterCommit` when starting a hold. The existing local Slack
+  debug path receives one fixed cause: malformed envelope, rejected known event,
+  writer failure, overflow, transport loss or unknown. A repeated break during
+  the same hold, an obsolete command, or a rolled-back write does not count.
 - The live-priority access scan stages pages under a membership fence. It
   records losses and gains in batches before releasing the gate in the same
   commit as the resnapshot signal. Properties materials carry their source and,
@@ -28,6 +54,10 @@
   computation evidence captures source and place epochs. Consumers building
   #21 views must resolve source-supported values through these committed gates
   before projecting rows, events and counts.
+  The built-in Browse transport checks the source gate before publishing even
+  a new snapshot, preview or subscription whose checkpoint already includes the
+  hold. A replay fence alone cannot reject that checkpoint. The access scan
+  commits confirmed losses before releasing this boundary.
 - The recovery run loads visible history, expands recent threads and searches
   for older ones. Steps save cursor/reset state, exact job IDs, place epochs and
   bounded absence proof. A partial scan never proves absence. Inferred deletes
@@ -57,11 +87,15 @@
   point, completes the initial scan first, and then stalls specific provider
   calls. A process restart forces fresh access evidence; effects already
   committed from the earlier run keep their IDs and are not republished as new.
-  The two live rollback tests arm connection-local triggers through the emitted
-  writer's opt-in `slack_test_fault` IPC. A test must not install or drop triggers
-  from an inspector connection while the writer runs.
+  Rollback tests arm connection-local triggers through the emitted writer's
+  opt-in `slack_test_fault` IPC. This includes a pending-delete fault after
+  terminal receipt insertion. A test must not install or drop triggers from an
+  inspector connection while the writer runs.
   The gap-held test pauses only the staging disposition transaction; the
   scoped-only test pauses the independent membership request instead.
+- The All regression uses the normal SDK against Fastify's streaming injection
+  (`payloadAsStream: true`), so the authenticated routes, committed reader and
+  SSE publication permit run without a TCP listener.
 
 ### Model-freshness fixture
 

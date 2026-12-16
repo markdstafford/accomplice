@@ -14,6 +14,7 @@ import {
   retryFloor,
 } from './pacing.js';
 import { getLive } from './live/state.js';
+import type { LiveGapCause } from './live/event.js';
 import type {
   ReadMethod,
   SlackReadOutcome,
@@ -48,27 +49,29 @@ export type LookupBinding = (
   db: ReadDatabase,
   record: SourceRecord,
 ) => string | null;
-export type SlackHistoryEvent = {
-  code:
-    | 'scan-started'
-    | 'scan-resumed'
-    | 'page-committed'
-    | 'page-retry'
-    | 'cursor-reset'
-    | 'rate-limited'
-    | 'credential-blocked'
-    | 'source-restriction'
-    | 'obligation-exhausted'
-    | 'enrichment-unavailable'
-    | 'scan-pending';
-  method?: ReadMethod;
-  rows?: number;
-  durationMs?: number;
-  retryAt?: number;
-  waitMs?: number;
-  pending?: number;
-  oldestPendingMs?: number;
-};
+export type SlackHistoryEvent =
+  | { code: 'live-gap-opened'; reason: LiveGapCause }
+  | {
+      code:
+        | 'scan-started'
+        | 'scan-resumed'
+        | 'page-committed'
+        | 'page-retry'
+        | 'cursor-reset'
+        | 'rate-limited'
+        | 'credential-blocked'
+        | 'source-restriction'
+        | 'obligation-exhausted'
+        | 'enrichment-unavailable'
+        | 'scan-pending';
+      method?: ReadMethod;
+      rows?: number;
+      durationMs?: number;
+      retryAt?: number;
+      waitMs?: number;
+      pending?: number;
+      oldestPendingMs?: number;
+    };
 export class SlackSession {
   onCredentialIssue?: (
     tx: Parameters<typeof writeSourceHealth>[0],

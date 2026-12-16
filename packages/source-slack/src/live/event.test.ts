@@ -3,6 +3,7 @@ import type { SlackIdentity } from '@accomplice/contract';
 import { fakeSocketMode, eventFrame } from '../../test/fake-slack/socket.js';
 import { decodeDelivery } from './event.js';
 import { createLiveSocket, type SocketCallbacks } from './socket.js';
+import { slackMessage } from '../read.js';
 
 const identity: SlackIdentity = {
   appId: 'AAPPCOMP',
@@ -110,7 +111,128 @@ describe('normalized live events', () => {
     ).toMatchObject({ kind: 'drop', reason: 'ignored' });
     expect(
       decodeDelivery(frame({ type: 'message', channel: 'CPUBLIC' }), identity),
-    ).toEqual({ kind: 'gap' });
+    ).toEqual({ kind: 'gap', cause: 'rejected-known-event' });
+  });
+});
+
+const copy = {
+  type: 'message',
+  user: 'UOTHER',
+  ts: time,
+  text: ' A plain message ',
+};
+const localePair = (
+  next: Record<string, unknown> = {},
+  previous: Record<string, unknown> = {},
+  wrapper: Record<string, unknown> = {},
+) => ({
+  type: 'message',
+  subtype: 'message_changed',
+  channel: 'CONE',
+  hidden: true,
+  ts: '1796000100.000',
+  event_ts: '1796000100.00001',
+  message: { ...copy, locale: 'en-US', ...next },
+  previous_message: { ...copy, ...previous },
+  ...wrapper,
+});
+
+test('decodes sparse and explicitly empty locale pairs without a revision or shared-parser relaxation', () => {
+  const explicit = {
+    channel: 'CONE',
+    files: [],
+    reactions: [],
+    reply_count: 0,
+  };
+  for (const pair of [
+    localePair(),
+    localePair({}, { locale: 'fr' }),
+    localePair(
+      { ...explicit, locale: undefined },
+      { ...explicit, locale: 'en-US' },
+    ),
+  ]) {
+    expect(slackMessage.safeParse(pair).success).toBe(false);
+    const input = frame(JSON.parse(JSON.stringify(pair)));
+    expect(decodeDelivery(input, identity)).toEqual({
+      kind: 'event',
+      envelopeId: 'env1',
+      event: {
+        kind: 'locale-candidate',
+        eventId: 'Ev1',
+        time: input.payload.event_time * 1000,
+        place: 'CONE',
+        ts: time,
+        user: 'UOTHER',
+        text: copy.text,
+      },
+    });
+    input.payload.api_app_id = 'AOTHER';
+    expect(decodeDelivery(input, identity)).toMatchObject({
+      kind: 'drop',
+      reason: 'invalid-attribution',
+    });
+  }
+});
+
+test.each([
+  ['files', []],
+  ['reactions', []],
+  ['reply_count', 0],
+] as const)(
+  'rejects one-sided %s even when explicit evidence is empty',
+  (field, value) => {
+    for (const pair of [
+      localePair({ [field]: value }),
+      localePair({}, { [field]: value }),
+    ])
+      expect(decodeDelivery(frame(pair), identity)).toEqual({
+        kind: 'gap',
+        cause: 'rejected-known-event',
+      });
+  },
+);
+
+test.each([
+  localePair({ text: copy.text.trim() }),
+  localePair({}, { locale: 'en-US' }),
+  localePair({ locale: null }),
+  localePair({ locale: ' ' }),
+  localePair({ ts: '1796000000.0000000010' }),
+  localePair({ user: 'UOTHER2' }),
+  localePair({ channel: 'CONE' }),
+  localePair({ channel: 'CTWO' }, { channel: 'CTWO' }),
+  localePair({ hidden: true }),
+  localePair({}, { hidden: null }),
+  localePair({ deleted: true }),
+  localePair({}, { is_deleted: true }),
+  localePair({}, {}, { deleted: true }),
+  localePair({}, {}, { hidden: 'true' }),
+  localePair({ edited: null }),
+  localePair({}, { edited: { ts: time } }),
+  localePair({ unknown: true }, { unknown: true }),
+  localePair({}, {}, { unknown: true }),
+  localePair({ bot_id: 'BAPP' }, { bot_id: 'BAPP' }),
+  localePair({ thread_ts: time }, { thread_ts: time }),
+  localePair({ latest_reply: time }, { latest_reply: time }),
+  localePair({ files: null }, { files: null }),
+  localePair({ reactions: ['eyes'] }, { reactions: ['eyes'] }),
+  localePair({ reply_count: 1 }, { reply_count: 1 }),
+  localePair({ text: 'Hello <@UPRIYA>' }, { text: 'Hello <@UPRIYA>' }),
+  localePair({ text: 'https://example.org' }, { text: 'https://example.org' }),
+])('rejects ambiguous locale evidence %j', (event) => {
+  expect(decodeDelivery(frame(event), identity)).toEqual({
+    kind: 'gap',
+    cause: 'rejected-known-event',
+  });
+});
+
+test('separates invalid callback structure from recognized rejection', () => {
+  const input = frame(localePair());
+  input.payload.event_time = -1;
+  expect(decodeDelivery(input, identity)).toEqual({
+    kind: 'gap',
+    cause: 'malformed-envelope',
   });
 });
 

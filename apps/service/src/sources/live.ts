@@ -3,9 +3,11 @@ import {
   liveBindingKey,
   type Delivery,
   type LiveCommand,
+  type LiveGapCause,
   type LiveResult,
   type LiveSocket,
   type OpenLiveSocket,
+  type SocketCallbacks,
 } from '@accomplice/source-slack';
 import type { SourceState } from './state.js';
 
@@ -163,10 +165,7 @@ export class SlackLiveCoordinator {
       return;
     const state: SocketState = { stop: new AbortController(), trusted: false };
     active.sockets.add(state);
-    const close = (loss?: {
-      cause: 'socket-loss' | 'clock-discontinuity';
-      since: number;
-    }) => {
+    const close: SocketCallbacks['closed'] = (loss) => {
       if (state.lost) return;
       state.lost = true;
       this.#enqueue(async () => {
@@ -194,6 +193,9 @@ export class SlackLiveCoordinator {
             loss?.cause === 'clock-discontinuity'
               ? 'Mac woke'
               : 'connection interrupted',
+            loss?.cause === 'malformed-envelope'
+              ? 'malformed-envelope'
+              : 'transport-loss',
             loss?.since,
           );
         } else if (!state.trusted) this.#delay(active);
@@ -278,23 +280,27 @@ export class SlackLiveCoordinator {
   async #gap(
     active: Binding,
     reason: 'connection interrupted' | 'intake interrupted' | 'Mac woke',
+    cause: LiveGapCause,
     boundary?: number,
   ) {
     if (active.connection === undefined) return;
     const generation = this.#generation(active);
+    this.#disconnectForGap(active);
+    await this.database.slackLive({
+      ...generation,
+      kind: 'gap',
+      reason,
+      cause,
+      ...(boundary !== undefined && { boundary }),
+    });
+  }
+  #disconnectForGap(active: Binding) {
     delete active.connection;
     for (const socket of active.sockets) socket.stop.abort();
     active.sockets.clear();
     delete active.replacing;
     active.staged.clear();
     this.#delay(active);
-    this.log({ code: 'live-gap-opened' });
-    await this.database.slackLive({
-      ...generation,
-      kind: 'gap',
-      reason,
-      ...(boundary !== undefined && { boundary }),
-    });
   }
   #queueDelivery(active: Binding, socket: SocketState, delivery: Delivery) {
     if (this.#closed || this.#active !== active || this.#overflow) return;
@@ -304,7 +310,7 @@ export class SlackLiveCoordinator {
         try {
           if (this.#active === active) {
             this.log({ code: 'live-staged-overflow' });
-            await this.#gap(active, 'intake interrupted');
+            await this.#gap(active, 'intake interrupted', 'queue-overflow');
           }
         } finally {
           this.#overflow = false;
@@ -325,7 +331,7 @@ export class SlackLiveCoordinator {
           return;
         const command = this.#generation(active);
         if (delivery.kind === 'gap') {
-          await this.#gap(active, 'intake interrupted');
+          await this.#gap(active, 'intake interrupted', delivery.cause);
           return;
         }
         if (delivery.kind === 'drop') {
@@ -341,7 +347,7 @@ export class SlackLiveCoordinator {
             event: delivery.event,
           });
         } catch {
-          await this.#gap(active, 'intake interrupted');
+          await this.#gap(active, 'intake interrupted', 'writer-failure');
           return;
         }
         switch (result.kind) {
@@ -386,7 +392,7 @@ export class SlackLiveCoordinator {
             break;
           }
           case 'gap':
-            await this.#gap(active, 'intake interrupted');
+            this.#disconnectForGap(active);
             break;
           case 'obsolete':
             this.#discard();

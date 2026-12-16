@@ -48,6 +48,8 @@ test('emitted service imports the 12-place workspace newest first, resumes the e
     fixtureState('the held history page'),
   );
   expect(rateLimit).toMatchObject({ method: 'conversations.history' });
+  if (!('retryAt' in rateLimit))
+    throw new Error('Rate limit has no retry time');
   expect(historyRetriedAt).toBeGreaterThanOrEqual(rateLimit.retryAt!);
   expect((await client.list())[0]?.health.history).toMatchObject({
     status: 'loading',

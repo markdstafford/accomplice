@@ -8,9 +8,14 @@ import {
   readSlackSource,
   sourcePlaceAccess,
   sourcePlaces,
+  sourceMessages,
+  sourceMessageThreads,
+  sourceReactionOrder,
+  sourceReferences,
   slackAccessCursors,
   slackAccessEvidence,
   slackAccessScans,
+  slackCatchUpRuns,
   slackEventReceipts,
   slackHistoryRuns,
   slackLiveState,
@@ -35,7 +40,12 @@ import { reserveObservation } from '../pacing.js';
 import { slackPlace } from '../read.js';
 import { transientSlackDelayMs, type SlackSession } from '../session.js';
 import { SlackRecovery } from '../catch-up/recovery.js';
-import { liveEvent, type LiveEvent } from './event.js';
+import {
+  liveEvent,
+  localeEvent,
+  type LiveEvent,
+  type LiveGapCause,
+} from './event.js';
 import {
   checkpointInterval,
   getLive,
@@ -54,6 +64,13 @@ const maxStaged = 2_000;
 const maxBytes = 16 * 1024 * 1024;
 const batch = 100;
 type Pending = typeof slackPendingEvents.$inferSelect;
+type LocaleCandidate = z.infer<typeof localeEvent>;
+type OrdinaryEvent = Exclude<LiveEvent, LocaleCandidate>;
+// Recovery can adopt pending rows from an obsolete run for drain accounting,
+// but that cannot make their callbacks eligible for that run's terminal receipt.
+const stagedLocale = localeEvent.extend({
+  stagedGapRunId: z.uuid().nullable(),
+});
 type Generation = { sourceId: string; binding: string; connection: number };
 export type LiveCommand =
   | {
@@ -65,6 +82,7 @@ export type LiveCommand =
   | ({
       kind: 'gap';
       reason: 'connection interrupted' | 'Mac woke' | 'intake interrupted';
+      cause?: LiveGapCause;
       boundary?: number;
     } & Generation)
   | ({ kind: 'tick'; point?: { wall: number; mono: number } } & Generation)
@@ -105,6 +123,129 @@ const receipt = (db: ReadDatabase, sourceId: string, eventId: string) =>
       ),
     )
     .get();
+
+function corroboratesLocale(
+  db: ReadDatabase,
+  record: SourceRecord,
+  event: LocaleCandidate,
+) {
+  const sourceId = record.id;
+  const identifier = messageKey(event.place, event.ts);
+  const original = db
+    .select()
+    .from(sourceMessages)
+    .where(
+      and(
+        eq(sourceMessages.sourceId, sourceId),
+        eq(sourceMessages.identifier, identifier),
+      ),
+    )
+    .get();
+  if (!original) return false;
+  const mapped = mapMessage(
+    { sourceId, identity: record.identity },
+    event.place,
+    {
+      ts: event.ts,
+      user: event.user,
+      text: event.text,
+    },
+  );
+  if (mapped.kind !== 'message') return false;
+  const { message } = mapped;
+  if (
+    original.placeId !== event.place ||
+    original.timestamp !== event.ts ||
+    original.sourceTime !== message.sourceTime ||
+    original.author?.identifier !== event.user ||
+    original.author.sourceId !== sourceId ||
+    original.deleted ||
+    original.originalMissing ||
+    original.sourceVersion.kind !== 'original' ||
+    original.edited !== null ||
+    original.qualifyingEdit !== null ||
+    original.parentId !== null ||
+    !message.markup ||
+    original.text !== message.markup.text ||
+    original.link !== message.link ||
+    original.mentions.length ||
+    original.links.length ||
+    message.markup.mentions.length ||
+    message.markup.links.length ||
+    message.markup.references.length ||
+    original.attachmentNames.length ||
+    original.reactions.length
+  )
+    return false;
+  const thread = db
+    .select()
+    .from(sourceMessageThreads)
+    .where(
+      and(
+        eq(sourceMessageThreads.sourceId, sourceId),
+        eq(sourceMessageThreads.identifier, identifier),
+      ),
+    )
+    .get();
+  return (
+    (!thread || (thread.count === 0 && thread.latest === null)) &&
+    !db
+      .select({ id: sourceMessages.id })
+      .from(sourceMessages)
+      .where(
+        and(
+          eq(sourceMessages.sourceId, sourceId),
+          eq(sourceMessages.parentId, identifier),
+        ),
+      )
+      .get() &&
+    !db
+      .select({ id: sourceReactionOrder.identifier })
+      .from(sourceReactionOrder)
+      .where(
+        and(
+          eq(sourceReactionOrder.sourceId, sourceId),
+          eq(sourceReactionOrder.identifier, identifier),
+          eq(sourceReactionOrder.present, true),
+        ),
+      )
+      .get() &&
+    !db
+      .select({ id: sourceReferences.messageId })
+      .from(sourceReferences)
+      .where(eq(sourceReferences.messageId, original.id))
+      .get()
+  );
+}
+
+function ownedByGap(
+  db: ReadDatabase,
+  state: LiveState,
+  row: Pending,
+  event: z.infer<typeof stagedLocale>,
+) {
+  if (
+    !row.gapRunId ||
+    row.gapRunId !== state.gapRunId ||
+    row.gapRunId !== event.stagedGapRunId
+  )
+    return false;
+  const run = db
+    .select()
+    .from(slackCatchUpRuns)
+    .where(eq(slackCatchUpRuns.id, row.gapRunId))
+    .get();
+  return (
+    !!run &&
+    run.sourceId === state.sourceId &&
+    run.kind === 'gap' &&
+    run.state === 'active' &&
+    run.generation === state.accessGeneration &&
+    run.to === state.opening &&
+    event.time >= run.from &&
+    event.time <= run.to
+  );
+}
 
 export class SlackIntake {
   readonly recovery: SlackRecovery;
@@ -379,6 +520,7 @@ export class SlackIntake {
     now: number,
     boundary?: number,
     issue?: AccessIssue,
+    cause: LiveGapCause = 'unknown',
   ) {
     const gapStart = Math.min(
       now,
@@ -429,6 +571,8 @@ export class SlackIntake {
       !state.held,
       issue,
     );
+    if (!state.held)
+      this.session.afterCommit(tx, { code: 'live-gap-opened', reason: cause });
   }
   #open(
     tx: DatabaseTransaction,
@@ -525,15 +669,21 @@ export class SlackIntake {
       )
         return { kind: 'obsolete' };
       if (cmd.kind === 'gap') {
-        this.#gap(tx, record, state, cmd.reason, now, cmd.boundary);
+        this.#gap(
+          tx,
+          record,
+          state,
+          cmd.reason,
+          now,
+          cmd.boundary,
+          undefined,
+          cmd.cause,
+        );
         return { kind: 'gap' };
       }
       if (cmd.kind === 'event') {
         const parsed = liveEvent.safeParse(cmd.event);
-        if (!parsed.success) {
-          this.#gap(tx, record, state, 'intake interrupted', now);
-          return { kind: 'gap' };
-        }
+        if (!parsed.success) return this.#reject(tx, record, state, now);
         return this.#accept(tx, record, state, parsed.data, now);
       }
       if (cmd.kind === 'receipts')
@@ -630,10 +780,8 @@ export class SlackIntake {
     )
       return { kind: 'staged' };
     if (event.time < now - retention) return { kind: 'ignored' };
-    if (event.time > now + 5 * 60_000) {
-      this.#gap(tx, record, state, 'intake interrupted', now);
-      return { kind: 'gap' };
-    }
+    if (event.time > now + 5 * 60_000)
+      return this.#reject(tx, record, state, now);
     const place = 'place' in event ? event.place : '';
     const access = place
       ? placeAccessEvidence(
@@ -669,9 +817,16 @@ export class SlackIntake {
     if (
       !loss &&
       !denied &&
-      (state.held || (!!place && !own && access?.visible !== true))
+      (state.held ||
+        (!!place && !own && access?.visible !== true) ||
+        (event.kind === 'locale-candidate' && !this.#fresh(state)))
     ) {
-      const size = Buffer.byteLength(JSON.stringify(event));
+      const gapRunId = state.held ? state.gapRunId : null;
+      const payload =
+        event.kind === 'locale-candidate'
+          ? { ...event, stagedGapRunId: gapRunId }
+          : event;
+      const size = Buffer.byteLength(JSON.stringify(payload));
       const totals = tx.db
         .select({
           rows: sql<number>`count(*)`,
@@ -681,10 +836,19 @@ export class SlackIntake {
         .where(pendingFor(record.id))
         .get()!;
       if (totals.rows >= maxStaged || totals.bytes + size > maxBytes) {
-        this.#gap(tx, record, state, 'intake interrupted', now);
+        this.#gap(
+          tx,
+          record,
+          state,
+          'intake interrupted',
+          now,
+          undefined,
+          undefined,
+          'queue-overflow',
+        );
         return { kind: 'gap' };
       }
-      tx.db
+      const staged = tx.db
         .insert(slackPendingEvents)
         .values({
           sourceId: record.id,
@@ -693,18 +857,44 @@ export class SlackIntake {
           place,
           size,
           receivedAt: now,
-          payload: event,
-          gapRunId: state.held ? state.gapRunId : null,
+          payload,
+          gapRunId,
           sequence: reserveObservation(tx, record.id),
         })
         .run();
+      if (staged.changes !== 1)
+        throw new Error('Slack pending event was not written');
       this.#queueAccess(tx, state);
       this.#status(tx, state, now);
       return { kind: 'staged' };
     }
+    if (event.kind === 'locale-candidate') {
+      if (!denied && !corroboratesLocale(tx.db, record, event))
+        return this.#reject(tx, record, state, now);
+      this.#writeReceipt(tx, record.id, event, now);
+      return { kind: 'ack' };
+    }
     this.#writeReceipt(tx, record.id, event, now);
     if (!denied || loss) this.#apply(tx, record, state, event, now);
     return { kind: 'ack' };
+  }
+  #reject(
+    tx: DatabaseTransaction,
+    record: SourceRecord,
+    state: LiveState,
+    now: number,
+  ): LiveResult {
+    this.#gap(
+      tx,
+      record,
+      state,
+      'intake interrupted',
+      now,
+      undefined,
+      undefined,
+      'rejected-known-event',
+    );
+    return { kind: 'gap' };
   }
   #writeReceipt(
     tx: DatabaseTransaction,
@@ -712,7 +902,7 @@ export class SlackIntake {
     event: LiveEvent,
     now: number,
   ) {
-    tx.db
+    const written = tx.db
       .insert(slackEventReceipts)
       .values({
         sourceId,
@@ -721,6 +911,7 @@ export class SlackIntake {
         expiresAt: Math.max(now, event.time) + retention,
       })
       .run();
+    if (written.changes !== 1) throw new Error('Slack receipt was not written');
   }
   #queueAccess(tx: DatabaseTransaction, state: LiveState) {
     if (state.opening === null || !this.#fresh(state)) return;
@@ -739,7 +930,7 @@ export class SlackIntake {
     tx: DatabaseTransaction,
     record: SourceRecord,
     state: LiveState,
-    event: LiveEvent,
+    event: OrdinaryEvent,
     now: number,
   ) {
     const sourceId = record.id;
@@ -1005,6 +1196,8 @@ export class SlackIntake {
       return (
         !!latest &&
         latest.binding === state.binding &&
+        latest.connectionGeneration === state.connectionGeneration &&
+        this.bindingFor(db, record) === state.binding &&
         latest.accessGeneration === state.accessGeneration &&
         latest.membershipFence === state.membershipFence &&
         this.#fresh(latest) &&
@@ -1112,14 +1305,53 @@ export class SlackIntake {
       let working = getLive(tx.db, sourceId)!;
       const drained = new Set<string>();
       for (const row of rows) {
+        const remove = () => {
+          const removed = tx.db
+            .delete(slackPendingEvents)
+            .where(
+              and(
+                pendingFor(sourceId),
+                eq(slackPendingEvents.eventId, row.eventId),
+              ),
+            )
+            .run();
+          if (removed.changes !== 1)
+            throw new Error('Slack pending event was not removed');
+          if (row.gapRunId) drained.add(row.gapRunId);
+        };
         if (row.binding === working.binding) {
-          const event = liveEvent.parse(row.payload);
+          const candidate = stagedLocale.safeParse(row.payload);
+          const event = candidate.success
+            ? candidate.data
+            : liveEvent.parse(row.payload);
           const place = row.place && accessKey(row.place);
           const access = place
             ? placeAccessEvidence(tx.db, place, viewer)
             : undefined;
           if (!complete && access?.visible !== true) continue;
           if (!receipt(tx.db, sourceId, event.eventId)) {
+            if (event.kind === 'locale-candidate') {
+              const order = placeOrder(tx.db, sourceId, event.place);
+              const denied =
+                order?.deleted || order?.denied || access?.visible !== true;
+              if (
+                !denied &&
+                !corroboratesLocale(tx.db, record, event) &&
+                !(
+                  candidate.success &&
+                  ownedByGap(tx.db, working, row, candidate.data)
+                )
+              ) {
+                remove();
+                // commitIfCurrent still owns this attempt until the end of
+                // the transaction. Clear its pointer without retiring it.
+                this.#reject(tx, record, { ...working, accessJob: null }, now);
+                return;
+              }
+              this.#writeReceipt(tx, sourceId, event, now);
+              remove();
+              continue;
+            }
             this.#writeReceipt(tx, sourceId, event, now);
             if (!place || access?.visible) {
               const alreadyChecked =
@@ -1146,16 +1378,7 @@ export class SlackIntake {
           }
           working = getLive(tx.db, sourceId)!;
         }
-        tx.db
-          .delete(slackPendingEvents)
-          .where(
-            and(
-              pendingFor(sourceId),
-              eq(slackPendingEvents.eventId, row.eventId),
-            ),
-          )
-          .run();
-        if (row.gapRunId) drained.add(row.gapRunId);
+        remove();
         if (working.membershipFence !== state.membershipFence) break;
       }
       for (const id of drained) this.recovery.drained(tx, sourceId, id);
@@ -1178,8 +1401,10 @@ export class SlackIntake {
           .orderBy(slackPendingEvents.sequence)
           .limit(batch)
           .all();
-        if (rows.length) next(tx, drain(tx, rows, true));
-        else {
+        if (rows.length) {
+          const working = drain(tx, rows, true);
+          if (working) next(tx, working);
+        } else {
           this.#resetScan(tx, sourceId);
           this.#set(tx, state, { accessJob: null });
           this.#status(tx, state, now);
@@ -1372,10 +1597,12 @@ export class SlackIntake {
             ),
           )
           .where(pendingFor(sourceId))
+          .orderBy(slackPendingEvents.sequence)
           .limit(batch)
           .all()
           .map((x) => x.slack_live_pending_event);
         const working = drain(tx, ready, false);
+        if (!working) return;
         if (working.membershipFence !== state.membershipFence) {
           next(tx, working);
           return;

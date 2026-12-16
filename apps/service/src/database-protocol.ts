@@ -180,7 +180,8 @@ export type ConversationFixture =
       proof: string;
     };
 
-export type SlackTestFault = 'intake-commit' | 'gap-disposition';
+export type SlackTestFault =
+  'intake-commit' | 'gap-disposition' | 'locale-receipt' | 'locale-pending';
 
 export type Operation =
   | { op: 'profile_request'; request: ProfileRequest }

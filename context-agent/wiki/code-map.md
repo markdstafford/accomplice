@@ -448,6 +448,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `source-live-recovery.int.test.ts` counts and checks serialized gap records;
   `live-writer.test.ts` covers rollback after registration and generation fences,
   and `main.int.test.ts` checks the startup record in the real service log.
+  Its pre-boot fixture calls `registerSourceChanges(db)` before
+  `writeSourceHealth`, which records a change on that fixture's database handle.
   `model-freshness.test.ts` drives the writer and broker in process: two generated recipes
   per row, 100 parked jobs per case, and independent Slack and Jobs clocks. Its
   case-local `FixtureClock` drives the real worker through the full 95-second

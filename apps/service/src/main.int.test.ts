@@ -12,6 +12,7 @@ import type {
 import { defaultMotionPreference } from '@accomplice/contract';
 import {
   initialHealth,
+  registerSourceChanges,
   slackLiveState,
   writeSlackConnection,
   writeSourceHealth,
@@ -182,6 +183,7 @@ test('compiled boot logs the newly committed Slack startup hold at the default l
   const db = new ApplicationDatabase(filename);
   try {
     db.migrate();
+    registerSourceChanges(db);
     const sourceId = randomUUID();
     const now = Date.now();
     db.transaction((tx) => {

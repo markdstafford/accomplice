@@ -3068,6 +3068,28 @@ test('appearance applies confirmed settings to the mounted shell and survives se
   ).toHaveLength(1);
 });
 
+test('the first snapshot respects focus moved to the toolbar while loading', async () => {
+  const fixture = createSettingsFixture();
+  const gate = deferred<void>();
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    if (new URL(String(input)).pathname === '/v1/views/local-todo/snapshot')
+      await gate.promise;
+    return fixture.fetch(input, init);
+  };
+  root = createRoot(host);
+  await act(async () =>
+    root!.render(<App native={fixture.native} fetch={fetch} />),
+  );
+  await tick();
+  expect(list()).toBeNull();
+  const more = toolbarButton('More');
+  act(() => more.focus());
+  await act(async () => gate.resolve());
+  await tick();
+  expect(selection()).toContain('Approve launch checklist');
+  expect(document.activeElement).toBe(more);
+});
+
 test('the browser fixture serves To do, preview pins, and live Done, Mute and Undo through the real client', async () => {
   const { native, fetch } = createSettingsFixture();
   root = createRoot(host);

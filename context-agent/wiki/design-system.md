@@ -160,8 +160,8 @@ or the native window title. Settings reuses the toolbar with just its section ti
 - `RowList` and `ListOption` share the `Row` presentation without changing the caller's
   listbox semantics. The unread gutter stays reserved even if the dot is absent.
   Unsupported state, properties, and time slots are omitted. A selected option retains
-  its 1.5px inset ring when the list loses focus; the focused active option adds the
-  separate 2px outboard outline. A focused list without an active descendant gets
+  its 1.5px inset ring when the list loses focus. Keyboard focus replaces it with a
+  2px inset outline and stronger tint. A focused list without an active descendant gets
   its own outline.
 - `ShellStatus` announces a wait separately from any skeletons. `Skeleton decorative`
   contributes no live region or controls. Use “Catching up…” for view holdback after
@@ -257,7 +257,7 @@ scrollbar dimensions where the browser supports `scrollbar-color`.
 - List dates use small type and omit the current year. The state shares remaining space with
   the title. Selection stays visible on pointer input. Grouped and flat lists use focus-visible.
 - **Keyboard focus:** keep the selection edge inside the row. Use a 2px inset focus outline and the stronger tint so focus never expands the rectangle.
-  A built-in view starts on its first visible row and resets there after Triage. View navigation and Triage exit focus the list for immediate J/K movement. Empty views focus the heading.
+  A built-in view starts on its first visible row and resets there after Triage. Launch, reload, view navigation and Triage exit focus the list for immediate J/K movement. Respect focus already moved elsewhere during loading. Empty views focus the heading.
 - **Tags** (multi-select values such as topics): squared, neutral fill, muted text. **Single-select
   values** with a meaning: a tag with a colored dot; the label stays neutral. **Attention** is a property
   like any other: a pill on the row by default, which each view can show, hide, or group by.

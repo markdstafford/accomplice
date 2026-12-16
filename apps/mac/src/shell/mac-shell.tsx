@@ -264,6 +264,20 @@ export function MacShell({
   const attachHandle = useRemovalFocus<HTMLDivElement>(previewHandleHadFocus);
   const focusedRetry = useRef<HTMLButtonElement | null>(null);
 
+  // On launch or reload there is no previous view to hand focus to the list.
+  // Consume this opportunity once, even if the first result is empty or an error.
+  const initialFocusPending = useRef(true);
+  useLayoutEffect(() => {
+    if (!initialFocusPending.current) return;
+    if (settingsActive || triage || document.activeElement !== document.body) {
+      initialFocusPending.current = false;
+      return;
+    }
+    if (state.kind === 'loading') return;
+    initialFocusPending.current = false;
+    if (state.kind === 'live' && preset) focusAvailable(list.current);
+  }, [state.kind, settingsActive, triage, preset]);
+
   function focusContent() {
     if (pendingViewFocus.current || !focusAvailable(list.current))
       focusAvailable(heading.current);

@@ -1392,6 +1392,30 @@ test.each([1280, 480])(
   },
 );
 
+test('J and K navigate the first view on launch and after reload without a click', async () => {
+  const page = await browser.newPage({ reducedMotion: 'reduce' });
+  page.setDefaultTimeout(5000);
+  try {
+    await open(page, 'light', 'compact', 'inter');
+    const list = page.getByRole('listbox', { name: 'Conversations' });
+    const rows = list.getByRole('option');
+    for (const reload of [false, true]) {
+      if (reload) await page.reload();
+      await rows.first().waitFor();
+      expect(await list.evaluate((el) => el === document.activeElement)).toBe(
+        true,
+      );
+      expect(await rows.first().getAttribute('aria-selected')).toBe('true');
+      await page.keyboard.press('j');
+      expect(await rows.nth(1).getAttribute('aria-selected')).toBe('true');
+      await page.keyboard.press('k');
+      expect(await rows.first().getAttribute('aria-selected')).toBe('true');
+    }
+  } finally {
+    await page.close();
+  }
+});
+
 test.each(['compact', 'regular'])(
   'Browse keeps the active view, search center and distinct focus at %s density',
   async (density) => {

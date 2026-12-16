@@ -939,6 +939,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   controls list selection, Catch up linger and focus, including the hidden list during triage.
   A selection version resets the first visible occurrence on exit without remounting and losing Undo.
   The toolbar’s More menu hands off to settings after the dropdown releases focus.
+  At launch the first populated built-in view takes focus only if the document body still
+  has it. The one-time check expires on the first settled state, including an empty list.
   During a view switch the heading holds focus until the next list is live. Moving focus
   elsewhere cancels the handoff. Shell focus restoration uses the UI tooltip suppression helper.
   `item-actions.tsx` owns shared preview reads, dwell, and choice intents; only list receipts

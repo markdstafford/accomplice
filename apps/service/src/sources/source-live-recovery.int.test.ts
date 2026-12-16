@@ -750,8 +750,17 @@ test(
         previous_message: reply,
         message: { ...reply, attachments: [{ fallback: 'Not authoritative' }] },
       };
+      const unrelated = slackTime(Date.now() + 200);
       workspace.threads.set('C0/' + post.ts, [
         post,
+        { ...post, subtype: 'tombstone' },
+        { ...reply, ts: unrelated, channel: 'G1' },
+        {
+          ...post,
+          thread_ts: unrelated,
+          edited: { ts: slackTime(Date.now() + 2000) },
+          text: 'Wrong thread',
+        },
         { ...reply, text: 'Authoritative Web API reply' },
       ]);
       socket.deliver('rich', 'EvRich', rich);
@@ -764,6 +773,7 @@ test(
           gapMessage(f.filename, 'C0', reply.ts)?.text ===
           'Authoritative Web API reply',
       );
+      expect(gapMessage(f.filename, 'C0', unrelated)).toBeUndefined();
       expect(receiptsFor(f.filename, 'EvRich')).toHaveLength(1);
       expect(
         query(
@@ -1410,6 +1420,44 @@ test(
     await hello(resumed);
     await liveAgain(resumed);
     expect(states()).toEqual(['obsolete', 'complete']);
+  },
+  liveTestTimeoutMs,
+);
+
+test(
+  'scheduled history advances while a gap is still recovering thread replies',
+  async () => {
+    const f = await liveGapFixture(true);
+    const replies = pause();
+    let reading = false;
+    let history = false;
+    const c = await f.restart({
+      live: true,
+      history: true,
+      reconciliationFixtureStart: Date.now() + 600_000,
+      afterRead: async (request, _slot, signal) => {
+        if ('reconciliation' in request && request.reconciliation) {
+          if (request.method === 'conversations.history') history = true;
+          await c.database.advanceConversationFixtureClock(6000);
+        } else if (request.method === 'conversations.replies') {
+          reading = true;
+          await replies.read(signal);
+        }
+      },
+    });
+    try {
+      await hello(c);
+      await until(
+        'scheduled history during the pending gap reply',
+        () => reading && history,
+      );
+      const health = (await c.list())[0]!.health;
+      expect(health.live.status).toBe('behind');
+      expect(health.reconciliation?.gap?.pending).toBe(true);
+    } finally {
+      replies.release();
+    }
+    await liveAgain(c);
   },
   liveTestTimeoutMs,
 );

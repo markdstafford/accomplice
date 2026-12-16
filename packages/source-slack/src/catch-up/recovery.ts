@@ -27,7 +27,11 @@ import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import { z } from 'zod';
 import { epoch, mapMessage, messageKey, slackTime } from '../map/index.js';
 import { reserveObservation } from '../pacing.js';
-import type { SlackPage, SlackReadRequest } from '../read.js';
+import {
+  positiveSlackRead,
+  type SlackPage,
+  type SlackReadRequest,
+} from '../read.js';
 import {
   transientSlackDelayMs,
   type SlackBinding,
@@ -61,7 +65,7 @@ const get = (db: ReadDatabase, run: string) =>
     .get();
 
 export class SlackRecovery {
-  onGapFinished?: (tx: DatabaseTransaction) => void;
+  onGapProgress?: (tx: DatabaseTransaction) => void;
   constructor(
     readonly session: SlackSession,
     readonly jobs: Jobs,
@@ -873,6 +877,9 @@ export class SlackRecovery {
     } else {
       this.#step(tx, run.id, 'search');
       this.#settle(tx, run, step, false);
+      // History runs before thread seeding. Its method is now free even
+      // when reply recovery needs many more pages.
+      if (run.kind === 'gap') this.onGapProgress?.(tx);
       this.#pump(tx, run.id);
     }
   }
@@ -910,6 +917,7 @@ export class SlackRecovery {
     sequence: number,
     candidates: boolean,
   ) {
+    let skipped = false;
     const inRange = (ts: string) =>
       compareTime(ts, slackTime(run.scanFrom)) >= 0 &&
       compareTime(ts, slackTime(run.scanTo)) <= 0;
@@ -936,10 +944,18 @@ export class SlackRecovery {
         sequence,
       };
       for (const raw of page.rows) {
+        if (
+          run.kind === 'live-thread' &&
+          !positiveSlackRead(raw, step.place, step.root)
+        ) {
+          skipped = true;
+          continue;
+        }
         const m = raw.message ?? raw.previous_message ?? raw;
         const ts = raw.deleted_ts ?? m.ts;
         if (step.kind === 'history' && !inRange(ts)) continue;
         if (
+          run.kind !== 'live-thread' &&
           step.kind === 'replies' &&
           ts !== step.root &&
           m.thread_ts !== step.root
@@ -995,12 +1011,12 @@ export class SlackRecovery {
         return 'limited';
       this.#set(tx, step, {
         cursor: page.cursor,
-        limited: step.limited || page.limited,
+        limited: step.limited || page.limited || skipped,
       });
       return 'next';
     }
     if (page.method === 'search.messages') return 'done';
-    if (step.limited || page.limited) return 'limited';
+    if (step.limited || page.limited || skipped) return 'limited';
     if (!candidates) return 'done';
     if (
       step.kind === 'replies' &&
@@ -1159,6 +1175,6 @@ export class SlackRecovery {
       .where(and(eq(runs.id, run.id), ne(runs.state, 'obsolete')))
       .run();
     if (more) this.#startGap(tx, successor);
-    else if (run.kind === 'gap') this.onGapFinished?.(tx);
+    else if (run.kind === 'gap') this.onGapProgress?.(tx);
   }
 }

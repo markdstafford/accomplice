@@ -14,14 +14,17 @@
   hold normalized data only, with byte and row caps; connection-local handles
   are not persisted. Thirty-day receipt expiry is indexed and maintained by its
   own recurrence; order evidence and tombstones are independent.
-- An unedited, channel-typed `message_changed` on a rich thread can be a link
-  unfurl or a repeated identical broadcast. With attachments present and both
-  copies equal outside attachments, the decoder sends the address only. The
+- An unedited, channel-typed `message_changed` can be a link unfurl or an
+  identical broadcast. With both copies equal outside attachments, the decoder
+  sends the address only. The [replies API](https://docs.slack.dev/reference/methods/conversations.replies/#usage-info)
+  returns the addressed message itself for a root with no replies. The
   writer stages it behind existing access checks and commits a receipt plus
-  one positive-only live-thread read per event identity for visible places.
-  Denial receipts the event without a read. Delivery time never orders message
-  edits. A Web API read may supply additional content, cannot infer absence,
-  and cannot replace a newer edit with an original.
+  one live-thread operation per event identity for visible places. Delivery
+  time never orders message edits. A denied place gets a receipt without a read.
+  The live-thread and scheduled readers accept ordinary provider rows only:
+  hidden or deleted rows, mutation envelopes, mismatched places and unrelated
+  threads cannot update material. Missing results never imply deletion here.
+  A stale original cannot replace a newer edit.
 - A missing edit on `message_changed` is not a revision. The live decoder
   also admits the closed plain-text locale pair (including outer `hidden: true`),
   with exact nested identity and paired presence for files, reactions and reply
@@ -162,6 +165,9 @@ preserves it while continuity holds. The access generation changes on an actual
 break. `slack.live-access:<sourceId>` resumes the scan's persisted phase and cursor.
 
 ## Background API coverage
-The reconciliation ledger is independent of known-gap recovery. It parks behind the live/access
-owner; gap completion wakes it. Only receipt insertion advances the binding-scoped accepted-event
+The reconciliation ledger is independent of known-gap recovery. Open access and a
+terminal import are required. A waiting gap or pending gap seed/history step parks all
+scheduled reads. Finishing the thread seed wakes scheduled history and discovery.
+The scheduled replies pump yields until all known gaps finish. Every dispatch and
+commit rechecks access and method eligibility. Only receipt insertion advances the binding-scoped accepted-event
 time; duplicates, staging, heartbeat and reconciliation reads do not.

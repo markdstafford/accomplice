@@ -252,7 +252,16 @@ test('refreshes only the proven thread address for an unedited rich reply', () =
     message: next,
     previous_message: prior,
   };
-  for (const input of [pair, { ...pair, previous_message: next }]) {
+  const broadcast = {
+    ...prior,
+    subtype: 'thread_broadcast',
+    root: { ts: prior.thread_ts },
+  };
+  for (const input of [
+    pair,
+    { ...pair, previous_message: next },
+    { ...pair, message: broadcast, previous_message: broadcast },
+  ]) {
     const wire = frame(input);
     expect(decodeDelivery(wire, identity)).toEqual({
       kind: 'event',
@@ -267,6 +276,16 @@ test('refreshes only the proven thread address for an unedited rich reply', () =
     });
     expect(slackMessage.safeParse(input).success).toBe(false);
   }
+  const standalone = { ...copy, blocks: prior.blocks };
+  expect(
+    decodeDelivery(
+      frame({ ...pair, message: standalone, previous_message: standalone }),
+      identity,
+    ),
+  ).toMatchObject({
+    kind: 'event',
+    event: { kind: 'refresh-thread', root: copy.ts },
+  });
   for (const change of [
     { user: 'UOTHER2' },
     { ts: '1795999900.01' },
@@ -293,6 +312,8 @@ test('refreshes only the proven thread address for an unedited rich reply', () =
     { channel: 'COTHER' },
     { is_deleted: true },
     { subtype: 'channel_leave' },
+    { reply_count: -1 },
+    { files: 'malformed' },
   ]) {
     expect(
       decodeDelivery(

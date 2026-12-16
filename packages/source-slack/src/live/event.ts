@@ -83,14 +83,14 @@ const localeChange = z.strictObject({
   message: localeCopy,
   previous_message: localeCopy,
 });
-// A link unfurl can update attachments on an unedited reply. Compare the
+// An unedited change may repeat a broadcast verbatim or add unfurls. Compare
 // complete wire copies before stripping anything. Only the thread address
 // crosses the writer boundary; the authenticated read supplies all content.
 const richCopy = z.looseObject({
   type: z.literal('message'),
   subtype: z.enum(['bot_message', 'thread_broadcast', 'file_share']).optional(),
   ts: exactTime,
-  thread_ts: exactTime,
+  thread_ts: exactTime.optional(),
   channel: slackId.optional(),
   user: slackId.optional(),
   bot_id: slackId.optional(),
@@ -111,17 +111,21 @@ function refreshRoot(event: unknown) {
   const parsed = richChange.safeParse(event);
   if (!parsed.success) return;
   const { channel, message, previous_message } = parsed.data;
-  const { attachments, ...next } = message;
-  const { attachments: before, ...prior } = previous_message;
+  const root = message.thread_ts ?? message.ts;
   if (
-    !(attachments || before) ||
-    !(next.user || next.bot_id) ||
-    (next.channel !== undefined && next.channel !== channel) ||
-    compareTime(next.thread_ts, next.ts) > 0 ||
-    !isDeepStrictEqual(next, prior)
+    !(message.user || message.bot_id) ||
+    (message.channel !== undefined && message.channel !== channel) ||
+    (message.subtype === 'thread_broadcast' && !message.thread_ts) ||
+    compareTime(root, message.ts) > 0 ||
+    !slackMessage.safeParse(message).success ||
+    !isDeepStrictEqual(
+      { ...message, attachments: undefined },
+      { ...previous_message, attachments: undefined },
+    )
   )
     return;
-  return next.thread_ts;
+  // conversations.replies also returns the single root when it has no replies.
+  return root;
 }
 export const localeEvent = z.strictObject({
   ...identityFields,

@@ -345,6 +345,7 @@ export function AiSettings({
           <Button
             key={name}
             type="button"
+            variant="ghost"
             role="tab"
             ref={(node) => {
               triggers.current[i] = node;

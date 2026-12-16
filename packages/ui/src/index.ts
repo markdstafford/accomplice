@@ -105,6 +105,7 @@ export {
 export {
   SettingsPage,
   SettingsActions,
+  SettingsHeading,
   SettingsControl,
   SettingsField,
   SettingsTextField,
@@ -143,3 +144,6 @@ export {
   ViewSettingRow,
   viewIcons,
 } from './components/live-view.tsx';
+
+export { Typeahead } from './components/typeahead.tsx';
+export { AppearancePreview } from './components/appearance-preview.tsx';

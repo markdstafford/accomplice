@@ -4,6 +4,7 @@ import {
   type AppearanceKey,
 } from '@accomplice/contract';
 import {
+  AppearancePreview,
   ChoiceField,
   MotionControls,
   type FieldFeedback,
@@ -148,6 +149,10 @@ export function Appearance({
           style: feedbackField !== 'speed' ? motionNote : undefined,
           speed: feedbackField === 'speed' ? motionNote : undefined,
         }}
+      />
+      <AppearancePreview
+        playback={effectiveMotion(state.value, reduced)}
+        layout={JSON.stringify([fields.density.value, fields.typeface.value])}
       />
     </section>
   );

@@ -1,7 +1,8 @@
 .ac-ui-shell {
   --ac-shell-column: 0px;
   --ac-toolbar-start: calc(
-    80px + 2 * var(--ui-control-size) + 3 * var(--spacing-ui-1)
+    var(--ui-window-controls-space) + 2 * var(--ui-control-size) + 3 *
+      var(--spacing-ui-1)
   );
   position: relative;
   isolation: isolate;
@@ -34,7 +35,7 @@
 .ac-ui-shell-controls {
   position: absolute;
   inset-block: 0;
-  inset-inline-start: 80px;
+  inset-inline-start: var(--ui-window-controls-space);
   z-index: 1;
   pointer-events: none;
 }
@@ -72,7 +73,8 @@
 @media (max-width: 440px) {
   .ac-ui-shell {
     --ac-toolbar-start: calc(
-      80px + var(--ui-control-size) + 2 * var(--spacing-ui-1)
+      var(--ui-window-controls-space) + var(--ui-control-size) + 2 *
+        var(--spacing-ui-1)
     );
   }
   .ac-ui-shell-controls > button[aria-disabled='true'] {
@@ -420,7 +422,7 @@
 }
 .ac-ui-triage-rail-window {
   overflow: clip;
-  overflow-clip-margin: var(--spacing-ui-1);
+  padding-block: var(--spacing-ui-1);
 }
 .ac-ui-triage-circles {
   display: grid;
@@ -506,7 +508,7 @@
   color: var(--color-text-muted);
 }
 .ac-ui-shell .ac-ui-shell-toolbar-content:has(.ac-ui-triage-tag) {
-  --ac-toolbar-title-start: 80px;
+  --ac-toolbar-title-start: var(--ui-window-controls-space);
   grid-template-columns: minmax(0, 1fr) max-content;
 }
 

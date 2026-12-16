@@ -94,9 +94,7 @@ export function TriagePanel({
       const gap = parseFloat(getComputedStyle(list).rowGap);
       const step = circle.getBoundingClientRect().height + gap;
       if (step > 0)
-        setCapacity(
-          Math.max(1, Math.floor((viewport.clientHeight + gap) / step)),
-        );
+        setCapacity(Math.max(1, Math.floor(viewport.clientHeight / step)));
     };
     measure();
     const observer = new ResizeObserver(measure);

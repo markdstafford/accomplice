@@ -6,6 +6,8 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
+import { ArrowLeft } from 'lucide-react';
+import { Icon } from './keys.tsx';
 import { Button } from './buttons.tsx';
 import { Checkbox } from './choices.tsx';
 import { NavItem, Tag } from './display.tsx';
@@ -17,6 +19,21 @@ export type SetupSectionState = {
   status: 'pending' | 'completed' | 'skipped';
   source?: string;
 };
+
+export function SettingsHeading({
+  title,
+  children,
+}: {
+  title: string;
+  children?: ReactNode;
+}) {
+  return (
+    <div className="ac-ui-settings-heading">
+      <h2>{title}</h2>
+      {children}
+    </div>
+  );
+}
 
 export function SettingsActions({ children }: { children: ReactNode }) {
   return <div className="ac-ui-settings-actions">{children}</div>;
@@ -99,7 +116,11 @@ export function SettingsPage({
             buttons[next]?.focus();
           }}
         >
-          {back && <NavItem onActivate={back}>Back to app</NavItem>}
+          {back && (
+            <NavItem icon={<Icon icon={ArrowLeft} />} onActivate={back}>
+              Back to app
+            </NavItem>
+          )}
           {sections.map((section) => (
             <NavItem
               key={section}

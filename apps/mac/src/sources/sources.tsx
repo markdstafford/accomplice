@@ -178,13 +178,30 @@ function Coverage({
   reconciliation,
   connected,
 }: SourceHealth & { connected: boolean }) {
+  const limits = new Map<string, Set<string>>();
+  for (const limit of [
+    ...(history.status === 'limited' ? history.limits : []),
+    ...(coverageLimits ?? []),
+  ]) {
+    const details = limits.get(limit.description) ?? new Set<string>();
+    details.add(
+      'period' in limit
+        ? `${date(limit.period.from)} – ${date(limit.period.to)}`
+        : limit.changeKind,
+    );
+    limits.set(limit.description, details);
+  }
+  const settled = history.status === 'limited' || history.status === 'complete';
   return (
     <dl>
-      <dt>Live coverage</dt>
+      <dt>Sync status</dt>
       <dd>
         {live.status === 'not-started' && 'Not started'}
         {live.status === 'current' && `Live since ${date(live.since)}`}
-        {live.status === 'behind' && `New activity is behind. ${live.reason}`}
+        {live.status === 'behind' &&
+          (live.reason.toLowerCase() === 'catching up'
+            ? 'Catching up'
+            : `Behind — ${live.reason}`)}
         {live.status === 'needs-attention' && (
           <>
             {`Needs your attention: ${live.reason}`}
@@ -221,27 +238,33 @@ function Coverage({
         )}
         {history.status === 'complete' &&
           `Complete from ${date(history.period.from)} to ${date(history.period.to)}`}
-        {history.status === 'limited' && (
-          <>
-            Limited
-            <ul>
-              {history.limits.map((limit, i) => (
-                <li key={i}>
-                  {limit.description}
-                  {'period' in limit
-                    ? ` (${date(limit.period.from)} to ${date(limit.period.to)})`
-                    : ` (${limit.changeKind})`}
-                </li>
-              ))}
-            </ul>
-          </>
-        )}
-        {(history.status === 'complete' || history.status === 'limited') && (
-          <div>
-            Places found during initial Slack setup and threads found in their
-            history. Places added later and replies Slack does not surface in
-            history are not included.
-          </div>
+        {history.status === 'limited' && 'Limited'}
+        {limits.size > 0 && <div>Some messages or changes may be missing.</div>}
+        {(settled || limits.size > 0) && (
+          <details>
+            <summary>Coverage details</summary>
+            {!!limits.size && (
+              <ul>
+                {[...limits].map(([description, details]) => (
+                  <li key={description}>
+                    <details>
+                      <summary>{description}</summary>
+                      {[...details].map((detail) => (
+                        <div key={detail}>{detail}</div>
+                      ))}
+                    </details>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {settled && (
+              <p>
+                Places found during initial Slack setup and threads found in
+                their history. Places added later and replies Slack does not
+                surface in history are not included.
+              </p>
+            )}
+          </details>
         )}
       </dd>
       {reconciliation ? (
@@ -253,20 +276,6 @@ function Coverage({
             <dd>Background check status unavailable.</dd>
           </>
         )
-      )}
-      {!!coverageLimits?.length && (
-        <>
-          <dt>Coverage limits</dt>
-          <dd>
-            <ul>
-              {coverageLimits.map(({ kind, period, description }) => (
-                <li key={kind + period.from}>
-                  {description} ({date(period.from)} to {date(period.to)})
-                </li>
-              ))}
-            </ul>
-          </dd>
-        </>
       )}
     </dl>
   );

@@ -10,6 +10,8 @@
   first-run actions and coverage spacing here. The UI gallery's full-size reference uses a plain title.
   The All continuity case locates its selected option by exact title text inside the row:
   its accessible name can start with `Unread:` and change after it is opened.
+  It centers the option before clicking to establish a nonzero list offset even if the row
+  is already fully visible.
 - `packages/ui/src/components/live-view.tsx` owns `PreviewMessage`. The service currently
   emits null authors in `apps/service/src/view-rest.ts`. The fixture also exercises named authors.
   `components/settings.tsx` exports `SettingsActions` for source and setup button groups.

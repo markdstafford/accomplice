@@ -1439,7 +1439,14 @@ test('All keeps its list, selection, preview and scroll until coverage is held',
     const preview = page.getByText('Preview for Extra review 12', {
       exact: true,
     });
-    await selected.scrollIntoViewIfNeeded();
+    // Visibility alone doesn't establish a nonzero list offset.
+    await selected.evaluate((node) =>
+      node.scrollIntoView({
+        block: 'center',
+        inline: 'nearest',
+        behavior: 'instant',
+      }),
+    );
     await selected.click();
     await preview.waitFor();
     await page.waitForFunction(() => window.viewFixture.followingAll());

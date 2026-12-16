@@ -375,6 +375,63 @@ test('refreshes only the proven thread address for an unedited rich reply', () =
   }
 });
 
+test('refreshes an unedited bot message with a language annotation only', () => {
+  const original = {
+    type: 'message',
+    subtype: 'bot_message',
+    bot_id: 'BAPP',
+    app_id: 'AAPP',
+    ts: time,
+    thread_ts: '1795999900.00',
+    text: 'Synthetic bot update',
+    blocks: [{ type: 'rich_text' }],
+    icons: { image_48: 'synthetic' },
+  };
+  const changed = { ...original, language: { code: 'en' } };
+  const pair = {
+    ...localePair(),
+    channel_type: 'channel',
+    previous_message: original,
+    message: changed,
+  };
+  for (const input of [
+    pair,
+    { ...pair, previous_message: changed, message: original },
+  ]) {
+    const wire = frame(input);
+    expect(decodeDelivery(wire, identity)).toEqual({
+      kind: 'event',
+      envelopeId: 'env1',
+      event: {
+        kind: 'refresh-thread',
+        place: 'CONE',
+        root: original.thread_ts,
+        eventId: 'Ev1',
+        time: wire.payload.event_time * 1000,
+      },
+    });
+  }
+  for (const change of [
+    { text: 'A different message' },
+    { bot_id: 'BOTHER' },
+    { app_id: 'AOTHER' },
+    { user: 'UOTHER' },
+    { team: 'TOTHER' },
+    { locale: 'fr' },
+    { metadata: {} },
+    { thread_ts: time },
+    { unknown: 1 },
+    { subtype: 'channel_leave' },
+  ]) {
+    expect(
+      decodeDelivery(
+        frame({ ...pair, message: { ...changed, ...change } }),
+        identity,
+      ),
+    ).toMatchObject({ kind: 'gap' });
+  }
+});
+
 test('separates invalid callback structure from recognized rejection', () => {
   const input = frame(localePair());
   input.payload.event_time = -1;

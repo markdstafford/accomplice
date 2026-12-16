@@ -88,7 +88,7 @@ const localeChange = z.strictObject({
   message: localeCopy,
   previous_message: localeCopy,
 });
-// An unedited change may repeat a broadcast verbatim or add unfurls. Compare
+// An unedited change may repeat a broadcast, attach unfurls or annotate language. Compare
 // complete wire copies before stripping anything. Only the thread address
 // crosses the writer boundary; the authenticated read supplies all content.
 const richCopy = z.looseObject({
@@ -112,6 +112,12 @@ const richChange = localeChange.extend({
   message: richCopy,
   previous_message: richCopy,
 });
+// Slack's language annotation is separate from the sparse locale candidate.
+// Keep this list closed and outside mapMessage. In particular, files, blocks,
+// author identity, relay metadata and any unknown deltas must still match.
+function comparableCopy(copy: z.output<typeof richCopy>) {
+  return { ...copy, attachments: undefined, language: undefined };
+}
 function refreshRoot(event: unknown) {
   const parsed = richChange.safeParse(event);
   if (!parsed.success) return;
@@ -124,8 +130,8 @@ function refreshRoot(event: unknown) {
     compareTime(root, message.ts) > 0 ||
     !slackMessage.safeParse(message).success ||
     !isDeepStrictEqual(
-      { ...message, attachments: undefined },
-      { ...previous_message, attachments: undefined },
+      comparableCopy(message),
+      comparableCopy(previous_message),
     )
   )
     return;

@@ -19,8 +19,9 @@
   retains identity, deactivation, label and email validation. Only directory
   reads consume custom manager fields and preserve their stricter schema.
 - An unedited, channel-typed `message_changed` can be a link unfurl or an
-  identical broadcast. With both copies equal outside attachments, the decoder
-  sends the address only. The [replies API](https://docs.slack.dev/reference/methods/conversations.replies/#usage-info)
+  identical broadcast, or a language annotation. Both wire copies must match
+  outside `attachments` and `language`. The latter is distinct from `locale`.
+  The decoder sends the address only. The [replies API](https://docs.slack.dev/reference/methods/conversations.replies/#usage-info)
   returns the addressed message itself for a root with no replies. The
   writer stages it behind existing access checks and commits a receipt plus
   one live-thread operation per event identity for visible places. Delivery

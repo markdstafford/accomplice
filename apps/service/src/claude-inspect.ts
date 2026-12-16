@@ -3,6 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { lstat, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { userInfo } from 'node:os';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -39,7 +40,7 @@ const sdkAccount = z.object({
   apiProvider: z.literal('firstParty'),
   subscriptionType: z
     .string()
-    .refine((value) => value.toLowerCase() === 'team')
+    .refine((value) => ['team', 'claude team'].includes(value.toLowerCase()))
     .nullish(),
   email: z.email().max(256),
   organization: z.string().trim().min(1).max(256),
@@ -132,7 +133,8 @@ const absence = async (path: string) => {
     return (e as NodeJS.ErrnoException).code === 'ENOENT';
   }
 };
-const installed: ClaudeBoundary = {
+/** The service-private installed methods are also composed by process fixtures. */
+export const installedBoundary: ClaudeBoundary = {
   async isolated() {
     // Managed code/config can outlive settingSources:[]. Do not run against
     // a filesystem-managed installation that this adapter has not qualified.
@@ -369,7 +371,7 @@ export async function checkedClaudeSession(
   tempParent: string,
   signal: AbortSignal,
   expected?: { binding: Binding; recipe: Recipe; limit: number },
-  boundary: ClaudeBoundary = installed,
+  boundary: ClaudeBoundary = installedBoundary,
 ): Promise<ClaudeSeat | null> {
   const cwd = await mkdtemp(join(tempParent, 'accomplice-claude-'));
   const abort = new AbortController();
@@ -397,6 +399,8 @@ export async function checkedClaudeSession(
     void rm(cwd, { recursive: true, force: true }).catch(() => {});
   };
   try {
+    const username = userInfo().username;
+    if (!username?.trim()) return null;
     const executable = join(
       home,
       '.local',
@@ -408,6 +412,7 @@ export async function checkedClaudeSession(
     const limit = expected?.limit ?? 4096;
     const env = {
       HOME: home,
+      USER: username,
       PATH: '/usr/bin:/bin:/usr/sbin:/sbin',
       TMPDIR: cwd,
       CLAUDE_AGENT_SDK_CLIENT_APP: 'Accomplice',

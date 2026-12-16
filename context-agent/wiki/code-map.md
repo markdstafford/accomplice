@@ -1028,12 +1028,18 @@ job and foreground replay reconcile generated work from that suffix. The separat
   immutable bindings and possible/held sends; `usage.ts` projects handoffs, continuation and
   soft estimates separately from existing provider accounting.
 - `apps/service/src/claude-inspect.ts` runs the pinned SDK in a private process and validates the
-  CLI identity, exact model selection, options and terminal result. `claude-runtime.ts` serializes
+  CLI identity, exact model selection, options and terminal result. Preflight shares one isolated
+  launch descriptor with OS-derived `USER` across both installed child-launch methods
+  (`execFile` and the SDK spawn callback). Only the SDK accepts the exact case-folded
+  `claude team` label in addition to bare `team` or a nullish label. `claude-runtime.ts` serializes
   final handoff against configuration commits; `ai-subscription.ts` owns receipt-backed policy,
   route grants and cross-route holds. `ai-jobs.ts` links the private Team window budget to the
   grouping writer, including guarded placement rejection.
 - `packages/contract/src/ai/index.ts` and `routes.ts` add subscription and extended catalog
   projections. `apps/mac/src/ai/{subscription,usage}.tsx` use shared Settings controls.
-- Assembly tests use the injected installed boundary (`claude-inspect.test.ts` and the emitted
-  `ai-process.int.test.ts`), broker race fixtures and staged migration verification.
+- `claude-inspect.test.ts` composes installed version, account and spawn methods with a fake
+  SDK and disposable `claude-inspect.test-fixture.sh` at the pinned versions path. The shell
+  fixture checks the actual child environments without invoking Claude or passing a prompt.
+  The emitted `ai-process.int.test.ts`, broker race fixtures and staged migration tests
+  cover the wider admission and storage boundaries.
   See [Team integration notes](ai.md#claude-team-104).

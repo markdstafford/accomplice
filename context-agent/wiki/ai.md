@@ -115,6 +115,14 @@
   dependency; the SDK's bundled executable and unused MCP peer are excluded. The separate published
   Code executable is checked at `~/.local/share/claude/versions/2.1.328`. The known pair and
   `claude-haiku-5-5` are the only supported execution path.
+- Sign-in detection (#122) adds only OS-derived `USER` to the shared allowlisted
+  environment for the CLI version and status commands and the SDK-spawned Claude process.
+  A failed or blank OS lookup stops before starting either. The private worker's launch
+  environment is unchanged. The CLI still requires bare `team`; the SDK accepts an absent
+  or null label or exactly `team` or `claude team` after case folding, without trimming.
+  The label does not replace matching the first-party email and organization, or the no-key
+  check. The binding still uses the CLI organization ID. See
+  [the launch decision](../decisions/claude-team-launch-username.md).
 - An owner attestation has two observations, the checked binding, writer-computed expiry
   (30 days from the earlier observation), and a revision. Only current affirmative evidence can
   enable selected routes. Charged and unknown ranges need separate, shorter-lived authorization.
@@ -136,6 +144,19 @@
 - Verification uses synthetic adapter and writer fixtures, never owner sign-in, live requests,
   real Slack data, or rollout. See `claude-inspect.test.ts`, `claude-runtime.test.ts`,
   `ai-process.int.test.ts`, the source walkthroughs, and the existing staged migration tests.
+
+### Sign-in detection verification (#122)
+
+- Focused on macOS with cached dependencies: 43 adapter and runtime unit tests passed.
+  The real-child regression failed when the explicit environment was removed from either
+  installed launch method independently, then passed with both restored.
+- Emitted admission: all 40 tests in `ai-process.int.test.ts` passed after an uncached
+  service build, using synthetic inputs and fake providers. Service typecheck and lint passed.
+- `pnpm verify`: `static-unit`, `browser`, `integration`, and `native-mac` could not run.
+  The frozen install failed to open pnpm's store operation lock in the sandbox
+  (`ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK`). `packaging` was not selected.
+- Required PR CI, including the self-hosted Mac checks, was not run in this build round.
+  CI and Mac lead coordination require a separate authorized PR step.
 
 ### Recovery build verification
 

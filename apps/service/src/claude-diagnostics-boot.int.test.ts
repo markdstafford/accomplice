@@ -110,10 +110,20 @@ test('emitted boot logs an injected checked-runtime rejection to its own private
       child.off('message', receive);
     }
   }
-  const conversation = <T>(command?: ConversationFixture) => {
+  const request = <T>(message: object) => {
     const id = ++sequence;
-    return exchange<T>({ id, command }, (reply) => reply.id === id);
+    return exchange<T>({ id, ...message }, (reply) => reply.id === id);
   };
+  const conversation = <T>(command?: ConversationFixture) =>
+    request<T>({ command });
+  function read<T>(query: string) {
+    const db = new Sqlite(filename, { readonly: true });
+    try {
+      return db.prepare<[], T>(query).get();
+    } finally {
+      db.close();
+    }
+  }
   try {
     await exchange({ bearer }, (reply) => reply.ready === true);
     const client = createClient({
@@ -128,23 +138,29 @@ test('emitted boot logs an injected checked-runtime rejection to its own private
     await client.updateAiSubscription({
       body: { ...scope, action: 'enable', expectedVersion: attest.version },
     });
-    const held = await waitFor(
-      () => {
-        const db = new Sqlite(filename, { readonly: true });
-        try {
-          return db
-            .prepare(
-              `
-            SELECT c.status, c.handoff, u.outcome, u.provider_error_code
-            FROM ai_subscription_calls c JOIN ai_usage u ON u.id = c.id
-            WHERE c.status = 'held' AND c.recipe = 'summary'
-          `,
-            )
-            .get();
-        } finally {
-          db.close();
-        }
+    // Enabling Team seeds the summary asynchronously. Wait for the real job
+    // before advancing its clock past the normal generated-work debounce.
+    const { due } = await waitFor(
+      () =>
+        read<{ due: number }>(`
+          SELECT max(run_after, not_before) AS due
+          FROM jobs
+          WHERE type = 'conversations.conversation-summary' AND state = 'pending'
+        `),
+      {
+        description: 'boot fixture summary queued',
+        deadlineMs: 6000,
+        intervalMs: 50,
       },
+    );
+    await request({ advanceClockMs: Math.max(0, due - Date.now()) + 1 });
+    const held = await waitFor(
+      () =>
+        read(`
+          SELECT c.status, c.handoff, u.outcome, u.provider_error_code
+          FROM ai_subscription_calls c JOIN ai_usage u ON u.id = c.id
+          WHERE c.status = 'held' AND c.recipe = 'summary'
+        `),
       {
         description: 'boot fixture summary held',
         deadlineMs: 15_000,

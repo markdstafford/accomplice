@@ -1028,7 +1028,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   exercise the real private IPC handler with a synthetic seat. `ai-process.int.test.ts`
   exercises emitted adapter and writer settlement with the production appender; the separate
   `claude-diagnostics-boot.int.test.ts` talks over loopback to a fixture launching emitted
-  `boot()` to prove destination ownership. Both emitted tests share invented events and setup
+  `boot()` to prove destination ownership. It uses the development-only conversation fixture
+  and its worker clock, not prefix-rebuild tracing, which parks generated work. Both emitted
+  tests share invented events and setup
   through `claude-events.test-support.mjs` and `claude-team.test-support.ts`. The broker race
   fixtures and staged migration tests cover the wider admission and storage boundaries.
   See [Team integration notes](ai.md#claude-team-104).

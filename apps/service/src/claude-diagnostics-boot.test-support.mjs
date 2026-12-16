@@ -23,11 +23,13 @@ process.once('message', async ({ bearer }) => {
         submissions++;
       },
     ),
-    prefixRebuildFixture: {
-      trace() {},
+    conversationFixture: {
+      clock: true,
       ready(worker) {
-        process.on('message', async ({ id, command }) => {
+        process.on('message', async ({ id, command, advanceClockMs }) => {
           try {
+            if (advanceClockMs !== undefined)
+              await worker.advanceConversationFixtureClock(advanceClockMs);
             const result = command
               ? await worker.conversationFixture(command)
               : submissions;

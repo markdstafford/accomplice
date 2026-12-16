@@ -85,6 +85,10 @@ interface BootDependencies {
   downloadLocalModel?: true;
   installed?: true;
   liveWorkNow?: () => number;
+  conversationFixture?: {
+    clock?: true;
+    ready(worker: DatabaseWorker): void;
+  };
   prefixRebuildFixture?: {
     trace(event: RebuildTrace): void;
     rest?: RestReadFixture;
@@ -220,6 +224,10 @@ export async function boot(
     if (!stopping) {
       stage = 'bind';
       const scratch = composition === 'development' && settings.devFixtures;
+      const conversationFixture =
+        composition === 'development'
+          ? injected.conversationFixture
+          : undefined;
       const rebuildFixture =
         composition === 'development'
           ? injected.prefixRebuildFixture
@@ -286,10 +294,13 @@ export async function boot(
             publicationGate: permit.buffer,
             receiptRetentionMs: settings.receiptRetentionMs,
             composition,
-            ...(rebuildFixture && {
+            ...((conversationFixture || rebuildFixture) && {
               conversationFixture: true,
-              tracePrefixRebuild: true,
             }),
+            ...(conversationFixture?.clock && {
+              conversationFixtureClock: true,
+            }),
+            ...(rebuildFixture && { tracePrefixRebuild: true }),
             ...(injected.downloadLocalModel && { downloadLocalModel: true }),
             ...(injected.jobFixture ? { jobFixture: injected.jobFixture } : {}),
           },
@@ -433,6 +444,7 @@ export async function boot(
           slackLive?.start();
           sources.start();
           worker.startEmbeddings();
+          conversationFixture?.ready(worker);
           rebuildFixture?.ready(worker);
           await stopRequested;
         }

@@ -180,6 +180,10 @@
   [the decision](../decisions/claude-runtime-rejection-diagnostics.md).
 - The private IPC test waits for child exit and both capture pipes separately. On Node 26.13.1,
   parent-initiated IPC disconnect can omit the child's aggregate `close` event.
+- The boot test needs ordinary generated work: the prefix-rebuild trace fixture parks its
+  seed and related jobs. Use the separate development-only conversation fixture and advance
+  its worker clock only after the pending summary job commits, past its recorded due time.
+  This preserves the production debounce and leaves source access checks on wall time.
 
 Verification in the #123 build workspace:
 
@@ -191,6 +195,14 @@ Verification in the #123 build workspace:
 - `pnpm verify`: `static-unit`, `browser`, `integration`, and `native-mac` could not run.
   Frozen dependency setup failed at the sandboxed pnpm store operation lock
   (`ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK`). `packaging` was not selected.
+
+Repair verification: The service build, service typecheck and changed-file lint passed. A
+disposable Fastify-injection variant of the emitted boot test passed; omitting the boot
+appender in that variant failed at the log assertion after the hold committed. The real
+loopback test remains unverified here (`listen EPERM` on `127.0.0.1`).
+`pnpm verify --only integration` was blocked by the frozen install store lock
+(`ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK`); `static-unit`, `browser`, `native-mac`, and
+`packaging` were not run in this repair.
 
 ### Recovery build verification
 

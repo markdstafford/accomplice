@@ -14,7 +14,11 @@ import {
   writeSlackConnection,
   writeSourceHealth,
 } from '@accomplice/sources';
-import { SlackIntake, SlackSession } from '@accomplice/source-slack';
+import {
+  SlackIntake,
+  SlackSession,
+  type SlackHistoryEvent,
+} from '@accomplice/source-slack';
 
 const retention = 30 * 86_400_000;
 
@@ -29,6 +33,7 @@ test('a delayed checkpoint does not open a gap; a transport break preserves rece
   let mono = 50_000;
   const now = () => wall;
   const clock = () => mono;
+  const diagnostics: SlackHistoryEvent[] = [];
   const sourceId = randomUUID();
   const binding = 'synthetic-current-pair';
   const base = { sourceId, binding };
@@ -46,6 +51,7 @@ test('a delayed checkpoint does not open a gap; a transport break preserves rece
     () => 'synthetic-user-slot',
     async () => ({ kind: 'retry' }),
     now,
+    (event) => diagnostics.push(event),
   );
   const intake = new SlackIntake(session, jobs, records, () => binding, clock);
   try {
@@ -99,11 +105,19 @@ test('a delayed checkpoint does not open a gap; a transport break preserves rece
       },
     );
     expect(db.read((d) => slackModelOpen(d, sourceId))).toBe(true);
+    expect(() =>
+      db.transaction((tx) => {
+        intake.boot(tx);
+        throw new Error('Abort after gap initiation');
+      }),
+    ).toThrow('Abort after gap initiation');
+    expect(diagnostics).toEqual([]);
     expect(
       intake.execute({
         ...admitted,
         kind: 'gap',
         reason: 'Mac woke',
+        cause: 'transport-loss',
         boundary: wall,
       }),
     ).toEqual({ kind: 'gap' });
@@ -115,6 +129,9 @@ test('a delayed checkpoint does not open a gap; a transport break preserves rece
         boundary: wall,
       }),
     ).toEqual({ kind: 'obsolete' });
+    expect(diagnostics).toEqual([
+      { code: 'live-gap-opened', reason: 'transport-loss' },
+    ]);
     expect(db.read((d) => d.select().from(slackLiveState).get())).toMatchObject(
       {
         accessGeneration: before.accessGeneration + 1,
@@ -146,6 +163,18 @@ test('a delayed checkpoint does not open a gap; a transport break preserves rece
     expect(
       intake.execute({ ...admitted, kind: 'event', event: account }),
     ).toEqual({ kind: 'obsolete' });
+    expect(
+      intake.execute({
+        ...base,
+        connection: opened.connection,
+        kind: 'gap',
+        reason: 'intake interrupted',
+        cause: 'malformed-envelope',
+      }),
+    ).toEqual({ kind: 'gap' });
+    expect(diagnostics).toEqual([
+      { code: 'live-gap-opened', reason: 'transport-loss' },
+    ]);
   } finally {
     db.close();
   }

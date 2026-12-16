@@ -8,6 +8,10 @@
 - `apps/mac/src/settings/browser.int.test.ts` mounts the real App with synthetic transports.
   Check Browse with the active chip, overflow, pane controls, pointer and keyboard selection,
   first-run actions and coverage spacing here. The UI gallery's full-size reference uses a plain title.
+  The All continuity case locates its selected option by exact title text inside the row:
+  its accessible name can start with `Unread:` and change after it is opened.
+  It centers the option before clicking to establish a nonzero list offset even if the row
+  is already fully visible.
 - `packages/ui/src/components/live-view.tsx` owns `PreviewMessage`. The service currently
   emits null authors in `apps/service/src/view-rest.ts`. The fixture also exercises named authors.
   `components/settings.tsx` exports `SettingsActions` for source and setup button groups.
@@ -407,10 +411,20 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   manual-ack wire adapter, and applies durable intake, receipt maintenance and
   staged membership checks. catch-up/ owns bounded recovery obligations,
   thread discovery, traversal evidence and interval coverage.
+- `live/event.ts` classifies revision-free plain-text locale candidates before
+  the shared Slack message parser. `live/intake.ts` owns committed baseline
+  proof and pending disposition, including terminal no-content receipts fenced
+  to the actual gap. Its shared receipt writer checks the insert before advancing
+  `lastAcceptedAt` in the same transaction. It registers gap starts through
+  `SlackSession.afterCommit`.
 - apps/service/src/sources/live.ts owns socket lifetimes, refresh handover,
-  and ephemeral ack handles. database-worker.ts installs the boot hold and
+  and ephemeral ack handles, including receipt-backed staged retries. It passes
+  fixed gap causes to the writer rather than logging speculative starts.
+  database-worker.ts installs the boot hold and
   registers the live and recovery jobs before lease recovery. It owns the
   opt-in Slack fault fixture's temporary triggers.
+  `apps/service/src/live/transport.ts` checks the committed Slack gate before
+  admitting built-in Browse reads and streams, including replacement snapshots.
   Restart recovery uses the last durable live confirmation as its start anchor;
   the initial history cutoff is only a fallback before any live confirmation.
 - packages/sources/src/schema/slack-live.ts defines live and catch-up state.
@@ -1036,7 +1050,11 @@ job and foreground replay reconcile generated work from that suffix. The separat
   launch descriptor with OS-derived `USER` across both installed child-launch methods
   (`execFile` and the SDK spawn callback). Only the SDK accepts the exact case-folded
   `claude team` label in addition to bare `team` or a nullish label. `claude-runtime.ts` serializes
-  final handoff against configuration commits; `ai-subscription.ts` owns receipt-backed policy,
+  final handoff against configuration commits. The worker's private submit reply can carry a
+  four-field rejection record; `claude-diagnostics.ts` owns its allowlist, parent validation and
+  private file projection. `ClaudeHandoff` schedules the append outside admission and settlement;
+  `boot.ts` supplies the same live `service.log` descriptor getter for either runtime selection.
+  `ai-subscription.ts` owns receipt-backed policy,
   route grants and cross-route holds. `ai-jobs.ts` links the private Team window budget to the
   grouping writer, including guarded placement rejection.
 - `packages/contract/src/ai/index.ts` and `routes.ts` add subscription and extended catalog
@@ -1044,6 +1062,13 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - `claude-inspect.test.ts` composes installed version, account and spawn methods with a fake
   SDK and disposable `claude-inspect.test-fixture.sh` at the pinned versions path. The shell
   fixture checks the actual child environments without invoking Claude or passing a prompt.
-  The emitted `ai-process.int.test.ts`, broker race fixtures and staged migration tests
-  cover the wider admission and storage boundaries.
+  `claude-runtime.test.ts` redirects the fork to `claude-private-worker.test-support.mjs` to
+  exercise the real private IPC handler with a synthetic seat. `ai-process.int.test.ts`
+  exercises emitted adapter and writer settlement with the production appender; the separate
+  `claude-diagnostics-boot.int.test.ts` talks over loopback to a fixture launching emitted
+  `boot()` to prove destination ownership. It uses the development-only conversation fixture
+  and its worker clock, not prefix-rebuild tracing, which parks generated work. Both emitted
+  tests share invented events and setup
+  through `claude-events.test-support.mjs` and `claude-team.test-support.ts`. The broker race
+  fixtures and staged migration tests cover the wider admission and storage boundaries.
   See [Team integration notes](ai.md#claude-team-104).

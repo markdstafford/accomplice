@@ -1,0 +1,200 @@
+// Invented events only. No executable, SDK module, or provider request is started.
+import { installedClaude } from '../dist/claude-runtime.js';
+
+export const sentinels = [
+  'invented-session-secret',
+  'invented-event-secret',
+  'arbitraryProviderField',
+  'invented-account-secret',
+  'invented-model-secret',
+  'invented-prompt-secret',
+  'invented-output-secret',
+  'invented-sink-exception-secret',
+];
+
+export function safeDiagnostics(output) {
+  return sentinels.every((sentinel) => !output.includes(sentinel));
+}
+
+const model = 'claude-haiku-5-5';
+const email = 'invented-account-secret@example.test';
+const organization = 'Invented Team';
+const session_id = 'invented-session-secret';
+const init = {
+  type: 'system',
+  subtype: 'init',
+  model,
+  claude_code_version: '2.1.328',
+  apiKeySource: 'oauth',
+  tools: [],
+  mcp_servers: [],
+};
+const start = {
+  type: 'stream_event',
+  event: { type: 'message_start', message: { model } },
+};
+const badStart = {
+  type: 'stream_event',
+  event: { type: 'message_start', message: { model: 'invented-model-secret' } },
+};
+const stop = {
+  type: 'stream_event',
+  event: { type: 'message_delta', delta: { stop_reason: 'end_turn' } },
+};
+const success = {
+  type: 'result',
+  subtype: 'success',
+  is_error: false,
+  stop_reason: 'end_turn',
+  result: '{"summary":"Synthetic Team summary."}',
+  usage: {
+    input_tokens: 8,
+    output_tokens: 12,
+    cache_creation_input_tokens: 0,
+    cache_read_input_tokens: 0,
+  },
+};
+const assistantError = { type: 'assistant', error: 'billing_error' };
+const rejectedResult = {
+  ...success,
+  result: '{"summary":"invented-output-secret"}',
+};
+const cases = {
+  'session-changed': [
+    init,
+    { ...badStart, session_id: 'invented-session-secret-other' },
+  ],
+  'invalid-init': [{ ...init, model: 'invented-model-secret' }],
+  'invalid-stream-model': [init, badStart],
+  'invalid-stream-model-later': [
+    init,
+    start,
+    { type: 'stream_event', event: { type: 'message_start' } },
+  ],
+  'invalid-content-block': [
+    init,
+    {
+      type: 'stream_event',
+      event: {
+        type: 'content_block_start',
+        content_block: { type: 'tool_use' },
+      },
+    },
+  ],
+  'assistant-error': [init, assistantError, rejectedResult],
+  'assistant-error-absent': [init, assistantError, rejectedResult],
+  'assistant-error-invalid': [init, assistantError, rejectedResult],
+  'assistant-error-sink-failure': [init, assistantError, rejectedResult],
+  'invalid-assistant-payload': [
+    init,
+    { type: 'assistant', message: { model, content: [{ type: 'tool_use' }] } },
+  ],
+  'invalid-terminal-model-usage': [
+    init,
+    start,
+    stop,
+    { ...rejectedResult, modelUsage: { 'invented-model-secret': {} } },
+  ],
+  quota: [
+    init,
+    { type: 'rate_limit_event', rate_limit_info: { status: 'rejected' } },
+    { type: 'result', is_error: true, num_turns: 0 },
+  ],
+  ambiguity: [init, { type: 'assistant', error: 'unrelated' }],
+};
+
+export function checkedTeamFixture(directory, getMode, onSubmission) {
+  const runtime = installedClaude(directory, directory, {
+    async version() {
+      return '2.1.328 (Claude Code)';
+    },
+    async account() {
+      return {
+        loggedIn: true,
+        apiProvider: 'firstParty',
+        subscriptionType: 'team',
+        authMethod: 'oauth',
+        email,
+        orgId: 'invented-org',
+        orgName: organization,
+      };
+    },
+    spawn() {},
+    async sdk() {
+      return {
+        version: '0.3.346',
+        query({ prompt, options }) {
+          options.spawnClaudeCodeProcess({
+            command: options.pathToClaudeCodeExecutable,
+            args: [],
+          });
+          return {
+            async accountInfo() {
+              return { email, apiProvider: 'firstParty', organization };
+            },
+            async supportedModels() {
+              return [{ value: model }];
+            },
+            async mcpServerStatus() {
+              return [];
+            },
+            async setModel(exact) {
+              if (exact !== model) throw new Error('Fixture model mismatch');
+            },
+            close() {},
+            async *[Symbol.asyncIterator]() {
+              const mode = getMode();
+              // Make the first invalid init occur before the SDK consumes the prompt.
+              if (
+                mode !== 'invalid-init' &&
+                (await prompt[Symbol.asyncIterator]().next()).done
+              )
+                throw new Error('Fixture missing handoff');
+              onSubmission({
+                recipe: 'summary',
+                limit: +options.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS,
+              });
+              for (const frame of cases[mode] ?? [
+                init,
+                start,
+                stop,
+                start,
+                stop,
+                success,
+              ])
+                yield {
+                  session_id,
+                  arbitraryProviderField: 'invented-event-secret',
+                  ...frame,
+                };
+            },
+          };
+        },
+      };
+    },
+  });
+  return {
+    ...runtime,
+    async prepare(...args) {
+      const seat = await runtime.prepare(...args);
+      if (!seat) return null;
+      return {
+        ...seat,
+        async submit(...params) {
+          const mode = getMode();
+          const result = await seat.submit(...params);
+          if (mode === 'assistant-error-absent')
+            return { kind: result.kind, handedOff: result.handedOff };
+          if (mode === 'assistant-error-invalid')
+            return {
+              ...result,
+              diagnostic: { ...result.diagnostic, observedStreamStarts: '0' },
+            };
+          if (mode === 'lost-reply')
+            throw new Error('Fixture transport lost the reply');
+          return result;
+        },
+      };
+    },
+  };
+}

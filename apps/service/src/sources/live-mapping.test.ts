@@ -179,6 +179,135 @@ function writer() {
   };
 }
 
+function localePair(ts: string) {
+  const copy = { type: 'message', ts, user: 'UOTHER', text: 'Plain original' };
+  return {
+    type: 'message',
+    subtype: 'message_changed',
+    channel: 'CMAIN',
+    hidden: true,
+    message: { ...copy, locale: 'en-US' },
+    previous_message: copy,
+  };
+}
+
+test.each([
+  ['missing', {}],
+  ['author', { user: 'UNOTOTHER' }],
+  ['text', { text: 'Other text' }],
+  ['edit', { edited: { ts: '1796000000.000001' } }],
+  ['tombstone', { subtype: 'tombstone' }],
+  ['attachment', { files: [{ name: 'Synthetic.txt' }] }],
+  ['reaction', { reactions: [{ name: 'eyes', count: 1, users: ['UOTHER'] }] }],
+  ['parent', { thread_ts: '1795999990.123456' }],
+  ['unresolved replies', { latest_reply: '1796000000.000001' }],
+  ['positive replies', { reply_count: 1 }],
+  ['child without thread metadata', {}],
+  ['separate live reaction', {}],
+  ['separate unknown thread count', {}],
+  ['source reference', {}],
+] as const)(
+  'sparse proof rejects the committed %s independently',
+  (name, fields) => {
+    const f = writer();
+    const ts = f.ts(-10_000);
+    const callback = localePair(ts);
+    const key = f.id('CMAIN/' + ts);
+    if (name !== 'missing')
+      f.snapshot('CMAIN', { ...callback.previous_message, ...fields });
+    if (name === 'child without thread metadata') {
+      f.snapshot('CMAIN', {
+        ts: f.ts(-5_000),
+        thread_ts: ts,
+        text: 'An existing child',
+      });
+    } else if (name === 'separate live reaction') {
+      f.db.transaction((tx) =>
+        tx.db
+          .insert(sourceReactionOrder)
+          .values({
+            ...key,
+            revision: f.ts(-5_000),
+            sequence: 2,
+            user: 'UOTHER',
+            reaction: 'eyes',
+            present: true,
+          })
+          .run(),
+      );
+    } else if (name === 'separate unknown thread count') {
+      f.db.transaction((tx) =>
+        tx.db
+          .insert(sourceMessageThreads)
+          .values({
+            ...key,
+            revision: f.ts(-5_000),
+            sequence: 2,
+            activity: 0,
+          })
+          .run(),
+      );
+    } else if (name === 'source reference') {
+      const messageId = f.message(ts)!.id;
+      f.db.transaction((tx) =>
+        tx.db
+          .insert(sourceReferences)
+          .values({
+            messageId,
+            position: 0,
+            namespace: 'amp',
+            identifier: 'invented',
+            nativeEvent: 'event',
+            resolution: 'unresolved',
+          })
+          .run(),
+      );
+    }
+    const original = f.message(ts);
+    expect(f.send(callback, 'EvLocaleRejected')).toBe('gap');
+    expect(f.message(ts)).toEqual(original);
+    expect(
+      f.db.read((db) => db.select().from(slackEventReceipts).all()),
+    ).toEqual([]);
+  },
+);
+
+test('verified sparse receipt leaves record, log head, observation and removal-order marker unchanged', () => {
+  const f = writer();
+  const ts = f.ts(-10_000);
+  const callback = localePair(ts);
+  f.snapshot('CMAIN', { ...callback.previous_message, reply_count: 0 });
+  f.db.transaction((tx) =>
+    tx.db
+      .insert(sourceReactionOrder)
+      .values({
+        ...f.id('CMAIN/' + ts),
+        revision: f.ts(-5_000),
+        sequence: 2,
+        user: 'UOTHER',
+        reaction: 'eyes',
+        present: false,
+      })
+      .run(),
+  );
+  const sideEffects = () => ({
+    original: f.message(ts),
+    head: f.db.changeLog.head(),
+    ...f.db.read((db) => ({
+      thread: db.select().from(sourceMessageThreads).all(),
+      order: db.select().from(sourceReactionOrder).all(),
+      sequence: db.select().from(slackObservations).all(),
+    })),
+  });
+  const before = sideEffects();
+  expect(f.send(callback, 'EvLocaleOnly')).toBe('ack');
+  expect(f.send(callback, 'EvLocaleOnly')).toBe('duplicate');
+  expect(sideEffects()).toEqual(before);
+  expect(
+    f.db.read((db) => db.select().from(slackEventReceipts).all()),
+  ).toMatchObject([{ eventId: 'EvLocaleOnly' }]);
+});
+
 test.each(['broadcast first', 'reply first'])(
   '%s converges on one reply and preserves parent metadata independently of text',
   (order) => {

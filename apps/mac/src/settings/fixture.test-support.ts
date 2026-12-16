@@ -79,7 +79,9 @@ export function createSettingsFixture(
     participantId: '5bd2f92f-9853-4608-897b-24ad841cc31e',
     name: 'Morgan Example',
   };
-  const viewFixture = createLiveViewsFixture(query.has('longTriage') ? 9 : 0);
+  const viewFixture = createLiveViewsFixture(
+    query.has('longAll') ? 32 : query.has('longTriage') ? 9 : 0,
+  );
   const config = new Map<string, ConfigRecordResponse>();
   function set(key: string, value: ConfigRecordResponse['value']) {
     const record = {

@@ -27,7 +27,11 @@ async function liveGapFixture(includeReply = false) {
   workspace.places.splice(1);
   workspace.messages.clear();
   workspace.threads.clear();
-  const candidate = { ts: stamp, text: 'Previously observed candidate' };
+  const candidate = {
+    ts: stamp,
+    user: 'UOTHER',
+    text: 'Previously observed candidate',
+  };
   const threadReply = {
     ts: reply,
     thread_ts: root,
@@ -100,4 +104,25 @@ function gapSteps(filename: string) {
   );
 }
 
-export { liveGapFixture, gapMessage, gapSteps };
+function sparseLocale(
+  channel: string,
+  original: { ts: string; user: string; text: string },
+) {
+  const message = {
+    type: 'message',
+    ts: original.ts,
+    user: original.user,
+    text: original.text,
+  };
+  return {
+    type: 'message',
+    subtype: 'message_changed',
+    channel,
+    hidden: true,
+    event_ts: slackTime(Date.now()),
+    message: { ...message, locale: 'en-US' },
+    previous_message: { ...message },
+  };
+}
+
+export { liveGapFixture, gapMessage, gapSteps, sparseLocale };

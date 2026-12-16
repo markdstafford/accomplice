@@ -1225,6 +1225,24 @@ async function start({
                       : sql`DROP TRIGGER IF EXISTS temp.hold_gap_disposition`,
                   );
                   break;
+                case 'locale-receipt':
+                  tx.db.run(
+                    operation.enabled
+                      ? sql`CREATE TEMP TRIGGER fail_locale_receipt BEFORE INSERT ON main.slack_event_receipt
+                        WHEN NEW.event_id='EvLocaleFault'
+                        BEGIN SELECT RAISE(ABORT, 'synthetic locale receipt failure'); END`
+                      : sql`DROP TRIGGER IF EXISTS temp.fail_locale_receipt`,
+                  );
+                  break;
+                case 'locale-pending':
+                  tx.db.run(
+                    operation.enabled
+                      ? sql`CREATE TEMP TRIGGER fail_locale_pending BEFORE DELETE ON main.slack_live_pending_event
+                        WHEN OLD.event_id='EvLocaleTerminal'
+                        BEGIN SELECT RAISE(ABORT, 'synthetic locale pending removal failure'); END`
+                      : sql`DROP TRIGGER IF EXISTS temp.fail_locale_pending`,
+                  );
+                  break;
                 default:
                   throw new Error('Unknown Slack fault');
               }

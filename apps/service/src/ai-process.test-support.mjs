@@ -1,5 +1,6 @@
 // Test-only composition: emitted writer, API, and broker, with no TCP listener,
 // native login keychain, or real provider.
+import { closeSync } from 'node:fs';
 import { access, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
@@ -8,10 +9,15 @@ import { openCommittedReader, MemorySecretStore } from '@accomplice/store';
 import { buildApp } from '../dist/app.js';
 import { DatabaseWorker } from '../dist/database-client.js';
 import { AiHttp } from '../dist/ai-http.js';
-import { ClaudeHandoff, installedClaude } from '../dist/claude-runtime.js';
+import { ClaudeHandoff } from '../dist/claude-runtime.js';
+import { claudeDiagnosticAppender } from '../dist/claude-diagnostics.js';
+import {
+  checkedTeamFixture,
+  safeDiagnostics,
+} from './claude-events.test-support.mjs';
 import { broker } from '../dist/ai-broker.js';
 import { ManagedSecrets } from '../dist/managed-secrets.js';
-import { readSettings } from '../dist/settings.js';
+import { openPrivateLog, readSettings } from '../dist/settings.js';
 
 process.once('message', async (init) => {
   const { directory, bearer, fixture, trackedKeys, transfer, count, team } =
@@ -256,114 +262,36 @@ process.once('message', async (init) => {
   };
   let releaseTeam;
   let releasePreparation;
-  const checkedRuntime = installedClaude(directory, directory, {
-    async version() {
-      return '2.1.328 (Claude Code)';
+  const logPath = join(directory, 'service.log');
+  let logFd = team === 'installed' ? openPrivateLog(logPath) : undefined;
+  let diagnosticAttempts = 0;
+  const append = claudeDiagnosticAppender(() => logFd);
+  const checkedRuntime = checkedTeamFixture(
+    directory,
+    () => mode,
+    (call) => {
+      const reserved = reader.readCommitted((db) =>
+        db.get(sql`
+        SELECT id FROM ai_subscription_calls WHERE recipe = 'summary' AND status = 'possible'
+      `),
+      );
+      if (!reserved)
+        throw new Error('Handoff without a committed possible send');
+      teamCalls.push(call);
     },
-    async account() {
-      return {
-        loggedIn: true,
-        apiProvider: 'firstParty',
-        subscriptionType: 'team',
-        authMethod: 'oauth',
-        email: 'invented@example.test',
-        orgId: 'invented-org',
-        orgName: 'Invented Team',
-      };
-    },
-    spawn() {
-      /* No executable or provider is started in this fixture. */
-    },
-    async sdk() {
-      return {
-        version: '0.3.346',
-        query({ prompt, options }) {
-          options.spawnClaudeCodeProcess({
-            command: options.pathToClaudeCodeExecutable,
-            args: [],
-          });
-          const model = 'claude-haiku-5-5';
-          return {
-            async accountInfo() {
-              return {
-                email: 'invented@example.test',
-                apiProvider: 'firstParty',
-                organization: 'Invented Team',
-              };
-            },
-            async supportedModels() {
-              return [{ value: model }];
-            },
-            async mcpServerStatus() {
-              return [];
-            },
-            async setModel(exact) {
-              if (exact !== model) throw new Error('Fixture model mismatch');
-            },
-            close() {},
-            async *[Symbol.asyncIterator]() {
-              const turn = await prompt[Symbol.asyncIterator]().next();
-              if (turn.done) throw new Error('Fixture missing handoff');
-              const session_id = 'synthetic-checked-session';
-              const reserved = reader.readCommitted((db) =>
-                db.get(sql`
-                SELECT id FROM ai_subscription_calls WHERE recipe = 'summary' AND status = 'possible'
-              `),
-              );
-              if (!reserved)
-                throw new Error('Handoff without a committed possible send');
-              teamCalls.push({
-                recipe: 'summary',
-                limit: +options.env.CLAUDE_CODE_MAX_OUTPUT_TOKENS,
-              });
-              yield {
-                type: 'system',
-                subtype: 'init',
-                session_id,
-                model,
-                claude_code_version: '2.1.328',
-                apiKeySource: 'oauth',
-                tools: [],
-                mcp_servers: [],
-              };
-              for (let i = 0; i < 2; i++) {
-                yield {
-                  type: 'stream_event',
-                  session_id,
-                  event: { type: 'message_start', message: { model } },
-                };
-                yield {
-                  type: 'stream_event',
-                  session_id,
-                  event: {
-                    type: 'message_delta',
-                    delta: { stop_reason: 'end_turn' },
-                  },
-                };
-              }
-              yield {
-                type: 'result',
-                session_id,
-                subtype: 'success',
-                is_error: false,
-                stop_reason: 'end_turn',
-                result: '{"summary":"Synthetic Team summary."}',
-                usage: {
-                  input_tokens: 8,
-                  output_tokens: 12,
-                  cache_creation_input_tokens: 0,
-                  cache_read_input_tokens: 0,
-                },
-              };
-            },
-          };
-        },
-      };
-    },
-  });
+  );
   const claude = team
     ? {
-        handoff: new ClaudeHandoff(),
+        handoff: new ClaudeHandoff(
+          team === 'installed'
+            ? async (record) => {
+                diagnosticAttempts++;
+                if (mode === 'assistant-error-sink-failure')
+                  throw new Error('invented-sink-exception-secret');
+                append(record);
+              }
+            : undefined,
+        ),
         runtime:
           team === 'installed'
             ? checkedRuntime
@@ -539,6 +467,9 @@ process.once('message', async (init) => {
         await secrets.close();
         await worker.close();
         reader.close();
+        const fd = logFd;
+        logFd = undefined;
+        if (fd !== undefined) closeSync(fd);
         process.disconnect();
       } else if (command.op === 'conversation') {
         process.send({
@@ -575,6 +506,11 @@ process.once('message', async (init) => {
           preparing: !!releasePreparation,
           secretReads,
           presenceChecks,
+          diagnosticAttempts,
+          diagnosticSafe:
+            safeDiagnostics(logs) &&
+            (logFd === undefined ||
+              safeDiagnostics(await readFile(logPath, 'utf8'))),
           safe: !leaked && safe(logs) && !logs.includes(bearer),
         });
       } else {

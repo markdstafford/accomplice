@@ -1,6 +1,7 @@
 import Sqlite from 'better-sqlite3';
 import { slackTime } from '@accomplice/source-slack';
-import { expect, test } from 'vitest';
+import { expect, onTestFailed, test, vi } from 'vitest';
+import type { StreamEvent, ViewSnapshot } from '@accomplice/contract';
 import {
   query,
   liveTestTimeoutMs,
@@ -10,12 +11,634 @@ import {
   liveAgain,
   openGate,
   pause,
+  fixture,
+  syntheticHistory,
+  connected,
+  pair,
+  tokens,
+  waitForHistory,
 } from './sources.test-support.js';
 import {
   liveGapFixture,
   gapMessage,
   gapSteps,
+  sparseLocale,
 } from './source-live-gap.test-support.js';
+
+const receiptsFor = (filename: string, eventId: string) =>
+  query(
+    filename,
+    'SELECT event_id FROM slack_event_receipt WHERE event_id=?',
+    eventId,
+  );
+const gapReasons = (events: string[]) =>
+  events
+    .filter((event) => event.includes('"code":"live-gap-opened"'))
+    .map((event) => JSON.parse(event) as unknown);
+
+test(
+  'counts malformed wire, transport loss, and a dropped queue at durable gap initiation',
+  async () => {
+    const f = await fixture(true);
+    const workspace = syntheticHistory();
+    workspace.places.splice(1);
+    workspace.messages.set('C0', []);
+    f.slack.history.workspace = workspace;
+    const c = await f.restart({ live: true, history: true });
+    const saved = connected((await c.request(tokens, 'POST', pair)).body);
+    const first = await hello(c);
+    await liveAgain(c);
+    await waitForHistory(c.list, saved.id);
+    first.emit('message', Buffer.from('{'), false);
+    first.emit('message', Buffer.from('{'), false);
+    const second = await hello(c, 1);
+    await liveAgain(c);
+    second.terminate();
+    const third = await hello(c, 2);
+    await liveAgain(c);
+    const post = {
+      type: 'message',
+      channel: 'C0',
+      ts: slackTime(Date.now()),
+      text: 'Synthetic overflow',
+    };
+    // The coordinator receives the whole burst before its serialized writer
+    // queue can run. One ID limits the committed work to a receipt plus retries.
+    for (let i = 0; i < 130; i++) third.deliver('burst-' + i, 'EvBurst', post);
+    await until(
+      'three independent commits to have been diagnosed',
+      () => gapReasons(f.events).length === 3,
+    );
+    expect(gapReasons(f.events)).toEqual([
+      { code: 'live-gap-opened', reason: 'malformed-envelope' },
+      { code: 'live-gap-opened', reason: 'transport-loss' },
+      { code: 'live-gap-opened', reason: 'queue-overflow' },
+    ]);
+    expect(receiptsFor(f.filename, 'EvBurst')).toHaveLength(1);
+    expect(third.acks).not.toContain('burst-129');
+  },
+  liveTestTimeoutMs,
+);
+
+test(
+  'unordered edits only recover through authorized history and do not widen its range',
+  async () => {
+    const f = await fixture(true);
+    const workspace = syntheticHistory();
+    workspace.places.splice(1);
+    const older = {
+      type: 'message',
+      ts: slackTime(Date.now() - 3 * 60 * 60_000),
+      user: 'UPRIYA',
+      text: 'Old original',
+    };
+    workspace.messages.set('C0', [older]);
+    workspace.threads.clear();
+    f.slack.history.workspace = workspace;
+    const access = pause();
+    let held = false;
+    let awaitingAccess = false;
+    const c = await f.restart({
+      live: true,
+      history: true,
+      afterRead: async (request, _slot, signal) => {
+        if (held && request.method === 'users.conversations') {
+          awaitingAccess = true;
+          await access.read(signal);
+        }
+      },
+    });
+    try {
+      const saved = connected((await c.request(tokens, 'POST', pair)).body);
+      const first = await hello(c);
+      await liveAgain(c);
+      await waitForHistory(c.list, saved.id);
+      const recent = {
+        type: 'message',
+        ts: slackTime(Date.now()),
+        user: 'UPRIYA',
+        text: 'Recent original',
+      };
+      first.deliver('recent', 'EvRecent', { ...recent, channel: 'C0' });
+      await acked(first, 'recent');
+      const original = gapMessage(f.filename, 'C0', recent.ts)!;
+      const edited = { ts: slackTime(Date.now() + 1_000) };
+      workspace.messages.set('C0', [
+        { ...recent, text: 'Authorized history edit', edited },
+        { ...older, text: 'Unreachable history edit', edited },
+      ]);
+      const unordered = (prior: typeof recent) => {
+        const event = sparseLocale('C0', prior);
+        return {
+          ...event,
+          message: { ...event.message, text: 'Untrusted callback text' },
+        };
+      };
+      held = true;
+      first.deliver('unordered', 'EvUnordered', unordered(recent));
+      const second = await hello(c, 1);
+      await until(
+        'authoritative membership to be pending',
+        () => awaitingAccess,
+      );
+      expect(gapMessage(f.filename, 'C0', recent.ts)).toEqual(original);
+      expect(
+        await c.database.fetchSlackOriginals({ messageIds: [original.id] }),
+      ).toMatchObject({
+        originals: [{ id: original.id, status: 'unavailable' }],
+      });
+      expect(receiptsFor(f.filename, 'EvUnordered')).toEqual([]);
+      expect(first.acks).not.toContain('unordered');
+      access.release();
+      await liveAgain(c);
+      expect(gapMessage(f.filename, 'C0', recent.ts)).toMatchObject({
+        id: original.id,
+        text: 'Authorized history edit',
+      });
+
+      second.deliver('outside', 'EvUnorderedOlder', unordered(older));
+      await hello(c, 2);
+      expect(await liveAgain(c)).toMatchObject({
+        coverageLimits: expect.arrayContaining([
+          expect.objectContaining({ kind: 'gap-edits-deletions' }),
+        ]),
+      });
+      expect(gapMessage(f.filename, 'C0', older.ts)).toMatchObject({
+        text: older.text,
+        deleted: 0,
+      });
+      expect(receiptsFor(f.filename, 'EvUnorderedOlder')).toEqual([]);
+      expect(gapReasons(f.events)).toEqual(
+        Array.from({ length: 2 }, () => ({
+          code: 'live-gap-opened',
+          reason: 'rejected-known-event',
+        })),
+      );
+    } finally {
+      access.release();
+    }
+  },
+  liveTestTimeoutMs,
+);
+
+test(
+  'scoped locale drain receipts authoritative denial but takes recovery on confirmed ambiguous content',
+  async () => {
+    const f = await fixture(true);
+    const workspace = syntheticHistory();
+    workspace.places.splice(1);
+    workspace.messages.set('C0', []);
+    f.slack.history.workspace = workspace;
+    let members = pause();
+    let scoped = false;
+    let read = false;
+    const c = await f.restart({
+      live: true,
+      history: true,
+      afterRead: async (request, _slot, signal) => {
+        if (scoped && request.method === 'users.conversations') {
+          read = true;
+          await members.read(signal);
+        }
+      },
+    });
+    try {
+      const saved = connected((await c.request(tokens, 'POST', pair)).body);
+      const socket = await hello(c);
+      await liveAgain(c);
+      await waitForHistory(c.list, saved.id);
+      const item = {
+        ts: slackTime(Date.now()),
+        user: 'UPRIYA',
+        text: 'No committed original',
+      };
+      scoped = true;
+      socket.deliver('denied', 'EvLocaleDenied', sparseLocale('DDENIED', item));
+      await until('the independent access read', () => read);
+      expect(await c.list()).toMatchObject([
+        {
+          health: {
+            conversationCheckPending: true,
+            live: { status: 'current' },
+          },
+        },
+      ]);
+      expect(receiptsFor(f.filename, 'EvLocaleDenied')).toEqual([]);
+      expect(socket.acks).not.toContain('denied');
+      members.release();
+      await acked(socket, 'denied');
+      expect(receiptsFor(f.filename, 'EvLocaleDenied')).toHaveLength(1);
+      expect(gapReasons(f.events)).toEqual([]);
+      expect(gapMessage(f.filename, 'DDENIED', item.ts)).toBeUndefined();
+
+      workspace.places.push({
+        ...workspace.places[0]!,
+        id: 'DGAIN',
+        is_im: true,
+        is_channel: false,
+      });
+      workspace.messages.set('DGAIN', []);
+      members = pause();
+      read = false;
+      socket.deliver(
+        'confirmed',
+        'EvLocaleScoped',
+        sparseLocale('DGAIN', item),
+      );
+      await until('scoped candidate to await confirmation', () => read);
+      expect(gapReasons(f.events)).toEqual([]);
+      members.release();
+      await until(
+        'uncovered scoped proof failure to initiate recovery',
+        () => gapReasons(f.events).length === 1,
+      );
+      expect(gapReasons(f.events)).toEqual([
+        { code: 'live-gap-opened', reason: 'rejected-known-event' },
+      ]);
+      expect(receiptsFor(f.filename, 'EvLocaleScoped')).toEqual([]);
+      expect(socket.acks).not.toContain('confirmed');
+      expect(gapMessage(f.filename, 'DGAIN', item.ts)).toBeUndefined();
+      const replacement = await hello(c, 1);
+      await liveAgain(c);
+      expect(replacement.readyState).toBe(1);
+      expect(gapReasons(f.events)).toHaveLength(1);
+    } finally {
+      members.release();
+    }
+  },
+  liveTestTimeoutMs,
+);
+
+test(
+  'receipts the sparse #124 locale change without resetting All',
+  async () => {
+    const f = await fixture(true);
+    const workspace = syntheticHistory();
+    workspace.places.splice(2);
+    workspace.messages.clear();
+    workspace.threads.clear();
+    workspace.messages.set('C0', [
+      {
+        ts: slackTime(Date.now() - 3 * 60 * 60_000),
+        user: 'UPRIYA',
+        text: 'Already visible in All',
+      },
+    ]);
+    const privateStamp = slackTime(Date.now() - 2 * 60 * 60_000);
+    const privateText = 'Invented private Slack material';
+    workspace.messages.set('G1', [
+      { ts: privateStamp, user: 'UPRIYA', text: privateText },
+    ]);
+    f.slack.history.workspace = workspace;
+    const c = await f.restart({
+      views: true,
+      conversations: true,
+      history: true,
+      live: true,
+      liveFaults: true,
+    });
+    const saved = connected((await c.request(tokens, 'POST', pair)).body);
+    const socket = await hello(c);
+    await liveAgain(c);
+    await waitForHistory(c.list, saved.id);
+    const sdk = c.sdk!;
+    const viewId = 'local-all';
+    const path = '/v1/views/local-all/snapshot';
+    const snapshot = await sdk.getViewSnapshot({ params: { viewId } });
+    expect(snapshot.items).toHaveLength(2);
+    const privateId = gapMessage(f.filename, 'G1', privateStamp)!.id;
+    const address = await c.database.conversationFixture({
+      kind: 'address',
+      messageId: privateId,
+    });
+    const privateRef = snapshot.items.find(
+      ({ itemRef }) => itemRef.id === 'r-' + address,
+    )!.itemRef;
+    const preview = () =>
+      c.request('/v1/items/' + privateRef.id + '/preview?view=' + viewId);
+    expect(await preview()).toMatchObject({
+      status: 200,
+      body: { messages: [expect.objectContaining({ text: privateText })] },
+    });
+    const frames: StreamEvent[] = [];
+    const states: string[] = [];
+    const replacements: ViewSnapshot[] = [];
+    onTestFailed(() => {
+      console.error({
+        frames: frames.map(({ type }) => type),
+        states,
+        requests: c.viewRequests,
+        diagnostics: f.events,
+      });
+    });
+    const stream = sdk.openViewStream({
+      views: [viewId],
+      marker: snapshot.marker,
+      onState: (state) => {
+        states.push(state.status);
+        if ('replacementSnapshot' in state && state.replacementSnapshot)
+          replacements.push(state.replacementSnapshot);
+      },
+      onEvent: (frame) => {
+        frames.push(frame);
+      },
+    });
+    let streamError: unknown;
+    const finished = stream.completion.catch((error: unknown) => {
+      streamError = error;
+    });
+    try {
+      await until('All live before append', () => states.at(-1) === 'live');
+      const post = {
+        type: 'message',
+        channel: 'C0',
+        ts: slackTime(Date.now()),
+        user: 'UPRIYA',
+        text: 'Original synthetic post',
+      };
+      socket.deliver('append', 'EvAppend', post);
+      await acked(socket, 'append');
+      await until('ordinary append joins All', () =>
+        frames.some((frame) => frame.type === 'view-entered'),
+      );
+      const row = () =>
+        query<{ id: string }>(
+          f.filename,
+          'SELECT * FROM source_messages WHERE identifier=?',
+          'C0/' + post.ts,
+        )[0]!;
+      const material = () => ({
+        message: row(),
+        thread: query(
+          f.filename,
+          'SELECT * FROM source_message_thread WHERE identifier=?',
+          'C0/' + post.ts,
+        ),
+        reactions: query(
+          f.filename,
+          'SELECT * FROM source_reaction_order WHERE identifier=?',
+          'C0/' + post.ts,
+        ),
+        references: query(
+          f.filename,
+          'SELECT * FROM source_references WHERE message_id=?',
+          row().id,
+        ),
+        changes: query(
+          f.filename,
+          'SELECT * FROM change_log WHERE subject_id=? ORDER BY position',
+          row().id,
+        ),
+      });
+      const before = material();
+      const scans = () =>
+        f.slack.historyCalls.filter(
+          ({ method }) => method === 'users.conversations',
+        ).length;
+      const scanCount = scans();
+      const event = sparseLocale('C0', post);
+      const send = socket.send.bind(socket);
+      const observed: unknown[][] = [];
+      let swallowed = false;
+      vi.spyOn(socket, 'send').mockImplementation((data, done) => {
+        const { envelope_id: envelope } = JSON.parse(data) as {
+          envelope_id: string;
+        };
+        if (envelope.startsWith('locale'))
+          observed.push(receiptsFor(f.filename, 'EvLocale'));
+        if (envelope === 'locale-lost') {
+          swallowed = true;
+          done();
+        } else send(data, done);
+      });
+      socket.deliver('locale-lost', 'EvLocale', event);
+      await until(
+        'the committed locale ack to reach the fake peer',
+        () => swallowed,
+      );
+      expect(
+        socket.retry(
+          'locale-lost',
+          'locale-retry',
+          'EvLocale',
+          event,
+          Date.now(),
+        ),
+      ).toBe(true);
+      await acked(socket, 'locale-retry');
+      expect(observed).toEqual([
+        [{ event_id: 'EvLocale' }],
+        [{ event_id: 'EvLocale' }],
+      ]);
+      expect(material()).toEqual(before);
+
+      const beforeEdit = frames.length;
+      socket.deliver('edit', 'EvEdit', {
+        ...event,
+        message: {
+          ...post,
+          text: 'A timestamped edit',
+          edited: { ts: slackTime(Date.now() + 1000) },
+        },
+      });
+      await acked(socket, 'edit');
+      await until('edit invalidates the live preview', () =>
+        frames
+          .slice(beforeEdit)
+          .some((frame) => frame.type === 'preview-invalidated'),
+      );
+      expect(row()).toMatchObject({ text: 'A timestamped edit' });
+      expect(scans()).toBe(scanCount);
+      expect(gapReasons(f.events)).toEqual([]);
+      expect(frames.some(({ type }) => type === 'snapshot-required')).toBe(
+        false,
+      );
+      expect(c.viewRequests.filter((request) => request === path)).toEqual([
+        path,
+      ]);
+      expect(states).toEqual(['connecting', 'reconciling', 'live']);
+
+      const fresh = {
+        ...post,
+        ts: slackTime(Date.now() + 1_000),
+        text: 'Another unedited original',
+      };
+      socket.deliver('append-fault-target', 'EvAppendFaultTarget', fresh);
+      await acked(socket, 'append-fault-target');
+      workspace.places.splice(1);
+      await c.database.setSlackTestFault('locale-receipt', true);
+      socket.deliver('failed', 'EvLocaleFault', sparseLocale('C0', fresh));
+      await until(
+        'the locale receipt rollback to open recovery',
+        () => gapReasons(f.events).length === 1,
+      );
+      expect(gapReasons(f.events)).toEqual([
+        { code: 'live-gap-opened', reason: 'writer-failure' },
+      ]);
+      expect(receiptsFor(f.filename, 'EvLocaleFault')).toEqual([]);
+      expect(socket.acks).not.toContain('failed');
+      expect(await preview()).toMatchObject({ status: 503 });
+      expect(await c.request(path)).toMatchObject({ status: 503 });
+      await hello(c, 1);
+      await liveAgain(c);
+      await until(
+        'All to replace its view without the private material',
+        () => states.at(-1) === 'live' && replacements.length > 0,
+      );
+      expect(
+        replacements.flatMap(({ items }) =>
+          items.map(({ itemRef }) => itemRef),
+        ),
+      ).not.toContainEqual(privateRef);
+      expect(await preview()).toMatchObject({ status: 404 });
+    } finally {
+      stream.close();
+      await finished;
+    }
+    expect(streamError).toBeUndefined();
+  },
+  liveTestTimeoutMs,
+);
+
+test(
+  'stages locale duplicates through a paged access check and atomically receipts gap-owned ambiguity',
+  async () => {
+    const f = await liveGapFixture();
+    const members = pause();
+    const workspace = f.slack.history.workspace!;
+    workspace.messages.set(f.place, [f.candidate]);
+    f.slack.history.override = (method, form) =>
+      method === 'users.conversations' && !form.get('cursor')
+        ? {
+            body: {
+              ok: true,
+              channels: [],
+              response_metadata: { next_cursor: 'P2' },
+            },
+          }
+        : undefined;
+    let secondPage = false;
+    const c = await f.restart({
+      live: true,
+      history: true,
+      liveFaults: true,
+      afterRead: async (request, _slot, signal) => {
+        if (
+          request.method === 'users.conversations' &&
+          request.cursor === 'P2'
+        ) {
+          secondPage = true;
+          await members.read(signal);
+        }
+      },
+    });
+    const eventId = 'EvLocaleTerminal';
+    const pending = () =>
+      query(
+        f.filename,
+        'SELECT event_id,gap_run_id FROM slack_live_pending_event WHERE event_id=?',
+        eventId,
+      );
+    const scan = () =>
+      query(
+        f.filename,
+        `SELECT s.cursor,l.access_generation,l.membership_fence,
+    l.connection_generation,l.gap_run_id,l.access_job FROM slack_live_state l JOIN slack_access_scan s USING (source_id)`,
+      );
+    try {
+      const socket = await hello(c);
+      await until(
+        'the second page to wait with the gate closed',
+        () => secondPage,
+      );
+      const before = scan();
+      expect(before).toEqual([
+        expect.objectContaining({
+          cursor: 'P2',
+          access_job: expect.any(Number),
+        }),
+      ]);
+      const gaps = gapReasons(f.events);
+      expect(gaps).toEqual([{ code: 'live-gap-opened', reason: 'unknown' }]);
+      const at = f.from + 30_000;
+      const rejected = sparseLocale(f.place, {
+        ...f.candidate,
+        text: 'Not the stored original',
+      });
+      const verified = sparseLocale(f.place, f.candidate);
+      const send = socket.send.bind(socket);
+      const stagedAcks: unknown[][] = [];
+      vi.spyOn(socket, 'send').mockImplementation((data, done) => {
+        const { envelope_id: envelope } = JSON.parse(data) as {
+          envelope_id: string;
+        };
+        if (envelope.startsWith('terminal')) {
+          stagedAcks.push(receiptsFor(f.filename, eventId));
+          expect(pending()).toEqual([]);
+          if (envelope !== 'terminal-retry') {
+            done();
+            return;
+          }
+        }
+        send(data, done);
+      });
+      await c.database.setSlackTestFault('locale-pending', true);
+      socket.deliver('terminal-first', eventId, rejected, at);
+      socket.deliver('terminal-duplicate', eventId, rejected, at);
+      socket.deliver('verified', 'EvLocaleVerified', verified, at);
+      await until(
+        'both distinct candidates to stage',
+        () =>
+          query(f.filename, 'SELECT event_id FROM slack_live_pending_event')
+            .length === 2,
+      );
+      expect(pending()).toHaveLength(1);
+      expect(scan()).toEqual(before);
+      expect(socket.acks).toEqual([]);
+      expect(receiptsFor(f.filename, eventId)).toEqual([]);
+      expect(gapReasons(f.events)).toEqual(gaps);
+      expect(socket.readyState).toBe(1);
+      members.release();
+      await until(
+        'the failed terminal removal to roll back the drain',
+        () =>
+          query(
+            f.filename,
+            `SELECT a.id FROM job_attempts a JOIN jobs j ON j.id=a.job_id
+        WHERE j.type='slack.live-access' AND a.error IS NOT NULL`,
+          ).length > 0,
+      );
+      expect(pending()).toHaveLength(1);
+      expect(receiptsFor(f.filename, eventId)).toEqual([]);
+      expect(stagedAcks).toEqual([]);
+      await c.database.setSlackTestFault('locale-pending', false);
+      await acked(socket, 'verified');
+      await until(
+        'both committed terminal acks to reach the fake peer',
+        () => stagedAcks.length === 2,
+      );
+      await liveAgain(c);
+      expect(
+        socket.retry('terminal-first', 'terminal-retry', eventId, rejected, at),
+      ).toBe(true);
+      await acked(socket, 'terminal-retry');
+      expect(stagedAcks).toEqual(
+        Array.from({ length: 3 }, () => [{ event_id: eventId }]),
+      );
+      expect(gapReasons(f.events)).toEqual(gaps);
+      expect(scan()).toEqual([]);
+      expect(c.wire.sockets).toEqual([socket]);
+      expect(gapMessage(f.filename, f.place, f.stamp)).toMatchObject({
+        text: f.candidate.text,
+        deleted: 0,
+      });
+    } finally {
+      members.release();
+      await c.database.setSlackTestFault('locale-pending', false);
+    }
+  },
+  liveTestTimeoutMs,
+);
 
 test(
   'only gap-held intake blocks promotion; an incomplete access traversal never releases the gate',

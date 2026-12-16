@@ -13,6 +13,7 @@ test('a trusted socket reports a clock break before a late pong can renew covera
   });
   const hello = vi.fn();
   const closed = vi.fn();
+  const delivery = vi.fn();
   try {
     const port = await createLiveSocket(
       async () =>
@@ -35,7 +36,7 @@ test('a trusted socket reports a clock break before a late pong can renew covera
       {
         hello,
         closed,
-        delivery: vi.fn(),
+        delivery,
         refresh: vi.fn(),
         credential: vi.fn(),
         delayed: vi.fn(),
@@ -55,6 +56,13 @@ test('a trusted socket reports a clock break before a late pong can renew covera
       false,
     );
     expect(hello).toHaveBeenCalledWith({ wall: now, mono: expect.any(Number) });
+    wire.emit('message', Buffer.from('{'), false);
+    wire.emit('message', Buffer.from('{}'), true);
+    expect(delivery.mock.calls).toEqual([
+      [{ kind: 'gap', cause: 'malformed-envelope' }],
+      [{ kind: 'gap', cause: 'malformed-envelope' }],
+    ]);
+    expect(closed).not.toHaveBeenCalled();
     const covered = port.coveragePoint();
     now += 60 * 60_000;
     wire.emit('pong');

@@ -16,7 +16,11 @@ import { promisify } from 'node:util';
 import { afterEach, expect, test, vi } from 'vitest';
 import { claudeCandidate, claudeRuntime } from '@accomplice/ai';
 import { installedClaude } from './claude-runtime.js';
-import { installedBoundary, type ClaudeBoundary } from './claude-inspect.js';
+import {
+  initRejectionCodes,
+  installedBoundary,
+  type ClaudeBoundary,
+} from './claude-inspect.js';
 import { incrementObservedStreamStarts } from './claude-diagnostics.js';
 
 vi.mock('node:os', async (importOriginal) => {
@@ -608,6 +612,7 @@ test.each([
     0,
     false,
     ([init]: Record<string, unknown>[]) => [{ ...init, model: 'wrong' }],
+    ['model'],
   ],
   [
     'invalid-init',
@@ -615,6 +620,7 @@ test.each([
     0,
     true,
     ([init]: Record<string, unknown>[]) => [init, init, startWithoutMessage],
+    ['duplicate-init'],
   ],
   [
     'invalid-stream-model',
@@ -676,7 +682,16 @@ test.each([
   ],
 ] as const)(
   '%s at %s logs %i observed starts and handoff %s',
-  async (reasonCode, stage, observedStreamStarts, handedOff, frames) => {
+  async (
+    ...[
+      reasonCode,
+      stage,
+      observedStreamStarts,
+      handedOff,
+      frames,
+      initCheckCodes,
+    ]
+  ) => {
     const f = fixture({ beforePrompt: !handedOff });
     f.frames.splice(
       0,
@@ -696,11 +711,109 @@ test.each([
         stage,
         handoffObserved: handedOff,
         observedStreamStarts,
+        ...(initCheckCodes && { initCheckCodes }),
       },
     });
     expect(f.prompts).toHaveBeenCalledTimes(Number(handedOff));
   },
 );
+
+test.each([
+  ['session-id', { session_id: '' }],
+  ['session-id', { session_id: undefined }],
+  ['claude-code-version', { claude_code_version: 'invented-version-secret' }],
+  ['model', { model: 'invented-model-secret' }],
+  ['api-key-source', { apiKeySource: 'invented-source-secret' }],
+  ['tools', { tools: ['invented-tool-secret'] }],
+  ['mcp-servers', { mcp_servers: ['invented-mcp-secret'] }],
+  ['plugins', { plugins: ['invented-plugin-secret'] }],
+  ['skills', { skills: ['invented-skill-secret'] }],
+] as const)('init failure maps to %s', async (code, fields) => {
+  const f = fixture();
+  Object.assign(f.frames[0]!, fields);
+  const reply = await submitFrames(f);
+  expect(/invented-[\w-]+-secret/.test(JSON.stringify(reply))).toBe(false);
+  expect(reply).toEqual({
+    kind: 'identity-or-billing',
+    handedOff: true,
+    diagnostic: {
+      reasonCode: 'invalid-init',
+      stage: 'init',
+      handoffObserved: true,
+      observedStreamStarts: 0,
+      initCheckCodes: [code],
+    },
+  });
+});
+
+test('invalid same-session init records failed fields before the duplicate check', async () => {
+  const f = fixture();
+  f.frames.splice(1, 0, { ...f.frames[0], skills: ['unused'], model: 'wrong' });
+  expect(await submitFrames(f)).toEqual({
+    kind: 'identity-or-billing',
+    handedOff: true,
+    diagnostic: {
+      reasonCode: 'invalid-init',
+      stage: 'init',
+      handoffObserved: true,
+      observedStreamStarts: 0,
+      initCheckCodes: ['model', 'skills', 'duplicate-init'],
+    },
+  });
+});
+
+test('init issue mapping deduplicates and orders exact single-field paths', () => {
+  const issues = [
+    { path: ['skills'] },
+    { path: ['model', 0] },
+    { path: [] },
+    { path: ['invented-path-secret'] },
+    { path: ['skills'] },
+    { path: ['claude_code_version'], message: 'invented-message-secret' },
+  ];
+  for (const order of [issues, [...issues].reverse()]) {
+    expect(initRejectionCodes(true, () => order)).toEqual([
+      'claude-code-version',
+      'skills',
+      'duplicate-init',
+      'unknown-init-check',
+    ]);
+  }
+  expect(initRejectionCodes(false, () => [])).toEqual(['unknown-init-check']);
+  expect(
+    initRejectionCodes(true, () => [
+      {
+        get path(): string[] {
+          throw new Error('invented-issue-exception-secret');
+        },
+      },
+    ]),
+  ).toEqual(['duplicate-init', 'unknown-init-check']);
+});
+
+test.each(['none', 'oauth'] as const)(
+  'valid %s init still completes',
+  async (apiKeySource) => {
+    const f = fixture();
+    Object.assign(f.frames[0]!, {
+      apiKeySource,
+      plugins: apiKeySource === 'none' ? [] : undefined,
+      skills: apiKeySource === 'none' ? [] : undefined,
+    });
+    const reply = await submitFrames(f);
+    expect(reply).toMatchObject({
+      kind: 'complete',
+      text: '{"summary":"Synthetic"}',
+    });
+    expect(reply).not.toHaveProperty('diagnostic');
+  },
+);
+
+test('an init with a non-string session ID fails the outer parse', async () => {
+  const f = fixture();
+  f.frames[0]!.session_id = 123;
+  expect(await submitFrames(f)).toEqual({ kind: 'ambiguous', handedOff: true });
+});
 
 test('an earlier malformed success is ambiguous even with invalid model usage', async () => {
   const f = fixture();

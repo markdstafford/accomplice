@@ -10,6 +10,7 @@ export const sentinels = [
   'invented-prompt-secret',
   'invented-output-secret',
   'invented-sink-exception-secret',
+  'invented-init-code-secret',
 ];
 
 export function safeDiagnostics(output) {
@@ -59,12 +60,26 @@ const rejectedResult = {
   ...success,
   result: '{"summary":"invented-output-secret"}',
 };
+const rejectedInit = [
+  { ...init, model: 'invented-model-secret' },
+  rejectedResult,
+];
 const cases = {
   'session-changed': [
     init,
     { ...badStart, session_id: 'invented-session-secret-other' },
   ],
-  'invalid-init': [{ ...init, model: 'invented-model-secret' }],
+  'invalid-init': rejectedInit,
+  'invalid-init-post': rejectedInit,
+  'invalid-init-post-absent': rejectedInit,
+  'invalid-init-post-invalid': rejectedInit,
+  'invalid-init-post-sink-failure': rejectedInit,
+  'valid-none-init': [
+    { ...init, apiKeySource: 'none', skills: [], plugins: [] },
+    start,
+    stop,
+    success,
+  ],
   'invalid-stream-model': [init, badStart],
   'invalid-stream-model-later': [
     init,
@@ -183,8 +198,19 @@ export function checkedTeamFixture(directory, getMode, onSubmission) {
         async submit(...params) {
           const mode = getMode();
           const result = await seat.submit(...params);
-          if (mode === 'assistant-error-absent')
+          if (
+            mode === 'assistant-error-absent' ||
+            mode === 'invalid-init-post-absent'
+          )
             return { kind: result.kind, handedOff: result.handedOff };
+          if (mode === 'invalid-init-post-invalid')
+            return {
+              ...result,
+              diagnostic: {
+                ...result.diagnostic,
+                initCheckCodes: ['invented-init-code-secret'],
+              },
+            };
           if (mode === 'assistant-error-invalid')
             return {
               ...result,

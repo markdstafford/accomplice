@@ -158,17 +158,30 @@
 - Required PR CI, including the self-hosted Mac checks, was not run in this build round.
   CI and Mac lead coordination require a separate authorized PR step.
 
-### Private runtime rejection diagnostics (#123)
+### Private runtime rejection diagnostics (#123, #134)
 
 - Only the seven `identity-or-billing` branches in `terminal()` annotate the existing
   private submit reply. The fixed code/stage pairs are `session-changed`/session,
   `invalid-init`/init, `invalid-stream-model` and `invalid-content-block`/stream,
   `assistant-error` and `invalid-assistant-payload`/assistant, and
-  `invalid-terminal-model-usage`/result. They name the first failing check, not its cause.
+  `invalid-terminal-model-usage`/result. They name the rejecting branch, not its cause.
+- Only `invalid-init` adds `initCheckCodes`. The adapter maps exact single-field issue paths
+  from the init parse that selected the rejection, without rechecking the event. The fixed
+  order is session ID, version, model, API key source, tools, MCP servers, plugins, skills,
+  duplicate init, then the unknown check. The changed-session guard still wins first.
+  An unmapped issue adds `unknown-init-check` alongside mapped checks; failed extraction
+  falls back to that code and any known duplicate, or drops the diagnostic.
+- The worker validates and projects metadata before sending the original completion.
+  Missing, malformed, or throwing diagnostic metadata never disconnects the worker or
+  changes the completion's marker. The parent requires the exact reason-specific shape
+  and copies a bounded, dense, unique list in canonical order; the appender rechecks and
+  copies it before writing. An old four-field `invalid-init` keeps its rejection but
+  produces no log entry. The allowlist describes checks; it does not prove they ran.
 - `handoffObserved` is the local prompt-yield snapshot, not receipt or debit. The separate
   `observedStreamStarts` counter sees recognizable starts after the outer parse and before the
   session/model checks, even if later rejected. It becomes unknown on overflow. Explicit
   nulls stay unknown; accepted starts still own quota, success and continuation.
+  Zero observed starts establishes neither zero consumption nor zero cost.
 - `ClaudeHandoff` projects a validated record only after computing the outcome. The injected
   and installed runtimes share the same boot-owned appender; it writes only to the existing
   private `service.log` (`~/Library/Logs/Accomplice/service.log` when installed) and drops
@@ -203,6 +216,19 @@ loopback test remains unverified here (`listen EPERM` on `127.0.0.1`).
 `pnpm verify --only integration` was blocked by the frozen install store lock
 (`ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK`); `static-unit`, `browser`, `native-mac`, and
 `packaging` were not run in this repair.
+
+Verification for #134:
+
+- The uncached emitted service build, service typecheck, changed-file lint, 126 focused
+  adapter/runtime tests (including real private IPC), and all 63 `ai-process.int.test.ts`
+  cases passed with cached dependencies and synthetic fixtures. No live runtime or billing
+  call, credentials, populated profile, installed-service operation, or Slack access was used.
+- The emitted boot test was blocked at IPv4 bind: `listen EPERM` on `127.0.0.1`.
+- `pnpm verify` with Node 26.13.1 and pnpm 12.23.0: `static-unit`, `browser`,
+  `integration`, and `native-mac` could not run because the frozen dependency setup
+  failed at the sandboxed store operation lock (`ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK`).
+  `packaging` was not selected by default. Selecting it explicitly with
+  `pnpm verify --only packaging --all` hit the existing host safety gate; CI covers it.
 
 ### Recovery build verification
 

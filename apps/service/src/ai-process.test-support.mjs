@@ -265,7 +265,9 @@ process.once('message', async (init) => {
   const logPath = join(directory, 'service.log');
   let logFd = team === 'installed' ? openPrivateLog(logPath) : undefined;
   let diagnosticAttempts = 0;
-  const append = claudeDiagnosticAppender(() => logFd);
+  const append = claudeDiagnosticAppender(() =>
+    mode === 'invalid-init-post-sink-failure' ? -1 : logFd,
+  );
   const checkedRuntime = checkedTeamFixture(
     directory,
     () => mode,
@@ -534,7 +536,10 @@ process.once('message', async (init) => {
       process.send({
         id: command.id,
         failed: true,
-        error: safe(reason) && !reason.includes(bearer) ? reason : 'redacted',
+        error:
+          safe(reason) && safeDiagnostics(reason) && !reason.includes(bearer)
+            ? reason
+            : 'redacted',
       });
     }
   });

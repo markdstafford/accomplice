@@ -5,6 +5,7 @@ import {
   Button,
   Chip,
   KeyCap,
+  Menu,
   PreviewHeader,
   PreviewMessage,
   PreviewProperties,
@@ -131,16 +132,6 @@ export function ShellSpecimen({
           }
           actions={
             <>
-              <IconButton
-                label="Sample preview"
-                icon={shellIcons.preview}
-                variant="ghost"
-                pressed={previewShown}
-                aria-controls={
-                  previewShown && (live || loading) ? previewId : undefined
-                }
-                onPressedChange={setPreviewShown}
-              />
               {mode === 'error' ? (
                 <ShellIndicator tone="danger" label="Sample service down">
                   <Icon icon={shellIcons.serviceDown} />
@@ -165,16 +156,45 @@ export function ShellSpecimen({
                 </ShellIndicator>
               ) : null}
               <IconButton
-                label="Sample view settings"
-                icon={shellIcons.viewSettings}
+                label="Sample triage"
+                icon={viewIcons.triage}
                 variant="ghost"
                 disabled
               />
-              <IconButton
-                label="Sample app settings"
-                icon={shellIcons.appSettings}
-                variant="ghost"
-                disabled
+              <Menu
+                label="Sample more"
+                trigger={
+                  <IconButton
+                    label="Sample more"
+                    icon={viewIcons.more}
+                    variant="ghost"
+                  />
+                }
+                items={[
+                  {
+                    kind: 'action',
+                    id: 'preview',
+                    label: previewShown ? 'Hide preview' : 'Show preview',
+                    icon: shellIcons.preview,
+                    onSelect: () => setPreviewShown(!previewShown),
+                  },
+                  {
+                    kind: 'action',
+                    id: 'view',
+                    label: 'View settings',
+                    icon: shellIcons.viewSettings,
+                    disabled: true,
+                    onSelect: () => undefined,
+                  },
+                  {
+                    kind: 'action',
+                    id: 'settings',
+                    label: 'App settings',
+                    icon: shellIcons.appSettings,
+                    disabled: true,
+                    onSelect: () => undefined,
+                  },
+                ]}
               />
             </>
           }

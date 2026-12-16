@@ -37,6 +37,7 @@ export function ViewSettings({
   open,
   setOpen,
   trigger,
+  returnFocus,
 }: {
   preset: ViewPreset;
   save: (patch: ViewPatch) => void;
@@ -45,6 +46,7 @@ export function ViewSettings({
   open: boolean;
   setOpen: (value: boolean) => void;
   trigger: ReactElement;
+  returnFocus: () => void;
 }) {
   const [panel, setPanel] = useState<Panel>('main');
   const [search, setSearch] = useState('');
@@ -98,6 +100,12 @@ export function ViewSettings({
       width="view-settings"
       title={labels[panel]}
       trigger={trigger}
+      onCloseAutoFocus={(event) => {
+        if (document.activeElement === document.body) {
+          event.preventDefault();
+          returnFocus();
+        }
+      }}
       open={open}
       onOpenChange={(v) => {
         setOpen(v);

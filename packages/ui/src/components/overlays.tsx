@@ -180,7 +180,9 @@ export function Popover({
     if (!origin.current?.isConnected) return;
     event.stopPropagation();
     origin.current.focus({ preventScroll: true });
-    change(false);
+    // Closing View settings replaces its trigger with More. Keep it mounted
+    // through native Tab navigation and let the outside focus close it.
+    if (width !== 'view-settings') change(false);
   }
   return (
     <PopoverPrimitive.Root

@@ -937,6 +937,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   agreement at the marker in the in-memory Query cache. `occurrences.ts` expands grouped
   placements and reconciles selection by occurrence and then distinct item. `scratch-list.tsx`
   controls list selection, Catch up linger and focus, including the hidden list during triage.
+  A selection version resets the first visible occurrence on exit without remounting and losing Undo.
+  The toolbar’s More menu hands off to settings after the dropdown releases focus.
   `item-actions.tsx` owns shared preview reads, dwell, and choice intents; only list receipts
   create Undo feedback. `triage-session.ts` owns fixed queue state, title capture and withdrawal;
   `triage-mode.tsx` refreshes session-local titles from authorized rows and previews and owns

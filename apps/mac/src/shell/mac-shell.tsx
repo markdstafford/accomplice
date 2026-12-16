@@ -113,6 +113,14 @@ export function MacShell({
   access: ReadonlyMap<string, number>;
   triageActive: RefObject<boolean>;
 }) {
+  const moreTrigger = (
+    <IconButton
+      label="More"
+      icon={viewIcons.more}
+      ref={settingsButton}
+      variant="ghost"
+    />
+  );
   const width = useShellWidth();
   const stacked = width <= geometry.stackAt;
   const state = contentState(connection, view);
@@ -133,6 +141,7 @@ export function MacShell({
   const [triageDone, setTriageDone] = useState(false);
   const triageButton = useRef<HTMLButtonElement>(null);
   const triageCommands = useRef<Commands>({});
+  const [selectFirstVersion, resetSelection] = useState(0);
   const returningFromTriage = useRef(false);
   const [superseded, setSuperseded] = useState<ReadonlyMap<string, number>>(
     new Map(),
@@ -153,6 +162,7 @@ export function MacShell({
     }
   }, [triageEntry, triage, heading]);
   function exitTriage() {
+    resetSelection((n) => n + 1);
     returningFromTriage.current = true;
     setTriageEntry(undefined);
   }
@@ -179,6 +189,7 @@ export function MacShell({
       return new Map(prior).set(key, Math.max(prior.get(key) ?? -1, submitted));
     });
   }
+  const afterMenu = useRef<'settings' | 'viewSettings' | null>(null);
   const [viewMenu, setViewMenu] = useState(false);
   const [browse, setBrowse] = useState(false);
   const [draft, setDraft] = useState<{ id: string; share: number }>();
@@ -522,22 +533,6 @@ export function MacShell({
           search={triage ? null : <SearchPlaceholder />}
           actions={
             <>
-              {!triage && (
-                <IconButton
-                  label={shortcutAction('togglePreview').label}
-                  icon={shellIcons.preview}
-                  {...(shellAvailable &&
-                    controlHint(shortcuts, 'togglePreview'))}
-                  variant="ghost"
-                  pressed={previewShown}
-                  aria-controls={
-                    previewShown && state.kind === 'live'
-                      ? previewId
-                      : undefined
-                  }
-                  onPressedChange={togglePreview}
-                />
-              )}
               {serviceDown && (
                 <ShellIndicator tone="danger" label="Service down">
                   <Icon icon={shellIcons.serviceDown} />
@@ -582,8 +577,9 @@ export function MacShell({
                   onPressedChange={toggleTriage}
                 />
               )}
-              {!triage &&
-                (preset && shellAvailable ? (
+              {!settingsActive &&
+                !triage &&
+                (viewMenu && preset && shellAvailable ? (
                   <ViewSettings
                     key={preset.definition.id}
                     preset={preset}
@@ -596,32 +592,55 @@ export function MacShell({
                     saving={savingSettings === viewToken}
                     open={viewMenu}
                     setOpen={setViewMenu}
-                    trigger={
-                      <IconButton
-                        label="View settings"
-                        icon={shellIcons.viewSettings}
-                        variant="ghost"
-                        {...controlHint(shortcuts, 'viewSettings')}
-                      />
-                    }
+                    trigger={moreTrigger}
+                    returnFocus={() => focusAvailable(settingsButton.current)}
                   />
                 ) : (
-                  <IconButton
-                    label="View settings"
-                    icon={shellIcons.viewSettings}
-                    variant="ghost"
-                    disabled
+                  <Menu
+                    label="More"
+                    trigger={moreTrigger}
+                    onCloseAutoFocus={(event) => {
+                      // Wait for the dropdown to release focus before opening another overlay.
+                      const next = afterMenu.current;
+                      afterMenu.current = null;
+                      if (!next) return;
+                      event.preventDefault();
+                      if (next === 'settings') openSettings();
+                      else setViewMenu(true);
+                    }}
+                    items={[
+                      {
+                        kind: 'action',
+                        id: 'togglePreview',
+                        label: previewShown ? 'Hide preview' : 'Show preview',
+                        icon: shellIcons.preview,
+                        ...controlHint(shortcuts, 'togglePreview'),
+                        onSelect: togglePreview,
+                      },
+                      {
+                        kind: 'action',
+                        id: 'viewSettings',
+                        label: 'View settings',
+                        icon: shellIcons.viewSettings,
+                        ...controlHint(shortcuts, 'viewSettings'),
+                        disabled: !preset,
+                        onSelect: () => {
+                          afterMenu.current = 'viewSettings';
+                        },
+                      },
+                      { kind: 'separator', id: 'settings-divider' },
+                      {
+                        kind: 'action',
+                        id: 'settings',
+                        ...shellActions.appSettings,
+                        ...controlHint(shortcuts, 'settings'),
+                        onSelect: () => {
+                          afterMenu.current = 'settings';
+                        },
+                      },
+                    ]}
                   />
                 ))}
-              {!settingsActive && !triage && (
-                <IconButton
-                  {...shellActions.appSettings}
-                  {...(shellAvailable && controlHint(shortcuts, 'settings'))}
-                  ref={settingsButton}
-                  variant="ghost"
-                  onClick={openSettings}
-                />
-              )}
             </>
           }
         />
@@ -684,6 +703,7 @@ export function MacShell({
             list={list}
             movement={movement}
             shortcuts={shortcuts}
+            selectFirstVersion={selectFirstVersion}
             suspended={settingsActive || !!triage}
             superseded={superseded}
             motion={motion}

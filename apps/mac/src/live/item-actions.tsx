@@ -768,7 +768,21 @@ export function useItemActions({
             {current.place ?? 'Conversation'}
           </PreviewHeader>
         )}
-        <h2>{current.title}</h2>
+        {triage ? (
+          <div className="ac-ui-triage-title">
+            <h2>{current.title}</h2>
+            <IconButton
+              variant="ghost"
+              icon={icons.openInSource}
+              label={shortcutAction('openInSource').label}
+              {...(shortcuts ? controlHint(shortcuts, 'openInSource') : {})}
+              disabled={!openSource || !current.links.length}
+              onClick={() => openInSource(row)}
+            />
+          </div>
+        ) : (
+          <h2>{current.title}</h2>
+        )}
         <PreviewProperties
           pins={current.pins
             .filter((p) => p.state === 'set' && p.property !== 'title')

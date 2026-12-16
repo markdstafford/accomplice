@@ -476,8 +476,17 @@
   flex-wrap: wrap;
   gap: var(--spacing-ui-2);
 }
-.ac-ui-triage-actions > :last-child {
-  margin-inline-start: auto;
+.ac-ui-triage-title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--spacing-ui-1);
+}
+.ac-ui-triage-title > .ac-ui-icon-button {
+  align-self: flex-start;
+  flex: none;
+}
+.ac-ui-triage-title > :is(h2, h4) {
+  min-inline-size: 0;
 }
 .ac-ui-triage-completion {
   display: grid;
@@ -512,10 +521,11 @@
 }
 
 .ac-ui-view-chips .ac-ui-chip[aria-pressed] {
+  padding-inline: var(--spacing-ui-1);
   font-weight: var(--font-weight-ui-medium);
 }
 .ac-ui-view-chips {
-  gap: var(--spacing-ui-2);
+  gap: var(--spacing-ui-3);
   flex: none;
   min-width: 0;
   pointer-events: auto;
@@ -631,10 +641,12 @@
 .ac-ui-popover[data-width='view-settings'] > h2 strong {
   font-weight: inherit;
 }
+.ac-ui-popover[data-width='view-settings'] {
+  gap: var(--spacing-ui-1);
+}
 .ac-ui-view-settings {
   display: flex;
   flex-direction: column;
-  gap: var(--spacing-ui-1);
   border: 0;
   padding: 0;
   margin: 0;
@@ -656,7 +668,7 @@
 }
 .ac-ui-view-settings > .ac-ui-choice {
   border-block-start: 1px solid var(--color-border);
-  padding-block-start: var(--spacing-ui-2);
+  padding-block-start: var(--spacing-ui-1);
   margin-block-start: var(--spacing-ui-1);
   border-radius: 0;
 }
@@ -665,7 +677,7 @@
   margin-inline-start: auto;
 }
 .ac-ui-view-settings > .ac-ui-button:has(.ac-ui-setting-link) {
-  padding-block: var(--spacing-ui-1);
+  padding-block: 0;
 }
 .ac-ui-view-settings .ac-ui-button-label:has(.ac-ui-setting-link) {
   width: 100%;

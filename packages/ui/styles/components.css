@@ -618,6 +618,8 @@
   margin-inline-start: var(--spacing-ui-2);
 }
 .ac-ui-row-list:focus-visible .ac-ui-row[aria-selected='true'] {
+  box-shadow: none;
+  --ui-row-ring: 0 0 0 transparent;
   outline: var(--ui-focus-width) solid var(--color-ring);
   outline-offset: var(--ui-focus-offset);
 }

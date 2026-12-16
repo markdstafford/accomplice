@@ -1,5 +1,6 @@
 import {
   Button,
+  IconButton,
   Icon,
   viewIcons,
   Keys,
@@ -74,14 +75,18 @@ export function GroupedViewsSpecimen({ scheme }: { scheme: 'light' | 'dark' }) {
                 <Icon icon={viewIcons.mute} />
                 Mute <Keys hint={{ kind: 'key', keys: ['M'] }} />
               </Button>
-              <Button variant="ghost">
-                <Icon icon={viewIcons.openInSource} />
-                Open in source <Keys hint={{ kind: 'key', keys: ['V'] }} />
-              </Button>
             </TriageActions>
           }
         >
-          <h4>Review the release notes</h4>
+          <div className="ac-ui-triage-title">
+            <h4>Review the release notes</h4>
+            <IconButton
+              label="Open in source"
+              variant="ghost"
+              icon={viewIcons.openInSource}
+              hint={{ kind: 'key', keys: ['V'] }}
+            />
+          </div>
           <PreviewProperties
             pins={[{ label: 'State', value: 'Ready for review' }]}
           />

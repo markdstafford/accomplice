@@ -118,13 +118,13 @@ Density is one global user setting with two steps (ADR-013). It is a block of to
 - **Toolbar.** One sunken bar across the window, toolbar height. Left group over the left column: the
   macOS window buttons, then a views button and a chat button. The selected one is highlighted; pressing
   it again hides the left column. Main group: the title with its counts, or view chips; the search field
-  centered on the content column, then preview toggle, source status when applicable, triage,
-  view settings and app settings. Pressed toolbar icons use accent ink and tint with a separate
+  centered on the content column, then source status when applicable, Triage and More.
+  More contains Show or Hide preview, View settings and App settings, with their keyboard hints. Pressed toolbar icons use accent ink and tint with a separate
   keyboard focus outline. Keep the control hit area at the density token.
 - **Counts.** "N unread | N total", on the same text baseline as the title. Hidden whenever the list may
   be stale or unknown (loading, a failed view, the service down). They change when the user acts.
 - **Chips.** Shown when browsing a collection. Each chip carries the view's unread count as a key cap,
-  and no number when it is zero. Chips never wrap: the search field moves right to make room, and the
+  and no number when it is zero. Use 4px horizontal padding, 12px gaps and a stable label weight. Chips never wrap: the search field moves right to make room, and the
   last chip is "N more…", which opens a menu of every view (search, drag to reorder, pin, New view). The
   menu shows no counts and no check mark; the current view is highlighted.
 - **No footer.**
@@ -246,11 +246,12 @@ for measured scratch-shell offsets and the separate native measurement procedure
   the sunken fill on hover.
 - **Selected row:** `color-accent-tint` fill, an inset 1.5px `color-accent` ring, 6px radius. Row content
   keeps its own colors.
-- **Current nav item and active chip:** tint and 600-weight text, no ring or check mark. A nav item
+- **Current nav item and active chip:** tint with 600-weight nav text and medium chip text, no ring or check mark. A nav item
   fills its row at the 8px fill edge, starts text at 16px, and may show a right-aligned count.
 - List dates use small type and omit the current year. The state shares remaining space with
   the title. Selection stays visible on pointer input. Grouped and flat lists use focus-visible.
-- **Keyboard focus:** a 2px `color-ring` outline, offset 2px outside the row. Never the same as selected.
+- **Keyboard focus:** replace the inset selection ring with a 2px `color-ring` outline, offset 2px outside the row.
+  A built-in view starts on its first visible row and resets there after Triage. Selection does not move keyboard focus.
 - **Tags** (multi-select values such as topics): squared, neutral fill, muted text. **Single-select
   values** with a meaning: a tag with a colored dot; the label stays neutral. **Attention** is a property
   like any other: a pill on the row by default, which each view can show, hide, or group by.
@@ -451,7 +452,7 @@ result on the right with its related items numbered 1 to 9; a footer of key hint
   The current circle carries the region’s focus cue. Individual controls retain keyboard outlines.
   Reserve space for muted +N labels, clip without a fade, and slide one step when navigation
   shifts the window. Animate shifts and newly visible circles on resize. Under Reduce Motion, update without animation.
-- Keep place and progress above the scrolling thread. Anchor actions below it as icon buttons with key caps: Done (E), Mute (M), Open in source (V). A
+- Keep place and progress above the scrolling thread. Anchor Done (E) and Mute (M) below it. Put Open in source beside the title as an icon with its name and shortcut in a tooltip. A
   decision saves at once and moves to the next item. J and K move without deciding, which is how an item
   is skipped; there is no Skip action and no undo, because the user goes back and decides again.
 - The end has one Back to the source view action. Show a green check and “<view> is clear” when
@@ -464,10 +465,10 @@ result on the right with its related items numbered 1 to 9; a footer of key hint
 
 ## View settings menu
 
-Opened by the view settings button; 360px; the overlay treatment. Modeled on Notion's. The owner accepted
+Opened from More or with the View settings shortcut; 360px; the overlay treatment. Modeled on Notion's. The owner accepted
 this first design as close enough to build from; expect refinement.
 Use full-width ghost buttons with a leading icon, label, trailing value and chevron for the
-implemented navigation rows. Align the pin switch to the right. The list below includes planned controls.
+implemented navigation rows. Stack them without gaps and retain the density’s minimum control height. Align the pin switch to the right. The list below includes planned controls.
 
 - Main: a name field; rows for Layout, Properties, Filter, Sort, Group, each showing its current value
   and a chevron; then Pin to sidebar (switch), Duplicate view, Delete view.

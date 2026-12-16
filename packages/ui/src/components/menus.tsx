@@ -192,9 +192,10 @@ function MenuContents({
 
 export function Menu({
   trigger,
+  onCloseAutoFocus,
   label,
   ...contents
-}: MenuProps & SelectionMark) {
+}: MenuProps & SelectionMark & { onCloseAutoFocus?: (event: Event) => void }) {
   const target = useOverlayTarget();
   return (
     <Dropdown.Root>
@@ -202,6 +203,7 @@ export function Menu({
       {target && (
         <Dropdown.Portal container={target}>
           <Dropdown.Content
+            {...(onCloseAutoFocus && { onCloseAutoFocus })}
             aria-labelledby={undefined}
             aria-label={label}
             className="ac-ui-overlay ac-ui-dropdown"

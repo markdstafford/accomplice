@@ -186,7 +186,10 @@ test.each([1280, 900, 680, 360])(
           await page
             .getByRole('heading', { name: 'To do', exact: true })
             .waitFor();
-          await keyboardClick(button(page, 'App settings'));
+          await keyboardClick(button(page, 'More'));
+          await keyboardClick(
+            page.getByRole('menuitem', { name: /App settings/ }),
+          );
           await page
             .getByRole('heading', { name: 'Settings › Profile', exact: true })
             .waitFor();
@@ -347,7 +350,8 @@ test.each(
     try {
       await open(page, scheme, density, 'inter');
       await page.addScriptTag({ path: axe });
-      await button(page, 'View settings').click();
+      await button(page, 'More').click();
+      await page.getByRole('menuitem', { name: /View settings/ }).click();
       await button(page, 'Group None').click();
       await choose(page, 'Group by', 'Topics');
       const list = page.getByRole('listbox', { name: 'Conversations' });
@@ -369,7 +373,7 @@ test.each(
         .getByRole('dialog', { name: 'View settings' })
         .waitFor({ state: 'hidden' });
       await audit(page, list);
-      await list.press('ArrowDown');
+      await list.press('Home');
       await list
         .getByRole('option', { name: new RegExp(item), selected: true })
         .waitFor();
@@ -410,7 +414,12 @@ test.each(
         await triage.evaluate((node) => node.scrollWidth - node.clientWidth),
       ).toBeLessThanOrEqual(1);
       await audit(page);
+      await triage.getByRole('button', { name: 'Open in source' }).focus();
       await page.keyboard.press('j');
+      await triage.getByText('2 of 3', { exact: true }).waitFor();
+      expect(
+        await triage.evaluate((node) => node === document.activeElement),
+      ).toBe(true);
       await page.keyboard.press('j');
       await page.keyboard.press('j');
       const tally = page.getByRole('region', { name: 'Triage tally' });
@@ -643,7 +652,10 @@ test.each(
       }
 
       await list.focus();
-      await page.keyboard.press('ArrowDown');
+      expect(await first.getAttribute('aria-selected')).toBe('true');
+      await page.keyboard.press('j');
+      expect(await second.getAttribute('aria-selected')).toBe('true');
+      await page.keyboard.press('k');
       await preview
         .getByRole('heading', { name: 'Approve launch checklist' })
         .waitFor();
@@ -670,7 +682,7 @@ test.each(
           };
         });
       const focused = await ring();
-      expect(focused.shadow).toContain('inset');
+      expect(focused.shadow).toBe('none');
       expect(focused.outline).toBe('solid');
       expect(focused.offset).toBeGreaterThan(0);
       expect(await list.getAttribute('aria-activedescendant')).toBe(
@@ -678,7 +690,7 @@ test.each(
       );
       await preview.focus();
       const inactive = await ring();
-      expect(inactive.shadow).toBe(focused.shadow);
+      expect(inactive.shadow).toContain('inset');
       expect(inactive.outline).toBe('none');
       await audit(page);
 
@@ -848,9 +860,10 @@ test.each(
       const appOffset = await toolbarTitleOffset(
         page.getByRole('heading', { name: 'To do', exact: true }),
       );
-      const invoker = button(page, 'App settings');
+      const invoker = button(page, 'More');
       await invoker.focus();
       await page.keyboard.press('Enter');
+      await keyboardClick(page.getByRole('menuitem', { name: /App settings/ }));
       expect(
         await page
           .getByRole('heading', { name: 'Settings › Profile' })
@@ -1130,8 +1143,10 @@ test('discovers shortcuts from the list, edits without an optimistic change, and
     await open(page, 'dark', 'regular', 'system');
     await page.addScriptTag({ path: axe });
     await list.focus();
+    const initial = await list.getAttribute('aria-activedescendant');
+    expect(initial).not.toBeNull();
     await page.keyboard.press('Alt+j');
-    expect(await list.getAttribute('aria-activedescendant')).toBeNull();
+    expect(await list.getAttribute('aria-activedescendant')).toBe(initial);
     await page.keyboard.press('j');
     const selection = await list.getAttribute('aria-activedescendant');
     expect(selection).not.toBeNull();
@@ -1140,7 +1155,8 @@ test('discovers shortcuts from the list, edits without an optimistic change, and
     await page.keyboard.press(']');
     await preview.waitFor({ state: 'hidden' });
     await focused(list);
-    await button(page, 'Toggle preview').click();
+    await button(page, 'More').click();
+    await page.getByRole('menuitem', { name: /Show preview/ }).click();
     await preview.waitFor();
     expect(await list.getAttribute('aria-activedescendant')).toBe(selection);
     await page.setViewportSize({ width: 1280, height: 850 });
@@ -1314,8 +1330,9 @@ test.each([1280, 480])(
         width === 1280 ? 'compact' : 'regular',
         'inter',
       );
-      const invoker = button(page, 'App settings');
+      const invoker = button(page, 'More');
       await invoker.click();
+      await page.getByRole('menuitem', { name: /App settings/ }).click();
       const count = () =>
         page.evaluate(() =>
           (window as unknown as { topicReads: () => number }).topicReads(),
@@ -1373,6 +1390,16 @@ test.each(['compact', 'regular'])(
     try {
       await open(page, 'light', density, 'inter');
       await button(page, 'All conversations').click();
+      await button(page, 'More').click();
+      await page.getByRole('menuitem', { name: /View settings/ }).click();
+      const dialog = page.getByRole('dialog', { name: 'View settings' });
+      await dialog.getByRole('switch').press('Tab');
+      await dialog.waitFor({ state: 'hidden' });
+      expect(
+        await button(page, 'More').evaluate(
+          (node) => node === document.activeElement,
+        ),
+      ).toBe(false);
       const chips = page.getByRole('navigation', {
         name: 'Conversation views',
       });
@@ -1386,9 +1413,9 @@ test.each(['compact', 'regular'])(
       expect(
         Math.abs(search.x + search.width / 2 - content.x - content.width / 2),
       ).toBeLessThanOrEqual(1);
-      expect(
-        (await button(page, 'Toggle preview').boundingBox())!.x,
-      ).toBeGreaterThan(search.x + search.width);
+      expect((await button(page, 'Triage').boundingBox())!.x).toBeGreaterThan(
+        search.x + search.width,
+      );
       const first = page.getByRole('option', {
         name: /Approve launch checklist/,
       });
@@ -1412,11 +1439,11 @@ test.each(['compact', 'regular'])(
         const bounds = (await active.boundingBox())!;
         expect(bounds.width).toBeGreaterThan(0);
         expect(bounds.x + bounds.width).toBeLessThanOrEqual(
-          (await button(page, 'Toggle preview').boundingBox())!.x,
+          (await button(page, 'Triage').boundingBox())!.x,
         );
-        expect(
-          (await button(page, 'App settings').boundingBox())!.x,
-        ).toBeLessThan(width);
+        expect((await button(page, 'More').boundingBox())!.x).toBeLessThan(
+          width,
+        );
       }
     } finally {
       await page.close();

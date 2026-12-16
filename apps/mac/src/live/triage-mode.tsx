@@ -226,6 +226,11 @@ export function TriageMode({
   useLayoutEffect(() => {
     if (showItem) focusAvailable(panel.current);
   }, [showItem]);
+  useLayoutEffect(() => {
+    // The source button unmounts between messages, unlike the action bar.
+    if (showItem && document.activeElement === document.body)
+      focusAvailable(panel.current);
+  }, [showItem, key]);
   useLayoutEffect(() => onCompletion(complete), [complete, onCompletion]);
   function move(delta: -1 | 1) {
     if (!ready || !ref || (delta < 0 && queue.cursor === 0)) return;
@@ -337,25 +342,15 @@ export function TriageMode({
       playback={motion}
       actions={
         <TriageActions>
-          {(['done', 'mute', 'openInSource'] as const).map((id) => (
+          {(['done', 'mute'] as const).map((id) => (
             <Button
               key={id}
               aria-label={shortcutAction(id).label}
               {...(controlHint(shortcuts, id).shortcut
                 ? { 'aria-keyshortcuts': controlHint(shortcuts, id).shortcut }
                 : {})}
-              variant={
-                id === 'done'
-                  ? 'primary'
-                  : id === 'mute'
-                    ? 'secondary'
-                    : 'ghost'
-              }
-              disabled={
-                id === 'openInSource'
-                  ? !actions.canOpenSource
-                  : !actions.canChoose
-              }
+              variant={id === 'done' ? 'primary' : 'secondary'}
+              disabled={!actions.canChoose}
               onClick={actions.buttons[id]}
             >
               <Icon icon={viewIcons[id]} />

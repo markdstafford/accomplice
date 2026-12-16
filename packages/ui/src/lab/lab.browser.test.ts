@@ -164,7 +164,7 @@ test.each([
           'Radius: panel · 8px',
           `Size: control · ${density === 'regular' ? '32px' : '28px'}`,
           `Size: row · ${density === 'regular' ? '40px' : '32px'}`,
-          `Size: toolbar · ${density === 'regular' ? '44px' : '40px'}`,
+          'Size: toolbar · 40px',
           'Size: chat column · 320px',
         ]) {
           expect(

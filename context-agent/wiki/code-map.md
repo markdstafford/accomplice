@@ -246,6 +246,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
   `src/connection/settings.rs` reads the account's installed launch-agent plist and the optional
   explicit port. `keychain.rs` reads the reserved item, `supervisor.rs` handles non-forcing
   kickstart and coalescing, and `mod.rs` exposes the two main-window-only commands.
+  `tauri.conf.json` positions the native window buttons against the fixed toolbar height in
+  `packages/ui/styles/fixed.css`. See the design system for the native alignment check.
   `src/startup.rs` adds the exact-origin HTTP capability to the local main window (if settings
   resolved) before creating it; it owns the navigation and new-window restrictions.
   `src/main.rs` initializes the HTTP plugin and the native menu; Settings emits `open-settings`.

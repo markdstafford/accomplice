@@ -93,7 +93,7 @@ Produced from the palette by the derivation function.
 | Spacing | A 4px unit: 4, 8, 12, 16, 20, 24. |
 | Radius | 4 (controls, tags, key caps), 6 (rows, cards), 8 (panels, overlays), full (pills, dots). |
 | Sizes, compact | Control 28, row 32, toolbar 40, left column 244 (chat: 320). |
-| Sizes, regular | Control 32, row 40, toolbar 44, base text 14. |
+| Sizes, regular | Control 32, row 40, toolbar 40, base text 14. |
 | Motion | Fast 120ms, base 180ms, edge peek 220ms, ease-out `cubic-bezier(.2, .8, .2, 1)`. |
 
 Density is one global user setting with two steps (ADR-013). It is a block of token overrides.
@@ -141,7 +141,10 @@ Density is one global user setting with two steps (ADR-013). It is a block of to
 ### Mac scratch shell
 
 The native Mac title bar is an overlay with the system title **Accomplice** and the AppKit
-traffic lights. Only the empty WebView drag layer opts into Tauri dragging. The scratch view omits triage, view chips and view settings.
+traffic lights. The shared toolbar stays 40px high at both densities. With the pinned Tauri
+overlay on macOS, the inset (16, 22) places button centers 20pt below the window top.
+The inset is not top padding. After runtime upgrades, check a native window in both densities
+because browser fixtures omit these buttons. Only the empty WebView drag layer opts into Tauri dragging. The scratch view omits triage, view chips and view settings.
 Directory-backed views have all three. Chat and Search or ask remain disabled without active hints.
 The toolbar title and count come from the committed view, not the list length
 or the native window title. Settings reuses the toolbar with just its section title.

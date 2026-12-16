@@ -71,18 +71,18 @@
   --ui-base-size: var(--text-ui-compact);
   --ui-control-size: 28px;
   --ui-row-size: 32px;
-  --ui-toolbar-size: 40px;
 }
 
 [data-ui-density='regular'] {
   --ui-base-size: var(--text-ui-regular);
   --ui-control-size: 32px;
   --ui-row-size: 40px;
-  --ui-toolbar-size: 44px;
 }
 
 /* Shared component measures. */
 :root {
+  /* Keep the centerline aligned with the native window buttons at either density. */
+  --ui-toolbar-size: 40px;
   --ui-glyph-size: 14px;
   --ui-selection-width: 1.5px;
   --ui-focus-width: 2px;

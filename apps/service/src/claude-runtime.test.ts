@@ -1,3 +1,10 @@
+import { fork, type ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
+import { closeSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { finished } from 'node:stream/promises';
 import { expect, test, vi } from 'vitest';
 import {
   claudeCandidate,
@@ -12,9 +19,21 @@ import {
 import type { DispatchIdentity, Inference } from './ai-jobs.js';
 import {
   ClaudeHandoff,
+  installedClaude,
   type ClaudeCompletion,
   type ClaudeInput,
+  type ClaudeRuntime,
 } from './claude-runtime.js';
+import {
+  claudeDiagnosticAppender,
+  type AppendClaudeRejection,
+} from './claude-diagnostics.js';
+import { openPrivateLog } from './settings.js';
+
+vi.mock('node:child_process', async (importOriginal) => {
+  const cp = await importOriginal<typeof import('node:child_process')>();
+  return { ...cp, fork: vi.fn(cp.fork) };
+});
 
 const binding: Binding = {
   ...claudeRuntime,
@@ -79,15 +98,26 @@ function fixture(
     prompt: 'invented input',
     jsonSchema: { type: 'object', additionalProperties: false },
   };
-  const call = (settings = {}) =>
-    new ClaudeHandoff().call(
+  const call = (
+    settings = {},
+    {
+      otherRuntime,
+      append,
+      signal = new AbortController().signal,
+    }: {
+      otherRuntime?: ClaudeRuntime;
+      append?: AppendClaudeRejection;
+      signal?: AbortSignal;
+    } = {},
+  ) =>
+    new ClaudeHandoff(append).call(
       database,
-      runtime,
+      otherRuntime ?? runtime,
       request,
       inference,
       { binding, recipe, generation: 4, check: observation },
       { settings },
-      new AbortController().signal,
+      signal,
     );
   return { call, seat, database, runtime, inference };
 }
@@ -222,3 +252,284 @@ test('listing the exact model does not qualify an execution context set to an al
   expect(f.database.aiBegin).not.toHaveBeenCalled();
   expect(f.seat.submit).not.toHaveBeenCalled();
 });
+
+const diagnostic = {
+  reasonCode: 'assistant-error',
+  stage: 'assistant',
+  handoffObserved: true,
+  observedStreamStarts: 1,
+} as const;
+const rejection = {
+  kind: 'identity-or-billing',
+  handedOff: true,
+  diagnostic,
+} as const;
+const outcome = {
+  status: 'failure',
+  subscriptionFailure: 'identity-or-billing',
+  subscriptionGeneration: 4,
+  teamHandoff: 'confirmed',
+  finishedAtMs: expect.any(Number),
+};
+const nextImmediate = () => new Promise<void>((done) => setImmediate(done));
+
+test.each([
+  ['absent', undefined],
+  ['array', [diagnostic]],
+  ['null', null],
+  [
+    'missing',
+    {
+      reasonCode: 'assistant-error',
+      stage: 'assistant',
+      handoffObserved: true,
+    },
+  ],
+  [
+    'extra',
+    { ...diagnostic, arbitraryProviderField: 'invented-provider-secret' },
+  ],
+  ['symbol key', { ...diagnostic, [Symbol()]: 'invented-provider-secret' }],
+  ['inherited fields', Object.create(diagnostic)],
+  ['code', { ...diagnostic, reasonCode: 'authentication_failed' }],
+  ['stage', { ...diagnostic, stage: 'init' }],
+  ['contradictory handoff', { ...diagnostic, handoffObserved: false }],
+  ['null known handoff', { ...diagnostic, handoffObserved: null }],
+  ['coercible handoff', { ...diagnostic, handoffObserved: 'true' }],
+  ['coercible count', { ...diagnostic, observedStreamStarts: '1' }],
+  ['negative count', { ...diagnostic, observedStreamStarts: -1 }],
+  ['fractional count', { ...diagnostic, observedStreamStarts: 1.5 }],
+  [
+    'unsafe count',
+    { ...diagnostic, observedStreamStarts: Number.MAX_SAFE_INTEGER + 1 },
+  ],
+  ['non-finite count', { ...diagnostic, observedStreamStarts: Infinity }],
+  [
+    'throwing metadata',
+    {
+      ...diagnostic,
+      get stage() {
+        throw new Error('invented-getter-secret');
+      },
+    },
+  ],
+])('drops %s metadata without changing the outcome', async (_, metadata) => {
+  const f = fixture('conversation-summary', 'summary', {
+    ...rejection,
+    diagnostic: metadata,
+  } as ClaudeCompletion);
+  const append = vi.fn();
+  expect(await f.call({}, { append })).toEqual(outcome);
+  await nextImmediate();
+  expect(append).not.toHaveBeenCalled();
+});
+
+test('an unknown marker requires explicit null, and null survives serialization', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'claude-log-'));
+  const path = join(directory, 'service.log');
+  const fd = openPrivateLog(path);
+  try {
+    const append = vi.fn(claudeDiagnosticAppender(() => fd));
+    for (const handoffObserved of [true, null] as const) {
+      const record = {
+        ...diagnostic,
+        handoffObserved,
+        observedStreamStarts: null,
+      };
+      const f = fixture('conversation-summary', 'summary', {
+        kind: rejection.kind,
+        diagnostic: record,
+      });
+      expect(await f.call({}, { append })).toEqual({
+        ...outcome,
+        teamHandoff: 'indeterminate',
+      });
+      await nextImmediate();
+      if (handoffObserved === true) expect(append).not.toHaveBeenCalled();
+      else {
+        expect(append).toHaveBeenCalledExactlyOnceWith(record);
+        expect(append.mock.calls[0]?.[0]).not.toBe(record);
+        expect(await readFile(path, 'utf8')).toBe(
+          JSON.stringify({
+            event: 'claude-team-runtime-rejection',
+            ...record,
+          }) + '\n',
+        );
+      }
+    }
+  } finally {
+    closeSync(fd);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test.each(['throw', 'reject', 'pending', 'absent'] as const)(
+  'an appender that is %s does not delay or revise the result',
+  async (mode) => {
+    const append = vi.fn(() => {
+      const error = new Error('invented-sink-exception-secret');
+      if (mode === 'throw') throw error;
+      if (mode === 'reject') return Promise.reject(error);
+      return new Promise<void>(() => {});
+    });
+    const f = fixture('conversation-summary', 'summary', rejection);
+    expect(await f.call({}, mode === 'absent' ? {} : { append })).toEqual(
+      outcome,
+    );
+    expect(append).not.toHaveBeenCalled();
+    await nextImmediate();
+    expect(append).toHaveBeenCalledTimes(mode === 'absent' ? 0 : 1);
+  },
+);
+
+test('the queued append looks up the live descriptor instead of retaining it', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'claude-log-'));
+  const path = join(directory, 'service.log');
+  const fd = openPrivateLog(path);
+  let liveFd: number | undefined = fd;
+  try {
+    const append = claudeDiagnosticAppender(() => liveFd);
+    const f = fixture('conversation-summary', 'summary', rejection);
+    expect(await f.call({}, { append })).toEqual(outcome);
+    liveFd = undefined;
+    await nextImmediate();
+    expect(await readFile(path, 'utf8')).toBe('');
+    // A real write error must not be thrown or fall back.
+    expect(() => claudeDiagnosticAppender(() => -1)(diagnostic)).not.toThrow();
+  } finally {
+    closeSync(fd);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('serialization projects the four diagnostic fields again', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'claude-log-'));
+  const path = join(directory, 'service.log');
+  const fd = openPrivateLog(path);
+  try {
+    const record = {
+      ...diagnostic,
+      arbitraryProviderField: 'invented-sink-secret',
+    };
+    await claudeDiagnosticAppender(() => fd)(record);
+    const log = await readFile(path, 'utf8');
+    expect(log.includes('invented-sink-secret')).toBe(false);
+    expect(log).toBe(
+      JSON.stringify({
+        event: 'claude-team-runtime-rejection',
+        ...diagnostic,
+      }) + '\n',
+    );
+  } finally {
+    closeSync(fd);
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('an injected reply arriving after permit expiry cannot emit a diagnostic', async () => {
+  vi.useFakeTimers();
+  try {
+    const append = vi.fn();
+    const f = fixture('conversation-summary', 'summary');
+    const entered = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<ClaudeCompletion>();
+    f.database.aiBegin.mockResolvedValueOnce({
+      status: 'dispatch',
+      subscriptionExpiresAt: Date.now() + 1000,
+    });
+    f.seat.submit.mockImplementationOnce(() => {
+      entered.resolve();
+      return reply.promise;
+    });
+    const result = f.call({}, { append });
+    await entered.promise;
+    await vi.advanceTimersByTimeAsync(1000);
+    reply.resolve(rejection);
+    expect(await result).toEqual(outcome);
+    await vi.runAllTimersAsync();
+    expect(append).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test.each(['rejected', 'quota', 'lost'] as const)(
+  'the private worker handles a %s submit over the real IPC transport',
+  async (mode) => {
+    const directory = await mkdtemp(join(tmpdir(), 'claude-ipc-'));
+    const path = join(directory, 'service.log');
+    const fd = openPrivateLog(path);
+    const actual =
+      await vi.importActual<typeof import('node:child_process')>(
+        'node:child_process',
+      );
+    const children: ChildProcess[] = [];
+    const exits: Promise<unknown[]>[] = [];
+    let stdout = '',
+      stderr = '';
+    const replies: unknown[] = [];
+    const f = fixture('conversation-summary', 'summary');
+    vi.mocked(fork).mockImplementation((_, __, options) => {
+      const child = actual.fork(
+        new URL('./claude-private-worker.test-support.mjs', import.meta.url),
+        [mode, JSON.stringify(f.seat.observation)],
+        { ...options, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] },
+      );
+      child.on('message', (reply) => replies.push(reply));
+      child.stdout!.on('data', (chunk) => (stdout += String(chunk)));
+      child.stderr!.on('data', (chunk) => (stderr += String(chunk)));
+      children.push(child);
+      // Node 26 may omit 'close' after a parent-initiated IPC disconnect.
+      exits.push(
+        Promise.all([
+          once(child, 'exit'),
+          finished(child.stdout!),
+          finished(child.stderr!),
+        ]).then(([exit]) => exit),
+      );
+      return child;
+    });
+    try {
+      const otherRuntime = installedClaude(directory, directory);
+      const append = vi.fn(claudeDiagnosticAppender(() => fd));
+      expect(await otherRuntime.inspect()).toEqual(f.seat.observation);
+      expect(append).not.toHaveBeenCalled();
+      const result = await f.call({}, { otherRuntime, append });
+      expect(await Promise.all(exits)).toEqual([
+        [0, null],
+        [0, null],
+      ]);
+      await nextImmediate();
+      expect(stdout === '' && stderr === '').toBe(true);
+      expect(!JSON.stringify(replies).includes('invented-ipc-secret')).toBe(
+        true,
+      );
+      if (mode === 'rejected') {
+        expect(replies.at(-1)).toEqual(rejection);
+        expect(result).toEqual(outcome);
+        expect(append).toHaveBeenCalledExactlyOnceWith(diagnostic);
+        expect(await readFile(path, 'utf8')).toBe(
+          JSON.stringify({
+            event: 'claude-team-runtime-rejection',
+            ...diagnostic,
+          }) + '\n',
+        );
+      } else {
+        expect(result).toEqual({
+          ...outcome,
+          subscriptionFailure: mode === 'lost' ? 'ambiguous' : 'quota',
+          teamHandoff: mode === 'lost' ? 'indeterminate' : 'confirmed',
+        });
+        expect(append).not.toHaveBeenCalled();
+        expect(await readFile(path, 'utf8')).toBe('');
+      }
+    } finally {
+      vi.mocked(fork).mockReset();
+      for (const child of children)
+        if (child.exitCode === null && child.signalCode === null)
+          child.kill('SIGKILL');
+      closeSync(fd);
+      await rm(directory, { recursive: true, force: true });
+    }
+  },
+);

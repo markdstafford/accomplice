@@ -7,11 +7,11 @@ import { join } from 'node:path';
 import Sqlite from 'better-sqlite3';
 import { afterEach, beforeEach, expect, onTestFailed, test, vi } from 'vitest';
 import {
-  initialHealth,
-  registerSourceChanges,
-  writeSlackConnection,
-  writeSourceHealth,
-} from '@accomplice/sources';
+  configureTeam,
+  exactTeamModel,
+  postTeamMessage,
+  seedTeamSource as seedTeamDatabase,
+} from './claude-team.test-support.js';
 import type { ConversationFixture } from './database-protocol.js';
 import { waitFor } from './wait-for.test-support.js';
 import { ApiError, createClient } from '@accomplice/sdk';
@@ -31,6 +31,7 @@ const providerKey = 'accomplice-test-key-68ba2ed9';
 const rotatedKey = 'accomplice-rotated-key-1c980532';
 const rejectedKey = 'initial-rejected-953f8';
 const trackedKeys = [providerKey, rotatedKey, rejectedKey];
+const diagnosticSentinel = /invented-[\w-]+-secret|arbitraryProviderField/;
 let directory: string;
 const children: ChildProcess[] = [];
 beforeEach(() => {
@@ -89,9 +90,10 @@ async function launch(
   // the reasons, and print them with the child's stderr if the test fails.
   const failures: string[] = [];
   onTestFailed(() => {
-    if (failures.length || stderr)
+    const safeStderr = diagnosticSentinel.test(stderr) ? '[redacted]' : stderr;
+    if (failures.length || safeStderr)
       console.error(
-        ['AI test service diagnostics:', ...failures, stderr]
+        ['AI test service diagnostics:', ...failures, safeStderr]
           .filter(Boolean)
           .join('\n'),
       );
@@ -205,6 +207,8 @@ async function launch(
         teamRuntime: { prepares: number; inputCounts: number };
         preparing: boolean;
         safe: boolean;
+        diagnosticSafe: boolean;
+        diagnosticAttempts: number;
         secretReads: number;
         presenceChecks: number;
       }>({ op: 'state', ...command }),
@@ -212,6 +216,7 @@ async function launch(
       const closed = once(child, 'close');
       child.send({ op: 'stop' });
       expect(await closed).toEqual([0, null]);
+      expect(diagnosticSentinel.test(stdout + stderr)).toBe(false);
       expect(stdout).toBe('');
       expect(stderr).toBe('');
     },
@@ -1546,194 +1551,7 @@ test.each([undefined, 1000, 4096, 8192])(
   15_000,
 );
 
-const teamSource = 'synthetic-team-source';
-const exactTeamModel = 'claude-haiku-5-5';
-function seedTeamSource() {
-  const database = new ApplicationDatabase(join(directory, 'db.sqlite'));
-  try {
-    database.migrate();
-    registerSourceChanges(database);
-    const now = Date.now();
-    database.transaction((tx) => {
-      writeSlackConnection(
-        tx,
-        teamSource,
-        {
-          workspaceId: 'TSYNTH',
-          workspaceName: 'Invented workspace',
-          workspaceDomain: 'synthetic',
-          slackUserId: 'UOWNER',
-          slackUserDisplayName: null,
-          appId: 'ASYNTH',
-          grantedScopes: [],
-        },
-        now,
-        false,
-      );
-      writeSourceHealth(tx, teamSource, initialHealth(now), now);
-    });
-  } finally {
-    database.close();
-  }
-}
-
-async function configureTeam(
-  server: Awaited<ReturnType<typeof launch>>,
-  policy: 'included' | 'unknown',
-) {
-  const { client } = server;
-  const empty = await client.getAiSubscription({});
-  expect(empty.status).toBe('not-connected');
-  const action = { action: 'check', expectedVersion: empty.version } as const;
-  const identity = 'b740447b-c991-4dcd-853a-23db4ff0400e';
-  const checked = await client.updateAiSubscription({ body: action, identity });
-  expect(await client.updateAiSubscription({ body: action, identity })).toEqual(
-    checked,
-  );
-  expect(checked.candidate).toMatchObject({
-    label: expect.stringContaining('Invented Team'),
-    models: [exactTeamModel],
-  });
-  expect(JSON.stringify(checked)).not.toContain('fixture-seat');
-  const binding = await client.updateAiSubscription({
-    body: {
-      action: 'select',
-      expectedVersion: checked.version,
-      model: exactTeamModel,
-    },
-  });
-  expect(binding.status).toBe('dispatch-off');
-  const profile = await client.createAiProfile({
-    body: {
-      name: 'Invented Team summary',
-      kind: 'language',
-      target: {
-        kind: 'subscription',
-        connectionId: 'claude-team',
-        bindingRevision: binding.binding!.revision,
-      },
-      model: exactTeamModel,
-      settings: {},
-    },
-  });
-  expect(
-    (await client.listAiProfiles({})).items.some((p) => p.id === profile.id),
-  ).toBe(false);
-  expect((await client.listAiExtendedProfiles({})).items).toContainEqual(
-    profile,
-  );
-  const routes = (await client.listAiRoutes({})).items;
-  const embedding = routes.find((r) => r.task === 'embedding')!;
-  const decline = client.updateAiRoute({
-    params: { task: 'embedding' },
-    body: { profileId: profile.id, expectedVersion: embedding.version },
-  });
-  await expect(decline).rejects.toMatchObject({ status: 400 });
-  expect((await client.listAiRoutes({})).items).toEqual(routes);
-  const before = routes.find((r) => r.task === 'conversation-summary')!;
-  const routed = await client.updateAiRoute({
-    params: { task: 'conversation-summary' },
-    body: { profileId: profile.id, expectedVersion: before.version },
-  });
-  expect(routed.status).toBe('needs-setup');
-  const attest = await client.updateAiSubscription({
-    body: {
-      action: 'attest',
-      binding: binding.binding!.revision,
-      expectedVersion: binding.version,
-      policy: {
-        permissionSource: 'workspace-admin',
-        permissionObservedAt: Date.now(),
-        source: 'workspace-admin',
-        observedAt: Date.now(),
-        permission: true,
-        allowance: 'available',
-        extraUsage: policy === 'included' ? 'disabled' : 'enabled',
-        usesCredits: false,
-      },
-    },
-  });
-  expect(attest.billing).toBe(policy);
-  return {
-    attest,
-    profile,
-    scope: {
-      binding: binding.binding!.revision,
-      evidence: attest.evidence,
-      selections: [
-        {
-          task: 'conversation-summary' as const,
-          revisionId: profile.current.id,
-          routeVersion: routed.version,
-        },
-      ],
-    },
-  };
-}
-
-async function postTeamMessage(
-  server: Awaited<ReturnType<typeof launch>>,
-  count = 1,
-  channel = 'CPLAN',
-  text = 'A synthetic decision: use the blue cover.',
-  sourceTime = Date.now() - 5_000,
-) {
-  const place = { sourceId: teamSource, identifier: channel };
-  const messages = Array.from({ length: count }, (_, i) => {
-    const at = sourceTime + i * 100;
-    const timestamp = (at / 1000).toFixed(6);
-    return {
-      sourceId: teamSource,
-      identifier: channel + '/' + timestamp,
-      place,
-      timestamp,
-      sourceTime: at,
-      link: null,
-      sourceVersion: { kind: 'original' as const },
-      markup: {
-        text,
-        mentions: [],
-        links: [],
-        references: [],
-      },
-    };
-  });
-  const messageIds = await server.conversation<string[]>({
-    kind: 'grouping-inputs',
-    access: [
-      {
-        place,
-        viewer: 'UOWNER',
-        visible: true,
-        sourceVersion: { kind: 'snapshot', sequence: 1 },
-      },
-    ],
-    places: [
-      {
-        ...place,
-        name: 'Invented planning',
-        type: 'channel',
-        link: null,
-        sourceVersion: { kind: 'snapshot', sequence: 1 },
-      },
-    ],
-    messages,
-  });
-  const [messageId] = messageIds;
-  const address = await waitFor(
-    async () =>
-      (await server.conversation<string | null>({
-        kind: 'address',
-        messageId: messageId!,
-      })) ?? undefined,
-    {
-      description: 'published synthetic conversation',
-      deadlineMs: 6000,
-      intervalMs: 40,
-    },
-  );
-  return { address, messageId, messageIds, messages };
-}
+const seedTeamSource = () => seedTeamDatabase(join(directory, 'db.sqlite'));
 
 function teamSummaryAttempts() {
   return db((db) =>
@@ -1913,7 +1731,9 @@ test('emitted Team summary waits for scoped consent and publishes through the no
     teamCalls: [{ recipe: 'summary', limit: 4096 }],
     secretReads: 0,
     safe: true,
+    diagnosticSafe: true,
   });
+  expect(readFileSync(join(directory, 'service.log'), 'utf8')).toBe('');
   expect(
     db((db) =>
       db
@@ -2588,3 +2408,214 @@ test.each([undefined, 4096, 8192])(
   },
   30_000,
 );
+
+function summarySettlements() {
+  return db((reader) =>
+    reader
+      .prepare(
+        `
+    SELECT c.status, c.handoff, c.continuation, b.reservations, u.outcome,
+      u.provider_error_code, u.input_tokens, u.output_tokens, u.cost_kind, u.amount_millionths
+    FROM ai_subscription_calls c
+    JOIN ai_input_budgets b ON b.id = c.basis JOIN ai_usage u ON u.id = c.id
+    WHERE c.recipe = 'summary'
+    ORDER BY u.finished_at_ms
+  `,
+      )
+      .all(),
+  );
+}
+
+const rejectionSettlement = {
+  status: 'held',
+  handoff: 'confirmed',
+  continuation: null,
+  reservations: 1,
+  outcome: 'indeterminate',
+  provider_error_code: 'claude-team-identity-or-billing',
+  input_tokens: null,
+  output_tokens: null,
+  cost_kind: 'unknown',
+  amount_millionths: null,
+};
+
+test.each([
+  ['session-changed', ['session-changed', 'session', true, 1]],
+  ['invalid-init', ['invalid-init', 'init', false, 0]],
+  ['invalid-stream-model', ['invalid-stream-model', 'stream', true, 1]],
+  ['invalid-stream-model-later', ['invalid-stream-model', 'stream', true, 2]],
+  ['invalid-content-block', ['invalid-content-block', 'stream', true, 0]],
+  ['assistant-error', ['assistant-error', 'assistant', true, 0]],
+  [
+    'invalid-assistant-payload',
+    ['invalid-assistant-payload', 'assistant', true, 0],
+  ],
+  [
+    'invalid-terminal-model-usage',
+    ['invalid-terminal-model-usage', 'result', true, 1],
+  ],
+  ['assistant-error-absent', null],
+  ['assistant-error-invalid', null],
+  ['assistant-error-sink-failure', null],
+  ['quota', null],
+  ['ambiguity', null],
+  ['lost-reply', null],
+] as const)(
+  'emitted Team summary: %s keeps accounting separate from the private log',
+  async (mode, entry) => {
+    seedTeamSource();
+    const server = await launch(
+      undefined,
+      false,
+      false,
+      undefined,
+      'installed',
+    );
+    const { attest, scope } = await configureTeam(server, 'included');
+    await server.state({ mode });
+    const { address } = await postTeamMessage(
+      server,
+      1,
+      'CPLAN',
+      'invented-prompt-secret',
+    );
+    await server.client.updateAiSubscription({
+      body: { ...scope, action: 'enable', expectedVersion: attest.version },
+    });
+    const quota = mode === 'quota';
+    const ambiguous = mode === 'ambiguity' || mode === 'lost-reply';
+    const expected = {
+      ...rejectionSettlement,
+      ...(mode === 'invalid-init' && { handoff: 'not-sent' }),
+      ...(mode === 'lost-reply' && { handoff: 'indeterminate' }),
+      ...(ambiguous && { provider_error_code: 'claude-team-ambiguous' }),
+      ...(quota && {
+        status: 'settled',
+        reservations: 0,
+        outcome: 'failed',
+        provider_error_code: 'claude-team-quota',
+      }),
+    };
+    await vi.waitFor(
+      async () => {
+        const state = await server.state({ advance: 5000 });
+        expect(summarySettlements()).toEqual([expected]);
+        expect(state.diagnosticAttempts).toBe(
+          Number(entry !== null || mode === 'assistant-error-sink-failure'),
+        );
+        expect(teamSummaryAttempts()).toMatchObject([
+          { state: 'blocked', outcome: 'blocked' },
+        ]);
+      },
+      { timeout: 6000 },
+    );
+    const paused = await server.client.getAiSubscription({});
+    expect(paused).toMatchObject({
+      status: 'paused',
+      pause: {
+        reason: quota ? 'quota' : 'ambiguous',
+        independentReview: !quota && !ambiguous,
+      },
+      enabled: [],
+    });
+    const rechecked = await server.client.updateAiSubscription({
+      body: { action: 'check', expectedVersion: paused.version },
+    });
+    expect(rechecked.pause).toEqual(paused.pause);
+    expect(await server.conversationRead(address)).toMatchObject({
+      row: { properties: { summary: { state: 'pending' } } },
+    });
+
+    expect(await server.state({ advance: 60 * 60_000 })).toMatchObject({
+      calls: [],
+      teamCalls: [{ recipe: 'summary', limit: 4096 }],
+      diagnosticSafe: true,
+    });
+    expect(summarySettlements()).toEqual([expected]);
+    await server.stop();
+    const log = readFileSync(join(directory, 'service.log'), 'utf8');
+    expect(diagnosticSentinel.test(log)).toBe(false);
+    if (entry) {
+      const [reasonCode, stage, handoffObserved, observedStreamStarts] = entry;
+      expect(log).toBe(
+        JSON.stringify({
+          event: 'claude-team-runtime-rejection',
+          reasonCode,
+          stage,
+          handoffObserved,
+          observedStreamStarts,
+        }) + '\n',
+      );
+    } else expect(log).toBe('');
+  },
+  30_000,
+);
+
+test('a rejected summary cannot replace a previously permitted one', async () => {
+  seedTeamSource();
+  const server = await launch(undefined, false, false, undefined, 'installed');
+  const { attest, scope } = await configureTeam(server, 'included');
+  const {
+    address,
+    messages: [original],
+  } = await postTeamMessage(server);
+  await server.client.updateAiSubscription({
+    body: { ...scope, action: 'enable', expectedVersion: attest.version },
+  });
+  await vi.waitFor(
+    async () => {
+      await server.state({ advance: 5000 });
+      expect(await server.conversationRead(address)).toMatchObject({
+        row: {
+          properties: {
+            summary: { state: 'set', value: 'Synthetic Team summary.' },
+          },
+        },
+      });
+    },
+    { timeout: 6000 },
+  );
+  await server.state({ mode: 'invalid-terminal-model-usage' });
+  await server.conversation({
+    kind: 'grouping-inputs',
+    messages: [
+      {
+        ...original!,
+        sourceVersion: {
+          kind: 'edited',
+          edited: ((Date.now() - 1000) / 1000).toFixed(6),
+          observation: 2,
+        },
+        markup: {
+          ...original!.markup,
+          text: 'Material change: invented-prompt-secret.',
+        },
+      },
+    ],
+  });
+  await vi.waitFor(
+    async () => {
+      await server.state({ advance: 5000 });
+      expect(summarySettlements()).toContainEqual(rejectionSettlement);
+    },
+    { timeout: 6000 },
+  );
+  const publication = await server.conversationRead(address);
+  expect(JSON.stringify(publication).includes('invented-output-secret')).toBe(
+    false,
+  );
+  // The existing guards may mark the old permitted output stale, but a rejected reply
+  // cannot replace it with a new value.
+  expect(publication).toMatchObject({
+    row: { properties: { summary: { value: 'Synthetic Team summary.' } } },
+  });
+  expect(await server.state({ advance: 60 * 60_000 })).toMatchObject({
+    calls: [],
+    teamCalls: [
+      { recipe: 'summary', limit: 4096 },
+      { recipe: 'summary', limit: 4096 },
+    ],
+    diagnosticSafe: true,
+  });
+  await server.stop();
+}, 30_000);

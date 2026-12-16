@@ -1,5 +1,9 @@
 # Slack live intake and recovery
 
+- In `source-live-recovery.int.test.ts`, terminal Slack history can precede
+  publication of All. Probe the snapshot route for readiness before starting
+  the SDK snapshot and stream assertions. Only 409 `view_catching_up` means wait.
+
 - The service process owns Socket Mode, the app-token slot, and ack handles. The
   worker sees normalized attributed events and a hash of the active slot pair.
   A validated hello starts coverage; a replacement hello during refresh keeps

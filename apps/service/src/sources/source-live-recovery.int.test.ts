@@ -304,6 +304,19 @@ test(
     const sdk = c.sdk!;
     const viewId = 'local-all';
     const path = '/v1/views/local-all/snapshot';
+    // History can finish before All is published. Probe readiness before the
+    // SDK takes the single snapshot whose continuity this test checks.
+    await until('All to be ready after history import', async () => {
+      const response = await c.request(path);
+      if (response.status === 409) {
+        expect(response.body).toMatchObject({
+          error: { code: 'view_catching_up' },
+        });
+        return false;
+      }
+      expect(response.status).toBe(200);
+      return true;
+    });
     const snapshot = await sdk.getViewSnapshot({ params: { viewId } });
     expect(snapshot.items).toHaveLength(2);
     const privateId = gapMessage(f.filename, 'G1', privateStamp)!.id;

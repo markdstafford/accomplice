@@ -117,8 +117,10 @@ Density is one global user setting with two steps (ADR-013). It is a block of to
 
 - **Toolbar.** One sunken bar across the window, toolbar height. Left group over the left column: the
   macOS window buttons, then a views button and a chat button. The selected one is highlighted; pressing
-  it again hides the left column. Main group: the title with its counts, or view chips; the search field,
-  centered on the content column; then triage, view settings, and app settings.
+  it again hides the left column. Main group: the title with its counts, or view chips; the search field
+  centered on the content column, then preview toggle, source status when applicable, triage,
+  view settings and app settings. Pressed toolbar icons use accent ink and tint with a separate
+  keyboard focus outline. Keep the control hit area at the density token.
 - **Counts.** "N unread | N total", on the same text baseline as the title. Hidden whenever the list may
   be stale or unknown (loading, a failed view, the service down). They change when the user acts.
 - **Chips.** Shown when browsing a collection. Each chip carries the view's unread count as a key cap,
@@ -139,9 +141,8 @@ Density is one global user setting with two steps (ADR-013). It is a block of to
 ### Mac scratch shell
 
 The native Mac title bar is an overlay with the system title **Accomplice** and the AppKit
-traffic lights. Only the empty WebView drag layer opts into Tauri dragging. The design above
-also shows future features: the scratch shell omits triage, view chips, chat mode, and view
-settings. Chat, View settings, and Search or ask are unavailable and show no active hint.
+traffic lights. Only the empty WebView drag layer opts into Tauri dragging. The scratch view omits triage, view chips and view settings.
+Directory-backed views have all three. Chat and Search or ask remain disabled without active hints.
 The toolbar title and count come from the committed view, not the list length
 or the native window title. Settings reuses the toolbar with just its section title.
 
@@ -195,8 +196,12 @@ At 1280×800, compact:
 - The production shell shows To do in title mode and uses `ViewChips` when
   browsing conversations. An unread count is a key cap only when nonzero.
   The overflow menu has every view, marks the current one, and omits counts.
+  Prioritize the active chip when space runs out. With no room for chips, the menu trigger
+  names the active view. The disabled search placeholder yields to actions on small screens.
   Holdback removes counts and item-bearing content rather than covering it.
-- `PreviewHeader` places the source name beside action icon buttons.
+- `PreviewHeader` places the source name beside ghost action icons. `PreviewMessage` preserves
+  plain text and line breaks, with a local timestamp and an author only when supplied.
+  Separate title, metadata and messages by 12px.
   `PreviewProperties` uses a 72px label column and the saved pin order. The
   compact shell stacks the preview rather than removing it. A completed
   splitter gesture, not a resize of the window, writes the preferred fraction.
@@ -243,6 +248,8 @@ for measured scratch-shell offsets and the separate native measurement procedure
   keeps its own colors.
 - **Current nav item and active chip:** tint and 600-weight text, no ring or check mark. A nav item
   fills its row at the 8px fill edge, starts text at 16px, and may show a right-aligned count.
+- List dates use small type and omit the current year. The state shares remaining space with
+  the title. Selection stays visible on pointer input. Grouped and flat lists use focus-visible.
 - **Keyboard focus:** a 2px `color-ring` outline, offset 2px outside the row. Never the same as selected.
 - **Tags** (multi-select values such as topics): squared, neutral fill, muted text. **Single-select
   values** with a meaning: a tag with a colored dot; the label stays neutral. **Attention** is a property
@@ -342,6 +349,11 @@ what is wrong and links to Sources. Broken: the icon and a banner at the top of 
 is held back (service down), the centered error state takes the banner's place.
 
 ## Settings pages
+
+- Page headings use title type. Source coverage labels share the field label column, stacking
+  above values in narrow containers. Checklist status sits opposite the step name.
+  `SettingsActions` wraps buttons with an 8px gap and 16px block margins. Keep onboarding
+  navigation separate from editor actions.
 
 - Page mode: the left column lists Profile, Sources, AI, Keyboard, Appearance, and Background Service
   (installed app only), with "Back to app" first. The

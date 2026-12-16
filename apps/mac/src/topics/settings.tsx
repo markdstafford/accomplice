@@ -150,8 +150,13 @@ export function TopicsSettings({
       ) : (
         <>
           <h2 tabIndex={-1} ref={listHeading}>
-            Topics
+            {setup ? 'What do you own?' : 'Topics'}
           </h2>
+          {setup && (
+            <p>
+              Add topics you’re responsible for and where people discuss them.
+            </p>
+          )}
           {list.phase === 'loading' ? (
             <Skeleton kind="row" label="Loading topics" />
           ) : list.phase === 'failed' ? (

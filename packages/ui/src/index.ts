@@ -103,6 +103,7 @@ export {
 
 export {
   SettingsPage,
+  SettingsActions,
   SettingsControl,
   SettingsField,
   SettingsTextField,
@@ -133,6 +134,7 @@ export {
   FeedbackSurface,
   firstFeedbackSlot,
   PreviewHeader,
+  PreviewMessage,
   PreviewProperties,
   ViewChips,
   ViewSettingsPanel,

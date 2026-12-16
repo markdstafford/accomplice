@@ -1,15 +1,9 @@
-import {
-  BellOff,
-  Check,
-  Ellipsis,
-  ExternalLink,
-  ListChecks,
-} from 'lucide-react';
+import { BellOff, Check, Ellipsis, ExternalLink, ScanLine } from 'lucide-react';
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
 import { Button } from './buttons.tsx';
 
 export const viewIcons = {
-  triage: ListChecks,
+  triage: ScanLine,
   done: Check,
   mute: BellOff,
   openInSource: ExternalLink,
@@ -41,6 +35,34 @@ export function PreviewHeader({
     <div className="ac-ui-preview-heading">
       <span>{children}</span>
       <div>{actions}</div>
+    </div>
+  );
+}
+
+const messageTime = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+});
+
+export function PreviewMessage({
+  author,
+  at,
+  children,
+}: {
+  author: string | null;
+  at: number;
+  children: ReactNode;
+}) {
+  const date = new Date(at);
+  return (
+    <div className="ac-ui-preview-message">
+      <div>
+        {author && <strong>{author}</strong>}
+        {Number.isFinite(date.getTime()) && (
+          <time dateTime={date.toISOString()}>{messageTime.format(date)}</time>
+        )}
+      </div>
+      <p>{children}</p>
     </div>
   );
 }

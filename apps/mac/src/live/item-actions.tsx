@@ -15,6 +15,7 @@ import {
   IconButton,
   Menu,
   PreviewHeader,
+  PreviewMessage,
   PreviewProperties,
   SelectValue,
   Tag,
@@ -78,6 +79,20 @@ function propertyText(
   return text(value);
 }
 
+const shortDate = new Intl.DateTimeFormat(undefined, {
+  month: 'short',
+  day: 'numeric',
+});
+
+function rowDate(value: unknown) {
+  if (typeof value !== 'number') return;
+  const activity = new Date(value);
+  if (!Number.isFinite(activity.getTime())) return;
+  return activity.getFullYear() === new Date().getFullYear()
+    ? shortDate.format(activity)
+    : date(value);
+}
+
 export function rowDisplay(row: ViewRow, preset: ViewPreset | undefined) {
   const properties = row.properties ?? [];
   let time: string | undefined;
@@ -85,7 +100,7 @@ export function rowDisplay(row: ViewRow, preset: ViewPreset | undefined) {
     if (p.state !== 'set' || p.property === 'title' || p.property === 'state')
       return [];
     if (p.property === 'waitedSince' || p.property === 'lastActivityAt') {
-      time ??= date(p.value);
+      time ??= rowDate(p.value);
       return [];
     }
     const def = preset?.catalog.find((c) => c.property === p.property);
@@ -720,6 +735,7 @@ export function useItemActions({
                 {(['done', 'mute', 'openInSource'] as const).map((id) => (
                   <IconButton
                     key={id}
+                    variant="ghost"
                     icon={icons[id]}
                     label={shortcutAction(id).label}
                     {...(shortcuts ? controlHint(shortcuts, id) : {})}
@@ -785,7 +801,13 @@ export function useItemActions({
             )
             .map((ask) => <p key={ask.id}>{ask.text}</p>)}
         {current.messages.map((message) => (
-          <p key={message.id}>{message.text}</p>
+          <PreviewMessage
+            key={message.id}
+            author={message.author}
+            at={message.at}
+          >
+            {message.text}
+          </PreviewMessage>
         ))}
       </>
     ) : previewFailed === stamp && selection ? (

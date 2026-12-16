@@ -19,6 +19,7 @@ import {
 import { ApiError, type RestClient } from '@accomplice/sdk';
 import {
   Button,
+  SettingsActions,
   Checklist,
   ChecklistStep,
   CodeExcerpt,
@@ -510,9 +511,11 @@ export function Sources({
 
   return (
     <section aria-label="Sources">
-      <h2 ref={heading} tabIndex={-1}>
-        Connected sources
-      </h2>
+      {(!inline || source || screen.kind !== 'form') && (
+        <h2 ref={heading} tabIndex={-1}>
+          {inline ? 'Connect Slack' : 'Connected sources'}
+        </h2>
+      )}
       {offline && (
         <p role="status">
           {unavailable
@@ -539,52 +542,57 @@ export function Sources({
                 {visibleDelay.reason} Next check: {date(visibleDelay.retryAt)}.
               </p>
             )}
-            {screen.kind !== 'form' &&
-              (source.status === 'connected' ? (
-                <>
-                  <Button
-                    disabled={pending || validationDelayed}
-                    onClick={() => change('recheck', source)}
-                  >
-                    Recheck
-                  </Button>
-                  {source.canReplaceCredentials && (
-                    <Button disabled={pending} onClick={() => start(source)}>
-                      Replace credentials
+            {screen.kind !== 'form' && (
+              <SettingsActions>
+                {source.status === 'connected' ? (
+                  <>
+                    <Button
+                      disabled={pending || validationDelayed}
+                      onClick={() => change('recheck', source)}
+                    >
+                      Recheck
                     </Button>
-                  )}
-                  <Button
-                    disabled={pending}
-                    onClick={(event) => {
-                      confirmInvoker.current = event.currentTarget;
-                      go({ kind: 'disconnect', source });
-                    }}
-                  >
-                    Disconnect
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <Button disabled={pending} onClick={() => start(source)}>
-                    Reconnect
-                  </Button>
-                  {source.canForgetSetup && (
+                    {source.canReplaceCredentials && (
+                      <Button disabled={pending} onClick={() => start(source)}>
+                        Replace credentials
+                      </Button>
+                    )}
                     <Button
                       disabled={pending}
                       onClick={(event) => {
                         confirmInvoker.current = event.currentTarget;
-                        go({ kind: 'forget', source });
+                        go({ kind: 'disconnect', source });
                       }}
                     >
-                      Forget setup
+                      Disconnect
                     </Button>
-                  )}
-                </>
-              ))}
+                  </>
+                ) : (
+                  <>
+                    <Button disabled={pending} onClick={() => start(source)}>
+                      Reconnect
+                    </Button>
+                    {source.canForgetSetup && (
+                      <Button
+                        disabled={pending}
+                        onClick={(event) => {
+                          confirmInvoker.current = event.currentTarget;
+                          go({ kind: 'forget', source });
+                        }}
+                      >
+                        Forget setup
+                      </Button>
+                    )}
+                  </>
+                )}
+              </SettingsActions>
+            )}
           </>
         ) : (
           <>
-            <p>No sources connected yet.</p>
+            {(!inline || screen.kind !== 'form') && (
+              <p>No sources connected yet.</p>
+            )}
             {screen.kind !== 'form' && (
               <fieldset disabled={pending}>
                 <legend>Add source</legend>
@@ -621,29 +629,33 @@ export function Sources({
                 coworkers. Your workspace admin may need to approve it. Choose
                 “From an app manifest” in Slack and paste this manifest.
               </p>
-              <Button
-                disabled={pending}
-                onClick={() =>
-                  void run('Opening Slack…', async (life) => {
-                    await openSlack();
-                    if (!life.aborted)
-                      setMessage('Opened Slack in your browser.');
-                  })
-                }
-              >
-                Open Slack to create app
-              </Button>
-              <Button
-                disabled={pending}
-                onClick={() =>
-                  void run('Copying manifest…', async (life) => {
-                    await navigator.clipboard.writeText(screen.setup.manifest);
-                    if (!life.aborted) setMessage('Manifest copied.');
-                  })
-                }
-              >
-                Copy manifest
-              </Button>
+              <SettingsActions>
+                <Button
+                  disabled={pending}
+                  onClick={() =>
+                    void run('Opening Slack…', async (life) => {
+                      await openSlack();
+                      if (!life.aborted)
+                        setMessage('Opened Slack in your browser.');
+                    })
+                  }
+                >
+                  Open Slack to create app
+                </Button>
+                <Button
+                  disabled={pending}
+                  onClick={() =>
+                    void run('Copying manifest…', async (life) => {
+                      await navigator.clipboard.writeText(
+                        screen.setup.manifest,
+                      );
+                      if (!life.aborted) setMessage('Manifest copied.');
+                    })
+                  }
+                >
+                  Copy manifest
+                </Button>
+              </SettingsActions>
               <details>
                 <summary>Manifest and permissions</summary>
                 <ul>

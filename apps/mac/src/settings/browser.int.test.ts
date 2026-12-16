@@ -146,6 +146,18 @@ test.each([1280, 900, 680, 360])(
             .getByLabel('App-level token', { exact: true })
             .fill('xapp-invented');
           await keyboardClick(button(page, 'Check and save'));
+          const recheck = await button(page, 'Recheck').boundingBox();
+          const disconnect = await button(page, 'Disconnect').boundingBox();
+          expect(
+            disconnect!.x >= recheck!.x + recheck!.width + 8 ||
+              disconnect!.y >= recheck!.y + recheck!.height + 8,
+          ).toBe(true);
+          expect(
+            await page
+              .locator('dd')
+              .first()
+              .evaluate((el) => getComputedStyle(el).marginInlineStart),
+          ).toBe('0px');
           await keyboardClick(button(page, 'Continue'));
           await checkLayout('Important channels');
           await page
@@ -165,6 +177,11 @@ test.each([1280, 900, 680, 360])(
             await keyboardClick(button(page, 'Skip'));
             await checkLayout(step);
           }
+          const create = await button(page, 'New topic').boundingBox();
+          const finish = await button(page, 'Finish').boundingBox();
+          expect(finish!.y).toBeGreaterThanOrEqual(
+            create!.y + create!.height + 8,
+          );
           await keyboardClick(button(page, 'Finish'));
           await page
             .getByRole('heading', { name: 'To do', exact: true })
@@ -356,6 +373,11 @@ test.each(
       await list
         .getByRole('option', { name: new RegExp(item), selected: true })
         .waitFor();
+      expect(
+        await launch
+          .getByRole('option', { selected: true })
+          .evaluate((row) => getComputedStyle(row).outlineStyle),
+      ).toBe('solid');
       await button(page, 'Triage').click();
       const triage = page.getByRole('region', { name: 'Triage item' });
       await triage.getByRole('heading', { name: item }).waitFor();
@@ -1326,6 +1348,68 @@ test.each([1280, 480])(
       expect(
         await invoker.evaluate((node) => document.activeElement === node),
       ).toBe(true);
+    } finally {
+      await page.close();
+    }
+  },
+);
+
+test.each(['compact', 'regular'])(
+  'Browse keeps the active view, search center and distinct focus at %s density',
+  async (density) => {
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 800 },
+      reducedMotion: 'reduce',
+    });
+    page.setDefaultTimeout(5000);
+    try {
+      await open(page, 'light', density, 'inter');
+      await button(page, 'Browse all conversations').click();
+      const chips = page.getByRole('navigation', {
+        name: 'Conversation views',
+      });
+      await chips
+        .getByRole('button', { name: /^All/, pressed: true })
+        .waitFor();
+      const search = (await page.getByRole('searchbox').boundingBox())!;
+      const content = (await page
+        .locator('.ac-ui-shell-content')
+        .boundingBox())!;
+      expect(
+        Math.abs(search.x + search.width / 2 - content.x - content.width / 2),
+      ).toBeLessThanOrEqual(1);
+      expect(
+        (await button(page, 'Toggle preview').boundingBox())!.x,
+      ).toBeGreaterThan(search.x + search.width);
+      const first = page.getByRole('option', {
+        name: /Approve launch checklist/,
+      });
+      await first.click();
+      await page.getByText('The draft is ready for review.').waitFor();
+      expect(
+        await first.evaluate((el) => getComputedStyle(el).outlineStyle),
+      ).toBe('none');
+      expect(
+        await page
+          .locator('.ac-ui-preview-message time')
+          .getAttribute('datetime'),
+      ).toBe('2026-12-02T19:00:00.000Z');
+      for (const width of [880, 680, 360]) {
+        await page.setViewportSize({ width, height: 700 });
+        const active =
+          width > 680
+            ? chips.getByRole('button', { name: /^All/, pressed: true })
+            : chips.getByRole('button', { name: 'All ▾', exact: true });
+        await active.waitFor();
+        const bounds = (await active.boundingBox())!;
+        expect(bounds.width).toBeGreaterThan(0);
+        expect(bounds.x + bounds.width).toBeLessThanOrEqual(
+          (await button(page, 'Toggle preview').boundingBox())!.x,
+        );
+        expect(
+          (await button(page, 'App settings').boundingBox())!.x,
+        ).toBeLessThan(width);
+      }
     } finally {
       await page.close();
     }

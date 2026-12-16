@@ -3,6 +3,15 @@
 > How agents navigate the codebase. Keep this current: whenever you add, move, or significantly
 > change a module, update the relevant section in the same change.
 
+## Visual regression checks
+
+- `apps/mac/src/settings/browser.int.test.ts` mounts the real App with synthetic transports.
+  Check Browse with the active chip, overflow, pane controls, pointer and keyboard selection,
+  first-run actions and coverage spacing here. The UI gallery's full-size reference uses a plain title.
+- `packages/ui/src/components/live-view.tsx` owns `PreviewMessage`. The service currently
+  emits null authors in `apps/service/src/view-rest.ts`. The fixture also exercises named authors.
+  `components/settings.tsx` exports `SettingsActions` for source and setup button groups.
+
 ## Parking and interactive reads
 
 - `packages/jobs/src/queue.ts` and migration `0029_job_parking.sql` enforce a single

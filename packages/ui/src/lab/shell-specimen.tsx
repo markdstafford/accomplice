@@ -6,6 +6,7 @@ import {
   Chip,
   KeyCap,
   PreviewHeader,
+  PreviewMessage,
   PreviewProperties,
   ViewChips,
   ViewSettingsPanel,
@@ -107,16 +108,6 @@ export function ShellSpecimen({
                 onPressedChange={() => setOpen(!open)}
               />
               <IconButton
-                label="Sample preview"
-                icon={shellIcons.preview}
-                variant="ghost"
-                pressed={previewShown}
-                aria-controls={
-                  previewShown && (live || loading) ? previewId : undefined
-                }
-                onPressedChange={setPreviewShown}
-              />
-              <IconButton
                 label="Sample chat"
                 icon={shellIcons.chat}
                 variant="ghost"
@@ -139,6 +130,16 @@ export function ShellSpecimen({
           }
           actions={
             <>
+              <IconButton
+                label="Sample preview"
+                icon={shellIcons.preview}
+                variant="ghost"
+                pressed={previewShown}
+                aria-controls={
+                  previewShown && (live || loading) ? previewId : undefined
+                }
+                onPressedChange={setPreviewShown}
+              />
               {mode === 'error' ? (
                 <ShellIndicator tone="danger" label="Sample service down">
                   <Icon icon={shellIcons.serviceDown} />
@@ -407,9 +408,13 @@ export function LiveViewSpecimen({
       <PreviewHeader
         actions={
           <>
-            <IconButton icon={viewIcons.done} label="Done" />
-            <IconButton icon={viewIcons.mute} label="Mute" />
-            <IconButton icon={viewIcons.openInSource} label="Open in source" />
+            <IconButton variant="ghost" icon={viewIcons.done} label="Done" />
+            <IconButton variant="ghost" icon={viewIcons.mute} label="Mute" />
+            <IconButton
+              variant="ghost"
+              icon={viewIcons.openInSource}
+              label="Open in source"
+            />
           </>
         }
       >
@@ -421,6 +426,12 @@ export function LiveViewSpecimen({
           { label: 'State', value: 'Reviewing options' },
         ]}
       />
+      <PreviewMessage author="Sam" at={Date.UTC(2026, 10, 30, 17)}>
+        The lanterns are ready.
+      </PreviewMessage>
+      <PreviewMessage author={null} at={Date.UTC(2026, 10, 30, 18)}>
+        Which path should we light first?
+      </PreviewMessage>
       <Popover
         width="view-settings"
         title="View settings"

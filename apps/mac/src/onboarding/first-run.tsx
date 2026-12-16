@@ -1,6 +1,7 @@
 import { retryContentRead } from '../connection/async.js';
 import {
   Button,
+  SettingsActions,
   IconButton,
   Popover,
   RadioGroup,
@@ -397,6 +398,17 @@ export function FirstRun({
         )
       }
     >
+      {section === 'welcome' && <h2>Welcome to Accomplice</h2>}
+      {section === 'choose-source' && <h2>Choose a source</h2>}
+      {section === 'important-channels' && (
+        <>
+          <h2>Which channels matter most?</h2>
+          <p>Conversations in these channels get more weight.</p>
+        </>
+      )}
+      {section === 'manager' && <h2>Who is your manager?</h2>}
+      {section === 'vips' && <h2>Who are your VIPs?</h2>}
+      {section === 'ai-setup' && <h2>Set up AI</h2>}
       {readFailed && (
         <StatePane
           kind="error"
@@ -497,25 +509,27 @@ export function FirstRun({
           </Button>
         </div>
       )}
-      {showPrimary && (
+      <SettingsActions>
+        {showPrimary && (
+          <Button
+            variant="primary"
+            busy={busy}
+            disabled={
+              gate !== undefined || (section === 'choose-source' && !choice)
+            }
+            onClick={() => void act(primaryAction)}
+          >
+            {primary}
+          </Button>
+        )}
         <Button
-          variant="primary"
-          busy={busy}
-          disabled={
-            gate !== undefined || (section === 'choose-source' && !choice)
-          }
-          onClick={() => void act(primaryAction)}
+          variant="ghost"
+          disabled={guarded}
+          onClick={() => void act({ action: 'skip' })}
         >
-          {primary}
+          Skip
         </Button>
-      )}
-      <Button
-        variant="ghost"
-        disabled={guarded}
-        onClick={() => void act({ action: 'skip' })}
-      >
-        Skip
-      </Button>
+      </SettingsActions>
     </SettingsPage>
   );
 }

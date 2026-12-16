@@ -277,6 +277,14 @@ export function MacShell({
   const contentWidth = width - (inPlace ? views.columnWidth : 0);
   const chipLimit =
     contentWidth > 900 ? (directory?.length ?? 0) : contentWidth > 680 ? 1 : 0;
+  // Keep the current view visible when the remaining chips move into the menu.
+  const visibleChips = directory?.slice(0, chipLimit) ?? [];
+  if (
+    chipLimit &&
+    preset &&
+    !visibleChips.some((entry) => entry.key === preset.key)
+  )
+    visibleChips.splice(0, 1, preset);
   const usable = contentWidth - geometry.paneGap - geometry.previewMargin;
   const previewMax = Math.max(geometry.paneMin, usable - geometry.paneMin);
   const previewWidth = clampWidth(
@@ -439,20 +447,6 @@ export function MacShell({
                   onPressedChange={views.toggle}
                 />
                 <IconButton
-                  label={shortcutAction('togglePreview').label}
-                  icon={shellIcons.preview}
-                  {...(shellAvailable &&
-                    controlHint(shortcuts, 'togglePreview'))}
-                  variant="ghost"
-                  pressed={previewShown}
-                  aria-controls={
-                    previewShown && state.kind === 'live'
-                      ? previewId
-                      : undefined
-                  }
-                  onPressedChange={togglePreview}
-                />
-                <IconButton
                   label="Chat"
                   icon={shellIcons.chat}
                   variant="ghost"
@@ -477,7 +471,7 @@ export function MacShell({
               {triage && <TriageViewTag>{triage.name}</TriageViewTag>}
               {!triage && browse && directory && (
                 <ViewChips>
-                  {directory.slice(0, chipLimit).map((entry) => (
+                  {visibleChips.map((entry) => (
                     <Chip
                       key={entry.key}
                       active={preset?.key === entry.key}
@@ -495,7 +489,9 @@ export function MacShell({
                       selectionMark="current"
                       trigger={
                         <Button variant="ghost">
-                          {directory.length - chipLimit} more…
+                          {chipLimit
+                            ? `${directory.length - chipLimit} more…`
+                            : `${preset?.definition.name ?? 'Views'} ▾`}
                         </Button>
                       }
                       options={directory.map((entry) => ({
@@ -526,6 +522,22 @@ export function MacShell({
           search={triage ? null : <SearchPlaceholder />}
           actions={
             <>
+              {!triage && (
+                <IconButton
+                  label={shortcutAction('togglePreview').label}
+                  icon={shellIcons.preview}
+                  {...(shellAvailable &&
+                    controlHint(shortcuts, 'togglePreview'))}
+                  variant="ghost"
+                  pressed={previewShown}
+                  aria-controls={
+                    previewShown && state.kind === 'live'
+                      ? previewId
+                      : undefined
+                  }
+                  onPressedChange={togglePreview}
+                />
+              )}
               {serviceDown && (
                 <ShellIndicator tone="danger" label="Service down">
                   <Icon icon={shellIcons.serviceDown} />

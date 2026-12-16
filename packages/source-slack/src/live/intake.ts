@@ -373,8 +373,12 @@ export class SlackIntake {
     const prior = getLive(tx.db, record.id);
     const binding = this.bindingFor(tx.db, record);
     if (record.status !== 'connected') return;
-    if (prior?.held && prior.opening === null && prior.binding === binding)
+    if (prior?.held && prior.opening === null && prior.binding === binding) {
+      // Keep the unopened gap and its pending deliveries. An older scan
+      // paused behind it belongs to the previous service session.
+      this.recovery.discardPausedScan(tx, record.id, prior.gapRunId);
       return;
+    }
     const initial = tx.db
       .select()
       .from(slackHistoryRuns)
@@ -529,6 +533,10 @@ export class SlackIntake {
       gapStart,
       generation,
       reason,
+      !issue &&
+        (reason === 'intake interrupted' ||
+          (reason === 'connection interrupted' &&
+            diagnostic.reason === 'transport-loss')),
     );
     tx.db
       .update(slackPendingEvents)
@@ -1007,6 +1015,10 @@ export class SlackIntake {
     now: number,
   ) {
     const sourceId = record.id;
+    if (event.kind === 'refresh-thread') {
+      this.recovery.thread(tx, record, event.place, event.root, event.eventId);
+      return;
+    }
     const sequence = reserveObservation(tx, sourceId);
     const ctx = { sourceId, sequence, identity: record.identity };
     const viewer = record.identity.slackUserId;

@@ -430,6 +430,16 @@ test(
         text: 'No committed original',
       };
       scoped = true;
+      const heldReply = { type: 'message', ...item, thread_ts: item.ts };
+      socket.deliver('rich-denied', 'EvRichDenied', {
+        type: 'message',
+        subtype: 'message_changed',
+        channel: 'DDENIED',
+        channel_type: 'im',
+        hidden: true,
+        previous_message: heldReply,
+        message: { ...heldReply, attachments: [{ fallback: 'Private' }] },
+      });
       socket.deliver('denied', 'EvLocaleDenied', sparseLocale('DDENIED', item));
       await until('the independent access read', () => read);
       expect(await c.list()).toMatchObject([
@@ -442,8 +452,18 @@ test(
       ]);
       expect(receiptsFor(f.filename, 'EvLocaleDenied')).toEqual([]);
       expect(socket.acks).not.toContain('denied');
+      expect(socket.acks).not.toContain('rich-denied');
+      expect(receiptsFor(f.filename, 'EvRichDenied')).toEqual([]);
       members.release();
       await acked(socket, 'denied');
+      await acked(socket, 'rich-denied');
+      expect(receiptsFor(f.filename, 'EvRichDenied')).toHaveLength(1);
+      expect(
+        query(
+          f.filename,
+          "SELECT 1 FROM slack_catch_up_run WHERE kind='live-thread' AND reason='EvRichDenied'",
+        ),
+      ).toEqual([]);
       expect(receiptsFor(f.filename, 'EvLocaleDenied')).toHaveLength(1);
       expect(gapRecords(f.logs)).toEqual([]);
       expect(gapMessage(f.filename, 'DDENIED', item.ts)).toBeUndefined();
@@ -552,9 +572,21 @@ test(
     )!.itemRef;
     const preview = () =>
       c.request('/v1/items/' + privateRef.id + '/preview?view=' + viewId);
-    expect(await preview()).toMatchObject({
-      status: 200,
-      body: { messages: [expect.objectContaining({ text: privateText })] },
+    // Import can still be publishing private material after All is ready.
+    // Establish the preview baseline before starting the continuity check.
+    await until('the initial private preview to be publishable', async () => {
+      const response = await preview();
+      if (response.status === 503) {
+        expect(response.body).toMatchObject({
+          error: { code: 'storage_unavailable' },
+        });
+        return false;
+      }
+      expect(response).toMatchObject({
+        status: 200,
+        body: { messages: [expect.objectContaining({ text: privateText })] },
+      });
+      return true;
     });
     const frames: StreamEvent[] = [];
     const states: string[] = [];
@@ -697,6 +729,55 @@ test(
           .slice(beforeEdit)
           .some((frame) => frame.type === 'preview-invalidated'),
       );
+      expect(row()).toMatchObject({ text: 'A timestamped edit' });
+
+      const reply = {
+        type: 'message' as const,
+        user: 'UOTHER',
+        bot_id: 'BAPP',
+        ts: slackTime(Date.now() + 100),
+        thread_ts: post.ts,
+        text: 'Untrusted wire text',
+        blocks: [{ type: 'rich_text' }],
+      };
+      const rich = {
+        type: 'message',
+        subtype: 'message_changed',
+        channel: 'C0',
+        channel_type: 'channel',
+        hidden: true,
+        event_ts: slackTime(Date.now()),
+        previous_message: reply,
+        message: { ...reply, attachments: [{ fallback: 'Not authoritative' }] },
+      };
+      workspace.threads.set('C0/' + post.ts, [
+        post,
+        { ...reply, text: 'Authoritative Web API reply' },
+      ]);
+      socket.deliver('rich', 'EvRich', rich);
+      await acked(socket, 'rich');
+      socket.deliver('rich-again', 'EvRich', rich);
+      await acked(socket, 'rich-again');
+      await until(
+        'targeted thread read to publish the provider reply',
+        () =>
+          gapMessage(f.filename, 'C0', reply.ts)?.text ===
+          'Authoritative Web API reply',
+      );
+      expect(receiptsFor(f.filename, 'EvRich')).toHaveLength(1);
+      expect(
+        query(
+          f.filename,
+          "SELECT 1 FROM slack_catch_up_run WHERE kind='live-thread' AND reason='EvRich'",
+        ),
+      ).toHaveLength(1);
+      expect(await preview()).toMatchObject({
+        status: 200,
+        body: { messages: [expect.objectContaining({ text: privateText })] },
+      });
+
+      // The positive read also returned the stale root. It cannot replace
+      // the edit already observed on the stream.
       expect(row()).toMatchObject({ text: 'A timestamped edit' });
       expect(scans()).toBe(scanCount);
       expect(gapRecords(f.logs)).toEqual([]);
@@ -1198,6 +1279,137 @@ test(
       f.slack.historyCalls.filter((call) => call.method === 'search.messages')
         .length,
     ).toBeGreaterThan(1);
+  },
+  liveTestTimeoutMs,
+);
+
+test(
+  'repeated socket gaps resume the frozen history cursor and coalesce the later interval',
+  async () => {
+    const f = await liveGapFixture();
+    const holds = [pause(), pause(), pause()];
+    let resumed = 0;
+    let starts = 0;
+    const late = slackTime(f.from + 180_000);
+    f.slack.history.override = (method, form) => {
+      if (method !== 'conversations.history') return;
+      if (form.get('cursor') === 'P1') {
+        return {
+          body: {
+            ok: true,
+            messages: [{ ts: late, text: 'Recovered after reconnect' }],
+          },
+        };
+      }
+      if (form.get('oldest') !== slackTime(f.from))
+        return { body: { ok: true, messages: [] } };
+      starts++;
+      return {
+        body: {
+          ok: true,
+          messages: [f.candidate],
+          response_metadata: { next_cursor: 'P1' },
+        },
+      };
+    };
+    const c = await f.restart({
+      live: true,
+      history: true,
+      afterRead: async (request, _slot, signal) => {
+        if (
+          request.method === 'conversations.history' &&
+          request.cursor === 'P1'
+        ) {
+          const hold = holds[resumed++];
+          if (hold) await hold.read(signal);
+        }
+      },
+    });
+    let socket = await hello(c);
+    const scans = () =>
+      query<{ id: string; from_ms: number; to_ms: number; state: string }>(
+        f.filename,
+        "SELECT id,from_ms,to_ms,state FROM slack_catch_up_run WHERE kind='gap' AND state!='obsolete' AND from_ms>=? ORDER BY from_ms",
+        f.from,
+      );
+    try {
+      await until('first attempt at page two', () => resumed === 1);
+      const original = scans()[0]!;
+      for (const i of [1, 2]) {
+        socket.terminate();
+        socket = await hello(c, i);
+        holds[i - 1]!.release();
+        await until(
+          'resume page two under renewed access',
+          () => resumed === i + 1,
+        );
+        expect(scans()).toEqual([
+          original,
+          expect.objectContaining({ from_ms: original.to_ms, state: 'active' }),
+        ]);
+        const health = (await c.list())[0]!.health;
+        expect(health.live.status).toBe('behind');
+        expect(health.reconciliation?.gap).toMatchObject({
+          from: f.from,
+          pending: true,
+        });
+        expect(gapMessage(f.filename, f.place, late)).toBeUndefined();
+      }
+      holds[2]!.release();
+      await liveAgain(c);
+      expect(starts).toBe(1);
+      expect(scans().map((r) => r.state)).toEqual(['complete', 'complete']);
+      expect(gapMessage(f.filename, f.place, late)?.text).toBe(
+        'Recovered after reconnect',
+      );
+    } finally {
+      for (const hold of holds) hold.release();
+    }
+  },
+  liveTestTimeoutMs,
+);
+
+test(
+  'restart between a second interruption and hello discards the old access scan',
+  async () => {
+    const f = await liveGapFixture();
+    const held = pause();
+    let reading = false;
+    const c = await f.restart({
+      live: true,
+      history: true,
+      afterRead: async (request, _slot, signal) => {
+        if (
+          request.method === 'conversations.history' &&
+          request.oldest === slackTime(f.from)
+        ) {
+          reading = true;
+          await held.read(signal);
+        }
+      },
+    });
+    const socket = await hello(c);
+    const states = () =>
+      query<{ state: string }>(
+        f.filename,
+        "SELECT state FROM slack_catch_up_run WHERE kind='gap' AND from_ms=? ORDER BY rowid",
+        f.from,
+      ).map((row) => row.state);
+    try {
+      await until('initial history request', () => reading);
+      socket.terminate();
+      await until(
+        'parked scan and unopened successor',
+        () => states().filter((state) => state === 'waiting').length === 2,
+      );
+      await c.stop();
+    } finally {
+      held.release();
+    }
+    const resumed = await f.restart({ live: true, history: true });
+    await hello(resumed);
+    await liveAgain(resumed);
+    expect(states()).toEqual(['obsolete', 'complete']);
   },
   liveTestTimeoutMs,
 );

@@ -14,8 +14,16 @@
   hold normalized data only, with byte and row caps; connection-local handles
   are not persisted. Thirty-day receipt expiry is indexed and maintained by its
   own recurrence; order evidence and tombstones are independent.
+- An unedited, channel-typed `message_changed` on a rich thread can be a link
+  unfurl or a repeated identical broadcast. With attachments present and both
+  copies equal outside attachments, the decoder sends the address only. The
+  writer stages it behind existing access checks and commits a receipt plus
+  one positive-only live-thread read per event identity for visible places.
+  Denial receipts the event without a read. Delivery time never orders message
+  edits. A Web API read may supply additional content, cannot infer absence,
+  and cannot replace a newer edit with an original.
 - A missing edit on `message_changed` is not a revision. The live decoder
-  admits only the closed plain-text locale pair (including outer `hidden: true`),
+  also admits the closed plain-text locale pair (including outer `hidden: true`),
   with exact nested identity and paired presence for files, reactions and reply
   count. Paired omission does not mean empty. The writer compares the ordinary
   mapping against the current authorized original, source references, live
@@ -77,7 +85,14 @@
   for older ones. Steps save cursor/reset state, exact job IDs, place epochs and
   bounded absence proof. A partial scan never proves absence. Inferred deletes
   can be corrected by later provider observations; explicit deletes are final.
-  New interruptions fence prior gap runs; accepted page effects remain durable.
+  A same-session intake or transport interruption retires the exact job and
+  parks the scan with pending steps. Renewed access resumes its original
+  bounds under the new access generation. Only the newest gap owns staging.
+  That successor has no steps until its predecessor finishes. A further
+  interruption replaces only the unstarted successor. `gapStart` advances to
+  the shared boundary atomically with seeding the successor. The gate remains
+  independent of history completion. Restart discards parked scans even if
+  the socket had not reopened. Accepted page effects remain durable.
 - Completion requires the same generation and an open socket, trailing overlap
   elapsed, accounted-for recovery steps, and no staging tied to that gap run.
   Scope-only staged events do not block it. The live start stays at the trusted

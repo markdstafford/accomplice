@@ -414,6 +414,12 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   manual-ack wire adapter, and applies durable intake, receipt maintenance and
   staged membership checks. catch-up/ owns bounded recovery obligations,
   thread discovery, traversal evidence and interval coverage.
+- `catch-up/recovery.ts` parks and resumes a fixed gap scan after same-session
+  interruptions. `catch-up/reconciliation-status.ts` combines the oldest pending
+  boundary with the newest opening. See [gap continuation](../decisions/slack-gap-continuation.md).
+- `live/event.ts` extracts a thread address from paired, unedited rich replies.
+  `live/intake.ts` atomically records the receipt and schedules the existing
+  `catch-up/recovery.ts` live-thread read after access confirmation.
 - `live/event.ts` classifies revision-free plain-text locale candidates before
   the shared Slack message parser. It defines the closed gap diagnostic and
   labels rejected known events by decoder family. `live/intake.ts` owns committed baseline

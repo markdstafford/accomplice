@@ -1,6 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import type { SlackIdentity } from '@accomplice/contract';
-import { exactTime } from '@accomplice/sources';
+import { compareTime, exactTime } from '@accomplice/sources';
 import { lifecycleAccessIssue } from '../lifecycle.js';
 import { mapMarkup } from '../map/markup.js';
 import { slackId, slackMember, slackMessage } from '../read.js';
@@ -82,6 +83,46 @@ const localeChange = z.strictObject({
   message: localeCopy,
   previous_message: localeCopy,
 });
+// A link unfurl can update attachments on an unedited reply. Compare the
+// complete wire copies before stripping anything. Only the thread address
+// crosses the writer boundary; the authenticated read supplies all content.
+const richCopy = z.looseObject({
+  type: z.literal('message'),
+  subtype: z.enum(['bot_message', 'thread_broadcast', 'file_share']).optional(),
+  ts: exactTime,
+  thread_ts: exactTime,
+  channel: slackId.optional(),
+  user: slackId.optional(),
+  bot_id: slackId.optional(),
+  app_id: slackId.optional(),
+  text,
+  hidden: z.literal(false).optional(),
+  edited: z.never().optional(),
+  deleted_ts: z.never().optional(),
+  attachments: z.array(z.looseObject({})).max(2000).optional(),
+  ...notDeleted,
+});
+const richChange = localeChange.extend({
+  channel_type: z.enum(['channel', 'group', 'im', 'mpim']),
+  message: richCopy,
+  previous_message: richCopy,
+});
+function refreshRoot(event: unknown) {
+  const parsed = richChange.safeParse(event);
+  if (!parsed.success) return;
+  const { channel, message, previous_message } = parsed.data;
+  const { attachments, ...next } = message;
+  const { attachments: before, ...prior } = previous_message;
+  if (
+    !(attachments || before) ||
+    !(next.user || next.bot_id) ||
+    (next.channel !== undefined && next.channel !== channel) ||
+    compareTime(next.thread_ts, next.ts) > 0 ||
+    !isDeepStrictEqual(next, prior)
+  )
+    return;
+  return next.thread_ts;
+}
 export const localeEvent = z.strictObject({
   ...identityFields,
   kind: z.literal('locale-candidate'),
@@ -92,6 +133,12 @@ export const localeEvent = z.strictObject({
 });
 export const liveEvent = z.discriminatedUnion('kind', [
   localeEvent,
+  z.strictObject({
+    ...identityFields,
+    kind: z.literal('refresh-thread'),
+    place: slackId,
+    root: exactTime,
+  }),
   z.strictObject({
     ...entry,
     kind: z.literal('message'),
@@ -251,6 +298,15 @@ export function decodeDelivery(
             Object.hasOwn(e.message, 'edited')
           )
         ) {
+          const root = refreshRoot(e);
+          if (root)
+            return accept({
+              kind: 'refresh-thread',
+              eventId: base.eventId,
+              time: base.time,
+              place: channel,
+              root,
+            });
           const { message: next, previous_message: prior } =
             localeChange.parse(e);
           if (

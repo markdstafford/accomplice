@@ -146,13 +146,22 @@ export class SlackRecovery {
       .run();
     return id;
   }
-  obsolete(tx: DatabaseTransaction, sourceId: string) {
+  discardPausedScan(
+    tx: DatabaseTransaction,
+    sourceId: string,
+    current: string | null,
+  ) {
+    if (current) this.#obsolete(tx, sourceId, current);
+  }
+
+  #obsolete(tx: DatabaseTransaction, sourceId: string, keep?: string) {
     const obsolete = tx.db
       .update(runs)
       .set({ state: 'obsolete' })
       .where(
         and(
           eq(runs.sourceId, sourceId),
+          keep ? ne(runs.id, keep) : undefined,
           or(eq(runs.state, 'active'), eq(runs.state, 'waiting')),
           or(eq(runs.kind, 'gap'), eq(runs.kind, 'setup-bridge')),
         ),
@@ -176,8 +185,33 @@ export class SlackRecovery {
     from: number,
     generation: number,
     reason: string,
+    sameSession: boolean,
   ) {
-    this.obsolete(tx, record.id);
+    // Keep one bounded scan. The newest gap owns staging and the next
+    // interval, but has no steps until the frozen scan finishes.
+    const prefix = sameSession ? this.#startedGap(tx.db, record.id) : undefined;
+    const keep =
+      prefix && prefix.from === from && prefix.to <= this.session.now()
+        ? prefix
+        : undefined;
+    this.#obsolete(tx, record.id, keep?.id);
+    if (keep) {
+      const step = get(tx.db, keep.id)!;
+      this.jobs.retireWake(tx, drainHold(keep.id));
+      if (step.jobId !== null) {
+        this.jobs.retireHandler(
+          tx,
+          `${type}:${step.id}:${step.generation}`,
+          step.jobId,
+        );
+        this.#set(tx, step, { jobId: null, generation: step.generation + 1 });
+      }
+      tx.db
+        .update(runs)
+        .set({ state: 'waiting', generation })
+        .where(eq(runs.id, keep.id))
+        .run();
+    }
     return this.#new(
       tx,
       record,
@@ -190,14 +224,56 @@ export class SlackRecovery {
       'waiting',
     );
   }
+  #startedGap(db: ReadDatabase, sourceId: string) {
+    return db
+      .select()
+      .from(runs)
+      .where(
+        and(
+          eq(runs.sourceId, sourceId),
+          eq(runs.kind, 'gap'),
+          or(eq(runs.state, 'waiting'), eq(runs.state, 'active')),
+          sql`exists (select 1 from ${steps} where ${steps.runId} = ${runs.id} and ${steps.state} = 'pending')`,
+        ),
+      )
+      .get();
+  }
+
   gap(tx: DatabaseTransaction, run: string, opening: number) {
     const prior = runFor(tx.db, run);
     if (prior?.state !== 'waiting') throw new Error('Obsolete Slack gap');
+    const prefix = this.#startedGap(tx.db, prior.sourceId);
+    // A backwards clock cannot produce a valid seam. Re-read the whole gap.
+    const resume = prefix && prefix.to <= opening;
+    if (prefix && !resume)
+      tx.db
+        .update(runs)
+        .set({ state: 'obsolete' })
+        .where(eq(runs.id, prefix.id))
+        .run();
+    const from = resume ? prefix.to : prior.from;
     tx.db
       .update(runs)
-      .set({ to: opening, scanTo: opening + prior.overlap, state: 'active' })
+      .set({
+        from,
+        scanFrom: Math.max(0, from - prior.overlap),
+        to: opening,
+        scanTo: opening + prior.overlap,
+        state: 'active',
+      })
       .where(eq(runs.id, run))
       .run();
+    if (resume) {
+      tx.db
+        .update(runs)
+        .set({ state: 'active' })
+        .where(eq(runs.id, prefix.id))
+        .run();
+      this.#pump(tx, prefix.id);
+    } else this.#startGap(tx, run);
+  }
+
+  #startGap(tx: DatabaseTransaction, run: string) {
     this.#step(tx, run, 'seed');
     this.#step(tx, run, 'finish');
     this.#pump(tx, run);
@@ -1005,11 +1081,14 @@ export class SlackRecovery {
   }
   #finish(tx: DatabaseTransaction, run: Run, step: Step) {
     const health = readHealth(tx.db, run.sourceId)!;
+    const successor =
+      run.kind === 'gap' ? getLive(tx.db, run.sourceId)?.gapRunId : null;
+    const more = !!successor && successor !== run.id;
     if (run.kind === 'gap') {
       this.jobs.retireWake(tx, drainHold(run.id));
       tx.db
         .update(slackLiveState)
-        .set({ gapStart: null, gapRunId: null })
+        .set(more ? { gapStart: run.to } : { gapStart: null, gapRunId: null })
         .where(eq(slackLiveState.sourceId, run.sourceId))
         .run();
       recordLimit(tx, run.sourceId, 'older-thread-replies', run.from, run.to);
@@ -1022,7 +1101,7 @@ export class SlackRecovery {
         run.sourceId,
         {
           ...health,
-          live: { status: 'current', since: run.to },
+          live: more ? health.live : { status: 'current', since: run.to },
           coverageLimits: limits(tx.db, run.sourceId),
         },
         this.session.now(),
@@ -1079,6 +1158,7 @@ export class SlackRecovery {
       .set({ state: 'complete' })
       .where(and(eq(runs.id, run.id), ne(runs.state, 'obsolete')))
       .run();
-    if (run.kind === 'gap') this.onGapFinished?.(tx);
+    if (more) this.#startGap(tx, successor);
+    else if (run.kind === 'gap') this.onGapFinished?.(tx);
   }
 }

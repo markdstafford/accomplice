@@ -237,6 +237,76 @@ test.each([
   });
 });
 
+test('refreshes only the proven thread address for an unedited rich reply', () => {
+  const prior = {
+    ...copy,
+    bot_id: 'BAPP',
+    thread_ts: '1795999900.00',
+    blocks: [{ type: 'rich_text' }],
+    metadata: { arbitrary: true },
+  };
+  const next = { ...prior, attachments: [{ fallback: 'Untrusted fallback' }] };
+  const pair = {
+    ...localePair(),
+    channel_type: 'channel',
+    message: next,
+    previous_message: prior,
+  };
+  for (const input of [pair, { ...pair, previous_message: next }]) {
+    const wire = frame(input);
+    expect(decodeDelivery(wire, identity)).toEqual({
+      kind: 'event',
+      envelopeId: 'env1',
+      event: {
+        kind: 'refresh-thread',
+        place: 'CONE',
+        root: prior.thread_ts,
+        eventId: 'Ev1',
+        time: wire.payload.event_time * 1000,
+      },
+    });
+    expect(slackMessage.safeParse(input).success).toBe(false);
+  }
+  for (const change of [
+    { user: 'UOTHER2' },
+    { ts: '1795999900.01' },
+    { text: 'different' },
+    { thread_ts: '1795999200.00' },
+    { hidden: true },
+    { deleted: true },
+    { files: [{ name: 'report' }] },
+    { blocks: [] },
+    { unknown: true },
+    { attachments: 'malformed' },
+    { channel: 'COTHER' },
+    { edited: null },
+  ]) {
+    expect(
+      decodeDelivery(
+        frame({ ...pair, message: { ...next, ...change } }),
+        identity,
+      ),
+    ).toMatchObject({ kind: 'gap' });
+  }
+  for (const invalid of [
+    { thread_ts: '1796000200.00' },
+    { channel: 'COTHER' },
+    { is_deleted: true },
+    { subtype: 'channel_leave' },
+  ]) {
+    expect(
+      decodeDelivery(
+        frame({
+          ...pair,
+          message: { ...next, ...invalid },
+          previous_message: { ...prior, ...invalid },
+        }),
+        identity,
+      ),
+    ).toMatchObject({ kind: 'gap' });
+  }
+});
+
 test('separates invalid callback structure from recognized rejection', () => {
   const input = frame(localePair());
   input.payload.event_time = -1;

@@ -3147,8 +3147,6 @@ test('triage keeps the original To do queue, replaces decisions, and returns to 
   await tick();
   act(() => list().focus());
   expect(selection()).toContain('Approve launch checklist');
-  const toggle = () =>
-    host.querySelector<HTMLButtonElement>('button[aria-label="Triage"]')!;
   const triage = () => host.querySelector('section[aria-label="Triage item"]');
   const key = (key: string) =>
     press(key, document.activeElement as HTMLElement);
@@ -3188,7 +3186,7 @@ test('triage keeps the original To do queue, replaces decisions, and returns to 
   expect(tally?.textContent).toContain('0 done · 1 muted · 2 not decided');
   expect(tally?.querySelectorAll('button')).toHaveLength(1);
   await key('Enter');
-  expect(document.activeElement).toBe(toggle());
+  expect(document.activeElement).toBe(list());
   expect(options()[0]?.textContent).toContain('New input arrived');
   expect(selection()).toContain('New input arrived');
   expect(host.textContent).not.toContain('Undo');
@@ -3271,9 +3269,7 @@ test('a withdrawn off-view decision leaves the triage rail and tally', async () 
     host.querySelector('section[aria-label="Triage tally"]')?.textContent,
   ).toContain('To do is clear2 done · 0 muted');
   await press('Escape', document.activeElement as HTMLElement);
-  expect(document.activeElement).toBe(
-    host.querySelector('button[aria-label="Triage"]'),
-  );
+  expect(document.activeElement).toBe(heading());
 });
 
 test('Catch up triage ignores quick passes and keeps a post-dwell row reachable', async () => {

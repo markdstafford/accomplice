@@ -2036,7 +2036,12 @@ test('shell specimens exercise listbox focus, both separators, stacked panes and
         await current.evaluate((row) => getComputedStyle(row).outlineStyle),
       ).toBe('none');
       await tabTo(page, beside.getByRole('listbox'));
-      await expectOutline(current);
+      expect(
+        await current.evaluate((el) => {
+          const css = getComputedStyle(el);
+          return [css.outlineStyle, css.outlineWidth, css.outlineOffset];
+        }),
+      ).toEqual(['solid', '2px', '-2px']);
       await page.keyboard.press('ArrowDown');
       expect(
         await beside.getByRole('option', { selected: true }).textContent(),

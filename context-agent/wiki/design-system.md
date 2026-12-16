@@ -239,6 +239,12 @@ the unavailable Chat button to preserve room for the title and active controls. 
 the left column over the content must not change the list's or the preview's width. See [verification](design-system-verification.md)
 for measured scratch-shell offsets and the separate native measurement procedure.
 
+## Scrollbars
+
+The shared base stylesheet uses a transparent track on every surface. The thumb uses
+`color-border-control` from the nearest theme. Use native forced colors and preserve native
+scrollbar dimensions where the browser supports `scrollbar-color`.
+
 ## Rows and selection
 
 - A row: unread dot, title (600 weight when unread), state line (muted, takes the remaining width and
@@ -250,8 +256,8 @@ for measured scratch-shell offsets and the separate native measurement procedure
   fills its row at the 8px fill edge, starts text at 16px, and may show a right-aligned count.
 - List dates use small type and omit the current year. The state shares remaining space with
   the title. Selection stays visible on pointer input. Grouped and flat lists use focus-visible.
-- **Keyboard focus:** replace the inset selection ring with a 2px `color-ring` outline, offset 2px outside the row.
-  A built-in view starts on its first visible row and resets there after Triage. Selection does not move keyboard focus.
+- **Keyboard focus:** keep the selection edge inside the row. Use a 2px inset focus outline and the stronger tint so focus never expands the rectangle.
+  A built-in view starts on its first visible row and resets there after Triage. View navigation and Triage exit focus the list for immediate J/K movement. Empty views focus the heading.
 - **Tags** (multi-select values such as topics): squared, neutral fill, muted text. **Single-select
   values** with a meaning: a tag with a colored dot; the label stays neutral. **Attention** is a property
   like any other: a pill on the row by default, which each view can show, hide, or group by.
@@ -288,7 +294,7 @@ lab in every state listed.
 | Section label | 11px, 600, uppercase, 0.06em tracking, muted. |
 | Card, panel | Sunken, 6 or 8px radius, no border. |
 | Dialog, popover | The overlay treatment for the theme; 8px radius. Dialogs have a scrim. |
-| Tooltip | One inverted surface in both themes: `color-text` fills to the edge; `color-bg` colors text and key glyphs. Use the standard overlay edge and shadow, but no `overlay-bg` frame or separate inner surface. Opens on hover and keyboard focus, dismisses with Escape, and contains no interactive controls. |
+| Tooltip | One inverted surface in both themes: `color-text` fills to the edge; `color-bg` colors text and key glyphs. Use the standard overlay edge and shadow, but no `overlay-bg` frame or separate inner surface. Opens on pointer movement or keyboard focus, stays closed on programmatic focus return, dismisses with Escape or window blur, and contains no interactive controls. |
 | Toast | Overlay treatment; bottom center of the content area; one at a time. |
 | Badge (pill) | ok, warn, danger, accent, plain; with or without a dot. Plain uses a control outline and muted text without a fill. |
 | Tag, select value | See Rows. |
@@ -457,7 +463,7 @@ result on the right with its related items numbered 1 to 9; a footer of key hint
   is skipped; there is no Skip action and no undo, because the user goes back and decides again.
 - The end has one Back to the source view action. Show a green check and “<view> is clear” when
   no item is undecided; otherwise show “N left undecided” and add the undecided count to the tally.
-  Return and Escape use the same exit and restore focus to the toolbar trigger.
+  Return and Escape use the same exit and return focus to the list or empty view heading.
 - `TriagePanel`, `TriageActions`, and `TriageCompletion` present these data-driven states.
   The Grouped views, pins and triage lab specimen covers the multi-topic list, empty and pending
   headings, both sidebar states, the long rail, a narrow action row, and both tallies. The lab

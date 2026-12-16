@@ -621,7 +621,8 @@
   box-shadow: none;
   --ui-row-ring: 0 0 0 transparent;
   outline: var(--ui-focus-width) solid var(--color-ring);
-  outline-offset: var(--ui-focus-offset);
+  outline-offset: calc(-1 * var(--ui-focus-width));
+  background: var(--color-accent-tint-strong);
 }
 .ac-ui-row[data-unread='true'] strong {
   font-weight: var(--font-weight-ui-semibold);

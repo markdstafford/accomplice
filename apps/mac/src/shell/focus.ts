@@ -1,3 +1,4 @@
+import { restoreFocusWithoutTooltip } from '@accomplice/ui';
 import { useCallback, useRef, type RefObject } from 'react';
 
 export const activeModal = () =>
@@ -13,7 +14,7 @@ export function focusAvailable(target: HTMLElement | null | undefined) {
     target.matches(':disabled')
   )
     return false;
-  target.focus({ preventScroll: true });
+  restoreFocusWithoutTooltip(target);
   return document.activeElement === target;
 }
 

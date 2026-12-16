@@ -15,3 +15,27 @@ body {
   line-height: var(--leading-ui-body);
   font-variant-numeric: tabular-nums;
 }
+
+/* Inherit the track from the surface, including nested light/dark lab scopes. */
+:root,
+[data-ui-theme] {
+  scrollbar-color: var(--color-border-control) transparent;
+}
+@supports not (scrollbar-color: auto) {
+  @media (forced-colors: none) {
+    ::-webkit-scrollbar {
+      width: var(--spacing-ui-3);
+      height: var(--spacing-ui-3);
+    }
+    ::-webkit-scrollbar-track,
+    ::-webkit-scrollbar-corner {
+      background: transparent;
+    }
+    ::-webkit-scrollbar-thumb {
+      border: var(--spacing-ui-1) solid transparent;
+      border-radius: var(--radius-ui-full);
+      background: var(--color-border-control);
+      background-clip: padding-box;
+    }
+  }
+}

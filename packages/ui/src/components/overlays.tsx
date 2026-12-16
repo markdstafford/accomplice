@@ -7,6 +7,19 @@ import { Keys } from './keys.tsx';
 import type { KeyHint } from './keys.tsx';
 
 const PortalTarget = createContext<HTMLElement | null | undefined>(undefined);
+// Returning focus after dismissal is not a request to describe the trigger.
+const restoringFocus = new WeakSet<HTMLElement>();
+// Radix restores focus synchronously after its close callback. Leave its
+// outside-click handling intact and suppress only the resulting tooltip.
+export function suppressReturnTooltip(target: HTMLElement | null) {
+  if (!target) return;
+  restoringFocus.add(target);
+  queueMicrotask(() => restoringFocus.delete(target));
+}
+export function restoreFocusWithoutTooltip(target: HTMLElement) {
+  suppressReturnTooltip(target);
+  target.focus({ preventScroll: true });
+}
 const activeTooltip = new WeakMap<Document, (open: boolean) => void>();
 
 /** The target owns this scope's tokens and must be inside any enclosing modal. */
@@ -197,7 +210,10 @@ export function Popover({
         <PopoverPrimitive.Portal container={target}>
           <PopoverPrimitive.Content
             ref={contentRef}
-            {...(onCloseAutoFocus ? { onCloseAutoFocus } : {})}
+            onCloseAutoFocus={(event) => {
+              suppressReturnTooltip(origin.current);
+              onCloseAutoFocus?.(event);
+            }}
             onKeyDownCapture={letTabLeave}
             className="ac-ui-overlay ac-ui-popover"
             data-width={width}
@@ -231,6 +247,7 @@ export function Tooltip({
 }) {
   const target = useOverlayTarget();
   const document = target?.ownerDocument;
+  const movedInside = useRef(false);
   const [open, setOpen] = useState(false);
   useEffect(
     () => () => {
@@ -239,6 +256,14 @@ export function Tooltip({
     },
     [document],
   );
+
+  useEffect(() => {
+    if (!open || !document?.defaultView) return;
+    const win = document.defaultView;
+    const close = () => setOpen(false);
+    win.addEventListener('blur', close);
+    return () => win.removeEventListener('blur', close);
+  }, [document, open]);
 
   function changeOpen(next: boolean) {
     if (document) {
@@ -258,13 +283,24 @@ export function Tooltip({
       <TooltipPrimitive.Root open={open} onOpenChange={changeOpen}>
         <TooltipPrimitive.Trigger
           asChild
-          // Pointer entry owns hover; don't also queue Radix's pointer-move
-          // open timer, which could reopen a tooltip after an Escape.
-          onPointerMove={(event) => event.preventDefault()}
-          onPointerEnter={(event) => {
-            // Re-entering the trigger after a keyboard-driven label change
-            // must still open. Keep this path in the same tooltip coordination.
-            if (event.pointerType !== 'touch') changeOpen(true);
+          onFocus={(event) => {
+            if (restoringFocus.has(event.currentTarget)) event.preventDefault();
+          }}
+          // Layout changes can move a new trigger under a stationary pointer.
+          // Require real movement and do not reopen after Escape until re-entry.
+          onPointerMove={(event) => {
+            event.preventDefault();
+            if (
+              event.pointerType === 'touch' ||
+              movedInside.current ||
+              event.buttons
+            )
+              return;
+            movedInside.current = true;
+            changeOpen(true);
+          }}
+          onPointerLeave={() => {
+            movedInside.current = false;
           }}
         >
           {trigger}

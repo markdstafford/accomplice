@@ -72,6 +72,7 @@ export type { MenuItem, MenuOption } from './components/menus.tsx';
 export {
   Dialog,
   OverlayScope,
+  restoreFocusWithoutTooltip,
   Popover,
   Tooltip,
 } from './components/overlays.tsx';

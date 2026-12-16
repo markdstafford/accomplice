@@ -389,6 +389,13 @@ test.each(
         await triage.evaluate((node) => node === document.activeElement),
       ).toBe(true);
       expect(await page.getByRole('tooltip').count()).toBe(0);
+      expect(
+        await triage
+          .getByRole('region', { name: 'Conversation messages' })
+          .evaluate((node) =>
+            getComputedStyle(node).getPropertyValue('scrollbar-color'),
+          ),
+      ).toContain('rgba(0, 0, 0, 0)');
       const progress = triage.getByText('1 of 3', { exact: true });
       expect(await progress.isVisible()).toBe(true);
       expect(
@@ -428,10 +435,9 @@ test.each(
       expect(await tally.getByRole('button').count()).toBe(1);
       await page.keyboard.press('Enter');
       await list.waitFor();
+      expect(await page.getByRole('tooltip').count()).toBe(0);
       expect(
-        await button(page, 'Triage').evaluate(
-          (node) => node === document.activeElement,
-        ),
+        await list.evaluate((node) => node === document.activeElement),
       ).toBe(true);
       expect(
         await list.locator('[aria-selected="true"]').textContent(),
@@ -604,6 +610,13 @@ test.each(
         expect(Math.abs(actual - expected)).toBeLessThanOrEqual(1);
 
       await first.waitFor();
+      for (const surface of [list, preview]) {
+        expect(
+          await surface.evaluate((node) =>
+            getComputedStyle(node).getPropertyValue('scrollbar-color'),
+          ),
+        ).toContain('rgba(0, 0, 0, 0)');
+      }
       const listX = await x(list);
       const rowX = await x(first);
       const textEdge = (await x(first.locator('.ac-ui-row-gutter'))) - listX;
@@ -684,7 +697,7 @@ test.each(
       const focused = await ring();
       expect(focused.shadow).toBe('none');
       expect(focused.outline).toBe('solid');
-      expect(focused.offset).toBeGreaterThan(0);
+      expect(focused.offset).toBe(-2);
       expect(await list.getAttribute('aria-activedescendant')).toBe(
         await first.getAttribute('id'),
       );
@@ -1390,6 +1403,39 @@ test.each(['compact', 'regular'])(
     try {
       await open(page, 'light', density, 'inter');
       await button(page, 'All conversations').click();
+      const list = page.getByRole('listbox', { name: 'Conversations' });
+      await list.waitFor();
+      await expect
+        .poll(() => list.evaluate((node) => node === document.activeElement))
+        .toBe(true);
+      await page.keyboard.press('j');
+      expect(
+        await list.getByRole('option').nth(1).getAttribute('aria-selected'),
+      ).toBe('true');
+      await page.keyboard.press('k');
+      await button(page, 'More').press('Enter');
+      await page.getByRole('menu', { name: 'More' }).waitFor();
+      await page.keyboard.press('Escape');
+      await expect
+        .poll(() =>
+          button(page, 'More').evaluate(
+            (node) => node === document.activeElement,
+          ),
+        )
+        .toBe(true);
+      expect(await page.getByRole('tooltip').count()).toBe(0);
+      await button(page, 'More').click();
+      await page.getByRole('menuitem', { name: /View settings/ }).click();
+      await page.getByRole('dialog', { name: 'View settings' }).waitFor();
+      await page.keyboard.press('Escape');
+      await expect
+        .poll(() =>
+          button(page, 'More').evaluate(
+            (node) => node === document.activeElement,
+          ),
+        )
+        .toBe(true);
+      expect(await page.getByRole('tooltip').count()).toBe(0);
       await button(page, 'More').click();
       await page.getByRole('menuitem', { name: /View settings/ }).click();
       const dialog = page.getByRole('dialog', { name: 'View settings' });

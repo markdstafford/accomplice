@@ -139,7 +139,8 @@ export function MacShell({
       ? triageEntry
       : undefined;
   const [triageDone, setTriageDone] = useState(false);
-  const triageButton = useRef<HTMLButtonElement>(null);
+  const pendingViewFocus = useRef<string | null>(null);
+  const menuView = useRef<string | null>(null);
   const triageCommands = useRef<Commands>({});
   const [selectFirstVersion, resetSelection] = useState(0);
   const returningFromTriage = useRef(false);
@@ -157,8 +158,9 @@ export function MacShell({
     if (!triage) setTriageDone(false);
     if (!triage && returningFromTriage.current) {
       returningFromTriage.current = false;
-      if (!focusAvailable(triageButton.current))
-        focusAvailable(heading.current);
+      if (view.status !== 'live')
+        pendingViewFocus.current = viewIdentity ?? null;
+      focusContent();
     }
   }, [triageEntry, triage, heading]);
   function exitTriage() {
@@ -263,8 +265,35 @@ export function MacShell({
   const focusedRetry = useRef<HTMLButtonElement | null>(null);
 
   function focusContent() {
-    if (!focusAvailable(list.current)) focusAvailable(heading.current);
+    if (pendingViewFocus.current || !focusAvailable(list.current))
+      focusAvailable(heading.current);
   }
+  function navigateView(id: string) {
+    if (id === viewIdentity) {
+      focusContent();
+      return;
+    }
+    pendingViewFocus.current = id;
+    focusAvailable(heading.current);
+    selectView?.(id);
+  }
+  useLayoutEffect(() => {
+    const pending = pendingViewFocus.current;
+    if (!pending) return;
+    // A view may load asynchronously. Only transfer focus if the user left it
+    // on the heading while the old list was replaced.
+    if (
+      settingsActive ||
+      triage ||
+      document.activeElement !== heading.current ||
+      state.kind === 'error'
+    ) {
+      pendingViewFocus.current = null;
+    } else if (view.status === 'live' && view.viewId === pending) {
+      pendingViewFocus.current = null;
+      focusContent();
+    }
+  });
 
   const views = useViewsColumn({
     width,
@@ -276,12 +305,12 @@ export function MacShell({
     directory,
     onView: (id) => {
       setBrowse(false);
-      selectView?.(id);
+      navigateView(id);
     },
     onBrowse: () => {
       setBrowse(true);
       const all = directory?.find((entry) => entry.key === 'all');
-      if (!browse && all) selectView?.(all.definition.id);
+      if (!browse && all) navigateView(all.definition.id);
     },
   });
   const inPlace = !triage && views.mode === 'in-place';
@@ -486,7 +515,7 @@ export function MacShell({
                     <Chip
                       key={entry.key}
                       active={preset?.key === entry.key}
-                      onActivate={() => selectView?.(entry.definition.id)}
+                      onActivate={() => navigateView(entry.definition.id)}
                     >
                       {entry.definition.name}
                       {entry.counts.unread > 0 && (
@@ -510,7 +539,16 @@ export function MacShell({
                         label: entry.definition.name,
                       }))}
                       value={viewToken ?? ''}
-                      onValueChange={(id) => selectView?.(id)}
+                      onValueChange={(id) => {
+                        menuView.current = id;
+                      }}
+                      onCloseAutoFocus={(event) => {
+                        const id = menuView.current;
+                        menuView.current = null;
+                        if (!id) return;
+                        event.preventDefault();
+                        navigateView(id);
+                      }}
                     />
                   )}
                 </ViewChips>
@@ -566,7 +604,6 @@ export function MacShell({
               )}
               {(preset || triage) && !(triage && triageDone) && (
                 <IconButton
-                  ref={triageButton}
                   label={
                     triage ? 'Exit triage' : shortcutAction('triage').label
                   }

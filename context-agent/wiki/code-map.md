@@ -419,6 +419,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   boundary with the newest opening. `catch-up/reconciliation.ts` admits scheduled
   history after gap history and thread seeding finish, reserving replies for
   the gap until recovery completes. See [gap continuation](../decisions/slack-gap-continuation.md).
+- `live/event.ts` derives the live account projection from `read.ts` without
+  directory-only custom fields. Directory snapshots retain their own validation.
 - `live/event.ts` extracts the root address from matching unedited message copies.
   `live/intake.ts` atomically records the receipt and schedules the existing
   `catch-up/recovery.ts` live-thread read after access confirmation.

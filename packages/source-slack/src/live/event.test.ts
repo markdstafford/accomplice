@@ -3,7 +3,7 @@ import type { SlackIdentity } from '@accomplice/contract';
 import { fakeSocketMode, eventFrame } from '../../test/fake-slack/socket.js';
 import { decodeDelivery } from './event.js';
 import { createLiveSocket, type SocketCallbacks } from './socket.js';
-import { slackMessage } from '../read.js';
+import { slackMember, slackMessage } from '../read.js';
 
 const identity: SlackIdentity = {
   appId: 'AAPPCOMP',
@@ -102,6 +102,53 @@ describe('normalized live events', () => {
       event: { kind },
     });
   });
+  test.each(['user_change', 'team_join'])(
+    'projects unused custom fields out of %s only',
+    (type) => {
+      const profile = {
+        display_name: 'Local label',
+        email: 'test@example.org',
+        team: 'TACME',
+      };
+      const user = { id: 'UOTHER', deleted: true, profile };
+      for (const fields of [
+        { XTEST: { value: ['unsupported'] } },
+        [{ value: 'unused' }],
+        { XTEST: { value: 'also omitted' } },
+      ]) {
+        const event = {
+          type,
+          user: { ...user, profile: { ...profile, fields } },
+        };
+        const decoded = decodeDelivery(frame(event), identity);
+        expect(
+          decoded.kind === 'event' &&
+            decoded.event.kind === 'account' &&
+            decoded.event.member,
+        ).toEqual(user);
+      }
+      expect(
+        slackMember.safeParse({
+          ...user,
+          profile: { fields: [{ value: 'unsupported' }] },
+        }).success,
+      ).toBe(false);
+      for (const invalid of [
+        { id: 'bad id' },
+        { deleted: 'yes' },
+        { profile: null },
+        { profile: { email: 7 } },
+        { profile: { bot_id: 'bad id', fields: 42 } },
+      ]) {
+        expect(
+          decodeDelivery(
+            frame({ type, user: { ...user, ...invalid } }),
+            identity,
+          ),
+        ).toMatchObject({ kind: 'gap', eventFamily: 'other-known-event' });
+      }
+    },
+  );
   test('ignores other-user revocation and gaps malformed in-scope events', () => {
     expect(
       decodeDelivery(

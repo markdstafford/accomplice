@@ -14,6 +14,10 @@
   hold normalized data only, with byte and row caps; connection-local handles
   are not persisted. Thirty-day receipt expiry is indexed and maintained by its
   own recurrence; order evidence and tombstones are independent.
+- `user_change` and `team_join` apply `mapMember` after stripping custom
+  `profile.fields` before the writer boundary. The live account projection
+  retains identity, deactivation, label and email validation. Only directory
+  reads consume custom manager fields and preserve their stricter schema.
 - An unedited, channel-typed `message_changed` can be a link unfurl or an
   identical broadcast. With both copies equal outside attachments, the decoder
   sends the address only. The [replies API](https://docs.slack.dev/reference/methods/conversations.replies/#usage-info)

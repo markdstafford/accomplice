@@ -731,6 +731,30 @@ test(
       );
       expect(row()).toMatchObject({ text: 'A timestamped edit' });
 
+      const account = {
+        type: 'user_change',
+        event_ts: slackTime(Date.now()),
+        user: {
+          id: 'ULIVEPROFILE',
+          deleted: true,
+          is_bot: false,
+          profile: {
+            display_name: 'Updated account',
+            fields: { XTEST: { value: ['unused custom value'] } },
+          },
+        },
+      };
+      socket.deliver('profile', 'EvProfile', account);
+      await acked(socket, 'profile');
+      socket.deliver('profile-again', 'EvProfile', account);
+      await acked(socket, 'profile-again');
+      expect(receiptsFor(f.filename, 'EvProfile')).toHaveLength(1);
+      expect(
+        query(
+          f.filename,
+          "SELECT name,deactivated FROM source_accounts WHERE identifier='ULIVEPROFILE'",
+        ),
+      ).toEqual([{ name: 'Updated account', deactivated: 1 }]);
       const reply = {
         type: 'message' as const,
         user: 'UOTHER',

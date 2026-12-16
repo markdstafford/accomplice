@@ -22,6 +22,11 @@ const callback = z.object({
   event: object,
 });
 const place = z.object({ channel: slackId });
+// Only directory reads interpret custom profile fields (including manager
+// evidence). Project them out of live callbacks before staging or validation.
+const liveMember = slackMember.extend({
+  profile: slackMember.shape.profile.unwrap().omit({ fields: true }).optional(),
+});
 const member = z.object({
   channel: slackId,
   user: slackId,
@@ -182,7 +187,7 @@ export const liveEvent = z.discriminatedUnion('kind', [
     name: z.string().max(256).optional(),
     private: z.boolean(),
   }),
-  z.strictObject({ ...entry, kind: z.literal('account'), member: slackMember }),
+  z.strictObject({ ...entry, kind: z.literal('account'), member: liveMember }),
   z.strictObject({ ...entry, kind: z.literal('revoked'), user: z.boolean() }),
 ]);
 export type LiveEvent = z.infer<typeof liveEvent>;
@@ -395,7 +400,7 @@ export function decodeDelivery(
         return accept({
           ...base,
           kind: 'account',
-          member: slackMember.parse(e.user),
+          member: e.user,
         });
       default: {
         const action =

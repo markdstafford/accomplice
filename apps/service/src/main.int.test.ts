@@ -695,6 +695,20 @@ test('emitted standard composition cannot enable scratch', async () => {
   await service.verifyExit(0);
 }, 30_000);
 
+const waitForViews = (service: ReturnType<typeof launch>) =>
+  waitFor(async (signal) => {
+    const response = await service.request(
+      '/v1/views',
+      'GET',
+      undefined,
+      undefined,
+      signal,
+    );
+    if (response.status === 503) return;
+    expect(response.status).toBe(200);
+    return response;
+  }, forState('the built-in projection to settle'));
+
 test('emitted service and SDK resume a partial replay and withdraw refs outside the followed view', async () => {
   const port = await freePort();
   const fixtures = {
@@ -702,21 +716,8 @@ test('emitted service and SDK resume a partial replay and withdraw refs outside 
     viewFixture: true,
   };
   let service = launch(port, dataDirectory, 'development', undefined, fixtures);
-  const waitForViews = () =>
-    waitFor(async (signal) => {
-      const response = await service.request(
-        '/v1/views',
-        'GET',
-        undefined,
-        undefined,
-        signal,
-      );
-      if (response.status === 503) return;
-      expect(response.status).toBe(200);
-      return response;
-    }, forState('the built-in projection to settle'));
   await waitForHealth(service.request, 'ready');
-  await waitForViews();
+  await waitForViews(service);
   const one = { kind: 'scratch', id: 'one' };
   const two = { kind: 'scratch', id: 'two' };
   for (const { id } of [one, two])
@@ -801,7 +802,7 @@ test('emitted service and SDK resume a partial replay and withdraw refs outside 
     secret: service.bearer,
   });
   await waitForHealth(service.request, 'ready');
-  await waitForViews();
+  await waitForViews(service);
   const restarted = readReplayRange();
   expect(restarted.databaseId).toBe(committed.databaseId);
   expect(restarted.rows.slice(0, committed.rows.length)).toEqual(
@@ -1162,6 +1163,9 @@ test('all emitted replay rejections require an acknowledged SDK replacement', as
     replayLimit: 2,
   });
   await waitForHealth(service.request, 'ready');
+  // The built-in views publish a final startup change after health is ready.
+  // Take the shared replay marker only after that change commits.
+  await waitForViews(service);
   const expected = await scratchSnapshot(service.client);
   expect(expected.items.map((item) => item.itemRef.id)).toEqual([
     'three',

@@ -393,13 +393,19 @@
   --ac-triage-step: calc(var(--ac-triage-circle) + var(--spacing-ui-2));
   display: grid;
   grid-template-columns: max-content minmax(0, var(--ac-triage-item-max));
-  gap: var(--spacing-ui-2);
+  gap: var(--spacing-ui-4);
   justify-content: center;
-  align-content: start;
+  grid-template-rows: minmax(0, 1fr);
+}
+.ac-ui-triage-panel:focus {
+  outline: none;
+}
+.ac-ui-triage-panel:focus-visible .ac-ui-triage-circle[aria-current='step'] {
+  outline-width: var(--ui-focus-width);
 }
 .ac-ui-triage-panel .ac-ui-preview-pane {
   padding: 0;
-  overflow: visible;
+  border-radius: 0;
 }
 .ac-ui-triage-progress {
   text-align: end;
@@ -407,6 +413,9 @@
   font-variant-numeric: tabular-nums;
 }
 .ac-ui-triage-rail {
+  display: grid;
+  grid-template-rows: var(--ac-triage-step) minmax(0, 1fr) var(--ac-triage-step);
+  min-inline-size: var(--ac-triage-step);
   text-align: center;
 }
 .ac-ui-triage-rail-window {
@@ -421,7 +430,13 @@
   padding: 0;
   list-style: none;
 }
+.ac-ui-triage-circles li {
+  display: grid;
+  place-items: center;
+}
 .ac-ui-triage-overflow {
+  display: grid;
+  place-items: center;
   min-block-size: var(--ac-triage-step);
   color: var(--color-text-muted);
   font-size: var(--text-ui-caption);
@@ -449,6 +464,10 @@
   block-size: 75%;
 }
 .ac-ui-triage-item {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  row-gap: var(--spacing-ui-2);
+  min-block-size: 0;
   min-inline-size: 0;
   overflow-wrap: anywhere;
 }
@@ -456,7 +475,9 @@
   display: flex;
   flex-wrap: wrap;
   gap: var(--spacing-ui-2);
-  margin-block-start: var(--spacing-ui-3);
+}
+.ac-ui-triage-actions > :last-child {
+  margin-inline-start: auto;
 }
 .ac-ui-triage-completion {
   display: grid;
@@ -490,7 +511,11 @@
   gap: var(--spacing-ui-1);
 }
 
+.ac-ui-view-chips .ac-ui-chip[aria-pressed] {
+  font-weight: var(--font-weight-ui-medium);
+}
 .ac-ui-view-chips {
+  gap: var(--spacing-ui-2);
   flex: none;
   min-width: 0;
   pointer-events: auto;
@@ -597,7 +622,19 @@
   overflow-wrap: anywhere;
 }
 
+.ac-ui-popover[data-width='view-settings'] > h2,
+.ac-ui-view-settings h3 {
+  margin: var(--spacing-ui-1) var(--spacing-ui-2) 0;
+  font-size: var(--ui-base-size);
+  font-weight: var(--font-weight-ui-semibold);
+}
+.ac-ui-popover[data-width='view-settings'] > h2 strong {
+  font-weight: inherit;
+}
 .ac-ui-view-settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-ui-1);
   border: 0;
   padding: 0;
   margin: 0;
@@ -606,6 +643,52 @@
   overflow: auto;
 }
 
+.ac-ui-view-settings > * {
+  flex: none;
+}
+.ac-ui-view-settings > :is(.ac-ui-view-setting-row, .ac-ui-choice, p) {
+  padding-inline: var(--spacing-ui-2);
+  min-block-size: var(--ui-control-size);
+}
+.ac-ui-view-settings > p {
+  color: var(--color-text-muted);
+  font-size: var(--text-ui-small);
+}
+.ac-ui-view-settings > .ac-ui-choice {
+  border-block-start: 1px solid var(--color-border);
+  padding-block-start: var(--spacing-ui-2);
+  margin-block-start: var(--spacing-ui-1);
+  border-radius: 0;
+}
+.ac-ui-view-settings .ac-ui-switch-track {
+  order: 1;
+  margin-inline-start: auto;
+}
+.ac-ui-view-settings > .ac-ui-button:has(.ac-ui-setting-link) {
+  padding-block: var(--spacing-ui-1);
+}
+.ac-ui-view-settings .ac-ui-button-label:has(.ac-ui-setting-link) {
+  width: 100%;
+}
+.ac-ui-setting-link {
+  display: grid;
+  align-items: center;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  gap: var(--spacing-ui-2);
+  width: 100%;
+}
+.ac-ui-setting-link > :nth-child(3) {
+  text-align: end;
+  color: var(--color-text-muted);
+  font-weight: var(--font-weight-ui-normal);
+  overflow-wrap: anywhere;
+}
+.ac-ui-setting-link > svg {
+  color: var(--color-text-muted);
+}
+.ac-ui-view-settings > .ac-ui-button:focus-visible {
+  outline-offset: calc(-1 * var(--ui-focus-width));
+}
 .ac-ui-view-setting-row > span {
   min-width: 0;
   overflow-wrap: anywhere;
@@ -652,4 +735,37 @@
   min-block-size: calc(
     var(--ui-row-size) - 2 * (var(--ui-focus-width) + var(--ui-focus-offset))
   );
+}
+
+.ac-ui-triage-item .ac-ui-preview-pane :is(h2, h4) {
+  font-size: var(--text-ui-title);
+}
+.ac-ui-view-settings > .ac-ui-form-row {
+  grid-template-columns: max-content minmax(0, 1fr);
+  padding: var(--spacing-ui-2);
+}
+.ac-ui-view-settings .ac-ui-saved:empty {
+  display: none;
+}
+.ac-ui-view-settings
+  > .ac-ui-button[data-variant='ghost']:first-child:not(
+    :has(.ac-ui-setting-link)
+  ) {
+  align-self: flex-start;
+}
+
+.ac-ui-view-setting-row:has([role='combobox']) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding-block: var(--spacing-ui-2);
+}
+.ac-ui-view-setting-row:has([role='combobox']) > div {
+  flex-wrap: wrap;
+}
+.ac-ui-view-setting-row [role='combobox'] {
+  margin-inline-end: auto;
+}
+.ac-ui-triage-item > .ac-ui-preview-pane:focus-visible {
+  outline: var(--ui-focus-width) solid var(--color-ring);
+  outline-offset: var(--ui-focus-offset);
 }

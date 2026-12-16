@@ -9,6 +9,7 @@ test('triage renders nine full circles with independent status text and two over
   const html = renderToStaticMarkup(
     <OverlayScope target={null}>
       <TriagePanel
+        place="#launch"
         entries={Array.from({ length: 15 }, (_, i) => ({
           key: String(i),
           ...(i === 7 ? { outcome: 'done' as const, title: 'Synthetic' } : {}),

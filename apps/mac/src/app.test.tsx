@@ -2327,7 +2327,7 @@ test('separates the saved in-place choice from overlays at 901/900 and 681/680',
   await send(service, caught(1));
   const originalList = list();
   const views = toolbarButton('Views');
-  const nav = () => button('Browse all conversations');
+  const nav = () => button('All conversations');
   expect(column()?.dataset.mode).toBe('in-place');
   expect(views.getAttribute('aria-pressed')).toBe('true');
 
@@ -2354,7 +2354,7 @@ test('separates the saved in-place choice from overlays at 901/900 and 681/680',
 
   act(() => views.click());
   expect(document.activeElement).toBe(nav());
-  await click('Browse all conversations');
+  await click('All conversations');
   expect(column()).toBeNull();
   expect(document.activeElement).toBe(originalList);
   resize(901);
@@ -2395,7 +2395,7 @@ test('nonmodal overlay yields its focus to Tab or a clicked control, and handles
   expect(document.activeElement).toBe(views);
 
   act(() => views.click());
-  const browse = button('Browse all conversations');
+  const browse = button('All conversations');
   expect(document.activeElement).toBe(browse);
   act(() => views.click());
   expect(column()).toBeNull();
@@ -2417,7 +2417,7 @@ test('nonmodal overlay yields its focus to Tab or a clicked control, and handles
   expect(document.activeElement).toBe(toolbarButton('App settings'));
 
   await press('[', toolbarButton('App settings'));
-  await click('Browse all conversations');
+  await click('All conversations');
   expect(document.activeElement).toBe(heading());
   expect(column()).toBeNull();
 });
@@ -2459,10 +2459,10 @@ test('peek holds over the panel and handle, does not press Views, and opens expl
   pointer(edge(), 'pointerover');
   await press('[', heading());
   expect(column()?.dataset.mode).toBe('overlay');
-  expect(document.activeElement).toBe(button('Browse all conversations'));
+  expect(document.activeElement).toBe(button('All conversations'));
   pointer(column()!, 'pointerout', host.querySelector('main')!);
   expect(column()?.dataset.mode).toBe('overlay');
-  await press('Escape', button('Browse all conversations'));
+  await press('Escape', button('All conversations'));
   expect(document.activeElement).toBe(views);
   expect(column()).toBeNull();
 });
@@ -2895,7 +2895,7 @@ test('the Views shortcut ignores editable targets and Escape closes only the act
 
   act(() => toolbarButton('Views').focus());
   await press('[', toolbarButton('Views'));
-  const browse = button('Browse all conversations');
+  const browse = button('All conversations');
   await act(async () => service.menu?.());
   const done = button('Back to app');
   await press('Escape', done);
@@ -3146,7 +3146,11 @@ test('triage keeps the original To do queue, replaces decisions, and returns to 
   const key = (key: string) =>
     press(key, document.activeElement as HTMLElement);
   await key('t');
-  expect(toggle().getAttribute('aria-pressed')).toBe('true');
+  expect(
+    host
+      .querySelector('button[aria-label="Exit triage"]')
+      ?.getAttribute('aria-pressed'),
+  ).toBe('true');
   expect(document.activeElement).toBe(triage());
   expect(triage()?.textContent).toContain('1 of 3');
   expect(host.querySelector('button[aria-label="App settings"]')).toBeNull();
@@ -3306,9 +3310,7 @@ test('pinning a view updates the sidebar without removing collection chips', asy
   const sidebar = () => host.querySelector('nav[aria-label="Views"]')!;
   await act(async () =>
     [...sidebar().querySelectorAll('button')]
-      .find((button) =>
-        button.textContent?.includes('Browse all conversations'),
-      )!
+      .find((button) => button.textContent?.includes('All conversations'))!
       .click(),
   );
   await tick();

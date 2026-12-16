@@ -188,7 +188,7 @@ At 1280×800, compact:
 ### Live conversation views
 
 - Directory-backed sidebar shortcuts show To do once and pinned views in directory order,
-  with distinct counts including zero. Pin entries do not expand. Browse all conversations
+  with distinct counts including zero. Pin entries do not expand. All conversations
   remains the entry to view chips, even when All has a separate shortcut.
 - `RowGroup` places a muted title and distinct count at the 16px text edge, with space
   between groups. That text labels the ARIA group without adding a heading to the
@@ -438,19 +438,20 @@ result on the right with its related items numbered 1 to 9; a footer of key hint
 
 ## Triage
 
-- A toggle button in the toolbar on any view; Escape also leaves. Left column hidden; toolbar title
+- A toolbar toggle changes to an X labeled “Exit triage” during review; Escape also leaves. Left column hidden; toolbar title
   "Triage" with the view name as a tag. Focus goes to the named item region on entry, not to
   the toggle's tooltip. An empty queue goes straight to the completion Back button.
 - The item is a centered column up to 720px on a sunken panel. The item and tally panels
   both use an 8px gutter and the preview's 8px radius. Progress ("3 of 7") is at the item's top right.
-- The queue is a rail of 16px outer-diameter circles 8px left of the item, no titles: a check for done, a gray mark for
+- The queue is a rail of 16px outer-diameter circles in a separate track with a 16px gap. Use a check for done, a centered bell-off for
   muted, an empty ring for undecided, a ring around the current one. The title is a tooltip, using the
   app's tooltip, not the system's. Keep the latest authorized title for each captured item,
   including items that have stopped matching the view.
-- A long queue shows at most nine full circles, with the current one centered when possible.
+- The rail fits as many complete circles as the window allows, centering the current one when possible.
+  The current circle carries the region’s focus cue. Individual controls retain keyboard outlines.
   Reserve space for muted +N labels, clip without a fade, and slide one step when navigation
-  shifts the window. Under Reduce Motion, update without animation.
-- Actions under the item are labeled buttons with key caps: Done (E), Mute (M), Open in source (V). A
+  shifts the window. Animate shifts and newly visible circles on resize. Under Reduce Motion, update without animation.
+- Keep place and progress above the scrolling thread. Anchor actions below it as icon buttons with key caps: Done (E), Mute (M), Open in source (V). A
   decision saves at once and moves to the next item. J and K move without deciding, which is how an item
   is skipped; there is no Skip action and no undo, because the user goes back and decides again.
 - The end has one Back to the source view action. Show a green check and “<view> is clear” when
@@ -465,6 +466,8 @@ result on the right with its related items numbered 1 to 9; a footer of key hint
 
 Opened by the view settings button; 360px; the overlay treatment. Modeled on Notion's. The owner accepted
 this first design as close enough to build from; expect refinement.
+Use full-width ghost buttons with a leading icon, label, trailing value and chevron for the
+implemented navigation rows. Align the pin switch to the right. The list below includes planned controls.
 
 - Main: a name field; rows for Layout, Properties, Filter, Sort, Group, each showing its current value
   and a chevron; then Pin to sidebar (switch), Duplicate view, Delete view.

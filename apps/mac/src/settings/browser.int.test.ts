@@ -348,7 +348,7 @@ test.each(
       await open(page, scheme, density, 'inter');
       await page.addScriptTag({ path: axe });
       await button(page, 'View settings').click();
-      await button(page, 'Group').click();
+      await button(page, 'Group None').click();
       await choose(page, 'Group by', 'Topics');
       const list = page.getByRole('listbox', { name: 'Conversations' });
       const launch = list.getByRole('group', { name: /^Launch/ });
@@ -452,10 +452,18 @@ test.each(['slide', 'lift', 'crossfade'] as const)(
         triage.getByRole('heading', { name, exact: true });
       await item(firstTitle).waitFor();
       const rail = triage.getByRole('list', { name: 'Triage queue' });
-      expect(await rail.getByRole('listitem').count()).toBe(9);
+      const dots = rail.getByRole('listitem');
+      await dots.nth(11).waitFor();
+      await page.setViewportSize({ width: 1280, height: 360 });
+      await dots.nth(9).waitFor({ state: 'detached' });
+      expect(await dots.count()).toBe(9);
+      const actions = triage.getByRole('button', { name: 'Done', exact: true });
+      const top = (await actions.boundingBox())?.y;
+      expect(top).toBeLessThan(360);
       // Decide the first item; it immediately leaves To do but keeps its rail tooltip.
       await page.keyboard.press('e');
       await item('Review deployment notes').waitFor();
+      expect((await actions.boundingBox())?.y).toBe(top);
       const decided = rail.getByRole('img', { name: 'Item 1 of 12: Done' });
       expect(await decided.getAttribute('tabindex')).toBe('0');
       await decided.focus();
@@ -1364,7 +1372,7 @@ test.each(['compact', 'regular'])(
     page.setDefaultTimeout(5000);
     try {
       await open(page, 'light', density, 'inter');
-      await button(page, 'Browse all conversations').click();
+      await button(page, 'All conversations').click();
       const chips = page.getByRole('navigation', {
         name: 'Conversation views',
       });

@@ -1,9 +1,23 @@
-import { BellOff, Check, Ellipsis, ExternalLink, ScanLine } from 'lucide-react';
+import {
+  X,
+  Eye,
+  ListFilter,
+  ArrowDownUp,
+  Layers,
+  ChevronRight,
+  BellOff,
+  Check,
+  Ellipsis,
+  ExternalLink,
+  ScanLine,
+} from 'lucide-react';
 import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import { Icon } from './keys.tsx';
 import { Button } from './buttons.tsx';
 
 export const viewIcons = {
   triage: ScanLine,
+  exitTriage: X,
   done: Check,
   mute: BellOff,
   openInSource: ExternalLink,
@@ -85,6 +99,34 @@ export function PreviewProperties({
   );
 }
 
+const settingIcons = {
+  properties: Eye,
+  filter: ListFilter,
+  sort: ArrowDownUp,
+  group: Layers,
+};
+export function ViewSettingLink({
+  kind,
+  label,
+  children,
+  onClick,
+}: {
+  kind: keyof typeof settingIcons;
+  label: string;
+  children: ReactNode;
+  onClick: () => void;
+}) {
+  return (
+    <Button variant="ghost" onClick={onClick}>
+      <span className="ac-ui-setting-link">
+        <Icon icon={settingIcons[kind]} />
+        <span>{label}</span>
+        <span>{children}</span>
+        <Icon icon={ChevronRight} />
+      </span>
+    </Button>
+  );
+}
 export function ViewSettingsPanel({
   children,
   busy = false,

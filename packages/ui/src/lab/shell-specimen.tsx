@@ -10,6 +10,7 @@ import {
   PreviewProperties,
   ViewChips,
   ViewSettingsPanel,
+  ViewSettingLink,
   ViewSettingRow,
   viewIcons,
   CenterPane,
@@ -439,8 +440,20 @@ export function LiveViewSpecimen({
       >
         <ViewSettingsPanel>
           <ViewSettingRow label="Name">{current}</ViewSettingRow>
-          <ViewSettingRow label="Properties">Title, State</ViewSettingRow>
-          <ViewSettingRow label="Filter">Set by attention</ViewSettingRow>
+          <ViewSettingLink
+            kind="properties"
+            label="Properties"
+            onClick={() => undefined}
+          >
+            Title, State
+          </ViewSettingLink>
+          <ViewSettingLink
+            kind="filter"
+            label="Filter"
+            onClick={() => undefined}
+          >
+            Set by attention
+          </ViewSettingLink>
           <ViewSettingRow label="Built in">
             <Button disabled>Delete view</Button>
           </ViewSettingRow>

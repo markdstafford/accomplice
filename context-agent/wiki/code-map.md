@@ -940,7 +940,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   `item-actions.tsx` owns shared preview reads, dwell, and choice intents; only list receipts
   create Undo feedback. `triage-session.ts` owns fixed queue state, title capture and withdrawal;
   `triage-mode.tsx` refreshes session-local titles from authorized rows and previews and owns
-  revalidation, item entry focus and dispatch. `view-settings.tsx`
+  revalidation, item entry focus and dispatch. The UI package’s `triage.tsx` measures rail capacity
+  from the available height and circle pitch. Only the thread scrolls between header and actions.
+  The synthetic live-view stream mirrors service heartbeats so idle previews stay connected. `view-settings.tsx`
   saves Group, Hide empty groups and Pin. `shell/mac-shell.tsx` owns focus return, navigation
   origin and splitters; `shell/views-column.tsx` uses the live directory for pin shortcuts.
   `settings/time-zone.ts` observes the OS zone without rewriting an already configured zone. `motion/row-motion.ts` passes committed

@@ -728,9 +728,9 @@ export function useItemActions({
   const previewNode =
     current && row ? (
       <>
-        <PreviewHeader
-          actions={
-            triage ? null : (
+        {!triage && (
+          <PreviewHeader
+            actions={
               <>
                 {(['done', 'mute', 'openInSource'] as const).map((id) => (
                   <IconButton
@@ -763,11 +763,11 @@ export function useItemActions({
                   }
                 />
               </>
-            )
-          }
-        >
-          {current.place ?? 'Conversation'}
-        </PreviewHeader>
+            }
+          >
+            {current.place ?? 'Conversation'}
+          </PreviewHeader>
+        )}
         <h2>{current.title}</h2>
         <PreviewProperties
           pins={current.pins

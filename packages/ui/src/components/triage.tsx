@@ -1,6 +1,7 @@
-import { Check, Minus } from 'lucide-react';
+import { Check, BellOff } from 'lucide-react';
 import {
   useId,
+  useState,
   useLayoutEffect,
   useRef,
   type Ref,
@@ -49,13 +50,16 @@ export type RailItem = {
 
 export function TriagePanel({
   entries,
+  place,
   cursor,
   playback,
   children,
   actions,
   ref,
   label = 'Triage item',
+  messagesLabel = 'Conversation messages',
 }: {
+  place: ReactNode;
   entries: readonly RailItem[];
   cursor: number;
   playback: RowMotionPlayback;
@@ -63,18 +67,49 @@ export function TriagePanel({
   actions: ReactNode;
   ref?: Ref<HTMLElement>;
   label?: string;
+  messagesLabel?: string;
 }) {
-  const start = Math.max(0, Math.min(cursor - 4, entries.length - 9));
-  const end = Math.min(start + 9, entries.length);
+  const [capacity, setCapacity] = useState(9);
+  const start = Math.max(
+    0,
+    Math.min(cursor - Math.floor(capacity / 2), entries.length - capacity),
+  );
+  const end = Math.min(start + capacity, entries.length);
   const itemKey = entries[cursor]?.key;
-  const previous = useRef({ start, cursor, itemKey, total: entries.length });
+  const previous = useRef({
+    start,
+    end,
+    cursor,
+    itemKey,
+    total: entries.length,
+  });
   const rail = useRef<HTMLOListElement>(null);
   const item = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
+    const list = rail.current;
+    const viewport = list?.parentElement;
+    const circle = list?.firstElementChild;
+    if (!viewport || !circle || typeof ResizeObserver === 'undefined') return;
+    const measure = () => {
+      const gap = parseFloat(getComputedStyle(list).rowGap);
+      const step = circle.getBoundingClientRect().height + gap;
+      if (step > 0)
+        setCapacity(
+          Math.max(1, Math.floor((viewport.clientHeight + gap) / step)),
+        );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(viewport);
+    observer.observe(circle);
+    return () => observer.disconnect();
+  }, [entries[start]?.key]);
+  useLayoutEffect(() => {
     const old = previous.current;
-    previous.current = { start, cursor, itemKey, total: entries.length };
+    previous.current = { start, end, cursor, itemKey, total: entries.length };
+    if (old.itemKey !== itemKey && item.current) item.current.scrollTop = 0;
     if (playback.style === 'calm') return;
-    if (old.itemKey === itemKey || !item.current) return;
+    if (!item.current) return;
     const resolveEasing = rowMotionEasing(item.current);
     const running: Animation[] = [];
     function play(
@@ -90,8 +125,8 @@ export function TriagePanel({
     const direction = Math.sign(cursor - old.cursor) || 1;
     if (
       old.total === entries.length &&
-      Math.abs(cursor - old.cursor) === 1 &&
-      Math.abs(start - old.start) === 1
+      start !== old.start &&
+      (old.cursor === cursor || Math.abs(cursor - old.cursor) === 1)
     ) {
       const step = rail.current?.children[1]?.getBoundingClientRect().top;
       const first = rail.current?.children[0]?.getBoundingClientRect().top;
@@ -107,10 +142,19 @@ export function TriagePanel({
           ),
         );
     }
-    play(
-      item.current,
-      rowMotionTracks(playback, 'enter', true, 0, direction * 8),
-    );
+    if (old.itemKey === itemKey && end > old.end && rail.current) {
+      for (const node of Array.from(rail.current.children).slice(
+        Math.max(0, old.end - start),
+      )) {
+        if (node instanceof HTMLElement)
+          play(node, rowMotionTracks(playback, 'enter', true, 0, 8));
+      }
+    }
+    if (old.itemKey !== itemKey)
+      play(
+        item.current,
+        rowMotionTracks(playback, 'enter', true, 0, direction * 8),
+      );
     return () => {
       for (const animation of running) animation.cancel();
     };
@@ -119,6 +163,7 @@ export function TriagePanel({
     entries.length,
     itemKey,
     start,
+    end,
     playback.style,
     playback.style === 'calm' ? null : playback.speed,
   ]);
@@ -163,7 +208,7 @@ export function TriagePanel({
                   aria-current={index === cursor ? 'step' : undefined}
                 >
                   {outcome && (
-                    <Icon icon={outcome === 'done' ? Check : Minus} />
+                    <Icon icon={outcome === 'done' ? Check : BellOff} />
                   )}
                 </span>
               );
@@ -190,10 +235,19 @@ export function TriagePanel({
         </div>
       </div>
       <div className="ac-ui-triage-item">
-        <div className="ac-ui-triage-progress" role="status">
-          {cursor + 1} of {entries.length}
+        <div className="ac-ui-preview-heading">
+          <span>{place}</span>
+          <div className="ac-ui-triage-progress" role="status">
+            {cursor + 1} of {entries.length}
+          </div>
         </div>
-        <div ref={item} className="ac-ui-preview-pane">
+        <div
+          ref={item}
+          tabIndex={0}
+          role="region"
+          aria-label={messagesLabel}
+          className="ac-ui-preview-pane"
+        >
           {children}
         </div>
         {actions}

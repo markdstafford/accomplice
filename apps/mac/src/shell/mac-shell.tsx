@@ -572,8 +572,10 @@ export function MacShell({
               {(preset || triage) && !(triage && triageDone) && (
                 <IconButton
                   ref={triageButton}
-                  label={shortcutAction('triage').label}
-                  icon={viewIcons.triage}
+                  label={
+                    triage ? 'Exit triage' : shortcutAction('triage').label
+                  }
+                  icon={triage ? viewIcons.exitTriage : viewIcons.triage}
                   variant="ghost"
                   {...controlHint(shortcuts, 'triage')}
                   pressed={!!triage}

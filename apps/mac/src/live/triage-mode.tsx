@@ -15,6 +15,8 @@ import {
   ActionFailure,
   Button,
   CenterPane,
+  Icon,
+  viewIcons,
   Keys,
   TriageActions,
   TriageCompletion,
@@ -321,6 +323,7 @@ export function TriageMode({
     );
   return (
     <TriagePanel
+      place={actions.preview?.place ?? 'Conversation'}
       ref={panel}
       entries={queue.refs.map((candidate) => {
         const candidateKey = itemKey(candidate);
@@ -341,7 +344,13 @@ export function TriageMode({
               {...(controlHint(shortcuts, id).shortcut
                 ? { 'aria-keyshortcuts': controlHint(shortcuts, id).shortcut }
                 : {})}
-              variant={id === 'done' ? 'primary' : 'secondary'}
+              variant={
+                id === 'done'
+                  ? 'primary'
+                  : id === 'mute'
+                    ? 'secondary'
+                    : 'ghost'
+              }
               disabled={
                 id === 'openInSource'
                   ? !actions.canOpenSource
@@ -349,6 +358,7 @@ export function TriageMode({
               }
               onClick={actions.buttons[id]}
             >
+              <Icon icon={viewIcons[id]} />
               {shortcutAction(id).label} <Keys hint={hintFor(shortcuts, id)} />
             </Button>
           ))}

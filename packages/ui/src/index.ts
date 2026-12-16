@@ -138,6 +138,7 @@ export {
   PreviewProperties,
   ViewChips,
   ViewSettingsPanel,
+  ViewSettingLink,
   ViewSettingRow,
   viewIcons,
 } from './components/live-view.tsx';

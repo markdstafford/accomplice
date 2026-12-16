@@ -72,7 +72,7 @@ const options = () => [...document.querySelectorAll('[role="option"]')];
 const count = () => document.querySelector('[aria-label="Item count"]');
 const list = () => document.querySelector<HTMLElement>('[role="listbox"]')!;
 const selection = () =>
-  document.querySelector('[aria-selected="true"]:not([hidden] *)')?.textContent;
+  list()?.querySelector('[aria-selected="true"]:not([hidden] *)')?.textContent;
 const settingsPage = () => document.querySelector('.ac-ui-settings')!;
 const motionLabels: Record<string, string> = {
   slide: 'Slide',
@@ -2290,7 +2290,15 @@ test('Sources separates a new Slack place check, the global hold, and settled li
       description: 'Replies to older threads may be missing from this period.',
     },
   ];
+  source.health.coverageLimits.push({
+    ...source.health.coverageLimits[0]!,
+    period: { from: 21000, to: 22000 },
+  });
   await tick(5000);
+  const details = dialog.querySelector('details')!;
+  expect(details.open).toBe(false);
+  expect(details.querySelectorAll('li')).toHaveLength(1);
+  expect(details.querySelectorAll('li details div')).toHaveLength(2);
   expect(dialog.textContent).toContain('Live since');
   expect(dialog.textContent).toContain(
     'Replies to older threads may be missing from this period.',

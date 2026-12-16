@@ -173,7 +173,7 @@ test.each([1280, 900, 680, 360])(
             })
             .waitFor();
           await page
-            .getByRole('textbox', { name: 'Search Slack channels' })
+            .getByRole('combobox', { name: 'Add important channel' })
             .fill('platform');
           await keyboardClick(button(page, 'Skip'));
           await checkLayout('Set up AI');
@@ -231,8 +231,22 @@ test('in-place AI validation, suggestion selection and skip retain independent f
     await firstRunNav(page)
       .getByRole('button', { name: 'Manager', exact: true })
       .click();
-    await page.getByText('No manager selected.', { exact: true }).waitFor();
-    await choose(page, 'Select manager', 'Morgan Example');
+    const manager = field(page, 'Select manager');
+    await manager.focus();
+    expect(
+      await manager.evaluate((el) => {
+        const css = getComputedStyle(el);
+        return [css.outlineWidth, css.outlineOffset, css.borderTopColor];
+      }),
+    ).toEqual(['2px', '-2px', 'rgba(0, 0, 0, 0)']);
+    await page.getByRole('option', { name: 'Morgan Example' }).waitFor();
+    await manager.press('Escape');
+    expect(await manager.getAttribute('aria-expanded')).toBe('false');
+    await manager.press('ArrowDown');
+    await manager.press('Enter');
+    expect(await manager.evaluate((el) => document.activeElement === el)).toBe(
+      true,
+    );
     await page.getByText('Morgan Example', { exact: false }).first().waitFor();
     await firstRunNav(page)
       .getByRole('button', { name: 'Set up AI', exact: true })
@@ -421,6 +435,14 @@ test.each(
       });
       const circleBox = (await circle.boundingBox())!;
       expect([circleBox.width, circleBox.height]).toEqual([16, 16]);
+      expect(
+        await circle.evaluate(
+          (el) =>
+            el.getBoundingClientRect().top -
+            el.closest('.ac-ui-triage-rail-window')!.getBoundingClientRect()
+              .top,
+        ),
+      ).toBeGreaterThanOrEqual(3);
       expect(
         await page.getByRole('button', { name: 'App settings' }).count(),
       ).toBe(0);
@@ -890,6 +912,9 @@ test.each(
           .evaluate((node) => node === document.activeElement),
       ).toBe(true);
       const title = page.getByRole('heading', { name: 'Settings › Profile' });
+      expect(
+        await title.evaluate((el) => getComputedStyle(el).outlineStyle),
+      ).toBe('none');
       const settingsOffset = await toolbarTitleOffset(title);
       expect(Math.abs(settingsOffset)).toBeLessThanOrEqual(1);
       expect(Math.abs(settingsOffset - appOffset)).toBeLessThanOrEqual(1);
@@ -900,7 +925,11 @@ test.each(
           .evaluateAll((labels) =>
             labels.map((label) => ({
               name: label.textContent,
-              left: label.getBoundingClientRect().left,
+              left: (() => {
+                const range = document.createRange();
+                range.selectNodeContents(label.lastChild!);
+                return range.getBoundingClientRect().left;
+              })(),
             })),
           );
         expect(navLabels.map(({ name }) => name)).toEqual([
@@ -912,7 +941,7 @@ test.each(
           'Appearance',
         ]);
         for (const { left } of navLabels)
-          expect(Math.abs(left - 16)).toBeLessThanOrEqual(1);
+          expect(Math.abs(left - 38)).toBeLessThanOrEqual(1);
       }
       await page.keyboard.press('Tab');
       expect(
@@ -1092,7 +1121,9 @@ test.each(
         .waitFor();
       await page.keyboard.press('Escape');
       expect(
-        await invoker.evaluate((node) => document.activeElement === node),
+        await page
+          .getByRole('listbox', { name: 'Conversations' })
+          .evaluate((node) => document.activeElement === node),
       ).toBe(true);
     } finally {
       await page.close();
@@ -1234,6 +1265,11 @@ test('discovers shortcuts from the list, edits without an optimistic change, and
     await focused(page.getByRole('heading', { name: 'Settings › Keyboard' }));
     expect(await reads()).toEqual(before);
     await audit(page);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollHeight <= window.innerHeight,
+      ),
+    ).toBe(true);
     const navigateY = await settingsHeadingY();
     expect(await button(page, 'Reset all').isDisabled()).toBe(true);
     await next.focus();
@@ -1391,7 +1427,9 @@ test.each([1280, 480])(
       await section(page, 'Back to app').click();
       await page.getByRole('heading', { name: 'To do', exact: true }).waitFor();
       expect(
-        await invoker.evaluate((node) => document.activeElement === node),
+        await page
+          .getByRole('listbox', { name: 'Conversations' })
+          .evaluate((node) => document.activeElement === node),
       ).toBe(true);
     } finally {
       await page.close();
@@ -1607,3 +1645,31 @@ test.each(['compact', 'regular'])(
     }
   },
 );
+
+test('Appearance demonstrates new motion, lets the user stop it and keeps sample navigation local', async () => {
+  const page = await browser.newPage({ reducedMotion: 'no-preference' });
+  try {
+    await open(page, 'dark', 'compact', 'inter');
+    await button(page, 'More').click();
+    await page.getByRole('menuitem', { name: /App settings/ }).click();
+    await section(page, 'Appearance').click();
+    const sample = page.getByRole('listbox', { name: 'Sample conversations' });
+    const rows = sample.getByRole('option');
+    await sample.press('j');
+    expect(await rows.nth(1).getAttribute('aria-selected')).toBe('true');
+    await sample.press('k');
+    expect(await rows.first().getAttribute('aria-selected')).toBe('true');
+    await page.getByText('Lift', { exact: true }).click();
+    await button(page, 'Stop').waitFor();
+    await sample
+      .locator('[data-row-motion]')
+      .first()
+      .waitFor({ state: 'attached', timeout: 3000 });
+    await button(page, 'Stop').click();
+    await button(page, 'Replay').waitFor();
+    await button(page, 'Replay').click();
+    await button(page, 'Stop').waitFor();
+  } finally {
+    await page.close();
+  }
+});

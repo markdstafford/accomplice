@@ -1,9 +1,9 @@
 import {
   Button,
   Checkbox,
-  ChoiceField,
+  Typeahead,
   SettingsField,
-  SettingsTextField,
+  SettingsHeading,
   Skeleton,
   StatePane,
   Tag,
@@ -95,6 +95,7 @@ function Picker({
   results,
   fetching,
   failed,
+  onMore,
   disabled,
   onSelect,
 }: {
@@ -106,38 +107,24 @@ function Picker({
   results: Option[];
   fetching: boolean;
   failed: boolean;
+  onMore: (() => void) | undefined;
   disabled: boolean;
   onSelect(id: string): void;
 }) {
-  const options = search.trim() ? results : suggestions;
+  const searching = !!search.trim();
   return (
-    <>
-      <SettingsTextField
-        label={searchLabel}
-        value={search}
-        maxLength={128}
-        disabled={disabled}
-        onChange={(event) => setSearch(event.currentTarget.value)}
-      />
-      <ChoiceField
-        label={title}
-        value=""
-        options={options}
-        disabled={disabled || !options.length || (fetching && !!search.trim())}
-        onValueChange={onSelect}
-      />
-      <p role="status">
-        {search.trim()
-          ? failed
-            ? 'Could not search. Change the search and try again.'
-            : fetching
-              ? 'Searching…'
-              : options.length
-                ? ''
-                : 'No matches.'
-          : ''}
-      </p>
-    </>
+    <Typeahead
+      label={title}
+      placeholder={searchLabel}
+      value={search}
+      onChange={setSearch}
+      options={searching ? results : suggestions}
+      disabled={disabled}
+      loading={searching && fetching}
+      failed={searching && failed}
+      onSelect={onSelect}
+      onMore={searching ? onMore : undefined}
+    />
   );
 }
 
@@ -227,9 +214,7 @@ export function PeopleEditor({
             <p>
               {manager.name} {personTag(manager)}
             </p>
-          ) : (
-            <p>No manager selected.</p>
-          )
+          ) : null
         ) : vips.length ? (
           vips.map((person) => (
             <div key={person.participantId}>
@@ -245,37 +230,35 @@ export function PeopleEditor({
               {personTag(person)}
             </div>
           ))
-        ) : (
-          <p>No VIPs selected.</p>
-        )}
+        ) : null}
         {save.feedback?.kind === 'failed' && (
           <Button variant="ghost" onClick={save.discard}>
             Discard attempted change
           </Button>
         )}
+        <Picker
+          title={kind === 'manager' ? 'Select manager' : 'Add VIP'}
+          searchLabel="Search Slack people"
+          search={search}
+          setSearch={(value) => {
+            setSearch(value);
+            setAfter(undefined);
+          }}
+          suggestions={options(
+            suggestions.isError ? undefined : suggestions.data?.people,
+          )}
+          results={options(found)}
+          fetching={matches.isFetching}
+          failed={matches.isError}
+          disabled={save.pending}
+          onSelect={change}
+          onMore={
+            matches.data?.nextCursor
+              ? () => setAfter(matches.data!.nextCursor!)
+              : undefined
+          }
+        />
       </SettingsField>
-      <Picker
-        title={kind === 'manager' ? 'Select manager' : 'Add VIP'}
-        searchLabel="Search Slack people"
-        search={search}
-        setSearch={(value) => {
-          setSearch(value);
-          setAfter(undefined);
-        }}
-        suggestions={options(
-          suggestions.isError ? undefined : suggestions.data?.people,
-        )}
-        results={options(found)}
-        fetching={matches.isFetching}
-        failed={matches.isError}
-        disabled={save.pending}
-        onSelect={change}
-      />
-      {search.trim() && !matches.isError && matches.data?.nextCursor && (
-        <Button onClick={() => setAfter(matches.data!.nextCursor!)}>
-          More people
-        </Button>
-      )}
     </>
   );
 }
@@ -390,44 +373,44 @@ export function ImportantChannels({
             Discard attempted change
           </Button>
         )}
-      </SettingsField>
-      <Picker
-        title="Add important channel"
-        searchLabel="Search Slack channels"
-        search={search}
-        setSearch={(value) => {
-          setSearch(value);
-          setAfter(undefined);
-        }}
-        suggestions={options(
-          suggestions.isError ? undefined : suggestions.data?.channels,
+        <Picker
+          title="Add important channel"
+          searchLabel="Search Slack channels"
+          search={search}
+          setSearch={(value) => {
+            setSearch(value);
+            setAfter(undefined);
+          }}
+          suggestions={options(
+            suggestions.isError ? undefined : suggestions.data?.channels,
+          )}
+          results={options(found)}
+          fetching={matches.isFetching}
+          failed={matches.isError}
+          disabled={save.pending}
+          onSelect={change}
+          onMore={
+            matches.data?.nextCursor
+              ? () => setAfter(matches.data!.nextCursor!)
+              : undefined
+          }
+        />
+        {suggestions.isError ? (
+          <Button onClick={() => void suggestions.refetch()}>
+            Retry suggestions
+          </Button>
+        ) : (
+          !suggestions.data?.channels.length && (
+            <p role="status">
+              {history === 'loading' || history === 'not-started'
+                ? 'Suggestions will appear as history loads.'
+                : suggestions.isFetching
+                  ? 'Loading suggestions…'
+                  : 'No channel suggestions yet.'}
+            </p>
+          )
         )}
-        results={options(found)}
-        fetching={matches.isFetching}
-        failed={matches.isError}
-        disabled={save.pending}
-        onSelect={change}
-      />
-      {search.trim() && !matches.isError && matches.data?.nextCursor && (
-        <Button onClick={() => setAfter(matches.data!.nextCursor!)}>
-          More channels
-        </Button>
-      )}
-      {suggestions.isError ? (
-        <Button onClick={() => void suggestions.refetch()}>
-          Retry suggestions
-        </Button>
-      ) : (
-        !suggestions.data?.channels.length && (
-          <p role="status">
-            {history === 'loading' || history === 'not-started'
-              ? 'Suggestions will appear as history loads.'
-              : suggestions.isFetching
-                ? 'Loading suggestions…'
-                : 'No channel suggestions yet.'}
-          </p>
-        )
-      )}
+      </SettingsField>
     </>
   );
 }
@@ -457,9 +440,11 @@ export function ProfileSettings({
     };
   return (
     <>
-      <Button variant="ghost" onClick={getStarted}>
-        Get started
-      </Button>
+      <SettingsHeading title="People">
+        <Button variant="ghost" onClick={getStarted}>
+          Get started
+        </Button>
+      </SettingsHeading>
       <PeopleEditor {...context} report={report('manager')} kind="manager" />
       <PeopleEditor {...context} report={report('vip')} kind="vip" />
       <TopicsSettings

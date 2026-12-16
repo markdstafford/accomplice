@@ -143,7 +143,8 @@ Density is one global user setting with two steps (ADR-013). It is a block of to
 The native Mac title bar is an overlay with the system title **Accomplice** and the AppKit
 traffic lights. The shared toolbar stays 40px high at both densities. With the pinned Tauri
 overlay on macOS, the inset (16, 22) places button centers 20pt below the window top.
-The inset is not top padding. After runtime upgrades, check a native window in both densities
+Reserve 92px before the first toolbar control or Triage title. The 60pt group has
+16pt of clearance on either side. The inset is not top padding. After runtime upgrades, check a native window in both densities
 because browser fixtures omit these buttons. Only the empty WebView drag layer opts into Tauri dragging. The scratch view omits triage, view chips and view settings.
 Directory-backed views have all three. Chat and Search or ask remain disabled without active hints.
 The toolbar title and count come from the committed view, not the list length
@@ -163,7 +164,7 @@ or the native window title. Settings reuses the toolbar with just its section ti
 - `RowList` and `ListOption` share the `Row` presentation without changing the caller's
   listbox semantics. The unread gutter stays reserved even if the dot is absent.
   Unsupported state, properties, and time slots are omitted. A selected option retains
-  its 1.5px inset ring when the list loses focus. Keyboard focus replaces it with a
+  its 2px inset ring when the list loses focus. Keyboard focus replaces it with a
   2px inset outline and stronger tint. A focused list without an active descendant gets
   its own outline.
 - `ShellStatus` announces a wait separately from any skeletons. `Skeleton decorative`
@@ -253,7 +254,7 @@ scrollbar dimensions where the browser supports `scrollbar-color`.
 - A row: unread dot, title (600 weight when unread), state line (muted, takes the remaining width and
   truncates), property chips right-aligned, time. It rests clear on the list's page tone and takes
   the sunken fill on hover.
-- **Selected row:** `color-accent-tint` fill, an inset 1.5px `color-accent` ring, 6px radius. Row content
+- **Selected row:** `color-accent-tint` fill, an inset 2px `color-accent` ring, 6px radius. Row content
   keeps its own colors.
 - **Current nav item and active chip:** tint with 600-weight nav text and medium chip text, no ring or check mark. A nav item
   fills its row at the 8px fill edge, starts text at 16px, and may show a right-aligned count.
@@ -285,7 +286,8 @@ lab in every state listed.
 | Icon button | As button, plus a persistent Radix Toggle state. Always has a tooltip and an accessible name. |
 | Text field | Default, focus, filled, placeholder, disabled, invalid with error text, with help text. |
 | Secret field | As text field, monospace, masked, with a show button. Disabling remasks it. No autocomplete, spellcheck, or echo into state. |
-| Select, menu, context menu | Open, highlighted item, current item, disabled item, with key caps. Menus can also show actions and separators. Context menu gestures do not replace the trigger’s primary action. |
+| Typeahead | Editable combobox. A single 2px inset focus outline replaces the resting border. Focus shows suggestions, typing requests results, arrows and Enter choose, Escape closes. More results keeps focus in the input. |
+| Select, menu, context menu | Open, highlighted item, current item, disabled item, with key caps. Menu and typeahead highlights use the accent fill and on-accent ink. Menus can also show actions and separators. Context menu gestures do not replace the trigger’s primary action. |
 | Switch, checkbox, radio | Plain label with a bordered track or mark, no outer button box. Off, on, focus, disabled. A radio uses an accent dot when selected. |
 | Segmented control | One joined control with a 4px outer radius and thin dividers. Single-selection Radix Toggle Group exposes radio semantics. Arrows move focus; Space or Enter commits. Activating the current segment keeps it selected. Selection uses the tint, body text, and weight 500; focus adds a separate outline. |
 | Form row | Label in a fixed left column, control, help or error text under the control. A "Saved" note sits in the margin beside the field so every field keeps the same edges. |
@@ -368,13 +370,17 @@ is held back (service down), the centered error state takes the banner's place.
 - Page mode: the left column lists Profile, Sources, AI, Keyboard, Appearance, and Background Service
   (installed app only), with "Back to app" first. The
   toolbar title reads "Settings › Section" on the normal toolbar's vertical centerline. All
-  left-column labels use the same row inset. Content is one column, at most 680px wide, on the 16px edge.
+  left-column labels align after a shared arrow gutter. Back to app uses the gutter
+  for its arrow. Use `SettingsHeading` for a section title and trailing action, and ghost
+  buttons for subsection tabs. Only the content column scrolls vertically on long pages.
+  Keep the noninteractive toolbar heading focusable without a visible outline. Content is one column, at most 680px wide, on the 16px edge.
 - Save as you go. Text fields save on blur. Show "Saved" beside the field, then fade it. On failure show
   "Could not save" and Retry in the same place.
 - Anything that leaves the machine or cannot be quietly undone keeps an explicit button; destructive
   actions confirm in a dialog.
 - Sources: connected sources (or one line when the loaded list is empty), then a checklist for the
-  one being added. Finished steps collapse to a
+  one being added. Keep live status and required actions visible. Group history warnings
+  under Coverage details, with affected periods and change kinds under each description. Finished steps collapse to a
   line with a green mark; the current step is open on a sunken panel; later steps are muted. Progress
   persists, which means the service has to remember a half-finished setup. The kind picker shows sources that are not available yet as "Coming later".
 - AI profiles and endpoints use detail lists. The name opens the editor; the lines below it are
@@ -396,9 +402,13 @@ is held back (service down), the centered error state takes the banner's place.
   returns focus to the action or to the Settings heading when that action is gone.
 - Focus the Settings heading on entry and section changes. Back to app and unhandled Escape reveal
   the live view without replaying row motion. A Select or confirmation handles Escape before the page.
-  Restore the invoker, or App settings and then the app heading when a source warning has cleared.
+  From More, return to the active list when it has a selected conversation and fall back to More.
+  Otherwise restore the invoker, or App settings and then the app heading when a source warning has cleared.
   The Settings overlay target sits within the app's theme scope but outside the page scroller.
 - Confirmed theme mode, named accent, typeface and density apply to the whole app, including overlays.
+  The Appearance preview uses synthetic rows and the production motion engine. Speed or style
+  changes demonstrate slow and rapid reorders over ten seconds. Stop and Replay control the
+  sequence, while clicks, arrows and J/K change only the sample selection. Reduce Motion uses Calm.
   System uses the current Latte or Macchiato scheme without a write. Inter and System change the UI
   face; monospace content and secrets still use Fira Code.
 
@@ -418,7 +428,7 @@ leaves the section and its requests alone. Scope limits versus the target above:
 First run reuses `SettingsPage` with its `setup` mode: flat step rows, a green completed
 mark, a neutral ring for pending and skipped steps, and visible Skipped text. The selected step
 uses tint at weight 500. The toolbar can host the same warning controls as the app. It has no normal
-view or Settings actions. Profile and source pickers use the shared field edges, `ChoiceField`,
+view or Settings actions. Profile and source pickers use the shared field edges, `Typeahead`,
 `Checkbox`, squared `Tag` labels, and reserved `FieldNote` feedback. The lab's first-run specimen
 covers the pre- and post-choice navigation, checklist, early channel loading, AI states, and Profile
 edit feedback in both schemes and densities.
@@ -448,6 +458,7 @@ result on the right with its related items numbered 1 to 9; a footer of key hint
 
 ## Triage
 
+- Reserve 4px inside both ends of the queue window for the current circle outline.
 - A toolbar toggle changes to an X labeled “Exit triage” during review; Escape also leaves. Left column hidden; toolbar title
   "Triage" with the view name as a tag. Focus goes to the named item region on entry, not to
   the toggle's tooltip. An empty queue goes straight to the completion Back button.

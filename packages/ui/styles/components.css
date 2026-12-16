@@ -468,7 +468,22 @@
   margin-inline-start: auto;
 }
 .ac-ui-option[data-highlighted] {
+  background: var(--color-accent);
+  color: var(--color-on-accent);
+  outline: none;
+}
+@media (forced-colors: active) {
+  .ac-ui-option[data-highlighted] {
+    outline: var(--ui-focus-width) solid var(--color-ring);
+    outline-offset: calc(-1 * var(--ui-focus-width));
+  }
+}
+.ac-ui-option[data-highlighted] .ac-ui-key {
+  border-color: currentColor;
+}
+.ac-ui-select .ac-ui-option[data-highlighted] {
   background: var(--color-accent-tint);
+  color: var(--color-text);
   outline: var(--ui-focus-width) solid var(--color-ring);
   outline-offset: calc(-1 * var(--ui-focus-width));
 }
@@ -728,4 +743,31 @@
 }
 .ac-ui-motion-controls > div > span {
   color: var(--color-text-muted);
+}
+
+/* The editable combobox keeps focus while its suggestions are open. */
+.ac-ui-input[role='combobox']:focus-visible {
+  border-color: transparent;
+  outline-offset: calc(-1 * var(--ui-focus-width));
+}
+.ac-ui-typeahead {
+  inline-size: min(
+    var(--radix-popover-trigger-width),
+    var(--radix-popover-content-available-width)
+  );
+  max-block-size: min(
+    calc(7 * var(--ui-row-size)),
+    var(--radix-popover-content-available-height)
+  );
+  overflow: auto;
+  padding: var(--spacing-ui-1);
+  overflow-wrap: anywhere;
+}
+.ac-ui-typeahead [role='status'] {
+  padding: var(--spacing-ui-1);
+  color: var(--color-text-muted);
+}
+
+.ac-ui-icon-button[aria-haspopup='menu'][aria-expanded='true'] {
+  background: var(--color-accent-tint);
 }

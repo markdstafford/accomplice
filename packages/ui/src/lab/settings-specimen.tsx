@@ -1,5 +1,8 @@
 import { useRef, useState } from 'react';
 import {
+  AppearancePreview,
+  SettingsHeading,
+  Typeahead,
   Button,
   SettingsActions,
   ChoiceField,
@@ -46,6 +49,7 @@ export function SettingsSpecimen({
   density: 'compact' | 'regular';
 }) {
   const [section, select] = useState('Appearance');
+  const [search, setSearch] = useState('');
   const [mode, setMode] = useState('system');
   const [feedback, setFeedback] = useState<FieldFeedback>();
   const [open, setOpen] = useState(false);
@@ -77,6 +81,7 @@ export function SettingsSpecimen({
         >
           {section === 'Appearance' && (
             <>
+              <SettingsHeading title="Theme and layout" />
               <ChoiceField
                 label="Theme mode"
                 options={options}
@@ -109,6 +114,58 @@ export function SettingsSpecimen({
                 chooseSpeed={() => {}}
                 settings={{}}
               />
+              <AppearancePreview
+                playback={{ style: 'slide', speed: 'normal' }}
+                layout={density}
+              />
+              <SettingsHeading title="People" />
+              <SettingsField label="Manager">
+                <Typeahead
+                  label="Select manager"
+                  placeholder="Search people"
+                  value={search}
+                  onChange={setSearch}
+                  options={['Alex Example', 'Morgan Example']
+                    .filter((name) =>
+                      name.toLowerCase().includes(search.toLowerCase()),
+                    )
+                    .map((label) => ({ label, value: label }))}
+                  onSelect={setSearch}
+                />
+              </SettingsField>
+              <SettingsField label="Searching">
+                <Typeahead
+                  label="Searching"
+                  placeholder="Search"
+                  value="Al"
+                  onChange={() => {}}
+                  options={[]}
+                  loading
+                  onSelect={() => {}}
+                />
+              </SettingsField>
+              <SettingsField label="Unavailable">
+                <Typeahead
+                  label="Unavailable"
+                  placeholder="Search"
+                  value="Al"
+                  onChange={() => {}}
+                  options={[]}
+                  failed
+                  onSelect={() => {}}
+                />
+              </SettingsField>
+              <SettingsField label="Disabled">
+                <Typeahead
+                  label="Disabled"
+                  placeholder="Search"
+                  value=""
+                  onChange={() => {}}
+                  options={[]}
+                  disabled
+                  onSelect={() => {}}
+                />
+              </SettingsField>
             </>
           )}
           {section === 'Topics' && (

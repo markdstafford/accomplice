@@ -688,6 +688,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   densities. The row-motion fixture tests overlap using browser hit testing,
   with later-final foreground processed first. `src/lab/font-bundle.test.ts` inspects built
   WOFF2 assets and the CSS that refers to them without starting a browser or listener.
+- `packages/ui/src/components/typeahead.tsx` owns the editable listbox and keyboard paging.
+  Mac `profile/editors.tsx` supplies suggestions, search results, cursors and save status.
+  `packages/ui/src/components/appearance-preview.tsx` plays synthetic commits through
+  `useRowEffects` without opening a live view. Mac `motion/appearance.tsx` supplies effective playback.
 - `packages/ui/src/components/settings.tsx` owns the Settings layout, aligned choices, notes, checklist
   and data tables. `styles/components/settings.css` shares field geometry across section subpanels.
   `tokens/theme-scope.tsx` applies semantic tokens and the existing font/density attributes to the app

@@ -3,7 +3,7 @@ import type { SlackIdentity } from '@accomplice/contract';
 import { fakeSocketMode, eventFrame } from '../../test/fake-slack/socket.js';
 import { decodeDelivery } from './event.js';
 import { createLiveSocket, type SocketCallbacks } from './socket.js';
-import { slackMessage } from '../read.js';
+import { slackMember, slackMessage } from '../read.js';
 
 const identity: SlackIdentity = {
   appId: 'AAPPCOMP',
@@ -102,6 +102,53 @@ describe('normalized live events', () => {
       event: { kind },
     });
   });
+  test.each(['user_change', 'team_join'])(
+    'projects unused custom fields out of %s only',
+    (type) => {
+      const profile = {
+        display_name: 'Local label',
+        email: 'test@example.org',
+        team: 'TACME',
+      };
+      const user = { id: 'UOTHER', deleted: true, profile };
+      for (const fields of [
+        { XTEST: { value: ['unsupported'] } },
+        [{ value: 'unused' }],
+        { XTEST: { value: 'also omitted' } },
+      ]) {
+        const event = {
+          type,
+          user: { ...user, profile: { ...profile, fields } },
+        };
+        const decoded = decodeDelivery(frame(event), identity);
+        expect(
+          decoded.kind === 'event' &&
+            decoded.event.kind === 'account' &&
+            decoded.event.member,
+        ).toEqual(user);
+      }
+      expect(
+        slackMember.safeParse({
+          ...user,
+          profile: { fields: [{ value: 'unsupported' }] },
+        }).success,
+      ).toBe(false);
+      for (const invalid of [
+        { id: 'bad id' },
+        { deleted: 'yes' },
+        { profile: null },
+        { profile: { email: 7 } },
+        { profile: { bot_id: 'bad id', fields: 42 } },
+      ]) {
+        expect(
+          decodeDelivery(
+            frame({ type, user: { ...user, ...invalid } }),
+            identity,
+          ),
+        ).toMatchObject({ kind: 'gap', eventFamily: 'other-known-event' });
+      }
+    },
+  );
   test('ignores other-user revocation and gaps malformed in-scope events', () => {
     expect(
       decodeDelivery(
@@ -235,6 +282,154 @@ test.each([
     rejectionSite: 'decoder',
     eventFamily: 'changed-message',
   });
+});
+
+test('refreshes only the proven thread address for an unedited rich reply', () => {
+  const prior = {
+    ...copy,
+    bot_id: 'BAPP',
+    thread_ts: '1795999900.00',
+    blocks: [{ type: 'rich_text' }],
+    metadata: { arbitrary: true },
+  };
+  const next = { ...prior, attachments: [{ fallback: 'Untrusted fallback' }] };
+  const pair = {
+    ...localePair(),
+    channel_type: 'channel',
+    message: next,
+    previous_message: prior,
+  };
+  const broadcast = {
+    ...prior,
+    subtype: 'thread_broadcast',
+    root: { ts: prior.thread_ts },
+  };
+  for (const input of [
+    pair,
+    { ...pair, previous_message: next },
+    { ...pair, message: broadcast, previous_message: broadcast },
+  ]) {
+    const wire = frame(input);
+    expect(decodeDelivery(wire, identity)).toEqual({
+      kind: 'event',
+      envelopeId: 'env1',
+      event: {
+        kind: 'refresh-thread',
+        place: 'CONE',
+        root: prior.thread_ts,
+        eventId: 'Ev1',
+        time: wire.payload.event_time * 1000,
+      },
+    });
+    expect(slackMessage.safeParse(input).success).toBe(false);
+  }
+  const standalone = { ...copy, blocks: prior.blocks };
+  expect(
+    decodeDelivery(
+      frame({ ...pair, message: standalone, previous_message: standalone }),
+      identity,
+    ),
+  ).toMatchObject({
+    kind: 'event',
+    event: { kind: 'refresh-thread', root: copy.ts },
+  });
+  for (const change of [
+    { user: 'UOTHER2' },
+    { ts: '1795999900.01' },
+    { text: 'different' },
+    { thread_ts: '1795999200.00' },
+    { hidden: true },
+    { deleted: true },
+    { files: [{ name: 'report' }] },
+    { blocks: [] },
+    { unknown: true },
+    { attachments: 'malformed' },
+    { channel: 'COTHER' },
+    { edited: null },
+  ]) {
+    expect(
+      decodeDelivery(
+        frame({ ...pair, message: { ...next, ...change } }),
+        identity,
+      ),
+    ).toMatchObject({ kind: 'gap' });
+  }
+  for (const invalid of [
+    { thread_ts: '1796000200.00' },
+    { channel: 'COTHER' },
+    { is_deleted: true },
+    { subtype: 'channel_leave' },
+    { reply_count: -1 },
+    { files: 'malformed' },
+  ]) {
+    expect(
+      decodeDelivery(
+        frame({
+          ...pair,
+          message: { ...next, ...invalid },
+          previous_message: { ...prior, ...invalid },
+        }),
+        identity,
+      ),
+    ).toMatchObject({ kind: 'gap' });
+  }
+});
+
+test('refreshes an unedited bot message with a language annotation only', () => {
+  const original = {
+    type: 'message',
+    subtype: 'bot_message',
+    bot_id: 'BAPP',
+    app_id: 'AAPP',
+    ts: time,
+    thread_ts: '1795999900.00',
+    text: 'Synthetic bot update',
+    blocks: [{ type: 'rich_text' }],
+    icons: { image_48: 'synthetic' },
+  };
+  const changed = { ...original, language: { code: 'en' } };
+  const pair = {
+    ...localePair(),
+    channel_type: 'channel',
+    previous_message: original,
+    message: changed,
+  };
+  for (const input of [
+    pair,
+    { ...pair, previous_message: changed, message: original },
+  ]) {
+    const wire = frame(input);
+    expect(decodeDelivery(wire, identity)).toEqual({
+      kind: 'event',
+      envelopeId: 'env1',
+      event: {
+        kind: 'refresh-thread',
+        place: 'CONE',
+        root: original.thread_ts,
+        eventId: 'Ev1',
+        time: wire.payload.event_time * 1000,
+      },
+    });
+  }
+  for (const change of [
+    { text: 'A different message' },
+    { bot_id: 'BOTHER' },
+    { app_id: 'AOTHER' },
+    { user: 'UOTHER' },
+    { team: 'TOTHER' },
+    { locale: 'fr' },
+    { metadata: {} },
+    { thread_ts: time },
+    { unknown: 1 },
+    { subtype: 'channel_leave' },
+  ]) {
+    expect(
+      decodeDelivery(
+        frame({ ...pair, message: { ...changed, ...change } }),
+        identity,
+      ),
+    ).toMatchObject({ kind: 'gap' });
+  }
 });
 
 test('separates invalid callback structure from recognized rejection', () => {

@@ -199,6 +199,34 @@ export const slackMessage = fields
       row.deleted_ts === row.previous_message.ts,
   );
 
+// A targeted refresh or a scheduled check can add positive observations.
+// Only the separate live and gap paths can establish deletion.
+export function positiveSlackRead(
+  raw: z.infer<typeof slackMessage>,
+  place: string,
+  root?: string,
+) {
+  if (
+    raw.deleted_ts ||
+    raw.deleted ||
+    raw.is_deleted ||
+    raw.hidden ||
+    (raw.channel !== undefined && raw.channel !== place) ||
+    raw.previous_message ||
+    raw.message ||
+    raw.event_ts ||
+    raw.subtype === 'tombstone' ||
+    raw.subtype === 'message_deleted' ||
+    raw.subtype === 'message_changed' ||
+    (raw.edited && compareTime(raw.edited.ts, raw.ts) < 0)
+  )
+    return false;
+  if (root === undefined) return true;
+  return raw.thread_ts !== undefined
+    ? compareTime(raw.thread_ts, root) === 0
+    : compareTime(raw.ts, root) === 0;
+}
+
 const paging = z.object({
   response_metadata: z.object({ next_cursor: cursor.optional() }).optional(),
   has_more: z.boolean().optional(),

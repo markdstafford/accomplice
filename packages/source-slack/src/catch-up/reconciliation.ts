@@ -21,6 +21,7 @@ import {
   placeAccessEvidence,
   readSlackSource,
   slackCatchUpRuns,
+  slackCatchUpSteps,
   slackHistoryLimits,
   slackHistoryPages,
   slackHistoryPlaces,
@@ -42,6 +43,7 @@ import type { SlackIntake } from '../live/intake.js';
 import { mapMessage, slackTime } from '../map/index.js';
 import {
   memberTypes,
+  positiveSlackRead,
   type SlackMemberType,
   type SlackReadRequest,
 } from '../read.js';
@@ -272,7 +274,7 @@ export class SlackReconciliation {
       else if (change.kind === 'place-access')
         this.wake(tx, change.visible, change.place.identifier);
     });
-    intake.recovery.onGapFinished = (tx) => this.wake(tx);
+    intake.recovery.onGapProgress = (tx) => this.wake(tx);
     jobs.registerRecovery((tx) => this.wake(tx));
   }
 
@@ -410,7 +412,7 @@ export class SlackReconciliation {
     this.#schedule(tx, id, 'tick');
   }
 
-  #usable(db: ReadDatabase, binding: SlackBinding) {
+  #usable(db: ReadDatabase, binding: SlackBinding, pump?: Pump) {
     return (
       this.session.contentCurrent(db, binding) &&
       readImport(db, binding.record.id)?.phase === 'done' &&
@@ -422,17 +424,30 @@ export class SlackReconciliation {
             eq(slackCatchUpRuns.sourceId, binding.record.id),
             eq(slackCatchUpRuns.kind, 'gap'),
             inArray(slackCatchUpRuns.state, ['waiting', 'active']),
+            // Keep the reply lane reserved for gaps. Once their history is
+            // complete, scheduled history and discovery use separate methods.
+            pump === 'replies'
+              ? undefined
+              : or(
+                  eq(slackCatchUpRuns.state, 'waiting'),
+                  sql`exists (
+                select 1 from ${slackCatchUpSteps}
+                where ${slackCatchUpSteps.runId} = ${slackCatchUpRuns.id}
+                and ${slackCatchUpSteps.state} = 'pending'
+                and ${slackCatchUpSteps.kind} in ('seed','history')
+              )`,
+                ),
           ),
         )
         .get()
     );
   }
 
-  #ready(db: ReadDatabase, s: State) {
+  #ready(db: ReadDatabase, s: State, pump?: Pump) {
     const binding = this.session.binding(db);
     return binding?.record.id === s.sourceId &&
       this.#key(db, binding) === s.binding &&
-      this.#usable(db, binding)
+      this.#usable(db, binding, pump)
       ? binding
       : undefined;
   }
@@ -1165,14 +1180,15 @@ export class SlackReconciliation {
     const now = this.now();
     const loaded = ctx.read((db) => {
       const s = readState(db, id);
-      const binding = s && this.#ready(db, s);
+      const binding = s && this.#ready(db, s, pump);
       return s && binding ? { s, binding } : null;
     });
     if (!loaded) return finish();
     const { s, binding } = loaded;
     let selected: Unit | undefined;
     this.session.database.transaction((tx) => {
-      if (!this.jobs.ownsAttempt(tx, ctx.job) || !this.#ready(tx.db, s)) return;
+      if (!this.jobs.ownsAttempt(tx, ctx.job) || !this.#ready(tx.db, s, pump))
+        return;
       const latest = readState(tx.db, id);
       if (!latest || latest.binding !== s.binding) return;
       const floor = Math.max(
@@ -1208,7 +1224,7 @@ export class SlackReconciliation {
         unit.cycle === u.cycle &&
         this.#visible(db, s, unit) &&
         this.session.contentCurrent(db, binding) &&
-        this.#usable(db, binding)
+        this.#usable(db, binding, pump)
       );
     };
     const settle = (work: (tx: DatabaseTransaction, unit: Unit) => void) => {
@@ -1452,42 +1468,18 @@ export class SlackReconciliation {
       ) {
         const identity = binding.record.identity;
         for (const raw of page.rows) {
-          // Only ordinary read records, never inferred or event-shaped mutations.
           if (
-            raw.deleted_ts ||
-            raw.deleted ||
-            raw.is_deleted ||
-            raw.hidden ||
-            (raw.channel !== undefined && raw.channel !== unit.place) ||
-            raw.previous_message ||
-            raw.message ||
-            raw.event_ts ||
-            raw.subtype === 'tombstone' ||
-            raw.subtype === 'message_deleted' ||
-            raw.subtype === 'message_changed' ||
-            (raw.edited && compareTime(raw.edited.ts, raw.ts) < 0)
+            !positiveSlackRead(
+              raw,
+              unit.place,
+              unit.lane === 'replies' ? unit.root : undefined,
+            )
           ) {
             limited = true;
             continue;
           }
-          if (unit.lane === 'replies') {
-            if (compareTime(raw.ts, unit.root) === 0) {
-              if (
-                raw.thread_ts &&
-                compareTime(raw.thread_ts, unit.root) !== 0
-              ) {
-                limited = true;
-                continue;
-              }
-              rootSeen = true;
-            } else if (
-              !raw.thread_ts ||
-              compareTime(raw.thread_ts, unit.root) !== 0
-            ) {
-              limited = true;
-              continue;
-            }
-          }
+          if (unit.lane === 'replies' && compareTime(raw.ts, unit.root) === 0)
+            rootSeen = true;
           const top = compareTime(raw.ts, slackTime(unit.to));
           if (compareTime(raw.ts, slackTime(unit.from)) < 0 || top > 0) {
             if (unit.lane !== 'replies' || compareTime(raw.ts, unit.root) !== 0)

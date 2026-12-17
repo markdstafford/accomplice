@@ -55,7 +55,9 @@ export function reconciliationStatus(
       and(
         eq(slackCatchUpRuns.sourceId, id),
         eq(slackCatchUpRuns.kind, 'gap'),
-        ne(slackCatchUpRuns.state, 'obsolete'),
+        live?.gapRunId
+          ? eq(slackCatchUpRuns.id, live.gapRunId)
+          : eq(slackCatchUpRuns.state, 'complete'),
       ),
     )
     .orderBy(sql`${slackCatchUpRuns.from} desc`)
@@ -195,7 +197,7 @@ export function reconciliationStatus(
     lastAcceptedEvent: live?.lastAcceptedAt ?? null,
     gap: known
       ? {
-          from: known.from,
+          from: live?.gapStart ?? known.from,
           to: known.state === 'waiting' ? null : known.to,
           pending: known.state !== 'complete',
         }

@@ -1,6 +1,7 @@
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import type { SlackIdentity } from '@accomplice/contract';
-import { exactTime } from '@accomplice/sources';
+import { compareTime, exactTime } from '@accomplice/sources';
 import { lifecycleAccessIssue } from '../lifecycle.js';
 import { mapMarkup } from '../map/markup.js';
 import { slackId, slackMember, slackMessage } from '../read.js';
@@ -21,6 +22,11 @@ const callback = z.object({
   event: object,
 });
 const place = z.object({ channel: slackId });
+// Only directory reads interpret custom profile fields (including manager
+// evidence). Project them out of live callbacks before staging or validation.
+const liveMember = slackMember.extend({
+  profile: slackMember.shape.profile.unwrap().omit({ fields: true }).optional(),
+});
 const member = z.object({
   channel: slackId,
   user: slackId,
@@ -82,6 +88,56 @@ const localeChange = z.strictObject({
   message: localeCopy,
   previous_message: localeCopy,
 });
+// An unedited change may repeat a broadcast, attach unfurls or annotate language. Compare
+// complete wire copies before stripping anything. Only the thread address
+// crosses the writer boundary; the authenticated read supplies all content.
+const richCopy = z.looseObject({
+  type: z.literal('message'),
+  subtype: z.enum(['bot_message', 'thread_broadcast', 'file_share']).optional(),
+  ts: exactTime,
+  thread_ts: exactTime.optional(),
+  channel: slackId.optional(),
+  user: slackId.optional(),
+  bot_id: slackId.optional(),
+  app_id: slackId.optional(),
+  text,
+  hidden: z.literal(false).optional(),
+  edited: z.never().optional(),
+  deleted_ts: z.never().optional(),
+  attachments: z.array(z.looseObject({})).max(2000).optional(),
+  ...notDeleted,
+});
+const richChange = localeChange.extend({
+  channel_type: z.enum(['channel', 'group', 'im', 'mpim']),
+  message: richCopy,
+  previous_message: richCopy,
+});
+// Slack's language annotation is separate from the sparse locale candidate.
+// Keep this list closed and outside mapMessage. In particular, files, blocks,
+// author identity, relay metadata and any unknown deltas must still match.
+function comparableCopy(copy: z.output<typeof richCopy>) {
+  return { ...copy, attachments: undefined, language: undefined };
+}
+function refreshRoot(event: unknown) {
+  const parsed = richChange.safeParse(event);
+  if (!parsed.success) return;
+  const { channel, message, previous_message } = parsed.data;
+  const root = message.thread_ts ?? message.ts;
+  if (
+    !(message.user || message.bot_id) ||
+    (message.channel !== undefined && message.channel !== channel) ||
+    (message.subtype === 'thread_broadcast' && !message.thread_ts) ||
+    compareTime(root, message.ts) > 0 ||
+    !slackMessage.safeParse(message).success ||
+    !isDeepStrictEqual(
+      comparableCopy(message),
+      comparableCopy(previous_message),
+    )
+  )
+    return;
+  // conversations.replies also returns the single root when it has no replies.
+  return root;
+}
 export const localeEvent = z.strictObject({
   ...identityFields,
   kind: z.literal('locale-candidate'),
@@ -92,6 +148,12 @@ export const localeEvent = z.strictObject({
 });
 export const liveEvent = z.discriminatedUnion('kind', [
   localeEvent,
+  z.strictObject({
+    ...identityFields,
+    kind: z.literal('refresh-thread'),
+    place: slackId,
+    root: exactTime,
+  }),
   z.strictObject({
     ...entry,
     kind: z.literal('message'),
@@ -131,7 +193,7 @@ export const liveEvent = z.discriminatedUnion('kind', [
     name: z.string().max(256).optional(),
     private: z.boolean(),
   }),
-  z.strictObject({ ...entry, kind: z.literal('account'), member: slackMember }),
+  z.strictObject({ ...entry, kind: z.literal('account'), member: liveMember }),
   z.strictObject({ ...entry, kind: z.literal('revoked'), user: z.boolean() }),
 ]);
 export type LiveEvent = z.infer<typeof liveEvent>;
@@ -251,6 +313,15 @@ export function decodeDelivery(
             Object.hasOwn(e.message, 'edited')
           )
         ) {
+          const root = refreshRoot(e);
+          if (root)
+            return accept({
+              kind: 'refresh-thread',
+              eventId: base.eventId,
+              time: base.time,
+              place: channel,
+              root,
+            });
           const { message: next, previous_message: prior } =
             localeChange.parse(e);
           if (
@@ -335,7 +406,7 @@ export function decodeDelivery(
         return accept({
           ...base,
           kind: 'account',
-          member: slackMember.parse(e.user),
+          member: e.user,
         });
       default: {
         const action =

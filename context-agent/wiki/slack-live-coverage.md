@@ -1,8 +1,9 @@
 # Slack live intake and recovery
 
 - In `source-live-recovery.int.test.ts`, terminal Slack history can precede
-  publication of All. Probe the snapshot route for readiness before starting
-  the SDK snapshot and stream assertions. Only 409 `view_catching_up` means wait.
+  publication of All. Poll the SDK snapshot itself and keep its first success.
+  A separate readiness probe can race another publication. Only initial
+  409 `view_catching_up` responses are excluded from the snapshot count.
 
 - The service process owns Socket Mode, the app-token slot, and ack handles. The
   worker sees normalized attributed events and a hash of the active slot pair.
@@ -14,8 +15,24 @@
   hold normalized data only, with byte and row caps; connection-local handles
   are not persisted. Thirty-day receipt expiry is indexed and maintained by its
   own recurrence; order evidence and tombstones are independent.
+- `user_change` and `team_join` apply `mapMember` after stripping custom
+  `profile.fields` before the writer boundary. The live account projection
+  retains identity, deactivation, label and email validation. Only directory
+  reads consume custom manager fields and preserve their stricter schema.
+- An unedited, channel-typed `message_changed` can be a link unfurl or an
+  identical broadcast, or a language annotation. Both wire copies must match
+  outside `attachments` and `language`. The latter is distinct from `locale`.
+  The decoder sends the address only. The [replies API](https://docs.slack.dev/reference/methods/conversations.replies/#usage-info)
+  returns the addressed message itself for a root with no replies. The
+  writer stages it behind existing access checks and commits a receipt plus
+  one live-thread operation per event identity for visible places. Delivery
+  time never orders message edits. A denied place gets a receipt without a read.
+  The live-thread and scheduled readers accept ordinary provider rows only:
+  hidden or deleted rows, mutation envelopes, mismatched places and unrelated
+  threads cannot update material. Missing results never imply deletion here.
+  A stale original cannot replace a newer edit.
 - A missing edit on `message_changed` is not a revision. The live decoder
-  admits only the closed plain-text locale pair (including outer `hidden: true`),
+  also admits the closed plain-text locale pair (including outer `hidden: true`),
   with exact nested identity and paired presence for files, reactions and reply
   count. Paired omission does not mean empty. The writer compares the ordinary
   mapping against the current authorized original, source references, live
@@ -77,7 +94,14 @@
   for older ones. Steps save cursor/reset state, exact job IDs, place epochs and
   bounded absence proof. A partial scan never proves absence. Inferred deletes
   can be corrected by later provider observations; explicit deletes are final.
-  New interruptions fence prior gap runs; accepted page effects remain durable.
+  A same-session intake or transport interruption retires the exact job and
+  parks the scan with pending steps. Renewed access resumes its original
+  bounds under the new access generation. Only the newest gap owns staging.
+  That successor has no steps until its predecessor finishes. A further
+  interruption replaces only the unstarted successor. `gapStart` advances to
+  the shared boundary atomically with seeding the successor. The gate remains
+  independent of history completion. Restart discards parked scans even if
+  the socket had not reopened. Accepted page effects remain durable.
 - Completion requires the same generation and an open socket, trailing overlap
   elapsed, accounted-for recovery steps, and no staging tied to that gap run.
   Scope-only staged events do not block it. The live start stays at the trusted
@@ -147,6 +171,9 @@ preserves it while continuity holds. The access generation changes on an actual
 break. `slack.live-access:<sourceId>` resumes the scan's persisted phase and cursor.
 
 ## Background API coverage
-The reconciliation ledger is independent of known-gap recovery. It parks behind the live/access
-owner; gap completion wakes it. Only receipt insertion advances the binding-scoped accepted-event
+The reconciliation ledger is independent of known-gap recovery. Open access and a
+terminal import are required. A waiting gap or pending gap seed/history step parks all
+scheduled reads. Finishing the thread seed wakes scheduled history and discovery.
+The scheduled replies pump yields until all known gaps finish. Every dispatch and
+commit rechecks access and method eligibility. Only receipt insertion advances the binding-scoped accepted-event
 time; duplicates, staging, heartbeat and reconciliation reads do not.

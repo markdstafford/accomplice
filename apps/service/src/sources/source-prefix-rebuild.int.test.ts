@@ -549,13 +549,16 @@ async function revokeCatchUp(f: Fixture) {
   });
 }
 
-async function measureUngatedRebuild(f: Fixture) {
+async function measureUngatedRebuild(
+  f: Fixture,
+  pollOrder: readonly (typeof paths)[number][],
+) {
   const initial = await Promise.all(paths.map((path) => read(f.service, path)));
   await f.trigger();
   // Poll independently, through terminal publication and ordinary settlement.
   const windows = (
     await Promise.all(
-      paths.map(async (path) => {
+      pollOrder.map(async (path) => {
         const requests: Observation[] = [];
         await waitFor(
           async () => {
@@ -649,7 +652,11 @@ test('bounds every prefix rebuild turn while Browse and Settings respond', async
   for (let i = 0; i < 3 && crossed.size < browse.length; i++) {
     const f = await fixture();
     onTestFailed(async () => console.error(await f.service.diagnostics()));
-    for (const sample of await measureUngatedRebuild(f))
+    // A snapshot can repeatedly arrive just after the directory read crosses
+    // publication. Give it the first slot on fresh samples until it crosses.
+    const pollOrder =
+      i > 0 && !crossed.has(browse[1]) ? [...paths].reverse() : paths;
+    for (const sample of await measureUngatedRebuild(f, pollOrder))
       if (sample.crossingReads) crossed.add(sample.path);
   }
   expect(crossed).toEqual(new Set(browse));

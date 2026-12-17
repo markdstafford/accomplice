@@ -529,8 +529,11 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   in `live/intake.ts` reports real permission loss separately.
   `sources/source-prefix-rebuild.int.test.ts` uses the emitted development worker's
   private permit-hold trace to check each rebuild turn, the separately measured
-  settle commit, and stop/restart. The timed overlap is ungated; a separate
-  case parks only `views.reconcile` admission. The shutdown probe
+  settle commit, and stop/restart. The timed overlap is ungated. On later
+  samples the snapshot polls first if it has not yet crossed publication.
+  A first read at the terminal head can wait for reconciliation and return
+  fresh data but cannot prove a crossing. A separate case parks only
+  `views.reconcile` admission. The shutdown probe
   takes the canonical Accomplice directory under the fixture account home
   and the fixture's data directory directly (the `ACCOMPLICE_DATA_DIR` override).
   See [the #100 proof](live-stream.md#prefix-rebuild-publication-100).

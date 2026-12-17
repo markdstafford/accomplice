@@ -43,7 +43,10 @@ import {
   pair,
 } from '../../../../packages/source-slack/test/fake-slack/index.js';
 // eslint-disable-next-line @nx/enforce-module-boundaries -- Shared synthetic wire fixture.
-import { fakeSocketMode } from '../../../../packages/source-slack/test/fake-slack/socket.js';
+import {
+  eventFrame,
+  fakeSocketMode,
+} from '../../../../packages/source-slack/test/fake-slack/socket.js';
 
 // eslint-disable-next-line @nx/enforce-module-boundaries -- Shared synthetic workspace fixture.
 import { syntheticHistory } from '../../../../packages/source-slack/test/fixtures/history.js';
@@ -86,6 +89,9 @@ const { SourceCoordinator } = (await import(
 const { SlackLiveCoordinator } = (await import(
   /* @vite-ignore */ dist('sources/live.js')
 )) as typeof import('./live.js');
+const { logSlackHistory } = (await import(
+  /* @vite-ignore */ dist('sources/history-log.js')
+)) as typeof import('./history-log.js');
 const { readSettings } = (await import(
   /* @vite-ignore */ dist('settings.js')
 )) as typeof import('../settings.js');
@@ -223,6 +229,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     generatedProvider,
     teamRuntime,
     reconciliationFixtureStart,
+    logLevel,
   }: {
     start?: boolean;
     collect?: boolean;
@@ -238,6 +245,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     generatedProvider?: typeof fetch;
     teamRuntime?: ClaudeRuntime;
     reconciliationFixtureStart?: number;
+    logLevel?: 'debug';
     afterRead?: (...args: Parameters<SlackReadTransport>) => Promise<void>;
   } = {}) {
     const read = createSlackReadTransport(
@@ -247,6 +255,16 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
 
     const permit = conversations || views ? new PublicationPermit() : undefined;
     let liveTransport: InstanceType<typeof LiveTransport> | undefined;
+    // The worker can emit the startup hold before its ready reply. Keep it
+    // until this fixture has built the service logger.
+    const earlyHistory: SlackHistoryEvent[] = [];
+    let logHistory = (event: SlackHistoryEvent) => {
+      earlyHistory.push(event);
+    };
+    const onHistoryEvent = (event: SlackHistoryEvent) => {
+      events.push(JSON.stringify(event));
+      logHistory(event);
+    };
     const database = new DatabaseWorker(
       {
         filename,
@@ -291,7 +309,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
             return result;
           }
         : undefined,
-      (event) => events.push(JSON.stringify(event)),
+      onHistoryEvent,
     );
     expect(await database.ready).toBeUndefined();
     const secrets = new ManagedSecrets(
@@ -391,10 +409,12 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       lifecycle: { status: 'ready' },
       version: 'test',
       logger: {
-        level: 'trace',
+        level: logLevel ?? settings.logLevel,
         stream: { write: (line: string) => logs.push(line) },
       },
     });
+    logHistory = (event) => logSlackHistory(app.log, event);
+    for (const event of earlyHistory.splice(0)) logHistory(event);
     if (collect) secrets.start();
     coordinator?.start();
     if (start) sources.start();
@@ -491,6 +511,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       wire,
       sdk,
       viewRequests,
+      onHistoryEvent,
       bearer: bearer.toString('base64url'),
       stop,
       request,
@@ -512,6 +533,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     now,
     clock,
     events,
+    logs,
     restart,
     inspect,
     otherPair,
@@ -890,6 +912,7 @@ export {
   settle,
   until,
   acked,
+  eventFrame,
   waitForHistory,
   launchHistory,
   type LiveClient,

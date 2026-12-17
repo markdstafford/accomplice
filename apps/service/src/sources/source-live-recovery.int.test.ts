@@ -1,13 +1,23 @@
 import Sqlite from 'better-sqlite3';
-import { slackTime } from '@accomplice/source-slack';
+import {
+  slackTime,
+  type LiveCommand,
+  type LiveGapDiagnostic,
+} from '@accomplice/source-slack';
 import { expect, onTestFailed, test, vi } from 'vitest';
 import type { StreamEvent, ViewSnapshot } from '@accomplice/contract';
 import { decodeMarker } from '../live/marker.js';
+import {
+  gapLogLines,
+  gapLogRecords,
+  gapRecord,
+} from './history-log.test-support.js';
 import {
   query,
   liveTestTimeoutMs,
   until,
   acked,
+  eventFrame,
   hello,
   liveAgain,
   openGate,
@@ -32,20 +42,40 @@ const receiptsFor = (filename: string, eventId: string) =>
     'SELECT event_id FROM slack_event_receipt WHERE event_id=?',
     eventId,
   );
-const gapReasons = (events: string[]) =>
-  events
-    .filter((event) => event.includes('"code":"live-gap-opened"'))
-    .map((event) => JSON.parse(event) as unknown);
+const gapRecords = (logs: string[]) => gapLogRecords(logs.join(''));
 
-test(
-  'counts malformed wire, transport loss, and a dropped queue at durable gap initiation',
-  async () => {
+const expectNoGapLeaks = (logs: string[], ...sentinels: string[]) => {
+  const serialized = gapLogLines(logs.join('')).join('\n');
+  for (const value of [...Object.values(pair), ...sentinels])
+    expect(serialized).not.toContain(value);
+};
+
+test.each([undefined, 'debug'] as const)(
+  'counts malformed wire, transport loss, and a dropped queue (log level %s)',
+  async (logLevel) => {
     const f = await fixture(true);
     const workspace = syntheticHistory();
     workspace.places.splice(1);
     workspace.messages.set('C0', []);
     f.slack.history.workspace = workspace;
-    const c = await f.restart({ live: true, history: true });
+    const c = await f.restart({
+      live: true,
+      history: true,
+      ...(logLevel && { logLevel }),
+    });
+    c.onHistoryEvent({ code: 'scan-pending', pending: 123456789 });
+    const sample = f.logs.filter((line) =>
+      line.includes('"pending":123456789'),
+    );
+    expect(sample).toHaveLength(logLevel === 'debug' ? 1 : 0);
+    if (logLevel === 'debug')
+      expect(JSON.parse(sample[0]!)).toMatchObject({
+        level: 20,
+        stage: 'slack-history',
+        msg: 'Slack history',
+        code: 'scan-pending',
+        pending: 123456789,
+      });
     const saved = connected((await c.request(tokens, 'POST', pair)).body);
     const first = await hello(c);
     await liveAgain(c);
@@ -68,15 +98,191 @@ test(
     for (let i = 0; i < 130; i++) third.deliver('burst-' + i, 'EvBurst', post);
     await until(
       'three independent commits to have been diagnosed',
-      () => gapReasons(f.events).length === 3,
+      () => gapRecords(f.logs).length >= 3,
     );
-    expect(gapReasons(f.events)).toEqual([
-      { code: 'live-gap-opened', reason: 'malformed-envelope' },
-      { code: 'live-gap-opened', reason: 'transport-loss' },
-      { code: 'live-gap-opened', reason: 'queue-overflow' },
+    expect(gapRecords(f.logs)).toEqual([
+      gapRecord({ reason: 'malformed-envelope' }),
+      gapRecord({ reason: 'transport-loss' }),
+      gapRecord({ reason: 'queue-overflow' }),
     ]);
+    expectNoGapLeaks(f.logs, post.ts, post.text, 'EvBurst', 'burst-129');
     expect(receiptsFor(f.filename, 'EvBurst')).toHaveLength(1);
     expect(third.acks).not.toContain('burst-129');
+  },
+  liveTestTimeoutMs,
+);
+
+test.each([
+  'changed-message',
+  'other-known-event',
+  'future-time',
+  'immediate-locale-corroboration',
+] as const)(
+  'logs a newly committed %s rejection from the synthetic wire',
+  async (check) => {
+    const f = await fixture(true);
+    const workspace = syntheticHistory();
+    workspace.places.splice(1);
+    workspace.messages.set('C0', []);
+    f.slack.history.workspace = workspace;
+    const c = await f.restart({ live: true, history: true });
+    const saved = connected((await c.request(tokens, 'POST', pair)).body);
+    const socket = await hello(c);
+    await liveAgain(c);
+    await waitForHistory(c.list, saved.id);
+
+    const ts = '1796000100.012345';
+    const user = 'ULOGSENTINEL';
+    const text = 'Diagnostic test private text';
+    const name = 'Diagnostic test Slack name';
+    const post = { type: 'message', channel: 'C0', ts, user, text };
+    if (check === 'changed-message') {
+      const unattributed = eventFrame('unattributed', 'EvUnattributed', {
+        ...post,
+        subtype: 'message_changed',
+        message: null,
+      });
+      unattributed.payload.authorizations = [];
+      socket.message(unattributed);
+      socket.deliver('ignored', 'EvIgnored', {
+        type: 'ignored-slack-type',
+        subtype: 'message_changed',
+      });
+      socket.deliver(
+        'expired',
+        'EvExpired',
+        post,
+        Date.now() - 31 * 86_400_000,
+      );
+      // Acks settle all three prior outcomes on the serialized intake queue.
+      await acked(socket, 'expired');
+      expect(socket.acks).toEqual(['unattributed', 'ignored', 'expired']);
+      expect(receiptsFor(f.filename, 'EvExpired')).toEqual([]);
+      expect(gapRecords(f.logs)).toEqual([]);
+    }
+
+    let expected: LiveGapDiagnostic;
+    switch (check) {
+      case 'changed-message':
+        socket.deliver('rejected', 'EvLogSentinel', {
+          ...post,
+          subtype: 'message_changed',
+          message: { ts, user, text: null },
+          previous_message: post,
+        });
+        expected = {
+          reason: 'rejected-known-event',
+          rejectionSite: 'decoder',
+          eventFamily: check,
+        };
+        break;
+      case 'other-known-event':
+        socket.deliver('rejected', 'EvLogSentinel', {
+          type: 'member_joined_channel',
+          channel: 'CLOGSENTINEL',
+          event_ts: ts,
+          name,
+          text,
+        });
+        expected = {
+          reason: 'rejected-known-event',
+          rejectionSite: 'decoder',
+          eventFamily: check,
+        };
+        break;
+      case 'future-time':
+        socket.deliver(
+          'rejected',
+          'EvLogSentinel',
+          post,
+          Date.now() + 6 * 60_000,
+        );
+        expected = { reason: 'rejected-known-event', rejectionSite: check };
+        break;
+      case 'immediate-locale-corroboration':
+        socket.deliver('rejected', 'EvLogSentinel', sparseLocale('C0', post));
+        expected = { reason: 'rejected-known-event', rejectionSite: check };
+        break;
+    }
+    await until(
+      'the committed hold to reach the local logger',
+      () => gapRecords(f.logs).length > 0,
+    );
+    expect(await c.list()).toMatchObject([
+      { health: { live: { status: 'behind' } } },
+    ]);
+    expect(gapRecords(f.logs)).toEqual([gapRecord(expected)]);
+    expectNoGapLeaks(
+      f.logs,
+      ts,
+      user,
+      text,
+      name,
+      'CLOGSENTINEL',
+      'EvLogSentinel',
+    );
+    expect(receiptsFor(f.filename, 'EvLogSentinel')).toEqual([]);
+    expect(socket.acks).not.toContain('rejected');
+  },
+  liveTestTimeoutMs,
+);
+
+test(
+  'normalized validation logs only after source, binding and connection pass the writer fences',
+  async () => {
+    const f = await fixture(true);
+    const workspace = syntheticHistory();
+    workspace.places.splice(1);
+    workspace.messages.set('C0', []);
+    f.slack.history.workspace = workspace;
+    const c = await f.restart({ live: true, history: true });
+    const saved = connected((await c.request(tokens, 'POST', pair)).body);
+    await hello(c);
+    await liveAgain(c);
+    const [generation] = query<{ binding: string; connection: number }>(
+      f.filename,
+      'SELECT binding, connection_generation AS connection FROM slack_live_state',
+    );
+    // Deliberately bypass the decoder: exercise the normalized writer boundary
+    // through the same IPC as the coordinator.
+    const malformed: Extract<LiveCommand, { kind: 'event' }> = {
+      ...generation!,
+      sourceId: saved.id,
+      kind: 'event',
+      event: {
+        kind: 'account',
+        eventId: 'EvInvalidNormalized',
+        member: { real_name: 'Invalid synthetic member' },
+      } as unknown as Extract<LiveCommand, { kind: 'event' }>['event'],
+    };
+    expect(
+      await c.database.slackLive({ ...malformed, sourceId: 'obsolete-source' }),
+    ).toEqual({ kind: 'obsolete' });
+    expect(
+      await c.database.slackLive({ ...malformed, binding: 'obsolete-binding' }),
+    ).toEqual({ kind: 'obsolete' });
+    expect(
+      await c.database.slackLive({
+        ...malformed,
+        connection: generation!.connection - 1,
+      }),
+    ).toEqual({ kind: 'obsolete' });
+    expect(gapRecords(f.logs)).toEqual([]);
+    expect(await c.database.slackLive(malformed)).toEqual({ kind: 'gap' });
+    expect(gapRecords(f.logs)).toEqual([
+      gapRecord({
+        reason: 'rejected-known-event',
+        rejectionSite: 'normalized-validation',
+      }),
+    ]);
+    expectNoGapLeaks(
+      f.logs,
+      generation!.binding,
+      saved.id,
+      'EvInvalidNormalized',
+      'Invalid synthetic member',
+    );
+    expect(receiptsFor(f.filename, 'EvInvalidNormalized')).toEqual([]);
   },
   liveTestTimeoutMs,
 );
@@ -150,6 +356,13 @@ test(
       });
       expect(receiptsFor(f.filename, 'EvUnordered')).toEqual([]);
       expect(first.acks).not.toContain('unordered');
+      expect(gapRecords(f.logs)).toEqual([
+        gapRecord({
+          reason: 'rejected-known-event',
+          rejectionSite: 'decoder',
+          eventFamily: 'changed-message',
+        }),
+      ]);
       access.release();
       await liveAgain(c);
       expect(gapMessage(f.filename, 'C0', recent.ts)).toMatchObject({
@@ -169,11 +382,14 @@ test(
         deleted: 0,
       });
       expect(receiptsFor(f.filename, 'EvUnorderedOlder')).toEqual([]);
-      expect(gapReasons(f.events)).toEqual(
-        Array.from({ length: 2 }, () => ({
-          code: 'live-gap-opened',
-          reason: 'rejected-known-event',
-        })),
+      expect(gapRecords(f.logs)).toEqual(
+        Array.from({ length: 2 }, () =>
+          gapRecord({
+            reason: 'rejected-known-event',
+            rejectionSite: 'decoder',
+            eventFamily: 'changed-message',
+          }),
+        ),
       );
     } finally {
       access.release();
@@ -229,7 +445,7 @@ test(
       members.release();
       await acked(socket, 'denied');
       expect(receiptsFor(f.filename, 'EvLocaleDenied')).toHaveLength(1);
-      expect(gapReasons(f.events)).toEqual([]);
+      expect(gapRecords(f.logs)).toEqual([]);
       expect(gapMessage(f.filename, 'DDENIED', item.ts)).toBeUndefined();
 
       workspace.places.push({
@@ -247,22 +463,26 @@ test(
         sparseLocale('DGAIN', item),
       );
       await until('scoped candidate to await confirmation', () => read);
-      expect(gapReasons(f.events)).toEqual([]);
+      expect(gapRecords(f.logs)).toEqual([]);
       members.release();
       await until(
         'uncovered scoped proof failure to initiate recovery',
-        () => gapReasons(f.events).length === 1,
+        () => gapRecords(f.logs).length === 1,
       );
-      expect(gapReasons(f.events)).toEqual([
-        { code: 'live-gap-opened', reason: 'rejected-known-event' },
+      expect(gapRecords(f.logs)).toEqual([
+        gapRecord({
+          reason: 'rejected-known-event',
+          rejectionSite: 'staged-locale-corroboration',
+        }),
       ]);
+      expectNoGapLeaks(f.logs, item.ts, item.text, 'DGAIN', 'EvLocaleScoped');
       expect(receiptsFor(f.filename, 'EvLocaleScoped')).toEqual([]);
       expect(socket.acks).not.toContain('confirmed');
       expect(gapMessage(f.filename, 'DGAIN', item.ts)).toBeUndefined();
       const replacement = await hello(c, 1);
       await liveAgain(c);
       expect(replacement.readyState).toBe(1);
-      expect(gapReasons(f.events)).toHaveLength(1);
+      expect(gapRecords(f.logs)).toHaveLength(1);
     } finally {
       members.release();
     }
@@ -479,7 +699,7 @@ test(
       );
       expect(row()).toMatchObject({ text: 'A timestamped edit' });
       expect(scans()).toBe(scanCount);
-      expect(gapReasons(f.events)).toEqual([]);
+      expect(gapRecords(f.logs)).toEqual([]);
       expect(frames.some(({ type }) => type === 'snapshot-required')).toBe(
         false,
       );
@@ -500,11 +720,18 @@ test(
       socket.deliver('failed', 'EvLocaleFault', sparseLocale('C0', fresh));
       await until(
         'the locale receipt rollback to open recovery',
-        () => gapReasons(f.events).length === 1,
+        () => gapRecords(f.logs).length === 1,
       );
-      expect(gapReasons(f.events)).toEqual([
-        { code: 'live-gap-opened', reason: 'writer-failure' },
+      expect(gapRecords(f.logs)).toEqual([
+        gapRecord({ reason: 'writer-failure' }),
       ]);
+      expectNoGapLeaks(
+        f.logs,
+        'synthetic locale receipt failure',
+        fresh.ts,
+        fresh.text,
+        'EvLocaleFault',
+      );
       expect(receiptsFor(f.filename, 'EvLocaleFault')).toEqual([]);
       expect(socket.acks).not.toContain('failed');
       expect(await preview()).toMatchObject({ status: 503 });
@@ -536,6 +763,7 @@ test(
     const f = await liveGapFixture();
     const members = pause();
     const workspace = f.slack.history.workspace!;
+    const original = gapMessage(f.filename, f.place, f.stamp)!;
     workspace.messages.set(f.place, [f.candidate]);
     f.slack.history.override = (method, form) =>
       method === 'users.conversations' && !form.get('cursor')
@@ -588,8 +816,8 @@ test(
           access_job: expect.any(Number),
         }),
       ]);
-      const gaps = gapReasons(f.events);
-      expect(gaps).toEqual([{ code: 'live-gap-opened', reason: 'unknown' }]);
+      const gaps = gapRecords(f.logs);
+      expect(gaps).toEqual([gapRecord({ reason: 'unknown' })]);
       const at = f.from + 30_000;
       const rejected = sparseLocale(f.place, {
         ...f.candidate,
@@ -626,7 +854,7 @@ test(
       expect(scan()).toEqual(before);
       expect(socket.acks).toEqual([]);
       expect(receiptsFor(f.filename, eventId)).toEqual([]);
-      expect(gapReasons(f.events)).toEqual(gaps);
+      expect(gapRecords(f.logs)).toEqual(gaps);
       expect(socket.readyState).toBe(1);
       members.release();
       await until(
@@ -643,6 +871,9 @@ test(
       expect(stagedAcks).toEqual([]);
       await c.database.setSlackTestFault('locale-pending', false);
       await acked(socket, 'verified');
+      expect(receiptsFor(f.filename, 'EvLocaleVerified')).toEqual([
+        { event_id: 'EvLocaleVerified' },
+      ]);
       await until(
         'both committed terminal acks to reach the fake peer',
         () => stagedAcks.length === 2,
@@ -652,15 +883,21 @@ test(
         socket.retry('terminal-first', 'terminal-retry', eventId, rejected, at),
       ).toBe(true);
       await acked(socket, 'terminal-retry');
+      socket.deliver('verified-retry', 'EvLocaleVerified', verified, at);
+      await acked(socket, 'verified-retry');
+      expect(receiptsFor(f.filename, 'EvLocaleVerified')).toEqual([
+        { event_id: 'EvLocaleVerified' },
+      ]);
       expect(stagedAcks).toEqual(
         Array.from({ length: 3 }, () => [{ event_id: eventId }]),
       );
-      expect(gapReasons(f.events)).toEqual(gaps);
+      expect(gapRecords(f.logs)).toEqual(gaps);
       expect(scan()).toEqual([]);
       expect(c.wire.sockets).toEqual([socket]);
       expect(gapMessage(f.filename, f.place, f.stamp)).toMatchObject({
-        text: f.candidate.text,
-        deleted: 0,
+        id: original.id,
+        text: original.text,
+        deleted: original.deleted,
       });
     } finally {
       members.release();

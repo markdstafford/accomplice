@@ -45,11 +45,22 @@
   publication guards reject expired or skewed anchors. A new opening anchors
   the end of the actual interval. The default overlap is two minutes on either
   side, and the default recent-thread lookback is seven days.
-- The writer registers `{ code: 'live-gap-opened', reason }` with
-  `SlackSession.afterCommit` when starting a hold. The existing local Slack
-  debug path receives one fixed cause: malformed envelope, rejected known event,
-  writer failure, overflow, transport loss or unknown. A repeated break during
-  the same hold, an obsolete command, or a rolled-back write does not count.
+- The writer registers `live-gap-opened` with `SlackSession.afterCommit` only
+  when starting a source-wide hold. A repeated break during the same hold, an
+  obsolete command, an aborted write, or a place-only loss does not count.
+  The worker's existing history callback reaches `sources/history-log.ts`
+  at boot. Only this history code logs at `info`; the others stay at `debug`.
+  Count local records with `stage: slack-history` and `code: live-gap-opened`.
+  The fixed message is `Slack history`. Beyond logger metadata those fields
+  and `reason` are the whole record unless the reason is `rejected-known-event`.
+  The six reasons are `malformed-envelope`, `rejected-known-event`,
+  `writer-failure`, `queue-overflow`, `transport-loss`, and `unknown`
+  (including startup). Known-event rejects also name the `rejectionSite`:
+  `decoder`, `normalized-validation`, `future-time`,
+  `immediate-locale-corroboration`, or `staged-locale-corroboration`.
+  Only `decoder` adds `eventFamily`: `changed-message` or
+  `other-known-event`. Neither field carries Slack values. The record is
+  best-effort and describes the opening check, not recovery progress.
 - The live-priority access scan stages pages under a membership fence. It
   records losses and gains in batches before releasing the gate in the same
   commit as the resnapshot signal. Properties materials carry their source and,
@@ -97,6 +108,12 @@
   inspector connection while the writer runs.
   The gap-held test pauses only the staging disposition transaction; the
   scoped-only test pauses the independent membership request instead.
+- `source-live-recovery.int.test.ts` asserts the serialized gap records from
+  the emitted writer and the same logging helper as boot. Its malformed
+  normalized command goes directly through worker IPC; a malformed wire event
+  would never reach that validation. `live-writer.test.ts` aborts a transaction
+  after registration. `main.int.test.ts` checks the actual `service.log` at
+  default level on compiled boot, without Slack credentials.
 - The All regression uses the normal SDK against Fastify's streaming injection
   (`payloadAsStream: true`), so the authenticated routes, committed reader and
   SSE publication permit run without a TCP listener.

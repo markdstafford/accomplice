@@ -3,7 +3,7 @@ import {
   liveBindingKey,
   type Delivery,
   type LiveCommand,
-  type LiveGapCause,
+  type LiveGapDiagnostic,
   type LiveResult,
   type LiveSocket,
   type OpenLiveSocket,
@@ -193,9 +193,12 @@ export class SlackLiveCoordinator {
             loss?.cause === 'clock-discontinuity'
               ? 'Mac woke'
               : 'connection interrupted',
-            loss?.cause === 'malformed-envelope'
-              ? 'malformed-envelope'
-              : 'transport-loss',
+            {
+              reason:
+                loss?.cause === 'malformed-envelope'
+                  ? 'malformed-envelope'
+                  : 'transport-loss',
+            },
             loss?.since,
           );
         } else if (!state.trusted) this.#delay(active);
@@ -280,7 +283,7 @@ export class SlackLiveCoordinator {
   async #gap(
     active: Binding,
     reason: 'connection interrupted' | 'intake interrupted' | 'Mac woke',
-    cause: LiveGapCause,
+    diagnostic: LiveGapDiagnostic,
     boundary?: number,
   ) {
     if (active.connection === undefined) return;
@@ -290,7 +293,7 @@ export class SlackLiveCoordinator {
       ...generation,
       kind: 'gap',
       reason,
-      cause,
+      diagnostic,
       ...(boundary !== undefined && { boundary }),
     });
   }
@@ -310,7 +313,9 @@ export class SlackLiveCoordinator {
         try {
           if (this.#active === active) {
             this.log({ code: 'live-staged-overflow' });
-            await this.#gap(active, 'intake interrupted', 'queue-overflow');
+            await this.#gap(active, 'intake interrupted', {
+              reason: 'queue-overflow',
+            });
           }
         } finally {
           this.#overflow = false;
@@ -331,7 +336,17 @@ export class SlackLiveCoordinator {
           return;
         const command = this.#generation(active);
         if (delivery.kind === 'gap') {
-          await this.#gap(active, 'intake interrupted', delivery.cause);
+          await this.#gap(
+            active,
+            'intake interrupted',
+            delivery.cause === 'rejected-known-event'
+              ? {
+                  reason: delivery.cause,
+                  rejectionSite: delivery.rejectionSite,
+                  eventFamily: delivery.eventFamily,
+                }
+              : { reason: delivery.cause },
+          );
           return;
         }
         if (delivery.kind === 'drop') {
@@ -347,7 +362,9 @@ export class SlackLiveCoordinator {
             event: delivery.event,
           });
         } catch {
-          await this.#gap(active, 'intake interrupted', 'writer-failure');
+          await this.#gap(active, 'intake interrupted', {
+            reason: 'writer-failure',
+          });
           return;
         }
         switch (result.kind) {

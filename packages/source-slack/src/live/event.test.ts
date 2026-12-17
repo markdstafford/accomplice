@@ -111,7 +111,12 @@ describe('normalized live events', () => {
     ).toMatchObject({ kind: 'drop', reason: 'ignored' });
     expect(
       decodeDelivery(frame({ type: 'message', channel: 'CPUBLIC' }), identity),
-    ).toEqual({ kind: 'gap', cause: 'rejected-known-event' });
+    ).toEqual({
+      kind: 'gap',
+      cause: 'rejected-known-event',
+      rejectionSite: 'decoder',
+      eventFamily: 'other-known-event',
+    });
   });
 });
 
@@ -189,11 +194,14 @@ test.each([
       expect(decodeDelivery(frame(pair), identity)).toEqual({
         kind: 'gap',
         cause: 'rejected-known-event',
+        rejectionSite: 'decoder',
+        eventFamily: 'changed-message',
       });
   },
 );
 
 test.each([
+  localePair({}, {}, { message: null }),
   localePair({ text: copy.text.trim() }),
   localePair({}, { locale: 'en-US' }),
   localePair({ locale: null }),
@@ -224,6 +232,8 @@ test.each([
   expect(decodeDelivery(frame(event), identity)).toEqual({
     kind: 'gap',
     cause: 'rejected-known-event',
+    rejectionSite: 'decoder',
+    eventFamily: 'changed-message',
   });
 });
 

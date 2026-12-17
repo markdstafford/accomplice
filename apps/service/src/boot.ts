@@ -31,6 +31,7 @@ import {
   type SlackValidator,
 } from '@accomplice/source-slack';
 import { SlackLiveCoordinator } from './sources/live.js';
+import { logSlackHistory } from './sources/history-log.js';
 import { SourceCoordinator } from './sources/coordinator.js';
 import { randomUUID } from 'node:crypto';
 import { ManagedSecrets } from './managed-secrets.js';
@@ -326,11 +327,9 @@ export async function boot(
             (slot) => slots.get(slot),
             injected.slackFetch,
           ),
-          (event) =>
-            app?.log.debug(
-              { stage: 'slack-history', ...event },
-              'Slack history',
-            ),
+          (event) => {
+            if (app) logSlackHistory(app.log, event);
+          },
           rebuildFixture?.trace,
         );
         const outcome = await Promise.race([

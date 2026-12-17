@@ -1,3 +1,4 @@
+import { ApiError } from '@accomplice/sdk';
 import Sqlite from 'better-sqlite3';
 import {
   slackTime,
@@ -6,6 +7,7 @@ import {
 } from '@accomplice/source-slack';
 import { expect, onTestFailed, test, vi } from 'vitest';
 import type { StreamEvent, ViewSnapshot } from '@accomplice/contract';
+import { waitFor } from '../wait-for.test-support.js';
 import { decodeMarker } from '../live/marker.js';
 import {
   gapLogLines,
@@ -15,6 +17,7 @@ import {
 import {
   query,
   liveTestTimeoutMs,
+  settle,
   until,
   acked,
   eventFrame,
@@ -547,20 +550,23 @@ test(
     const sdk = c.sdk!;
     const viewId = 'local-all';
     const path = '/v1/views/local-all/snapshot';
-    // History can finish before All is published. Probe readiness before the
-    // SDK takes the single snapshot whose continuity this test checks.
-    await until('All to be ready after history import', async () => {
-      const response = await c.request(path);
-      if (response.status === 409) {
-        expect(response.body).toMatchObject({
-          error: { code: 'view_catching_up' },
-        });
-        return false;
+    // Publication can move again between a readiness probe and the SDK read.
+    // Count only the explicit startup conflicts before the first snapshot.
+    let conflicts = 0;
+    const snapshot = await waitFor(async (signal) => {
+      try {
+        return await sdk.getViewSnapshot({ params: { viewId }, signal });
+      } catch (error) {
+        if (!(
+          error instanceof ApiError &&
+          error.status === 409 &&
+          error.code === 'view_catching_up'
+        ))
+          throw error;
+        conflicts++;
+        return undefined;
       }
-      expect(response.status).toBe(200);
-      return true;
-    });
-    const snapshot = await sdk.getViewSnapshot({ params: { viewId } });
+    }, settle('the initial All snapshot after history import'));
     expect(snapshot.items).toHaveLength(2);
     const privateId = gapMessage(f.filename, 'G1', privateStamp)!.id;
     const address = await c.database.conversationFixture({
@@ -818,9 +824,9 @@ test(
       expect(frames.some(({ type }) => type === 'snapshot-required')).toBe(
         false,
       );
-      expect(c.viewRequests.filter((request) => request === path)).toEqual([
-        path,
-      ]);
+      expect(c.viewRequests.filter((request) => request === path)).toHaveLength(
+        conflicts + 1,
+      );
       expect(states).toEqual(['connecting', 'reconciling', 'live']);
 
       const fresh = {

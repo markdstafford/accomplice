@@ -1067,8 +1067,11 @@ job and foreground replay reconcile generated work from that suffix. The separat
   (`execFile` and the SDK spawn callback). Only the SDK accepts the exact case-folded
   `claude team` label in addition to bare `team` or a nullish label. `claude-runtime.ts` serializes
   final handoff against configuration commits. The worker's private submit reply can carry a
-  four-field rejection record; `claude-diagnostics.ts` owns its allowlist, parent validation and
-  private file projection. `ClaudeHandoff` schedules the append outside admission and settlement;
+  four-field rejection record, plus a fixed list of init checks only for `invalid-init`.
+  `claude-inspect.ts` maps paths from the original init parse and sends the original completion
+  even if diagnostic projection fails. `claude-diagnostics.ts` owns the allowlist, exact-shape
+  validation shared by worker and parent, and private file projection. `ClaudeHandoff`
+  schedules the append outside admission and settlement;
   `boot.ts` supplies the same live `service.log` descriptor getter for either runtime selection.
   `ai-subscription.ts` owns receipt-backed policy,
   route grants and cross-route holds. `ai-jobs.ts` links the private Team window budget to the

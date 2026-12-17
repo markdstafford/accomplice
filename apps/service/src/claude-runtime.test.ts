@@ -26,6 +26,7 @@ import {
 } from './claude-runtime.js';
 import {
   claudeDiagnosticAppender,
+  validateClaudeRejection,
   type AppendClaudeRejection,
 } from './claude-diagnostics.js';
 import { openPrivateLog } from './settings.js';
@@ -259,6 +260,16 @@ const diagnostic = {
   handoffObserved: true,
   observedStreamStarts: 1,
 } as const;
+const oldInitDiagnostic = {
+  reasonCode: 'invalid-init',
+  stage: 'init',
+  handoffObserved: true,
+  observedStreamStarts: 0,
+} as const;
+const initDiagnostic = {
+  ...oldInitDiagnostic,
+  initCheckCodes: ['model'],
+} as const;
 const rejection = {
   kind: 'identity-or-billing',
   handedOff: true,
@@ -273,7 +284,7 @@ const outcome = {
 };
 const nextImmediate = () => new Promise<void>((done) => setImmediate(done));
 
-test.each([
+test.each<[string, unknown]>([
   ['absent', undefined],
   ['array', [diagnostic]],
   ['null', null],
@@ -304,6 +315,34 @@ test.each([
     { ...diagnostic, observedStreamStarts: Number.MAX_SAFE_INTEGER + 1 },
   ],
   ['non-finite count', { ...diagnostic, observedStreamStarts: Infinity }],
+  ['old init record', oldInitDiagnostic],
+  ['missing init detail', { ...initDiagnostic, initCheckCodes: undefined }],
+  ['extra init key', { ...initDiagnostic, arbitraryProviderField: true }],
+  ['wrong init stage', { ...initDiagnostic, stage: 'session' }],
+  ['non-init reason with detail', { ...diagnostic, initCheckCodes: ['model'] }],
+  ...(
+    [
+      ['string', 'model'],
+      ['array-like object', { 0: 'model', length: 1 }],
+      ['empty', []],
+      ['oversized', Array.from({ length: 11 }, () => 'model')],
+      ['unknown code', ['invented-diagnostic-code-secret']],
+      ['non-string code', [1]],
+      ['object code', [{ code: 'model' }]],
+      ['hole', Object.assign(new Array(2), { 0: 'model' })],
+      [
+        'hole with extra property',
+        Object.assign(new Array(2), { 0: 'model', extra: true }),
+      ],
+      ['extra list property', Object.assign(['model'], { extra: true })],
+      ['extra list symbol', Object.assign(['model'], { [Symbol()]: true })],
+      ['duplicate code', ['model', 'model']],
+      ['wrong order', ['tools', 'model']],
+    ] satisfies [string, unknown][]
+  ).map(([label, list]): [string, unknown] => [
+    label,
+    { ...initDiagnostic, initCheckCodes: list },
+  ]),
   [
     'throwing metadata',
     {
@@ -322,6 +361,30 @@ test.each([
   expect(await f.call({}, { append })).toEqual(outcome);
   await nextImmediate();
   expect(append).not.toHaveBeenCalled();
+});
+
+test('init detail is bounded before any elements are read', () => {
+  const list = new Array(11);
+  const read = vi.fn(() => 'model');
+  Object.defineProperty(list, 0, { get: read });
+  expect(
+    validateClaudeRejection({ ...initDiagnostic, initCheckCodes: list }, true),
+  ).toBeUndefined();
+  expect(read).not.toHaveBeenCalled();
+});
+
+test('the parent copies a canonical init list before scheduling the append', async () => {
+  const list = ['session-id', 'model', 'duplicate-init'] as const;
+  const metadata = { ...initDiagnostic, initCheckCodes: list };
+  const append = vi.fn();
+  const f = fixture('conversation-summary', 'summary', {
+    ...rejection,
+    diagnostic: metadata,
+  });
+  expect(await f.call({}, { append })).toEqual(outcome);
+  await nextImmediate();
+  expect(append).toHaveBeenCalledExactlyOnceWith(metadata);
+  expect(append.mock.calls[0]?.[0].initCheckCodes).not.toBe(list);
 });
 
 test('an unknown marker requires explicit null, and null survives serialization', async () => {
@@ -402,7 +465,7 @@ test('the queued append looks up the live descriptor instead of retaining it', a
   }
 });
 
-test('serialization projects the four diagnostic fields again', async () => {
+test('serialization projects fixed fields and copies a checked init list', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'claude-log-'));
   const path = join(directory, 'service.log');
   const fd = openPrivateLog(path);
@@ -411,14 +474,28 @@ test('serialization projects the four diagnostic fields again', async () => {
       ...diagnostic,
       arbitraryProviderField: 'invented-sink-secret',
     };
-    await claudeDiagnosticAppender(() => fd)(record);
+    const append = claudeDiagnosticAppender(() => fd);
+    const initCheckCodes = ['model'] as const;
+    Object.setPrototypeOf(initCheckCodes, {
+      toJSON: () => ['invented-array-json-secret'],
+    });
+    await append(record);
+    await append({ ...initDiagnostic, initCheckCodes });
+    await append({ ...initDiagnostic, initCheckCodes: ['model', 'model'] });
     const log = await readFile(path, 'utf8');
-    expect(log.includes('invented-sink-secret')).toBe(false);
+    expect(/invented-[\w-]+-secret|arbitraryProviderField/.test(log)).toBe(
+      false,
+    );
     expect(log).toBe(
-      JSON.stringify({
-        event: 'claude-team-runtime-rejection',
-        ...diagnostic,
-      }) + '\n',
+      [diagnostic, initDiagnostic]
+        .map(
+          (fields) =>
+            JSON.stringify({
+              event: 'claude-team-runtime-rejection',
+              ...fields,
+            }) + '\n',
+        )
+        .join(''),
     );
   } finally {
     closeSync(fd);
@@ -453,7 +530,17 @@ test('an injected reply arriving after permit expiry cannot emit a diagnostic', 
   }
 });
 
-test.each(['rejected', 'quota', 'lost'] as const)(
+test.each([
+  'rejected',
+  'init-valid',
+  'init-absent',
+  'init-malformed',
+  'init-throw-access',
+  'init-throw-projection',
+  'forged-init',
+  'quota',
+  'lost',
+] as const)(
   'the private worker handles a %s submit over the real IPC transport',
   async (mode) => {
     const directory = await mkdtemp(join(tmpdir(), 'claude-ipc-'));
@@ -501,27 +588,40 @@ test.each(['rejected', 'quota', 'lost'] as const)(
       ]);
       await nextImmediate();
       expect(stdout === '' && stderr === '').toBe(true);
-      expect(!JSON.stringify(replies).includes('invented-ipc-secret')).toBe(
-        true,
-      );
-      if (mode === 'rejected') {
-        expect(replies.at(-1)).toEqual(rejection);
+      const log = await readFile(path, 'utf8');
+      expect(
+        /invented-ipc[\w-]*-secret|arbitraryProviderField/.test(
+          JSON.stringify(replies) + log + stdout + stderr,
+        ),
+      ).toBe(false);
+      if (mode === 'rejected' || mode === 'init-valid') {
+        const record = mode === 'rejected' ? diagnostic : initDiagnostic;
+        expect(replies.at(-1)).toEqual({ ...rejection, diagnostic: record });
         expect(result).toEqual(outcome);
-        expect(append).toHaveBeenCalledExactlyOnceWith(diagnostic);
-        expect(await readFile(path, 'utf8')).toBe(
+        expect(append).toHaveBeenCalledExactlyOnceWith(record);
+        expect(log).toBe(
           JSON.stringify({
             event: 'claude-team-runtime-rejection',
-            ...diagnostic,
+            ...record,
           }) + '\n',
         );
       } else {
-        expect(result).toEqual({
-          ...outcome,
-          subscriptionFailure: mode === 'lost' ? 'ambiguous' : 'quota',
-          teamHandoff: mode === 'lost' ? 'indeterminate' : 'confirmed',
-        });
+        if (mode === 'lost' || mode === 'quota')
+          expect(result).toEqual({
+            ...outcome,
+            subscriptionFailure: mode === 'lost' ? 'ambiguous' : 'quota',
+            teamHandoff: mode === 'lost' ? 'indeterminate' : 'confirmed',
+          });
+        else {
+          expect(replies.at(-1)).toEqual({
+            kind: rejection.kind,
+            handedOff: true,
+            ...(mode === 'forged-init' && { diagnostic: oldInitDiagnostic }),
+          });
+          expect(result).toEqual(outcome);
+        }
         expect(append).not.toHaveBeenCalled();
-        expect(await readFile(path, 'utf8')).toBe('');
+        expect(log).toBe('');
       }
     } finally {
       vi.mocked(fork).mockReset();

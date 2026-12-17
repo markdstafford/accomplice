@@ -2441,7 +2441,11 @@ const rejectionSettlement = {
 
 test.each([
   ['session-changed', ['session-changed', 'session', true, 1]],
-  ['invalid-init', ['invalid-init', 'init', false, 0]],
+  ['invalid-init', ['invalid-init', 'init', false, 0, ['model']]],
+  ['invalid-init-post', ['invalid-init', 'init', true, 0, ['model']]],
+  ['invalid-init-post-absent', null],
+  ['invalid-init-post-invalid', null],
+  ['invalid-init-post-sink-failure', null],
   ['invalid-stream-model', ['invalid-stream-model', 'stream', true, 1]],
   ['invalid-stream-model-later', ['invalid-stream-model', 'stream', true, 2]],
   ['invalid-content-block', ['invalid-content-block', 'stream', true, 0]],
@@ -2501,7 +2505,7 @@ test.each([
         const state = await server.state({ advance: 5000 });
         expect(summarySettlements()).toEqual([expected]);
         expect(state.diagnosticAttempts).toBe(
-          Number(entry !== null || mode === 'assistant-error-sink-failure'),
+          Number(entry !== null || mode.endsWith('-sink-failure')),
         );
         expect(teamSummaryAttempts()).toMatchObject([
           { state: 'blocked', outcome: 'blocked' },
@@ -2536,7 +2540,13 @@ test.each([
     const log = readFileSync(join(directory, 'service.log'), 'utf8');
     expect(diagnosticSentinel.test(log)).toBe(false);
     if (entry) {
-      const [reasonCode, stage, handoffObserved, observedStreamStarts] = entry;
+      const [
+        reasonCode,
+        stage,
+        handoffObserved,
+        observedStreamStarts,
+        initCheckCodes,
+      ] = entry;
       expect(log).toBe(
         JSON.stringify({
           event: 'claude-team-runtime-rejection',
@@ -2544,6 +2554,7 @@ test.each([
           stage,
           handoffObserved,
           observedStreamStarts,
+          ...(initCheckCodes && { initCheckCodes }),
         }) + '\n',
       );
     } else expect(log).toBe('');
@@ -2551,71 +2562,91 @@ test.each([
   30_000,
 );
 
-test('a rejected summary cannot replace a previously permitted one', async () => {
-  seedTeamSource();
-  const server = await launch(undefined, false, false, undefined, 'installed');
-  const { attest, scope } = await configureTeam(server, 'included');
-  const {
-    address,
-    messages: [original],
-  } = await postTeamMessage(server);
-  await server.client.updateAiSubscription({
-    body: { ...scope, action: 'enable', expectedVersion: attest.version },
-  });
-  await vi.waitFor(
-    async () => {
-      await server.state({ advance: 5000 });
-      expect(await server.conversationRead(address)).toMatchObject({
-        row: {
-          properties: {
-            summary: { state: 'set', value: 'Synthetic Team summary.' },
+test.each([
+  'invalid-init-post',
+  'invalid-init-post-absent',
+  'invalid-init-post-invalid',
+  'invalid-init-post-sink-failure',
+  'invalid-terminal-model-usage',
+] as const)(
+  'a %s summary cannot replace a previously permitted one',
+  async (mode) => {
+    seedTeamSource();
+    const server = await launch(
+      undefined,
+      false,
+      false,
+      undefined,
+      'installed',
+    );
+    const { attest, scope } = await configureTeam(server, 'included');
+    await server.state({ mode: 'valid-none-init' });
+    const {
+      address,
+      messages: [original],
+    } = await postTeamMessage(server);
+    await server.client.updateAiSubscription({
+      body: { ...scope, action: 'enable', expectedVersion: attest.version },
+    });
+    await vi.waitFor(
+      async () => {
+        await server.state({ advance: 5000 });
+        expect(await server.conversationRead(address)).toMatchObject({
+          row: {
+            properties: {
+              summary: { state: 'set', value: 'Synthetic Team summary.' },
+            },
+          },
+        });
+      },
+      { timeout: 6000 },
+    );
+    expect(readFileSync(join(directory, 'service.log'), 'utf8') === '').toBe(
+      true,
+    );
+    await server.state({ mode });
+    await server.conversation({
+      kind: 'grouping-inputs',
+      messages: [
+        {
+          ...original!,
+          sourceVersion: {
+            kind: 'edited',
+            edited: ((Date.now() - 1000) / 1000).toFixed(6),
+            observation: 2,
+          },
+          markup: {
+            ...original!.markup,
+            text: 'Material change: invented-prompt-secret.',
           },
         },
-      });
-    },
-    { timeout: 6000 },
-  );
-  await server.state({ mode: 'invalid-terminal-model-usage' });
-  await server.conversation({
-    kind: 'grouping-inputs',
-    messages: [
-      {
-        ...original!,
-        sourceVersion: {
-          kind: 'edited',
-          edited: ((Date.now() - 1000) / 1000).toFixed(6),
-          observation: 2,
-        },
-        markup: {
-          ...original!.markup,
-          text: 'Material change: invented-prompt-secret.',
-        },
+      ],
+    });
+    await vi.waitFor(
+      async () => {
+        await server.state({ advance: 5000 });
+        expect(summarySettlements()).toContainEqual(rejectionSettlement);
       },
-    ],
-  });
-  await vi.waitFor(
-    async () => {
-      await server.state({ advance: 5000 });
-      expect(summarySettlements()).toContainEqual(rejectionSettlement);
-    },
-    { timeout: 6000 },
-  );
-  const publication = await server.conversationRead(address);
-  expect(JSON.stringify(publication).includes('invented-output-secret')).toBe(
-    false,
-  );
-  // The existing guards may mark the old permitted output stale, but a rejected reply
-  // cannot replace it with a new value.
-  expect(publication).toMatchObject({
-    row: { properties: { summary: { value: 'Synthetic Team summary.' } } },
-  });
-  expect(await server.state({ advance: 60 * 60_000 })).toMatchObject({
-    calls: [],
-    teamCalls: [
-      { recipe: 'summary', limit: 4096 },
-      { recipe: 'summary', limit: 4096 },
-    ],
-    diagnosticSafe: true,
-  });
-  await server.stop();
-}, 30_000);
+      { timeout: 6000 },
+    );
+    const publication = await server.conversationRead(address);
+    expect(JSON.stringify(publication).includes('invented-output-secret')).toBe(
+      false,
+    );
+    // The existing guards may mark the old permitted output stale, but a rejected reply
+    // cannot replace it with a new value.
+    expect(publication).toMatchObject({
+      row: { properties: { summary: { value: 'Synthetic Team summary.' } } },
+    });
+    expect(await server.state({ advance: 60 * 60_000 })).toMatchObject({
+      calls: [],
+      teamCalls: [
+        { recipe: 'summary', limit: 4096 },
+        { recipe: 'summary', limit: 4096 },
+      ],
+      diagnosticSafe: true,
+    });
+    await server.stop();
+  },
+  30_000,
+);

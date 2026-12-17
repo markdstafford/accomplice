@@ -20,9 +20,11 @@ import {
   type RuntimeCheck,
 } from '@accomplice/ai';
 import {
+  claudeInitCheckCodes,
   claudeRejection,
   incrementObservedStreamStarts,
-  projectClaudeRejection,
+  validateClaudeRejection,
+  type ClaudeInitCheckCode,
 } from './claude-diagnostics.js';
 import type {
   ClaudeCompletion,
@@ -226,6 +228,44 @@ function isObservedStart(frame: unknown): boolean {
   }
 }
 
+const initCheckByField = new Map<string, ClaudeInitCheckCode>([
+  ['session_id', 'session-id'],
+  ['claude_code_version', 'claude-code-version'],
+  ['model', 'model'],
+  ['apiKeySource', 'api-key-source'],
+  ['tools', 'tools'],
+  ['mcp_servers', 'mcp-servers'],
+  ['plugins', 'plugins'],
+  ['skills', 'skills'],
+]);
+
+/** Map paths from the original parse only. Read the issues inside the diagnostic guard. */
+export function initRejectionCodes(
+  duplicate: boolean,
+  readIssues?: () => readonly { path: readonly PropertyKey[] }[],
+): ClaudeInitCheckCode[] {
+  const codes = new Set<ClaudeInitCheckCode>();
+  if (duplicate) codes.add('duplicate-init');
+  if (readIssues) {
+    try {
+      const issues = readIssues();
+      if (issues.length === 0) codes.add('unknown-init-check');
+      for (const issue of issues) {
+        const path = issue.path;
+        const field = path.length === 1 ? path[0] : undefined;
+        const code =
+          typeof field === 'string' ? initCheckByField.get(field) : undefined;
+        codes.add(code ?? 'unknown-init-check');
+      }
+    } catch {
+      return duplicate
+        ? ['duplicate-init', 'unknown-init-check']
+        : ['unknown-init-check'];
+    }
+  }
+  return claudeInitCheckCodes.filter((code) => codes.has(code));
+}
+
 async function terminal(
   session: Session,
   signal: AbortSignal,
@@ -271,7 +311,28 @@ async function terminal(
             skills: z.array(z.unknown()).max(0).optional(),
           })
           .safeParse(raw);
-        if (!init.success || sessionId) return reject('invalid-init');
+        if (!init.success || sessionId) {
+          const handedOff = handed();
+          const rejection: Extract<
+            ClaudeCompletion,
+            { kind: 'identity-or-billing' }
+          > = { kind: 'identity-or-billing', handedOff };
+          try {
+            rejection.diagnostic = {
+              reasonCode: 'invalid-init',
+              stage: 'init',
+              handoffObserved: handedOff,
+              observedStreamStarts,
+              initCheckCodes: initRejectionCodes(
+                Boolean(sessionId),
+                init.success ? undefined : () => init.error.issues,
+              ),
+            };
+          } catch {
+            // Failure to build even the fallback doesn't change the rejection.
+          }
+          return rejection;
+        }
         sessionId = init.data.session_id;
       }
       if (m.type === 'stream_event') {
@@ -669,17 +730,25 @@ export function serveClaudeWorker(
           stop.signal,
           message.expiresAt ?? Infinity,
         );
-        process.send?.(
-          result.kind === 'identity-or-billing'
-            ? {
-                kind: result.kind,
-                handedOff: result.handedOff,
-                ...(result.diagnostic && {
-                  diagnostic: projectClaudeRejection(result.diagnostic),
-                }),
-              }
-            : result,
-        );
+        let reply = result;
+        if (result.kind === 'identity-or-billing') {
+          const { kind, handedOff } = result;
+          const rejection: Extract<
+            ClaudeCompletion,
+            { kind: 'identity-or-billing' }
+          > = { kind, ...(handedOff !== undefined && { handedOff }) };
+          try {
+            const diagnostic = validateClaudeRejection(
+              result.diagnostic,
+              handedOff,
+            );
+            if (diagnostic) rejection.diagnostic = diagnostic;
+          } catch {
+            // Deliver the original completion without the diagnostic.
+          }
+          reply = rejection;
+        }
+        process.send?.(reply);
       }
     })().catch(() => process.disconnect?.());
   });

@@ -1,0 +1,14 @@
+{
+  "name": "@accomplice/markdown",
+  "projectType": "library",
+  "sourceRoot": "packages/markdown/src",
+  "tags": ["scope:contract"],
+  "targets": {
+    "build": {},
+    "lint": {},
+    "typecheck": {},
+    "test": {
+      "dependsOn": ["build"]
+    }
+  }
+}

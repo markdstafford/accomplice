@@ -6,6 +6,7 @@ import {
   slackModelOpen,
   sourceMessages,
   sourcePlaces,
+  knownPlaceTypeWhere,
   sourceReferences,
 } from '@accomplice/sources';
 import {
@@ -198,6 +199,7 @@ export function readSide(
           and(
             eq(sourcePlaces.sourceId, m.sourceId),
             eq(sourcePlaces.identifier, m.placeId),
+            knownPlaceTypeWhere(),
           ),
         )
         .get();

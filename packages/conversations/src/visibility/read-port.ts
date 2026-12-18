@@ -15,6 +15,7 @@ import {
   slackHistoryRuns,
   sourceMessages,
   sourcePlaces,
+  knownPlaceTypeWhere,
   sourcePlaceAccess,
 } from '@accomplice/sources';
 import { PropertyAccessError, type Properties } from '@accomplice/properties';
@@ -451,7 +452,7 @@ export function currentConversationPlace(
   identifier: string,
   key: 'native' | 'opaque' = 'native',
 ) {
-  return db
+  const row = db
     .select({
       id: sourcePlaces.id,
       kind: sourcePlaces.type,
@@ -476,9 +477,11 @@ export function currentConversationPlace(
           identifier,
         ),
         eq(sourcePlaces.removed, false),
+        knownPlaceTypeWhere(),
       ),
     )
     .get();
+  return row && row.kind !== 'unknown' ? { ...row, kind: row.kind } : undefined;
 }
 
 /** Stable accepted order, independent of wall-clock time and of model admission. */

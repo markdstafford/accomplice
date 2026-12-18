@@ -10,7 +10,10 @@ import {
 import type { z } from 'zod';
 import { sources } from '../schema/sources.js';
 import type {
+  accountKind,
   activityInput,
+  SourceObservation,
+  DisplaySeed,
   identity,
   mention,
   placeType,
@@ -41,7 +44,23 @@ export const sourceAccounts = sqliteTable(
     ...base<SourceVersion>(),
     name: text(),
     handle: text(),
-    kind: text().$type<'person' | 'bot' | 'app'>().notNull(),
+    kind: text().$type<z.infer<typeof accountKind>>().notNull(),
+    ordered: integer({ mode: 'boolean' }).notNull().default(true),
+    photo: text(),
+    nameSeed: text('name_seed', { mode: 'json' }).$type<DisplaySeed>(),
+    photoSeed: text('photo_seed', { mode: 'json' }).$type<DisplaySeed>(),
+    kindObservation: text('kind_observation', {
+      mode: 'json',
+    }).$type<SourceObservation>(),
+    nameObservation: text('name_observation', {
+      mode: 'json',
+    }).$type<SourceObservation>(),
+    photoObservation: text('photo_observation', {
+      mode: 'json',
+    }).$type<SourceObservation>(),
+    destinationObservation: text('destination_observation', {
+      mode: 'json',
+    }).$type<SourceObservation>(),
     deactivated: integer({ mode: 'boolean' }),
     homeWorkspace: text('home_workspace'),
   },
@@ -51,7 +70,14 @@ export const sourcePlaces = sqliteTable(
   'source_places',
   {
     ...base<SourceVersion>(),
-    type: text().$type<z.infer<typeof placeType>>().notNull(),
+    type: text().$type<z.infer<typeof placeType> | 'unknown'>().notNull(),
+    ordered: integer({ mode: 'boolean' }).notNull().default(true),
+    referenceOnly: integer('reference_only', { mode: 'boolean' })
+      .notNull()
+      .default(false),
+    destinationObservation: text('destination_observation', {
+      mode: 'json',
+    }).$type<SourceObservation>(),
     dmPeer: text('dm_peer'),
     archived: integer({ mode: 'boolean' }).notNull().default(false),
     removed: integer({ mode: 'boolean' }).notNull().default(false),

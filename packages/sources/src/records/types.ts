@@ -1,3 +1,4 @@
+import { classifyDestination } from '@accomplice/markdown';
 import { z } from 'zod';
 
 export const nativeId = z
@@ -61,7 +62,41 @@ export const placeType = z.enum([
   'dm',
   'group-dm',
 ]);
+export const identityOnlyInput = identity.extend({
+  identityOnly: z.literal(true),
+});
+export const accountKind = z.enum(['person', 'bot', 'app', 'unknown']);
+export const observationClass = z.enum([
+  'directory',
+  'account-event',
+  'bot-directory',
+  'profile',
+  'place-discovery',
+  'place-event',
+  'connector',
+]);
+export const sourceObservation = z.strictObject({
+  sourceId: nativeId,
+  observation: observationClass,
+  sourceVersion,
+});
+export type SourceObservation = z.infer<typeof sourceObservation>;
+const displaySeed = z.strictObject({
+  value: z.string().nullable(),
+  observation: sourceObservation,
+});
+export type DisplaySeed = z.infer<typeof displaySeed>;
+const destination = link.refine(
+  (value) => classifyDestination(value, 'link').kind === 'external',
+);
+export const profilePhoto = z
+  .string()
+  .max(8192)
+  .refine((value) => classifyDestination(value, 'image').kind === 'external');
 export const accountInput = base.extend({
+  link: destination.nullable().optional(),
+  observation: observationClass.optional(),
+  photo: profilePhoto.nullable().optional(),
   name: label.nullable().optional(),
   handle: label.nullable().optional(),
   kind: z.enum(['person', 'bot', 'app']).optional(),
@@ -69,12 +104,23 @@ export const accountInput = base.extend({
   homeWorkspace: nativeId.nullable().optional(),
 });
 export const placeInput = base.extend({
+  link: destination.nullable().optional(),
+  observation: observationClass.optional(),
   type: placeType,
   dmPeer: nativeId.nullable().optional(),
   archived: z.boolean().optional(),
   removed: z.boolean().optional(),
   name: label.nullable().optional(),
 });
+export const removedPlaceInput = placeInput.omit({ type: true }).extend({
+  removed: z.literal(true),
+});
+export const accountWriteInput = z.union([identityOnlyInput, accountInput]);
+export const placeWriteInput = z.union([
+  identityOnlyInput,
+  placeInput,
+  removedPlaceInput,
+]);
 export const placeAccessInput = z.strictObject({
   place: identity,
   viewer: nativeId,
@@ -172,15 +218,27 @@ export const workItemInput = base.extend({
   requestedActors: z.array(identity).max(2000),
 });
 const stored = z.strictObject({ id: z.uuid(), materialVersion: sequence });
-export const accountRecord = accountInput.extend({
-  kind: z.enum(['person', 'bot', 'app']),
+export const accountRecord = accountInput.omit({ observation: true }).extend({
+  kind: accountKind,
+  ordered: z.boolean(),
+  photo: profilePhoto.nullable(),
+  kindObservation: sourceObservation.nullable(),
+  nameSeed: displaySeed.nullable(),
+  photoSeed: displaySeed.nullable(),
+  nameObservation: sourceObservation.nullable(),
+  photoObservation: sourceObservation.nullable(),
+  destinationObservation: sourceObservation.nullable(),
   name: label.nullable(),
   handle: label.nullable(),
   homeWorkspace: nativeId.nullable(),
   deactivated: z.boolean().nullable(),
   ...stored.shape,
 });
-export const placeRecord = placeInput.extend({
+export const placeRecord = placeInput.omit({ observation: true }).extend({
+  type: z.enum([...placeType.options, 'unknown']),
+  ordered: z.boolean(),
+  referenceOnly: z.boolean(),
+  destinationObservation: sourceObservation.nullable(),
   name: label.nullable(),
   ...stored.shape,
 });

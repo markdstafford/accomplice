@@ -17,6 +17,7 @@ import {
   sourceEvidence,
   sourceMessages,
   sourcePlaces,
+  knownPlaceTypeWhere,
   sourceReactionOrder,
   sourceWorkItems,
   type RecordIdentity,
@@ -84,6 +85,7 @@ export function placeSupport(
       and(
         eq(sourcePlaces.sourceId, place.sourceId),
         eq(sourcePlaces.identifier, place.identifier),
+        knownPlaceTypeWhere(),
       ),
     )
     .get();

@@ -55011,7 +55011,8 @@
                   "enum": [
                     "person",
                     "bot",
-                    "agent"
+                    "agent",
+                    "unknown"
                   ]
                 },
                 "self": {
@@ -56097,7 +56098,8 @@
             "enum": [
               "person",
               "bot",
-              "agent"
+              "agent",
+              "unknown"
             ]
           },
           "self": {

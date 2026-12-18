@@ -32,6 +32,7 @@ import {
   slackReconciliationCursors as cursors,
   sourcePlaceAccess,
   sourcePlaces,
+  knownPlaceTypeWhere,
   type SourceRecord,
 } from '@accomplice/sources';
 import {
@@ -41,6 +42,7 @@ import {
 import { getLive, placeOrder } from '../live/state.js';
 import type { SlackIntake } from '../live/intake.js';
 import { mapMessage, slackTime } from '../map/index.js';
+import { anchorMappedObservation } from '../map/identities.js';
 import {
   memberTypes,
   positiveSlackRead,
@@ -231,6 +233,43 @@ export function subtractSlackPeriods(
   }
   if (from < period.to) result.push({ from, to: period.to });
   return result;
+}
+
+/** Existing enrollment query; visibility and type are independent fences. */
+export function eligibleReconciliationPlaces(
+  db: ReadDatabase,
+  id: string,
+  viewer: string,
+  after: string,
+  limit: number,
+) {
+  return db
+    .select({
+      place: sourcePlaceAccess.place,
+      epoch: sourcePlaceAccess.epoch,
+      type: sourcePlaces.type,
+    })
+    .from(sourcePlaceAccess)
+    .innerJoin(
+      sourcePlaces,
+      and(
+        eq(sourcePlaces.sourceId, sourcePlaceAccess.sourceId),
+        eq(sourcePlaces.identifier, sourcePlaceAccess.place),
+      ),
+    )
+    .where(
+      and(
+        eq(sourcePlaceAccess.sourceId, id),
+        eq(sourcePlaceAccess.viewer, viewer),
+        eq(sourcePlaceAccess.visible, true),
+        eq(sourcePlaces.removed, false),
+        knownPlaceTypeWhere(),
+        gt(sourcePlaceAccess.place, after),
+      ),
+    )
+    .orderBy(sourcePlaceAccess.place)
+    .limit(limit)
+    .all();
 }
 
 export class SlackReconciliation {
@@ -579,41 +618,6 @@ export class SlackReconciliation {
     );
   }
 
-  #eligible(
-    db: ReadDatabase,
-    id: string,
-    viewer: string,
-    after: string,
-    limit: number,
-  ) {
-    return db
-      .select({
-        place: sourcePlaceAccess.place,
-        epoch: sourcePlaceAccess.epoch,
-        type: sourcePlaces.type,
-      })
-      .from(sourcePlaceAccess)
-      .innerJoin(
-        sourcePlaces,
-        and(
-          eq(sourcePlaces.sourceId, sourcePlaceAccess.sourceId),
-          eq(sourcePlaces.identifier, sourcePlaceAccess.place),
-        ),
-      )
-      .where(
-        and(
-          eq(sourcePlaceAccess.sourceId, id),
-          eq(sourcePlaceAccess.viewer, viewer),
-          eq(sourcePlaceAccess.visible, true),
-          eq(sourcePlaces.removed, false),
-          gt(sourcePlaceAccess.place, after),
-        ),
-      )
-      .orderBy(sourcePlaceAccess.place)
-      .limit(limit)
-      .all();
-  }
-
   #seed(
     tx: DatabaseTransaction,
     s: State,
@@ -627,7 +631,13 @@ export class SlackReconciliation {
     const limit = recent
       ? batch - memberTypes.length
       : Math.floor((batch - memberTypes.length) / 4);
-    const rows = this.#eligible(tx.db, id, viewer, s[after]!, limit);
+    const rows = eligibleReconciliationPlaces(
+      tx.db,
+      id,
+      viewer,
+      s[after]!,
+      limit,
+    );
     const important = recent
       ? new Set(this.importantPlaces(tx.db, viewer))
       : undefined;
@@ -1345,6 +1355,7 @@ export class SlackReconciliation {
               and(
                 eq(sourcePlaces.sourceId, id),
                 eq(sourcePlaces.identifier, u.place),
+                knownPlaceTypeWhere(),
               ),
             )
             .get();
@@ -1491,6 +1502,13 @@ export class SlackReconciliation {
             { sourceId: id, identity, sequence },
             unit.place,
             raw,
+          );
+          anchorMappedObservation(
+            this.records,
+            tx,
+            mapped,
+            at,
+            identity.slackUserId,
           );
           if (
             mapped.kind === 'message' &&

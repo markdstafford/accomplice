@@ -2,6 +2,7 @@ import { blocked, Jobs, type JobEvent } from '@accomplice/jobs';
 import { Properties, readMaterialEvidence } from '@accomplice/properties';
 import {
   CommonRecords,
+  ensureSourceIdentity,
   registerSourceChanges,
   initialHealth,
   writeSlackConnection,
@@ -306,6 +307,32 @@ function canonical(f: ReturnType<typeof fixture>) {
     };
   });
 }
+
+test('a reference-only place with access stays provisional until typed promotion', () => {
+  const f = fixture();
+  const native = identity('CREFERENCE');
+  const id = f.db.transaction((tx) =>
+    ensureSourceIdentity(f.records, tx, 'place', native, now(), viewer),
+  );
+  f.access(native.identifier, true, 1);
+  f.write(message(native.identifier, '100.000000'));
+  f.write(message(native.identifier, '101.000000'));
+  expect(canonical(f).units).toEqual([
+    'provisional::CREFERENCE/100.000000',
+    'provisional::CREFERENCE/101.000000',
+  ]);
+  const place = () =>
+    f.db.read((db) => {
+      const current = currentConversationBinding(db)!;
+      return currentConversationPlace(db, current, native.identifier);
+    });
+  expect(place()).toBeUndefined();
+  f.channel(native.identifier);
+  expect(place()).toMatchObject({ id, kind: 'channel' });
+  expect(canonical(f).units).toEqual([
+    'run::CREFERENCE/100.000000:CREFERENCE/101.000000',
+  ]);
+});
 
 test('exact gaps, provisional classification, thread extraction, DMs and duplicate shuffled delivery converge through the writer', () => {
   const input = [
@@ -1555,6 +1582,7 @@ test('vector publication resumes the 72-hour, 0.65 similarity obligation without
       tx,
       {
         ...identity('person'),
+        kind: 'person',
         link: null,
         sourceVersion: version(1),
       },
@@ -1693,7 +1721,12 @@ test('units waiting for vectors neither walk their 72-hour neighborhood nor queu
   f.db.transaction((tx) =>
     f.records.account(
       tx,
-      { ...identity('person'), link: null, sourceVersion: version(1) },
+      {
+        ...identity('person'),
+        kind: 'person',
+        link: null,
+        sourceVersion: version(1),
+      },
       Date.now(),
     ),
   );
@@ -2151,7 +2184,7 @@ test('a cut fences a dispatched result, a vector publication, and a third-unit b
   f.db.transaction((tx) =>
     f.records.account(
       tx,
-      { ...author, link: null, sourceVersion: version(1) },
+      { ...author, kind: 'person', link: null, sourceVersion: version(1) },
       Date.now(),
     ),
   );
@@ -2361,7 +2394,7 @@ test('live author and place-access changes only schedule discovery for affected 
   f.db.transaction((tx) =>
     f.records.account(
       tx,
-      { ...author, link: null, sourceVersion: version(1) },
+      { ...author, kind: 'person', link: null, sourceVersion: version(1) },
       Date.now(),
     ),
   );
@@ -2556,7 +2589,12 @@ test('recurrence does not resolve unrelated authors when a similarity pair is re
     for (const name of ['peer', 'other'])
       f.records.account(
         tx,
-        { ...identity(name), link: null, sourceVersion: version(1) },
+        {
+          ...identity(name),
+          kind: 'person',
+          link: null,
+          sourceVersion: version(1),
+        },
         Date.now(),
       );
   });

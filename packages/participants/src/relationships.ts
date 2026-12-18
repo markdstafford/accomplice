@@ -188,7 +188,8 @@ export function directoryObservations(
         },
         refs: [bindingMaterial, accountMaterial(account.id)],
       });
-    if (!self || !selection || account.kind !== 'person') continue;
+    if (self?.kind !== 'person' || !selection || account.kind !== 'person')
+      continue;
     const profile = profiles.get(account.identifier);
     if (account.id === manager?.id && ownProfile)
       directory(
@@ -207,7 +208,7 @@ export function directoryObservations(
         profile.at,
       );
     if (
-      manager &&
+      manager?.kind === 'person' &&
       ownProfile &&
       profile?.manager === manager.identifier &&
       account.id !== manager.id

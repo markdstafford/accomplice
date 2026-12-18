@@ -1,11 +1,13 @@
 import { Jobs } from '@accomplice/jobs';
 import { Properties } from '@accomplice/properties';
 import { ApplicationDatabase } from '@accomplice/store';
+import { sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { expect, test } from 'vitest';
 import { initialHealth, writeSourceHealth } from '../health.js';
 import {
   lockSourceIdentity,
+  readSlackSource,
   registerSourceChanges,
   writeSlackConnection,
 } from '../records.js';
@@ -15,6 +17,12 @@ import {
   readCurrentEvidence,
   readMessage,
 } from './writer.js';
+import {
+  ensureSourceIdentity,
+  knownPlaceType,
+  knownPlaceTypeWhere,
+} from './identities.js';
+import { sourceAccounts, sourcePlaceAccess, sourcePlaces } from './tables.js';
 import { sourceReferences } from './references.js';
 import type { messageInput } from './types.js';
 
@@ -362,4 +370,300 @@ test('rollback includes messages, materials, change log and registered jobs', ()
     'source-message.new',
   ]);
   db.close();
+});
+
+test('keeps the same native account and place IDs distinct across connections', () => {
+  const { db, records } = database();
+  try {
+    const first = db.readCommitted((read) => readSlackSource(read))!;
+    db.transaction((tx) => {
+      // The installed service has one Slack slot. Relax only that fixture
+      // restriction to exercise both common-record keys in the same database.
+      tx.db.run(sql`DROP INDEX sources_kind_unique`);
+      writeSlackConnection(
+        tx,
+        'other',
+        { ...first.identity, workspaceId: 'TOTHER' },
+        1001,
+        false,
+      );
+      for (const target of ['account', 'place'] as const) {
+        const local = (sourceId: string) =>
+          ensureSourceIdentity(
+            records,
+            tx,
+            target,
+            { sourceId, identifier: 'REPEATED' },
+            1001,
+            user,
+          );
+        expect(local('src')).not.toBe(local('other'));
+      }
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test('reuses one local ID on repeated observation and promotes it without granting place access', () => {
+  const { db, records } = database();
+  try {
+    const target = { sourceId: 'src', identifier: 'ANCHOR' };
+    const ensure = () =>
+      db.transaction((tx) => ({
+        account: ensureSourceIdentity(
+          records,
+          tx,
+          'account',
+          target,
+          1000,
+          user,
+        ),
+        place: ensureSourceIdentity(records, tx, 'place', target, 1000, user),
+      }));
+    const ids = ensure();
+    const head = db.changeLog.head();
+    expect(ensure()).toEqual(ids);
+    expect(db.changeLog.head()).toBe(head);
+    db.readCommitted((read) => {
+      expect(read.select().from(sourceAccounts).get()).toMatchObject({
+        id: ids.account,
+        kind: 'unknown',
+        ordered: false,
+        name: null,
+        kindObservation: null,
+        materialVersion: 1,
+      });
+      expect(
+        read.select().from(sourcePlaces).where(knownPlaceTypeWhere()).all(),
+      ).toHaveLength(1);
+      expect(read.select().from(sourcePlaceAccess).all()).toHaveLength(1);
+    });
+    db.transaction((tx) => {
+      records.access(
+        tx,
+        {
+          place: target,
+          viewer: user,
+          visible: true,
+          sourceVersion: snapshot(2),
+        },
+        1001,
+      );
+      expect(
+        tx.db.select().from(sourcePlaces).where(knownPlaceTypeWhere()).all(),
+      ).toHaveLength(1);
+      const account = records.account(
+        tx,
+        {
+          ...target,
+          kind: 'person',
+          name: 'First',
+          sourceVersion: snapshot(1),
+          observation: 'directory',
+        },
+        1002,
+      );
+      expect(account).toMatchObject({
+        id: ids.account,
+        kind: 'person',
+        ordered: true,
+        kindObservation: {
+          sourceId: 'src',
+          observation: 'directory',
+          sourceVersion: snapshot(1),
+        },
+      });
+      const partial = records.account(
+        tx,
+        {
+          ...target,
+          name: 'Later',
+          sourceVersion: snapshot(2),
+        },
+        1003,
+      );
+      expect(partial).toMatchObject({
+        kind: 'person',
+        name: 'Later',
+        nameSeed: { value: 'First' },
+      });
+      expect(partial.kindObservation).toEqual(account.kindObservation);
+      const typed = records.place(
+        tx,
+        {
+          ...target,
+          type: 'dm',
+          sourceVersion: snapshot(1),
+          dmPeer: 'U2',
+          link: 'https://test.slack.com/archives/ANCHOR',
+        },
+        1003,
+        user,
+      );
+      expect(typed).toMatchObject({
+        id: ids.place,
+        ordered: true,
+        referenceOnly: false,
+        dmPeer: 'U2',
+      });
+      expect(knownPlaceType(typed)).toBe('dm');
+    });
+    expect(ensure()).toEqual(ids);
+  } finally {
+    db.close();
+  }
+});
+
+test('rolls back anchors and never restores a tombstoned anchor with metadata', () => {
+  const { db, records } = database();
+  try {
+    const target = { sourceId: 'src', identifier: 'ANCHOR' };
+    expect(() =>
+      db.transaction((tx) => {
+        ensureSourceIdentity(records, tx, 'account', target, 1000, user);
+        ensureSourceIdentity(records, tx, 'place', target, 1000, user);
+        throw new Error('fixture rollback');
+      }),
+    ).toThrow('fixture rollback');
+    db.readCommitted((read) => {
+      expect(read.select().from(sourceAccounts).all()).toHaveLength(0);
+      expect(read.select().from(sourcePlaces).all()).toHaveLength(1);
+    });
+    expect(() =>
+      db.transaction((tx) =>
+        records.account(
+          tx,
+          {
+            ...target,
+            name: 'Unclassified',
+            sourceVersion: snapshot(1),
+          },
+          1000,
+        ),
+      ),
+    ).toThrow('requires an observed kind');
+    db.transaction((tx) => {
+      const id = ensureSourceIdentity(records, tx, 'place', target, 1000, user);
+      records.place(
+        tx,
+        { ...target, removed: true, sourceVersion: snapshot(2) },
+        1001,
+        user,
+      );
+      expect(
+        ensureSourceIdentity(records, tx, 'place', target, 1002, user),
+      ).toEqual(id);
+      expect(
+        records.place(
+          tx,
+          {
+            ...target,
+            type: 'channel',
+            name: 'Too late',
+            sourceVersion: snapshot(3),
+          },
+          1002,
+          user,
+        ),
+      ).toMatchObject({ id, type: 'unknown', removed: true, name: null });
+    });
+  } finally {
+    db.close();
+  }
+});
+
+test('display profiles fill name and photo independently without ordering or classifying the anchor', () => {
+  const { db, records } = database();
+  try {
+    db.transaction((tx) => {
+      const target = { sourceId: 'src', identifier: 'UINVENTED' };
+      const id = ensureSourceIdentity(
+        records,
+        tx,
+        'account',
+        target,
+        1000,
+        user,
+      );
+      const first = records.account(
+        tx,
+        {
+          ...target,
+          name: 'First',
+          observation: 'profile',
+          sourceVersion: snapshot(7),
+        },
+        1000,
+      );
+      expect(first).toMatchObject({
+        id,
+        ordered: false,
+        kind: 'unknown',
+        name: 'First',
+        photoSeed: null,
+        nameSeed: {
+          value: 'First',
+          observation: { observation: 'profile', sourceVersion: snapshot(7) },
+        },
+      });
+      const photo = 'https://media.example.test/avatar.png';
+      const later = records.account(
+        tx,
+        {
+          ...target,
+          name: 'Not a replacement',
+          photo,
+          observation: 'profile',
+          sourceVersion: snapshot(8),
+        },
+        1001,
+      );
+      expect(later).toMatchObject({
+        id,
+        kind: 'unknown',
+        name: 'First',
+        photoSeed: { value: photo },
+      });
+      expect(later.nameSeed).toEqual(first.nameSeed);
+      expect(
+        records.account(
+          tx,
+          {
+            ...target,
+            name: 'Directory name',
+            photo: null,
+            kind: 'person',
+            observation: 'directory',
+            sourceVersion: snapshot(2),
+          },
+          1002,
+        ),
+      ).toMatchObject({
+        id,
+        kind: 'person',
+        nameSeed: first.nameSeed,
+        photoSeed: { value: null },
+      });
+      expect(
+        records.account(
+          tx,
+          {
+            ...target,
+            observation: 'profile',
+            sourceVersion: snapshot(9),
+            photo,
+          },
+          1003,
+        ),
+      ).toMatchObject({
+        id,
+        kind: 'person',
+        photo: null,
+        photoSeed: { value: null },
+      });
+    });
+  } finally {
+    db.close();
+  }
 });

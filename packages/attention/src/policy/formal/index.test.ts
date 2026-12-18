@@ -13,7 +13,10 @@ import {
   self,
   signals,
 } from '../../../test/fixtures/walkthroughs.js';
-import { directlyMentionsViewer } from '../../signals/assemble.js';
+import {
+  contributorKind,
+  directlyMentionsViewer,
+} from '../../signals/assemble.js';
 import type { ItemSignals } from '../../signals/types.js';
 import { combine } from '../combine.js';
 import { defaultPolicy as policy } from '../default-policy.js';
@@ -377,4 +380,24 @@ test('automated notification cites actual activity actors and requires known abs
     { topics: [owned] },
   ])
     expect(matches(ruleId, { messages: [msg(bot)], ...patch })).toEqual([]);
+});
+
+test('unknown preserves genuine tags without human, manager or automated evidence', () => {
+  const actor = { ...unknown, kind: contributorKind('unknown') };
+  expect(actor.kind).toBeNull();
+  const input = {
+    manager: actor.id,
+    messages: [msg(actor, dm, true)],
+    activities: [{ id: 'added', actor, addedViewer: true }],
+    asks: [ask('request', actor)],
+  };
+  expect(matches('direct-mention', input)).toHaveLength(1);
+  for (const id of [
+    'person-direct-message',
+    'manager-asks',
+    'manager-participates',
+    'automated-request',
+  ])
+    expect(matches(id, input)).toEqual([]);
+  expect(matches('automated-notification', { ...input, asks: [] })).toEqual([]);
 });

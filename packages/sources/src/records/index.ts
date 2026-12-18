@@ -3,3 +3,4 @@ export * from './tables.js';
 export * from './evidence.js';
 export * from './references.js';
 export * from './writer.js';
+export * from './identities.js';

@@ -5,6 +5,7 @@ import { ApplicationDatabase, executeAction } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
 import {
   CommonRecords,
+  ensureSourceIdentity,
   initialHealth,
   readMessage,
   registerSourceChanges,
@@ -611,6 +612,103 @@ test('a changed DM updates the affected score without rewriting a different plac
     await vi.waitFor(() => counts(left.id, 2), { timeout: 4000 });
     expect(revision()).toEqual(before);
     counts(right.id, 1);
+  } finally {
+    await f.jobs.stop();
+    f.db.close();
+  }
+});
+
+test('an unknown manager pointer cannot classify a participant or score them', async () => {
+  const f = make(false, true);
+  try {
+    const own = f.account('USELF', 'Self');
+    const target = { sourceId: f.sourceId, identifier: 'UMANAGER' };
+    const id = f.db.transaction((tx) => {
+      const id = ensureSourceIdentity(
+        f.records,
+        tx,
+        'account',
+        target,
+        now,
+        'USELF',
+      );
+      const observe = (
+        factKey: string,
+        value: Parameters<typeof f.records.evidence>[1]['assertion'],
+      ) =>
+        f.records.evidence(tx, {
+          sourceId: f.sourceId,
+          subjectKind: 'account',
+          subject: { sourceId: f.sourceId, identifier: 'USELF' },
+          factKey,
+          assertion: value,
+          visibility: { viewer: 'USELF' },
+          sourceVersion: version(1),
+        });
+      observe('participant-manager-field', {
+        state: 'asserted',
+        value: { kind: 'slack-manager-field', field: 'XF1', at: now },
+      });
+      observe('participant-manager', {
+        state: 'asserted',
+        value: {
+          kind: 'slack-manager',
+          manager: target.identifier,
+          field: 'XF1',
+          at: now,
+        },
+      });
+      return id;
+    });
+    const anchored = await vi.waitFor(() => {
+      const entry = f.byAccount(id);
+      expect(entry).toMatchObject({
+        kind: 'unknown',
+        name: 'Unknown participant',
+      });
+      expect(f.byAccount(own.id)?.kind).toBe('person');
+      return entry;
+    });
+    const profile = () =>
+      f.db.readCommitted((db) => ({
+        ask: f.projector.askProfile(db, f.sourceId, 'USELF'),
+        attention: f.projector.attentionProfile(db, f.sourceId, 'USELF'),
+        picker: f.projector.profilePersonError(db, anchored.id),
+      }));
+    expect(profile()).toMatchObject({
+      ask: { self: f.byAccount(own.id).id, manager: null },
+      attention: { manager: null },
+      picker: 'invalid_request',
+    });
+    expect(anchored.judgments).toMatchObject({
+      labels: [],
+      importance: { computed: { state: 'pending' } },
+    });
+    f.db.transaction((tx) => {
+      const row = f.records.account(
+        tx,
+        {
+          ...target,
+          kind: 'person',
+          name: 'Manager',
+          sourceVersion: version(2),
+        },
+        now,
+      );
+      expect(row.id).toBe(id);
+    });
+    await vi.waitFor(() => {
+      expect(f.byAccount(id)).toMatchObject({
+        id: anchored.id,
+        kind: 'person',
+        name: 'Manager',
+      });
+      expect(profile()).toMatchObject({
+        ask: { manager: anchored.id },
+        attention: { manager: anchored.id },
+        picker: undefined,
+      });
+    });
   } finally {
     await f.jobs.stop();
     f.db.close();

@@ -6,6 +6,7 @@ import {
   sourceEvidence as facts,
   sourceMessages as messages,
   sourcePlaces as places,
+  knownPlaceType,
   sourceWorkItems as items,
   type RecordIdentity,
   type RecordProjectionChange,
@@ -182,7 +183,12 @@ export function recordImpact(
         .from(places)
         .where(eq(places.id, change.id))
         .get();
-      if (!place || !mapped(place.sourceId, 'place', place.id)) continue;
+      if (
+        !place ||
+        !knownPlaceType(place) ||
+        !mapped(place.sourceId, 'place', place.id)
+      )
+        continue;
       invalidate = true;
       // Names are mapping UI metadata, not judge inputs.
       if (change.change !== 'edited') {

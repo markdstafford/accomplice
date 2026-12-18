@@ -26,6 +26,7 @@ import {
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import { z } from 'zod';
 import { epoch, mapMessage, messageKey, slackTime } from '../map/index.js';
+import { anchorMappedObservation } from '../map/identities.js';
 import { reserveObservation } from '../pacing.js';
 import {
   positiveSlackRead,
@@ -962,6 +963,13 @@ export class SlackRecovery {
         )
           throw new Error('Slack returned unrelated thread');
         const mapped = mapMessage(context, step.place, raw);
+        anchorMappedObservation(
+          this.records,
+          tx,
+          mapped,
+          this.session.now(),
+          viewer,
+        );
         if (mapped.kind === 'activity')
           this.records.activity(
             tx,

@@ -380,8 +380,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `apps/mac/src/settings/preference.ts` owns the session-scoped per-key writes and distributes the
   existing motion config reads. Read serials and committed revisions fence stale results; a bounded
   read or an exact replay resolves an uncertain write without polling. `packages/contract/src/appearance.ts`
-  owns keys, schemas and defaults; both service compositions register them in `namespaces.ts`. The SDK
-  suppresses automatic retries only for these four UI keys so the controller can observe uncertainty.
+  owns the theme/layout and conversation key sets, schemas and defaults; both service compositions
+  register them in `namespaces.ts`. The SDK suppresses automatic retries for these keys and shortcuts
+  so the controllers can observe uncertainty. Timeline consumers subscribe to `appearance.state` and
+  read `getConversationPreferences()`; it requires no Settings mount and excludes unsaved intents.
   `sources/sources.tsx` owns the session-scoped five-second refresh, coverage and setup forms.
   The shell suspends its own source read while Sources is open and takes only the warning
   classification from that screen's accepted read before refreshing on exit. Changing the shell
@@ -742,7 +744,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `packages/ui/src/components/typeahead.tsx` owns the editable listbox and keyboard paging.
   Mac `profile/editors.tsx` supplies suggestions, search results, cursors and save status.
   `packages/ui/src/components/appearance-preview.tsx` plays synthetic commits through
-  `useRowEffects` without opening a live view. Mac `motion/appearance.tsx` supplies effective playback.
+  `useRowEffects` without opening a live view. Mac `motion/appearance.tsx` supplies effective playback
+  and adapts confirmed conversation preferences for `conversation-sample.tsx`. The sample owns
+  its fixed timestamps, locale/zone formatting, and hover/focus treatment; it does no I/O.
 - `packages/ui/src/components/settings.tsx` owns the Settings layout, aligned choices, notes, checklist
   and data tables. `styles/components/settings.css` shares field geometry across section subpanels.
   `tokens/theme-scope.tsx` applies semantic tokens and the existing font/density attributes to the app
@@ -1020,7 +1024,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   The synthetic live-view stream mirrors service heartbeats so idle previews stay connected. `view-settings.tsx`
   saves Group, Hide empty groups and Pin. `shell/mac-shell.tsx` owns focus return, navigation
   origin and splitters; `shell/views-column.tsx` uses the live directory for pin shortcuts.
-  `settings/time-zone.ts` observes the OS zone without rewriting an already configured zone. `motion/row-motion.ts` passes committed
+  `settings/time-zone.ts` reports an absent or changed OS zone and exposes the effective zone
+  from accepted config reads and confirmed reports. It falls back to the OS zone until configured
+  and ignores stale revisions and replaced connections. `motion/row-motion.ts` passes committed
   placements, structural transitions and withdrawals to shared row effects.
 - `packages/ui/src/components/live-view.tsx` owns chips, preview property
   layout, settings rows and feedback placement. Its lab samples are in

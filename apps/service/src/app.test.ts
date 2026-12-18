@@ -15,6 +15,8 @@ import { StorageUnavailable } from './database-client.js';
 import {
   appearanceKeys,
   appearanceSchemas,
+  conversationPreferenceKeys,
+  conversationPreferenceSchemas,
   routes,
 } from '@accomplice/contract';
 import { LiveProviders } from './live/providers.js';
@@ -677,9 +679,13 @@ test('appearance settings use strict per-key schemas and ordinary action receipt
     records: [],
   });
   const committed = [];
-  for (const key of appearanceKeys) {
+  const keys = [...appearanceKeys, ...conversationPreferenceKeys];
+  const schemas = { ...appearanceSchemas, ...conversationPreferenceSchemas };
+  for (const key of keys) {
     let last: unknown;
-    for (const [index, value] of appearanceSchemas[key].options.entries()) {
+    const schema = schemas[key];
+    const values = 'options' in schema ? schema.options : [true, false];
+    for (const [index, value] of values.entries()) {
       const identity = randomUUID();
       const saved = await put(key, value, identity);
       expect(saved.statusCode).toBe(200);
@@ -693,8 +699,18 @@ test('appearance settings use strict per-key schemas and ordinary action receipt
       });
       expect((await put(key, value, identity)).json()).toEqual(last);
     }
-    for (const invalid of [null, {}, ['system'], 1, 'SYSTEM', 'system '])
+    for (const invalid of [
+      null,
+      {},
+      ['system'],
+      1,
+      'SYSTEM',
+      'system ',
+      'false',
+    ])
       checkError(await put(key, invalid), 400, 'invalid_config');
+    if (key !== 'conversationAvatars')
+      checkError(await put(key, false), 400, 'invalid_config');
     committed.push(last);
   }
   checkError(await put('previewWidth', 'compact'), 400, 'invalid_config');
@@ -702,5 +718,5 @@ test('appearance settings use strict per-key schemas and ordinary action receipt
   expect((await request(path)).json().records).toEqual(
     expect.arrayContaining(committed),
   );
-  expect((await request(path)).json().records).toHaveLength(4);
+  expect((await request(path)).json().records).toHaveLength(keys.length);
 });

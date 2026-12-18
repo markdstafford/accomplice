@@ -1,5 +1,10 @@
 /// <reference lib="es2024.promise" />
-import { marker, type StreamEvent } from '@accomplice/contract';
+import {
+  conversationPreferenceDefaults,
+  conversationPreferenceKeys,
+  marker,
+  type StreamEvent,
+} from '@accomplice/contract';
 import { expect, test, vi } from 'vitest';
 import { ApiError, createClient, InvalidReplyError } from './index.js';
 import type { ViewStreamState } from './stream.js';
@@ -77,6 +82,35 @@ test('REST retries ambiguous failures with one identity and content, validates r
     vi.useRealTimers();
   }
 });
+
+test.each(conversationPreferenceKeys)(
+  'returns an ambiguous %s write to Settings without an automatic replay',
+  async (key) => {
+    vi.useFakeTimers();
+    try {
+      const fetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockRejectedValue(new Error('lost reply'));
+      const client = createClient({
+        baseUrl: base,
+        secret: 'synthetic',
+        fetch,
+      });
+      const rejected = expect(
+        client.putConfig({
+          params: { namespace: 'ui', key },
+          body: { value: conversationPreferenceDefaults[key] },
+          identity: 'settings-edit',
+        }),
+      ).rejects.toMatchObject({ name: 'TransportError' });
+      await vi.runAllTimersAsync();
+      await rejected;
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
 
 test('serially applies split UTF-8 frames, reconnecting from the old marker after a partial batch', async () => {
   vi.useFakeTimers();

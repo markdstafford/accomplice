@@ -147,3 +147,4 @@ export {
 
 export { Typeahead } from './components/typeahead.tsx';
 export { AppearancePreview } from './components/appearance-preview.tsx';
+export { ConversationSample } from './components/conversation-sample.tsx';

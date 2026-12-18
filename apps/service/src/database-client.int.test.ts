@@ -2,6 +2,7 @@ import { openCommittedReader, type ConfigRecord } from '@accomplice/store';
 import { defaultEmbeddingModel } from '@accomplice/ai';
 import {
   appearanceKeys,
+  conversationPreferenceKeys,
   defaultMotionPreference,
   configRecordResponse,
   configListResponse,
@@ -513,12 +514,18 @@ test('appearance writes and receipts survive a restart of the emitted writer', a
     host: 'localhost:43127',
     authorization: 'Bearer ' + accessSecret.toString('base64url'),
   };
-  const identities = appearanceKeys.map(() => randomUUID());
+  const keys = [...appearanceKeys, ...conversationPreferenceKeys];
+  const identities = keys.map(() => randomUUID());
   const values = {
     themeMode: 'dark',
     accent: 'teal',
     typeface: 'system',
     density: 'regular',
+    conversationAvatars: false,
+    conversationDates: 'relative',
+    conversationTimeFormat: '24-hour',
+    conversationPlaceDividerAlignment: 'center',
+    conversationFollowUpTimes: 'always',
   };
   async function useWriter(
     composition: 'standard' | 'development',
@@ -545,7 +552,7 @@ test('appearance writes and receipts survive a restart of the emitted writer', a
     }
   }
   async function put(app: ReturnType<typeof buildApp>, i: number) {
-    const key = appearanceKeys[i]!;
+    const key = keys[i]!;
     const response = await app.inject({
       url: path + '/' + key,
       method: 'PUT',
@@ -561,7 +568,7 @@ test('appearance writes and receipts survive a restart of the emitted writer', a
       const initial = await app.inject({ url: path, headers });
       expect(initial.statusCode).toBe(200);
       expect(initial.json()).toEqual({ namespace: 'ui', records: [] });
-      for (const [i, key] of appearanceKeys.entries()) {
+      for (const [i, key] of keys.entries()) {
         const saved = await put(app, i);
         expect(saved).toMatchObject({
           namespace: 'ui',
@@ -580,8 +587,8 @@ test('appearance writes and receipts survive a restart of the emitted writer', a
         namespace: 'ui',
         records: expect.arrayContaining(committed),
       });
-      expect(stored.json().records).toHaveLength(appearanceKeys.length);
-      for (const i of appearanceKeys.keys())
+      expect(stored.json().records).toHaveLength(keys.length);
+      for (const i of keys.keys())
         expect(await put(app, i)).toEqual(committed[i]);
       expect((await app.inject({ url: path, headers })).json()).toEqual(
         stored.json(),

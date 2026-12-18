@@ -572,6 +572,20 @@ Four row-motion styles (the `ui.motion` setting) and a speed per style.
   deliberately activated again to upgrade a legacy setting. Calm has no Speed control. Keep a
   Select portal inside the Settings theme scope and outside the page scroller. In a dialog, scope its portal to that dialog.
 
+## Conversation sample
+
+Appearance places the sample below its five shared choice fields. The sample uses the sunken
+surface, panel radius, and standard spacing in the Settings column. Its optional initials use a
+control-sized round tint; hiding them removes the column. Names and message text use body text.
+Dates, clocks, and the right- or center-aligned place label use muted small text. Use spacing, not
+a rule, to mark the place change.
+
+The main clock stays visible without a Tab stop. The follow-up clock reserves space and uses
+opacity for visual hiding, so it still supplies the group's accessible description and remains
+semantic text. Hover or keyboard focus reveals it; the keyboard stop uses the standard focus ring.
+Always shows the clock and removes the stop. Neither mode animates. The Settings lab demonstrates
+both modes in both themes, including the avatar-free and centered-place layout.
+
 ## The design lab
 
 ### Built so far

@@ -232,6 +232,10 @@ export function App({
     appearance.state.subscribe,
     appearance.state.get,
   );
+  const effectiveZone = useSyncExternalStore(
+    timeZone.state.subscribe,
+    timeZone.state.get,
+  );
   const theme = Object.fromEntries(
     appearanceKeys.map((key) => [key, fields[key].value]),
   ) as AppearanceValues;
@@ -648,6 +652,7 @@ export function App({
               <Appearance
                 appearance={appearance}
                 motion={preference}
+                timeZone={effectiveZone}
                 reduced={reduced}
               />
             )}

@@ -138,6 +138,23 @@ by private workspace manifests. This is inferred package metadata, not a configu
   manager, VIP, and channel editors and their access epoch. `topics/settings.tsx` is reused
   inside Profile and Topics you own. See [first-run wiring](onboarding-profile.md).
 
+## Markdown content contract
+
+- `packages/markdown` is the private ESM `@accomplice/markdown` library (`scope:contract`).
+  The main and `@accomplice/markdown/fixtures` subpath exports point to emitted JavaScript and
+  declarations. The fixture export is synthetic data; colocated tests run in `static-unit`.
+- `dialect.ts` provides `parseMarkdown` and a fresh `contentRemarkPlugins()` list for the future
+  Mac renderer. The pinned GFM secondary transform is wrapped by identity; keep its lockfile
+  instance shared with the dialect and rerun the escape alignment tests on upgrades.
+- `references.ts` handles grammar, candidate inspection and evidence tokens. `destinations.ts`
+  classifies decoded URLs by use, `tree.ts` indexes definitions first-wins, and `validate.ts`
+  checks complete generated bodies and inline titles. See the
+  [reference and destination policy](../decisions/markdown-reference-and-destination-policy.md).
+- `write.ts` handles safe serialization for draft and stored-normalized inputs. `assembly.ts`
+  quotes each isolated body, with local definition uses expanded; join the results with an
+  unquoted blank line. `plain-text.ts` projects one fallback line with neutral internal labels.
+  No connector, model, service read path, or client component is wired to this package yet.
+
 ## Workspace wiring
 
 - `nx.json` defines the common targets and named inputs. Project files opt into those targets and

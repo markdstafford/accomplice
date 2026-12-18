@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-11-28
+last_updated: 2026-12-17
 status: active
 roadmap: foundation
 ---
@@ -184,6 +184,23 @@ the messages. Two users who read the same posts can still see different particip
 last activity if only one can see the joining evidence or the activity. The asks, attention, and
 importance are personal and belong to `attention`; outcome status and lifecycle belong to
 `lifecycle`.
+
+## Reading across sources
+
+A conversation has one timeline across all the places the reader can see. Each message keeps
+its author account, place, original time and destination. When a Slack reply links to a pull
+request, the reply stays in Slack and the link opens the pull request. Accomplice can use
+the same link to suggest a related conversation.
+
+An assembled conversation (`content`) includes only messages that still belong together and
+that the reader can still see. Splitting a conversation changes which messages appear together.
+It leaves their wording and mentions intact. A summary can claim to cover only the messages
+it used.
+
+A reply joins its thread immediately, even if the author's profile has yet to arrive. If a
+possible join across threads depends on a shared human participant, use that evidence only
+once Accomplice can establish that the same person took part in both. Reconsider the pair
+if that evidence changes.
 
 ## Relationships
 

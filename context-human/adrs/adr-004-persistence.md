@@ -70,7 +70,7 @@ How the data is organized:
   native extensions built for it.
 
 Service-managed credential bytes stay in Keychain. SQLite commits the active
-slot pointer and action receipt together ([ADR-011](adr-011-keychain-activation.md)).
+slot pointer and action receipt together (ADR-011).
 
 ## Consequences
 

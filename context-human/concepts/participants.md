@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-11-28
+last_updated: 2026-12-17
 status: active
 roadmap: foundation
 ---
@@ -17,7 +17,7 @@ records in `sources`), how participant importance feeds a conversation's attenti
 
 ## What a participant is
 
-Every participant has a stable identity, a display name, the accounts it is made of, and a **kind**:
+Every participant has a stable identity, one or more accounts and a **kind**:
 
 - **Person**: a human, inside the company or outside it (a customer writing in Pylon or by email).
 - **Agent**: software that does work, such as Amp writing a pull request.
@@ -89,7 +89,7 @@ the start:
 
 - the original account behind every message and activity, whatever participant it is now shown under;
 - every join: which participant identities were combined, when, and on what evidence;
-- for every choice a user makes about a participant (a relationship label, an importance), the
+- for every choice a user makes about a participant (a label, importance, name or photo), the
   accounts the user acted on, as the participant appeared to that user at the time, and when.
 
 Because choices are anchored to the accounts the user acted on, each user's choices follow the
@@ -104,7 +104,8 @@ split keeps it and asks the user which participant it belongs to.
 When a join (or newly visible join evidence) brings together accounts the user had made different
 choices about, the participant still shows one effective value, decided the same way every time:
 
-- **Importance**: the user's most recent direct setting on any of its visible accounts wins.
+- **Importance, display name and photo** each use the latest direct choice on the visible
+  accounts. An initial value from a profile never outranks a direct choice.
 - **Labels**: per label, the user's most recent addition or removal on any of its visible accounts
   wins.
 
@@ -138,13 +139,30 @@ Walking through Curtis, who has no GitHub access through Accomplice:
   joining them is visible to him (for example, a company directory entry he can see). If the only
   evidence came through a source he can't access, the two accounts appear to him as separate
   participants.
-- **Name**: shown from a source he can see.
+- **Display name and photo**: his own choices or the permitted initial values described below.
 - **Relationships and importance**: his own, computed from his own visible work. No explanation
   mentions material he can't see; he never reads "high importance because Enzo reviewed your pull
   request in GitHub."
 
 If Curtis later loses access to evidence he could see before, what depended on it is withdrawn for him
 at once, as `properties` requires.
+
+## Personal names and photos
+
+When Accomplice first creates a participant, it takes the initial display name and photo from
+the account that introduced them. Either can arrive after the first message. Until then, use
+a fallback (see `content`, When a name is missing). Each reader can edit the name and photo for
+themselves. A later profile update or a second account never replaces a value already set.
+
+Readers can see a name or photo copied from a source only while they have access to it.
+Withdraw that value as soon as access ends. A personal edit cannot grant access to a
+participant. The same rules for [conflicting choices](#conflicting-choices-on-one-participant)
+apply to names and photos. After a split, ask the reader where an ambiguous choice belongs.
+
+Suppose Accomplice mistakenly groups Alex's GitHub account with Priya's manager. Correcting
+the mistake leaves Alex's messages attributed to the same GitHub account. Accomplice rechecks
+“Your manager is part of it” for the affected conversations. Changing Alex's display name
+alone has no effect on that rule.
 
 ## Relationships to the user
 

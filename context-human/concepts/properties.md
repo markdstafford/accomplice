@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-11-28
+last_updated: 2026-12-17
 status: active
 roadmap: foundation
 ---
@@ -69,7 +69,7 @@ Every property has one origin, which decides who may change its value and when i
 
 | Origin | Value comes from | Changes when | Example |
 | --- | --- | --- | --- |
-| Source | a source tool, mapped by its connector | the source reports a change | a conversation's places, a participant's name |
+| Source | a source tool, mapped by its connector | the source reports a change | a conversation's places, an account's profile name |
 | Rule | a fixed computation over other data | its inputs change | message count, lifecycle |
 | Model | an AI task, run through the configured provider and model for that task | its inputs change, after a pause (see Freshness) | summary, asks, outcome |
 | User | the user, directly | the user changes it | a topic's owner, a note on a correction |
@@ -97,13 +97,27 @@ shared or personal, is withdrawn for that user at once: it stops appearing in ro
 results, and the "why" behind a judgment. Until Accomplice recomputes the value from what the user can
 still read, it is pending for that user. Freshness never overrides this.
 
+## Text with references
+
+Generated titles, summaries and descriptions of asks follow `content`. Suppose a
+title reads “Alex approved the change”. If Priya changes Alex's display name to Alexander, she
+sees “Alexander approved the change”. The stored title still refers to the same account. The
+reference does not make the title a property the user can filter by.
+
+Recheck a judgment when an input it used changes. Correcting which accounts belong to Alex
+can change who Accomplice believes requested work. Renaming Alex cannot.
+
+The brief (`reading`) about what an ask needs is personal. Its evidence includes
+any later answer it used. A saved earlier summary keeps its own evidence even after a new
+summary becomes current.
+
 ## Provenance
 
 Every value records where it came from, so Accomplice can explain any value and tell when it is out of
 date:
 
-- **Source values** record the source and the record that supplied them (for a participant's name, the
-  Slack or GitHub account it came from) and when the source last reported it.
+- **Source values** record which source record supplied the value and when the source last
+  reported it. A profile name, for example, comes from a particular Slack or GitHub account.
 - **Rule values** record the rule and the inputs it read.
 - **Model values** record the AI task, the provider, model, and profile used, and the inputs it read.
 - **User values** record when the user set them and any note the user gave.
@@ -156,8 +170,8 @@ move, arrive, and leave as properties change.
 - Views filter, sort, and group only on properties whose kind allows it (see Kinds). The same rules
   apply to every kind of item, so a view over participants or topics works the same way as a view over
   conversations.
-- Any property can be shown in a row or pinned in the preview, whatever its kind. Pinning and ordering
-  are view settings, owned by `views`.
+- Any property can be shown in a row or when an item is open, whatever its kind. Which properties show,
+  and in what order, are view settings, owned by `views`.
 - Text properties are indexed for search and type-ahead, and are what related-item search reads.
 
 ## Relationships

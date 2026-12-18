@@ -14,14 +14,14 @@ Accepted
 
 ## Context
 
-[ADR-004](adr-004-persistence.md) gives the service one
-SQLite writer. [ADR-005](adr-005-api-and-live-updates.md)
+ADR-004 gives the service one
+SQLite writer. ADR-005
 requires retry-safe actions. A secret mutation spans two stores: Keychain holds
 credential bytes, while SQLite holds action receipts. If a request writes directly
 to Keychain and the service stops before saving its receipt, retrying that request
 can replace or delete a newer credential.
 
-[Feature #4](../specs/feature-typed-contract-sdk-live-view-stream.md)
+Feature #4 (`specs/feature-typed-contract-sdk-live-view-stream.md`)
 requires retry-safe secret `PUT` and `DELETE` in the first increment. The local
 bearer is not a service-managed secret: `com.accomplice.service / local-access`
 remains a direct Keychain item so the Mac client can continue to read it.

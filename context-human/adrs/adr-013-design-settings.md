@@ -1,6 +1,6 @@
 ---
 created: 2026-11-30
-last_updated: 2026-11-30
+last_updated: 2026-12-17
 status: accepted
 decided_by: project owner
 superseded_by: null
@@ -54,6 +54,27 @@ the service with the user's other settings.
   calm style and leaves the saved motion choice unchanged.
 - **Adding a setting is a deliberate change.** A new option is added to this table by amending this ADR,
   not introduced by a feature on its own.
+
+## Conversation preferences
+
+The service stores five global conversation preferences. Each applies across clients
+and in list, reading and triage modes.
+
+| Setting | Choices | Default |
+| --- | --- | --- |
+| Avatars | Show or hide the avatar column | Show |
+| Dates | Relative and calendar, relative only, calendar only | Relative and calendar |
+| Times | System, 12-hour, 24-hour | System |
+| Place divider alignment | Right or center | Right |
+| Follow-up times | Hover or keyboard focus, always | Hover or keyboard focus |
+
+A reader who chooses 24-hour times in Catch up should see the same times in To do.
+Separate preferences per view would make the display harder to predict and multiply the
+combinations to test. Each view still determines which properties appear under Details.
+
+Every combination must leave timestamps reachable by keyboard, links visible and completed
+tasks recognizable. The brief trial (`reading`) has a temporary
+selector. It adds no permanent preference.
 
 ## Consequences
 

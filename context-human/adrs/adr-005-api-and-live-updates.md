@@ -67,7 +67,7 @@ What matters most:
   that becomes real sign-in, with the same rule.
 
 Secret writes share the retry guarantee. The service activates a private Keychain
-slot or commits a deletion together with the receipt ([ADR-011](adr-011-keychain-activation.md)).
+slot or commits a deletion together with the receipt (ADR-011).
 
 ## Consequences
 

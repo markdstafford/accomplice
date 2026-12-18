@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-11-28
+last_updated: 2026-12-17
 status: active
 ---
 
@@ -78,6 +78,20 @@ Three paths show the difference:
 - **Priya replies to a question**: her reply is stored, and the conversation's asks are rechecked first.
   Until the model confirms which asks remain, the row stays in To do marked "checking." If she marks it
   done meanwhile, that applies at once.
+
+### Content and reading
+
+The connector translates [content](concepts/content.md) at ingestion. Store the source body
+and normalized Markdown together. Keep source account references stable as participant
+relationships change. Enrich missing labels in the background. Computations use normalized
+content and the evidence each task needs. Readers get authorized labels on demand.
+See [ADR-017](adrs/adr-017-normalized-markdown.md) through
+[ADR-021](adrs/adr-021-consumer-inputs.md).
+
+[Reading](concepts/reading.md) shows a conversation the same way in list mode, reading mode
+and triage mode. The service owns permissions and preferences. Each client keeps its own navigation
+and reading position. The [ADR index](adrs/index.md) covers conversation assembly, inline
+images, renderer, brief checkpoints and amendment to design settings.
 
 ## Durability and recovery
 
@@ -195,7 +209,7 @@ The service serves a typed REST API for reads and actions, and **server-sent eve
   cached content, counts, and search results that may depend on lost access.
 
 The service owns judgments, views, and recorded actions, so every client sees the same items and
-values. Selection and triage sessions are local to each client.
+values. Selection and triage mode's queue are local to each client.
 
 ## Access to the service
 
@@ -219,4 +233,4 @@ the service is built from). Its layout is described in `context-agent/wiki/code-
 
 - [`app.md`](app.md): the product.
 - [`concepts/`](concepts/index.md): the product concepts and their contracts.
-- [`adrs/`](adrs/index.md): the architecture decisions, ADR-001 to ADR-010 (planned).
+- [`adrs/`](adrs/index.md): the architecture decisions and proposals.

@@ -1,6 +1,6 @@
 ---
 created: 2026-11-30
-last_updated: 2026-11-30
+last_updated: 2026-12-17
 status: active
 roadmap: foundation
 ---
@@ -42,8 +42,9 @@ The window has three parts.
   on the right, a button to triage the view, the view's settings, and the app's settings.
 - **A left column.** It shows either the views or the chat. Pressing the toolbar button that is already
   selected hides the column.
-- **The content area.** A list of items with a preview of the selected item beside it. The user drags
-  the gap between them to change the preview's width, and each view remembers its own width.
+- **The content area.** In **list mode**, the usual state, it shows a list of items with a preview of
+  the selected item beside it. The user drags the gap between them to change the preview's width, and
+  each view remembers its own width. Reading mode and triage mode take over the window (see below).
 
 There is no footer. Counts sit beside the view's name in the toolbar and read as unread and total.
 Counts are hidden whenever the list may be stale or unknown.
@@ -63,10 +64,11 @@ the views of that collection as chips in the toolbar. Each chip carries the view
 there are more views than fit, the last chip opens a menu listing every view, with search, reordering,
 pinning, and a way to create one.
 
-The view settings button opens a menu for the current view: its name, which properties rows show and in
-what order, which properties are pinned in the preview, filter, sort, and group, and whether the view is
-pinned. Each setting opens a panel in the same menu. Views that ship with the app cannot be deleted, and
-To do's filter cannot be changed, because `attention` decides what belongs in it.
+The view settings menu lets the user name and pin a view, choose and order row properties, choose
+what shows when a conversation is open, and set filters, sorting and grouping. Each setting opens a
+panel in the menu. Built-in views offer no Delete, and To do's filter cannot be changed.
+
+The menu opens over the list, so the preview stays in sight while the user changes what it shows.
 
 ### Rows and the preview
 
@@ -79,15 +81,18 @@ To do's filter cannot be changed, because `attention` decides what belongs in it
 
 ## Modes that take over the window
 
-Three modes replace the normal content. In each, the app's settings button leaves the toolbar, and one
-control returns the user to where they were.
+Four modes replace list mode. In each, the app's settings button leaves the toolbar, and one control
+returns the user to where they were.
 
 - **Settings** is a page, not a dialog. The left column lists the sections (Sources, AI, Appearance,
   Keyboard) and the content area shows the selected one.
 - **Full chat** puts the chat in the content area and the chat history in the left column.
-- **Triage** hides the left column and shows one item at a time (see `views` for what triage does).
-  The queue appears as a column of circles beside the item, one per item, each showing the decision
-  made.
+- **Reading mode** gives the open conversation the whole window. The left column, the list and the
+  search field leave, but search still opens over the page and the conversation's actions stay in
+  reach. Leaving returns to the list at the same item. See `reading`.
+- **Triage mode** uses the same page as reading mode, with a count and Done and Mute buttons.
+  A column of circles beside the item shows the queue, with one circle per item and a mark for each
+  decision.
 
 ## Search, questions, and chat
 
@@ -104,18 +109,20 @@ control returns the user to where they were.
 
 ### After an action
 
-The confirmation appears where the thing was.
+The confirmation appears where the thing was. Undo reverses recent actions, newest first, and keeps
+working after the confirmation is gone. The toolbar count changes as soon as the user acts, not when
+the confirmation leaves.
 
-- When the affected row is on screen, including when the user acted from the preview or on several rows
-  at once, the row is replaced in place by a quiet marker that says what happened and offers Undo.
-  Several rows acted on together leave one marker.
-- Each marker leaves on its own after a few seconds. Undo works back through recent actions, most recent
-  first, and the shortcut hint sits on the marker it would undo next.
-- The count in the toolbar changes when the user acts, not when the marker leaves.
-- A small notice at the bottom of the content area is used only when there is no place on screen for a
-  marker: the item is not in the current list, the thing acted on is not a row, or the row is scrolled
-  out of sight.
-- A failed action returns the row in place with a message and a way to retry.
+- **In list mode**, a quiet marker takes the affected row's place for a few seconds and offers
+  Undo, including when the user acted from the preview. Acting on several rows together leaves one
+  marker. Each marker disappears on its own. The shortcut hint sits on the marker that Undo would
+  reverse next.
+- **In reading mode and triage mode**, a notice at the bottom of the page offers Undo. Returning to
+  an item shows its Done or Mute, which the user can clear.
+- **When there is no row on screen to replace**, because the item is not in the current list, the
+  row is scrolled out of sight, or the thing acted on is not a row, a notice at the bottom of the
+  content area offers Undo.
+- **If the action fails**, restore the row in place with a message and a way to retry.
 
 Priya marks three To do items done in a row, then presses Undo once. The third item is selected again,
 the first two still show as done, and the shortcut hint has moved to the second.
@@ -149,7 +156,9 @@ Each state says what is true and what happens next, with at most one button.
   ask first.
 - **Adding a source is a checklist** on the Sources page. Each step shows its state, and progress is
   kept if the user leaves, because part of the work happens in the source's own site.
-- **Appearance** holds theme, accent, typeface, density, and motion style with its speed.
+- **Appearance** holds theme, accent, typeface, density, and motion style with its speed. Its
+  Conversations group sets avatars, dates, time format, place divider alignment and when to show
+  follow-up times, in all three modes. See ADR-013.
 - **Keyboard** lists every action with its shortcut and lets the user change it.
 
 ## Keyboard
@@ -173,11 +182,13 @@ reduced motion, the calm style is used.
 - **Narrower:** the left column hides by itself and opens over the content when asked for, so the list
   and preview keep their room.
 - **Narrow:** the preview moves below the list. It is never removed.
+- **A narrow preview** folds the item's actions into its More menu, so the title keeps its room.
 
 ## Relationships
 
-- `views` — what a view is, its settings, live movement, acting on items, and what triage does; this
-  concept says where those appear in the window.
+- `views` — what a view is and its settings.
+- `reading` — the three modes, where a conversation opens, moving through a view, triage mode's
+  queue, and correcting a decision.
 - `attention` — what done and mute mean, To do, and the action record, where an undo is recorded like
   any other action.
 - `properties` — the properties that rows, the preview, and view settings show.
@@ -190,7 +201,8 @@ reduced motion, the calm style is used.
   styling (user, 2026-11-30).
 - Settings is a page mode, chosen over a dialog, because some sections need room (user, 2026-11-30).
 - Borderless surfaces, chosen over hairlines and inset panels: the list is for navigating and attention
-  goes to the reading pane (user, 2026-11-30).
+  goes to the reading pane (user, 2026-11-30). A labeled separator marks a change of place in a
+  conversation (reading review, 2026-12-16).
 - The selected row keeps its own colors, because rows will carry colored single-select values and
   several tags (user, 2026-11-30).
 - A toolbar across the window, chosen so search and its shortcut are obvious; no footer (user,
@@ -217,7 +229,7 @@ reduced motion, the calm style is used.
 
 - **Other kinds of item.** Whether participants and topics each get their own entry in the left column
   with their own view chips.
-- **Triage's end.** What the end of a triage queue shows, and which view it recommends when the view is
+- **Triage mode's end.** What the end of a triage queue shows, and which view it recommends when the view is
   clear.
 - **The triage queue in a long view.** How the column of circles shows that more lie above and below.
 - **Theme import.** Accepting a theme from another tool and showing what was adjusted for readability.

@@ -611,8 +611,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   the emitted detail route. The development-only writer fixture supplies CommonRecords
   and finished-outcome inputs; `grouping.test-support.ts` scripts language and vector responses.
   `legacyConversationSeed` uses the current CommonRecords writer on a pre-0013 database:
-  add any newer columns it reads (including 0028's `source_places.dm_peer`) to
-  `writerColumns` so the fixture adds them for seeding and drops them before startup.
+  its access and place writes read the full `source_places` row, including 0028's
+  `dm_peer` and 0039's `ordered`, `reference_only`, and `destination_observation`.
+  Add newer columns the seed writer needs to `writerColumns` so the fixture can
+  drop them before startup and the emitted writer still runs the real migrations.
 
 ## Local, gitignored working areas
 

@@ -4,6 +4,7 @@ import {
 } from '@accomplice/contract';
 import { ApiError, createClient, TransportError } from '@accomplice/sdk';
 import type { LiveView, Session } from '../live/use-live-view.js';
+import { AttentionActions } from '../live/attention-actions.js';
 import { bounded, Deadline, delay, paintStarting, wait } from './async.js';
 import type {
   BackgroundStatus,
@@ -107,6 +108,7 @@ export class ConnectionController {
   #origin: string | undefined;
   #secret: string | null = null;
   #session: Session | undefined;
+  #attention: AttentionActions | undefined;
   #id = 0;
   #readyOnce = false;
   #clientOpen: AbortController | undefined;
@@ -127,6 +129,10 @@ export class ConnectionController {
     private readonly log: (entry: ConnectionDiagnostic) => void = (entry) =>
       console.info(entry),
   ) {}
+
+  get attention() {
+    return this.#attention;
+  }
 
   open() {
     if (!this.#closed) return;
@@ -151,6 +157,8 @@ export class ConnectionController {
     this.#background = undefined;
     this.#starting = false;
     this.#cancel();
+    this.#attention?.dispose();
+    this.#attention = undefined;
     this.view.clear();
     this.#secret = null;
     this.#session = undefined;
@@ -394,6 +402,7 @@ export class ConnectionController {
       throw new Error('Invalid local access credential');
     this.#origin = origin;
     if (this.#secret === info.secret) return;
+    this.#attention?.dispose();
     this.view.clear();
     this.#secret = info.secret;
     this.#session =
@@ -407,6 +416,25 @@ export class ConnectionController {
             }),
           }
         : undefined;
+    this.#attention =
+      this.#session &&
+      new AttentionActions(
+        this.#session,
+        this.view.access,
+        (viewId, generation) => {
+          const active = this.view.presentation.get();
+          return (
+            this.state.get().healthy &&
+            active.status === 'live' &&
+            active.viewId === viewId &&
+            active.generation === generation
+          );
+        },
+        () => {
+          this.view.resetProjection();
+          this.retry();
+        },
+      );
   }
 
   async #readInfo(attempt: Attempt) {
@@ -593,7 +621,7 @@ export class ConnectionController {
 
   #lost(error?: unknown) {
     if (this.#closed || this.#asleep || !this.#session) return;
-    if (authorizationRejected(error)) this.view.clear();
+    if (authorizationRejected(error)) this.view.resetProjection();
     else this.view.pause();
     const attempt = this.#attempt ?? this.#begin('reconnecting', true);
     attempt.reread ||= authorizationRejected(error);
@@ -606,7 +634,7 @@ export class ConnectionController {
   #viewFailed(error: unknown) {
     if (authorizationRejected(error)) this.#lost(error);
     else {
-      this.view.clear();
+      this.view.resetProjection();
       this.#publish('ready', true, undefined, 'view');
     }
   }

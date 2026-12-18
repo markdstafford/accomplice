@@ -335,13 +335,18 @@ lab in every state listed.
 
 ## Feedback
 
-- **Undo marker.** When the affected row is on screen, replace it in place with a sunken line: what
+- **Undo marker.** At the first affected on-screen slot, place a sunken line: what
   happened, the item's title, and an Undo button. Each marker leaves after about five seconds (a future
   setting), and the list then closes up with the user's motion style. Undo is a stack: the shortcut
   undoes the most recent action, and its key cap is shown only on the marker it applies to next. Several
-  rows acted on together leave one marker at the first row's position.
+  rows acted on together get one marker. Fill a vacated slot, or reserve a `FeedbackSlot` just
+  after a retained row so its action menu stays usable. Slots aren't options and don't count as items.
 - **Toast.** Only when there is nowhere to put a marker: the item is not in the current list, the thing
-  is not a row, or the row is out of sight.
+  is not a row, or the row is out of sight. `ToastStack` uses one bottom viewport for concurrent
+  notices; each notice keeps its own identity, dismissal, and expiry.
+- **Choice controls.** Done and Mute use the shared pressed button treatment (accent tint and
+  inset selection ring). A checked action in a menu uses a Radix checkbox item and the shared
+  check indicator. Keep the label and key hint the same in both states.
 - **Failure.** The row returns in place with "Could not …" and Retry.
 
 ### States

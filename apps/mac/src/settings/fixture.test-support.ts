@@ -412,6 +412,7 @@ export function createSettingsFixture(
     fetch: fetchFixture,
     openNativeSettings: () => menus.get('open-settings')?.(),
     openNativeShortcuts: () => menus.get('open-shortcuts')?.(),
+    undoNativeChoice: () => menus.get('undo-choice')?.(),
     topicReads: () => topicReads,
     viewFixture,
     fixtureReads: () => ({ config: configReads, sources: sourceReads }),

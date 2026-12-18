@@ -25,6 +25,7 @@ type ButtonProps = ActionProps &
     | 'aria-expanded'
     | 'aria-controls'
     | 'aria-selected'
+    | 'aria-pressed'
     | 'role'
     | 'tabIndex'
     | 'onKeyDown'

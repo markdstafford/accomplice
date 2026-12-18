@@ -1,4 +1,10 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import {
   shortcutAction,
   type ItemPreview,
@@ -7,11 +13,10 @@ import {
   type ViewRow,
   type ViewPreset,
 } from '@accomplice/contract';
-import { ApiError, itemReadIsCurrent, TransportError } from '@accomplice/sdk';
+import { ApiError, itemReadIsCurrent } from '@accomplice/sdk';
 import {
   ActionFailure,
   Badge,
-  firstFeedbackSlot,
   IconButton,
   Menu,
   PreviewHeader,
@@ -19,45 +24,64 @@ import {
   PreviewProperties,
   SelectValue,
   Tag,
-  Toast,
+  ToastStack,
   UndoMarker,
   viewIcons,
   type MenuItem,
 } from '@accomplice/ui';
 import { controlHint, hintFor } from '../keyboard/hints.js';
 import type { Session, ViewPresentation } from './use-live-view.js';
-import type { Occurrence } from './occurrences.js';
+import { occurrenceKey, type Occurrence } from './occurrences.js';
 import { itemKey } from './reducer.js';
+import {
+  accessIsCurrent,
+  type AccessFence,
+  type AttentionActions,
+  type ChoiceResult,
+  type Origin,
+  type Via,
+} from './attention-actions.js';
 
 type Live = Extract<ViewPresentation, { status: 'live' }>;
-type Via = 'keyboard' | 'preview' | 'row_menu';
 type Choice = 'done' | 'mute';
+type Action = NonNullable<ViewRow['action']>;
+type Slot = { key: string; occurrence: string; index: number };
 type ChoiceEntry = {
-  key: string;
-  id: string;
   action: Choice;
   actionId: string;
-  submitted: number;
   title: string;
-  slot: number | null;
-  barrier: number | undefined;
+  slot: Slot | undefined;
+  fence: AccessFence;
 };
 type Failure = {
   key: string;
   action: string;
-  barrier: number | undefined;
+  fence: AccessFence;
   retry?: (() => void) | undefined;
 };
-type PreviewValue = {
-  stamp: string;
-  preview: ItemPreview;
-  barrier: number | undefined;
+type PreviewValue = { stamp: string; preview: ItemPreview };
+type Affordance = {
+  value: Action;
+  rowChoice: string | undefined;
+  scopeVersion: string | undefined;
+  preview: ItemPreview | undefined;
+  invalidatedAt: number | undefined;
+  fence: AccessFence;
 };
-type Intent = {
-  identity: string;
-  params: { id: string };
-  body: { scopeVersion: string; via: Via };
+export type SurfaceResult = {
+  result: ChoiceResult;
+  fence: AccessFence;
+  order: readonly Occurrence[];
+  invalidations: ReadonlyMap<string, number> | undefined;
+  navigate: boolean;
 };
+const emptyState = {
+  busy: false,
+  eligible: [] as readonly string[],
+  retired: new Set<string>(),
+};
+const getEmpty = () => emptyState;
+const noSubscription = () => () => {};
 const icons = viewIcons;
 const text = (v: unknown): string => {
   if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean')
@@ -140,68 +164,57 @@ export function rowDisplay(row: ViewRow, preset: ViewPreset | undefined) {
 export function useItemActions({
   live,
   session,
+  controller,
   row,
   shown,
+  active = true,
+  lingering = false,
   shortcuts,
   openSource,
-  advance,
-  restore,
-  refresh,
+  onResult,
   visibleSlots,
   interaction,
   previousOrder,
   triage,
-  superseded,
 }: {
   live: Live | undefined;
   session: Session | undefined;
+  controller: AttentionActions | undefined;
   row: ViewRow | undefined;
   shown: boolean;
+  active?: boolean;
+  lingering?: boolean;
   shortcuts: ShortcutOverrides | undefined;
   openSource: ((url: string) => Promise<void>) | undefined;
-  advance: (origin: ViewRow, order: readonly Occurrence[]) => void;
-  restore: (key: string) => void;
+  onResult: (result: SurfaceResult) => void;
   interaction: { current: number };
   previousOrder: { current: readonly Occurrence[] };
-  refresh: () => void;
-  triage?: {
-    confirmed: (ref: ItemRef, choice: Choice, advance: boolean) => void;
-    unavailable: (ref: ItemRef) => void;
-    supersede: (ref: ItemRef, submitted: number) => void;
-  };
-  superseded?: ReadonlyMap<string, number> | undefined;
-  visibleSlots: () => readonly { key: string; index: number }[];
+  triage?: { unavailable: (ref: ItemRef) => void };
+  visibleSlots: () => readonly Slot[];
 }) {
   const [preview, setPreview] = useState<PreviewValue>();
   const [previewFailed, setPreviewFailed] = useState<string>();
   const [reload, setReload] = useState(0);
+  const [choiceRead, setChoiceRead] = useState(0);
   const [threshold, setThreshold] = useState<number>();
   const [isForeground, setForeground] = useState(!document.hidden);
-  const [stack, setStack] = useState<ChoiceEntry[]>([]);
   const [markers, setMarkers] = useState<ChoiceEntry[]>([]);
   const [failure, setFailure] = useState<Failure>();
-  const triageIntents = useRef(
-    new Map<string, { kind: Choice; intent: Intent }>(),
+  const [choices, setChoices] = useState(new Map<string, Affordance>());
+  const { busy, eligible, retired } = useSyncExternalStore(
+    controller?.state.subscribe ?? noSubscription,
+    controller?.state.get ?? getEmpty,
   );
-  const actionPending = useRef(new Map<string, symbol>());
-  const timers = useRef(
-    new Map<
-      string,
-      {
-        key: string;
-        barrier: number | undefined;
-        timer: ReturnType<typeof setTimeout>;
-      }
-    >(),
-  );
+  const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const opened = useRef<string | undefined>(undefined);
   const binding =
-    live && session && live.viewId !== 'scratch'
+    active && live && session && live.viewId !== 'scratch'
       ? `${session.id}:${live.viewId}:${live.generation}`
       : '';
   const key = row && itemKey(row.itemRef);
   const withdrawn =
     !triage &&
+    !lingering &&
     !!(
       key &&
       live?.withdrawnAt.has(key) &&
@@ -225,74 +238,66 @@ export function useItemActions({
     preview?.stamp === stamp && selection && shown
       ? preview.preview
       : undefined;
-  const latest = useRef({ binding, key, stamp, live, shown });
-  latest.current = { binding, key, stamp, live, shown };
+  const latest = useRef({
+    binding,
+    key,
+    stamp,
+    live,
+    shown,
+    current,
+    onResult,
+  });
   useLayoutEffect(() => {
-    latest.current = { binding, key, stamp, live, shown };
     setMarkers([]);
-    setStack([]);
     setFailure(undefined);
+    setChoices(new Map());
     setPreview(undefined);
     setPreviewFailed(undefined);
     opened.current = undefined;
     return () => {
-      latest.current = {
-        binding: '',
-        key: undefined,
-        stamp: '',
-        live: undefined,
-        shown: false,
-      };
-      for (const { timer } of timers.current.values()) clearTimeout(timer);
+      for (const timer of timers.current.values()) clearTimeout(timer);
       timers.current.clear();
-      actionPending.current.clear();
+      // Fence async work on actual unmount as well as on a new binding.
+      if (latest.current.binding === binding) latest.current.binding = '';
     };
   }, [binding]);
-
   useLayoutEffect(() => {
-    if (!superseded?.size) return;
-    setStack((entries) =>
-      entries.filter(
-        ({ key, submitted }) => submitted > (superseded.get(key) ?? -1),
-      ),
-    );
-    setMarkers((entries) =>
-      entries.filter(
-        ({ key, submitted }) => submitted > (superseded.get(key) ?? -1),
-      ),
-    );
-  }, [superseded]);
+    latest.current = { binding, key, stamp, live, shown, current, onResult };
+  });
 
   const withdrawals = live?.withdrawnAt;
   useLayoutEffect(() => {
     if (!withdrawals?.size) return;
-    const currentBarrier = ({
-      key,
-      barrier,
-    }: {
-      key: string;
-      barrier: number | undefined;
-    }) => withdrawals.get(key) === barrier;
-    const purge = (items: ChoiceEntry[]) =>
-      items.every(currentBarrier) ? items : items.filter(currentBarrier);
-    setMarkers(purge);
-    setStack(purge);
-    setFailure((item) => (item && currentBarrier(item) ? item : undefined));
-    setPreview((item) =>
-      item &&
-      currentBarrier({
-        key: itemKey(item.preview.itemRef),
-        barrier: item.barrier,
-      })
-        ? item
-        : undefined,
+    const safe = ({ fence }: { fence: AccessFence }) =>
+      accessIsCurrent(fence, withdrawals);
+    setMarkers((items) => (items.every(safe) ? items : items.filter(safe)));
+    setFailure((item) => (item && safe(item) ? item : undefined));
+    setChoices((items) =>
+      [...items.values()].every(safe)
+        ? items
+        : new Map([...items].filter(([, value]) => safe(value))),
     );
-    for (const [id, entry] of timers.current)
-      if (!currentBarrier(entry)) {
-        clearTimeout(entry.timer);
-        timers.current.delete(id);
-      }
   }, [withdrawals]);
+  const projected = live?.projection.items;
+  const invalidated = live?.projection.invalidations;
+  useLayoutEffect(() => {
+    setChoices((prior) => {
+      const retained = [...prior].filter(([k, pending]) => {
+        const row = projected?.find(
+          ({ itemRef }) => itemKey(itemRef) === k,
+        )?.action;
+        return (
+          pending.rowChoice === row?.activeChoice?.actionId &&
+          pending.scopeVersion === row?.scopeVersion &&
+          pending.invalidatedAt === invalidated?.get(k) &&
+          (!current?.attention ||
+            itemKey(current.itemRef) !== k ||
+            current === pending.preview)
+        );
+      });
+      return retained.length === prior.size ? prior : new Map(retained);
+    });
+  }, [current, projected, invalidated]);
 
   useEffect(() => {
     const visibility = () => setForeground(!document.hidden);
@@ -337,11 +342,7 @@ export function useItemActions({
           view?.marker &&
           itemReadIsCurrent(detail.marker, view.marker, invalidatedAt)
         ) {
-          setPreview({
-            stamp,
-            preview: detail,
-            barrier: key ? view.withdrawnAt.get(key) : undefined,
-          });
+          setPreview({ stamp, preview: detail });
           setPreviewFailed(undefined);
         }
       })
@@ -354,7 +355,15 @@ export function useItemActions({
         }
       });
     return () => controller.abort();
-  }, [stamp, session, selection, shown, live?.viewId, row?.itemRef.id]); // Inputs that identify the read, not unrelated list changes.
+  }, [
+    stamp,
+    session,
+    selection,
+    shown,
+    live?.viewId,
+    row?.itemRef.id,
+    choiceRead,
+  ]); // Inputs that identify the read, not unrelated list changes.
 
   useLayoutEffect(() => {
     opened.current = undefined;
@@ -370,10 +379,12 @@ export function useItemActions({
     if (
       !binding ||
       !session ||
+      !live ||
+      !controller?.surfaceIsCurrent(live.viewId, live.generation) ||
       (reason === 'dwell' &&
         (!latest.current.shown || latest.current.stamp !== stamp)) ||
       opened.current === token ||
-      actionPending.current.has(k)
+      controller?.pendingFor(k)
     )
       return;
     opened.current = token;
@@ -393,7 +404,26 @@ export function useItemActions({
           setReload((n) => n + 1);
       });
   }
-  const action = current?.attention ?? row?.action;
+  function choiceFor(target: ViewRow): Action | undefined {
+    const k = itemKey(target.itemRef);
+    const detail = k === key ? current : undefined;
+    const projected = live?.projection.items.find(
+      (r) => itemKey(r.itemRef) === k,
+    )?.action;
+    const pending = choices.get(k);
+    if (
+      pending &&
+      live &&
+      accessIsCurrent(pending.fence, live.withdrawnAt) &&
+      pending.rowChoice === projected?.activeChoice?.actionId &&
+      pending.scopeVersion === projected?.scopeVersion &&
+      pending.invalidatedAt === invalidated?.get(k) &&
+      (!detail?.attention || detail === pending.preview)
+    )
+      return pending.value;
+    return detail?.attention ?? projected ?? target.action;
+  }
+  const action = row && choiceFor(row);
   const scope = action?.scopeVersion;
   useEffect(() => {
     if (selection && key && scope && action?.checking) {
@@ -434,209 +464,188 @@ export function useItemActions({
     return (
       barrier === prior &&
       (!!triage ||
+        (lingering && target === key) ||
         barrier === undefined ||
         latestView.projection.items.some(
           (row) => itemKey(row.itemRef) === target,
         ))
     );
   };
-  // Even a later re-entry must not revive feedback from a withdrawn result.
-  const feedbackIsSafe = ({ key, barrier }: ChoiceEntry | Failure) =>
-    live?.withdrawnAt.get(key) === barrier && safe(key, barrier);
-  function begin(key: string) {
-    const token = Symbol();
-    actionPending.current.set(key, token);
-    return () => {
-      if (actionPending.current.get(key) === token)
-        actionPending.current.delete(key);
-    };
-  }
-  function choose(target: ViewRow, kind: Choice, via: Via, retry?: Intent) {
-    const k = itemKey(target.itemRef);
-    const scopeVersion = k === key ? scope : target.action?.scopeVersion;
-    if (
-      !binding ||
-      !session ||
-      !safe(k) ||
-      !scopeVersion ||
-      actionPending.current.has(k)
-    )
-      return;
-    const pendingIntent = triage ? triageIntents.current.get(k) : undefined;
-    const original =
-      pendingIntent?.kind === kind &&
-      pendingIntent.intent.body.scopeVersion === scopeVersion
-        ? pendingIntent.intent
-        : undefined;
-    const intent = retry ??
-      original ?? {
-        identity: crypto.randomUUID(),
-        params: { id: target.itemRef.id },
-        body: { scopeVersion, via },
-      };
-    if (intent.body.scopeVersion !== scopeVersion) return;
-    if (triage) triageIntents.current.set(k, { kind, intent });
+  const feedbackIsSafe = ({ fence }: ChoiceEntry | Failure) =>
+    !!binding && !!live && accessIsCurrent(fence, live.withdrawnAt);
+  function surface(origin: Origin | undefined, label: string, title = '') {
     const revision = interaction.current;
-    const submitted = performance.now();
     const order = previousOrder.current;
-    const surfaces = visibleSlots();
-    const visible = firstFeedbackSlot(
-      surfaces.map((s) => s.key),
-      [k],
+    const slots = visibleSlots();
+    const invalidations = live?.projection.invalidations;
+    const before = new Map(
+      live?.projection.items.map(({ itemRef, action }) => [
+        itemKey(itemRef),
+        action,
+      ]),
     );
-    const slot = surfaces.find((s) => s.key === visible)?.index ?? null;
-    const title = text(target.fields.title);
-    const finish = begin(k);
-    const barrier = live?.withdrawnAt.get(k);
-    setFailure(undefined);
-    const request =
-      kind === 'done' ? session.client.markItemDone : session.client.muteItem;
-    void request(intent)
-      .then((result) => {
-        if (triage) {
-          triageIntents.current.delete(k);
-          triage.supersede(target.itemRef, submitted);
-          // The session owns the receipt even if the user navigated while saving.
-          // A different cursor (including away and back) never advances.
-          triage.confirmed(
-            target.itemRef,
-            kind,
-            interaction.current === revision,
-          );
-          return;
-        }
-        if (!safe(k)) return;
-        const entry = {
-          key: k,
-          id: target.itemRef.id,
-          action: kind,
-          actionId: result.actionId,
-          submitted,
-          title,
-          slot,
-          barrier,
-        };
-        if (latest.current.key === k)
-          opened.current = binding + ':' + k + ':' + scopeVersion;
-        if (
-          result.items.some(
-            (item) => item.activeChoice?.actionId === entry.actionId,
-          )
-        )
-          setStack((items) => [entry, ...items.filter((x) => x.key !== k)]);
-        setMarkers((items) => [entry, ...items.filter((x) => x.key !== k)]);
-        if (interaction.current === revision) advance(target, order);
-        const timer = setTimeout(() => {
+    const beforePreview = current;
+    const bound = () =>
+      !!binding &&
+      latest.current.binding === binding &&
+      !!live &&
+      !!controller?.surfaceIsCurrent(live.viewId, live.generation);
+    return {
+      current: bound,
+      accepted(result: ChoiceResult, fence: AccessFence, replay: boolean) {
+        const view = latest.current.live!;
+        const detail = latest.current.current;
+        if (result.kind !== 'apply') {
+          clearTimeout(timers.current.get(result.undoneId));
+          timers.current.delete(result.undoneId);
           setMarkers((items) =>
-            items.filter((x) => x.actionId !== entry.actionId),
+            items.filter(({ actionId }) => actionId !== result.undoneId),
           );
-          timers.current.delete(entry.actionId);
-        }, 5000);
-        timers.current.set(entry.actionId, { key: k, barrier, timer });
-      })
-      .catch((error: unknown) => {
-        const uncertain =
-          error instanceof TransportError ||
-          (error instanceof ApiError &&
-            error.code === 'idempotency_in_progress');
-        if (triage && !uncertain) triageIntents.current.delete(k);
-        if (!safe(k) || (triage && latest.current.key !== k)) return;
+        }
+        setFailure(undefined);
+        setChoices((prior) => {
+          const next = new Map(prior);
+          for (const item of result.items) {
+            const k = itemKey(item.ref);
+            const projected = view.projection.items.find(
+              (r) => itemKey(r.itemRef) === k,
+            )?.action;
+            const now =
+              detail && itemKey(detail.itemRef) === k
+                ? (detail.attention ?? projected)
+                : projected;
+            const previous =
+              beforePreview && itemKey(beforePreview.itemRef) === k
+                ? (beforePreview.attention ?? before.get(k))
+                : before.get(k);
+            // A read admitted while the write was in flight can already carry
+            // a newer choice. In that case keep it and fence the next read.
+            if (
+              now &&
+              (replay ||
+                (previous &&
+                  (now.activeChoice?.actionId !==
+                    previous.activeChoice?.actionId ||
+                    now.scopeVersion !== previous.scopeVersion)) ||
+                (!previous &&
+                  view.projection.invalidations?.get(k) !==
+                    invalidations?.get(k))) &&
+              (now.activeChoice?.actionId !== item.activeChoice?.actionId ||
+                now.scopeVersion !== item.scopeVersion)
+            ) {
+              next.delete(k);
+              continue;
+            }
+            next.set(k, {
+              value: {
+                activeChoice: item.activeChoice,
+                scopeVersion: item.scopeVersion,
+                checking: item.checking,
+              },
+              rowChoice: projected?.activeChoice?.actionId,
+              scopeVersion: projected?.scopeVersion,
+              invalidatedAt: view.projection.invalidations?.get(k),
+              preview:
+                detail && itemKey(detail.itemRef) === k ? detail : undefined,
+              fence,
+            });
+          }
+          return next;
+        });
+        setChoiceRead((n) => n + 1);
+        const navigate = interaction.current === revision;
+        if (result.kind === 'apply') {
+          const k = itemKey(result.selection.ref);
+          const affected = new Set([
+            k,
+            ...result.items.map(({ ref }) => itemKey(ref)),
+          ]);
+          const id = result.receiptId;
+          const accepted = result.items.find(({ ref }) => itemKey(ref) === k);
+          if (accepted && latest.current.key === k)
+            opened.current = binding + ':' + k + ':' + accepted.scopeVersion;
+          if (navigate) {
+            setMarkers((items) => [
+              {
+                action: result.choice,
+                actionId: id,
+                title,
+                slot: slots.find(({ key }) => affected.has(key)),
+                fence,
+              },
+              ...items,
+            ]);
+            timers.current.set(
+              id,
+              setTimeout(() => {
+                setMarkers((items) =>
+                  items.filter(({ actionId }) => actionId !== id),
+                );
+                timers.current.delete(id);
+              }, 5000),
+            );
+          }
+        }
+        latest.current.onResult({
+          result,
+          fence,
+          order,
+          invalidations,
+          navigate,
+        });
+      },
+      failed(error: unknown, fence: AccessFence, retry?: () => void) {
+        const target = origin?.ref;
+        // An Undo denial can concern another part of a split. It doesn't
+        // prove that the current triage item itself became unreadable.
         if (
           error instanceof ApiError &&
-          (error.code === 'attention_scope_changed' ||
-            error.code === 'not_found')
-        ) {
-          if (!triage) {
-            refresh();
-            return;
-          }
-          if (error.code === 'not_found') {
-            triage.unavailable(target.itemRef);
-            return;
-          }
-          setReload((n) => n + 1);
-        }
-        const stillVisible = latest.current.live?.projection.items.some(
-          (r) => itemKey(r.itemRef) === k,
-        );
-        if (stillVisible || triage)
-          setFailure({
-            key: k,
-            barrier,
-            action: kind === 'done' ? 'mark done' : 'mute',
-            retry:
-              triage &&
-              error instanceof ApiError &&
-              error.code === 'attention_scope_changed'
-                ? undefined
-                : () =>
-                    choose(target, kind, via, uncertain ? intent : undefined),
-          });
-      })
-      .finally(finish);
+          error.code === 'not_found' &&
+          target &&
+          label !== 'undo'
+        )
+          triage?.unavailable(target);
+        if (interaction.current !== revision) return;
+        setFailure({
+          key: target ? itemKey(target) : (key ?? ''),
+          fence,
+          action: label,
+          retry,
+        });
+      },
+    };
+  }
+  function choose(target: ViewRow, kind: Choice, via: Via) {
+    const k = itemKey(target.itemRef);
+    const action = choiceFor(target);
+    if (!safe(k) || !action || !controller) return;
+    const origin = {
+      ref: target.itemRef,
+      ...(triage ? {} : { occurrence: occurrenceKey(target) }),
+    };
+    const label =
+      action.activeChoice?.kind === kind
+        ? 'undo'
+        : kind === 'done'
+          ? 'mark done'
+          : 'mute';
+    const title =
+      target.fields.title ?? (k === key ? current?.title : undefined);
+    controller.choose(
+      origin,
+      action,
+      kind,
+      via,
+      surface(origin, label, text(title)),
+    );
+  }
+  function undo(id: string | undefined, via: Via) {
+    if (id && binding) controller?.undo(id, via, surface(undefined, 'undo'));
   }
   const matchingFailure =
-    failure && (!triage || (failure.key === key && shown))
+    failure && (!triage || !failure.key || (failure.key === key && shown))
       ? failure
       : undefined;
-  const actionable = (entry: ChoiceEntry) =>
-    feedbackIsSafe(entry) &&
-    entry.submitted > (superseded?.get(entry.key) ?? -1);
-  const allowedStack = stack.filter(actionable);
-  function undo(entry: ChoiceEntry | undefined, via: Via) {
-    if (
-      !entry ||
-      !session ||
-      !safe(entry.key) ||
-      actionPending.current.has(entry.key)
-    )
-      return;
-    const finish = begin(entry.key);
-    const revision = interaction.current;
-    const retire = () => {
-      setStack((items) => items.filter((x) => x.actionId !== entry.actionId));
-      setMarkers((items) => items.filter((x) => x.actionId !== entry.actionId));
-    };
-    void session.client
-      .getItemAttention({
-        params: { id: entry.id },
-        query: { includeChoiceState: 'true' },
-      })
-      .then((detail) => {
-        if (
-          !safe(entry.key) ||
-          detail.activeChoice?.actionId !== entry.actionId
-        )
-          return;
-        return session.client.undoAttentionChoice({
-          params: { actionId: entry.actionId },
-          body: { via },
-          identity: crypto.randomUUID(),
-        });
-      })
-      .then((result) => {
-        if (!safe(entry.key)) return;
-        retire();
-        if (result && interaction.current === revision) restore(entry.key);
-      })
-      .catch((error: unknown) => {
-        if (!safe(entry.key)) return;
-        if (
-          error instanceof ApiError &&
-          (error.code === 'attention_undo_conflict' ||
-            error.code === 'not_found')
-        ) {
-          retire();
-          if (error.code === 'attention_undo_conflict') refresh();
-        } else
-          setFailure({
-            key: entry.key,
-            barrier: entry.barrier,
-            action: 'undo',
-          });
-      })
-      .finally(finish);
-  }
   function openInSource(target: ViewRow) {
     if (
       !session ||
@@ -681,7 +690,7 @@ export function useItemActions({
       if (safe(k))
         setFailure({
           key: k,
-          barrier: live.withdrawnAt.get(k),
+          fence: new Map([[k, live.withdrawnAt.get(k)]]),
           action: 'open in source',
         });
     });
@@ -689,14 +698,15 @@ export function useItemActions({
   const menu = (target: ViewRow, via: Via): MenuItem[] => [
     ...(['done', 'mute', 'openInSource'] as const).map((id) => ({
       kind: 'action' as const,
+      ...(id === 'openInSource'
+        ? {}
+        : { checked: choiceFor(target)?.activeChoice?.kind === id }),
       id,
       label: shortcutAction(id).label,
       icon: icons[id],
       ...(shortcuts ? { hint: hintFor(shortcuts, id) } : {}),
       disabled:
-        id === 'openInSource'
-          ? !openSource
-          : !target.action && !(key === itemKey(target.itemRef) && scope),
+        id === 'openInSource' ? !openSource : busy || !choiceFor(target),
       onSelect: () =>
         id === 'openInSource' ? openInSource(target) : choose(target, id, via),
     })),
@@ -704,27 +714,31 @@ export function useItemActions({
       kind: 'action',
       id: 'undo',
       label: shortcutAction('undo').label,
-      disabled: !allowedStack.length,
+      disabled: busy || !eligible.length,
       ...(shortcuts ? { hint: hintFor(shortcuts, 'undo') } : {}),
-      onSelect: () => undo(allowedStack[0], via),
+      onSelect: () => undo(eligible[0], via),
     },
   ];
-  const showMarkers = markers.filter(actionable);
+  const showMarkers = markers.filter(
+    (entry) => !retired.has(entry.actionId) && feedbackIsSafe(entry),
+  );
   const canUndoEntry = ({ actionId }: ChoiceEntry) =>
-    allowedStack.some((entry) => entry.actionId === actionId);
+    !busy && eligible.includes(actionId);
   const nextHint = ({ actionId }: ChoiceEntry) =>
-    allowedStack[0]?.actionId === actionId && shortcuts
+    eligible[0] === actionId && shortcuts
       ? hintFor(shortcuts, 'undo')
       : undefined;
   const markerNode = (entry: ChoiceEntry) => (
     <UndoMarker
       title={entry.title}
       action={entry.action === 'done' ? 'Done' : 'Muted'}
-      onUndo={canUndoEntry(entry) ? () => undo(entry, 'row_menu') : undefined}
+      onUndo={
+        canUndoEntry(entry) ? () => undo(entry.actionId, 'row_menu') : undefined
+      }
       nextHint={nextHint(entry)}
     />
   );
-  const offscreen = showMarkers.find((entry) => entry.slot === null);
+  const offscreen = showMarkers.filter((entry) => entry.slot === undefined);
   const previewNode =
     current && row ? (
       <>
@@ -742,13 +756,14 @@ export function useItemActions({
                     disabled={
                       id === 'openInSource'
                         ? !openSource || !current.links.length
-                        : !scope
+                        : busy || !scope
                     }
-                    onClick={() =>
-                      id === 'openInSource'
-                        ? openInSource(row)
-                        : choose(row, id, 'preview')
-                    }
+                    {...(id === 'openInSource'
+                      ? { onClick: () => openInSource(row) }
+                      : {
+                          pressed: action?.activeChoice?.kind === id,
+                          onPressedChange: () => choose(row, id, 'preview'),
+                        })}
                   />
                 ))}
                 <Menu
@@ -848,21 +863,26 @@ export function useItemActions({
             ),
           }
         : undefined,
-    toast: offscreen ? (
-      <Toast
-        message={`${offscreen.action === 'done' ? 'Done' : 'Muted'}: ${offscreen.title}`}
-        action={
-          canUndoEntry(offscreen)
+    toast: offscreen.length ? (
+      <ToastStack
+        notices={offscreen.map((entry) => ({
+          id: entry.actionId,
+          message:
+            (entry.action === 'done' ? 'Done: ' : 'Muted: ') + entry.title,
+          duration: Infinity,
+          action: canUndoEntry(entry)
             ? {
                 label: 'Undo',
-                run: () => undo(offscreen, 'row_menu'),
-                hint: nextHint(offscreen),
+                run: () => undo(entry.actionId, 'row_menu'),
+                hint: nextHint(entry),
               }
-            : undefined
-        }
-        onDismiss={() =>
-          setMarkers((items) => items.filter((entry) => entry !== offscreen))
-        }
+            : undefined,
+          onDismiss: () => {
+            clearTimeout(timers.current.get(entry.actionId));
+            timers.current.delete(entry.actionId);
+            setMarkers((items) => items.filter((item) => item !== entry));
+          },
+        }))}
       />
     ) : undefined,
     open: () => {
@@ -874,9 +894,10 @@ export function useItemActions({
       mute: () =>
         row && (!triage || current) && choose(row, 'mute', 'keyboard'),
       openInSource: () => row && (!triage || current) && openInSource(row),
-      undo: () => undo(allowedStack[0], 'keyboard'),
+      undo: () => undo(eligible[0], 'keyboard'),
     },
-    canChoose: !!scope && (!triage || !!current),
+    pressed: action?.activeChoice?.kind,
+    canChoose: !busy && !!scope && (!triage || !!current),
     canOpenSource:
       !!openSource && !!row && (!triage || !!current?.links.length),
     buttons: {
@@ -884,6 +905,6 @@ export function useItemActions({
       mute: () => row && current && choose(row, 'mute', 'preview'),
       openInSource: () => row && current && openInSource(row),
     },
-    canUndo: !!allowedStack.length,
+    canUndo: !busy && !!eligible.length,
   };
 }

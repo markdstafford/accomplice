@@ -97,7 +97,7 @@ export class Fixture {
         this.power = callback as (event: PowerEvent) => void;
       else if (name === 'open-settings')
         this.menu = () => (callback as (payload: null) => void)(null);
-      else
+      else if (name === 'open-shortcuts')
         this.shortcutMenu = () => (callback as (payload: null) => void)(null);
       return this.unlisten;
     },

@@ -58,6 +58,7 @@ export class ShortcutDispatch {
   };
 
   invoke = (commands: Commands, id: CommandId) => {
+    if (id === 'undo' && editableTarget(document.activeElement)) return;
     if (!interactiveOverlay() && commands[id]?.available()) commands[id]?.run();
   };
 

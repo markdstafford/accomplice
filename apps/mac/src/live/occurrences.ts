@@ -53,3 +53,24 @@ export function pickOccurrence(
     if (match) return match;
   }
 }
+
+export function actedOccurrence(
+  origin: { item: string; occurrence?: string },
+  previous: readonly Occurrence[],
+  current: readonly Occurrence[],
+  intent: 'advance' | 'stay' | 'return',
+) {
+  const same =
+    current.find(
+      ({ key, item }) => key === origin.occurrence && item === origin.item,
+    )?.key ?? current.find(({ item }) => item === origin.item)?.key;
+  if (intent === 'return' || (intent === 'stay' && same)) return same;
+  const start =
+    previous.find(({ key }) => key === origin.occurrence) ??
+    previous.find(({ item }) => item === origin.item);
+  return (
+    pickOccurrence(start?.key, previous, current, true) ??
+    current.find(({ item }) => item !== origin.item)?.key ??
+    same
+  );
+}

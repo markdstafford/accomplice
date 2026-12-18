@@ -9,6 +9,7 @@ type Events = {
   'service-power': PowerEvent;
   'open-settings': null;
   'open-shortcuts': null;
+  'undo-choice': null;
 };
 
 export type BackgroundStatus =

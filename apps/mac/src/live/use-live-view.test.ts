@@ -23,8 +23,10 @@ test('closed SDK callbacks and old credentials cannot change the acknowledged ca
     id,
     client: {
       ...createClient({ baseUrl: origin, secret, fetch: fixture.fetch }),
-      getViewSnapshot: async () =>
-        snapshot([row(String(id), 1, 'Session ' + id)]),
+      getViewSnapshot: async ({ params }) => ({
+        ...snapshot([row(String(id), 1, 'Session ' + id)]),
+        viewId: params.viewId,
+      }),
       openViewStream: (options) => {
         callbacks.push(options);
         return {
@@ -76,4 +78,41 @@ test('closed SDK callbacks and old credentials cannot change the acknowledged ca
   );
   view.clear();
   expect(close).toHaveBeenCalledTimes(2);
+
+  // The view checkpoint is local, but observed access barriers belong to the
+  // authorized session, including retirements for an item outside the view.
+  view.select('local-todo');
+  view.follow(client(3), signal, lifecycle);
+  await vi.waitFor(() => expect(callbacks).toHaveLength(3));
+  await callbacks[2]!.onEvent({
+    type: 'withdrawn',
+    early: true,
+    position: 4,
+    itemRefs: [ref('3')],
+  });
+  await callbacks[2]!.onEvent({
+    type: 'preview-invalidated',
+    retired: true,
+    position: 5,
+    itemRef: ref('2'),
+  });
+  const barriers = view.access.get();
+  expect([...barriers.values()]).toEqual([4, 5]);
+  view.select('local-all');
+  expect(view.getCommitted()).toBeUndefined();
+  expect(view.access.get()).toBe(barriers);
+  view.follow(client(3), signal, lifecycle);
+  await vi.waitFor(() => expect(callbacks).toHaveLength(4));
+  expect(view.access.get()).toBe(barriers);
+  expect(view.getCommitted()?.items).toEqual([row('3', 1, 'Session 3')]);
+  await callbacks[3]!.onState({
+    heldBack: true,
+    status: 'snapshot-required',
+    reason: 'too-old',
+  });
+  expect(view.access.get()).toBe(barriers);
+  view.follow(client(4), signal, lifecycle);
+  await vi.waitFor(() => expect(callbacks).toHaveLength(5));
+  expect(view.access.get().size).toBe(0);
+  view.clear();
 });

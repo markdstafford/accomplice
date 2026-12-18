@@ -390,6 +390,11 @@ export function createTransport(options: ClientOptions) {
                 id === 'updateAiSubscription' ||
                 id === 'submitSlackTokens' ||
                 id === 'notifySlackClientOpen' ||
+                // The attention controller must recheck session and access
+                // barriers before replaying an ambiguous choice write.
+                id === 'markItemDone' ||
+                id === 'muteItem' ||
+                id === 'undoAttentionChoice' ||
                 isReconciledUiWrite(id, input.params) ||
                 attempt >= 3 ||
                 !isTemporary(error)

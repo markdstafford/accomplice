@@ -12,6 +12,7 @@ use tauri::{
 
 const SETTINGS: &str = "settings";
 const SHORTCUTS: &str = "keyboard-shortcuts";
+const UNDO_CHOICE: &str = "undo-choice";
 
 struct ShortcutMenus {
     settings: MenuItem<tauri::Wry>,
@@ -167,9 +168,15 @@ fn main() {
                 .separator()
                 .quit()
                 .build()?;
+            // Keep the platform's native text Undo. Choice Undo uses the
+            // WebView registry for keyboard input, so this entry has no accelerator.
+            let undo_choice =
+                MenuItem::with_id(app, UNDO_CHOICE, "Undo item action", true, None::<&str>)?;
             let edit = SubmenuBuilder::new(app, "Edit")
                 .undo()
                 .redo()
+                .separator()
+                .item(&undo_choice)
                 .separator()
                 .cut()
                 .copy()
@@ -191,6 +198,7 @@ fn main() {
             let name = match event.id().as_ref() {
                 SETTINGS => "open-settings",
                 SHORTCUTS => "open-shortcuts",
+                UNDO_CHOICE => "undo-choice",
                 _ => return,
             };
             let _ = app.emit_to("main", name, ());

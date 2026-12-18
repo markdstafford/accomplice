@@ -878,7 +878,7 @@ async function narrowAppearance(page: Page) {
     };
   });
   expect(Math.abs(geometry.left - 16)).toBeLessThanOrEqual(1);
-  expect(geometry.edges).toHaveLength(6);
+  expect(geometry.edges).toHaveLength(11);
   for (const [left, right] of geometry.edges) {
     expect(Math.abs(left!)).toBeLessThanOrEqual(1);
     expect(Math.abs(right!)).toBeLessThanOrEqual(1);
@@ -893,6 +893,182 @@ async function narrowAppearance(page: Page) {
   }
 }
 
+const conversationSample = (page: Page) =>
+  page.getByRole('region', { name: 'Sample conversation', exact: true });
+const followUpGroup = (page: Page) =>
+  conversationSample(page).getByRole('group', {
+    name: 'The room is booked, too.',
+  });
+const conversationFields = [
+  ['Avatars', 'Show'],
+  ['Dates', 'Relative and calendar'],
+  ['Time format', 'System (locale default)'],
+  ['Place divider alignment', 'Right'],
+  ['Follow-up times', 'Hover or keyboard focus'],
+] as const;
+const rendered = (locator: Locator) =>
+  locator.evaluate(
+    (node) =>
+      node.getClientRects().length > 0 &&
+      getComputedStyle(node).visibility === 'visible' &&
+      Number(getComputedStyle(node).opacity) > 0,
+  );
+
+async function sweepConversationPreferences(
+  page: Page,
+  release: (success: boolean) => Promise<void>,
+) {
+  const sample = conversationSample(page);
+  const group = page.getByRole('group', { name: 'Conversations', exact: true });
+  const avatar = sample.getByText('ME', { exact: true });
+  const followUp = followUpGroup(page);
+  const mainTime = sample.getByRole('time').first();
+  const followUpTime = followUp.getByRole('time');
+  const place = sample.getByText('Slack · #planning', { exact: true });
+  const before = await sample.ariaSnapshot();
+  for (const [name, value] of conversationFields)
+    expect(await field(page, name).innerText()).toBe(value);
+  expect(await group.getByText('Saved', { exact: true }).count()).toBe(0);
+  expect(await avatar.isVisible()).toBe(true);
+  expect(await sample.getByText('yesterday · Dec 17, 2026').isVisible()).toBe(
+    true,
+  );
+  expect(await mainTime.innerText()).toMatch(/^4:15\sPM$/);
+  expect(await getAlignment()).toBe('end');
+  expect(await rendered(followUpTime)).toBe(false);
+
+  async function getAlignment() {
+    return place.evaluate((node) => getComputedStyle(node).textAlign);
+  }
+  const feedback = (name: string) =>
+    group.locator('.ac-ui-settings-control', { has: field(page, name) });
+  async function begin(name: string, value: string) {
+    await choose(page, name, value);
+    await feedback(name).getByText('Saving…', { exact: true }).waitFor();
+    expect(await field(page, name).isDisabled()).toBe(true);
+  }
+  async function confirm(name: string, value: string) {
+    await release(true);
+    await feedback(name).getByText('Saved', { exact: true }).waitFor();
+    expect(await field(page, name).innerText()).toBe(value);
+  }
+  async function save(name: string, value: string) {
+    await begin(name, value);
+    await confirm(name, value);
+  }
+
+  await begin('Avatars', 'Hide');
+  expect(await avatar.isVisible()).toBe(true);
+  expect(await field(page, 'Dates').isEnabled()).toBe(true);
+  await release(false);
+  await feedback('Avatars')
+    .getByText('Could not save', { exact: true })
+    .waitFor();
+  expect(await sample.ariaSnapshot()).toBe(before);
+  await feedback('Avatars').getByRole('button', { name: 'Retry save' }).click();
+  await feedback('Avatars').getByText('Saving…', { exact: true }).waitFor();
+  await confirm('Avatars', 'Hide');
+  expect(await avatar.count()).toBe(0);
+  expect(
+    await sample.getByText('Morgan Example', { exact: true }).isVisible(),
+  ).toBe(true);
+
+  const accessibility = await page.context().newCDPSession(page);
+  const { root } = await accessibility.send('DOM.getDocument');
+  const { nodeId } = await accessibility.send('DOM.querySelector', {
+    nodeId: root.nodeId,
+    selector: '.ac-ui-conversation-sample-follow-up',
+  });
+  const assertTimestamps = async () => {
+    expect(await rendered(mainTime)).toBe(true);
+    expect(
+      await mainTime.evaluate((node) => (node as HTMLElement).tabIndex),
+    ).toBe(-1);
+    const tree = await sample.ariaSnapshot();
+    const main = tree.search(/4:15\sPM/);
+    expect(main).toBeGreaterThan(tree.indexOf('Dec 17, 2026'));
+    expect(main).toBeLessThan(tree.indexOf('I added the agenda for Friday.'));
+    const { nodes } = await accessibility.send(
+      'Accessibility.getPartialAXTree',
+      {
+        nodeId,
+        fetchRelatives: false,
+      },
+    );
+    expect(nodes[0]).toMatchObject({
+      ignored: false,
+      name: { value: 'The room is booked, too.' },
+      description: { value: expect.stringMatching(/^4:35\sPM$/) },
+    });
+    expect(await followUp.ariaSnapshot()).toMatch(/4:35\sPM/);
+  };
+  const tabToFollowUp = async () => {
+    await field(page, 'Follow-up times').focus();
+    await page.keyboard.press('Tab');
+  };
+  await page.mouse.move(0, 0);
+  expect(await rendered(followUpTime)).toBe(false);
+  await assertTimestamps();
+  const reserved = await followUpTime.evaluate(
+    (node) => node.getBoundingClientRect().width,
+  );
+  await tabToFollowUp();
+  expect(
+    await followUp.evaluate((node) => node === document.activeElement),
+  ).toBe(true);
+  expect(
+    await followUp.evaluate((node) => getComputedStyle(node).outlineStyle),
+  ).toBe('solid');
+  expect(await rendered(followUpTime)).toBe(true);
+  expect(
+    await followUpTime.evaluate((node) => node.getBoundingClientRect().width),
+  ).toBe(reserved);
+  await page.keyboard.press('Tab');
+  expect(await rendered(followUpTime)).toBe(false);
+  await assertTimestamps();
+  await followUp.hover();
+  expect(await rendered(followUpTime)).toBe(true);
+  await page.mouse.move(0, 0);
+  expect(await rendered(followUpTime)).toBe(false);
+
+  await save('Follow-up times', 'Always');
+  await page.mouse.move(0, 0);
+  expect(await rendered(followUpTime)).toBe(true);
+  await assertTimestamps();
+  expect(await followUp.getAttribute('tabindex')).toBeNull();
+  await tabToFollowUp();
+  expect(
+    await followUp.evaluate((node) => node === document.activeElement),
+  ).toBe(false);
+  await save('Follow-up times', 'Hover or keyboard focus');
+  await page.mouse.move(0, 0);
+  expect(await rendered(followUpTime)).toBe(false);
+  await save('Avatars', 'Show');
+  expect(await avatar.isVisible()).toBe(true);
+
+  const date = sample.getByText(/^(yesterday|Dec 17)/);
+  await save('Dates', 'Relative only');
+  expect(await date.innerText()).toBe('yesterday');
+  await save('Dates', 'Calendar only');
+  expect(await date.innerText()).toBe('Dec 17, 2026');
+  await save('Dates', 'Relative and calendar');
+  expect(await date.innerText()).toBe('yesterday · Dec 17, 2026');
+
+  await save('Time format', '24-hour');
+  expect(await mainTime.innerText()).toBe('16:15');
+  expect(await followUpTime.innerText()).toBe('16:35');
+  await save('Time format', '12-hour');
+  await assertTimestamps();
+  await save('Time format', 'System (locale default)');
+  await assertTimestamps();
+
+  await accessibility.detach();
+  await save('Place divider alignment', 'Center');
+  expect(await getAlignment()).toBe('center');
+  await save('Place divider alignment', 'Right');
+  expect(await getAlignment()).toBe('end');
+}
+
 test.each(
   (['light', 'dark'] as const).flatMap((scheme) =>
     ['compact', 'regular'].flatMap((density) =>
@@ -902,7 +1078,13 @@ test.each(
 )(
   'Settings field edges at $width, $scheme / $density',
   async ({ scheme, density, width }) => {
+    const locale =
+      scheme === 'dark' && density === 'regular' && width === 1280
+        ? 'en-GB'
+        : 'en-US';
     const page = await browser.newPage({
+      locale,
+      timezoneId: 'UTC',
       viewport: { width, height: 800 },
       colorScheme: scheme,
       reducedMotion: 'reduce',
@@ -911,7 +1093,9 @@ test.each(
     const measure = measurements(page);
     const font = density === 'compact' ? 'inter' : 'system';
     try {
-      await open(page, scheme, density, font);
+      await open(page, scheme, density, font, {
+        timeZone: 'America/Los_Angeles',
+      });
       const appOffset = await toolbarTitleOffset(
         page.getByRole('heading', { name: 'To do', exact: true }),
       );
@@ -1073,6 +1257,7 @@ test.each(
         'Density',
         'Row motion',
         'Speed',
+        ...conversationFields.map(([name]) => name),
       ];
       const baseline = await measure('Appearance', appearance);
       const assertAppearancePositions = async () => {
@@ -1111,6 +1296,24 @@ test.each(
         await narrowAppearance(page);
         await page.setViewportSize({ width, height: 800 });
       }
+
+      if (scheme === 'light' && density === 'compact' && width === 1280)
+        await sweepConversationPreferences(page, release);
+      const mainTime = conversationSample(page).getByRole('time').first();
+      expect(await rendered(mainTime)).toBe(true);
+      expect(await mainTime.innerText()).toMatch(
+        locale === 'en-GB' ? /^16:15$/ : /^4:15\sPM$/,
+      );
+      const followUp = followUpGroup(page);
+      await field(page, 'Follow-up times').focus();
+      await page.keyboard.press('Tab');
+      expect(
+        await followUp.evaluate((node) => node === document.activeElement),
+      ).toBe(true);
+      expect(
+        await followUp.evaluate((node) => getComputedStyle(node).outlineStyle),
+      ).toBe('solid');
+      expect(await rendered(followUp.getByRole('time'))).toBe(true);
 
       const scope = page.locator('.ac-ui-theme-scope');
       expect(await scope.getAttribute('data-ui-theme')).toBe(scheme);

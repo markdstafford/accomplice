@@ -27,7 +27,8 @@
   Mark the slots with `secretRef` and persist only `{ secretRef: "<name>" }`,
   without resolving references or requiring the named secret to exist.
   Only development composition registers `dev.test`.
-- Both compositions register `ui.motion` and the four separate appearance keys. The writer validates the strict
+- Both compositions register `ui.motion`, the four theme/layout keys, and the five conversation keys.
+  For motion, the writer validates the strict
   `{ style, speeds: { slide, lift, crossfade } }` contract; it rejects strings and extra fields,
   including a Calm speed. There is no schema migration or seed record. The Mac resolves a missing
   record to Slide with Normal speeds. It reads legacy `slide`, `crossfade`, and `calm` as stored,
@@ -40,6 +41,10 @@
   Defaults live in the contract and apply on the client for missing records. No seed, backfill, or
   migration: the namespace list returns only present rows and the ordinary writer/receipt path
   changes one key at a time. The accent enum is tested against the library's private shipped palettes.
+- Conversation preferences are five independent `ui` records. `conversationAvatars` takes a strict
+  boolean; dates, time format, place alignment, and follow-up times take strict enum strings.
+  Defaults are client-side, not seeded. Clients share choices on an accepted read of the same
+  service; another reader's service/database is separate.
 - A new config `PUT` identity bumps the revision even for identical values. The service supplies
   the timestamp from its injected clock. Invalid writes leave the record
   unchanged. `GET /v1/config/:namespace` sorts by key.

@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import {
   AppearancePreview,
+  ConversationSample,
   SettingsHeading,
   Typeahead,
   Button,
@@ -51,6 +52,7 @@ export function SettingsSpecimen({
   const [section, select] = useState('Appearance');
   const [search, setSearch] = useState('');
   const [mode, setMode] = useState('system');
+  const [alwaysShowTime, setAlwaysShowTime] = useState(false);
   const [feedback, setFeedback] = useState<FieldFeedback>();
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState(1);
@@ -117,6 +119,25 @@ export function SettingsSpecimen({
               <AppearancePreview
                 playback={{ style: 'slide', speed: 'normal' }}
                 layout={density}
+              />
+              <SettingsHeading title="Conversations" />
+              <ChoiceField
+                label="Follow-up times"
+                options={[
+                  { value: 'hover-or-focus', label: 'Hover or keyboard focus' },
+                  { value: 'always', label: 'Always' },
+                ]}
+                value={alwaysShowTime ? 'always' : 'hover-or-focus'}
+                onValueChange={(value) => setAlwaysShowTime(value === 'always')}
+              />
+              <ConversationSample
+                locale="en-US"
+                timeZone="America/Los_Angeles"
+                showAvatar={!alwaysShowTime}
+                showRelativeDate
+                showCalendarDate
+                centerPlace={alwaysShowTime}
+                alwaysShowFollowUpTime={alwaysShowTime}
               />
               <SettingsHeading title="People" />
               <SettingsField label="Manager">

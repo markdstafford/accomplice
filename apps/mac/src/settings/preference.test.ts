@@ -1,4 +1,10 @@
-import { appearanceKeys, appearanceSchemas } from '@accomplice/contract';
+import {
+  appearanceKeys,
+  appearanceSchemas,
+  conversationPreferenceDefaults,
+  conversationPreferenceKeys,
+  type ConversationPreferences,
+} from '@accomplice/contract';
 import { createClient } from '@accomplice/sdk';
 import { accentNames } from '@accomplice/ui';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
@@ -20,7 +26,7 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 const tick = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
 const reply = (...records: unknown[]) => json({ namespace: 'ui', records });
-const record = (key: string, value: string, revision = 1) => ({
+const record = (key: string, value: string | boolean, revision = 1) => ({
   namespace: 'ui',
   key,
   value,
@@ -227,4 +233,185 @@ test('a definite error keeps the confirmed value and does not add a read', async
     value: 'system',
     saved: expect.any(Number),
   });
+});
+
+test('conversation preferences follow the service on its next read, not the client', async () => {
+  const service = new Fixture();
+  const saved = new Map<string, ReturnType<typeof record>>();
+  service.readMotion = () => reply(...saved.values());
+  service.saveAppearance = (key, init) => {
+    const committed = record(key, JSON.parse(String(init.body)).value);
+    saved.set(key, committed);
+    return json(committed);
+  };
+  const first = await mount(service);
+  const second = await mount(service);
+  const otherService = new Fixture();
+  const other = await mount(otherService);
+
+  const choices: ConversationPreferences = {
+    conversationAvatars: false,
+    conversationDates: 'calendar',
+    conversationTimeFormat: '24-hour',
+    conversationPlaceDividerAlignment: 'center',
+    conversationFollowUpTimes: 'always',
+  };
+  expect(first.controller.getConversationPreferences()).toEqual(
+    conversationPreferenceDefaults,
+  );
+  for (const key of conversationPreferenceKeys) {
+    expect(first.controller.state.get()[key]).toEqual({
+      value: conversationPreferenceDefaults[key],
+      available: true,
+      revision: 0,
+    });
+    first.controller.choose(key, conversationPreferenceDefaults[key]);
+  }
+  first.controller.choose('conversationAvatars', 'false');
+  expect(writes(service)).toHaveLength(0);
+  for (const key of conversationPreferenceKeys)
+    first.controller.choose(key, choices[key]);
+  expect(first.controller.getConversationPreferences()).toEqual(
+    conversationPreferenceDefaults,
+  );
+  await tick();
+  expect(first.controller.getConversationPreferences()).toEqual(choices);
+  expect(writes(service)).toHaveLength(5);
+  expect(reads(service)).toHaveLength(2);
+  expect(second.controller.getConversationPreferences()).toEqual(
+    conversationPreferenceDefaults,
+  );
+  await second.load();
+  expect(second.controller.getConversationPreferences()).toEqual(choices);
+  await other.load();
+  expect(other.controller.getConversationPreferences()).toEqual(
+    conversationPreferenceDefaults,
+  );
+  first.controller.connect(other.current, true);
+  expect(first.controller.getConversationPreferences()).toEqual(
+    conversationPreferenceDefaults,
+  );
+  await first.controller.read(other.current, new AbortController().signal);
+  expect(first.controller.getConversationPreferences()).toEqual(
+    conversationPreferenceDefaults,
+  );
+  expect(writes(otherService)).toHaveLength(0);
+});
+
+test('malformed and duplicate conversation records disable only their own fields', async () => {
+  const service = new Fixture();
+  service.readMotion = () => reply(record('conversationAvatars', false));
+  const { controller, load } = await mount(service);
+  service.readMotion = () =>
+    reply(
+      record('conversationAvatars', 'true', 2),
+      record('conversationDates', 'both'),
+      record('conversationDates', 'relative', 2),
+      record('conversationTimeFormat', '24-hour'),
+      record('accent', 'teal'),
+    );
+  await load();
+  const state = controller.state.get();
+  expect(state.conversationAvatars).toMatchObject({
+    available: false,
+    value: false,
+    revision: 1,
+  });
+  expect(state.conversationDates).toMatchObject({
+    available: false,
+    value: 'both',
+    revision: 0,
+  });
+  expect(state.conversationTimeFormat).toMatchObject({
+    available: true,
+    value: '24-hour',
+  });
+  expect(state.accent.available).toBe(true);
+  controller.choose('conversationAvatars', true);
+  controller.choose('conversationDates', 'calendar');
+  expect(writes(service)).toHaveLength(0);
+});
+
+test.each([
+  ['conversationAvatars', false, true, true],
+  ['conversationDates', 'relative', 'both', 'calendar'],
+] as const)(
+  'reconciles a lost %s reply only with an advancing matching revision or exact replay',
+  async (key, choice, initial, newer) => {
+    const service = new Fixture();
+    service.readMotion = () => reply(record(key, initial));
+    const { controller, load } = await mount(service);
+    service.saveAppearance = () => {
+      throw new Error('lost reply');
+    };
+    // A matching value at the baseline cannot confirm a change.
+    service.readMotion = () => reply(record(key, choice, 1));
+    controller.choose(key, choice);
+    await tick();
+    expect(reads(service)).toHaveLength(2);
+    expect(controller.state.get()[key]).toMatchObject({
+      value: initial,
+      intent: { stage: 'uncertain' },
+    });
+    expect(controller.state.get()[key].saved).toBeUndefined();
+    service.readMotion = () => reply(record(key, newer, 2));
+    await load();
+    expect(controller.getConversationPreferences()[key]).toBe(newer);
+    expect(controller.state.get()[key].saved).toBeUndefined();
+    controller.choose(key, choice);
+    expect(writes(service)).toHaveLength(1);
+    service.readMotion = () => reply(record(key, choice, 3));
+    controller.retry(key);
+    await tick();
+    const [first, replay] = writes(service);
+    expect(writes(service)).toHaveLength(2);
+    expect(replay!.init.body).toBe(first!.init.body);
+    expect(new Headers(replay!.init.headers).get('idempotency-key')).toBe(
+      new Headers(first!.init.headers).get('idempotency-key'),
+    );
+    expect(reads(service)).toHaveLength(4);
+    expect(controller.state.get()[key]).toEqual({
+      available: true,
+      value: choice,
+      revision: 3,
+      saved: expect.any(Number),
+    });
+  },
+);
+
+test('a failed conversation save and late replies do not replace the confirmed snapshot', async () => {
+  const service = new Fixture();
+  const { controller, current, load } = await mount(service);
+  service.saveAppearance = () => failure(400, 'invalid_config');
+  controller.choose('conversationAvatars', false);
+  await tick();
+  expect(controller.state.get().conversationAvatars.intent?.stage).toBe(
+    'failed',
+  );
+  expect(controller.getConversationPreferences().conversationAvatars).toBe(
+    true,
+  );
+  expect(reads(service)).toHaveLength(1);
+
+  const stale = deferred<Response>();
+  service.readMotion = () => stale.promise;
+  const read = load();
+  service.saveAppearance = () => json(record('conversationAvatars', false, 2));
+  controller.retry('conversationAvatars');
+  await tick();
+  stale.resolve(reply(record('conversationAvatars', true, 3)));
+  await read;
+  expect(controller.getConversationPreferences().conversationAvatars).toBe(
+    false,
+  );
+
+  const pending = deferred<Response>();
+  service.saveAppearance = () => pending.promise;
+  controller.choose('conversationDates', 'calendar');
+  controller.connect(session(new Fixture(), current.id + 1), true);
+  pending.resolve(json(record('conversationDates', 'calendar')));
+  await tick();
+  expect(controller.getConversationPreferences()).toEqual(
+    conversationPreferenceDefaults,
+  );
 });

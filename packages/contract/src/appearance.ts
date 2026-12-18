@@ -32,3 +32,39 @@ export const appearanceDefaults: AppearanceValues = {
   typeface: 'inter',
   density: 'compact',
 };
+
+export const conversationPreferenceSchemas = {
+  conversationAvatars: z.boolean(),
+  conversationDates: z.enum(['both', 'relative', 'calendar']),
+  conversationTimeFormat: z.enum(['system', '12-hour', '24-hour']),
+  conversationPlaceDividerAlignment: z.enum(['right', 'center']),
+  conversationFollowUpTimes: z.enum(['hover-or-focus', 'always']),
+};
+export type ConversationPreferenceKey =
+  keyof typeof conversationPreferenceSchemas;
+export type ConversationPreferences = {
+  [K in ConversationPreferenceKey]: z.infer<
+    (typeof conversationPreferenceSchemas)[K]
+  >;
+};
+export const conversationPreferenceKeys = Object.keys(
+  conversationPreferenceSchemas,
+) as ConversationPreferenceKey[];
+export const conversationPreferenceDefaults: ConversationPreferences = {
+  conversationAvatars: true,
+  conversationDates: 'both',
+  conversationTimeFormat: 'system',
+  conversationPlaceDividerAlignment: 'right',
+  conversationFollowUpTimes: 'hover-or-focus',
+};
+
+export function readConversationPreferences(
+  values: Partial<ConversationPreferences>,
+): ConversationPreferences {
+  return Object.fromEntries(
+    conversationPreferenceKeys.map((key) => [
+      key,
+      values[key] ?? conversationPreferenceDefaults[key],
+    ]),
+  ) as ConversationPreferences;
+}

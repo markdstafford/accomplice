@@ -1,15 +1,18 @@
 import {
   appearanceKeys,
   appearanceSchemas,
+  conversationPreferenceKeys,
   type AppearanceKey,
+  type ConversationPreferenceKey,
 } from '@accomplice/contract';
 import {
   AppearancePreview,
   ChoiceField,
+  ConversationSample,
   MotionControls,
   type FieldFeedback,
 } from '@accomplice/ui';
-import { useSyncExternalStore } from 'react';
+import { useId, useSyncExternalStore } from 'react';
 import type { AppearancePreference } from '../settings/preference.js';
 import type { MotionPreference } from './preference.js';
 import { effectiveMotion } from './reduced-motion.js';
@@ -29,14 +32,59 @@ const options = (key: AppearanceKey) =>
         : value.charAt(0).toUpperCase() + value.slice(1),
   }));
 
+const conversationFields = {
+  conversationAvatars: {
+    label: 'Avatars',
+    options: [
+      { value: 'show', label: 'Show' },
+      { value: 'hide', label: 'Hide' },
+    ],
+  },
+  conversationDates: {
+    label: 'Dates',
+    options: [
+      { value: 'both', label: 'Relative and calendar' },
+      { value: 'relative', label: 'Relative only' },
+      { value: 'calendar', label: 'Calendar only' },
+    ],
+  },
+  conversationTimeFormat: {
+    label: 'Time format',
+    options: [
+      { value: 'system', label: 'System (locale default)' },
+      { value: '12-hour', label: '12-hour' },
+      { value: '24-hour', label: '24-hour' },
+    ],
+  },
+  conversationPlaceDividerAlignment: {
+    label: 'Place divider alignment',
+    options: [
+      { value: 'right', label: 'Right' },
+      { value: 'center', label: 'Center' },
+    ],
+  },
+  conversationFollowUpTimes: {
+    label: 'Follow-up times',
+    options: [
+      { value: 'hover-or-focus', label: 'Hover or keyboard focus' },
+      { value: 'always', label: 'Always' },
+    ],
+  },
+} satisfies Record<
+  ConversationPreferenceKey,
+  { label: string; options: { value: string; label: string }[] }
+>;
+
 export function Appearance({
   appearance,
   motion,
   reduced,
+  timeZone,
 }: {
   appearance: AppearancePreference;
   motion: MotionPreference;
   reduced: boolean;
+  timeZone: string;
 }) {
   const fields = useSyncExternalStore(
     appearance.state.subscribe,
@@ -54,10 +102,11 @@ export function Appearance({
     motionFeedback?.field === 'speed' && choice.style === 'calm'
       ? 'style'
       : motionFeedback?.field;
-  const anyAvailable = appearanceKeys.some((key) => fields[key].available);
+  const allFields = Object.values(fields);
+  const anyAvailable = allFields.some((field) => field.available);
   const uncertain =
     motionFeedback?.uncertain ||
-    appearanceKeys.some((key) => fields[key].intent?.stage === 'uncertain');
+    allFields.some((field) => field.intent?.stage === 'uncertain');
   const sharedNotice =
     state.status === 'offline'
       ? 'Connect to Accomplice to change appearance settings.'
@@ -90,6 +139,58 @@ export function Appearance({
             : motionFeedback?.saved !== undefined
               ? { kind: 'saved', at: motionFeedback.saved }
               : undefined;
+  const conversationHeading = useId();
+  const conversation = appearance.getConversationPreferences();
+
+  function renderField(
+    key: AppearanceKey | ConversationPreferenceKey,
+    label: string,
+    choices: { value: string; label: string }[],
+  ) {
+    const field = fields[key];
+    const stage = field.intent?.stage;
+    const unresolved = stage === 'uncertain';
+    const pending = stage === 'writing' || stage === 'checking';
+    const feedback: FieldFeedback | null = sharedNotice
+      ? null
+      : pending
+        ? { kind: 'pending' }
+        : unresolved || stage === 'failed'
+          ? {
+              kind: 'failed',
+              ...(unresolved && { detail: 'Not confirmed' }),
+              ...(field.available && {
+                retry: () => appearance.retry(key),
+              }),
+            }
+          : !field.available
+            ? { kind: 'unavailable' }
+            : field.saved === undefined
+              ? null
+              : { kind: 'saved', at: field.saved };
+    return (
+      <ChoiceField
+        key={key}
+        label={label}
+        options={choices}
+        value={
+          typeof field.value === 'boolean'
+            ? field.value
+              ? 'show'
+              : 'hide'
+            : field.value
+        }
+        disabled={!field.available || pending || unresolved}
+        onValueChange={(value) =>
+          appearance.choose(
+            key,
+            key === 'conversationAvatars' ? value === 'show' : value,
+          )
+        }
+        feedback={feedback}
+      />
+    );
+  }
   return (
     <section aria-label="Appearance">
       {sharedNotice && (
@@ -99,40 +200,7 @@ export function Appearance({
         </p>
       )}
       <h2>Theme and layout</h2>
-      {appearanceKeys.map((key) => {
-        const field = fields[key];
-        const stage = field.intent?.stage;
-        const unresolved = stage === 'uncertain';
-        const pending = stage === 'writing' || stage === 'checking';
-        const feedback: FieldFeedback | null = sharedNotice
-          ? null
-          : pending
-            ? { kind: 'pending' }
-            : unresolved || stage === 'failed'
-              ? {
-                  kind: 'failed',
-                  ...(unresolved && { detail: 'Not confirmed' }),
-                  ...(field.available && {
-                    retry: () => appearance.retry(key),
-                  }),
-                }
-              : !field.available
-                ? { kind: 'unavailable' }
-                : field.saved === undefined
-                  ? null
-                  : { kind: 'saved', at: field.saved };
-        return (
-          <ChoiceField
-            key={key}
-            label={labels[key]}
-            options={options(key)}
-            value={field.value}
-            disabled={!field.available || pending || unresolved}
-            onValueChange={(value) => appearance.choose(key, value)}
-            feedback={feedback}
-          />
-        );
-      })}
+      {appearanceKeys.map((key) => renderField(key, labels[key], options(key)))}
       <h2>Motion</h2>
       {reduced && (
         <p>
@@ -154,6 +222,33 @@ export function Appearance({
         playback={effectiveMotion(state.value, reduced)}
         layout={JSON.stringify([fields.density.value, fields.typeface.value])}
       />
+      <h2 id={conversationHeading}>Conversations</h2>
+      <div role="group" aria-labelledby={conversationHeading}>
+        {conversationPreferenceKeys.map((key) => {
+          const field = conversationFields[key];
+          return renderField(key, field.label, field.options);
+        })}
+        <ConversationSample
+          locale={navigator.language}
+          timeZone={timeZone}
+          showAvatar={conversation.conversationAvatars}
+          showRelativeDate={conversation.conversationDates !== 'calendar'}
+          showCalendarDate={conversation.conversationDates !== 'relative'}
+          hourCycle={
+            conversation.conversationTimeFormat === 'system'
+              ? undefined
+              : conversation.conversationTimeFormat === '12-hour'
+                ? 'h12'
+                : 'h23'
+          }
+          centerPlace={
+            conversation.conversationPlaceDividerAlignment === 'center'
+          }
+          alwaysShowFollowUpTime={
+            conversation.conversationFollowUpTimes === 'always'
+          }
+        />
+      </div>
     </section>
   );
 }

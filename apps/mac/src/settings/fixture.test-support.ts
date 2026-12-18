@@ -101,7 +101,7 @@ export function createSettingsFixture(
     density: query.get('density') ?? 'compact',
   };
   for (const key of appearanceKeys) set(key, choices[key]);
-  set('timeZone', 'UTC');
+  set('timeZone', query.get('timeZone') ?? 'UTC');
   set('motion', {
     style: motionStyle.safeParse(query.get('motion')).data ?? 'slide',
     speeds: { slide: 'normal', lift: 'normal', crossfade: 'normal' },

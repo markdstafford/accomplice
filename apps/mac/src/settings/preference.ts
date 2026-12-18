@@ -2,16 +2,30 @@ import {
   appearanceDefaults,
   appearanceKeys,
   appearanceSchemas,
+  conversationPreferenceDefaults,
+  conversationPreferenceKeys,
+  conversationPreferenceSchemas,
+  readConversationPreferences,
   type AppearanceKey,
   type AppearanceValues,
   type ConfigListResponse,
+  type ConversationPreferenceKey,
+  type ConversationPreferences,
 } from '@accomplice/contract';
 import { ApiError, InvalidReplyError } from '@accomplice/sdk';
 import { bounded } from '../connection/async.js';
 import { State } from '../connection/state.js';
 import type { Session } from '../live/use-live-view.js';
 
-type Value = AppearanceValues[AppearanceKey];
+const keys = [...appearanceKeys, ...conversationPreferenceKeys];
+const schemas = { ...appearanceSchemas, ...conversationPreferenceSchemas };
+const defaultValues = {
+  ...appearanceDefaults,
+  ...conversationPreferenceDefaults,
+};
+
+type Key = AppearanceKey | ConversationPreferenceKey;
+type Value = (AppearanceValues & ConversationPreferences)[Key];
 type Intent = {
   value: Value;
   identity: string;
@@ -25,13 +39,13 @@ type Field = {
   intent?: Intent;
   saved?: number;
 };
-type Fields = Record<AppearanceKey, Field>;
+type Fields = Record<Key, Field>;
 
 function defaults() {
   return Object.fromEntries(
-    appearanceKeys.map((key) => [
+    keys.map((key) => [
       key,
-      { value: appearanceDefaults[key], revision: 0, available: false },
+      { value: defaultValues[key], revision: 0, available: false },
     ]),
   ) as Fields;
 }
@@ -43,15 +57,24 @@ export class AppearancePreference {
   #serial = 0;
   #accepted = 0;
   #latest: { serial: number; promise: Promise<ConfigListResponse> } | undefined;
-  #after: Partial<Record<AppearanceKey, number>> = {};
+  #after: Partial<Record<Key, number>> = {};
 
   constructor(
     private readonly identity = () => crypto.randomUUID(),
-    private readonly acceptShortcuts?: (
+    private readonly acceptConfig?: (
       serial: number,
       response?: ConfigListResponse,
     ) => void,
   ) {}
+
+  getConversationPreferences(): ConversationPreferences {
+    const fields = this.state.get();
+    return readConversationPreferences(
+      Object.fromEntries(
+        conversationPreferenceKeys.map((key) => [key, fields[key].value]),
+      ),
+    );
+  }
 
   get readOrder() {
     return this.#serial;
@@ -79,7 +102,7 @@ export class AppearancePreference {
       this.#life = undefined;
       this.#latest = undefined;
       const fields = { ...this.state.get() };
-      for (const key of appearanceKeys) {
+      for (const key of keys) {
         const { value, revision, intent } = fields[key];
         fields[key] = {
           value,
@@ -130,9 +153,9 @@ export class AppearancePreference {
 
   #accept(serial: number, response?: ConfigListResponse) {
     this.#accepted = serial;
-    this.acceptShortcuts?.(serial, response);
+    this.acceptConfig?.(serial, response);
     const fields = { ...this.state.get() };
-    for (const key of appearanceKeys) {
+    for (const key of keys) {
       const field = fields[key];
       if (
         serial <= (this.#after[key] ?? 0) ||
@@ -141,7 +164,7 @@ export class AppearancePreference {
         continue;
       const records = response?.records.filter((record) => record.key === key);
       const record = records?.[0];
-      const parsed = appearanceSchemas[key].safeParse(record?.value);
+      const parsed = schemas[key].safeParse(record?.value);
       if (
         response?.namespace !== 'ui' ||
         (record &&
@@ -155,7 +178,7 @@ export class AppearancePreference {
         continue;
       }
       const revision = record?.revision ?? 0;
-      const value = parsed.success ? parsed.data : appearanceDefaults[key];
+      const value = parsed.success ? parsed.data : defaultValues[key];
       if (
         revision < field.revision ||
         (revision === field.revision && value !== field.value)
@@ -175,13 +198,13 @@ export class AppearancePreference {
     this.state.set(fields);
   }
 
-  #set(key: AppearanceKey, field: Field) {
+  #set(key: Key, field: Field) {
     this.state.set({ ...this.state.get(), [key]: field });
   }
 
-  choose = (key: AppearanceKey, option: string) => {
+  choose = (key: Key, option: string | boolean) => {
     const field = this.state.get()[key];
-    const parsed = appearanceSchemas[key].safeParse(option);
+    const parsed = schemas[key].safeParse(option);
     if (
       !parsed.success ||
       !field.available ||
@@ -197,7 +220,7 @@ export class AppearancePreference {
     });
   };
 
-  retry = (key: AppearanceKey) => {
+  retry = (key: Key) => {
     const { intent, available } = this.state.get()[key];
     if (
       intent &&
@@ -207,7 +230,7 @@ export class AppearancePreference {
       void this.#write(key, { ...intent, stage: 'writing' });
   };
 
-  async #write(key: AppearanceKey, intent: Intent) {
+  async #write(key: Key, intent: Intent) {
     const session = this.#session;
     const life = this.#life;
     if (!session || !life) return;

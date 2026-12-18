@@ -3,6 +3,8 @@ import { registerConversationTuning } from '@accomplice/conversations';
 import { backfillDays } from '@accomplice/source-slack';
 import {
   appearanceKeys,
+  conversationPreferenceKeys,
+  conversationPreferenceSchemas,
   appearanceSchemas,
   managerFieldLabel,
   motionPreference,
@@ -44,6 +46,8 @@ export function composeNamespaces(
   );
   for (const key of appearanceKeys)
     registry.registerKey('ui', key, appearanceSchemas[key]);
+  for (const key of conversationPreferenceKeys)
+    registry.registerKey('ui', key, conversationPreferenceSchemas[key]);
   registry.register('slack', backfillDays, 'backfillDays');
   registry.registerKey('slack', 'managerFieldLabel', managerFieldLabel);
   registerConversationTuning(registry);

@@ -1,6 +1,58 @@
 import { expect, test } from 'vitest';
-import { packageName } from './index.js';
+import {
+  appearanceKeys,
+  conversationPreferenceDefaults,
+  conversationPreferenceKeys,
+  conversationPreferenceSchemas,
+  packageName,
+  readConversationPreferences,
+} from './index.js';
 
 test('exports its workspace package name', () => {
   expect(packageName).toBe('@accomplice/contract');
+});
+
+test('conversation preferences have strict, separate schemas and read-only defaults', () => {
+  const values = {
+    conversationAvatars: [true, false],
+    conversationDates: ['both', 'relative', 'calendar'],
+    conversationTimeFormat: ['system', '12-hour', '24-hour'],
+    conversationPlaceDividerAlignment: ['right', 'center'],
+    conversationFollowUpTimes: ['hover-or-focus', 'always'],
+  };
+  expect(conversationPreferenceKeys).toEqual(Object.keys(values));
+  expect(appearanceKeys).toEqual([
+    'themeMode',
+    'accent',
+    'typeface',
+    'density',
+  ]);
+  for (const key of conversationPreferenceKeys) {
+    const schema = conversationPreferenceSchemas[key];
+    for (const value of values[key]) expect(schema.parse(value)).toBe(value);
+    for (const invalid of [null, 1, {}, [], 'unknown', 'true', 'false'])
+      expect(schema.safeParse(invalid).success).toBe(false);
+    if (key !== 'conversationAvatars')
+      expect(schema.safeParse(false).success).toBe(false);
+  }
+  expect(conversationPreferenceDefaults).toEqual({
+    conversationAvatars: true,
+    conversationDates: 'both',
+    conversationTimeFormat: 'system',
+    conversationPlaceDividerAlignment: 'right',
+    conversationFollowUpTimes: 'hover-or-focus',
+  });
+  expect(readConversationPreferences({})).toEqual(
+    conversationPreferenceDefaults,
+  );
+  expect(
+    readConversationPreferences({
+      conversationAvatars: false,
+      conversationDates: 'calendar',
+    }),
+  ).toEqual({
+    ...conversationPreferenceDefaults,
+    conversationAvatars: false,
+    conversationDates: 'calendar',
+  });
 });

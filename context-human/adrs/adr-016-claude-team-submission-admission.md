@@ -14,7 +14,7 @@ Proposed record of the owner’s approved scope; the ADR text is pending review.
 
 ## Context
 
-[ADR-006](adr-006-ai-provider-configuration.md) defines task routing, model profiles, provenance,
+ADR-006 defines task routing, model profiles, provenance,
 and usage for API-key and local providers. The installed Claude Code runtime can make more than
 one provider request for a single prompt. It does not expose an enforceable request or dollar limit,
 and a reported token count does not establish the workspace’s actual debit.

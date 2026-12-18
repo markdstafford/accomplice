@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-11-30
+last_updated: 2026-12-17
 status: active
 roadmap: foundation
 ---
@@ -10,7 +10,7 @@ roadmap: foundation
 How a user works through their items. A **view** is a named, saved way of looking at items: which items
 it shows, in what order, grouped how, and which properties it displays. This concept owns what a view
 is, the views that ship ready to use, To do and pinned views, how views stay live as items change, and
-how acting on an item looks within a view, including triage mode. It does not own what properties exist
+how selection follows changes to membership. It does not own what properties exist
 or which kinds can filter, sort, or group (`properties`), what an item asks of the user or what done
 and mute mean (`attention`), or where these appear in the window and how screens are drawn (`ux`).
 
@@ -27,8 +27,9 @@ To do is the exception and spans every kind (see To do). At minimum, a view has:
   to low, then last activity newest first);
 - an optional **group**: one property to group by (attention, topic, place);
 - **row properties**: which properties each row shows, in what order;
-- **pinned preview properties**: which properties appear at the top of an item's preview, in what
-  order;
+- **shown when open**: which properties show at the top of an open item, in what order, in all
+  three modes (see `reading`). A line in that order separates the properties always shown from
+  those under **Details**. Row properties are set separately;
 - **pinned**: whether it appears in the sidebar (see Pinned views);
 - **preview width**: how wide the preview is when this view is showing.
 
@@ -87,24 +88,26 @@ A row never keeps a position that only withdrawn evidence could justify.
 | **To do** | everything `attention` puts in To do | importance, high to low; then how long it has waited, longest first |
 | **Catch up** | items at watch with qualifying activity the user hasn't opened since | importance, high to low; then last activity, newest first |
 | **All** | every conversation that isn't suppressed | last activity, newest first |
+| **Done & muted** | conversations with the user's current Done or Mute choice | newest choice first |
 
-These three ship because they are the views the user can't delete. Each has sensible row and pinned
-preview properties: To do pins the ask shown on the row (the most important outstanding one) and the
-state line; Catch up and All pin the state line.
+The user can change the sort, grouping, row properties, what shows when open, and pinning of all
+four views.
+They cannot delete a shipped view or change which items qualify for To do. `attention`
+sets that rule. The user can also create, pin and delete their own views.
 
-The user can change a shipped view's sort, grouping, row properties, and pins, but not delete it, and
-can't change To do's membership, because `attention` defines it. Everything else, such as active and
-important conversations, or a Done & muted view for reviewing done and muted items, the user can build
-as their own views, with the same parts, and pin like any other; those they can delete.
+When an item is open, To do shows the most important open ask and the state line, and Catch up
+and All show the state line. Done & muted starts with topics, people and last activity. It includes conversations
+that a choice suppresses elsewhere. Clearing that choice removes the conversation from
+Done & muted. The other views apply their current filters to decide where it reappears.
 
 ### To do
 
-To do is one list across every kind of item `attention` makes eligible, as those kinds arrive: today,
-conversations at input; later, work items waiting on the user and commitments that come due. Enzo's To
-do can hold a blocked Linear issue waiting on his decision, a GitHub review request, and a commitment
-due today, in one list with one count. "How long it has waited" is the age of the oldest outstanding ask among the item's asks, which may
-not be the one shown on the row; a
-commitment uses its due time; an item with neither uses its last activity.
+To do brings every kind of item that needs the user into one list with one count. Today that
+means conversations at input. Later, Enzo could also see a blocked Linear issue awaiting his
+decision, a GitHub review request and a commitment due today.
+
+For sorting, measure the wait from the oldest outstanding ask. The row may show a newer,
+more important ask. A commitment uses its due time. An item with neither uses its last activity.
 
 ### Catch up and opening an item
 
@@ -168,55 +171,12 @@ Each style except calm also has a speed the user sets. A system setting to reduc
 leaves the user's choice unchanged. Switching from one view to another is not a live change and shows
 the new list without motion.
 
-## Acting on items in a view
+## Acting on items
 
-From any view, the user can mark the selected item done, mute it, or undo the last action, from the
-keyboard, the preview, or the row's menu. What done and mute mean is `attention`'s.
-
-### In the list
-
-After an action, the item's row stays or leaves according to the view's filter as of now: marking an
-item done in Catch up removes it; marking a muted item done in a view of muted and done items keeps it
-there. Either
-way, selection moves on. How the action is confirmed on screen, and how long the row's place is held, is
-in `ux`.
-
-Whenever the selected row leaves, or the user acts and selection moves on, selection goes to the next
-row after where the selected occurrence was, skipping any other occurrence of the same item in another
-group. If there is no next row, it goes to the previous one; if the view is empty, nothing is selected
-and the preview clears.
-
-**Undo** restores the item's previous choice. Whether its row returns depends on the view's filter as
-of now. Priya marks a Catch up item done from the row's menu, then undoes. Marking it done counted as
-opening it, so with no new activity since, undo clears done but the item stays out of Catch up; it
-appears in All. If someone reacts to it after she marked it done and before she undoes, the reaction is
-activity since her last open, so undo brings it back to Catch up.
-
-### Triage mode
-
-Triage mode works through a view one item at a time. It is available on any view, and the user turns it
-on and off. Starting it takes the view's items, in order, as the **session's queue**.
-
-- **The queue is fixed for the session.** Items stay in it, in their original order, whatever the user
-  decides and whatever changes arrive. The current item never changes under the user.
-- **Acting** (done, mute) applies at once, as it would anywhere, marks the item with the decision, and
-  moves to the next item.
-- **Moving on without acting** leaves the item undecided. There is no separate skip action: the user
-  moves to the next or previous item.
-- **Going back** is always possible. The user can return to any item in the queue and decide
-  differently, and the new decision replaces the old one. There is no undo in triage for this reason.
-- **New items** that start matching the view during the session are not added to the queue. They are in
-  the view when the user leaves triage.
-- **Losing access** is the exception to the fixed queue: an item the user can no longer see leaves it at
-  once.
-- **The end of the queue** is reached by moving past the last item, and leads back to the view. What it
-  shows is not settled (see Open edges).
-
-Outside triage, the view follows its filter as usual: when the user leaves, items they marked done or
-muted are gone from the view unless its filter asks for them.
-
-If Enzo is halfway through To do and a new input item arrives, his queue does not change. He finishes
-the queue, leaves triage, and finds the new item in To do.
+After each action or undo, the view applies its filter again, so a row stays or leaves according
+to the filter as of now. `reading` describes which row is selected next, how the user moves through
+a view in each mode, and how to correct a decision. Losing access removes an item at once, even
+from a fixed triage queue.
 
 ## Relationships
 
@@ -227,7 +187,9 @@ the queue, leaves triage, and finds the new item in To do.
 - `conversations` — the first kind of item; the merges and splits each user can see.
 - `lifecycle` — lifecycle state and outcome status used in filters, and what counts as activity.
 - `topics` and `participants` — properties to filter and group by, and later kinds of item to view.
-- `ux` — where views, their settings, and triage appear in the window, and how actions are confirmed.
+- `reading` — the three modes for working through a view, selection after an action, and triage
+  mode's queue.
+- `ux` — where views and their settings appear in the window, and how actions are confirmed.
 
 ## Constraints and decisions
 
@@ -243,14 +205,14 @@ the queue, leaves triage, and finds the new item in To do.
 - Motion styles are slide, lift, crossfade in place, and calm, each but calm with a speed; this replaces
   the earlier set of five (user, 2026-11-30).
 - Triage is available on any view, with a fixed queue the user can move back through; no skip action
-  and no undo (user, 2026-11-30).
+  (user, 2026-11-30). Undo also works in triage mode (user, 2026-12-16).
 - To do and pinned views open from the sidebar; a collection's views are chips when browsing it (user,
   2026-11-30).
 - Preview width is remembered per view; density is a global setting, not a view setting (user,
   2026-11-30).
 - Default views matter as much as building your own (user, 2026-11-21).
-- Only the views the user can't delete ship: To do, Catch up, and All; everything else is the user's own
-  (user, 2026-11-28).
+- Done & muted joins the shipped views so a user can clear a decision after the undo history runs
+  out (user, 2026-12-16).
 - A view's settings listed here are a baseline; more, such as conditional coloring, can be added later
   (user, 2026-11-28).
 - Reactions and edits count as activity, including for Catch up (user, 2026-11-28).
@@ -260,6 +222,6 @@ the queue, leaves triage, and finds the new item in To do.
 - **Views over other kinds of item** (participants, topics, decisions, commitments) use the same parts.
 - **More view settings**, such as conditional coloring and other layouts (a table or a board).
 - **A snooze action**, alongside done and mute.
-- **Triage's end**: what the end of a queue shows, and which view to suggest when the view is clear.
+- **Triage mode's end**: what the end of a queue shows, and which view to suggest when the view is clear.
 - **Shared views** a team publishes, which each user's own items fill.
 - **Saved searches** as views, once text search results can be a view's source.

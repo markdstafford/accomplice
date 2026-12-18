@@ -1,6 +1,6 @@
 ---
 created: 2026-11-28
-last_updated: 2026-12-15
+last_updated: 2026-12-17
 status: active
 roadmap: foundation
 ---
@@ -20,16 +20,15 @@ technology each connector uses (ADRs).
 Every connector maps its tool into the same five records, so everything downstream works the same
 whatever the source.
 
-- **Account**: an identity in the source that can act: a person, a bot, or an app. Accounts carry the
-  source's own name, handle, and whether they are a bot or app. Joining accounts into one participant is
-  `participants`' job.
-- **Place**: somewhere messages happen and that has its own audience: a Slack channel, private channel,
-  direct message, or group direct message; a Linear issue's comment thread; a GitHub pull request or
-  issue; a Pylon ticket; an email thread; an Amp thread. A place records its type, name, link, and
-  whether the user can currently see it.
-- **Message**: something an account said in a place: its author, time, text (in the source's own
-  markup), the message it replies to if any, mentions, links, reactions, and attachment names. Edits and
-  deletions are part of the message's record, not new messages.
+- An **account** identifies a person, bot or app within one connection. Keep the account's
+  name, handle, avatar and kind when the source supplies them. `participants`
+  explains when accounts belong together.
+- A **place** has an audience: a Slack channel, private channel, direct message or group direct
+  message; a Linear issue's comment thread; a GitHub pull request or issue; a Pylon ticket; an email
+  thread; an Amp thread. Keep its identity, type, name, link, and whether the user can see it now.
+- A **message** records what an account said in a place. It carries the author, time, original
+  and normalized content, parent message if any, mentions, links, reactions and file references.
+  Edits and deletions update the same record.
 - **Activity**: something that happened that isn't a message: an issue's status or assignee changed, a
   review was requested, a ticket was escalated, someone joined or left a place. An activity identifies
   the record it affected, the actor, the time, and the result (the new status, the new assignee's
@@ -41,6 +40,15 @@ whatever the source.
   reviewers). Current state is imported directly on first connect, so consumers know an issue is blocked
   and assigned to Enzo even if the event that assigned it happened before Accomplice was connected. A
   work item can also have a place (its comment thread), and messages anywhere can reference it.
+
+The connector translates content (`content`) when the message arrives. It records account
+and place identifiers immediately and includes known file links. It fetches missing names and
+permitted inline images separately, so a failed lookup cannot delay the message. If an update
+includes only a reaction, the earlier body stays intact.
+
+For sources that support sending, the connector translates drafts back into the source's
+format. It preserves intentional mentions and keeps profile links from triggering notifications.
+Translating a draft never approves a send.
 
 **References** connect records across places and sources. When a message links to a Linear issue, a
 GitHub pull request, an Amp thread, or another message, the connector records the reference with the

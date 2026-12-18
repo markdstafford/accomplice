@@ -691,16 +691,19 @@ describe('fallback text and fixtures', () => {
     ).toBe('');
   });
 
-  it('exports reusable synthetic Markdown fixtures', () => {
-    expect(import.meta.resolve('@accomplice/markdown/fixtures')).toMatch(
-      /\/dist\/fixtures\.js$/,
-    );
-    expect(fixtures.literal.input.kind).toBe('draft');
-    expect(extractPlainText(writeMarkdown(fixtures.literal.input))).toBe(
-      fixtures.literal.text,
-    );
-    expect(fixtures.references.evidence).toHaveLength(
-      fixtures.references.destinations.length,
+  it('exports reusable synthetic Markdown fixtures', async () => {
+    // Load the emitted export, not the source file used by the other unit tests.
+    const fixtureUrl = import.meta.resolve('@accomplice/markdown/fixtures');
+    expect(fixtureUrl).toMatch(/\/dist\/fixtures\.js$/);
+    const { markdownFixtures }: { markdownFixtures: typeof fixtures } =
+      await import(fixtureUrl);
+    expect(markdownFixtures).toEqual(fixtures);
+    expect(markdownFixtures.literal.input.kind).toBe('draft');
+    expect(
+      extractPlainText(writeMarkdown(markdownFixtures.literal.input)),
+    ).toBe(markdownFixtures.literal.text);
+    expect(markdownFixtures.references.evidence).toHaveLength(
+      markdownFixtures.references.destinations.length,
     );
   });
 });

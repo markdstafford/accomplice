@@ -21,6 +21,7 @@ const model = 'claude-haiku-5-5';
 const email = 'invented-account-secret@example.test';
 const organization = 'Invented Team';
 const session_id = 'invented-session-secret';
+const guard = { name: 'cc-plugin-sec-default', path: 'builtin' };
 const init = {
   type: 'system',
   subtype: 'init',
@@ -29,6 +30,7 @@ const init = {
   apiKeySource: 'oauth',
   tools: [],
   mcp_servers: [],
+  plugins: [guard],
 };
 const start = {
   type: 'stream_event',
@@ -75,7 +77,7 @@ const cases = {
   'invalid-init-post-invalid': rejectedInit,
   'invalid-init-post-sink-failure': rejectedInit,
   'valid-none-init': [
-    { ...init, apiKeySource: 'none', skills: [], plugins: [] },
+    { ...init, apiKeySource: 'none', skills: [] },
     start,
     stop,
     success,
@@ -149,6 +151,22 @@ export function checkedTeamFixture(directory, getMode, onSubmission) {
             },
             async supportedModels() {
               return [{ value: model }];
+            },
+            async supportedCommands() {
+              return [];
+            },
+            async reloadPlugins() {
+              return {
+                plugins: [
+                  { ...guard, source: 'cc-plugin-sec-default@builtin' },
+                ],
+                commands: [],
+                mcpServers: [],
+                error_count: 0,
+              };
+            },
+            async reloadSkills() {
+              return { skills: [] };
             },
             async mcpServerStatus() {
               return [];

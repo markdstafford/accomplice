@@ -33,6 +33,9 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+const guard = { name: 'cc-plugin-sec-default', path: 'builtin' };
+const checkedGuard = { ...guard, source: 'cc-plugin-sec-default@builtin' };
+
 function fixture({
   beforeTerminal,
   childReady,
@@ -71,7 +74,7 @@ function fixture({
       apiKeySource: 'oauth',
       tools: [],
       mcp_servers: [],
-      plugins: [],
+      plugins: [guard],
     },
     ...[1, 2].flatMap(() => [
       {
@@ -102,6 +105,13 @@ function fixture({
   const supportedModels = vi.fn(async () => [
     { value: 'haiku', resolvedModel: claudeCandidate },
   ]);
+  const status = {
+    plugins: [checkedGuard],
+    commands: [],
+    mcpServers: [],
+    error_count: 0,
+  };
+  const skills: string[] = [];
   const close = vi.fn();
   const spawn = vi.fn<ClaudeBoundary['spawn']>();
   const query = vi.fn<Awaited<ReturnType<ClaudeBoundary['sdk']>>['query']>(
@@ -127,6 +137,15 @@ function fixture({
           return account;
         },
         supportedModels,
+        async supportedCommands() {
+          return [];
+        },
+        async reloadPlugins() {
+          return status;
+        },
+        async reloadSkills() {
+          return { skills };
+        },
         async mcpServerStatus() {
           return [];
         },
@@ -153,6 +172,8 @@ function fixture({
     version,
   } satisfies ClaudeBoundary;
   return {
+    status,
+    skills,
     auth,
     account,
     boundary,
@@ -403,7 +424,16 @@ test('installed adapter attests without a prompt and submits on exactly the chec
       permissionMode: 'dontAsk',
       thinking: { type: 'adaptive' },
       effort: 'medium',
+      extraArgs: { 'safe-mode': null, 'disable-slash-commands': null },
       settings: {
+        syncClaudeAiPlugins: false,
+        syncClaudeAiSkills: false,
+        disableBundledSkills: true,
+        enabledPlugins: {
+          'cc-plugin-agents-md@builtin': false,
+          'cc-plugin-privacy@builtin': false,
+          'cc-plugin-plugin-authoring@builtin': false,
+        },
         disableClaudeAiConnectors: true,
         disableAutoMode: 'disable',
         disableAllHooks: true,
@@ -727,6 +757,13 @@ test.each([
   ['tools', { tools: ['invented-tool-secret'] }],
   ['mcp-servers', { mcp_servers: ['invented-mcp-secret'] }],
   ['plugins', { plugins: ['invented-plugin-secret'] }],
+  ['plugins', { plugin_errors: ['invented-plugin-secret'] }],
+  ['plugins', { plugins: [] }],
+  ['plugins', { plugins: undefined }],
+  ['plugins', { plugins: [guard, guard] }],
+  ['plugins', { plugins: [{ ...guard, path: 'invented-plugin-secret' }] }],
+  ['plugins', { plugins: [{ ...guard, source: 'invented-plugin-secret' }] }],
+  ['plugins', { plugins: [{ ...guard, name: 'invented-plugin-secret' }] }],
   ['skills', { skills: ['invented-skill-secret'] }],
 ] as const)('init failure maps to %s', async (code, fields) => {
   const f = fixture();
@@ -797,7 +834,7 @@ test.each(['none', 'oauth'] as const)(
     const f = fixture();
     Object.assign(f.frames[0]!, {
       apiKeySource,
-      plugins: apiKeySource === 'none' ? [] : undefined,
+      plugins: [apiKeySource === 'none' ? checkedGuard : guard],
       skills: apiKeySource === 'none' ? [] : undefined,
     });
     const reply = await submitFrames(f);
@@ -848,4 +885,37 @@ test('the observational count becomes and stays unknown after overflow', () => {
   );
   expect(incrementObservedStreamStarts(Number.MAX_SAFE_INTEGER)).toBeNull();
   expect(incrementObservedStreamStarts(null)).toBeNull();
+});
+
+test.each([
+  { plugins: [] },
+  { plugins: [guard] },
+  { plugins: [checkedGuard, checkedGuard] },
+  { plugins: [{ ...checkedGuard, source: 'other@builtin' }] },
+  { plugins: [{ ...checkedGuard, path: 'other' }] },
+  { plugins: [{ ...checkedGuard, name: 'other' }] },
+  { commands: ['other'] },
+  { mcpServers: ['other'] },
+  { error_count: 1 },
+  { held: true },
+  { skills: ['other'] },
+])('blocks unexpected extensions before handoff %#', async (change) => {
+  const f = fixture();
+  if ('skills' in change) f.skills.push('other');
+  else Object.assign(f.status, change);
+  const temp = await mkdtemp(join(tmpdir(), 'claude-fixture-'));
+  try {
+    expect(
+      await installedClaude(
+        '/nonexistent-fixture-home',
+        temp,
+        f.boundary,
+      ).inspect(),
+    ).toBeNull();
+    await f.settlePrompts();
+    expect(f.prompts).not.toHaveBeenCalled();
+    expect(f.close).toHaveBeenCalledOnce();
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
 });

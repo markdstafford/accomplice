@@ -115,6 +115,12 @@
   dependency; the SDK's bundled executable and unused MCP peer are excluded. The separate published
   Code executable is checked at `~/.local/share/claude/versions/2.1.328`. The known pair and
   `claude-haiku-5-5` are the only supported execution path.
+- The [Team guard decision](../decisions/claude-team-builtin-guard.md) pins
+  `cc-plugin-sec-default` at path `builtin`. Inspect and prepare require its exact
+  `cc-plugin-sec-default@builtin` source, no other plugins, no reload errors or held
+  result, and empty commands, skills and MCP lists before handing off. Init repeats
+  the name/path check and rejects a conflicting source. Keep options invocation-local
+  and requalify the fixed plugin IDs on CLI upgrades.
 - Sign-in detection (#122) adds only OS-derived `USER` to the shared allowlisted
   environment for the CLI version and status commands and the SDK-spawned Claude process.
   A failed or blank OS lookup stops before starting either. The private worker's launch

@@ -53,6 +53,24 @@ const sdkAccount = z.object({
   organization: z.string().trim().min(1).max(256),
   apiKeySource: z.literal('none').nullish(),
 });
+// The pinned Team CLI supplies this guard even in safe mode. The control
+// response attests its source. The turn's init event only promises name/path.
+const guardSource = z.literal('cc-plugin-sec-default@builtin');
+const guard = z.strictObject({
+  name: z.literal('cc-plugin-sec-default'),
+  path: z.literal('builtin'),
+  source: guardSource.optional(),
+});
+const emptyList = z.array(z.unknown()).max(0);
+const pluginStatus = z.object({
+  plugins: z.tuple([guard.extend({ source: guardSource })]),
+  commands: emptyList,
+  mcpServers: emptyList,
+  error_count: z.literal(0),
+  held: z.literal(false).optional(),
+});
+const skillStatus = z.object({ skills: emptyList });
+
 const modelInfo = z.array(
   z.object({
     value: z.string(),
@@ -108,6 +126,12 @@ type UserTurn = {
 type Session = AsyncIterable<unknown> & {
   accountInfo(): Promise<unknown>;
   supportedModels(): Promise<unknown>;
+  supportedCommands(): Promise<unknown>;
+  reloadPlugins(options: {
+    holdOnCacheImpact: true;
+    refuseIfBusy: true;
+  }): Promise<unknown>;
+  reloadSkills(): Promise<unknown>;
   mcpServerStatus(): Promise<unknown[]>;
   setModel(model: string): Promise<void>;
   close(): void;
@@ -236,6 +260,7 @@ const initCheckByField = new Map<string, ClaudeInitCheckCode>([
   ['tools', 'tools'],
   ['mcp_servers', 'mcp-servers'],
   ['plugins', 'plugins'],
+  ['plugin_errors', 'plugins'],
   ['skills', 'skills'],
 ]);
 
@@ -307,8 +332,14 @@ async function terminal(
             apiKeySource: z.enum(['none', 'oauth']),
             tools: z.array(z.unknown()).max(0),
             mcp_servers: z.array(z.unknown()).max(0),
-            plugins: z.array(z.unknown()).max(0).optional(),
-            skills: z.array(z.unknown()).max(0).optional(),
+            plugins: z
+              .array(z.unknown())
+              .refine(
+                (items) =>
+                  items.length === 1 && guard.safeParse(items[0]).success,
+              ),
+            plugin_errors: emptyList.optional(),
+            skills: emptyList.optional(),
           })
           .safeParse(raw);
         if (!init.success || sessionId) {
@@ -597,8 +628,17 @@ export async function checkedClaudeSession(
         thinking: { type: 'adaptive' },
         effort: 'medium',
         systemPrompt: 'Return only the requested data.',
+        extraArgs: { 'safe-mode': null, 'disable-slash-commands': null },
         settingsDelivery: 'initialize',
         settings: {
+          syncClaudeAiPlugins: false,
+          syncClaudeAiSkills: false,
+          disableBundledSkills: true,
+          enabledPlugins: {
+            'cc-plugin-agents-md@builtin': false,
+            'cc-plugin-privacy@builtin': false,
+            'cc-plugin-plugin-authoring@builtin': false,
+          },
           disableClaudeAiConnectors: true,
           disableAutoMode: 'disable',
           disableAllHooks: true,
@@ -619,6 +659,20 @@ export async function checkedClaudeSession(
       return null;
     if ((await wait(() => checked.mcpServerStatus(), stop)).length || !spawned)
       return null;
+    // Verify the actual session before releasing any input. A held reload
+    // describes stale state. Neither a missing control nor an error is proof.
+    emptyList.parse(await wait(() => checked.supportedCommands(), stop));
+    pluginStatus.parse(
+      await wait(
+        () =>
+          checked.reloadPlugins({
+            holdOnCacheImpact: true,
+            refuseIfBusy: true,
+          }),
+        stop,
+      ),
+    );
+    skillStatus.parse(await wait(() => checked.reloadSkills(), stop));
     // The model listing is not the selection. Require an exact, acknowledged
     // set_model on this context, before permitting the first user turn.
     await wait(() => checked.setModel(claudeCandidate), stop);

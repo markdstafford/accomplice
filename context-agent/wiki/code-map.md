@@ -1075,7 +1075,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   immutable bindings and possible/held sends; `usage.ts` projects handoffs, continuation and
   soft estimates separately from existing provider accounting.
 - `apps/service/src/claude-inspect.ts` runs the pinned SDK in a private process and validates the
-  CLI identity, exact model selection, options and terminal result. Preflight shares one isolated
+  CLI identity, exact model selection, options and terminal result. It checks the
+  built-in Team guard and empty skill list before prompt handoff and again on init. Preflight shares one isolated
   launch descriptor with OS-derived `USER` across both installed child-launch methods
   (`execFile` and the SDK spawn callback). Only the SDK accepts the exact case-folded
   `claude team` label in addition to bare `team` or a nullish label. `claude-runtime.ts` serializes

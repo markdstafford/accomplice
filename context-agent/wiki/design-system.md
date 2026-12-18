@@ -345,8 +345,10 @@ lab in every state listed.
   is not a row, or the row is out of sight. `ToastStack` uses one bottom viewport for concurrent
   notices; each notice keeps its own identity, dismissal, and expiry.
 - **Choice controls.** Done and Mute use the shared pressed button treatment (accent tint and
-  inset selection ring). A checked action in a menu uses a Radix checkbox item and the shared
-  check indicator. Keep the label and key hint the same in both states.
+  inset selection ring). The treatment applies to `Button` and `IconButton`, not `Chip`, which
+  also exposes `aria-pressed` but keeps its tint-only selection. A checked action in a menu uses
+  a Radix checkbox item and the shared check indicator. Keep the label and key hint the same in
+  both states.
 - **Failure.** The row returns in place with "Could not …" and Retry.
 
 ### States

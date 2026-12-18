@@ -109,7 +109,10 @@
   inline-size: var(--ui-control-size);
   flex: none;
 }
-.ac-ui-button[aria-pressed='true']:not(:disabled, [data-action-disabled]) {
+.ac-ui-action-button[aria-pressed='true']:not(
+    :disabled,
+    [data-action-disabled]
+  ) {
   --ac-button-hover: var(--color-accent-tint-strong);
   background: var(--color-accent-tint);
   color: var(--color-text);
@@ -727,7 +730,10 @@
 }
 @media (forced-colors: active) {
   .ac-ui-row:is([aria-pressed='true'], [aria-selected='true']),
-  .ac-ui-button[aria-pressed='true']:not(:disabled, [data-action-disabled]) {
+  .ac-ui-action-button[aria-pressed='true']:not(
+      :disabled,
+      [data-action-disabled]
+    ) {
     border: 1px solid currentColor;
   }
 }

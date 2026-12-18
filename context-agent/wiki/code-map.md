@@ -728,6 +728,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `packages/ui/src/components/` owns the production controls, fields, display components, keys,
   overlay wrappers and `OverlayScope`. `buttons.tsx` uses Radix Toggle for persistent icon presses;
   icon buttons and rows forward injected trigger events and refs for Radix `asChild`.
+  `Button` and `IconButton` opt into the pressed-action styling; `Chip` shares the base button
+  styles and `aria-pressed`, but its active treatment is tint only.
   `menus.tsx` shares action/separator and radio rendering across dropdown and context menus.
   `choices.tsx` keeps Radio Group separate from the single-selection Radix Toggle Group that backs
   segments. Their styles are a separate `@accomplice/ui/components.css`

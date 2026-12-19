@@ -7,7 +7,7 @@ most **1,000 s** alone.
 ## Where the baseline comes from
 
 - **The nightly full run.** `ci.yml`'s schedule (`0 10 * * *`, 10:00 UTC daily) runs every
-  group in bootstrap mode: static, browser, all four integration shards over every project,
+  group in bootstrap mode: static, browser, every integration shard (six since #182, four before) over every project,
   and the Mac job's full service rerun. A manual `workflow_dispatch` run is the same.
   PR runs select affected tests and main pushes skip browser and integration, so only these
   runs are comparable with each other.

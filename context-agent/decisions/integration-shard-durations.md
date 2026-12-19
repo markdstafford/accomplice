@@ -4,7 +4,7 @@ status: accepted
 superseded_by: null
 ---
 # Integration shard durations
-**Decision:** Plan the four hosted integration shards from per-file hosted durations recorded in
+**Decision:** Run six hosted integration shards and plan them from per-file hosted durations recorded in
 `tools/verify/integration-durations.json` (largest file first onto the lightest shard, keeping the
 Browse scale separations), and refresh that record from the nightly run's timing artifacts with
 `node tools/verify/timings.mjs --write <run-id>...`.
@@ -14,9 +14,15 @@ Browse scale separations), and refresh that record from the nightly run's timing
 - Measured records are reviewable data, not a list someone has to rebalance by eye after every suite
   change; the nightly full run (every group, bootstrap mode) produces them as artifacts.
 - A file with no record is planned at the median recorded cost, so a new file is always included.
+- Four shards had no headroom: about 1,770 s of hosted test time is about 445 s each plus
+  30–40 s of setup, and runner speed swings file times by 40% (PR run 50517002110: shard 2
+  took 601 s). Six put about 290 s of tests on each, leaving room for #147 and #171.
+- A file larger than one shard's share cannot be balanced, so `source-reconciliation`'s
+  `deep_targets…` and `multi_day…` cases each moved verbatim into their own file.
 **Constraints:** Each shard runs files serially ([integration test phases](integration-test-phases.md)).
 The Browse scale cases stay apart from each other and from both large imports; `parity.test.mjs`
 checks that by discovery. The plan must be deterministic for a given record and file list.
 **Rejected:** Reading the latest nightly durations at test time — makes the plan depend on network and
 on whichever run was last, so a PR could not reproduce its own shard. Vitest's built-in hash
-sharding — ignores duration, so the large files can still land together.
+sharding — ignores duration, so the large files can still land together. Keeping four shards and
+rebalancing — the average shard is already within runner variance of 600 s.

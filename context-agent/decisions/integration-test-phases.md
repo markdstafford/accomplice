@@ -6,7 +6,8 @@ superseded_by: null
 # Integration test phases
 
 **Decision:** Discover integration files by suffix; keep Nx projects and Vitest files serial
-inside each worker, and partition the common integration files across four hosted CI workers.
+inside each worker, and partition the common integration files across hosted CI workers (six since #182; see
+[integration shard durations](integration-shard-durations.md)).
 **Rationale:**
 - Keep one discovery rule rather than a CI list that can miss a new integration suite.
 - Keep both phases on the existing Nx target so they inherit each project's build prerequisites and fixture exclusions.

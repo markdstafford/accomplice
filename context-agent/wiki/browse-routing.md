@@ -75,8 +75,8 @@ barriers; neither performs a Browse read.
 
 | File under service `src/sources/` | Setup and probes | Shard on 2026-12-19 |
 | --- | --- | --- |
-| `browse-join-heavy-recovery.int.test.ts` | 1,500 control joins, 10,507 source messages, and 32,769 unrelated tuning revisions. Compare three cold reads to an unpadded template, then exercise three SDK recoveries and a changed authority epoch on a separate copy. | 3/4 |
-| `browse-large-closure.int.test.ts` | 34,895 structural operations across 26 places, including 12 closed joins and 12 withdrawn cuts. Four fresh processes first request directory, All, preview A, or preview B. | 4/4 |
+| `browse-join-heavy-recovery.int.test.ts` | 1,500 control joins, 10,507 source messages, and 32,769 unrelated tuning revisions. Compare three cold reads to an unpadded template, then exercise three SDK recoveries and a changed authority epoch on a separate copy. | 5/6 |
+| `browse-large-closure.int.test.ts` | 34,895 structural operations across 26 places, including 12 closed joins and 12 withdrawn cuts. Four fresh processes first request directory, All, preview A, or preview B. | 6/6 |
 
 **Probe retries (#182).** The probe retries a read up to four times, as the SDK
 does, only for a 503 with a work-budget or `view_request_timeout` diagnostic,

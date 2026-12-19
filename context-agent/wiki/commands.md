@@ -43,7 +43,7 @@ Packaging uses the separate merge base of the PR base and the checked-out merge 
 Main pushes run static checks against the affected comparison. Nightly and manual runs
 exercise the full common and native suites plus packaging. PRs and candidates select the
 same project and native inputs when they compare the same changes; CI splits common
-integration across four runners, while the Mac declaration keeps one serial integration
+integration across six runners, while the Mac declaration keeps one serial integration
 group.
 To replay explicit CI selection on a clean checkout of the logged check SHA:
 
@@ -54,7 +54,7 @@ GITHUB_EVENT_NAME=pull_request VERIFY_MODE=affected \
 ```
 
 Use the same comparison values from the workflow; set `VERIFY_INTEGRATION_SHARD`
-to the job's `1/4` through `4/4` to replay only that shard. Replay never signs or mounts.
+to the job's `1/6` through `6/6` to replay only that shard. Replay never signs or mounts.
 Use `VERIFY_MODE=bootstrap` without a base only when CI reported bootstrap. For candidate
 setup, the bootstrap fetches only public Accomplice `main`, records the tip and merge base
 without creating refs, and does not fetch again in check. Fix connectivity or checkout history
@@ -261,7 +261,7 @@ minutes, and the integration group alone takes 6.9.
 | --- | --- | --- | --- | --- |
 | Comparison and required-status checks | 2 min cap each; together aim for ≤1 min of the critical path | Same | Same | Candidate comparison is budgeted with each group |
 | Static and browser | Two parallel Linux jobs; 5 min budget each, 25 min hang guard | Static checks only | Both full | Static-unit 2 min; browser 2.5 min |
-| Common integration | 4 parallel Linux shards; 6 min per shard, 25 min hang guard | Skip | 4 shards over every project | 7 min for the serial affected integration group (over; the 10-minute target needs about 3.5) |
+| Common integration | 6 parallel Linux shards (#182); under 600 s per shard, 25 min hang guard | Skip | 6 shards over every project | 7 min for the serial affected integration group (over; the 10-minute target needs about 3.5) |
 | Native Mac | Only when the hosted `Native selection` job selects it, then required by Common checks; 8 min budget, 25 min hang guard without packaging | Skip | Full service integration and Rust | 1.5 min for a representative web + service change (native service smoke only); 2 min when native inputs change and Rust runs with warm crates |
 | Signed package | Only packaging inputs | Skip | Sign, mount and smoke a real DMG | Disabled |
 
@@ -287,7 +287,7 @@ For the nightly baseline, the kept timing records, and refreshing the shard plan
 reporter also prints each file's time. Nx task timing separates build and tests within
 a command and counts cache hits; those task times can overlap. For a hosted run, use the elapsed job and step
 times in Actions to account for checkout, cache restore, and queue delay; record all
-four shard times. Under `measure.mjs --short`, the JSON includes each entry's checkout,
+all six shard times. Under `measure.mjs --short`, the JSON includes each entry's checkout,
 setup and check time, along with command durations and the slow-file summaries. Take
 three runs of the representative change and one docs-only and one client-only run.
 For docs-only/client-only measurements, the two short modes use the same four entries

@@ -88,7 +88,9 @@ failed at 2,006 and 2,014 ms after #170. Forcing the miss by skewing
 `performance.now` in the probe process (the deadline's clock; reader CPU
 budgets use `readerCpuMs`) reproduced the 409, and the retry against the
 same store returned 200 in about 460 ms. A 409 without the diagnostic still
-fails. Do not raise the 2 s deadline or the test timeout for this; whether
+fails. Only a first attempt retries that 409, and the runner fails
+when every cold `local-all` snapshot in a run with more than one missed, so a
+cold-read regression cannot hide behind the warm retry. Do not raise the 2 s deadline or the test timeout for this; whether
 cold snapshots slowed is a separate follow-up.
 
 Shards are planned from recorded durations since #182

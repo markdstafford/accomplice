@@ -87,6 +87,7 @@ jobs:
           name: timings-static
           path: ${{ runner.temp }}/verify-*.json
           if-no-files-found: ignore
+          overwrite: true
           retention-days: 90
 
   browser:
@@ -120,6 +121,7 @@ jobs:
           name: timings-browser
           path: ${{ runner.temp }}/verify-*.json
           if-no-files-found: ignore
+          overwrite: true
           retention-days: 90
 
   integration:
@@ -158,6 +160,7 @@ jobs:
           name: timings-integration-${{ strategy.job-index }}
           path: ${{ runner.temp }}/verify-*.json
           if-no-files-found: ignore
+          overwrite: true
           retention-days: 90
 
   # Selecting native checks on a hosted runner lets a change that needs none of
@@ -292,4 +295,5 @@ jobs:
           name: timings-native
           path: ${{ runner.temp }}/verify-*.json
           if-no-files-found: ignore
+          overwrite: true
           retention-days: 90

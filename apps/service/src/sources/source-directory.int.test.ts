@@ -1,4 +1,3 @@
-import { ApiError } from '@accomplice/sdk';
 import { randomUUID } from 'node:crypto';
 import { expect, test, vi } from 'vitest';
 import { waitFor } from '../wait-for.test-support.js';
@@ -205,9 +204,10 @@ test('emitted participants refresh the directory and replay VIP corrections thro
   expect(
     (await child.request('/v1/participants?after=' + 'A'.repeat(91))).status,
   ).toBe(400);
-  await expect(
-    sdk.getParticipant({ params: { participantId: randomUUID() } }),
-  ).rejects.toBeInstanceOf(ApiError);
+  expect(await child.request(`/v1/participants/${randomUUID()}`)).toEqual({
+    status: 404,
+    body: { error: { code: 'not_found', message: 'Not found' } },
+  });
 
   ambiguous = true;
   // Unlike the other waits, this one needs a whole fixture cycle: the cycle in

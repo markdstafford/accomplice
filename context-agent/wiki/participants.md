@@ -7,8 +7,31 @@
 - Participant API cursors are authenticated to the local installation viewer and do not pin a cross-page snapshot. Retired IDs are not aliases. Use the API membership revision and the standard action identity when editing or assigning.
 - Reply scoring recalculates dirty or due places in bounded batches and combines exact per-view delay samples before publishing. A watched place collection advances once per source transaction; ordinary channel timeline writes do not dirty it, but known thread roots and replies do. Reply adjacency and channel eligibility use that collection fence; loss also withdraws the place access material in the source transaction.
 
+## Reader membership
+
+- Each installation has its own reader and database. `local` keys participant views, choices,
+  and account access. Bound Slack accounts are admitted while the binding allows them unless a
+  local override denies them; other connections need a local grant. Conversation attribution
+  passes the bound Slack user ID to `visibleAuthor`, which checks both the viewer and the author
+  connection. Message place access uses that Slack viewer.
+- Identity facts need a `local` or bound Slack audience and, if scoped to a place, a place grant
+  for the fact's own viewer key. Public ID ranking likewise requires both affected-place access
+  and any activity's own audience and place grant. An account grant, a place grant, and visible
+  trusted proof are separate.
+- Loss of the last visible proof splits only the reader's view; a newer grant can restore it.
+  Withdrawal of the last trusted proof records a private shared split with evidence links.
+  Visible changes rotate membership revisions; unchanged sets and proof-only refreshes do not.
+  Notify author observers with the union of active predecessor accounts and changed successor
+  accounts, including revoked accounts from retired views. The reply path uses that same delta
+  to dirty affected authors' places or withdraw behavior globally if self changed. Directory
+  refresh still uses the candidate scope. Recheck proof support and affected properties in the
+  same writer transaction.
+
 ## Source anchors and display facts
 
+- Membership repair never rewrites message authors or Markdown mention destinations. #149 and
+  #156 consume stable source-account UUIDs and resolve them for the current reader; neither
+  private audit IDs nor participant view IDs are portable between installations.
 - A source account or place has a stable UUID per `(source_id, identifier)`. #145 should call
   `ensureSourceIdentity(records, tx, target, key, now, viewer)` in the admitted write transaction.
   Pass that UUID to #140's `createTrustedReference` only with separate source evidence of the

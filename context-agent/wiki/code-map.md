@@ -540,7 +540,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `packages/participants/src/projector.ts` composes Properties and jobs, seeds existing
   accounts, and owns authorized query/action projections. Source writes coalesce their
   durable follow-ups with `ApplicationDatabase.beforeCommit`. `topology.ts` owns scoped
-  split/join ID allocation and keeps shared history separate from visible memberships. `trust.ts`
+  split/join ID allocation and keeps shared history separate from visible memberships.
+  Public ranking reads candidate actors through the activity index and checks the activity
+  scope as well as affected-place access. The visible before/after membership delta drives
+  author notifications and reply withdrawal, not the private candidate graph. `trust.ts`
   and `joins.ts` admit and evaluate versioned identity proof bundles.
 - `ledger.ts` persists immutable choices and assignment revisions; `choices.ts` resolves
   eligible anchors. `relationships.ts` maps current bound directory facts and workspace
@@ -559,6 +562,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   the store migration glob (migration 0010). `apps/service/src/participant-http.ts`
   owns opaque cursors, guarded route dispatch, and ordinary action receipts.
   `packages/contract/src/participants/` defines the wire schemas and SDK projection.
+  `apps/service/src/participant-membership.test.ts` composes two bound installations with real
+  conversation author resolution and checks that a private join leaves the denied reader's
+  responses unchanged.
   Migration 0039 adds source ordering markers, provenance and independent display defaults,
   the private singleton kind marker, and the seed-account binding. It does not rewrite existing
   accounts, places, participants, or messages.

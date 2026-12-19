@@ -10,7 +10,7 @@ import type {
 } from '@accomplice/store';
 import type { z } from 'zod';
 import {
-  accountInput,
+  accountWriteInput,
   accountRecord,
   activityInput,
   type recordVisibility,
@@ -18,7 +18,9 @@ import {
   messageInput,
   messageRecord,
   placeAccessInput,
-  placeInput,
+  placeWriteInput,
+  type SourceObservation,
+  type DisplaySeed,
   workItemInput,
   workItemRecord,
   type MessageVersion,
@@ -1264,37 +1266,136 @@ export class CommonRecords {
 
   account(
     tx: DatabaseTransaction,
-    input: z.input<typeof accountInput>,
+    input: z.input<typeof accountWriteInput>,
     now: number,
   ) {
     return this.#atomic(tx, () => {
-      const next = accountInput.parse(input);
+      const next = accountWriteInput.parse(input);
       const before = tx.db
         .select()
         .from(sourceAccounts)
         .where(find(sourceAccounts, next))
         .get();
+      if ('identityOnly' in next) {
+        if (before) return before;
+        const { sourceId, identifier } = next;
+        const row = tx.db
+          .insert(sourceAccounts)
+          .values({
+            sourceId,
+            identifier,
+            id: randomUUID(),
+            kind: 'unknown',
+            ordered: false,
+            // The non-null version column predates anchors; ordered controls comparison.
+            sourceVersion: { kind: 'immutable' },
+            materialVersion: 1,
+          })
+          .returning()
+          .get();
+        const ref = material('account', row.id);
+        this.properties.bindSourceMaterial(tx, ref, row.sourceId);
+        this.properties.materialChanged(tx, ref, row.materialVersion);
+        this.properties.materialAccessGained(tx, [ref]);
+        this.#announce(tx, 'account', row.id, 'new');
+        return row;
+      }
+      const displayOnly = next.observation === 'profile';
+      if ((!before && !next.kind) || (displayOnly && !before))
+        throw new Error(
+          'An ordinary source account insert requires an observed kind',
+        );
       if (
-        before &&
+        !displayOnly &&
+        before?.ordered &&
         compareSourceVersion(next.sourceVersion, before.sourceVersion) <= 0
       )
         return before;
+
+      const stamp: SourceObservation = {
+        sourceId: next.sourceId,
+        observation: next.observation ?? 'connector',
+        sourceVersion: next.sourceVersion,
+      };
+      // Dedicated display profiles are supplemental: a current response can
+      // fill an omission, but it does not order or replace a directory/event fact.
+      const name =
+        displayOnly && (before?.name != null || before?.nameObservation)
+          ? undefined
+          : next.name;
+      const photo =
+        displayOnly && (before?.photo != null || before?.photoObservation)
+          ? undefined
+          : next.photo;
+      const kind = displayOnly ? undefined : next.kind;
+      const link = displayOnly ? undefined : next.link;
+      const observed = <T>(
+        value: T | undefined,
+        old: T | undefined,
+        prior: SourceObservation | null | undefined,
+      ) =>
+        value !== undefined && (value !== old || !prior)
+          ? stamp
+          : (prior ?? null);
+      const seed = (
+        value: string | null | undefined,
+        prior: DisplaySeed | null | undefined,
+      ) =>
+        prior
+          ? value === null
+            ? { ...prior, value: null }
+            : prior
+          : value?.trim()
+            ? { value: value.trim(), observation: stamp }
+            : null;
       const row = {
-        ...next,
+        sourceId: next.sourceId,
+        identifier: next.identifier,
+        sourceVersion: displayOnly ? before!.sourceVersion : next.sourceVersion,
+        ordered: !displayOnly || before!.ordered,
         id: before?.id ?? randomUUID(),
         materialVersion: before?.materialVersion ?? 0,
-        kind: next.kind ?? before?.kind ?? 'person',
-        name: provided(next.name, before?.name, null),
-        handle: provided(next.handle, before?.handle, null),
+        kind: kind ?? before!.kind,
+        name: provided(name, before?.name, null),
+        handle: provided(
+          displayOnly ? undefined : next.handle,
+          before?.handle,
+          null,
+        ),
+        photo: provided(photo, before?.photo, null),
+        link: provided(link, before?.link, null),
+        nameSeed: seed(name, before?.nameSeed),
+        photoSeed: seed(photo, before?.photoSeed),
+        kindObservation: observed(kind, before?.kind, before?.kindObservation),
+        nameObservation: observed(name, before?.name, before?.nameObservation),
+        photoObservation: observed(
+          photo,
+          before?.photo,
+          before?.photoObservation,
+        ),
+        destinationObservation:
+          link === null
+            ? null
+            : observed(link, before?.link, before?.destinationObservation),
         homeWorkspace: provided(
-          next.homeWorkspace,
+          displayOnly ? undefined : next.homeWorkspace,
           before?.homeWorkspace,
           null,
         ),
-        deactivated: provided(next.deactivated, before?.deactivated, null),
+        deactivated: provided(
+          displayOnly ? undefined : next.deactivated,
+          before?.deactivated,
+          null,
+        ),
       };
       const changed =
-        !before || !equal(row, { ...before, sourceVersion: row.sourceVersion });
+        !before ||
+        !equal(row, {
+          ...before,
+          sourceVersion: row.sourceVersion,
+          ordered: row.ordered,
+        });
+      if (displayOnly && !changed) return before!;
       if (changed) row.materialVersion++;
       tx.db
         .insert(sourceAccounts)
@@ -1327,31 +1428,77 @@ export class CommonRecords {
 
   place(
     tx: DatabaseTransaction,
-    input: z.input<typeof placeInput>,
+    input: z.input<typeof placeWriteInput>,
     now: number,
     viewer: string,
   ) {
     return this.#atomic(tx, () => {
-      const next = placeInput.parse(input);
+      const next = placeWriteInput.parse(input);
       const before = tx.db
         .select()
         .from(sourcePlaces)
         .where(find(sourcePlaces, next))
         .get();
+      if ('identityOnly' in next) {
+        if (before) return before;
+        const { sourceId, identifier } = next;
+        return tx.db
+          .insert(sourcePlaces)
+          .values({
+            sourceId,
+            identifier,
+            id: randomUUID(),
+            type: 'unknown',
+            ordered: false,
+            referenceOnly: true,
+            sourceVersion: { kind: 'immutable' },
+            materialVersion: 1,
+          })
+          .returning()
+          .get();
+      }
       if (
         before?.removed ||
         (!next.removed &&
-          before &&
+          before?.ordered &&
           compareSourceVersion(next.sourceVersion, before.sourceVersion) <= 0)
       )
         return before;
+      const type =
+        next.removed && before
+          ? before.type
+          : 'type' in next
+            ? next.type
+            : 'unknown';
+      const link = next.removed
+        ? null
+        : provided(next.link, before?.link, null);
       const row = {
-        ...next,
+        sourceId: next.sourceId,
+        identifier: next.identifier,
+        sourceVersion: next.sourceVersion,
+        ordered: true,
         id: before?.id ?? randomUUID(),
         materialVersion: before?.materialVersion ?? 0,
+        type,
+        referenceOnly:
+          type === 'unknown' ||
+          (!!next.removed && before?.referenceOnly === true),
+        link,
+        destinationObservation:
+          link === null
+            ? null
+            : next.link !== undefined &&
+                (before?.link !== link || !before.destinationObservation)
+              ? ({
+                  sourceId: next.sourceId,
+                  observation: next.observation ?? 'connector',
+                  sourceVersion: next.sourceVersion,
+                } satisfies SourceObservation)
+              : (before?.destinationObservation ?? null),
         name: next.removed ? null : provided(next.name, before?.name, null),
         dmPeer:
-          next.type === 'dm' && !next.removed
+          type === 'dm' && !next.removed
             ? provided(next.dmPeer, before?.dmPeer, null)
             : null,
         archived: next.archived ?? before?.archived ?? false,

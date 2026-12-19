@@ -1,3 +1,4 @@
+import { slackTime } from '@accomplice/source-slack';
 import { expect, test, vi } from 'vitest';
 import { waitFor } from '../wait-for.test-support.js';
 import {
@@ -248,3 +249,56 @@ test('a legacy connection gets one configured run and empty successful discovery
     saved.health.history,
   );
 }, 30_000);
+
+test('history commits author and selection anchors when the directory read is unavailable', async () => {
+  const f = await fixture(true);
+  const workspace = (f.slack.history.workspace = syntheticHistory());
+  workspace.places.splice(1);
+  const root = {
+    ts: slackTime(Date.now() - 90_000),
+    text: 'New root',
+    reply_count: 1,
+  };
+  const reply = {
+    ts: slackTime(Date.now() - 60_000),
+    thread_ts: root.ts,
+    user: 'UIMPORTED',
+    text: 'An invented reply <@USELECTED> <#CSELECTED>',
+  };
+  workspace.messages.set('C0', [root]);
+  workspace.threads.set('C0/' + root.ts, [root, reply]);
+  f.slack.history.override = (method) =>
+    method === 'users.list'
+      ? { body: { ok: false, error: 'missing_scope' } }
+      : undefined;
+  const client = await f.restart({ history: true });
+  const saved = connected((await client.request(tokens, 'POST', pair)).body);
+  const key = 'C0/' + reply.ts;
+  await waitFor(
+    () =>
+      query<{ id: string }>(
+        f.filename,
+        'SELECT id FROM source_messages WHERE source_id=? AND identifier=? AND parent_id=?',
+        saved.id,
+        key,
+        'C0/' + root.ts,
+      )[0],
+    fixtureState('the committed imported reply'),
+  );
+  const accounts = query(
+    f.filename,
+    "SELECT identifier, kind FROM source_accounts WHERE source_id=? AND identifier IN ('UIMPORTED','USELECTED') ORDER BY identifier",
+    saved.id,
+  );
+  expect(accounts).toEqual([
+    { identifier: 'UIMPORTED', kind: 'unknown' },
+    { identifier: 'USELECTED', kind: 'unknown' },
+  ]);
+  expect(
+    query(
+      f.filename,
+      "SELECT type, reference_only FROM source_places WHERE source_id=? AND identifier='CSELECTED'",
+      saved.id,
+    ),
+  ).toEqual([{ type: 'unknown', reference_only: 1 }]);
+});

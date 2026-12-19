@@ -9,6 +9,7 @@ import { Jobs } from '@accomplice/jobs';
 import { Properties } from '@accomplice/properties';
 import {
   CommonRecords,
+  ensureSourceIdentity,
   initialHealth,
   registerSourceChanges,
   sourceMessages,
@@ -22,6 +23,8 @@ import {
   mappingProofs,
   mappingRows,
   putMapping,
+  picker,
+  readTarget,
 } from '../mappings.js';
 import {
   personalTopicBases,
@@ -329,6 +332,54 @@ test('rename updates the blank-description recipe but only semantics edits inval
         previous = updated;
       }
     });
+  } finally {
+    f.db.close();
+  }
+});
+
+test('a reference-only place is not a channel option or mapping target even with access', () => {
+  const f = fixture();
+  try {
+    const place = { sourceId, identifier: 'CREFERENCE' };
+    const sourceVersion = { kind: 'snapshot', sequence: 1 } as const;
+    const id = f.db.transaction((tx) => {
+      const id = ensureSourceIdentity(
+        f.records,
+        tx,
+        'place',
+        place,
+        100,
+        viewer,
+      );
+      f.records.access(
+        tx,
+        { place, viewer, visible: true, sourceVersion },
+        100,
+      );
+      return id;
+    });
+    const target = { kind: 'place' as const, sourceId, id };
+    expect(
+      f.db.readCommitted((db) => [picker(db, '', 1), readTarget(db, target)]),
+    ).toEqual([[], undefined]);
+    f.db.transaction((tx) =>
+      f.records.place(
+        tx,
+        {
+          ...place,
+          type: 'channel',
+          name: 'Discovered',
+          sourceVersion,
+        },
+        101,
+        viewer,
+      ),
+    );
+    const [options, admitted] = f.db.readCommitted(
+      (db) => [picker(db, '', 1), readTarget(db, target)] as const,
+    );
+    expect(options).toEqual([{ target, label: 'Discovered' }]);
+    expect(admitted?.native).toMatchObject(place);
   } finally {
     f.db.close();
   }

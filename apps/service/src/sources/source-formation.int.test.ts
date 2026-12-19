@@ -73,6 +73,9 @@ async function legacyConversationSeed(
     // then restore the real pre-formation table shapes before startup.
     const writerColumns = [
       ['source_places', 'dm_peer', 'text'],
+      ['source_places', 'ordered', 'integer DEFAULT true NOT NULL'],
+      ['source_places', 'reference_only', 'integer DEFAULT false NOT NULL'],
+      ['source_places', 'destination_observation', 'text'],
       ['source_messages', 'qualifying_edit', 'text'],
       ['source_messages', 'qualifying_post', 'integer DEFAULT 1 NOT NULL'],
       ['source_messages', 'original_missing', 'integer DEFAULT 0 NOT NULL'],

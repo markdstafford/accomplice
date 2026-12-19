@@ -5,6 +5,7 @@ import {
   replyCollectionMaterial,
   sourceMessages,
   sourcePlaces,
+  knownPlaceTypeWhere,
   type CommonRecords,
   type RecordIdentity,
 } from '@accomplice/sources';
@@ -43,7 +44,9 @@ export function projectReplyPlace(
   place: RecordIdentity,
   binding: Binding,
   self: { account: Account; viewId: string } | undefined,
-  resolveAuthor: (ref: RecordIdentity) => string | undefined,
+  resolveAuthor: (
+    ref: RecordIdentity,
+  ) => { account: Account; viewId: string } | undefined,
   now: number,
   tuning: ImportanceTuning,
 ) {
@@ -75,6 +78,7 @@ export function projectReplyPlace(
             and(
               eq(sourcePlaces.sourceId, place.sourceId),
               eq(sourcePlaces.identifier, place.identifier),
+              knownPlaceTypeWhere(),
             ),
           )
           .get()?.type
@@ -115,13 +119,15 @@ export function projectReplyPlace(
     const root =
       row.parent ?? (roots.has(row.identifier) ? row.identifier : null);
     if (channel && !root) return [];
+    const author = row.author && resolveAuthor(row.author);
     return [
       {
         id: row.id,
         timestamp: row.timestamp,
         stream: root ? 'thread:' + root : 'timeline',
         channel,
-        author: row.author ? (resolveAuthor(row.author) ?? null) : null,
+        author:
+          author && author.account.kind !== 'unknown' ? author.viewId : null,
         mentionsSelf: row.mentions.some(
           (mention) =>
             mention.kind === 'user' &&

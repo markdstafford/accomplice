@@ -8,6 +8,8 @@ import {
   readSlackSource,
   sourcePlaceAccess,
   sourcePlaces,
+  ensureSourceIdentity,
+  knownPlaceType,
   sourceMessages,
   sourceMessageThreads,
   sourceReactionOrder,
@@ -36,6 +38,7 @@ import {
   messageKey,
   slackTime,
 } from '../map/index.js';
+import { anchorMappedObservation } from '../map/identities.js';
 import { reserveObservation } from '../pacing.js';
 import { slackPlace } from '../read.js';
 import { transientSlackDelayMs, type SlackSession } from '../session.js';
@@ -1030,26 +1033,30 @@ export class SlackIntake {
       result: Parameters<CommonRecords['activity']>[1]['result'],
       actor?: string,
     ) => {
-      this.records.activity(
+      const input = {
+        ...key(event.eventId),
+        sourceVersion: { kind: 'immutable' },
+        link: null,
+        affectedKind: 'place',
+        affected: key(place),
+        actor: actor ? key(actor) : null,
+        sourceTime: epoch(event.revision),
+        type,
+        result,
+      } satisfies Parameters<CommonRecords['activity']>[1];
+      anchorMappedObservation(
+        this.records,
         tx,
-        {
-          ...key(event.eventId),
-          sourceVersion: { kind: 'immutable' },
-          link: null,
-          affectedKind: 'place',
-          affected: key(place),
-          actor: actor ? key(actor) : null,
-          sourceTime: epoch(event.revision),
-          type,
-          result,
-        },
+        { kind: 'activity', activity: input },
         now,
         viewer,
       );
+      this.records.activity(tx, input, now, viewer);
     };
     switch (event.kind) {
       case 'message': {
         const mapped = mapMessage(ctx, event.place, event.message);
+        anchorMappedObservation(this.records, tx, mapped, now, viewer);
         if (mapped.kind === 'activity')
           this.records.activity(
             tx,
@@ -1067,6 +1074,14 @@ export class SlackIntake {
         break;
       }
       case 'thread':
+        ensureSourceIdentity(
+          this.records,
+          tx,
+          'place',
+          key(event.place),
+          now,
+          viewer,
+        );
         if (
           this.records.thread(
             tx,
@@ -1089,6 +1104,15 @@ export class SlackIntake {
           );
         break;
       case 'reaction':
+        if (event.present)
+          ensureSourceIdentity(
+            this.records,
+            tx,
+            'place',
+            key(event.place),
+            now,
+            viewer,
+          );
         this.records.reaction(
           tx,
           key(messageKey(event.place, event.target)),
@@ -1102,13 +1126,20 @@ export class SlackIntake {
         );
         break;
       case 'account': {
-        const { account, evidence } = mapMember(ctx, event.member);
-        if (
-          event.member.is_bot === undefined &&
-          event.member.is_app_user === undefined &&
-          !event.member.profile?.bot_id
-        )
-          delete account.kind;
+        const { account, evidence } = mapMember(
+          ctx,
+          event.member,
+          'account-event',
+        );
+        if (!account.kind)
+          ensureSourceIdentity(
+            this.records,
+            tx,
+            'account',
+            key(event.member.id),
+            now,
+            viewer,
+          );
         this.records.account(tx, { ...account, sourceVersion: revision }, now);
         if (evidence)
           this.records.evidence(tx, { ...evidence, sourceVersion: revision });
@@ -1209,16 +1240,19 @@ export class SlackIntake {
           tx,
           {
             ...key(event.place),
-            link: event.action === 'deleted' ? null : (stored?.link ?? null),
-            type:
-              stored?.type ?? (event.private ? 'private-channel' : 'channel'),
             sourceVersion: revision,
-            name: event.name,
+            observation: 'place-event',
             ...(event.action === 'deleted'
-              ? { removed: true }
-              : event.action === 'rename'
-                ? {}
-                : { archived: event.action === 'archive' }),
+              ? { removed: true as const }
+              : {
+                  type:
+                    knownPlaceType(stored) ??
+                    (event.private ? 'private-channel' : 'channel'),
+                  name: event.name,
+                  ...(event.action === 'rename'
+                    ? {}
+                    : { archived: event.action === 'archive' }),
+                }),
           },
           now,
           viewer,

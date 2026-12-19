@@ -22,6 +22,9 @@ export const participants = sqliteTable(
   {
     id: id(),
     kind: text({ enum: kinds }).notNull(),
+    kindUnknown: integer('kind_unknown', { mode: 'boolean' })
+      .notNull()
+      .default(false),
     nameAccount: account('name_account'),
     inactive: integer({ mode: 'boolean' }).notNull(),
     createdAt: integer('created_at').notNull(),
@@ -123,6 +126,7 @@ export const participantViews = sqliteTable(
   'participant_views',
   {
     id: id(),
+    seedAccount: account('seed_account'),
     viewer: text().notNull(),
     revision: text().notNull(),
     retiredAt: integer('retired_at'),

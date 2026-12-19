@@ -1,8 +1,22 @@
+import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
-import { and, asc, eq, gt, or, isNull, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  getTableColumns,
+  gt,
+  ne,
+  or,
+  isNull,
+  notExists,
+  sql,
+} from 'drizzle-orm';
 import { blocked, defer, type JobContext, type Jobs } from '@accomplice/jobs';
 import {
+  profilePhoto,
   readSlackSource,
+  sourceAccountAccess,
   sourceAccounts,
   sourceEvidence,
   sourceEvidenceObservations,
@@ -12,7 +26,7 @@ import {
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import { z } from 'zod';
 import { reserveObservation } from './pacing.js';
-import { slackId, slackMember } from './read.js';
+import { slackMember } from './read.js';
 import { SlackSession, type SlackBinding } from './session.js';
 import { slackDirectoryCycles } from './schema/directory.js';
 
@@ -276,12 +290,50 @@ export class SlackDirectory {
       value: { kind: 'slack-manager', field, manager, at: this.session.now() },
     });
   }
+  #account(db: ReadDatabase, sourceId: string, identifier: string) {
+    return db
+      .select({
+        ...getTableColumns(sourceAccounts),
+        accessVisible: sourceAccountAccess.visible,
+        accessVersion: sourceAccountAccess.sourceVersion,
+      })
+      .from(sourceAccounts)
+      .leftJoin(
+        sourceAccountAccess,
+        and(
+          eq(sourceAccountAccess.accountId, sourceAccounts.id),
+          eq(sourceAccountAccess.viewer, 'local'),
+        ),
+      )
+      .where(
+        and(
+          eq(sourceAccounts.sourceId, sourceId),
+          eq(sourceAccounts.identifier, identifier),
+        ),
+      )
+      .get();
+  }
+  #accountVisible(db: ReadDatabase) {
+    return notExists(
+      db
+        .select({ id: sourceAccountAccess.accountId })
+        .from(sourceAccountAccess)
+        .where(
+          and(
+            eq(sourceAccountAccess.accountId, sourceAccounts.id),
+            eq(sourceAccountAccess.viewer, 'local'),
+            eq(sourceAccountAccess.visible, false),
+          ),
+        ),
+    );
+  }
   observeMember(tx: DatabaseTransaction, member: Member, sequence: number) {
     const binding = this.session.binding(tx.db);
-    if (!binding || member.is_bot === true || member.is_app_user === true)
-      return;
+    if (!binding) return;
     const current = readCycle(tx.db, binding.record.id);
     if (!current?.field || current.binding !== digest(binding)) return;
+    const subject = this.#account(tx.db, binding.record.id, member.id);
+    if (subject?.accessVisible === false || subject?.kind !== 'person') return;
     const value = profileValue(
       member.profile?.fields,
       current.field,
@@ -314,7 +366,27 @@ export class SlackDirectory {
       .where(
         and(
           eq(sourceAccounts.sourceId, cycle.sourceId),
-          eq(sourceAccounts.kind, 'person'),
+          or(
+            cycle.field ? eq(sourceAccounts.kind, 'person') : undefined,
+            and(
+              eq(sourceAccounts.kind, 'unknown'),
+              or(
+                and(
+                  isNull(sourceAccounts.name),
+                  isNull(sourceAccounts.nameObservation),
+                ),
+                and(
+                  isNull(sourceAccounts.photo),
+                  isNull(sourceAccounts.photoObservation),
+                ),
+              ),
+            ),
+          ),
+          or(
+            isNull(sourceAccounts.deactivated),
+            ne(sourceAccounts.deactivated, true),
+          ),
+          this.#accountVisible(db),
           gt(rowid, cycle.scanAfter),
           or(
             isNull(sourceAccounts.homeWorkspace),
@@ -445,7 +517,7 @@ export class SlackDirectory {
           advance(tx, {
             field,
             selectionSequence: sequence,
-            phase: field ? 'self' : 'vip',
+            phase: field ? 'self' : 'profiles',
             scanAfter: 0,
           });
         });
@@ -460,7 +532,7 @@ export class SlackDirectory {
       current.phase === 'self'
         ? { id: self, ordinal: 0 }
         : ctx.read((db) => this.#nextAccount(db, binding, current));
-    if (!target || !current.field) {
+    if (!target) {
       commit((tx) => {
         if (current.nextDue > this.session.now())
           advance(tx, { phase: 'idle' }, current.nextDue);
@@ -470,14 +542,23 @@ export class SlackDirectory {
     }
     const field = current.field;
     const next = { phase: 'profiles' as const, scanAfter: target.ordinal };
+    const account = ctx.read((db) =>
+      this.#account(db, input.sourceId, target.id),
+    );
+    const readManager =
+      field &&
+      (account?.kind === 'person' || (target.id === self && !account)) &&
+      !ctx.read((db) => this.#seenProfile(db, current, target.id));
+    const readDisplay =
+      account?.kind === 'unknown' &&
+      ((account.name === null && !account.nameObservation) ||
+        (account.photo === null && !account.photoObservation));
     if (
-      (current.phase === 'profiles' && target.id === self) ||
-      ctx.read((db) => this.#seenProfile(db, current, target.id))
+      (current.phase === 'profiles' && target.id === self && field) ||
+      !(readManager || readDisplay) ||
+      account?.accessVisible === false ||
+      !userRef.safeParse(target.id).success
     ) {
-      commit((tx) => advance(tx, next));
-      return;
-    }
-    if (!slackId.safeParse(target.id).success) {
       commit((tx) => advance(tx, next));
       return;
     }
@@ -491,14 +572,50 @@ export class SlackDirectory {
     if (result.kind === 'wait') return defer(result.until);
     const { outcome, sequence } = result;
     commit((tx) => {
-      const value =
+      const latest = this.#account(tx.db, input.sourceId, target.id);
+      const sameAccess =
+        latest?.accessVisible !== false &&
+        isDeepStrictEqual(
+          account?.accessVersion ?? null,
+          latest?.accessVersion ?? null,
+        );
+      const sameTarget =
+        sameAccess &&
+        account?.id === latest?.id &&
+        account?.materialVersion === latest?.materialVersion &&
+        isDeepStrictEqual(account?.sourceVersion, latest?.sourceVersion);
+      const profile =
         outcome.kind === 'page' && outcome.page.method === 'users.profile.get'
-          ? profileValue(outcome.page.profile.fields, field, 'dedicated')
+          ? outcome.page.profile
+          : undefined;
+      if (profile && latest && sameTarget) {
+        this.records.account(
+          tx,
+          {
+            sourceId: input.sourceId,
+            identifier: target.id,
+            sourceVersion: { kind: 'snapshot', sequence },
+            observation: 'profile',
+            name: profile.display_name || profile.real_name || undefined,
+            photo: profilePhoto.safeParse(profile.image_192).data,
+          },
+          this.session.now(),
+        );
+      }
+      if (
+        readManager &&
+        sameAccess &&
+        field &&
+        (latest?.kind === 'person' || (target.id === self && !latest))
+      ) {
+        const value = profile
+          ? profileValue(profile.fields, field, 'dedicated')
           : outcome.kind === 'restricted'
             ? null
             : undefined;
-      if (value !== undefined)
-        this.#profile(tx, binding, target.id, field, value, sequence);
+        if (value !== undefined)
+          this.#profile(tx, binding, target.id, field, value, sequence);
+      }
       advance(tx, next);
     });
   }

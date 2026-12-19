@@ -7,6 +7,7 @@ import {
   sourceMessages,
   sourcePlaceAccess,
   sourcePlaces,
+  knownPlaceType,
 } from '@accomplice/sources';
 import type { ReadDatabase } from '@accomplice/store';
 import { alias } from 'drizzle-orm/sqlite-core';
@@ -66,7 +67,8 @@ export function suggestProfile(
       at: sourceMessages.sourceTime,
       placeId: sourcePlaces.id,
       name: sourcePlaces.name,
-      kind: sourcePlaces.type,
+      type: sourcePlaces.type,
+      referenceOnly: sourcePlaces.referenceOnly,
       dmPeer: sourcePlaces.dmPeer,
       replyTo: parent.author,
     })
@@ -105,7 +107,11 @@ export function suggestProfile(
       ),
     )
     .orderBy(sourceMessages.sourceTime, sourceMessages.id)
-    .all();
+    .all()
+    .map(({ type, referenceOnly, ...message }) => ({
+      ...message,
+      kind: knownPlaceType({ type, referenceOnly }),
+    }));
 
   // DM metadata is preferred. Older local records may only have a visible
   // author's message to identify the peer; don't guess from names or text.

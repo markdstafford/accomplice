@@ -421,12 +421,19 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   references, and evidence. The writer uses the Properties registry and enqueues registered
   followers in the same transaction as the identifier-only changes. `connector.ts` is the
   service-internal connector contract; the older `records.ts` still owns connection metadata.
+  `records/identities.ts` exposes transaction-only `ensureSourceIdentity` and
+  the loaded/SQL known-place rule. Slack's `map/identities.ts` collects the admitted author,
+  containing place, and explicit user or channel selections before the existing record write;
+  history, intake, recovery, reconciliation, and exact originals share it. The lookup is not
+  authorization.
 - `packages/source-slack/src/read.ts` validates bounded Web API requests and responses.
   `map/` maps markup, records and visible references without fetching any linked target.
   `session.ts` and `pacing.ts` own user-binding checks, observation ordering and rate floors.
   `backfill.ts` owns window barriers, committed page checkpoints, exact-job reconciliation and
   separate coverage for history windows and discovered threads. `originals.ts` retrieves messages
   or ranges without advancing the initial scan and applies gaps only to the relevant scope.
+  When an imported reply projects before its root, background exact recovery yields to the
+  pending import thread page instead of issuing a competing exact-time read.
 - `apps/service/src/sources/history-transport.ts` bridges the writer to main-thread credential
   access. `database-worker.ts` composes history and properties before starting jobs. The
   common-record and Slack history schemas are migration-discovered in `packages/sources/src/schema/`.
@@ -532,14 +539,19 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   when an affected view needs publication. Migration 0011 adds the queue and sample tables.
 - `packages/source-slack/src/directory.ts` owns the durable manager/profile cycle, the
   distinction between partial directory summaries and dedicated profile clears, and the
-  private VIP-reader port. `apps/service/src/sources/source-directory.int.test.ts` drives restart,
-  reconnect, and caption changes against the emitted writer and can hold a broker reply
+  private VIP-reader port. Its existing bounded pass can fill unknown user display facts without
+  a manager field; a display-only read does not classify the account or replace an ordered fact.
+  `apps/service/src/sources/source-directory.int.test.ts` drives restart, reconnect, and caption
+  changes against the emitted writer and can hold a broker reply
   across a settings commit. `packages/sources/src/records/writer.ts` provides normalized
   evidence versions, stream clocks, and synchronous projection change hooks.
 - `packages/participants/src/schema.ts` and the directory schema are registered through
   the store migration glob (migration 0010). `apps/service/src/participant-http.ts`
   owns opaque cursors, guarded route dispatch, and ordinary action receipts.
   `packages/contract/src/participants/` defines the wire schemas and SDK projection.
+  Migration 0039 adds source ordering markers, provenance and independent display defaults,
+  the private singleton kind marker, and the seed-account binding. It does not rewrite existing
+  accounts, places, participants, or messages.
 - See [participant projection](participants.md) and [Slack evidence](../decisions/participants-slack-evidence.md).
 
 ## Slack conversation formation
@@ -603,8 +615,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   the emitted detail route. The development-only writer fixture supplies CommonRecords
   and finished-outcome inputs; `grouping.test-support.ts` scripts language and vector responses.
   `legacyConversationSeed` uses the current CommonRecords writer on a pre-0013 database:
-  add any newer columns it reads (including 0028's `source_places.dm_peer`) to
-  `writerColumns` so the fixture adds them for seeding and drops them before startup.
+  its access and place writes read the full `source_places` row, including 0028's
+  `dm_peer` and 0039's `ordered`, `reference_only`, and `destination_observation`.
+  Add newer columns the seed writer needs to `writerColumns` so the fixture can
+  drop them before startup and the emitted writer still runs the real migrations.
 
 ## Local, gitignored working areas
 

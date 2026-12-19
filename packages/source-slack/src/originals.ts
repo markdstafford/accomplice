@@ -12,6 +12,8 @@ import {
   readMessagePlace,
   readSlackSource,
   slackAccessOpen,
+  slackHistoryPages,
+  slackHistoryRuns,
   type CoverageLimit,
   type Original,
   type OriginalsRequest,
@@ -27,6 +29,7 @@ import {
   type SlackBackfill,
 } from './backfill.js';
 import { mapMessage, slackTime } from './map/index.js';
+import { anchorMappedObservation } from './map/identities.js';
 import { slackId, type SlackPage, type SlackReadRequest } from './read.js';
 import type { SlackBinding } from './session.js';
 
@@ -122,6 +125,33 @@ export class SlackConnector implements SourceConnector {
           ),
         )
         .get();
+      // An imported reply may project before the backfill reads its root.
+      // Let the admitted thread traversal finish rather than querying the
+      // same missing root through the background exact-recovery path.
+      if (
+        !stored &&
+        db
+          .select({ id: slackHistoryPages.id })
+          .from(slackHistoryRuns)
+          .innerJoin(
+            slackHistoryPages,
+            and(
+              eq(slackHistoryPages.runId, slackHistoryRuns.id),
+              eq(slackHistoryPages.phase, 'thread'),
+              eq(slackHistoryPages.place, place.identifier),
+              eq(slackHistoryPages.window, 0),
+              eq(slackHistoryPages.root, timestamp),
+            ),
+          )
+          .where(
+            and(
+              eq(slackHistoryRuns.sourceId, place.sourceId),
+              eq(slackHistoryPages.state, 'pending'),
+            ),
+          )
+          .get()
+      )
+        return { pendingImport: true } as const;
       return {
         binding: {
           ...active,
@@ -133,6 +163,7 @@ export class SlackConnector implements SourceConnector {
     if (!prepared) return result('unavailable');
     if ('denied' in prepared) return result('not_visible');
     if ('held' in prepared) return { status: 'held' };
+    if ('pendingImport' in prepared) return { status: 'retryable' };
     if (prepared.stored?.sourceVersion.kind === 'deleted')
       return result('deleted');
     const { binding } = prepared;
@@ -455,6 +486,13 @@ export class SlackConnector implements SourceConnector {
       for (const raw of page.rows) {
         const mapped = mapMessage(ctx, place.identifier, raw);
         if (!filter(mapped.timestamp)) continue;
+        anchorMappedObservation(
+          this.scan.records,
+          tx,
+          mapped,
+          this.scan.session.now(),
+          ctx.identity.slackUserId,
+        );
         if (mapped.kind === 'activity')
           this.scan.records.activity(
             tx,

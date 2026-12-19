@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const participantKind = z.enum(['person', 'bot', 'agent']);
+export const participantKind = z.enum(['person', 'bot', 'agent', 'unknown']);
 export const participantLabel = z.enum([
   'manager',
   'report',

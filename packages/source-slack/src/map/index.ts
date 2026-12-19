@@ -1,5 +1,6 @@
 import type { SlackIdentity } from '@accomplice/contract';
 import {
+  profilePhoto,
   type accountInput,
   type activityInput,
   type messageInput,
@@ -66,9 +67,10 @@ export function mapPlace(
   if (!type || raw.is_member === false) return null;
   return {
     ...key(ctx, raw.id),
-    link: placeLink(ctx, raw.id),
+    link: placeLink(ctx, raw.id) ?? undefined,
     sourceVersion: version(ctx),
     type,
+    observation: 'place-discovery',
     name: raw.name ?? undefined,
     ...(type === 'dm' && raw.user !== undefined ? { dmPeer: raw.user } : {}),
     ...(raw.is_archived === undefined ? {} : { archived: raw.is_archived }),
@@ -91,21 +93,34 @@ export function membership(
 export function mapMember(
   ctx: MappingContext,
   member: z.infer<typeof slackMember>,
+  observation: 'directory' | 'account-event' = 'directory',
 ) {
   const account: z.input<typeof accountInput> = {
     ...key(ctx, member.id),
-    link: null,
     sourceVersion: version(ctx),
-    kind: member.is_app_user
-      ? 'app'
-      : member.is_bot || member.profile?.bot_id
-        ? 'bot'
-        : 'person',
+    observation,
+    kind:
+      observation === 'account-event' &&
+      member.is_bot === undefined &&
+      member.is_app_user !== true &&
+      !member.profile?.bot_id
+        ? undefined
+        : member.is_app_user
+          ? 'app'
+          : member.is_bot || member.profile?.bot_id
+            ? 'bot'
+            : 'person',
     name:
       member.profile?.display_name ||
       member.profile?.real_name ||
       member.real_name ||
-      undefined,
+      (member.profile?.display_name === null &&
+      member.profile.real_name === null
+        ? null
+        : undefined),
+    photo:
+      profilePhoto.safeParse(member.profile?.image_192).data ??
+      (member.profile?.image_192 === null ? null : undefined),
     handle: member.name,
     homeWorkspace: member.team_id ?? member.profile?.team,
     deactivated: member.deleted,
@@ -136,8 +151,8 @@ export function mapBot(
 ): z.input<typeof accountInput> {
   return {
     ...key(ctx, bot.id),
-    link: null,
     sourceVersion: version(ctx),
+    observation: 'bot-directory',
     kind: bot.app_id ? 'app' : 'bot',
     name: bot.name,
     deactivated: bot.deleted,

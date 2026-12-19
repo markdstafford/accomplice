@@ -21,7 +21,7 @@ const automated = (
 
 const askPredicates = {
   'manager-asks': (s: ItemSignals, ask: SignalAsk) =>
-    s.manager === ask.requester.id
+    ask.requester.kind === 'person' && s.manager === ask.requester.id
       ? [participant(ask.requester.id, 'manager')]
       : [],
   'automated-request': (_s: ItemSignals, ask: SignalAsk) =>
@@ -49,10 +49,17 @@ const itemPredicates = {
       ? []
       : [
           ...s.messages
-            .filter((m) => m.actor?.id === s.manager)
+            .filter(
+              (m) => m.actor?.kind === 'person' && m.actor.id === s.manager,
+            )
             .map((m) => message(m.id)),
           ...s.activities
-            .filter((a) => a.addedViewer && a.actor?.id === s.manager)
+            .filter(
+              (a) =>
+                a.addedViewer &&
+                a.actor?.kind === 'person' &&
+                a.actor.id === s.manager,
+            )
             .map((a) => activity(a.id)),
         ].flatMap((entry) => [entry, participant(s.manager!, 'manager')]),
   'direct-mention': (s: ItemSignals) =>

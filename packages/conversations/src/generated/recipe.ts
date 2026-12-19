@@ -5,6 +5,7 @@ import {
   sourceMessages,
   sourcePlaceAccess,
   sourcePlaces,
+  knownPlaceTypeWhere,
 } from '@accomplice/sources';
 import {
   PropertyAccessError,
@@ -76,7 +77,7 @@ export const summarySchema = summary.refine(({ summary }) =>
 );
 export type GeneratedOutput = ShortOutput | SummaryOutput;
 
-type Participant = { id: string; kind: 'person' | 'bot' | 'agent' };
+type Participant = { id: string; kind: 'person' | 'bot' | 'agent' | 'unknown' };
 type Place = { id: string; kind: string };
 export type RecipeMessage = {
   id: string;
@@ -291,6 +292,7 @@ export function captureRecipe(
         eq(sourcePlaces.sourceId, sourceMessages.sourceId),
         eq(sourcePlaces.identifier, sourceMessages.placeId),
         eq(sourcePlaces.removed, false),
+        knownPlaceTypeWhere(),
       ),
     )
     .where(

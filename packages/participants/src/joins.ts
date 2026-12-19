@@ -34,10 +34,17 @@ export function resolveIdentity(
   const kinds = new Map(accounts.map((account) => [account.id, account.kind]));
   const admitted = (fact: IdentityFact, type: IdentityKind = fact.kind) => {
     const subject = kinds.get(fact.subject);
-    if (!subject || !trust.admits(fact.sourceId, type, subject)) return false;
+    if (
+      !subject ||
+      subject === 'unknown' ||
+      !trust.admits(fact.sourceId, type, subject)
+    )
+      return false;
     if (!('account' in fact)) return true;
     const other = kinds.get(fact.account);
-    return !!other && trust.admits(fact.sourceId, type, other);
+    return (
+      !!other && other !== 'unknown' && trust.admits(fact.sourceId, type, other)
+    );
   };
   const overrides = new Map<string, string>();
   for (const fact of [...facts].sort((a, b) => a.id.localeCompare(b.id)))

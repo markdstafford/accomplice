@@ -10,7 +10,10 @@ export const guardCode = z.enum([
   'witness_budget',
 ]);
 export type GuardCode = z.infer<typeof guardCode>;
-export type Start = { kind?: 'person' | 'agent' | 'bot'; recurring?: boolean };
+export type Start = {
+  kind?: 'person' | 'agent' | 'bot' | 'unknown';
+  recurring?: boolean;
+};
 
 export function admitSignals(raw: readonly Observation[], a: Start, b: Start) {
   const codes = new Set<GuardCode>();

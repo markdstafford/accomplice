@@ -250,3 +250,20 @@ test('keeps ordinary mail links and rejects unsafe links and malformed history b
     }).success,
   ).toBe(false);
 });
+
+test('keeps a Slack profile link ordinary and does not create a tag', () => {
+  const markup = mapMarkup(
+    '<https://workshop.slack.com/team/ULINK|someone> <@UTAG>',
+  );
+  expect(markup.mentions).toEqual([
+    { kind: 'user', identifier: 'UTAG', label: null },
+  ]);
+  expect(markup.links).toEqual([
+    {
+      url: 'https://workshop.slack.com/team/ULINK',
+      label: 'someone',
+      position: 0,
+    },
+  ]);
+  expect(markup.references).toEqual([]);
+});

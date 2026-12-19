@@ -195,3 +195,21 @@ test('latest operations contend per exact anchor set; a joined clear is not an o
     ),
   ).toEqual(['left', 'right']);
 });
+
+test('unknown endpoints do not admit a known-kind link or participate in an agent override', () => {
+  const result = resolveIdentity(
+    [
+      { id: 'a', kind: 'person' },
+      { id: 'b', kind: 'unknown' },
+    ],
+    [
+      link('outward', 'a', 'b'),
+      link('inward', 'b', 'a'),
+      { id: 'agent', sourceId: 'directory', subject: 'b', kind: 'agent-kind' },
+    ],
+    trust,
+  );
+  expect(result.components).toEqual([['a'], ['b']]);
+  expect(result.kinds.get('b')).toBe('unknown');
+  expect(result.proofs).toEqual([]);
+});

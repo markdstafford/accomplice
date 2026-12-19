@@ -132,7 +132,7 @@ function graph(accounts: Account[], facts: Fact[], trust: Trust) {
   return resolveIdentity(
     accounts.map(({ id, kind }) => ({
       id,
-      kind: kind === 'person' ? 'person' : 'bot',
+      kind: kind === 'app' ? 'bot' : kind,
     })),
     typed,
     trust,
@@ -272,7 +272,13 @@ export function nameOf(account: Account | undefined, kind: string) {
   return (
     account?.name?.trim() ||
     account?.handle?.trim() ||
-    (kind === 'person' ? 'Person' : kind === 'bot' ? 'Bot' : 'Agent')
+    (kind === 'person'
+      ? 'Person'
+      : kind === 'bot'
+        ? 'Bot'
+        : kind === 'agent'
+          ? 'Agent'
+          : 'Unknown participant')
   );
 }
 
@@ -587,11 +593,13 @@ export function reconcileTopology(
           .sort((a, b) => order.get(a.id)! - order.get(b.id)!),
         old?.nameAccount,
       )?.id ?? null;
+    const kind = sharedGraph.kinds.get(group[0]!)!;
     const stored = {
       id,
       accountSet: set,
       retiredAt: null,
-      kind: sharedGraph.kinds.get(group[0]!)!,
+      kind: kind === 'unknown' ? ('bot' as const) : kind,
+      kindUnknown: kind === 'unknown',
       inactive: members.every((account) => account.deactivated === true),
       nameAccount,
       createdAt: now,

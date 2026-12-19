@@ -14,6 +14,7 @@ import {
   sourceEvidence,
   sourceMessages,
   sourcePlaces,
+  knownPlaceTypeWhere,
   sourceReferences,
   sources,
   sourceWorkItems,
@@ -171,6 +172,7 @@ export function readTarget(
           eq(sourcePlaces.id, target.id),
           eq(sourcePlaces.sourceId, target.sourceId),
           eq(sourcePlaces.removed, false),
+          knownPlaceTypeWhere(),
         ),
       )
       .get();
@@ -252,6 +254,7 @@ export function picker(
       and(
         eq(sourcePlaces.sourceId, live.sourceId),
         eq(sourcePlaces.removed, false),
+        knownPlaceTypeWhere(),
         inArray(sourcePlaces.type, ['channel', 'private-channel']),
         gt(sourcePlaces.id, after),
         search

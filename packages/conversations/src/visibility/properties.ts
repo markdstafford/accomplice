@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import {
   placeMaterial,
   sourcePlaces,
+  knownPlaceTypeWhere,
   type RecordIdentity,
 } from '@accomplice/sources';
 import {
@@ -33,7 +34,7 @@ export type AuthorLookup = (
 ) =>
   | {
       id: string;
-      kind: 'person' | 'bot' | 'agent';
+      kind: 'person' | 'bot' | 'agent' | 'unknown';
       material: string[];
     }
   | undefined;
@@ -235,6 +236,7 @@ export class ConversationProperties {
             eq(sourcePlaces.sourceId, place.sourceId),
             eq(sourcePlaces.identifier, place.identifier),
             eq(sourcePlaces.removed, false),
+            knownPlaceTypeWhere(),
           ),
         )
         .get();

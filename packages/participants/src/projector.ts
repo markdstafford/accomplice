@@ -293,7 +293,7 @@ export class Participants {
       itemKind: 'participant',
       name: 'kind',
       kind: 'choice',
-      choices: ['person', 'bot', 'agent'],
+      choices: ['person', 'bot', 'agent', 'unknown'],
       origin: 'rule',
       scope: 'shared',
     });
@@ -420,13 +420,15 @@ export class Participants {
           // Repair once per owner transaction; discovery without such an
           // authority is written by the deferred account job below.
           const ids = [...batch.accounts];
+          const introduced = new Set<string>();
           for (const row of tx.db
             .select()
             .from(sourceAccounts)
             .where(inArray(sourceAccounts.id, ids))
+            .orderBy(sql`source_accounts.rowid`)
             .all())
-            this.#ensureSingleton(tx, row, false);
-          this.#reconcile(tx, ids);
+            this.#ensureSingleton(tx, row, false, introduced);
+          this.#reconcile(tx, ids, introduced);
         } else
           for (const accountId of batch.accounts)
             tx.db
@@ -487,7 +489,7 @@ export class Participants {
 
   #dirtyAuthorPlaces(
     tx: DatabaseTransaction,
-    account: Account,
+    account: RecordIdentity,
     withdraw = false,
   ) {
     // A newly resolved author can change the turn immediately before or after it.
@@ -573,6 +575,7 @@ export class Participants {
     tx: DatabaseTransaction,
     account: Account,
     createView: boolean,
+    introduced?: Set<string>,
   ) {
     const { db } = tx;
     let shared = db
@@ -581,11 +584,13 @@ export class Participants {
       .where(eq(participantAccounts.accountId, account.id))
       .get();
     if (!shared) {
+      introduced?.add(account.id);
       const id = randomUUID();
       db.insert(participants)
         .values({
           id,
           kind: account.kind === 'person' ? 'person' : 'bot',
+          kindUnknown: account.kind === 'unknown',
           nameAccount: selectName([account], null)?.id ?? null,
           inactive: account.deactivated === true,
           createdAt: this.now(),
@@ -598,6 +603,7 @@ export class Participants {
       db.update(participants)
         .set({
           kind: account.kind === 'person' ? 'person' : 'bot',
+          kindUnknown: account.kind === 'unknown',
           nameAccount: selectName([account], null)?.id ?? null,
           inactive: account.deactivated === true,
         })
@@ -619,6 +625,7 @@ export class Participants {
     const view = {
       id: randomUUID(),
       viewer: localViewer,
+      seedAccount: account.id,
       accountSet: accountSet([account.id]),
       revision: randomUUID(),
       retiredAt: null,
@@ -684,9 +691,21 @@ export class Participants {
   }
   #change(tx: DatabaseTransaction, change: RecordProjectionChange) {
     switch (change.kind) {
-      case 'account':
+      case 'account': {
         this.#dirty(tx).accounts.add(change.id);
+        if (change.authorKindChanged) {
+          const binding = readSlackSource(tx.db);
+          if (binding?.id === change.authorKindChanged.sourceId) {
+            if (
+              change.authorKindChanged.identifier ===
+              binding.identity.slackUserId
+            )
+              this.#withdrawBehavior(tx);
+            else this.#dirtyAuthorPlaces(tx, change.authorKindChanged, true);
+          }
+        }
         return;
+      }
       case 'account-access':
         if (change.viewer === localViewer) {
           const account = tx.db
@@ -785,7 +804,11 @@ export class Participants {
       }
     }
   }
-  #reconcile(tx: DatabaseTransaction, accountIds?: readonly string[]) {
+  #reconcile(
+    tx: DatabaseTransaction,
+    accountIds?: readonly string[],
+    introduced?: ReadonlySet<string>,
+  ) {
     const { retired, changed, touched, accounts } = reconcileTopology(
       tx,
       this.trust,
@@ -813,7 +836,24 @@ export class Participants {
         .where(eq(participantLabelValues.viewId, id))
         .run();
     }
-    for (const id of changed) this.#ensureMaterial(tx, viewMaterial(id));
+    for (const id of changed) {
+      this.#ensureMaterial(tx, viewMaterial(id));
+      if (!introduced?.size) continue;
+      const view = visibleView(tx.db, id);
+      if (!view || view.seedAccount !== null) continue;
+      const members = viewAccounts(tx.db, view);
+      // Only initial construction assigns a seed owner. A surviving or
+      // newly allocated view after a join/split cannot claim another's seed.
+      if (
+        members.length &&
+        members.every((account) => introduced.has(account.id))
+      )
+        tx.db
+          .update(participantViews)
+          .set({ seedAccount: members[0]!.id })
+          .where(eq(participantViews.id, id))
+          .run();
+    }
     const manager = selfManager(tx.db, binding);
     const directoryChanged =
       selfChanged ||
@@ -1029,9 +1069,11 @@ export class Participants {
       ? undefined
       : selfManagerEvidence(db, binding, true);
     const identifier = chosen?.identifier ?? evidence?.identifier;
-    const manager = identifier
-      ? this.visibleAuthor(db, { sourceId, identifier }, viewer)
-      : undefined;
+    const candidate =
+      self?.kind === 'person' && identifier
+        ? this.visibleAuthor(db, { sourceId, identifier }, viewer)
+        : undefined;
+    const manager = candidate?.kind === 'person' ? candidate : undefined;
     const selfMaterial = [bindingMaterial, ...(self?.material ?? [])];
     const managerMaterial = manager
       ? [...manager.material, ...(evidence?.material ?? [])]
@@ -1114,6 +1156,8 @@ export class Participants {
     // If the authoritative directory result has not projected yet, it can
     // supply the manager; a projected removal is authoritative over it.
     const material = new Set(base.material);
+    const selfIsPerson =
+      !!base.self && this.visiblePerson(db, base.self)?.kind === 'person';
     for (const id of [
       ...new Set([
         ...automatic,
@@ -1125,12 +1169,14 @@ export class Participants {
       const labels = this.properties.readValue(db, item(id), 'relationship');
       for (const kind of kinds)
         if (
-          (labels.state === 'set' &&
+          (kind !== 'manager' ||
+            (selfIsPerson && this.visiblePerson(db, id)?.kind === 'person')) &&
+          ((labels.state === 'set' &&
             Array.isArray(labels.value) &&
             labels.value.includes(kind)) ||
-          (labels.state === 'pending' &&
-            kind === 'manager' &&
-            id === base.manager)
+            (labels.state === 'pending' &&
+              kind === 'manager' &&
+              id === base.manager))
         )
           values[kind].push(id);
       if (kinds.some((kind) => values[kind].includes(id)))
@@ -1150,6 +1196,7 @@ export class Participants {
           : []),
       ],
       manager,
+      managerAccount: manager === base.manager ? base.managerAccount : null,
       team: values.team,
       vips: values.vip,
       material: [...material],
@@ -1206,7 +1253,10 @@ export class Participants {
       id,
       kind: identity.kind,
       name:
-        identity.name?.name ?? identity.name?.handle ?? 'Unknown participant',
+        identity.displaySeed?.value ??
+        identity.name?.name ??
+        identity.name?.handle ??
+        'Unknown participant',
       material: [
         viewMaterial(view.id),
         ...accounts.map(({ id }) => accountMaterial(id)),
@@ -1230,7 +1280,15 @@ export class Participants {
     const graph = viewGraph(db, view, accounts, binding, this.trust, lastKnown);
     if (graph.components.length !== 1) return;
     const kind = graph.kinds.get(accounts[0]!.id)!;
+    const seed = accounts.find(({ id }) => id === view.seedAccount);
+    // A default belongs to its original view and is usable only while its
+    // creating account remains admitted and the corresponding fact is present.
+    const displaySeed = seed?.nameSeed?.value ? seed.nameSeed : undefined;
+    const photoSeed = seed?.photoSeed?.value ? seed.photoSeed : undefined;
     return {
+      displaySeed,
+      photoSeed,
+      seedAccount: displaySeed || photoSeed ? seed : undefined,
       kind,
       graph,
       self: accounts.some((account) => selfAccount(account, binding)),
@@ -1263,14 +1321,16 @@ export class Participants {
       if (!identity) continue;
       const ref = viewMaterial(view.id),
         target = item(view.id);
-      const recordRef = identity.name ? accountMaterial(identity.name.id) : ref;
+      const named = identity.displaySeed ? identity.seedAccount : identity.name;
+      const recordRef = named ? accountMaterial(named.id) : ref;
       const proofRefs = identity.graph.facts.flatMap(factRefs);
       const supports = this.#capture(tx, [
         ref,
         ...accounts.map((account) => accountMaterial(account.id)),
         ...proofRefs,
       ]);
-      const text = nameOf(identity.name, identity.kind);
+      const text =
+        identity.displaySeed?.value ?? nameOf(identity.name, identity.kind);
       const old = this.properties.readValue(tx, target, 'name');
       if (
         old.state !== 'set' ||
@@ -1287,7 +1347,7 @@ export class Participants {
           set(text),
           {
             recordRef,
-            sourceId: identity.name?.sourceId ?? 'participant',
+            sourceId: named?.sourceId ?? 'participant',
             lastReportedAt: this.now(),
           },
           supports,
@@ -1533,7 +1593,7 @@ export class Participants {
         { sourceId, identifier: place },
         binding,
         self,
-        (account) => resolve(account)?.viewId,
+        resolve,
         now,
         this.tuning,
       ))
@@ -1565,6 +1625,13 @@ export class Participants {
       const identity = this.#identity(db, view, members, state.binding);
       if (!identity) continue;
       const target = item(view.id);
+      if (identity.kind === 'unknown') {
+        this.#importance(tx, target, { pending: true });
+        db.delete(participantImportance)
+          .where(eq(participantImportance.viewId, view.id))
+          .run();
+        continue;
+      }
       const labelProperty = this.properties.readValue(
         tx,
         target,
@@ -1660,6 +1727,7 @@ export class Participants {
     const why = this.#settingWhy(choices);
     let computed: ParticipantImportanceValue = pending;
     if (
+      identity.kind !== 'unknown' &&
       base.state === 'set' &&
       record?.slotRevision === base.provenance?.valueVersion &&
       base.value === record?.value &&
@@ -1671,7 +1739,7 @@ export class Participants {
     return {
       id: view.id,
       membershipRevision: view.revision,
-      name: nameOf(identity.name, identity.kind),
+      name: identity.displaySeed?.value ?? nameOf(identity.name, identity.kind),
       kind: identity.kind,
       self: identity.self,
       inactive: identity.inactive,

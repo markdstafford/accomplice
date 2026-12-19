@@ -12,6 +12,7 @@ import {
   slackEventReceipts,
   slackLiveState,
   slackModelOpen,
+  sourceAccounts,
   writeSlackConnection,
   writeSourceHealth,
 } from '@accomplice/sources';
@@ -21,7 +22,7 @@ import { gapLogRecords, gapRecord } from './history-log.test-support.js';
 
 const retention = 30 * 86_400_000;
 
-test('a delayed checkpoint does not open a gap; a transport break preserves receipt and generation fences', async () => {
+test('records a first partial live member event without defaulting to person and preserves intake fences', async () => {
   const db = new ApplicationDatabase(':memory:');
   db.migrate();
   registerSourceChanges(db);
@@ -83,6 +84,12 @@ test('a delayed checkpoint does not open a gap; a transport break preserves rece
         event: { ...account, eventId: 'EvExpired', time: wall - retention - 1 },
       }),
     ).toEqual({ kind: 'ignored' });
+    const partial = db.read((d) => d.select().from(sourceAccounts).get())!;
+    expect(partial).toMatchObject({
+      kind: 'unknown',
+      name: 'Synthetic',
+      kindObservation: null,
+    });
     expect(db.read((d) => d.select().from(slackEventReceipts).all())).toEqual([
       {
         sourceId,
@@ -91,6 +98,29 @@ test('a delayed checkpoint does not open a gap; a transport break preserves rece
         expiresAt: wall + retention,
       },
     ]);
+    expect(
+      intake.execute({
+        ...admitted,
+        kind: 'event',
+        event: {
+          ...account,
+          eventId: 'EvClassified',
+          revision: '1796000000.000002',
+          member: { ...account.member, is_bot: false },
+        },
+      }),
+    ).toEqual({ kind: 'ack' });
+    expect(db.read((d) => d.select().from(sourceAccounts).get())).toMatchObject(
+      {
+        id: partial.id,
+        kind: 'person',
+        kindObservation: {
+          sourceId,
+          observation: 'account-event',
+          sourceVersion: { kind: 'revision', revision: '1796000000.000002' },
+        },
+      },
+    );
     const heldAt = db.changeLog.head();
     const before = db.read((d) => d.select().from(slackLiveState).get())!;
     // Writer observes an hour of IPC lag, but the socket still has a known
@@ -166,7 +196,7 @@ test('a delayed checkpoint does not open a gap; a transport break preserves rece
     ).toEqual({ kind: 'duplicate' });
     expect(
       db.read((d) => d.select().from(slackEventReceipts).all()),
-    ).toHaveLength(1);
+    ).toHaveLength(2);
     expect(
       intake.execute({ ...admitted, kind: 'event', event: account }),
     ).toEqual({ kind: 'obsolete' });

@@ -1,7 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { and, eq, gte, inArray, lte, ne } from 'drizzle-orm';
-import { sourceMessages, sourcePlaces } from '@accomplice/sources';
+import {
+  knownPlaceType,
+  sourceMessages,
+  sourcePlaces,
+} from '@accomplice/sources';
 import type { DatabaseTransaction } from '@accomplice/store';
 import type { Gaps } from '../tuning.js';
 import {
@@ -163,16 +167,21 @@ export function place(
     .where(key)
     .get();
   const kind =
-    db
-      .select({ kind: sourcePlaces.type })
-      .from(sourcePlaces)
-      .where(
-        and(
-          eq(sourcePlaces.sourceId, sourceId),
-          eq(sourcePlaces.identifier, placeId),
-        ),
-      )
-      .get()?.kind ?? null;
+    knownPlaceType(
+      db
+        .select({
+          type: sourcePlaces.type,
+          referenceOnly: sourcePlaces.referenceOnly,
+        })
+        .from(sourcePlaces)
+        .where(
+          and(
+            eq(sourcePlaces.sourceId, sourceId),
+            eq(sourcePlaces.identifier, placeId),
+          ),
+        )
+        .get(),
+    ) ?? null;
   const tuning = { kind, ...gaps };
   const tuningChanged = !isDeepStrictEqual(previousTuning?.tuning, tuning);
   const changedMessage = changed

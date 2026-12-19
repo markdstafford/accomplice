@@ -1,4 +1,4 @@
-export type ParticipantKind = 'person' | 'bot' | 'agent';
+export type ParticipantKind = 'person' | 'bot' | 'agent' | 'unknown';
 export type IdentityKind =
   | 'source-account-link'
   | 'actor-key'
@@ -29,7 +29,10 @@ export class Trust {
   admits(source: string, kind: IdentityKind, subject: ParticipantKind) {
     const rule = this.#authorities.get(source);
     return (
-      !!rule && rule.kinds.includes(kind) && rule.subjects.includes(subject)
+      subject !== 'unknown' &&
+      !!rule &&
+      rule.kinds.includes(kind) &&
+      rule.subjects.includes(subject)
     );
   }
 }

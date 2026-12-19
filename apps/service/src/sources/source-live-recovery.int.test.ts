@@ -7,6 +7,9 @@ import {
 } from '@accomplice/source-slack';
 import { expect, onTestFailed, test, vi } from 'vitest';
 import type { StreamEvent, ViewSnapshot } from '@accomplice/contract';
+import { openCommittedReader } from '@accomplice/store';
+import { viewOwner, viewSettled } from '@accomplice/views';
+import { sql } from 'drizzle-orm';
 import { waitFor } from '../wait-for.test-support.js';
 import { decodeMarker } from '../live/marker.js';
 import {
@@ -811,6 +814,26 @@ test(
           "SELECT 1 FROM slack_catch_up_run WHERE kind='live-thread' AND reason='EvRich'",
         ),
       ).toHaveLength(1);
+      // The reply commits with an author anchor, before Participants publishes
+      // its singleton. That later commit dirties the views again. Observe the
+      // singleton and settled views together before making the one preview read.
+      const reader = openCommittedReader(f.filename);
+      try {
+        await until('the targeted reply author and views to be published', () =>
+          reader.readCommitted(
+            (db) =>
+              !!db.get(sql`SELECT 1 FROM source_accounts AS account
+                JOIN participant_view_accounts AS projected
+                  ON projected.account_id = account.id
+                WHERE account.source_id = ${saved.id}
+                  AND account.identifier = ${reply.user}
+                  AND projected.viewer = ${viewOwner}`) &&
+              viewSettled(db, viewOwner),
+          ),
+        );
+      } finally {
+        reader.close();
+      }
       expect(await preview()).toMatchObject({
         status: 200,
         body: { messages: [expect.objectContaining({ text: privateText })] },

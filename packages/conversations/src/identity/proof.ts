@@ -9,6 +9,7 @@ import {
   sourceAccounts,
   sourceAccountAccess,
   sourcePlaces,
+  knownPlaceType,
   readSlackSource,
 } from '@accomplice/sources';
 import {
@@ -89,6 +90,7 @@ export function metadataScope(
     if (
       place &&
       !place.removed &&
+      knownPlaceType(place) &&
       place.sourceId === source.id &&
       (lastKnown
         ? placeAccessEvidence(db, place, viewer)?.visible

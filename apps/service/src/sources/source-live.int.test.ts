@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import Sqlite from 'better-sqlite3';
+import { participantPage } from '@accomplice/contract';
 import { slackTime } from '@accomplice/source-slack';
 import { expect, test, vi } from 'vitest';
 import { waitFor } from '../wait-for.test-support.js';
@@ -19,7 +20,7 @@ import {
 } from './sources.test-support.js';
 
 test(
-  'live wire acks committed intake while history loads and scopes an unknown DM check',
+  'places a Slack reply while its author and mentioned account are unknown and gives no human or manager evidence',
   async () => {
     const f = await fixture(true);
     const workspace = syntheticHistory();
@@ -76,7 +77,8 @@ test(
       channel: 'C0',
       ts,
       thread_ts: rootTs,
-      text: 'Invented live message',
+      user: 'UANCHOR',
+      text: 'Invented live message <@UTAG> <#CREFERENCE> <https://example.slack.com/team/ULINK>',
     };
     socket.deliver('env1', 'EvLive', message);
     await acked(socket, 'env1');
@@ -95,6 +97,60 @@ test(
       'C0/' + ts,
     );
     expect(placed).toBeDefined();
+    expect(
+      query(
+        f.filename,
+        "SELECT identifier, kind, name, kind_observation FROM source_accounts WHERE source_id=? AND identifier IN ('UANCHOR','UTAG','ULINK') ORDER BY identifier",
+        saved.id,
+      ),
+    ).toEqual(
+      ['UANCHOR', 'UTAG'].map((identifier) => ({
+        identifier,
+        kind: 'unknown',
+        name: null,
+        kind_observation: null,
+      })),
+    );
+    expect(
+      query(
+        f.filename,
+        "SELECT type, reference_only, name, link FROM source_places WHERE source_id=? AND identifier='CREFERENCE'",
+        saved.id,
+      ),
+    ).toEqual([{ type: 'unknown', reference_only: 1, name: null, link: null }]);
+    const [selected] = query<{ mentions: string; links: string }>(
+      f.filename,
+      'SELECT mentions, links FROM source_messages WHERE id=?',
+      placed!.id,
+    );
+    expect(JSON.parse(selected!.mentions)).toEqual([
+      { kind: 'user', identifier: 'UTAG', label: null },
+      { kind: 'channel', identifier: 'CREFERENCE', label: null },
+    ]);
+    expect(JSON.parse(selected!.links)).toEqual([
+      expect.objectContaining({ url: 'https://example.slack.com/team/ULINK' }),
+    ]);
+    const [anchoredAuthor] = query<{ id: string }>(
+      f.filename,
+      "SELECT id FROM source_accounts WHERE source_id=? AND identifier='UANCHOR'",
+      saved.id,
+    );
+    await vi.waitFor(async () => {
+      const response = await client.request('/v1/participants');
+      expect(response.status).toBe(200);
+      const entries = participantPage.parse(response.body).participants;
+      const author = entries.find(({ accounts }) =>
+        accounts.some(({ id }) => anchoredAuthor?.id === id),
+      );
+      expect(author).toMatchObject({
+        kind: 'unknown',
+        name: 'Unknown participant',
+        judgments: {
+          labels: [],
+          importance: { computed: { state: 'pending' } },
+        },
+      });
+    });
     const address = await client.database.conversationFixture({
       kind: 'address',
       messageId: placed!.id,

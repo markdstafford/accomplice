@@ -28,6 +28,7 @@ import {
   slackTime,
   type MappingContext,
 } from './map/index.js';
+import { anchorMappedObservation } from './map/identities.js';
 import { refreshDelay, registerPacing } from './pacing.js';
 import type { SlackPage, SlackReadRequest } from './read.js';
 import { getLive, placeOrder } from './live/state.js';
@@ -519,6 +520,7 @@ export class SlackBackfill {
           )
             rootSeen = true;
           if (mapped.kind === 'activity') {
+            anchorMappedObservation(this.records, tx, mapped, now, viewer);
             this.records.activity(tx, mapped.activity, now, viewer);
             continue;
           }
@@ -528,6 +530,7 @@ export class SlackBackfill {
             mapped.thread !== page.root
           )
             throw new Error('Unexpected Slack thread message');
+          anchorMappedObservation(this.records, tx, mapped, now, viewer);
           this.records.message(tx, mapped.message, now, viewer);
           if (mapped.bot)
             this.#obligation(tx, {

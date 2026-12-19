@@ -91,7 +91,13 @@ export const slackPlace = z
 const profileFields = z
   .record(slackId, z.object({ value: title.nullable().optional() }))
   .refine((fields) => Object.keys(fields).length <= 1000);
+const profileDisplay = {
+  display_name: title.nullable().optional(),
+  real_name: title.nullable().optional(),
+  image_192: z.string().max(8192).nullable().optional(),
+};
 const slackProfile = z.object({
+  ...profileDisplay,
   fields: z
     .union([profileFields, z.tuple([])])
     .nullable()
@@ -112,8 +118,7 @@ export const slackMember = z.object({
   is_app_user: z.boolean().optional(),
   profile: z
     .object({
-      real_name: title.optional(),
-      display_name: title.optional(),
+      ...profileDisplay,
       email: z.string().max(320).optional(),
       team: slackId.optional(),
       bot_id: slackId.optional(),

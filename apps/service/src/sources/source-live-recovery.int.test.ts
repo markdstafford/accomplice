@@ -834,9 +834,22 @@ test(
       } finally {
         reader.close();
       }
-      expect(await preview()).toMatchObject({
-        status: 200,
-        body: { messages: [expect.objectContaining({ text: privateText })] },
+      // Deferred work for the reply (properties, embeddings) can commit after
+      // that read and briefly unsettle the views again. The preview then
+      // answers a temporary 503, which readers retry; so does this check.
+      await until('the private preview after the reply settles', async () => {
+        const response = await preview();
+        if (response.status === 503) {
+          expect(response.body).toMatchObject({
+            error: { code: 'storage_unavailable' },
+          });
+          return false;
+        }
+        expect(response).toMatchObject({
+          status: 200,
+          body: { messages: [expect.objectContaining({ text: privateText })] },
+        });
+        return true;
       });
 
       // The positive read also returned the stale root. It cannot replace

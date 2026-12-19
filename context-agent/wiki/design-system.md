@@ -273,8 +273,8 @@ scrollbar dimensions where the browser supports `scrollbar-color`.
 - **Tags** (multi-select values such as topics): squared, neutral fill, muted text. **Single-select
   values** with a meaning: a tag with a colored dot; the label stays neutral. **Attention** is a property
   like any other: a pill on the row by default, which each view can show, hide, or group by.
-  Row property tags truncate on one line instead of wrapping as the pane shrinks, keeping their
-  full accessible text and the row height.
+  In list panes, plain row tags show at most one line while keeping their full accessible text.
+  Single-select chips retain their existing dot and label layout.
 - Pills are for status. Squared tags are for labels. Do not swap them.
 
 ## The preview

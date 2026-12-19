@@ -679,14 +679,12 @@
   display: flex;
   gap: var(--spacing-ui-1);
 }
-.ac-ui-row-properties:has(> .ac-ui-tag) {
-  min-inline-size: 0;
-}
-.ac-ui-row-properties > .ac-ui-tag {
-  display: block;
+.ac-ui-list-pane .ac-ui-row-properties .ac-ui-tag-label {
+  /* Keep the label's break opportunities for intrinsic width, but not height. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
   overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
 }
 .ac-ui-undo {
   display: flex;

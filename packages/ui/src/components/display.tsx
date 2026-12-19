@@ -47,7 +47,11 @@ export function Badge({
 }
 
 export function Tag({ children }: { children: ReactNode }) {
-  return <span className="ac-ui-tag">{children}</span>;
+  return (
+    <span className="ac-ui-tag">
+      <span className="ac-ui-tag-label">{children}</span>
+    </span>
+  );
 }
 
 export function SelectValue({

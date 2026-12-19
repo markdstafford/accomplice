@@ -756,8 +756,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   export. `components/shell.tsx` and `styles/shell.css` own shell sizing, pointer-captured
   separators, the toolbar and pane slots, including the list query container and preview
   border-box observer. `display.tsx` shares row presentation and its summary slot between
-  button rows and listbox options. `styles/components.css` truncates row property tags on
-  one line so long labels don't change row height as the list pane narrows.
+  button rows and listbox options. Inside a list pane, `styles/components.css` clamps the
+  plain `Tag` label to one line so it cannot increase row height. The clamp keeps the
+  label's intrinsic width and does not target `SelectValue` chips.
   `live-view.tsx` keeps list-preview More stable as inline actions overflow and handles
   removal focus. The full-size lab shell exercises these shared controls.
   In `lab.browser.test.ts`, widen the list to the splitter limit

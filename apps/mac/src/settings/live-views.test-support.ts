@@ -145,6 +145,14 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
     string,
     { kind: 'done' | 'mute'; actionId: string }
   >();
+  const predecessors = new Map<
+    string,
+    { kind: 'done' | 'mute'; actionId: string }
+  >();
+  const breakthrough = new Set<string>();
+  const suppresses = (id: string) =>
+    choices.has(id) &&
+    !(choices.get(id)?.kind === 'mute' && breakthrough.has(id));
   const opened = new Map<string, number>();
   const subscribers = new Set<{
     key: BuiltinViewKey;
@@ -155,11 +163,11 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
       const { itemRef } = row;
       return (
         !denied.has(itemRef.id) &&
-        !choices.has(itemRef.id) &&
         (key === 'all' ||
-          (key === 'todo'
-            ? !watching.has(itemRef.id)
-            : watching.has(itemRef.id) && !opened.has(itemRef.id)))
+          (!suppresses(itemRef.id) &&
+            (key === 'todo'
+              ? !watching.has(itemRef.id)
+              : watching.has(itemRef.id) && !opened.has(itemRef.id))))
       );
     });
   const directory = (): ViewDirectory => ({
@@ -256,13 +264,16 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
       scopeVersion,
       activeChoice,
       checking: false,
-      suppressed: !!activeChoice,
+      suppressed: suppresses(id),
       lastOpenedAt: opened.get(id) ?? null,
-      breakthrough: null,
+      breakthrough:
+        activeChoice?.kind === 'mute' && breakthrough.has(id)
+          ? 'muted · asked you'
+          : null,
       partsMarkedEarlier: null,
       state: 'set',
       topAsk: null,
-      attention: activeChoice ? 'none' : watching.has(id) ? 'watch' : 'input',
+      attention: suppresses(id) ? 'none' : watching.has(id) ? 'watch' : 'input',
       importance: 'high',
       headline: 'Review requested',
       why: {
@@ -277,6 +288,11 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
   };
   const readyRow = (row: ViewRow): ViewRow => ({
     ...row,
+    action: {
+      scopeVersion,
+      activeChoice: choices.get(row.itemRef.id) ?? null,
+      checking: false,
+    },
     unread: !opened.has(row.itemRef.id) && !!row.unread,
   });
   function publish(
@@ -472,19 +488,24 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
       const actionId = crypto.randomUUID();
       const previous = before();
       opened.set(row.itemRef.id, Date.now());
-      if (item[2] === 'done' || item[2] === 'mute')
+      if (item[2] === 'done' || item[2] === 'mute') {
+        const prior = choices.get(row.itemRef.id);
+        if (prior) predecessors.set(actionId, prior);
         choices.set(row.itemRef.id, { kind: item[2], actionId });
+      }
       publish(previous, row, item[2] === 'open');
       return Response.json({ actionId, items: [detail(row)] });
     }
     const undo = /^\/v1\/actions\/([^/]+)\/undo$/.exec(path);
     if (undo && init?.method === 'POST') {
-      const row = rows.find(
+      const row = [...arrivals, ...rows].find(
         ({ itemRef }) => choices.get(itemRef.id)?.actionId === undo[1],
       );
-      if (!row) return missing();
+      if (!row || denied.has(row.itemRef.id)) return missing();
       const previous = before();
       choices.delete(row.itemRef.id);
+      const prior = predecessors.get(undo[1]!);
+      if (prior) choices.set(row.itemRef.id, prior);
       publish(previous, row);
       return Response.json({
         actionId: crypto.randomUUID(),
@@ -493,6 +514,9 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
     }
   }
   return Object.assign(handle, {
+    breakthrough: (index: number) => {
+      breakthrough.add(rows[index]!.itemRef.id);
+    },
     allSnapshots: () => allSnapshots,
     followingAll: () => [...subscribers].some(({ key }) => key === 'all'),
     receiptOnly: () => {

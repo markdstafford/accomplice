@@ -294,7 +294,7 @@ by private workspace manifests. This is inferred package metadata, not a configu
   only the current attempt can accept it. The controller logs only the event code,
   bounded readiness timing, or an approved resnapshot reason, never input data.
   `native.ts` wraps the pinned Tauri
-  shell's fixed commands and two events. `app.tsx` passes the injected fetch to the
+  shell's fixed commands and native events. `app.tsx` passes the injected fetch to the
   controller, subscribes to the native events, and announces the Keychain wait in its status region
   only after a 250 ms grace period managed by the controller.
   `main.tsx` injects
@@ -672,6 +672,7 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   outside both shell modes; the recorder uses the existing Settings scope.
 - `connection/native.ts` queues hint projections; `src-tauri/src/main.rs` owns two mutable menu
   titles with no native accelerators, and emits their clicks to `main` only.
+  Edit's separate Undo item action also emits a click; the platform text Undo stays intact.
 - `packages/ui/src/components/keys.tsx` renders mixed branches. `components/shortcuts.tsx` owns
   the grouped rows, binding edge, and reserved editor slots for Reset and feedback. The sheet uses
   stacked `TextField` and full-width read-only rows. The gallery's `keys-binding` and
@@ -727,6 +728,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `packages/ui/src/components/` owns the production controls, fields, display components, keys,
   overlay wrappers and `OverlayScope`. `buttons.tsx` uses Radix Toggle for persistent icon presses;
   icon buttons and rows forward injected trigger events and refs for Radix `asChild`.
+  `Button` and `IconButton` opt into the pressed-action styling; `Chip` shares the base button
+  styles and `aria-pressed`, but its active treatment is tint only.
   `menus.tsx` shares action/separator and radio rendering across dropdown and context menus.
   `choices.tsx` keeps Radio Group separate from the single-selection Radix Toggle Group that backs
   segments. Their styles are a separate `@accomplice/ui/components.css`
@@ -1024,19 +1027,26 @@ job and foreground replay reconcile generated work from that suffix. The separat
   preview schemas; `live.ts` owns built-in frames alongside the dev fixture
   frames. `packages/sdk/src/stream.ts` recovers when the reducer reports an unsafe
   anchor and checks preview read markers without exposing marker internals to UI.
-- `apps/mac/src/live/use-live-view.ts` follows a selected view; `reducer.ts`
+  An Undo return can wait for a post-receipt read's checkpoint; the SDK compares
+  markers, and only the committed view can supply the row. The SDK delegates retries
+  for Done, Mute and Undo to the client action controller so it can recheck access.
+- `apps/mac/src/live/use-live-view.ts` follows a selected view and keeps withdrawal and
+  retirement barriers across same-session view switches and resnapshots. `reducer.ts`
   stages distinct edits, directory settings and group replacements and validates their
   agreement at the marker in the in-memory Query cache. `occurrences.ts` expands grouped
   placements and reconciles selection by occurrence and then distinct item. `scratch-list.tsx`
   controls list selection, Catch up linger and focus, including the hidden list during triage.
-  A selection version resets the first visible occurrence on exit without remounting and losing Undo.
+  A selection version resets the first visible occurrence on triage exit.
   The toolbar’s More menu hands off to settings after the dropdown releases focus.
   At launch the first populated built-in view takes focus only if the document body still
   has it. The one-time check expires on the first settled state, including an empty list.
   During a view switch the heading holds focus until the next list is live. Moving focus
   elsewhere cancels the handoff. Shell focus restoration uses the UI tooltip suppression helper.
-  `item-actions.tsx` owns shared preview reads, dwell, and choice intents; only list receipts
-  create Undo feedback. `triage-session.ts` owns fixed queue state, title capture and withdrawal;
+  `connection/controller.ts` owns one `live/attention-actions.ts` controller per service session.
+  It serializes choice writes and Undo, checks receipt access, and delivers typed results to
+  the active surface without owning its cursor. `item-actions.tsx` owns fenced preview reads,
+  dwell, the receipt-to-read handoff for pressed state, and temporary markers and notices.
+  `triage-session.ts` applies receipt outcomes to its fixed queue, with title capture and withdrawal;
   `triage-mode.tsx` refreshes session-local titles from authorized rows and previews and owns
   revalidation, item entry focus and dispatch. The UI package’s `triage.tsx` measures rail capacity
   from the available height and circle pitch. Only the thread scrolls between header and actions.

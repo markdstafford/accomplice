@@ -39,7 +39,7 @@ import { ViewSettings } from '../live/view-settings.js';
 import { ScratchList } from '../live/scratch-list.js';
 import { TriageMode, type TriageEntry } from '../live/triage-mode.js';
 import { captureQueue } from '../live/triage-session.js';
-import { itemKey } from '../live/reducer.js';
+import type { AttentionActions } from '../live/attention-actions.js';
 import type { ViewPresentation } from '../live/use-live-view.js';
 import {
   defaultPreviewWidth,
@@ -47,7 +47,6 @@ import {
   type ShortcutOverrides,
   type ViewPatch,
   type ViewDirectory,
-  type ItemRef,
 } from '@accomplice/contract';
 import type { Commands } from '../keyboard/dispatch.js';
 import { controlHint } from '../keyboard/hints.js';
@@ -60,6 +59,7 @@ const geometry = shellGeometry;
 
 export function MacShell({
   connection,
+  attention,
   view,
   heldDirectory,
   selectView,
@@ -88,6 +88,7 @@ export function MacShell({
   triageActive,
 }: {
   connection: ConnectionState;
+  attention?: AttentionActions | undefined;
   view: ViewPresentation;
   heldDirectory?: ViewDirectory['views'] | undefined;
   selectView?: (id: string) => void;
@@ -146,15 +147,7 @@ export function MacShell({
   const triageCommands = useRef<Commands>({});
   const [selectFirstVersion, resetSelection] = useState(0);
   const returningFromTriage = useRef(false);
-  const [superseded, setSuperseded] = useState<ReadonlyMap<string, number>>(
-    new Map(),
-  );
-  const activeSession = useRef(connection.session?.id);
-  activeSession.current = connection.session?.id;
   triageActive.current = !!triage;
-  useLayoutEffect(() => {
-    setSuperseded(new Map());
-  }, [connection.session?.id, viewIdentity]);
   useLayoutEffect(() => {
     if (triageEntry && !triage) setTriageEntry(undefined);
     if (!triage) setTriageDone(false);
@@ -184,13 +177,6 @@ export function MacShell({
       generation: view.generation,
       sessionId: connection.session.id,
       baseline: access,
-    });
-  }
-  function supersede(ref: ItemRef, submitted: number) {
-    if (!triage || triage.sessionId !== activeSession.current) return;
-    setSuperseded((prior) => {
-      const key = itemKey(ref);
-      return new Map(prior).set(key, Math.max(prior.get(key) ?? -1, submitted));
     });
   }
   const afterMenu = useRef<'settings' | 'viewSettings' | null>(null);
@@ -377,6 +363,7 @@ export function MacShell({
                 'done',
                 'mute',
                 'openInSource',
+                'undo',
               ] as const
             ).map((id) => [
               id,
@@ -710,7 +697,7 @@ export function MacShell({
               commands={triageCommands}
               exit={exitTriage}
               openSource={openSource}
-              supersede={supersede}
+              attention={attention}
               onCompletion={setTriageDone}
             />
           )}
@@ -751,14 +738,13 @@ export function MacShell({
             previewShown={previewShown}
             openSource={openSource}
             actionCommands={itemCommands}
-            refresh={retry}
+            attention={attention}
             view={view}
             list={list}
             movement={movement}
             shortcuts={shortcuts}
             selectFirstVersion={selectFirstVersion}
             suspended={settingsActive || !!triage}
-            superseded={superseded}
             motion={motion}
             motionPreferenceKey={motionPreferenceKey}
             motionLayout={`${contentWidth}:${!previewShown ? 'list-only' : stacked ? 'stacked' : previewWidth}`}

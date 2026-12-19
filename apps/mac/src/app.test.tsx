@@ -97,6 +97,17 @@ const press = (key: string, target: HTMLElement = list()) =>
       new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }),
     );
   });
+const commandZ = (target = document.activeElement) =>
+  act(async () => {
+    target?.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        key: 'z',
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  });
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -296,13 +307,17 @@ test('Done advances once when the live leave beats its receipt, and Undo survive
   const first = items[0]!;
   const target = first.itemRef.id;
   const done = deferred<Response>();
-  const detail = (suppressed: boolean) => ({
+  const final = deferred<Response>();
+  const revoked = deferred<Response>();
+  const finalId = '67bde711-d454-45bd-ba95-523d86d408ac';
+  const revokedId = '67bde711-d454-45bd-ba95-523d86d408ad';
+  const detail = (suppressed: boolean, id = actionId, kind = 'done') => ({
     itemId: target,
     scopeVersion,
     state: 'pending',
     topAsk: null,
     checking: false,
-    activeChoice: suppressed ? { kind: 'done', actionId } : null,
+    activeChoice: suppressed ? { kind, actionId: id } : null,
     attention: suppressed ? 'none' : null,
     suppressed,
     breakthrough: null,
@@ -311,23 +326,50 @@ test('Done advances once when the live leave beats its receipt, and Undo survive
     why: null,
   });
   const doneRequest = vi.fn(() => done.promise);
-  const undoRequest = vi.fn(() =>
-    json({ actionId: undoId, items: [detail(false)] }),
-  );
+  const muteRequest = vi
+    .fn()
+    .mockImplementationOnce(() => final.promise)
+    .mockImplementationOnce(() => revoked.promise);
   const transport = service.fetch;
+  let position = 0;
+  let readHead = 0;
+  const undoRequest = vi.fn(() => {
+    readHead = 3;
+    return json({ actionId: undoId, items: [detail(false)] });
+  });
+  const checkpoint = (head = position) =>
+    marker.parse(btoa(JSON.stringify([1, 'fixture', head])).replace(/=+$/, ''));
+  const ack = (next: number) => {
+    position = next;
+    return { ...caught(next), marker: checkpoint() };
+  };
   service.fetch = async (input, init) => {
     const { pathname } = new URL(String(input));
     if (pathname === `/v1/views/${viewId}/snapshot`)
-      return json({ viewId, items, marker: 'initial', count: 3 });
+      return json({ viewId, items, marker: checkpoint(), count: 3 });
     if (pathname === `/v1/items/${target}/done`) return doneRequest();
+    if (pathname === `/v1/items/${target}/mute`) return muteRequest();
     if (pathname === `/v1/items/${target}/attention`) return json(detail(true));
     if (pathname === `/v1/actions/${actionId}/undo`) return undoRequest();
-    if (pathname.endsWith('/preview')) return failure(404, 'not_found');
+    if (pathname.endsWith('/preview')) {
+      const item = items.find(({ itemRef }) => pathname.includes(itemRef.id))!;
+      return json({
+        itemRef: item.itemRef,
+        marker: checkpoint(Math.max(position, readHead)),
+        title: item.fields.title,
+        place: null,
+        pins: [],
+        messages: [],
+        asks: null,
+        attention: null,
+        links: [],
+      });
+    }
     if (pathname === '/v1/settings') return json({ openDwellThresholdMs: 500 });
     return transport(input, init);
   };
   await mount(service, true, undefined, viewId);
-  await send(service, caught(1));
+  await send(service, ack(1));
   act(() => list().focus());
   await press('ArrowDown');
   expect(selection()).toBe('First');
@@ -343,7 +385,7 @@ test('Done advances once when the live leave beats its receipt, and Undo survive
       reason: 'ordinary',
       position: 2,
     },
-    caught(2),
+    ack(2),
   );
   expect(selection()).toBe('Second');
   await act(async () =>
@@ -375,9 +417,93 @@ test('Done advances once when the live leave beats its receipt, and Undo survive
       after: null,
       position: 3,
     },
-    caught(3),
+    ack(3),
   );
   expect(selection()).toBe('First');
+  expect(preview()?.textContent).toContain('First');
+  await send(
+    service,
+    ...items.slice(1).map(({ itemRef }, i) => ({
+      type: 'view-left' as const,
+      viewId,
+      itemRef,
+      position: 4 + i,
+      reason: 'ordinary' as const,
+    })),
+    ack(5),
+  );
+  act(() => list().focus());
+  await press('m');
+  await act(async () =>
+    final.resolve(
+      json({ actionId: finalId, items: [detail(true, finalId, 'mute')] }),
+    ),
+  );
+  expect(selection()).toBe('First'); // Receipt first; only the acted-on occurrence is still committed.
+  await send(
+    service,
+    {
+      type: 'view-left',
+      viewId,
+      itemRef: first.itemRef,
+      position: 6,
+      reason: 'opened',
+    },
+    ack(6),
+  );
+  expect(options()).toHaveLength(0);
+  expect(preview()?.textContent ?? '').not.toContain('First');
+
+  await send(
+    service,
+    {
+      type: 'view-entered',
+      viewId,
+      itemRef: first.itemRef,
+      row: first,
+      after: null,
+      position: 7,
+    },
+    ack(7),
+  );
+  act(() => list().focus());
+  await press('ArrowDown');
+  await press('m');
+  expect(muteRequest).toHaveBeenCalledTimes(2);
+  await send(
+    service,
+    {
+      type: 'withdrawn',
+      early: true,
+      position: 8,
+      itemRefs: [first.itemRef],
+    },
+    ack(8),
+  );
+  await send(
+    service,
+    {
+      type: 'view-entered',
+      viewId,
+      itemRef: first.itemRef,
+      row: first,
+      after: null,
+      position: 9,
+    },
+    ack(9),
+  );
+  await act(async () =>
+    revoked.resolve(
+      json({ actionId: revokedId, items: [detail(true, revokedId, 'mute')] }),
+    ),
+  );
+  expect(host.textContent).not.toContain('Muted: First');
+  await commandZ();
+  expect(
+    service.calls.some(({ url }) =>
+      url.pathname.endsWith(`/${revokedId}/undo`),
+    ),
+  ).toBe(false);
 });
 
 test('the built-in preview saves one keyboard gesture by view, then follows committed width', async () => {
@@ -3104,9 +3230,58 @@ test('the first snapshot respects focus moved to the toolbar while loading', asy
 });
 
 test('the browser fixture serves To do, preview pins, and live Done, Mute and Undo through the real client', async () => {
-  const { native, fetch } = createSettingsFixture();
+  const { native, fetch, viewFixture } = createSettingsFixture();
+  const digest = '/v1/items/r-' + '4'.repeat(43);
+  const seeded = await viewFixture(new URL(origin + digest + '/mute'), {
+    method: 'POST',
+    body: JSON.stringify({ scopeVersion: 'V'.repeat(43) }),
+  });
+  const oldMute = ((await seeded!.json()) as { actionId: string }).actionId;
+  const writes: { path: string; id?: string }[] = [];
+  const attempts: {
+    body: BodyInit | null | undefined;
+    identity: string | null;
+  }[] = [];
+  let uncertain = false;
+  let conflict: string | undefined;
+  let restoredPart: string | undefined;
+  const traced: typeof fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path.endsWith('/done'))
+      attempts.push({
+        body: init?.body,
+        identity: new Headers(init?.headers).get('idempotency-key'),
+      });
+    if (uncertain && path.endsWith('/done')) {
+      uncertain = false;
+      return failure(503, 'storage_unavailable');
+    }
+    const response =
+      path === conflict
+        ? failure(409, 'attention_undo_conflict')
+        : await fetch(input, init);
+    if (/\/(done|mute|undo)$/.test(path)) {
+      const receipt = response.ok
+        ? ((await response.clone().json()) as {
+            actionId: string;
+            items: unknown[];
+          })
+        : undefined;
+      writes.push(receipt ? { path, id: receipt.actionId } : { path });
+      if (receipt && path.endsWith('/undo') && restoredPart) {
+        const part = await fetch(
+          `${origin}${restoredPart}/attention?includeChoiceState=true`,
+        );
+        return json({
+          ...receipt,
+          items: [...receipt.items, await part.json()],
+        });
+      }
+    }
+    return response;
+  };
   root = createRoot(host);
-  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await act(async () => root!.render(<App native={native} fetch={traced} />));
   await tick();
   expect(heading().textContent).toBe('To do');
   expect(options()).toHaveLength(3);
@@ -3123,18 +3298,7 @@ test('the browser fixture serves To do, preview pins, and live Done, Mute and Un
   expect(host.textContent).toContain('Done: Approve launch checklist');
   expect(selection()).toContain('Review deployment notes');
   expect(options()).toHaveLength(2);
-  const undo = () =>
-    act(async () =>
-      list().dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'z',
-          metaKey: true,
-          bubbles: true,
-          cancelable: true,
-        }),
-      ),
-    );
-  await undo();
+  await commandZ();
   expect(options()).toHaveLength(3);
   expect(selection()).toContain('Approve launch checklist');
   await act(async () =>
@@ -3142,8 +3306,120 @@ test('the browser fixture serves To do, preview pins, and live Done, Mute and Un
   );
   expect(options()).toHaveLength(2);
   expect(host.textContent).toContain('Muted: Approve launch checklist');
-  await undo();
+  await commandZ();
   expect(options()).toHaveLength(3);
+
+  const go = async (name: string) => {
+    const nav = host.querySelector('nav[aria-label="Views"]')!;
+    const label = name === 'All' ? 'All conversations' : name;
+    const link = [...nav.querySelectorAll<HTMLButtonElement>('button')].find(
+      (button) => button.textContent?.startsWith(label),
+    )!;
+    await act(async () => link.click());
+    await tick();
+    expect(heading().textContent).toBe(name === 'All' ? 'Conversations' : name);
+  };
+  const choice = (name: string) =>
+    preview()!.querySelector<HTMLButtonElement>(
+      `button[aria-label="${name}"]`,
+    )!;
+  const clickChoice = (name: string) => act(async () => choice(name).click());
+  const pickFirst = () =>
+    act(async () => (options()[0] as HTMLElement).click());
+  viewFixture.breakthrough(0);
+  await go('All');
+  const watch = options().find((row) =>
+    row.textContent?.includes('Read rollout digest'),
+  ) as HTMLElement;
+  await act(async () => watch.click());
+  expect(choice('Mute').getAttribute('aria-pressed')).toBe('true');
+  await clickChoice('Mute');
+  expect(writes.at(-1)?.path).toBe(`/v1/actions/${oldMute}/undo`);
+  expect(selection()).toContain('Read rollout digest');
+  expect(choice('Mute').getAttribute('aria-pressed')).toBe('false');
+  await pickFirst();
+  uncertain = true;
+  await clickChoice('Done');
+  expect(selection()).toContain('Approve launch checklist');
+  expect(host.textContent).toContain('Could not mark done');
+  await act(async () => button('Retry').click());
+  expect(attempts.at(-1)?.identity).toBeTruthy();
+  expect(attempts.at(-1)).toEqual(attempts.at(-2));
+  await pickFirst();
+  expect(choice('Done').getAttribute('aria-pressed')).toBe('true');
+  await clickChoice('Mute');
+  await pickFirst();
+  expect(choice('Mute').getAttribute('aria-pressed')).toBe('true');
+  const replacement = writes.at(-1)!.id;
+  await press('Enter', choice('More actions'));
+  const mute = document.querySelector(
+    '[role="menuitemcheckbox"][aria-checked="true"]',
+  );
+  expect(mute?.textContent).toContain('Mute');
+  await press('Escape', mute as HTMLElement);
+  const before = writes.length;
+  await clickChoice('Mute');
+  expect(writes.slice(before).map(({ path }) => path)).toEqual([
+    `/v1/actions/${replacement}/undo`,
+  ]);
+  expect(selection()).toContain('Approve launch checklist');
+  expect(choice('Done').getAttribute('aria-pressed')).toBe('true');
+  await clickChoice('Done');
+  expect(choice('Done').getAttribute('aria-pressed')).toBe('false');
+  expect(choice('Mute').getAttribute('aria-pressed')).toBe('false');
+
+  // Replace the first choice, then act on a different conversation. The
+  // dormant predecessor returns at its original position in the history.
+  const start = writes.length;
+  await clickChoice('Mute');
+  await pickFirst();
+  await clickChoice('Done');
+  await clickChoice('Done');
+  const ids = writes.slice(start).map(({ id }) => id);
+  expect(ids).toHaveLength(3);
+  await tick(5000);
+  expect(host.textContent).not.toContain('Muted: Approve launch checklist');
+  await go('To do');
+  await commandZ();
+  expect(selection()).toContain('Review deployment notes');
+  await commandZ();
+  expect(selection()).toContain('Approve launch checklist');
+  expect(choice('Mute').getAttribute('aria-pressed')).toBe('true');
+  await commandZ();
+  expect(choice('Mute').getAttribute('aria-pressed')).toBe('false');
+  expect(writes.slice(-3).map(({ path }) => path)).toEqual(
+    [...ids].reverse().map((id) => `/v1/actions/${id}/undo`),
+  );
+
+  // Model a partial supersession the client could not infer from the rows.
+  // A conflict on the older notice is terminal even if undo of the newer
+  // action reports that older choice active on another affected part.
+  await clickChoice('Done');
+  const older = writes.at(-1)!;
+  await clickChoice('Mute');
+  const newer = writes.at(-1)!;
+  conflict = `/v1/actions/${older.id}/undo`;
+  const oldNotice = [
+    ...document.querySelectorAll<HTMLLIElement>('.ac-ui-toast'),
+  ].find((notice) =>
+    notice.textContent?.includes('Done: Approve launch checklist'),
+  )!;
+  await act(async () => oldNotice.querySelector('button')!.click());
+  expect(writes.at(-1)?.path).toBe(conflict);
+  await tick();
+  restoredPart = older.path.slice(0, -'/done'.length);
+  await commandZ();
+  expect(writes.at(-1)?.path).toBe(`/v1/actions/${newer.id}/undo`);
+  restoredPart = undefined;
+  const afterConflict = writes.length;
+  await commandZ();
+  expect(writes).toHaveLength(afterConflict);
+  conflict = undefined;
+  await go('All');
+  expect(choice('Done').getAttribute('aria-pressed')).toBe('true');
+  await clickChoice('Done');
+  expect(writes.at(-1)?.path).toBe(`/v1/actions/${older.id}/undo`);
+  expect(choice('Done').getAttribute('aria-pressed')).toBe('false');
 });
 
 test('grouped occurrences share one decision and select the next distinct row', async () => {
@@ -3220,6 +3496,29 @@ test('triage keeps the original To do queue, replaces decisions, and returns to 
   const tally = host.querySelector('section[aria-label="Triage tally"]');
   expect(tally?.textContent).toContain('0 done · 1 muted · 2 not decided');
   expect(tally?.querySelectorAll('button')).toHaveLength(1);
+  await commandZ();
+  expect(triage()?.textContent).toContain('1 of 3');
+  expect(
+    triage()
+      ?.querySelector('button[aria-label="Done"]')
+      ?.getAttribute('aria-pressed'),
+  ).toBe('true');
+  expect(
+    triage()?.querySelector('[aria-label="Item 1 of 3: Done"]'),
+  ).not.toBeNull();
+  await key('e');
+  expect(triage()?.textContent).toContain('1 of 3');
+  expect(
+    triage()
+      ?.querySelector('button[aria-label="Done"]')
+      ?.getAttribute('aria-pressed'),
+  ).toBe('false');
+  await key('j');
+  await key('j');
+  await key('j');
+  expect(
+    host.querySelector('section[aria-label="Triage tally"]')?.textContent,
+  ).toContain('0 done · 0 muted · 3 not decided');
   await key('Enter');
   expect(document.activeElement).toBe(list());
   expect(options()[0]?.textContent).toContain('New input arrived');
@@ -3227,10 +3526,22 @@ test('triage keeps the original To do queue, replaces decisions, and returns to 
   expect(host.textContent).not.toContain('Undo');
 });
 
-test('Undo after triage still restores an eligible list decision, never the triage decision', async () => {
-  const { native, fetch } = createSettingsFixture();
+test('Undo after triage reverses the triage decision, then the earlier list decision', async () => {
+  const { native, fetch, undoNativeChoice } = createSettingsFixture();
+  const delayed = deferred<Response>();
+  let listReceipt: Response | undefined;
+  const transport: typeof fetch = async (input, init) => {
+    const response = await fetch(input, init);
+    if (String(input).endsWith('/done') && !listReceipt) {
+      listReceipt = response;
+      return delayed.promise;
+    }
+    return response;
+  };
   root = createRoot(host);
-  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await act(async () =>
+    root!.render(<App native={native} fetch={transport} />),
+  );
   await tick();
   act(() => list().focus());
   expect(selection()).toContain('Approve launch checklist');
@@ -3244,23 +3555,29 @@ test('Undo after triage still restores an eligible list decision, never the tria
     'button[aria-label="Triage"]',
   )!;
   await act(async () => toggle.click());
+  await act(async () => delayed.resolve(listReceipt!));
+  expect(host.textContent).not.toContain('Done: Approve launch checklist');
   await press('m', toggle);
   await press('Escape', toggle);
-  await act(async () => {
-    toggle.dispatchEvent(
-      new KeyboardEvent('keydown', {
-        key: 'z',
-        metaKey: true,
-        bubbles: true,
-        cancelable: true,
-      }),
-    );
-  });
-  const titles = options()
-    .map((option) => option.textContent)
-    .join();
-  expect(titles).toContain('Approve launch checklist');
-  expect(titles).not.toContain('Review deployment notes');
+  const editor = document.createElement('textarea');
+  host.append(editor);
+  act(() => editor.focus());
+  await commandZ(editor);
+  expect(
+    options()
+      .map((option) => option.textContent)
+      .join(),
+  ).not.toContain('Review deployment notes');
+  editor.remove();
+  await act(async () => undoNativeChoice());
+  expect(selection()).toContain('Review deployment notes');
+  expect(
+    options()
+      .map((option) => option.textContent)
+      .join(),
+  ).not.toContain('Approve launch checklist');
+  await commandZ();
+  expect(selection()).toContain('Approve launch checklist');
 });
 
 test('triage dispatch and its toolbar hint follow a confirmed rebinding', async () => {

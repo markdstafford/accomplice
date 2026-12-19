@@ -25,6 +25,7 @@ type ButtonProps = ActionProps &
     | 'aria-expanded'
     | 'aria-controls'
     | 'aria-selected'
+    | 'aria-pressed'
     | 'role'
     | 'tabIndex'
     | 'onKeyDown'
@@ -62,7 +63,7 @@ export function Button({
   return (
     <button
       {...props}
-      className="ac-ui-button"
+      className="ac-ui-button ac-ui-action-button"
       data-variant={variant}
       disabled={disabled}
       aria-disabled={busy || undefined}
@@ -146,7 +147,7 @@ export function IconButton({
   const props = {
     ...triggerProps,
     ref,
-    className: 'ac-ui-button ac-ui-icon-button',
+    className: 'ac-ui-button ac-ui-action-button ac-ui-icon-button',
     'data-variant': variant,
     'aria-label': label,
     'aria-disabled': blocked || undefined,

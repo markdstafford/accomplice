@@ -2394,7 +2394,12 @@ test('choice snapshots, dwell, rollback, durable replay and undo leave an open o
   expect(undo(choice.actionId)?.status).toBe(409);
   expect(
     attentionActionResult.parse(undo(mute.actionId)?.body).items,
-  ).toMatchObject([{ activeChoice: { kind: 'done' }, suppressed: true }]);
+  ).toMatchObject([
+    {
+      activeChoice: { kind: 'done', actionId: choice.actionId },
+      suppressed: true,
+    },
+  ]);
   expect(
     attentionActionResult.parse(undo(choice.actionId)?.body).items,
   ).toMatchObject([
@@ -2946,7 +2951,15 @@ test('undo after a split returns every affected part, or none when a later repla
   expect(w.head()).toBe(head);
   expect(w.extended(w.address(a)).activeChoice?.actionId).toBe(choice.actionId);
   expect(w.extended(w.address(b)).activeChoice?.actionId).toBe(bDone.actionId);
-  expect(undo(bDone.actionId)?.status).toBe(200);
+  expect(
+    attentionActionResult.parse(undo(bDone.actionId)?.body).items,
+  ).toMatchObject([
+    {
+      itemId: rowItemId(w.address(b)),
+      activeChoice: { kind: 'mute', actionId: choice.actionId },
+      lastOpenedAt: bDone.items[0]!.lastOpenedAt,
+    },
+  ]);
   const restored = attentionActionResult.parse(undo(choice.actionId)?.body);
   expect(restored.items.map(({ itemId }) => itemId)).toEqual(parts);
   expect(

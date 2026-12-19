@@ -8,7 +8,12 @@ import {
   resetViewBatch,
 } from './reducer.js';
 
-import { displayRows, occurrenceKey, pickOccurrence } from './occurrences.js';
+import {
+  actedOccurrence,
+  displayRows,
+  occurrenceKey,
+  pickOccurrence,
+} from './occurrences.js';
 
 const row = (id: string, unread = true): ViewRow => ({
   itemRef: { kind: 'conversation', id },
@@ -95,6 +100,45 @@ test('groups commit with final placements; duplicate occurrences never double co
   expect(pickOccurrence(before[0]!.key, before, keptInDocs)).toBe(
     keptInDocs[1]!.key,
   );
+  // A different occurrence of alpha is never "next", even if it is
+  // immediately after the acted-on slot.
+  const [alpha, bravo, alphaAgain] = before as [
+    (typeof before)[number],
+    (typeof before)[number],
+    (typeof before)[number],
+  ];
+  const origin = { item: alpha.item, occurrence: alpha.key };
+  const charlie = { key: 'new', item: itemKey(c.itemRef) };
+  expect(
+    actedOccurrence(
+      origin,
+      [alpha, alphaAgain, bravo],
+      [alphaAgain, bravo],
+      'advance',
+    ),
+  ).toBe(bravo.key);
+  expect(
+    actedOccurrence(
+      origin,
+      [bravo, alpha, alphaAgain],
+      [bravo, alphaAgain],
+      'advance',
+    ),
+  ).toBe(bravo.key);
+  expect(
+    actedOccurrence(origin, before, [alphaAgain, charlie], 'advance'),
+  ).toBe(charlie.key);
+  expect(actedOccurrence(origin, before, [alphaAgain], 'advance')).toBe(
+    alphaAgain.key,
+  );
+  expect(actedOccurrence(origin, before, [alphaAgain, bravo], 'stay')).toBe(
+    alphaAgain.key,
+  );
+  expect(actedOccurrence(origin, before, [alphaAgain, alpha], 'return')).toBe(
+    alpha.key,
+  );
+  expect(actedOccurrence(origin, before, [bravo], 'return')).toBeUndefined();
+  expect(actedOccurrence(origin, before, [], 'advance')).toBeUndefined();
 });
 
 test('anchored placements stage until acknowledged and opened rows are distinguished from ordinary departures', () => {

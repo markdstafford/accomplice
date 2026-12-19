@@ -753,7 +753,9 @@ test.each(
       await page.keyboard.press('Shift+F10');
       const context = page.getByRole('menu', { name: 'Conversation actions' });
       await context.waitFor();
-      await context.getByRole('menuitem', { name: /Mark done|Done/ }).waitFor();
+      await context
+        .getByRole('menuitemcheckbox', { name: /Mark done|Done/ })
+        .waitFor();
       await audit(page, context);
       await page.keyboard.press('Escape');
       await context.waitFor({ state: 'hidden' });
@@ -794,7 +796,15 @@ test.each(
       expect(marker!.y + marker!.height).toBeLessThanOrEqual(
         following!.y + 0.5,
       );
-      await feedback.getByRole('button', { name: /Undo/ }).click();
+      if (width === 1280 && scheme === 'light') {
+        expect(await page.getByLabel('Item count').textContent()).toBe(
+          '1 unread | 2 total',
+        );
+        await list.focus();
+        await page.keyboard.press('Meta+z');
+      } else {
+        await feedback.getByRole('button', { name: /Undo/ }).click();
+      }
       await first.waitFor();
       await feedback.waitFor({ state: 'hidden' });
     } finally {

@@ -1,5 +1,6 @@
 import type { ItemRef, ViewRow } from '@accomplice/contract';
 import { itemKey } from './reducer.js';
+import type { ChoiceResult } from './attention-actions.js';
 
 export type Decision = 'done' | 'mute';
 export interface TriageQueue {
@@ -50,23 +51,32 @@ export function moveQueue(queue: TriageQueue, delta: -1 | 1): TriageQueue {
   const cursor = Math.max(0, queue.cursor + delta);
   return cursor === queue.cursor ? queue : { ...queue, cursor };
 }
-export function confirmDecision(
+export function reconcileDecision(
   queue: TriageQueue,
-  ref: ItemRef,
-  outcome: Decision,
-  advance: boolean,
+  result: ChoiceResult,
+  navigate: boolean,
 ): TriageQueue {
-  const key = itemKey(ref);
-  if (!queue.refs.some((candidate) => itemKey(candidate) === key)) return queue;
-  const current = currentItem(queue);
-  return {
-    ...queue,
-    cursor:
-      advance && current && key === itemKey(current)
-        ? queue.cursor + 1
-        : queue.cursor,
-    outcomes: new Map(queue.outcomes).set(key, outcome),
-  };
+  const outcomes = new Map(queue.outcomes);
+  const queued = new Set(queue.refs.map(itemKey));
+  if (
+    !result.items.some(({ ref }) => queued.has(itemKey(ref))) &&
+    !queued.has(itemKey(result.selection.ref))
+  )
+    return queue;
+  for (const { ref, activeChoice } of result.items) {
+    const key = itemKey(ref);
+    if (!queued.has(key)) continue;
+    if (activeChoice) outcomes.set(key, activeChoice.kind);
+    else outcomes.delete(key);
+  }
+  const origin = itemKey(result.selection.ref);
+  const index = queue.refs.findIndex((ref) => itemKey(ref) === origin);
+  let cursor = queue.cursor;
+  if (navigate && index >= 0) {
+    if (result.selection.intent === 'return') cursor = index;
+    if (result.selection.intent === 'advance' && cursor === index) cursor++;
+  }
+  return { ...queue, cursor, outcomes };
 }
 export function withdrawFromQueue(
   queue: TriageQueue,

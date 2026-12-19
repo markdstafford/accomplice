@@ -1,6 +1,6 @@
 ---
 created: 2026-12-17
-last_updated: 2026-12-17
+last_updated: 2026-12-18
 status: active
 roadmap: conversation-reading
 ---
@@ -156,8 +156,11 @@ He finishes it, leaves triage mode, and finds the new conversation in To do.
 ## Correcting a decision
 
 Done and Mute are toggles. In reading mode and triage mode they apply at once and move on.
-Returning to a decided conversation shows its decision. Choosing the same action again clears it
-and leaves the user where they are. Choosing the other action replaces it.
+Returning to a decided conversation shows its decision. Choosing the other action replaces it.
+Choosing the same action again takes back that one decision and leaves the user where they are.
+If it had replaced an earlier decision, the earlier one comes back: Priya mutes a conversation,
+marks it done, then presses Done again, and it is muted, not done. With no earlier decision, the
+conversation has none.
 
 **Undo** reverses the most recent action first, and keeps working after its confirmation is gone.
 It restores the conversation's previous decision and returns the user to it, if it is still there.

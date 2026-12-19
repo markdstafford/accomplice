@@ -117,6 +117,7 @@ export type MenuItem =
       icon?: LucideIcon;
       hint?: KeyHint;
       disabled?: boolean;
+      checked?: boolean;
     };
 
 type MenuContentsProps =
@@ -143,23 +144,46 @@ function MenuContents({
   SelectionMark & { primitive: typeof Dropdown | typeof Context }) {
   return (
     <>
-      {items?.map((item) =>
-        item.kind === 'separator' ? (
-          <Primitive.Separator key={item.id} className="ac-ui-menu-separator" />
-        ) : (
-          <Primitive.Item
-            key={item.id}
-            textValue={item.label}
-            disabled={item.disabled}
-            onSelect={item.onSelect}
-            className="ac-ui-option"
-          >
+      {items?.map((item) => {
+        if (item.kind === 'separator')
+          return (
+            <Primitive.Separator
+              key={item.id}
+              className="ac-ui-menu-separator"
+            />
+          );
+        const content = (
+          <>
             {item.icon && <Icon icon={item.icon} />}
             <span>{item.label}</span>
             {item.hint && <Keys hint={item.hint} />}
+          </>
+        );
+        const props = {
+          textValue: item.label,
+          disabled: item.disabled,
+          onSelect: item.onSelect,
+          className: 'ac-ui-option',
+        };
+        return item.checked === undefined ? (
+          <Primitive.Item key={item.id} {...props}>
+            {content}
           </Primitive.Item>
-        ),
-      )}
+        ) : (
+          <Primitive.CheckboxItem
+            key={item.id}
+            {...props}
+            checked={item.checked}
+          >
+            <span className="ac-ui-option-mark">
+              <Primitive.ItemIndicator>
+                <Icon icon={Check} />
+              </Primitive.ItemIndicator>
+            </span>
+            {content}
+          </Primitive.CheckboxItem>
+        );
+      })}
       {options && (
         <Primitive.RadioGroup value={value} onValueChange={onValueChange}>
           {options.map(({ value: option, label, hint, disabled }) => (

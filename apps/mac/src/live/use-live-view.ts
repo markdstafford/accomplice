@@ -62,8 +62,8 @@ export function useLiveView(
     engine.getCommitted,
   );
   const withdrawnAt = useSyncExternalStore(
-    engine.subscribeCache,
-    engine.getWithdrawals,
+    engine.access.subscribe,
+    engine.access.get,
   );
   const marker = useSyncExternalStore(engine.subscribeCache, engine.getMarker);
   return useMemo(() => {
@@ -97,7 +97,7 @@ export class LiveView {
 
   select(viewId: string) {
     if (viewId === this.activeView) return false;
-    this.clear();
+    this.resetProjection();
     this.activeView = viewId;
     return true;
   }
@@ -117,15 +117,14 @@ export class LiveView {
     });
 
   getCommitted = () => this.#get()?.committed;
-  getWithdrawals = () => this.#get()?.withdrawnAt;
   getMarker = () => this.#get()?.marker;
 
   follow(session: Session, budget: AbortSignal, lifecycle: Lifecycle) {
     if (this.#session !== session.id) {
       this.clear();
       this.#session = session.id;
-      this.#key = ['view', session.id, this.viewId];
     }
+    this.#key ??= ['view', session.id, this.viewId];
     if (this.#subscription || this.presentation.get().status === 'absent')
       return;
     const token = {
@@ -281,10 +280,14 @@ export class LiveView {
     this.#hold();
   }
 
-  clear() {
+  resetProjection() {
     this.pause();
     this.#remove();
     this.#key = undefined;
+  }
+
+  clear() {
+    this.resetProjection();
     this.#session = undefined;
     this.access.set(new Map());
   }

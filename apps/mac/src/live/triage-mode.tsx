@@ -5,11 +5,7 @@ import {
   useState,
   type RefObject,
 } from 'react';
-import {
-  shortcutAction,
-  type ItemRef,
-  type ShortcutOverrides,
-} from '@accomplice/contract';
+import { shortcutAction, type ShortcutOverrides } from '@accomplice/contract';
 import { ApiError, itemReadIsCurrent } from '@accomplice/sdk';
 import {
   ActionFailure,
@@ -27,9 +23,10 @@ import { interactiveOverlay, type Commands } from '../keyboard/dispatch.js';
 import { controlHint, hintFor } from '../keyboard/hints.js';
 import { focusAvailable } from '../shell/focus.js';
 import { useItemActions } from './item-actions.js';
+import type { AttentionActions } from './attention-actions.js';
 import { itemKey } from './reducer.js';
 import {
-  confirmDecision,
+  reconcileDecision,
   currentItem,
   moveQueue,
   projectedTitles,
@@ -64,7 +61,7 @@ export function TriageMode({
   commands,
   exit,
   openSource,
-  supersede,
+  attention,
   onCompletion,
 }: {
   entry: TriageEntry;
@@ -76,7 +73,7 @@ export function TriageMode({
   commands: RefObject<Commands>;
   exit: () => void;
   openSource: ((url: string) => Promise<void>) | undefined;
-  supersede: (ref: ItemRef, submitted: number) => void;
+  attention: AttentionActions | undefined;
   onCompletion: (complete: boolean) => void;
 }) {
   const [stored, setQueue] = useState(entry.initial);
@@ -175,6 +172,7 @@ export function TriageMode({
   const actions = useItemActions({
     live: ready ? live : undefined,
     session,
+    controller: attention,
     row,
     shown: ready,
     shortcuts,
@@ -182,15 +180,11 @@ export function TriageMode({
     interaction,
     previousOrder: { current: [] },
     visibleSlots: empty,
-    advance: () => {},
-    restore: () => {},
-    refresh: () => {},
+    onResult: ({ result, navigate }) => {
+      if (mounted.current)
+        setQueue((prev) => reconcileDecision(prev, result, navigate));
+    },
     triage: {
-      supersede,
-      confirmed: (ref, choice, advance) => {
-        if (!mounted.current) return;
-        setQueue((prev) => confirmDecision(prev, ref, choice, advance));
-      },
       unavailable: (ref) => {
         if (mounted.current)
           setQueue((prev) => withdrawFromQueue(prev, new Set([itemKey(ref)])));
@@ -248,6 +242,10 @@ export function TriageMode({
         available: () => ready && !!ref && queue.cursor > 0,
         run: () => move(-1),
         repeats: true,
+      },
+      undo: {
+        available: () => ready && actions.canUndo,
+        run: actions.keyboard.undo,
       },
       done: {
         available: () => ready && actions.canChoose,
@@ -319,12 +317,16 @@ export function TriageMode({
     );
   if (complete)
     return (
-      <TriageCompletion
-        name={entry.name}
-        {...tallyQueue(queue)}
-        back={exit}
-        button={back}
-      />
+      <>
+        <TriageCompletion
+          name={entry.name}
+          {...tallyQueue(queue)}
+          back={exit}
+          button={back}
+        />
+        {actions.failure?.content}
+        {actions.toast}
+      </>
     );
   return (
     <TriagePanel
@@ -346,6 +348,7 @@ export function TriageMode({
             <Button
               key={id}
               aria-label={shortcutAction(id).label}
+              aria-pressed={actions.pressed === id}
               {...(controlHint(shortcuts, id).shortcut
                 ? { 'aria-keyshortcuts': controlHint(shortcuts, id).shortcut }
                 : {})}
@@ -362,6 +365,7 @@ export function TriageMode({
     >
       {actions.previewNode ?? <p role="status">Loading preview…</p>}
       {actions.failure?.content}
+      {actions.toast}
     </TriagePanel>
   );
 }

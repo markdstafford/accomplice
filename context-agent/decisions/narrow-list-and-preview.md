@@ -23,7 +23,9 @@ own panes, and hand off focus only when a measured width change removes its owne
 
 **Constraints:** Window cutoffs stay inclusive at 900, 680 and 440px. Width never writes a
 preference or action, changes selection, or changes Undo lifetime. Triage does not use
-the list-preview overflow rule.
+the list-preview overflow rule. A withdrawal clears the projection's view directory until the
+view catches up; `mac-shell.tsx` keeps the same live view's definition through that gap so
+View settings stays open, and a different view, session or removed view still closes it.
 
 **Rejected:** Window-only CSS breakpoints for pane actions, a minimum summary width that
 competes with the title or chips, and separate popovers or More menus for each layout.

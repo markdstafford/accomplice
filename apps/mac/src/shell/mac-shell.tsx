@@ -129,10 +129,28 @@ export function MacShell({
   const state = contentState(connection, view);
   const directory =
     view.status === 'live' ? view.projection.directory?.views : heldDirectory;
-  const preset =
+  const livePreset =
     view.status === 'live'
       ? directory?.find((p) => p.definition.id === view.viewId)
       : undefined;
+  // A withdrawal clears the projection's directory until the view catches up.
+  // Keep the same view's definition through that gap so an open View settings
+  // panel survives; any other change still drops it.
+  const sessionId = connection.session?.id;
+  const [kept, setKept] = useState<{
+    session: typeof sessionId;
+    preset: NonNullable<typeof livePreset>;
+  }>();
+  if (livePreset && (kept?.preset !== livePreset || kept.session !== sessionId))
+    setKept({ session: sessionId, preset: livePreset });
+  const preset =
+    livePreset ??
+    (view.status === 'live' &&
+    !directory &&
+    kept?.session === sessionId &&
+    kept?.preset.definition.id === view.viewId
+      ? kept.preset
+      : undefined);
   const viewToken = preset?.definition.id;
   const [triageEntry, setTriageEntry] = useState<TriageEntry>();
   const triage =

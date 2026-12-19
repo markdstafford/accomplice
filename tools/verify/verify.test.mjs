@@ -441,6 +441,39 @@ test('common target/configuration union matches old full and affected coverage',
   }
 });
 
+test('a group reports every failing check rather than stopping at the first', async (t) => {
+  const dir = temporary(t);
+  const ran = [];
+  const rt = {
+    dependencies() {},
+    chromium() {},
+    loopback() {},
+    nx(name) {
+      ran.push(name);
+      const output = join(dir, ran.length + '.log');
+      write(dir, ran.length + '.log', name + ' output\n');
+      throw new CheckFailed(name, ran.length, output);
+    },
+  };
+  const select = { dependencies() {} };
+  await assert.rejects(
+    groups.get('browser').run({
+      rt,
+      select,
+      plan: { selected: true, ui: true, mac: true },
+    }),
+    (error) =>
+      error instanceof CheckFailed &&
+      error.message ===
+        'Design lab and UI unit tests; Mac Settings browser fixtures' &&
+      error.code === 1,
+  );
+  assert.deepEqual(ran, [
+    'Design lab and UI unit tests',
+    'Mac Settings browser fixtures',
+  ]);
+});
+
 test('isolated migration drift fails without modifying the working migration baseline', (t) => {
   const f = fixture(t);
   const file = 'packages/store/migrations/meta/_journal.json';

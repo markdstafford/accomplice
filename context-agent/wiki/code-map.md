@@ -344,7 +344,8 @@ by private workspace manifests. This is inferred package metadata, not a configu
 - `tools/hash-boundary-inputs.mjs` hashes cross-project metadata for lint and additionally
   hashes sources and fixtures for boundary tests. This does not introduce project edges.
 - `.github/workflows/ci.yml` runs the unit phase before uncached, serial integration checks
-  on Linux and macOS. `tools/project-selected.mjs` validates
+  on Linux and macOS. A hosted `native-plan` job runs `ci.mjs native-plan`; the macOS
+  job runs only when it outputs `selected=true`, and `Common checks` gates on both. `tools/project-selected.mjs` validates
   Nx's JSON selection. `tools/build-mac-bundle.mjs` checks the native CLI pin before bundling.
 
 See [commands](commands.md), [service storage and local API](service-storage.md), and

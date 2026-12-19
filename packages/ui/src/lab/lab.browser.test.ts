@@ -2253,6 +2253,20 @@ async function exerciseReferencePanes(page: Page, specimen: Locator) {
         node.style.setProperty('--ac-preview-width', width + 'px'),
       width,
     );
+  const measureCrowded = () =>
+    crowded.evaluate((row) => {
+      const slot = row.querySelector<HTMLElement>('.ac-ui-row-summary-slot')!;
+      const probe = document.createElement('i');
+      probe.style.cssText = 'position:absolute;font:inherit;inline-size:8ch';
+      slot.append(probe);
+      const dimensions = {
+        height: row.getBoundingClientRect().height,
+        width: slot.getBoundingClientRect().width,
+        minimum: probe.getBoundingClientRect().width,
+      };
+      probe.remove();
+      return dimensions;
+    });
   await specimen
     .locator('header')
     .evaluate((el) => el.scrollIntoView({ block: 'start' }));
@@ -2263,19 +2277,7 @@ async function exerciseReferencePanes(page: Page, specimen: Locator) {
     expect(await roomySlot.locator('span').isVisible()).toBe(width >= 460);
   }
   await setPreview(listPlusPreview - 470);
-  const before = await crowded.evaluate((row) => {
-    const slot = row.querySelector<HTMLElement>('.ac-ui-row-summary-slot')!;
-    const probe = document.createElement('i');
-    probe.style.cssText = 'position:absolute;inline-size:8ch';
-    slot.append(probe);
-    const dimensions = {
-      height: row.getBoundingClientRect().height,
-      width: slot.getBoundingClientRect().width,
-      minimum: probe.getBoundingClientRect().width,
-    };
-    probe.remove();
-    return dimensions;
-  });
+  const before = await measureCrowded();
   expect((await list.boundingBox())!.width).toBe(470);
   expect(before.width).toBeLessThan(before.minimum);
   expect(await crampedSlot.locator('span').isVisible()).toBe(false);
@@ -2296,11 +2298,21 @@ async function exerciseReferencePanes(page: Page, specimen: Locator) {
     expect(await roomySlot.locator('span').isVisible()).toBe(visible);
   }
   await roomySlot.evaluate((slot) => slot.style.removeProperty('flex'));
-  // The crowded row still has less than 8ch at the preview's 399px cutoff.
+  await setPreview(399);
+  expect((await preview.boundingBox())!.width).toBe(399);
+  const atPreviewCutoff = await measureCrowded();
+  expect(atPreviewCutoff.width).toBeLessThan(atPreviewCutoff.minimum);
+  expect(await crampedSlot.locator('span').isVisible()).toBe(false);
+  expect(await crowded.ariaSnapshot()).not.toContain(summary);
+  expect(atPreviewCutoff.height).toBe(before.height);
+
   await setPreview(shellGeometry.paneMin);
+  expect((await preview.boundingBox())!.width).toBe(shellGeometry.paneMin);
+  const widened = await measureCrowded();
+  expect(widened.width).toBeGreaterThanOrEqual(widened.minimum);
   expect(await crampedSlot.locator('span').isVisible()).toBe(true);
   expect(await crowded.ariaSnapshot()).toContain(summary);
-  expect((await crowded.boundingBox())!.height).toBe(before.height);
+  expect(widened.height).toBe(before.height);
   await crowded.click();
   const inlineDone = preview.getByRole('button', { name: 'Done', exact: true });
   const more = preview.getByRole('button', { name: 'More actions' });

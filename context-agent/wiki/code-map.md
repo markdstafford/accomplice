@@ -761,11 +761,13 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   label's intrinsic width and does not target `SelectValue` chips.
   `live-view.tsx` keeps list-preview More stable as inline actions overflow and handles
   removal focus. The full-size lab shell exercises these shared controls.
-  In `lab.browser.test.ts`, widen the list to the splitter limit
-  (`shellGeometry.paneMin` for the preview) to verify that the crowded row's
-  summary returns without changing the row height. A 399px preview still leaves
-  its summary slot below 8ch; preview action overflow is checked separately at
-  399/400/401.
+  In `lab.browser.test.ts`, compare the crowded row's summary slot with an 8ch
+  probe at a 470px list, a 399px preview, and the splitter limit
+  (`shellGeometry.paneMin` for the preview). Only the widest of those stops has
+  room for the summary, and row height stays constant at all three. Without
+  the tag clamp, the crowded row wraps its tags at the 470px list width and
+  shrinks on widening to the 399px preview, before the summary returns.
+  Preview action overflow is checked separately at 399/400/401.
   `motion-controls.tsx` shares the choice labels and controls.
   `row-motion.ts` plans duration and keyframes and resolves the scoped easing token for both
   list and triage Web Animations. `row-effects.ts` measures committed slots

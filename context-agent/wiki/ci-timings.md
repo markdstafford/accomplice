@@ -62,3 +62,30 @@ idle under 10% of the time. The work is the reconciliation pump re-reading the S
 binding and source on each provider read, job queue publishes, Drizzle query building, and,
 in `deep_targets`, view membership reconciliation re-reading properties per item (about
 47 s of 100 s). Making those cheaper is product work on the ingestion and view paths.
+
+## After #182
+
+**Hosted (six shards).** PR #187 runs, job wall time per shard:
+
+| Run | 1/6 | 2/6 | 3/6 | 4/6 | 5/6 | 6/6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 50518362750 attempt 1–2 | 409 | 392 / 405 | 451 | 312 | 351 | 309 |
+| 50518362750 attempt 3 | 605 | 384 | 486 | 459 | 392 | 361 |
+
+Attempt 3's shard 1 went over because hosted runners slowed the CPU-bound reconciliation
+files up to 1.7× while other files ran at normal speed (`-deep` took 449 s against 256 s
+nightly; the same tests were steady on the Mac). The record now plans from the median of three
+runs, so `-deep` has a shard almost to itself. Later runs are listed in PR #187.
+
+**Owner's Mac (two concurrent shards).** `/bin/bash tools/verify/bootstrap.sh --only
+integration --all`, no CI or other heavy work running, load 2.5–5 on 10 cores:
+
+| Run (UTC, 2026-12-19) | Code | Wall time | Shards |
+| --- | --- | --- | --- |
+| 18:08 | `09d3f32` | 571 s | 503 / 564 s |
+| 18:18 | `09d3f32` | 567 s | 508 / 558 s |
+| 18:28 | `09d3f32` | 565 s | 507 / 558 s |
+| 18:38 | `3855d00` (final shard record) | 552 s | 535 / 545 s |
+
+The build step takes 6–8 s with a warm checkout. Summed per-file time rose about 5% (985 s
+to 1,039 s) from running two shards at once.

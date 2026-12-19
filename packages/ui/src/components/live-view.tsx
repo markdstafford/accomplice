@@ -11,9 +11,18 @@ import {
   ExternalLink,
   ScanLine,
 } from 'lucide-react';
-import { useLayoutEffect, useRef, type ReactNode } from 'react';
+import {
+  useCallback,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  type ReactNode,
+} from 'react';
 import { Icon } from './keys.tsx';
-import { Button } from './buttons.tsx';
+import { Button, IconButton } from './buttons.tsx';
+import { Menu, type MenuItem } from './menus.tsx';
+import { restoreFocusWithoutTooltip } from './overlays.tsx';
+import { PreviewOverflow } from './shell.tsx';
 
 export const viewIcons = {
   triage: ScanLine,
@@ -41,14 +50,76 @@ export function ViewChips({
 export function PreviewHeader({
   children,
   actions,
+  overflow,
 }: {
   children: ReactNode;
   actions: ReactNode;
+  overflow?: {
+    items: readonly MenuItem[];
+    focusOwner: string;
+    onFocusFallback?: (() => void) | undefined;
+  };
 }) {
+  const narrow = useContext(PreviewOverflow);
+  const more = useRef<HTMLButtonElement>(null);
+  const inline = useRef<HTMLDivElement | null>(null);
+  const removed = useRef<{ owner: string; element: Element } | null>(null);
+  const owner = overflow?.focusOwner;
+  const attachInline = useCallback(
+    (node: HTMLDivElement | null) => {
+      const active = inline.current?.ownerDocument.activeElement;
+      if (
+        !node &&
+        owner !== undefined &&
+        active &&
+        inline.current?.contains(active)
+      )
+        removed.current = { owner, element: active };
+      inline.current = node;
+    },
+    [owner],
+  );
+  useLayoutEffect(() => {
+    const previous = removed.current;
+    removed.current = null;
+    if (
+      !narrow ||
+      !previous ||
+      previous.owner !== owner ||
+      previous.element.isConnected
+    )
+      return;
+    const doc = previous.element.ownerDocument;
+    if (doc.activeElement !== doc.body) return;
+    if (more.current?.isConnected) restoreFocusWithoutTooltip(more.current);
+    if (doc.activeElement === doc.body) overflow?.onFocusFallback?.();
+  });
   return (
     <div className="ac-ui-preview-heading">
       <span>{children}</span>
-      <div>{actions}</div>
+      <div>
+        {overflow
+          ? !narrow && (
+              <div className="ac-ui-preview-inline-actions" ref={attachInline}>
+                {actions}
+              </div>
+            )
+          : actions}
+        {overflow && (
+          <Menu
+            label="More actions"
+            items={overflow.items}
+            trigger={
+              <IconButton
+                ref={more}
+                icon={viewIcons.more}
+                variant="ghost"
+                label="More actions"
+              />
+            }
+          />
+        )}
+      </div>
     </div>
   );
 }

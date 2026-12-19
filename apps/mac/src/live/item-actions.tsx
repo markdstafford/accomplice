@@ -18,7 +18,6 @@ import {
   ActionFailure,
   Badge,
   IconButton,
-  Menu,
   PreviewHeader,
   PreviewMessage,
   PreviewProperties,
@@ -176,6 +175,7 @@ export function useItemActions({
   interaction,
   previousOrder,
   triage,
+  onPreviewFocusFallback,
 }: {
   live: Live | undefined;
   session: Session | undefined;
@@ -190,6 +190,7 @@ export function useItemActions({
   interaction: { current: number };
   previousOrder: { current: readonly Occurrence[] };
   triage?: { unavailable: (ref: ItemRef) => void };
+  onPreviewFocusFallback?: () => void;
   visibleSlots: () => readonly Slot[];
 }) {
   const [preview, setPreview] = useState<PreviewValue>();
@@ -695,6 +696,18 @@ export function useItemActions({
         });
     });
   }
+  const undoItem = (via: Via): MenuItem => ({
+    kind: 'action',
+    id: 'undo',
+    label: shortcutAction('undo').label,
+    disabled: busy || !eligible.length,
+    ...(shortcuts
+      ? via === 'preview'
+        ? controlHint(shortcuts, 'undo')
+        : { hint: hintFor(shortcuts, 'undo') }
+      : {}),
+    onSelect: () => undo(eligible[0], via),
+  });
   const menu = (target: ViewRow, via: Via): MenuItem[] => [
     ...(['done', 'mute', 'openInSource'] as const).map((id) => ({
       kind: 'action' as const,
@@ -710,14 +723,7 @@ export function useItemActions({
       onSelect: () =>
         id === 'openInSource' ? openInSource(target) : choose(target, id, via),
     })),
-    {
-      kind: 'action',
-      id: 'undo',
-      label: shortcutAction('undo').label,
-      disabled: busy || !eligible.length,
-      ...(shortcuts ? { hint: hintFor(shortcuts, 'undo') } : {}),
-      onSelect: () => undo(eligible[0], via),
-    },
+    undoItem(via),
   ];
   const showMarkers = markers.filter(
     (entry) => !retired.has(entry.actionId) && feedbackIsSafe(entry),
@@ -739,46 +745,63 @@ export function useItemActions({
     />
   );
   const offscreen = showMarkers.filter((entry) => entry.slot === undefined);
+  const previewActions =
+    current && row && !triage
+      ? // Ask belongs before Open in source; Reading mode belongs after it.
+        (['done', 'mute', 'openInSource'] as const).map((id) => ({
+          kind: 'action' as const,
+          id,
+          label: shortcutAction(id).label,
+          icon: icons[id],
+          ...(shortcuts ? controlHint(shortcuts, id) : {}),
+          ...(id === 'openInSource'
+            ? {}
+            : { checked: action?.activeChoice?.kind === id }),
+          disabled:
+            id === 'openInSource'
+              ? !openSource || !current.links.length
+              : busy || !scope,
+          onSelect: () =>
+            id === 'openInSource'
+              ? openInSource(row)
+              : choose(row, id, 'preview'),
+        }))
+      : [];
   const previewNode =
     current && row ? (
       <>
         {!triage && (
           <PreviewHeader
-            actions={
-              <>
-                {(['done', 'mute', 'openInSource'] as const).map((id) => (
-                  <IconButton
-                    key={id}
-                    variant="ghost"
-                    icon={icons[id]}
-                    label={shortcutAction(id).label}
-                    {...(shortcuts ? controlHint(shortcuts, id) : {})}
-                    disabled={
-                      id === 'openInSource'
-                        ? !openSource || !current.links.length
-                        : busy || !scope
-                    }
-                    {...(id === 'openInSource'
-                      ? { onClick: () => openInSource(row) }
-                      : {
-                          pressed: action?.activeChoice?.kind === id,
-                          onPressedChange: () => choose(row, id, 'preview'),
-                        })}
-                  />
-                ))}
-                <Menu
-                  label="More actions"
-                  items={menu(row, 'preview')}
-                  trigger={
-                    <IconButton
-                      variant="ghost"
-                      icon={icons.more}
-                      label="More actions"
-                    />
-                  }
+            overflow={{
+              items: [...previewActions, undoItem('preview')],
+              focusOwner: stamp,
+              onFocusFallback: onPreviewFocusFallback,
+            }}
+            actions={previewActions.map(
+              ({
+                id,
+                icon,
+                label,
+                checked,
+                disabled,
+                onSelect,
+                hint,
+                shortcut,
+              }) => (
+                <IconButton
+                  key={id}
+                  variant="ghost"
+                  icon={icon}
+                  label={label}
+                  disabled={disabled}
+                  {...(hint === undefined ? {} : { hint })}
+                  {...(shortcut === undefined ? {} : { shortcut })}
+                  {...(checked === undefined
+                    ? { onClick: onSelect }
+                    : { pressed: checked, onPressedChange: onSelect })}
                 />
-              </>
-            }
+              ),
+            )}
           >
             {current.place ?? 'Conversation'}
           </PreviewHeader>

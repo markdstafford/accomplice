@@ -129,10 +129,28 @@ export function MacShell({
   const state = contentState(connection, view);
   const directory =
     view.status === 'live' ? view.projection.directory?.views : heldDirectory;
-  const preset =
+  const livePreset =
     view.status === 'live'
       ? directory?.find((p) => p.definition.id === view.viewId)
       : undefined;
+  // A withdrawal clears the projection's directory until the view catches up.
+  // Keep the same view's definition through that gap so an open View settings
+  // panel survives; any other change still drops it.
+  const sessionId = connection.session?.id;
+  const [kept, setKept] = useState<{
+    session: typeof sessionId;
+    preset: NonNullable<typeof livePreset>;
+  }>();
+  if (livePreset && (kept?.preset !== livePreset || kept.session !== sessionId))
+    setKept({ session: sessionId, preset: livePreset });
+  const preset =
+    livePreset ??
+    (view.status === 'live' &&
+    !directory &&
+    kept?.session === sessionId &&
+    kept?.preset.definition.id === view.viewId
+      ? kept.preset
+      : undefined);
   const viewToken = preset?.definition.id;
   const [triageEntry, setTriageEntry] = useState<TriageEntry>();
   const triage =
@@ -243,7 +261,8 @@ export function MacShell({
 
   const previewId = useId();
   const [previewShown, setPreviewShown] = useState(true);
-  const preview = useRef<HTMLElement>(null);
+  const [preview, setPreview] = useState<HTMLElement | null>(null);
+  const [listPane, setListPane] = useState<HTMLDivElement | null>(null);
   const movement = useRef<((delta: 1 | -1) => void) | null>(null);
   const warningHadFocus = useRef(false);
   const previewHandleHadFocus = useRef(false);
@@ -343,7 +362,7 @@ export function MacShell({
 
   function togglePreview() {
     if (settingsActive || activeModal()) return;
-    if (previewShown && preview.current?.contains(document.activeElement))
+    if (previewShown && preview?.contains(document.activeElement))
       focusContent();
     setPreviewShown(!previewShown);
   }
@@ -404,7 +423,7 @@ export function MacShell({
                   shellAvailable &&
                   (id === 'undo' ||
                     list.current === document.activeElement ||
-                    preview.current?.contains(document.activeElement)) &&
+                    preview?.contains(document.activeElement)) &&
                   !!itemCommands.current[id]?.available(),
                 run: () => itemCommands.current[id]?.run(),
               },
@@ -469,6 +488,7 @@ export function MacShell({
 
   return (
     <ShellFrame
+      width={width}
       inPlace={inPlace}
       columnWidth={views.columnWidth}
       reducedMotion={reduced}
@@ -633,7 +653,14 @@ export function MacShell({
                     open={viewMenu}
                     setOpen={setViewMenu}
                     trigger={moreTrigger}
-                    returnFocus={() => focusAvailable(settingsButton.current)}
+                    boundary={previewShown && preview ? listPane : null}
+                    returnFocus={() => {
+                      if (
+                        !activeModal() &&
+                        !focusAvailable(settingsButton.current)
+                      )
+                        focusContent();
+                    }}
                   />
                 ) : (
                   <Menu
@@ -758,6 +785,7 @@ export function MacShell({
                   stacked={stacked}
                   previewWidth={previewWidth}
                   previewHidden={!previewShown}
+                  listRef={setListPane}
                   list={listbox}
                   empty={
                     state.kind === 'empty' &&
@@ -778,7 +806,7 @@ export function MacShell({
                     state.kind === 'empty' && title === undefined ? null : (
                       <PreviewPane
                         id={previewId}
-                        ref={preview}
+                        ref={setPreview}
                         tabIndex={0}
                         aria-label="Preview"
                       >

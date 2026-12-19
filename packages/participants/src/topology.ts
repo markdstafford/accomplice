@@ -189,7 +189,14 @@ export function allocateComponents(
   });
 }
 
-function rankings(db: ReadDatabase, binding: Binding, authorized: boolean) {
+function rankings(
+  db: ReadDatabase,
+  binding: Binding,
+  publicAccounts?: readonly Account[],
+) {
+  const authorized = publicAccounts !== undefined;
+  const slackViewer = binding?.identity.slackUserId;
+  const placeViewer = slackViewer ?? localViewer;
   const earliest = new Map<string, string>();
   const track = (actor: RecordIdentity | null, time: string) => {
     if (!actor) return;
@@ -200,17 +207,25 @@ function rankings(db: ReadDatabase, binding: Binding, authorized: boolean) {
   const messages = db
     .select({ author: sourceMessages.author, time: sourceMessages.timestamp })
     .from(sourceMessages);
-  const activities = db.select().from(sourceActivities).all();
+  const activities = publicAccounts
+    ? publicAccounts.flatMap(({ sourceId, identifier }) =>
+        db
+          .select()
+          .from(sourceActivities)
+          .where(
+            sql`json_extract(actor, '$.sourceId') = ${sourceId}
+              AND json_extract(actor, '$.identifier') = ${identifier}`,
+          )
+          .all(),
+      )
+    : db.select().from(sourceActivities).all();
   const use = authorized
     ? messages.innerJoin(
         sourcePlaceAccess,
         and(
           eq(sourcePlaceAccess.sourceId, sourceMessages.sourceId),
           eq(sourcePlaceAccess.place, sourceMessages.placeId),
-          eq(
-            sourcePlaceAccess.viewer,
-            binding?.identity.slackUserId ?? localViewer,
-          ),
+          eq(sourcePlaceAccess.viewer, placeViewer),
           eq(sourcePlaceAccess.visible, true),
         ),
       )
@@ -218,6 +233,7 @@ function rankings(db: ReadDatabase, binding: Binding, authorized: boolean) {
   for (const row of use.where(eq(sourceMessages.deleted, false)).all())
     track(row.author, row.time);
   for (const activity of activities) {
+    const scope = activity.visibility;
     if (
       authorized &&
       (activity.affectedKind !== 'place' ||
@@ -227,8 +243,11 @@ function rankings(db: ReadDatabase, binding: Binding, authorized: boolean) {
             sourceId: activity.affectedSourceId,
             identifier: activity.affectedIdentifier,
           },
-          binding?.identity.slackUserId ?? localViewer,
-        ))
+          placeViewer,
+        ) ||
+        (scope &&
+          ((scope.viewer !== localViewer && scope.viewer !== slackViewer) ||
+            (scope.place && !canReadPlace(db, scope.place, scope.viewer)))))
     )
       continue;
     const timestamp = (BigInt(activity.sourceTime) * 1_000_000_000n)
@@ -489,6 +508,7 @@ export function reconcileTopology(
     changed: [] as string[],
     touched: [] as string[],
     accounts: [] as Account[],
+    membershipAccounts: [] as Account[],
   };
   if (accountIds?.length === 0) return empty;
   const binding = readSlackSource(db);
@@ -519,8 +539,11 @@ export function reconcileTopology(
     .all()
     .map((row) => row.account);
   const sharedGraph = graph(all, facts, trust);
+  const visibleAccounts = all.filter((account) =>
+    canReadAccount(db, account, binding),
+  );
   const privateGraph = graph(
-    all.filter((account) => canReadAccount(db, account, binding)),
+    visibleAccounts,
     facts.filter((fact) => canReadFact(db, fact, binding)),
     trust,
   );
@@ -558,10 +581,10 @@ export function reconcileTopology(
   let rank: ReturnType<typeof rankings> | undefined;
   let publicRank: ReturnType<typeof rankings> | undefined;
   const shared = allocateComponents(sharedGraph.components, rows, (a, b) =>
-    (rank ??= rankings(db, binding, false))(accounts.get(a)!, accounts.get(b)!),
+    (rank ??= rankings(db, binding))(accounts.get(a)!, accounts.get(b)!),
   );
   const projected = allocateComponents(privateGraph.components, views, (a, b) =>
-    (publicRank ??= rankings(db, binding, true))(
+    (publicRank ??= rankings(db, binding, visibleAccounts))(
       accounts.get(a)!,
       accounts.get(b)!,
     ),
@@ -708,7 +731,9 @@ export function reconcileTopology(
       (!remaining.has(row.id) ||
         projected.find((group) => group.id === row.id)?.set !== row.accountSet),
   );
+  const membershipAccounts = new Set<string>();
   for (const row of affected) {
+    for (const id of ids(row.accountSet)) membershipAccounts.add(id);
     db.delete(participantViewAccounts)
       .where(eq(participantViewAccounts.viewId, row.id))
       .run();
@@ -745,10 +770,12 @@ export function reconcileTopology(
         .values(row)
         .onConflictDoUpdate({ target: participantViews.id, set: row })
         .run();
-      for (const accountId of group)
+      for (const accountId of group) {
+        membershipAccounts.add(accountId);
         db.insert(participantViewAccounts)
           .values({ viewer: localViewer, accountId, viewId: id })
           .run();
+      }
     } else if (nameAccount !== old.nameAccount) {
       db.update(participantViews)
         .set({ nameAccount })
@@ -791,6 +818,7 @@ export function reconcileTopology(
     changed,
     touched: projected.map((group) => group.id),
     accounts: all,
+    membershipAccounts: [...membershipAccounts].map((id) => accounts.get(id)!),
   };
 }
 

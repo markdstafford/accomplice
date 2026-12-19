@@ -1,19 +1,32 @@
 import { randomUUID } from 'node:crypto';
 import { Jobs } from '@accomplice/jobs';
-import { Properties } from '@accomplice/properties';
+import { Properties, readMaterialEvidence } from '@accomplice/properties';
 import { ApplicationDatabase, executeAction } from '@accomplice/store';
-import { sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import {
   CommonRecords,
   ensureSourceIdentity,
   initialHealth,
-  readMessage,
   registerSourceChanges,
+  sourceAccounts,
+  sourceMessages,
   writeSlackConnection,
   writeSourceHealth,
+  type RecordIdentity,
 } from '@accomplice/sources';
 import { expect, test, vi } from 'vitest';
 import { Participants } from './projector.js';
+import {
+  participantChoiceAccounts,
+  participantAssignments,
+  participantChoices,
+  participantJoinAccounts,
+  participantJoinEvidence,
+  participantJoinParticipants,
+  participantJoins,
+  participantAccounts,
+} from './schema.js';
+import { behaviorMaterial } from './topology.js';
 import { Trust } from './trust.js';
 
 const now = 2_000_000_000_000;
@@ -84,11 +97,16 @@ function make(trusted: boolean, startJobs: boolean) {
       ),
     );
   const place = { sourceId, identifier: 'CPROOF' };
-  const setAccess = (visible: boolean, sequence: number) =>
+  const setAccess = (
+    visible: boolean,
+    sequence: number,
+    target = place,
+    viewer = 'USELF',
+  ) =>
     db.transaction((tx) =>
       records.access(
         tx,
-        { place, visible, viewer: 'USELF', sourceVersion: version(sequence) },
+        { place: target, visible, viewer, sourceVersion: version(sequence) },
         now,
       ),
     );
@@ -96,6 +114,8 @@ function make(trusted: boolean, startJobs: boolean) {
     state: 'asserted' | 'withdrawn',
     sequence: number,
     factKey = 'trusted-1',
+    other = 'URIGHT',
+    viewer = 'USELF',
   ) =>
     db.transaction((tx) =>
       records.evidence(tx, {
@@ -103,7 +123,7 @@ function make(trusted: boolean, startJobs: boolean) {
         subject: { sourceId, identifier: 'ULEFT' },
         subjectKind: 'account',
         factKey,
-        visibility: { viewer: 'USELF', place },
+        visibility: { viewer, place },
         sourceVersion: version(sequence),
         assertion:
           state === 'withdrawn'
@@ -112,7 +132,7 @@ function make(trusted: boolean, startJobs: boolean) {
                 state,
                 value: {
                   kind: 'source-account-link',
-                  account: { sourceId, identifier: 'URIGHT' },
+                  account: { sourceId, identifier: other },
                 },
               },
       }),
@@ -145,34 +165,198 @@ function make(trusted: boolean, startJobs: boolean) {
   };
 }
 
-test('current proof loss splits a visible participant synchronously while retaining separate settings and authors', () => {
-  const f = make(true, false);
-  try {
-    const left = f.account('ULEFT', 'Left'),
-      right = f.account('URIGHT', 'Right');
-    const place = { sourceId: f.sourceId, identifier: 'DACTIVITY' };
-    const message = { sourceId: f.sourceId, identifier: 'early-message' };
-    f.db.transaction((tx) => {
-      f.records.access(
-        tx,
-        { place, visible: true, viewer: 'USELF', sourceVersion: version(1) },
-        now,
-      );
+function seedAnchoredMessages(
+  f: ReturnType<typeof make>,
+  ...authors: (RecordIdentity & { id: string })[]
+) {
+  const place = { sourceId: f.sourceId, identifier: 'DACTIVITY' };
+  f.setAccess(true, 1, place);
+  const destinations = authors.map(({ id }) => `accomplice://accounts/${id}`);
+  const body = destinations.map((url) => `<${url}>`).join(' ');
+  f.db.transaction((tx) => {
+    for (const [i, { sourceId, identifier }] of authors.entries()) {
+      const sourceTime = now - (i + 1) * 1000;
       f.records.message(
         tx,
         {
-          ...message,
+          sourceId,
+          identifier: `message-${i}`,
           place,
-          author: { sourceId: right.sourceId, identifier: right.identifier },
-          timestamp: timestamp(now - 1000),
-          sourceTime: now - 1000,
+          author: { sourceId, identifier },
+          timestamp: timestamp(sourceTime),
+          sourceTime,
           link: null,
           sourceVersion: { kind: 'original' },
+          markup: { text: body, mentions: [], links: [], references: [] },
         },
         now,
         'USELF',
       );
+    }
+  });
+  const snapshot = () =>
+    f.db.read((db) =>
+      db
+        .select({
+          id: sourceMessages.id,
+          author: sourceMessages.author,
+          accountId: sourceAccounts.id,
+          body: sourceMessages.text,
+        })
+        .from(sourceMessages)
+        .leftJoin(
+          sourceAccounts,
+          and(
+            eq(
+              sourceAccounts.sourceId,
+              sql`json_extract(author, '$.sourceId')`,
+            ),
+            eq(
+              sourceAccounts.identifier,
+              sql`json_extract(author, '$.identifier')`,
+            ),
+          ),
+        )
+        .orderBy(sourceMessages.identifier)
+        .all()
+        .map((row) => ({
+          ...row,
+          destinations: [
+            ...(row.body ?? '').matchAll(/<(accomplice:\/\/accounts\/[^>]+)>/g),
+          ].map(([, destination]) => destination),
+        })),
+    );
+  const before = snapshot();
+  expect(before).toEqual(
+    authors.map(({ id, sourceId, identifier }) => ({
+      id: expect.any(String),
+      author: { sourceId, identifier },
+      accountId: id,
+      body,
+      destinations,
+    })),
+  );
+  // Reject even same-value rewrites; row equality alone cannot detect them.
+  f.db.transaction((tx) => {
+    for (const op of ['INSERT', 'UPDATE', 'DELETE'])
+      tx.db.run(
+        raw(`
+        CREATE TRIGGER guard_message_${op} BEFORE ${op} ON source_messages
+        BEGIN SELECT RAISE(ABORT, 'participant transition wrote a message'); END
+      `),
+      );
+  });
+  const messageChange = vi.fn();
+  f.db.changeLog.onRecord((_tx, change) => {
+    if (change.kind.startsWith('source-message.')) messageChange(change);
+  });
+  return () => {
+    expect(snapshot()).toEqual(before);
+    expect(messageChange).not.toHaveBeenCalled();
+  };
+}
+
+function sharedAudit(f: ReturnType<typeof make>) {
+  return f.db.read((db) =>
+    db
+      .select()
+      .from(participantJoins)
+      .orderBy(sql`rowid`)
+      .all(),
+  );
+}
+
+test('withdraws the last trusted proof without rewriting authors or selected accounts', () => {
+  const f = make(true, false);
+  try {
+    const left = f.account('ULEFT', 'Left');
+    const right = f.account('URIGHT', 'Right');
+    const assertAnchors = seedAnchoredMessages(f, left, right);
+    f.setAccess(true, 1);
+    const sharedIds = () =>
+      f.db.read((db) =>
+        db
+          .select({ id: participantAccounts.participantId })
+          .from(participantAccounts)
+          .all()
+          .map(({ id }) => id)
+          .sort(),
+      );
+    const separate = sharedIds();
+    f.proof('asserted', 1);
+    const [join] = sharedAudit(f);
+    expect(join).toMatchObject({ operation: 'join', before: separate });
+    const evidence = join!.proofs.flatMap((proof) => proof.evidence);
+    expect(evidence).toHaveLength(1);
+    expect(f.byAccount(left.id).id).toBe(f.byAccount(right.id).id);
+
+    f.proof('withdrawn', 2);
+    assertAnchors();
+    expect(f.byAccount(left.id).id).not.toBe(f.byAccount(right.id).id);
+    for (const account of [left, right]) {
+      const projected = f.db.read((db) =>
+        f.projector.visibleAuthor(
+          db,
+          { sourceId: account.sourceId, identifier: account.identifier },
+          'USELF',
+        ),
+      );
+      expect(projected?.id).toBe(f.byAccount(account.id).id);
+    }
+    const audit = sharedAudit(f);
+    expect(audit).toHaveLength(2);
+    const split = audit[1]!;
+    expect(split).toMatchObject({
+      operation: 'split',
+      before: join!.after,
+      after: separate,
+      proofs: [],
     });
+    expect(sharedIds()).toEqual(separate);
+    expect(f.list().map(({ id }) => id)).not.toContain(split.id);
+    expect(f.projector.detail(split.id)).toBeUndefined();
+    f.db.read((db) => {
+      expect(
+        db
+          .select({ id: participantJoinAccounts.accountId })
+          .from(participantJoinAccounts)
+          .where(eq(participantJoinAccounts.joinId, split.id))
+          .all()
+          .map(({ id }) => id)
+          .sort(),
+      ).toEqual([left.id, right.id].sort());
+      expect(
+        db
+          .select({ id: participantJoinParticipants.participantId })
+          .from(participantJoinParticipants)
+          .where(eq(participantJoinParticipants.joinId, split.id))
+          .all()
+          .map(({ id }) => id)
+          .sort(),
+      ).toEqual(separate);
+      expect(
+        db
+          .select({ id: participantJoinEvidence.evidenceId })
+          .from(participantJoinEvidence)
+          .where(eq(participantJoinEvidence.joinId, split.id))
+          .all()
+          .map(({ id }) => id),
+      ).toEqual(evidence);
+    });
+    f.proof('withdrawn', 2);
+    expect(sharedAudit(f)).toEqual(audit);
+    assertAnchors();
+  } finally {
+    f.db.close();
+  }
+});
+
+test('splits on proof access loss and rejoins on a newer grant with the same choices', () => {
+  const f = make(true, false);
+  try {
+    const left = f.account('ULEFT', 'Left'),
+      right = f.account('URIGHT', 'Right');
+    const assertAnchors = seedAnchoredMessages(f, left, right);
     const a = f.byAccount(left.id),
       b = f.byAccount(right.id);
     expect(
@@ -195,39 +379,46 @@ test('current proof loss splits a visible participant synchronously while retain
     ).toBeNull();
     // The proof is current in the shared graph, but unavailable to the viewer.
     f.proof('asserted', 1);
+    const audit = sharedAudit(f);
+    expect(audit.map(({ operation }) => operation)).toEqual(['join']);
     expect(
       f
         .list()
         .map((row) => row.id)
         .sort(),
     ).toEqual([a.id, b.id].sort());
+    expect(f.byAccount(left.id).membershipRevision).toBe(a.membershipRevision);
+    expect(f.byAccount(right.id).membershipRevision).toBe(b.membershipRevision);
     f.setAccess(true, 1);
     const joined = f.byAccount(left.id);
     expect(joined.id).toBe(b.id);
     expect(joined.accounts).toHaveLength(2);
-    expect(f.get(joined.id).joins).toHaveLength(1);
-    expect(joined.judgments!.importance.effective).toMatchObject({
+    const joins = f.get(joined.id).joins;
+    expect(joins).toHaveLength(1);
+    const joinedImportance = {
       state: 'set',
       value: 'low',
       why: {
         winner: { accounts: [right.id] },
         competing: [{ value: 'high', accounts: [left.id] }],
       },
-    });
+    };
+    expect(joined.judgments!.importance.effective).toMatchObject(
+      joinedImportance,
+    );
     expect(
-      f.choose(
-        joined.id,
-        joined.id === a.id ? a.membershipRevision : b.membershipRevision,
-        { operation: 'importance-clear' },
-      ),
+      f.choose(joined.id, b.membershipRevision, {
+        operation: 'importance-clear',
+      }),
     ).toBe('participant_view_changed');
     const action = {
       identity: randomUUID(),
-      route: 'setParticipantImportance',
+      route: 'setParticipantLabel',
       requestHash: 'original',
     };
     let writes = 0;
-    const clearOnce = () =>
+    const joinedChoice = { operation: 'label-add', label: 'team' } as const;
+    const chooseOnce = () =>
       executeAction(
         f.db,
         action,
@@ -238,7 +429,7 @@ test('current proof loss splits a visible participant synchronously while retain
             tx,
             joined.id,
             joined.membershipRevision,
-            { operation: 'importance-clear' },
+            joinedChoice,
             now,
           );
           if (error) throw new Error(error);
@@ -246,20 +437,35 @@ test('current proof loss splits a visible participant synchronously while retain
         },
         (reply) => reply.body,
       );
-    expect(clearOnce()).toMatchObject({ status: 204 });
-    const clear = f.get(joined.id).judgments!.importance.effective;
-    expect(clear).toEqual({ state: 'pending' });
+    expect(chooseOnce()).toMatchObject({ status: 204 });
+    const choices = () =>
+      f.db.read((db) => ({
+        choices: db.select().from(participantChoices).all(),
+        anchors: db.select().from(participantChoiceAccounts).all(),
+        assignments: db.select().from(participantAssignments).all(),
+      }));
+    const ledger = choices();
+    const labels = (id: string) =>
+      f
+        .get(id)
+        .judgments!.labels.map(({ label }) => label)
+        .sort();
+    expect(labels(joined.id)).toEqual(['team', 'vip']);
     f.setAccess(false, 2);
-    expect(clearOnce()).toMatchObject({ status: 204 });
+    expect(chooseOnce()).toMatchObject({ status: 204 });
     expect(writes).toBe(1);
-    expect(f.db.read((db) => readMessage(db, message)?.author)).toEqual({
-      sourceId: f.sourceId,
-      identifier: 'URIGHT',
-    });
+    assertAnchors();
+    expect(sharedAudit(f)).toEqual(audit);
+    const splitA = f.get(a.id);
+    const splitB = f.get(b.id);
+    expect(joined.membershipRevision).not.toBe(b.membershipRevision);
+    expect(splitA.membershipRevision).not.toBe(a.membershipRevision);
+    expect(splitB.membershipRevision).not.toBe(joined.membershipRevision);
+    expect(f.list()).toHaveLength(2);
     expect(f.get(a.id).joins).toEqual([]);
-    expect(f.get(a.id).judgments!.labels.map((label) => label.label)).toEqual([
-      'vip',
-    ]);
+    expect(f.get(b.id).joins).toEqual([]);
+    expect(labels(a.id)).toEqual(['vip']);
+    expect(labels(b.id)).toEqual([]);
     expect(f.get(a.id).judgments!.importance.effective).toMatchObject({
       state: 'set',
       value: 'high',
@@ -269,22 +475,48 @@ test('current proof loss splits a visible participant synchronously while retain
       value: 'low',
     });
     const pending = f.get(b.id).judgments!.needsAssignment[0]!;
-    expect(pending.choice).toEqual({ operation: 'importance-clear' });
-    expect(pending.destinations.sort()).toEqual([a.id, b.id].sort());
-    expect(
-      f.choose(b.id, f.get(b.id).membershipRevision, { choiceId: pending.id }),
-    ).toBeNull();
-    expect(f.get(b.id).judgments!.importance.effective).toEqual({
-      state: 'pending',
-    });
+    expect(pending.choice).toEqual(joinedChoice);
+    expect([...pending.destinations].sort()).toEqual([a.id, b.id].sort());
     f.setAccess(true, 1); // Older evidence cannot reopen access.
-    expect(f.list()).toHaveLength(2);
-    const audit = f.db.read((db) =>
-      db.all<{ operation: string }>(
-        raw('SELECT operation FROM participant_joins'),
-      ),
+    expect(f.get(a.id)).toEqual(splitA);
+    expect(f.get(b.id)).toEqual(splitB);
+
+    f.setAccess(true, 3);
+    const rejoined = f.get(joined.id);
+    expect(f.list()).toHaveLength(1);
+    expect(rejoined.accounts).toEqual(joined.accounts);
+    expect(rejoined.membershipRevision).not.toBe(splitB.membershipRevision);
+    expect(rejoined.joins).toEqual(joins);
+    expect(rejoined.judgments!.needsAssignment).toEqual([]);
+    expect(rejoined.judgments!.importance.effective).toMatchObject(
+      joinedImportance,
     );
-    expect(audit.map((entry) => entry.operation)).toEqual(['join']);
+    expect(labels(rejoined.id)).toEqual(['team', 'vip']);
+    expect(choices()).toEqual(ledger);
+    expect(sharedAudit(f)).toEqual(audit);
+    assertAnchors();
+
+    // With one anchor hidden, the choice is neither applied nor shown for assignment.
+    f.db.transaction((tx) =>
+      f.records.accountAccess(tx, right.id, 'local', false, version(1)),
+    );
+    const only = f.byAccount(left.id);
+    expect(only.accounts.map(({ id }) => id)).toEqual([left.id]);
+    expect(only.judgments!.needsAssignment).toEqual([]);
+    expect(labels(only.id)).toEqual(['vip']);
+    expect(choices()).toEqual(ledger);
+
+    f.setAccess(false, 4);
+    f.db.transaction((tx) =>
+      f.records.accountAccess(tx, right.id, 'local', true, version(2)),
+    );
+    const restored = f.byAccount(right.id);
+    expect(
+      f.choose(restored.id, restored.membershipRevision, {
+        choiceId: pending.id,
+      }),
+    ).toBeNull();
+    expect(labels(restored.id)).toEqual(['team']);
   } finally {
     f.db.close();
   }
@@ -302,6 +534,8 @@ test('a newer identical proof advances the fence without replacing the proof or 
     f.setAccess(true, 1);
     f.proof('asserted', 1);
     const joined = f.byAccount(a.id);
+    const changed = vi.fn();
+    f.projector.onVisibleAuthorsChanged(changed);
     f.proof('asserted', 3);
     f.proof('withdrawn', 2);
     expect(f.byAccount(a.id).membershipRevision).toBe(
@@ -310,6 +544,7 @@ test('a newer identical proof advances the fence without replacing the proof or 
     f.proof('asserted', 5, 'alternate');
     f.proof('withdrawn', 4);
     expect(f.byAccount(a.id).accounts).toHaveLength(2);
+    expect(changed).not.toHaveBeenCalled();
     f.proof('withdrawn', 6, 'alternate');
     expect(f.byAccount(a.id).accounts).toHaveLength(1);
     expect(
@@ -547,6 +782,106 @@ test('an identity proof change does not rewrite an unrelated component', () => {
     f.db.close();
   }
 });
+
+test('does not invalidate an author reached only through a hidden edge', () => {
+  const f = make(true, false);
+  try {
+    const left = f.account('ULEFT', 'Left');
+    const right = f.account('URIGHT', 'Right');
+    const self = f.account('USELF', 'Self');
+    f.setAccess(true, 1);
+    const entry = f.byAccount(self.id);
+    expect(
+      f.choose(entry.id, entry.membershipRevision, {
+        operation: 'importance-set',
+        value: 'high',
+      }),
+    ).toBeNull();
+    const before = f.get(entry.id);
+    const behaviorEpoch = () =>
+      f.db.read((db) => readMaterialEvidence(db, behaviorMaterial).accessEpoch);
+    const epoch = behaviorEpoch();
+    const changed = vi.fn();
+    f.projector.onVisibleAuthorsChanged((_tx, refs) =>
+      changed(refs.map(({ identifier }) => identifier).sort()),
+    );
+    f.proof('asserted', 1, 'hidden', self.identifier, 'UOTHER');
+    expect(sharedAudit(f).map(({ operation }) => operation)).toEqual(['join']);
+    expect(changed).not.toHaveBeenCalled();
+    expect(f.byAccount(left.id).accounts).toHaveLength(1);
+
+    f.proof('asserted', 1);
+    expect(changed).toHaveBeenCalledExactlyOnceWith(['ULEFT', 'URIGHT']);
+    expect(f.byAccount(left.id)).toEqual(f.byAccount(right.id));
+    expect(f.get(entry.id)).toEqual(before);
+    expect(behaviorEpoch()).toBe(epoch);
+
+    // A fully revoked view contributes its predecessor even without a successor.
+    changed.mockClear();
+    f.db.transaction((tx) =>
+      f.records.accountAccess(tx, self.id, 'local', false, version(1)),
+    );
+    expect(changed).toHaveBeenCalledExactlyOnceWith(['USELF']);
+    expect(f.projector.detail(entry.id)).toBeUndefined();
+    expect(behaviorEpoch()).not.toBe(epoch);
+  } finally {
+    f.db.close();
+  }
+});
+
+test.each(['other reader', 'unreadable scope', 'readable scope'] as const)(
+  'does not rank a public ID by hidden activity in a readable place: %s',
+  (scope) => {
+    const f = make(true, false);
+    try {
+      const left = f.account('ULEFT', 'Left');
+      const right = f.account('URIGHT', 'Right');
+      const affected = { sourceId: f.sourceId, identifier: 'CREADABLE' };
+      const restricted = { sourceId: f.sourceId, identifier: 'CSCOPE' };
+      f.setAccess(true, 1, affected);
+      // The bound Slack viewer's access does not authorize a local-scoped row.
+      f.setAccess(true, 1, restricted);
+      if (scope === 'readable scope') f.setAccess(true, 1, restricted, 'local');
+      f.setAccess(true, 1);
+      f.db.transaction((tx) => {
+        for (const [i, { sourceId, identifier }] of [right, left].entries())
+          f.records.activity(
+            tx,
+            {
+              sourceId,
+              identifier: `event-${i}`,
+              affected,
+              affectedKind: 'place',
+              actor: { sourceId, identifier },
+              sourceTime: now - (2 - i) * 1000,
+              sourceVersion: version(1),
+              link: null,
+              type: 'notice',
+              result: { kind: 'notice', text: 'Synthetic activity' },
+              ...(i === 0 && {
+                visibility:
+                  scope === 'other reader'
+                    ? { viewer: 'UOTHER' }
+                    : { viewer: 'local', place: restricted },
+              }),
+            },
+            now,
+            'USELF',
+          );
+      });
+      const survivor = f.byAccount(
+        scope === 'readable scope' ? right.id : left.id,
+      );
+      f.proof('asserted', 1);
+      const joined = f.byAccount(left.id);
+      expect(joined.id).toBe(survivor.id);
+      expect(joined.accounts).toHaveLength(2);
+      expect(joined.membershipRevision).not.toBe(survivor.membershipRevision);
+    } finally {
+      f.db.close();
+    }
+  },
+);
 
 test('a changed DM updates the affected score without rewriting a different place', async () => {
   const f = make(false, true);

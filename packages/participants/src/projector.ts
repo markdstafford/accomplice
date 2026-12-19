@@ -809,20 +809,14 @@ export class Participants {
     accountIds?: readonly string[],
     introduced?: ReadonlySet<string>,
   ) {
-    const { retired, changed, touched, accounts } = reconcileTopology(
-      tx,
-      this.trust,
-      this.now(),
-      accountIds,
-    );
+    const { retired, changed, touched, accounts, membershipAccounts } =
+      reconcileTopology(tx, this.trust, this.now(), accountIds);
     const binding = readSlackSource(tx.db);
-    const selfChanged = accounts.some((account) =>
-      selfAccount(account, binding),
-    );
-    if (accountIds && (retired.length || changed.length)) {
-      if (selfChanged) this.#withdrawBehavior(tx);
+    if (accountIds && membershipAccounts.length) {
+      if (membershipAccounts.some((account) => selfAccount(account, binding)))
+        this.#withdrawBehavior(tx);
       else
-        for (const account of accounts)
+        for (const account of membershipAccounts)
           this.#dirtyAuthorPlaces(tx, account, true);
     }
     for (const id of [...retired, ...changed]) {
@@ -855,14 +849,13 @@ export class Participants {
           .run();
     }
     const manager = selfManager(tx.db, binding);
-    const directoryChanged =
-      selfChanged ||
-      accounts.some(
-        (account) =>
-          account.sourceId === binding?.id && account.identifier === manager,
-      );
+    const directoryChanged = accounts.some(
+      (account) =>
+        selfAccount(account, binding) ||
+        (account.sourceId === binding?.id && account.identifier === manager),
+    );
     this.#refresh(tx, accountIds && !directoryChanged ? touched : undefined);
-    if (retired.length || changed.length) this.#authorsChanged(tx, accounts);
+    this.#authorsChanged(tx, membershipAccounts);
   }
   #capture(tx: DatabaseTransaction, refs: readonly string[]) {
     return [...new Set(refs)]

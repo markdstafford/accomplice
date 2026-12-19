@@ -5,6 +5,7 @@ import type { Browser, Locator, Page } from 'playwright-core';
 import { createServer } from 'vite';
 import type { ViteDevServer } from 'vite';
 import { afterAll, beforeAll, expect, test } from 'vitest';
+import { shellGeometry } from '../index.ts';
 import { pairings } from '../tokens/pairings.ts';
 import { ratio } from '../tokens/contrast.ts';
 import { shippedTheme } from '../tokens/shipped.ts';
@@ -2283,7 +2284,7 @@ async function exerciseReferencePanes(page: Page, specimen: Locator) {
     'Picking lighting for the garden',
   );
   expect(await crowded.ariaSnapshot()).toMatch(
-    /Unread:.*Review the rollout checklist.*Release engineering.*Quarterly planning.*Sign-off requested.*Dec 2/,
+    /Unread:.*Review the rollout checklist.*Release team.*Quarterly planning.*Sign-off requested.*Dec 2/,
   );
   for (const [basis, visible] of [
     ['calc(8ch - 1px)', false],
@@ -2295,7 +2296,8 @@ async function exerciseReferencePanes(page: Page, specimen: Locator) {
     expect(await roomySlot.locator('span').isVisible()).toBe(visible);
   }
   await roomySlot.evaluate((slot) => slot.style.removeProperty('flex'));
-  await setPreview(399);
+  // The crowded row still has less than 8ch at the preview's 399px cutoff.
+  await setPreview(shellGeometry.paneMin);
   expect(await crampedSlot.locator('span').isVisible()).toBe(true);
   expect(await crowded.ariaSnapshot()).toContain(summary);
   expect((await crowded.boundingBox())!.height).toBe(before.height);

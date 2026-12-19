@@ -758,7 +758,11 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   border-box observer. `display.tsx` shares row presentation and its summary slot between
   button rows and listbox options. `live-view.tsx` keeps list-preview More stable as inline
   actions overflow and handles removal focus. The full-size lab shell exercises these shared
-  controls. `motion-controls.tsx` shares the choice labels and controls.
+  controls. In `lab.browser.test.ts`, keep the crowded row's chips on one line at
+  470px so row-height checks isolate the summary. Widen the list to the splitter
+  limit to verify the summary returns; a 399px preview still leaves its slot
+  below 8ch. Test preview action overflow independently at 399/400/401.
+  `motion-controls.tsx` shares the choice labels and controls.
   `row-motion.ts` plans duration and keyframes and resolves the scoped easing token for both
   list and triage Web Animations. `row-effects.ts` measures committed slots
   and samples the previous transform before replacing an in-flight move. It owns Web Animations,

@@ -321,7 +321,11 @@ by private workspace manifests. This is inferred package metadata, not a configu
   changing the saved preference. `row-motion.ts` supplies the committed view identity, generation,
   row keys, ranks, and withdrawal barriers to the shared effects. No stream metadata was added.
 - `apps/mac/src/shell/mac-shell.tsx` composes the toolbar, gated content, preview, and scoped
-  source popover. `views-column.tsx` owns wide visibility, explicit overlay visibility, and peek
+  overlays. It supplies `live/view-settings.tsx` with the mounted list boundary only while the
+  preview pane occupies space. `live/item-actions.tsx` projects authorized list-preview action
+  descriptors onto inline icons and More, separately from the unchanged row menu and Triage.
+  The inline projection picks shortcut fields explicitly so menu-only props do not reach the DOM.
+  `views-column.tsx` owns wide visibility, explicit overlay visibility, and peek
   separately. `actions.ts` names the shipped local actions; `focus.ts` handles valid targets and
   captures focus before removing a surface. `content-state.tsx` maps safe status copy and owns the
   cancellable 200ms skeleton timer, mounted beside the session-keyed list so credentials do not
@@ -424,6 +428,16 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   authorization.
 - `packages/source-slack/src/read.ts` validates bounded Web API requests and responses.
   `map/` maps markup, records and visible references without fetching any linked target.
+  `message-content.ts` retains bounded optional content leaves without changing legacy
+  file-name validation. Its schema helpers expose decoded shapes to keep nested Zod
+  types out of the emitted history, reply and live envelope declarations.
+  `map/translate.ts` exports `translateSlackMessage` through
+  `map/index.ts`; `map/mrkdwn.ts` tokenizes Slack syntax before entity decoding.
+  The pure translator takes one parsed body and caller-bound lookups, chooses blocks,
+  text or standalone cards, and writes a Markdown draft plus evidence. Evidence paths
+  are relative to the parsed body; text ranges are UTF-16 offsets in the original field.
+  Only translation uses Markdown trust tokens. `mapMessage`, storage and delivery do
+  not use the translated body or its evidence in #145; #147 owns that handoff.
   `session.ts` and `pacing.ts` own user-binding checks, observation ordering and rate floors.
   `backfill.ts` owns window barriers, committed page checkpoints, exact-job reconciliation and
   separate coverage for history windows and discovered threads. `originals.ts` retrieves messages
@@ -751,11 +765,26 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `Button` and `IconButton` opt into the pressed-action styling; `Chip` shares the base button
   styles and `aria-pressed`, but its active treatment is tint only.
   `menus.tsx` shares action/separator and radio rendering across dropdown and context menus.
+  `overlays.tsx` tracks menu-surface tooltip suppression per scope and positions the same
+  View settings content from either the list boundary or the toolbar trigger.
   `choices.tsx` keeps Radio Group separate from the single-selection Radix Toggle Group that backs
   segments. Their styles are a separate `@accomplice/ui/components.css`
   export. `components/shell.tsx` and `styles/shell.css` own shell sizing, pointer-captured
-  separators, the toolbar and pane slots; `display.tsx` shares row presentation between button
-  rows and listbox options. `motion-controls.tsx` shares the choice labels and controls.
+  separators, the toolbar and pane slots, including the list query container and preview
+  border-box observer. `display.tsx` shares row presentation and its summary slot between
+  button rows and listbox options. Inside a list pane, `styles/components.css` clamps the
+  plain `Tag` label to one line so it cannot increase row height. The clamp keeps the
+  label's intrinsic width and does not target `SelectValue` chips.
+  `live-view.tsx` keeps list-preview More stable as inline actions overflow and handles
+  removal focus. The full-size lab shell exercises these shared controls.
+  In `lab.browser.test.ts`, compare the crowded row's summary slot with an 8ch
+  probe at a 470px list, a 399px preview, and the splitter limit
+  (`shellGeometry.paneMin` for the preview). Only the widest of those stops has
+  room for the summary, and row height stays constant at all three. Without
+  the tag clamp, the crowded row wraps its tags at the 470px list width and
+  shrinks on widening to the 399px preview, before the summary returns.
+  Preview action overflow is checked separately at 399/400/401.
+  `motion-controls.tsx` shares the choice labels and controls.
   `row-motion.ts` plans duration and keyframes and resolves the scoped easing token for both
   list and triage Web Animations. `row-effects.ts` measures committed slots
   and samples the previous transform before replacing an in-flight move. It owns Web Animations,

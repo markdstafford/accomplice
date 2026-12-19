@@ -1,9 +1,104 @@
 import { expect, test, vi } from 'vitest';
 import {
   createSlackReadTransport,
+  slackMessage,
+  slackPlace,
   slackReadRequest,
   validatePage,
 } from './read.js';
+
+test('new Slack content fields are bounded and malformed children keep their readable siblings', () => {
+  const ts = '123.000001';
+  const message = slackMessage.parse({
+    ts,
+    text: 'original',
+    blocks: [
+      {
+        type: 'section',
+        text: { type: 'mrkdwn', text: false },
+        fields: [
+          { type: 'mrkdwn', text: 'x'.repeat(65537) },
+          { type: 'plain_text', text: 'kept', unexpected: true },
+        ],
+      },
+      'bad child',
+      {
+        type: 'future_block',
+        text: 'not a documented fallback',
+        arbitrary: { data: 1 },
+      },
+    ],
+    attachments: [
+      {
+        title: false,
+        text: 'card text',
+        title_link: { bad: 'shape' },
+        blocks: 1,
+      },
+      [],
+      { fallback: 'kept' },
+    ],
+    files: [
+      {
+        name: 'original.pdf',
+        id: { bad: 'shape' },
+        title: 'Readable title',
+        permalink: true,
+      },
+      { id: 'F20', url_private: 'https://example.test/file' },
+    ],
+  });
+  expect(message).toMatchObject({
+    ts,
+    text: 'original',
+    blocks: [
+      {
+        type: 'section',
+        text: { type: 'mrkdwn', text: undefined },
+        fields: [
+          { type: 'mrkdwn', text: undefined },
+          { type: 'plain_text', text: 'kept' },
+        ],
+      },
+      null,
+      { type: 'future_block' },
+    ],
+    attachments: [{ text: 'card text' }, null, { fallback: 'kept' }],
+    files: [
+      { name: 'original.pdf', title: 'Readable title' },
+      { id: 'F20', url_private: 'https://example.test/file' },
+    ],
+  });
+  expect(message.blocks?.[2]).toEqual({ type: 'future_block' });
+  expect(message.files?.[0]?.id).toBeUndefined();
+  expect(message.files?.[0]?.permalink).toBeUndefined();
+  expect(
+    slackMessage.parse({
+      ts,
+      blocks: new Array(101).fill({ type: 'divider' }),
+      attachments: 'wrong shape',
+    }),
+  ).toEqual({ ts });
+  expect(slackMessage.safeParse({ ts, files: [{ name: 12 }] }).success).toBe(
+    false,
+  );
+  expect(slackMessage.safeParse({ ts, files: {} }).success).toBe(false);
+  expect(
+    slackMessage.safeParse({
+      ts,
+      subtype: 'message_changed',
+      message: { ts, blocks: [] },
+    }).success,
+  ).toBe(false);
+  expect(
+    slackPlace.parse({ id: 'C20', is_channel: true, is_ext_shared: false })
+      .is_ext_shared,
+  ).toBe(false);
+  expect(
+    slackPlace.parse({ id: 'C20', is_channel: true, is_ext_shared: 'false' })
+      .is_ext_shared,
+  ).toBeUndefined();
+});
 
 const ranged = {
   method: 'conversations.replies',

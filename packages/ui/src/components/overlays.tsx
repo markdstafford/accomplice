@@ -1,12 +1,22 @@
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import * as PopoverPrimitive from '@radix-ui/react-popover';
 import * as TooltipPrimitive from '@radix-ui/react-tooltip';
-import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { KeyboardEvent, ReactElement, ReactNode, Ref } from 'react';
 import { Keys } from './keys.tsx';
 import type { KeyHint } from './keys.tsx';
 
 const PortalTarget = createContext<HTMLElement | null | undefined>(undefined);
+type TooltipGate = { openSurfaces: number };
+const ScopedTooltipGate = createContext<TooltipGate | null>(null);
 // Returning focus after dismissal is not a request to describe the trigger.
 const restoringFocus = new WeakSet<HTMLElement>();
 // Radix restores focus synchronously after its close callback. Leave its
@@ -20,7 +30,10 @@ export function restoreFocusWithoutTooltip(target: HTMLElement) {
   suppressReturnTooltip(target);
   target.focus({ preventScroll: true });
 }
-const activeTooltip = new WeakMap<Document, (open: boolean) => void>();
+const activeTooltip = new WeakMap<
+  Document,
+  { gate: TooltipGate | null; close: () => void }
+>();
 
 /** The target owns this scope's tokens and must be inside any enclosing modal. */
 export function OverlayScope({
@@ -30,8 +43,13 @@ export function OverlayScope({
   target: HTMLElement | null;
   children: ReactNode;
 }) {
+  const [gate] = useState<TooltipGate>(() => ({ openSurfaces: 0 }));
   return (
-    <PortalTarget.Provider value={target}>{children}</PortalTarget.Provider>
+    <PortalTarget.Provider value={target}>
+      <ScopedTooltipGate.Provider value={gate}>
+        {children}
+      </ScopedTooltipGate.Provider>
+    </PortalTarget.Provider>
   );
 }
 
@@ -40,6 +58,25 @@ export function useOverlayTarget() {
   if (target === undefined)
     throw new Error('Shared overlays require an OverlayScope');
   return target;
+}
+
+/** Count surfaces, not triggers: a nested Select can close before its Popover. */
+export function useMenuSurface(open: boolean) {
+  const target = useOverlayTarget();
+  const gate = useContext(ScopedTooltipGate);
+  useLayoutEffect(() => {
+    if (!open || !target || !gate) return;
+    const doc = target.ownerDocument;
+    gate.openSurfaces++;
+    const tooltip = activeTooltip.get(doc);
+    if (tooltip?.gate === gate) {
+      activeTooltip.delete(doc);
+      tooltip.close();
+    }
+    return () => {
+      gate.openSurfaces--;
+    };
+  }, [gate, open, target]);
 }
 
 export type OverlayProps = {
@@ -152,15 +189,35 @@ export function Popover({
   onOpenChange,
   contentRef,
   onCloseAutoFocus,
+  boundary,
 }: OverlayProps & {
   width?: 'view-settings';
   trigger: ReactElement;
   contentRef?: Ref<HTMLDivElement>;
   onCloseAutoFocus?: (event: Event) => void;
+  /** Place the panel inside this pane instead of below the trigger. */
+  boundary?: HTMLElement | null | undefined;
 }) {
   const target = useOverlayTarget();
-  const origin = useRef<HTMLButtonElement>(null);
+  const [origin, setOrigin] = useState<HTMLButtonElement | null>(null);
+  // A single virtual anchor lets placement change without replacing the
+  // trigger, content, or the focus scope. Its pane position is the top edge
+  // of the collision rectangle, with the panel placed inward from that edge.
+  const anchor = useMemo(() => {
+    const element = boundary ?? origin;
+    return {
+      current: {
+        contextElement: element ?? undefined,
+        getBoundingClientRect: () => {
+          const rect = element?.getBoundingClientRect();
+          if (!rect) return new DOMRect();
+          return boundary ? new DOMRect(rect.x, rect.y, rect.width, 0) : rect;
+        },
+      },
+    };
+  }, [boundary, origin]);
   const [internalOpen, setOpen] = useState(false);
+  useMenuSurface(open ?? internalOpen);
   function change(next: boolean) {
     if (open === undefined) setOpen(next);
     onOpenChange?.(next);
@@ -190,9 +247,9 @@ export function Popover({
     );
     const edge = event.shiftKey ? candidates[0] : candidates.at(-1);
     if (edge && edge !== document.activeElement) return;
-    if (!origin.current?.isConnected) return;
+    if (!origin?.isConnected) return;
     event.stopPropagation();
-    origin.current.focus({ preventScroll: true });
+    restoreFocusWithoutTooltip(origin);
     // Closing View settings replaces its trigger with More. Keep it mounted
     // through native Tab navigation and let the outside focus close it.
     if (width !== 'view-settings') change(false);
@@ -203,7 +260,10 @@ export function Popover({
       onOpenChange={change}
       modal={false}
     >
-      <PopoverPrimitive.Trigger asChild ref={origin}>
+      {width === 'view-settings' && (
+        <PopoverPrimitive.Anchor virtualRef={anchor} />
+      )}
+      <PopoverPrimitive.Trigger asChild ref={setOrigin}>
         {trigger}
       </PopoverPrimitive.Trigger>
       {target && (
@@ -211,14 +271,19 @@ export function Popover({
           <PopoverPrimitive.Content
             ref={contentRef}
             onCloseAutoFocus={(event) => {
-              suppressReturnTooltip(origin.current);
+              suppressReturnTooltip(origin);
               onCloseAutoFocus?.(event);
             }}
             onKeyDownCapture={letTabLeave}
             className="ac-ui-overlay ac-ui-popover"
             data-width={width}
+            data-pane-bounded={boundary ? true : undefined}
             sideOffset={8}
+            align={boundary ? 'start' : 'center'}
+            alignOffset={boundary ? 8 : 0}
             collisionPadding={8}
+            collisionBoundary={boundary ?? []}
+            avoidCollisions={!boundary}
           >
             <PopoverPrimitive.Title>
               <strong>{title}</strong>
@@ -246,15 +311,20 @@ export function Tooltip({
   hint?: KeyHint | undefined;
 }) {
   const target = useOverlayTarget();
+  const gate = useContext(ScopedTooltipGate);
   const document = target?.ownerDocument;
   const movedInside = useRef(false);
   const [open, setOpen] = useState(false);
+  const [registration] = useState(() => ({
+    gate,
+    close: () => setOpen(false),
+  }));
   useEffect(
     () => () => {
-      if (document && activeTooltip.get(document) === setOpen)
+      if (document && activeTooltip.get(document) === registration)
         activeTooltip.delete(document);
     },
-    [document],
+    [document, registration],
   );
 
   useEffect(() => {
@@ -266,12 +336,13 @@ export function Tooltip({
   }, [document, open]);
 
   function changeOpen(next: boolean) {
+    if (next && gate?.openSurfaces) return;
     if (document) {
       const previous = activeTooltip.get(document);
-      if (next && previous !== setOpen) {
-        previous?.(false);
-        activeTooltip.set(document, setOpen);
-      } else if (!next && previous === setOpen) {
+      if (next && previous !== registration) {
+        previous?.close();
+        activeTooltip.set(document, registration);
+      } else if (!next && previous === registration) {
         activeTooltip.delete(document);
       }
     }

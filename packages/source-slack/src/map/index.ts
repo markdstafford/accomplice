@@ -21,6 +21,11 @@ import {
 } from '../read.js';
 import { mapMarkup } from './markup.js';
 export { mapMarkup };
+export {
+  translateSlackMessage,
+  type SlackTranslationContext,
+  type SlackTranslationEvidence,
+} from './translate.js';
 
 export type MappingContext = {
   sourceId: string;

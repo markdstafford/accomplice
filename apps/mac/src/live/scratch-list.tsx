@@ -1,4 +1,5 @@
 import {
+  restoreFocusWithoutTooltip,
   ContextMenu,
   RowGroup,
   FeedbackSlot,
@@ -361,6 +362,11 @@ export function ScratchList({
     row: selectedRow,
     shortcuts,
     shown: !!previewShown && !suspended,
+    onPreviewFocusFallback: () => {
+      if (suspended || interactiveOverlay()) return;
+      if (list.current) restoreFocusWithoutTooltip(list.current);
+      if (document.activeElement === document.body) onEmptyFocus();
+    },
     openSource,
     interaction,
     previousOrder: previous,

@@ -2,7 +2,8 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { affectsPackage } from '../mac/package-selected.mjs';
 import { checkMigrations, checkOpenAPI } from './baselines.mjs';
-import { Blocked, changedPaths } from './comparison.mjs';
+import { Blocked, CheckFailed, changedPaths } from './comparison.mjs';
+import { replay } from './runtime.mjs';
 
 const ui = '@accomplice/ui';
 const mac = '@accomplice/mac';
@@ -155,40 +156,97 @@ export function selection(root, comparison, rt) {
   };
 }
 
-function staticUnit({ root, comparison, rt, select, setup }) {
+// Run every check in a group even after one fails, so a single CI run reports
+// all of the group's failures instead of hiding the later ones (#181).
+async function everyCheck(checks) {
+  const failed = [];
+  const blocked = [];
+  for (const check of checks) {
+    try {
+      await check();
+    } catch (error) {
+      if (error instanceof CheckFailed) {
+        failed.push(error);
+        continue;
+      }
+      if (error instanceof Blocked) {
+        blocked.push(error.message);
+        continue;
+      }
+      // A later check that cannot run (possibly because of an earlier
+      // failure) must not replace the failures already found.
+      if (!failed.length) throw error;
+      console.error('Stopped after failures: ' + error.message);
+      break;
+    }
+  }
+  if (blocked.length && failed.length)
+    console.error('Could not run: ' + blocked.join('; '));
+  if (!failed.length) {
+    if (blocked.length) throw new Blocked(blocked.join('; '));
+    return;
+  }
+  // Later failures print here; the caller replays the first one last, with
+  // its exit code, exactly as when the group stopped at it.
+  for (const error of failed.slice(1)) {
+    console.error('Also failed: ' + error.message);
+    replay(error.diagnostics);
+  }
+  const [first] = failed;
+  throw new CheckFailed(
+    failed.map(({ message }) => message).join('; '),
+    first.code,
+    first.diagnostics,
+  );
+}
+
+async function staticUnit({ root, comparison, rt, select, setup }) {
   select.dependencies();
   if (setup) return;
-  rt.nx('Format', ['format:check', '--all']);
-  rt.node('Mac packaging script fixtures', ['--test', 'tools/mac/*.test.mjs']);
-  rt.node('Generated local-service settings', [
-    'tools/generate-local-service-settings.mjs',
-    '--check',
+  await everyCheck([
+    () => rt.nx('Format', ['format:check', '--all']),
+    () =>
+      rt.node('Mac packaging script fixtures', [
+        '--test',
+        'tools/mac/*.test.mjs',
+      ]),
+    () =>
+      rt.node('Generated local-service settings', [
+        'tools/generate-local-service-settings.mjs',
+        '--check',
+      ]),
+    () => checkMigrations(root, rt),
+    () => checkOpenAPI(root, comparison.base, rt),
+    () =>
+      rt.node(
+        'Verification and CI parity fixtures',
+        ['--test', 'tools/verify/*.test.mjs'],
+        {
+          extraEnv: { ACCOMPLICE_MIGRATION_BASE: comparison.packageBase ?? '' },
+        },
+      ),
+    () =>
+      rt.nx('Build, lint, and type check', [
+        ...select.common(),
+        '-t',
+        'build',
+        'lint',
+        'typecheck',
+      ]),
+    () =>
+      rt.nx('Unit tests (except UI browser group)', [
+        ...select.common(),
+        '-t',
+        'test',
+        '-c',
+        'unit',
+        '--parallel=1',
+        '--exclude=' + ui,
+      ]),
+    () =>
+      select.boundaryFallback() &&
+      rt.nx('Boundary unit tests', ['run', boundary + ':test:unit']),
   ]);
-  checkMigrations(root, rt);
-  checkOpenAPI(root, comparison.base, rt);
-  rt.node(
-    'Verification and CI parity fixtures',
-    ['--test', 'tools/verify/*.test.mjs'],
-    { extraEnv: { ACCOMPLICE_MIGRATION_BASE: comparison.packageBase ?? '' } },
-  );
-  rt.nx('Build, lint, and type check', [
-    ...select.common(),
-    '-t',
-    'build',
-    'lint',
-    'typecheck',
-  ]);
-  rt.nx('Unit tests (except UI browser group)', [
-    ...select.common(),
-    '-t',
-    'test',
-    '-c',
-    'unit',
-    '--parallel=1',
-    '--exclude=' + ui,
-  ]);
-  if (select.boundaryFallback())
-    rt.nx('Boundary unit tests', ['run', boundary + ':test:unit']);
 }
 
 async function browser({ rt, select, plan, setup }) {
@@ -197,20 +255,24 @@ async function browser({ rt, select, plan, setup }) {
   // Keep Chromium provisioning in the check phase in the private .verify cache.
   rt.chromium();
   if (setup) return;
-  if (plan.ui)
-    rt.nx('Design lab and UI unit tests', [
-      'run',
-      ui + ':test:unit',
-      '--parallel=1',
-      '--skip-nx-cache',
-    ]);
-  if (plan.mac)
-    rt.nx('Mac Settings browser fixtures', [
-      'run',
-      mac + ':test:integration',
-      '--parallel=1',
-      '--skip-nx-cache',
-    ]);
+  await everyCheck([
+    () =>
+      plan.ui &&
+      rt.nx('Design lab and UI unit tests', [
+        'run',
+        ui + ':test:unit',
+        '--parallel=1',
+        '--skip-nx-cache',
+      ]),
+    () =>
+      plan.mac &&
+      rt.nx('Mac Settings browser fixtures', [
+        'run',
+        mac + ':test:integration',
+        '--parallel=1',
+        '--skip-nx-cache',
+      ]),
+  ]);
 }
 
 async function integration({ rt, select, plan, setup }) {
@@ -258,46 +320,57 @@ async function nativeMac({ rt, select, plan, setup }) {
       blockers.push(error.message);
     }
   }
-  if (plan.service) {
-    if (!setup)
-      rt.nx('Native SQLite and launch plist unit tests', [
-        'run-many',
-        '-t',
-        'test',
-        '-c',
-        'unit',
-        '-p',
-        store,
-        service,
-        '--parallel=1',
-      ]);
-    await part(async () => {
-      await rt.loopback();
-      if (setup) return;
-      // Linux exercises the whole common suite. On a Mac PR or candidate,
-      // exercise native startup and secret-store integration without rebuilding
-      // the service just built for the unit tests above.
-      if (!plan.nativeFull)
-        rt.nx('Native service smoke', [
-          'run',
-          service + ':test-native-smoke',
+  try {
+    await everyCheck([
+      () =>
+        plan.service &&
+        !setup &&
+        rt.nx('Native SQLite and launch plist unit tests', [
+          'run-many',
+          '-t',
+          'test',
+          '-c',
+          'unit',
+          '-p',
+          store,
+          service,
           '--parallel=1',
-        ]);
-      else
-        rt.nx('Full native service integration', [
+        ]),
+      () =>
+        plan.service &&
+        part(async () => {
+          await rt.loopback();
+          if (setup) return;
+          // Linux exercises the whole common suite. On a Mac PR or candidate,
+          // exercise native startup and secret-store integration without rebuilding
+          // the service just built for the unit tests above.
+          if (!plan.nativeFull)
+            rt.nx('Native service smoke', [
+              'run',
+              service + ':test-native-smoke',
+              '--parallel=1',
+            ]);
+          else
+            rt.nx('Full native service integration', [
+              'run',
+              service + ':test:integration',
+              '--parallel=1',
+              '--skip-nx-cache',
+            ]);
+        }),
+      () => {
+        if (!plan.rust || setup) return;
+        rt.cargoDependencies(rustBin);
+        rt.nx('Build web assets and run locked Rust checks', [
           'run',
-          service + ':test:integration',
-          '--parallel=1',
-          '--skip-nx-cache',
+          mac + ':rust-check',
         ]);
-    });
-  }
-  if (plan.rust && !setup) {
-    rt.cargoDependencies(rustBin);
-    rt.nx('Build web assets and run locked Rust checks', [
-      'run',
-      mac + ':rust-check',
+      },
     ]);
+  } catch (error) {
+    // Keep a skipped smoke visible when another native check also failed.
+    if (blockers.length) console.error('Could not run: ' + blockers.join('; '));
+    throw error;
   }
   if (blockers.length) throw new Blocked(blockers.join('; '));
 }

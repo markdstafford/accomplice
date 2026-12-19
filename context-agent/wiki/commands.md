@@ -262,7 +262,7 @@ minutes, and the integration group alone takes 6.9.
 | Comparison and required-status checks | 2 min cap each; together aim for ≤1 min of the critical path | Same | Same | Candidate comparison is budgeted with each group |
 | Static and browser | Two parallel Linux jobs; 5 min budget each, 25 min hang guard | Static checks only | Both full | Static-unit 2 min; browser 2.5 min |
 | Common integration | 4 parallel Linux shards; 6 min per shard, 25 min hang guard | Skip | 4 shards over every project | 7 min for the serial affected integration group (over; the 10-minute target needs about 3.5) |
-| Native Mac | Independent; 8 min budget, 25 min hang guard without packaging | Skip | Full service integration and Rust | 1.5 min for a representative web + service change (native service smoke only); 2 min when native inputs change and Rust runs with warm crates |
+| Native Mac | Only when the hosted `Native selection` job selects it, then required by Common checks; 8 min budget, 25 min hang guard without packaging | Skip | Full service integration and Rust | 1.5 min for a representative web + service change (native service smoke only); 2 min when native inputs change and Rust runs with warm crates |
 | Signed package | Only packaging inputs | Skip | Sign, mount and smoke a real DMG | Disabled |
 
 With packaging the macOS job has a 45-minute cap, including the unchanged 25-minute
@@ -276,6 +276,10 @@ or runner drift after merge. Rust checks run on PR/Mac verification when native 
 shared build inputs change, not for a web-only edit; build and browser checks still
 exercise the frontend generated assets. Docs-only changes retain the static baselines
 and policy checks, without browser, integration, or native checks.
+
+Each group runs all of its checks before failing, and the failure names every failed
+check ([decision](../decisions/ci-failure-reporting-and-native-gating.md)). Later
+failures print under `Also failed:`; the first one replays at the end with its exit code.
 
 Use the job's `Duration:` and `Timing:` lines for group and subcommand time, and
 `Slowest test files` for the ten slowest files per test command. The default Vitest

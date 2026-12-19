@@ -88,6 +88,9 @@ async function main([action, name, ...rest]) {
     appendFileSync(
       process.env.GITHUB_OUTPUT,
       [
+        // A hosted job decides this so a change that selects nothing native
+        // never waits for the macOS runner (#181).
+        'selected=' + (native.selected || packaging.selected),
         'rust=' + native.rust,
         'packaging=' + packaging.selected,
         'tauri=' + cli,

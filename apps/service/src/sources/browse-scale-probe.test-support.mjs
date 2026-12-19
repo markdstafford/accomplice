@@ -95,6 +95,14 @@ async function loopbackPort() {
 // the service's CPU limit, so do the same, boundedly, and record each retry.
 const temporary = /_work_budget_exceeded$|^view_request_timeout$/;
 const maxReadRetries = 4;
+// A local-all snapshot that misses the 2 s request deadline answers 409
+// view_catching_up instead, and the SDK retries that too. Hosted cold snapshots
+// run close to the deadline, so retry it only with that timeout diagnostic; any
+// other 409 is a genuine readiness failure.
+const deadlineMissed = (status, raw, stats) =>
+  status === 409 &&
+  raw.includes('"view_catching_up"') &&
+  stats.some(({ code }) => code === 'view_request_timeout');
 
 async function run(path, expected, kind) {
   const boot = performance.now();
@@ -175,9 +183,10 @@ async function run(path, expected, kind) {
         }),
       );
       if (
-        response.status === 503 &&
         attempt < maxReadRetries &&
-        stats.some(({ code }) => temporary.test(code))
+        ((response.status === 503 &&
+          stats.some(({ code }) => temporary.test(code))) ||
+          deadlineMissed(response.status, raw, stats))
       ) {
         retries++;
         await sleep(100 * 2 ** attempt);

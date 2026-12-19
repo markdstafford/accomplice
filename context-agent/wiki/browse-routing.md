@@ -78,6 +78,19 @@ barriers; neither performs a Browse read.
 | `browse-join-heavy-recovery.int.test.ts` | 1,500 control joins, 10,507 source messages, and 32,769 unrelated tuning revisions. Compare three cold reads to an unpadded template, then exercise three SDK recoveries and a changed authority epoch on a separate copy. | 1/4 |
 | `browse-large-closure.int.test.ts` | 34,895 structural operations across 26 places, including 12 closed joins and 12 withdrawn cuts. Four fresh processes first request directory, All, preview A, or preview B. | 4/4 |
 
+**Probe retries (#182).** The probe retries a read up to four times, as the SDK
+does, only for a 503 with a work-budget or `view_request_timeout` diagnostic,
+or a `local-all` snapshot 409 `view_catching_up` that carries
+`view_request_timeout`. That 409 is how the transport answers a `local-all`
+snapshot that misses its 2 s request deadline (`handoffRequestMs`); other
+routes answer 503. Hosted cold `local-all` snapshots took 1.85–1.97 s and
+failed at 2,006 and 2,014 ms after #170. Forcing the miss by skewing
+`performance.now` in the probe process (the deadline's clock; reader CPU
+budgets use `readerCpuMs`) reproduced the 409, and the retry against the
+same store returned 200 in about 460 ms. A 409 without the diagnostic still
+fails. Do not raise the 2 s deadline or the test timeout for this; whether
+cold snapshots slowed is a separate follow-up.
+
 `tools/verify/parity.test.mjs` enforces the separation by discovery. The same
 local list put `sources.int.test.ts` on 2/4, `source-history-import.int.test.ts`
 on 3/4, and the unchanged `view-read-populated.int.test.ts` on 4/4. The

@@ -388,6 +388,7 @@ test('common target/configuration union matches old full and affected coverage',
     [['@accomplice/mac'], false],
   ]) {
     const observed = [];
+    let prebuilt = false;
     const rt = {
       phase: temporary(t),
       dependencies() {},
@@ -395,7 +396,29 @@ test('common target/configuration union matches old full and affected coverage',
       loopback() {},
       node() {},
       command() {},
+      // Host integration builds once, then runs every shard of the same
+      // targets without rebuilding; count those targets once.
+      async nxConcurrent(runs) {
+        assert.ok(prebuilt, 'integration shards ran before the build');
+        assert.ok(runs.length > 1);
+        assert.equal(
+          new Set(runs.map(({ extraEnv }) => extraEnv.ACCOMPLICE_VERIFY_SHARD))
+            .size,
+          runs.length,
+        );
+        for (const { args } of runs) {
+          assert.ok(args.includes('--excludeTaskDependencies'));
+          assert.deepEqual(args, runs[0].args);
+        }
+        this.nx(runs[0].name, runs[0].args);
+        return runs.map(() => ({}));
+      },
       nx(name, argv, options) {
+        if (name === 'Build integration prerequisites') {
+          assert.ok(argv.includes('--skip-nx-cache'));
+          prebuilt = true;
+          return;
+        }
         if (options?.capture) return JSON.stringify(projects);
         if (!argv.includes('-t')) {
           const single = argv[1];
@@ -476,6 +499,42 @@ test('a group reports every failing check rather than stopping at the first', as
   assert.deepEqual(ran, [
     'Design lab and UI unit tests',
     'Mac Settings browser fixtures',
+  ]);
+});
+
+test('host integration reports every failed concurrent shard', async (t) => {
+  const dir = temporary(t);
+  const ran = [];
+  const rt = {
+    dependencies() {},
+    loopback() {},
+    nx(name) {
+      ran.push(name);
+    },
+    async nxConcurrent(runs) {
+      return runs.map(({ name }, i) => {
+        ran.push(name);
+        write(dir, i + '.log', name + ' output\n');
+        return { failure: new CheckFailed(name, 3 + i, join(dir, i + '.log')) };
+      });
+    },
+  };
+  await assert.rejects(
+    groups.get('integration').run({
+      rt,
+      select: { dependencies() {}, common: () => ['run-many'] },
+      plan: { selected: true, service: false },
+    }),
+    (error) =>
+      error instanceof CheckFailed &&
+      error.message ===
+        'Common integration tests (shard 1/2); Common integration tests (shard 2/2)' &&
+      error.code === 3,
+  );
+  assert.deepEqual(ran, [
+    'Build integration prerequisites',
+    'Common integration tests (shard 1/2)',
+    'Common integration tests (shard 2/2)',
   ]);
 });
 

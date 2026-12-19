@@ -275,27 +275,55 @@ async function browser({ rt, select, plan, setup }) {
   ]);
 }
 
+// An unsharded run (the owner's Mac, candidates) splits the files into this
+// many shards and runs them at the same time, each still serial (#182).
+export const hostIntegrationShards = 2;
+
 async function integration({ rt, select, plan, setup }) {
   if (plan.service) await rt.loopback();
   select.dependencies();
-  if (!setup)
-    rt.nx(
-      'Common integration tests' +
-        (plan.shard ? ' (shard ' + plan.shard + ')' : ''),
-      [
-        ...select.common(),
-        '-t',
-        'test',
-        '-c',
-        'integration',
-        '--parallel=1',
-        '--skip-nx-cache',
-        '--exclude=' + mac,
-      ],
-      plan.shard
-        ? { extraEnv: { ACCOMPLICE_VERIFY_SHARD: plan.shard } }
-        : undefined,
-    );
+  if (setup) return;
+  const tests = [
+    ...select.common(),
+    '-t',
+    'test',
+    '-c',
+    'integration',
+    '--parallel=1',
+    '--skip-nx-cache',
+    '--exclude=' + mac,
+  ];
+  if (plan.shard) {
+    rt.nx('Common integration tests (shard ' + plan.shard + ')', tests, {
+      extraEnv: { ACCOMPLICE_VERIFY_SHARD: plan.shard },
+    });
+    return;
+  }
+  // Build once, then keep the concurrent test commands from rebuilding: two
+  // builds in one checkout can replace compiled files a fixture is importing.
+  // Test targets depend only on build and ^build.
+  rt.nx('Build integration prerequisites', [
+    ...select.common(),
+    '-t',
+    'build',
+    '--skip-nx-cache',
+    '--exclude=' + mac,
+  ]);
+  const results = await rt.nxConcurrent(
+    Array.from({ length: hostIntegrationShards }, (_, i) => {
+      const shard = i + 1 + '/' + hostIntegrationShards;
+      return {
+        name: 'Common integration tests (shard ' + shard + ')',
+        args: [...tests, '--excludeTaskDependencies'],
+        extraEnv: { ACCOMPLICE_VERIFY_SHARD: shard },
+      };
+    }),
+  );
+  await everyCheck(
+    results.map(({ failure }) => () => {
+      if (failure) throw failure;
+    }),
+  );
 }
 
 function macPrerequisites(rt, arm64 = false) {

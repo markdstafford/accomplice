@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   accessSync,
@@ -473,6 +473,86 @@ export function runtime(root, { ci = false } = {}) {
       }
     }
   }
+  // Run Nx task commands at the same time, each with its own output, profile
+  // and timing record (#182). Outputs replay in order once all have finished.
+  // Each result carries the CheckFailed its command would have thrown.
+  async function nxConcurrent(runs) {
+    const started = performance.now();
+    const results = await Promise.all(
+      runs.map(async ({ name, args, extraEnv }) => {
+        const output = join(phase, 'output-' + ++serial);
+        const profile = join(phase, 'nx-profile-' + serial + '.json');
+        const fd = openSync(output, 'wx', 0o600);
+        const begun = performance.now();
+        let exit;
+        try {
+          exit = await new Promise((resolve) => {
+            const child = spawn(
+              process.execPath,
+              [nxFile, ...args, '--output-style=static'],
+              {
+                cwd: root,
+                env: { ...env, ...extraEnv, NX_PROFILE: profile },
+                stdio: ['ignore', fd, fd],
+              },
+            );
+            child.once('error', (error) => resolve({ error }));
+            child.once('close', (status, signal) =>
+              resolve({ status, signal }),
+            );
+          });
+        } finally {
+          closeSync(fd);
+        }
+        return {
+          name,
+          output,
+          profile,
+          durationMs: Math.round(performance.now() - begun),
+          ...exit,
+        };
+      }),
+    );
+    for (const result of results) {
+      console.log('  ' + result.name);
+      replay(result.output);
+      console.log('  Timing: ' + result.name + '=' + result.durationMs + ' ms');
+      const testFiles = testFileTimes(readFileSync(result.output, 'utf8'));
+      const samples = slowestOf(testFiles);
+      if (samples.length) {
+        console.log('  Slowest test files for ' + result.name + ':');
+        for (const { file, durationMs } of samples)
+          console.log('    ' + file + ' — ' + durationMs + ' ms');
+      }
+      let nxTasks;
+      try {
+        nxTasks = nxTaskTimes(JSON.parse(readFileSync(result.profile, 'utf8')));
+      } catch {
+        // A command that failed early writes no profile.
+      }
+      evidence.commands.push({
+        name: result.name,
+        durationMs: result.durationMs,
+        ...(samples.length ? { slowestFiles: samples, testFiles } : {}),
+        ...(nxTasks ? { nxTasks } : {}),
+      });
+      if (result.error) console.error(result.error.message);
+      if (result.signal)
+        console.error(result.name + ' terminated by ' + result.signal);
+      if (result.error || result.status !== 0)
+        result.failure = new CheckFailed(
+          result.name,
+          result.status || 1,
+          result.output,
+        );
+    }
+    console.log(
+      '  Timing: concurrent wall time=' +
+        Math.round(performance.now() - started) +
+        ' ms',
+    );
+    return results;
+  }
   function pnpmCommand(name, args, options) {
     return command(name, pnpm, ['--reporter=append-only', ...args], options);
   }
@@ -648,6 +728,7 @@ export function runtime(root, { ci = false } = {}) {
     command,
     node,
     nx,
+    nxConcurrent,
     tools,
     dependencies,
     chromium,

@@ -24,7 +24,12 @@ import {
 } from './comparison.mjs';
 import { fixture, temporary, write } from './fixtures.mjs';
 import { groups, packageSelected, selection } from './groups.mjs';
-import { nxTaskTimes, runtime, slowestTestFiles } from './runtime.mjs';
+import {
+  nxTaskTimes,
+  runtime,
+  slowestTestFiles,
+  testFileTimes,
+} from './runtime.mjs';
 import { parseArgs, root, verify } from './verify.mjs';
 
 test('local comparison uses origin/main and includes committed and all dirty path kinds', (t) => {
@@ -861,6 +866,43 @@ test('timing summary reports the ten slowest Vitest file durations', () => {
       durationMs: 131 - i,
     })),
   );
+});
+
+test('file timings read the colored CI label and attribute each file to its Nx project', () => {
+  const badge = (label) => '\x1b[30m\x1b[46m ' + label + ' \x1b[49m\x1b[39m';
+  const raw = [
+    '##[group]✅ > nx run @accomplice/service:build',
+    '##[group]✅ > nx run @accomplice/store:test:integration',
+    ' ✓ ' + badge('integration') + ' src/migrate.int.test.ts (3 tests) 412ms',
+    '##[group]✅ > nx run @accomplice/service:test:integration',
+    ' RUN  v5.1.2 /home/runner/work/accomplice/accomplice/apps/service',
+    ' ✓  integration  src/sources/sources.int.test.ts (9 tests) 30010ms',
+    '   ✓ a slow case 2000ms',
+    ' × ' +
+      badge('integration') +
+      ' src/main.int.test.ts (4 tests | 1 failed) 7100ms',
+  ].join('\n');
+  assert.deepEqual(testFileTimes(raw), [
+    {
+      project: '@accomplice/store',
+      file: 'src/migrate.int.test.ts',
+      durationMs: 412,
+    },
+    {
+      project: '@accomplice/service',
+      file: 'src/sources/sources.int.test.ts',
+      durationMs: 30010,
+    },
+    {
+      project: '@accomplice/service',
+      file: 'src/main.int.test.ts',
+      durationMs: 7100,
+    },
+  ]);
+  assert.deepEqual(slowestTestFiles(raw)[0], {
+    file: 'src/sources/sources.int.test.ts',
+    durationMs: 30010,
+  });
 });
 
 test('Nx timings separate prerequisite builds from tests and do not bill cache hits as work', () => {

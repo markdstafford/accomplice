@@ -281,7 +281,8 @@ Each group runs all of its checks before failing, and the failure names every fa
 check ([decision](../decisions/ci-failure-reporting-and-native-gating.md)). Later
 failures print under `Also failed:`; the first one replays at the end with its exit code.
 
-Use the job's `Duration:` and `Timing:` lines for group and subcommand time, and
+For the nightly baseline, the kept timing records, and refreshing the shard plan, see
+[CI timings](ci-timings.md). Use the job's `Duration:` and `Timing:` lines for group and subcommand time, and
 `Slowest test files` for the ten slowest files per test command. The default Vitest
 reporter also prints each file's time. Nx task timing separates build and tests within
 a command and counts cache hits; those task times can overlap. For a hosted run, use the elapsed job and step

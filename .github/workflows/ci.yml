@@ -80,6 +80,15 @@ jobs:
       - name: Static and unit checks
         run: node tools/verify/ci.mjs run static-unit
 
+      - name: Keep timing records
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: timings-static
+          path: ${{ runner.temp }}/verify-*.json
+          if-no-files-found: ignore
+          retention-days: 90
+
   browser:
     name: Browser
     runs-on: ubuntu-latest
@@ -103,6 +112,15 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - name: Browser fixtures
         run: node tools/verify/ci.mjs run browser
+
+      - name: Keep timing records
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: timings-browser
+          path: ${{ runner.temp }}/verify-*.json
+          if-no-files-found: ignore
+          retention-days: 90
 
   integration:
     name: Integration (${{ matrix.shard }})
@@ -132,6 +150,15 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - name: Common integration
         run: node tools/verify/ci.mjs run integration
+
+      - name: Keep timing records
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: timings-integration-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/verify-*.json
+          if-no-files-found: ignore
+          retention-days: 90
 
   # Selecting native checks on a hosted runner lets a change that needs none of
   # them skip the macOS runner entirely instead of queueing for it.
@@ -257,3 +284,12 @@ jobs:
       - name: Check packaged arm64 app and service with disposable signing
         timeout-minutes: 25
         run: node tools/verify/ci.mjs run packaging
+
+      - name: Keep timing records
+        uses: actions/upload-artifact@v4
+        if: always() && runner.environment == 'github-hosted'
+        with:
+          name: timings-native
+          path: ${{ runner.temp }}/verify-*.json
+          if-no-files-found: ignore
+          retention-days: 90

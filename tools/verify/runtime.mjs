@@ -58,18 +58,42 @@ export function replay(file) {
 }
 
 // The default Vitest reporter includes per-file times and suite totals.
-// Keep its original output; this is a convenience summary, not a test verdict.
+// Keep its original output; these are timing records, not test verdicts.
+// Without color the project label prints as |integration|; with color (as in
+// GitHub Actions) it is a badge that strips to plain spaces.
+const vitestFile =
+  /^\s*[✓×❯]\s+(?:\|(?:unit|integration)\||(?:unit|integration)\s)\s*([^\r\n]+?) \(\d+ tests?[^\r\n]*\)\s+(\d+(?:\.\d+)?)ms\s*$/;
+const nxTestTask = /> nx run ([^\s:]+):test\b/;
+
+export function testFileTimes(output) {
+  const files = [];
+  let project;
+  for (const line of output.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/)) {
+    const task = nxTestTask.exec(line);
+    if (task) {
+      project = task[1];
+      continue;
+    }
+    const match = vitestFile.exec(line);
+    if (match)
+      files.push({
+        ...(project && { project }),
+        file: match[1],
+        durationMs: Number(match[2]),
+      });
+  }
+  return files;
+}
+
 export function slowestTestFiles(output) {
-  return [
-    ...output
-      .replace(/\x1b\[[0-9;]*m/g, '')
-      .matchAll(
-        /^\s*[✓×❯]\s+\|(?:unit|integration)\|\s+([^\r\n]+?) \(\d+ tests?[^\r\n]*\)\s+(\d+(?:\.\d+)?)ms\s*$/gm,
-      ),
-  ]
-    .map(([, file, ms]) => ({ file, durationMs: Number(ms) }))
+  return slowestOf(testFileTimes(output));
+}
+
+function slowestOf(files) {
+  return [...files]
     .sort((a, b) => b.durationMs - a.durationMs)
-    .slice(0, 10);
+    .slice(0, 10)
+    .map(({ file, durationMs }) => ({ file, durationMs }));
 }
 
 export function nxTaskTimes(profile) {
@@ -243,9 +267,10 @@ export function runtime(root, { ci = false } = {}) {
       if (capture) closeSync(stderr);
       const durationMs = Math.round(performance.now() - started);
       console.log('  Timing: ' + name + '=' + durationMs + ' ms');
-      const samples = capture
+      const testFiles = capture
         ? []
-        : slowestTestFiles(readFileSync(output, 'utf8'));
+        : testFileTimes(readFileSync(output, 'utf8'));
+      const samples = slowestOf(testFiles);
       if (samples.length) {
         console.log('  Slowest test files for ' + name + ':');
         for (const { file, durationMs } of samples)
@@ -254,7 +279,7 @@ export function runtime(root, { ci = false } = {}) {
       evidence.commands.push({
         name,
         durationMs,
-        ...(samples.length ? { slowestFiles: samples } : {}),
+        ...(samples.length ? { slowestFiles: samples, testFiles } : {}),
       });
     }
     if (result.error?.code === 'ENOENT' || result.error?.code === 'EACCES') {

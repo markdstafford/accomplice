@@ -195,6 +195,7 @@ export async function verify(
         const { source, tip, base, head, packageBase } = comparison ?? {};
         const evidence = {
           version: 1,
+          ...(options.shard && { shard: options.shard }),
           comparisons: comparison
             ? [{ source, tip, base, head, packageBase }]
             : [],

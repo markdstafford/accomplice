@@ -6,7 +6,12 @@ import {
   type StreamEvent,
 } from '@accomplice/contract';
 import { expect, test, vi } from 'vitest';
-import { ApiError, createClient, InvalidReplyError } from './index.js';
+import {
+  ApiError,
+  createClient,
+  InvalidReplyError,
+  viewCheckpointIncludes,
+} from './index.js';
 import type { ViewStreamState } from './stream.js';
 
 const base = 'http://127.0.0.1:1234';
@@ -277,6 +282,15 @@ test.each([false, true])(
 );
 
 test('decodes grouped snapshots and group edits without advancing the marker early', async () => {
+  const checkpoint = (position: number, epoch = 'fixture') =>
+    marker.parse(btoa(JSON.stringify([1, epoch, position])).replace(/=+$/, ''));
+  expect(viewCheckpointIncludes(checkpoint(40), checkpoint(42))).toBe(false);
+  expect(viewCheckpointIncludes(checkpoint(42), checkpoint(42))).toBe(true);
+  expect(viewCheckpointIncludes(checkpoint(43), checkpoint(42))).toBe(true);
+  expect(viewCheckpointIncludes(checkpoint(43), checkpoint(42, 'old'))).toBe(
+    false,
+  );
+  expect(viewCheckpointIncludes(start, checkpoint(42))).toBe(false);
   const ref = { kind: 'conversation', id: 'synthetic' };
   const group = { id: 'g-launch', label: 'Launch', count: 1, items: [ref] };
   const viewId = 'local-all';

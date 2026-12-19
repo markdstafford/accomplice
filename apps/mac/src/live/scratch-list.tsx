@@ -12,6 +12,7 @@ import {
 import {
   Fragment,
   useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useRef,
@@ -19,10 +20,17 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import type { ShortcutOverrides, ViewRow } from '@accomplice/contract';
+import type {
+  ItemRef,
+  ShortcutOverrides,
+  ViewMarker,
+  ViewRow,
+} from '@accomplice/contract';
+import { itemReadIsCurrent, viewCheckpointIncludes } from '@accomplice/sdk';
 import { interactiveOverlay } from '../keyboard/dispatch.js';
 import { controlHint, hintFor } from '../keyboard/hints.js';
 import {
+  actedOccurrence,
   displayRows,
   occurrenceKey,
   pickOccurrence,
@@ -30,8 +38,17 @@ import {
 } from './occurrences.js';
 import { itemKey } from './reducer.js';
 import type { Commands } from '../keyboard/dispatch.js';
-import { rowDisplay, useItemActions } from './item-actions.js';
+import {
+  rowDisplay,
+  useItemActions,
+  type SurfaceResult,
+} from './item-actions.js';
 import type { Session, ViewPresentation } from './use-live-view.js';
+import {
+  accessIsCurrent,
+  type AttentionActions,
+  type AccessFence,
+} from './attention-actions.js';
 import { useRowMotion } from '../motion/row-motion.js';
 
 export function resolveSelection(
@@ -67,8 +84,7 @@ export function ScratchList({
   previewShown,
   openSource,
   actionCommands,
-  refresh,
-  superseded,
+  attention,
 }: {
   view: ViewPresentation;
   motion: RowMotionPlayback;
@@ -84,8 +100,7 @@ export function ScratchList({
   previewShown?: boolean;
   openSource?: ((url: string) => Promise<void>) | undefined;
   actionCommands?: RefObject<Commands>;
-  refresh?: () => void;
-  superseded?: ReadonlyMap<string, number> | undefined;
+  attention?: AttentionActions | undefined;
   renderPanes: (
     list: ReactNode,
     title: string | undefined,
@@ -93,29 +108,42 @@ export function ScratchList({
   ) => ReactNode;
 }) {
   const [selected, setSelected] = useState<string>();
-  // Reset the cursor without remounting the list, which would discard Undo.
+  // Reset the cursor on return from triage.
   const [version, setVersion] = useState(selectFirstVersion);
   const previous = useRef<readonly Occurrence[]>([]);
+  const previousAccess = useRef<ReadonlyMap<string, number> | undefined>(
+    undefined,
+  );
   const previousRows = useRef<
     readonly import('@accomplice/contract').ViewRow[]
   >([]);
   const [lingering, setLingering] =
     useState<import('@accomplice/contract').ViewRow>();
-  const [restoreIntent, setRestoreIntent] = useState<{
-    key: string;
+  const [selectionIntent, setSelectionIntent] = useState<{
+    origin: { item: string; occurrence?: string };
+    ref: ItemRef;
     revision: number;
+    generation: number;
+    fence: AccessFence;
+    invalidations: ReadonlyMap<string, number> | undefined;
+    intent: 'advance' | 'stay' | 'return';
+    affected: readonly string[];
+    order: readonly Occurrence[];
+    checkpoint: ViewMarker | undefined;
+    through?: ViewMarker;
+  }>();
+  const [decided, setDecided] = useState<{
+    item: string;
+    generation: number;
   }>();
   if (version !== selectFirstVersion) {
     setVersion(selectFirstVersion);
     setSelected(undefined);
     setLingering(undefined);
-    setRestoreIntent(undefined);
+    setSelectionIntent(undefined);
+    setDecided(undefined);
   }
   const interaction = useRef(0);
-  const returning =
-    restoreIntent?.revision === interaction.current
-      ? restoreIntent.key
-      : undefined;
   const restoreFocus = useRef(false);
   const layer = useRef<HTMLDivElement | null>(null);
   const id = useId();
@@ -127,7 +155,8 @@ export function ScratchList({
   const projected = live?.projection.items;
   const visible = new Set(projected?.map((row) => itemKey(row.itemRef)));
   const groups = live?.projection.groups;
-  const rows = projected ? displayRows(projected, groups) : undefined;
+  const committed = projected ? displayRows(projected, groups) : undefined;
+  const rows = committed && [...committed];
   const selectedItem = previous.current.find(
     ({ key }) => key === selected,
   )?.item;
@@ -138,8 +167,12 @@ export function ScratchList({
     previewShown &&
     selectedItem &&
     !visible.has(selectedItem) &&
+    !(
+      decided?.item === selectedItem && decided.generation === live.generation
+    ) &&
     live.projection.opened?.has(selectedItem) &&
-    !live.withdrawnAt.has(selectedItem);
+    previousAccess.current?.get(selectedItem) ===
+      live.withdrawnAt.get(selectedItem);
   const heldRow = mayLinger
     ? lingering && keyFor(lingering) === selected
       ? lingering
@@ -176,11 +209,46 @@ export function ScratchList({
     item: itemKey(row.itemRef),
   }));
   const keys = occurrences?.map(({ key }) => key);
-  const restored =
-    returning && occurrences?.find(({ item }) => item === returning)?.key;
+  const committedOccurrences =
+    committed?.map((row) => ({
+      key: keyFor(row),
+      item: itemKey(row.itemRef),
+    })) ?? [];
+  const pending =
+    selectionIntent &&
+    live &&
+    !suspended &&
+    selectionIntent.revision === interaction.current &&
+    selectionIntent.generation === live.generation &&
+    accessIsCurrent(selectionIntent.fence, live.withdrawnAt)
+      ? selectionIntent
+      : undefined;
+  const settled =
+    pending &&
+    (pending.intent === 'return'
+      ? !!pending.through &&
+        !!live?.marker &&
+        viewCheckpointIncludes(live.marker, pending.through)
+      : !visible.has(pending.origin.item) ||
+        pending.affected.some((key) => {
+          const position = live?.projection.invalidations?.get(key);
+          return (
+            position !== undefined &&
+            position !== pending.invalidations?.get(key)
+          );
+        }));
+  const reconciled =
+    pending && (settled || pending.intent === 'return')
+      ? actedOccurrence(
+          pending.origin,
+          pending.order,
+          committedOccurrences,
+          pending.intent,
+        )
+      : undefined;
   const active =
     occurrences &&
-    (restored ||
+    (reconciled ||
       pickOccurrence(selected, previous.current, occurrences) ||
       (live?.projection.directory && selected === undefined
         ? occurrences[0]?.key
@@ -191,28 +259,112 @@ export function ScratchList({
   );
   const choose = (key: string | undefined) => {
     interaction.current++;
-    setRestoreIntent(undefined);
+    setSelectionIntent(undefined);
     setSelected(key);
     if (key !== selected) setLingering(undefined);
   };
-  const latestRows = useRef<readonly Occurrence[]>([]);
-  latestRows.current = occurrences ?? [];
-  const moveAfter = (origin: ViewRow, prior: readonly Occurrence[]) => {
-    choose(pickOccurrence(keyFor(origin), prior, latestRows.current, true));
-  };
+  const returning =
+    pending?.intent === 'return' && !reconciled ? pending : undefined;
+  const viewId = live?.viewId;
+  useEffect(() => {
+    if (
+      !returning ||
+      returning.through ||
+      !session ||
+      !viewId ||
+      !returning.checkpoint
+    )
+      return;
+    const marker = returning.checkpoint;
+    const read = new AbortController();
+    // The receipt has no stream position. Wait through the head of a
+    // post-receipt read, but never insert a row from that read.
+    const update = (through?: ViewMarker) => {
+      if (read.signal.aborted) return;
+      setSelectionIntent((current) =>
+        current === returning
+          ? through
+            ? { ...current, through }
+            : undefined
+          : current,
+      );
+    };
+    void session.client
+      .getItemPreview({
+        params: { id: returning.ref.id },
+        query: { view: viewId },
+        signal: read.signal,
+      })
+      .then((detail) => {
+        if (
+          itemKey(detail.itemRef) === returning.origin.item &&
+          itemReadIsCurrent(detail.marker, marker)
+        )
+          update(detail.marker);
+        else update();
+      })
+      .catch(() => update());
+    return () => read.abort();
+  }, [returning, session, viewId]);
+  function accept({
+    result,
+    fence,
+    order,
+    invalidations,
+    navigate,
+  }: SurfaceResult) {
+    if (!live) return;
+    const { ref, occurrence, intent } = result.selection;
+    const item = itemKey(ref);
+    const origin = {
+      item,
+      ...(occurrence !== undefined ? { occurrence } : {}),
+    };
+    if (result.kind === 'apply') {
+      setDecided({ item, generation: live.generation });
+      setLingering(undefined);
+    }
+    if (!navigate) return;
+    setSelectionIntent(undefined);
+    const affected = result.items.map(({ ref }) => itemKey(ref));
+    const present = visible.has(item);
+    const committed = affected.some((key) => {
+      const position = live.projection.invalidations?.get(key);
+      return position !== undefined && position !== invalidations?.get(key);
+    });
+    if (
+      (intent === 'return' && present) ||
+      (intent !== 'return' && (!present || committed))
+    ) {
+      choose(actedOccurrence(origin, order, committedOccurrences, intent));
+    } else if (intent !== 'return' || affected.includes(item)) {
+      setSelectionIntent({
+        origin,
+        ref,
+        revision: interaction.current,
+        generation: live.generation,
+        fence,
+        invalidations,
+        intent,
+        affected,
+        order,
+        checkpoint: live.marker,
+      });
+    }
+  }
   const actions = useItemActions({
     live,
     session,
+    controller: attention,
+    active: !suspended,
+    lingering: !!heldRow,
     row: selectedRow,
     shortcuts,
     shown: !!previewShown && !suspended,
     openSource,
     interaction,
     previousOrder: previous,
-    superseded,
-    advance: moveAfter,
-    restore: (key) => setRestoreIntent({ key, revision: interaction.current }),
-    refresh: refresh ?? (() => {}),
+    onResult: accept,
     visibleSlots: () => {
       const surface = list.current?.getBoundingClientRect();
       if (!surface) return [];
@@ -222,9 +374,16 @@ export function ScratchList({
       ].flatMap((element, index) => {
         const rect = element.getBoundingClientRect();
         return element.dataset.itemKey &&
+          element.dataset.rowKey &&
           rect.bottom > surface.top &&
           rect.top < surface.bottom
-          ? [{ key: element.dataset.itemKey, index }]
+          ? [
+              {
+                key: element.dataset.itemKey,
+                occurrence: element.dataset.rowKey,
+                index,
+              },
+            ]
           : [];
       });
     },
@@ -264,8 +423,6 @@ export function ScratchList({
 
   useLayoutEffect(() => {
     const abandon = (event: Event) => {
-      if (event.type === 'pointerdown' || event.target !== list.current)
-        interaction.current++;
       if (event.target !== list.current) restoreFocus.current = false;
     };
     document.addEventListener('focusin', abandon);
@@ -279,14 +436,23 @@ export function ScratchList({
   useLayoutEffect(() => {
     if (!keys || !rows) {
       previousRows.current = [];
+      previousAccess.current = undefined;
       setLingering(undefined);
-      setRestoreIntent(undefined);
+      setSelectionIntent(undefined);
       return;
     }
     previousRows.current = rows;
+    previousAccess.current = live?.withdrawnAt;
     if (heldRow && lingering !== heldRow) setLingering(heldRow);
     if (!heldRow && lingering) setLingering(undefined);
-    if (restoreIntent && (!returning || restored)) setRestoreIntent(undefined);
+    if (selectionIntent && (!pending || reconciled || settled))
+      setSelectionIntent(undefined);
+    if (
+      decided &&
+      !visible.has(decided.item) &&
+      !live?.projection.opened?.has(decided.item)
+    )
+      setDecided(undefined);
     previous.current = occurrences!;
     if (selected !== active) setSelected(active);
     if (!keys.length && list.current === document.activeElement) onEmptyFocus();
@@ -321,7 +487,7 @@ export function ScratchList({
       ':' +
       (preset?.definition.hideEmptyGroups ?? true),
     motionPreferenceKey,
-    actions.markers.filter((entry) => entry.slot !== null).length +
+    actions.markers.filter((entry) => entry.slot !== undefined).length +
       (failedIndex < 0 ? 0 : 1),
     rows,
   );
@@ -346,11 +512,18 @@ export function ScratchList({
   if (!live || !keys || !rows) return null;
   const empty = keys.length === 0;
   const slots = actions.markers
-    .filter((entry) => entry.slot !== null)
-    .sort((a, b) => a.slot! - b.slot!)
+    .filter((entry) => entry.slot !== undefined)
+    .sort((a, b) => a.slot!.index - b.slot!.index)
     .map((entry) => ({
       id: id + '-feedback-' + entry.actionId,
-      index: Math.min(entry.slot!, rows.length),
+      index: (() => {
+        const retained =
+          occurrences?.findIndex(({ key }) => key === entry.slot!.occurrence) ??
+          -1;
+        return retained >= 0
+          ? retained + 1
+          : Math.min(entry.slot!.index, rows.length);
+      })(),
       content: actions.markerNode(entry),
     }));
   if (actions.failure && failedIndex >= 0)

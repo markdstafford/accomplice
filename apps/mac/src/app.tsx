@@ -266,6 +266,11 @@ export function App({
         if (listening) dispatcher.invoke(appCommands.current, 'shortcuts');
       }),
     );
+    remember(
+      native.listen('undo-choice', () => {
+        if (listening) dispatcher.invoke(shellCommands.current, 'undo');
+      }),
+    );
     const close = () => {
       connection.close();
       preference.dispose();
@@ -485,6 +490,7 @@ export function App({
         >
           <MacShell
             connection={state}
+            attention={connection.attention}
             access={access}
             triageActive={triageActive}
             view={rendered}

@@ -41,6 +41,7 @@ import {
   StatePane,
   SelectValue,
   Tag,
+  ToastStack,
   UndoMarker,
   ViewsColumn,
   ViewsRegion,
@@ -350,9 +351,14 @@ export function LiveViewSpecimen({
   const [current, setCurrent] = useState('To do');
   const [marked, setMarked] = useState(true);
   const [failed, setFailed] = useState(true);
+  const [choice, setChoice] = useState<'done' | 'mute'>();
+  const [notices, setNotices] = useState<string[]>([]);
   const slot = useId();
+  const retainedSlot = useId();
   const failureSlot = useId();
   const shortcut = { kind: 'combination', keys: ['⌘', 'Z'] } as const;
+  const toggle = (next: 'done' | 'mute') =>
+    setChoice(choice === next ? undefined : next);
   return (
     <div>
       <ViewChips label={`Conversation views, ${scheme} specimen`}>
@@ -368,8 +374,24 @@ export function LiveViewSpecimen({
         ))}
       </ViewChips>
       <FeedbackSurface
-        visibleSlots={[slot, failureSlot]}
+        visibleSlots={[retainedSlot, slot, failureSlot]}
         feedback={[
+          ...(choice
+            ? [
+                {
+                  id: retainedSlot,
+                  affectedSlots: [retainedSlot],
+                  content: (
+                    <UndoMarker
+                      title="Night garden"
+                      action={choice === 'mute' ? 'Muted' : 'Done'}
+                      nextHint={shortcut}
+                      onUndo={() => setChoice(undefined)}
+                    />
+                  ),
+                },
+              ]
+            : []),
           ...(marked
             ? [
                 {
@@ -420,17 +442,71 @@ export function LiveViewSpecimen({
               </>
             }
           />
+          {choice && <FeedbackSlot id={retainedSlot} />}
           {marked && <FeedbackSlot id={slot} />}
           <ListOption title="Winter planting" time="Dec 1" selected={false} />
           {failed && <FeedbackSlot id={failureSlot} />}
         </RowList>
       </FeedbackSurface>
       <Button onClick={showToast}>Show live-view toast</Button>
+      <Button
+        onClick={() =>
+          setNotices(['Done: Spring bulbs', 'Muted: Watering plans'])
+        }
+      >
+        Show stacked notices
+      </Button>
+      <ToastStack
+        notices={notices.map((message) => ({
+          id: message,
+          message,
+          onDismiss: () =>
+            setNotices((items) => items.filter((item) => item !== message)),
+        }))}
+      />
       <PreviewHeader
         actions={
           <>
-            <IconButton variant="ghost" icon={viewIcons.done} label="Done" />
-            <IconButton variant="ghost" icon={viewIcons.mute} label="Mute" />
+            <IconButton
+              variant="ghost"
+              icon={viewIcons.done}
+              label="Done"
+              pressed={choice === 'done'}
+              onPressedChange={() => toggle('done')}
+            />
+            <IconButton
+              variant="ghost"
+              icon={viewIcons.mute}
+              label="Mute"
+              pressed={choice === 'mute'}
+              onPressedChange={() => toggle('mute')}
+            />
+            <Menu
+              label="Choice actions"
+              trigger={
+                <IconButton
+                  variant="ghost"
+                  icon={viewIcons.more}
+                  label="Choice actions"
+                />
+              }
+              items={[
+                {
+                  kind: 'action',
+                  id: 'done',
+                  label: 'Done',
+                  checked: choice === 'done',
+                  onSelect: () => toggle('done'),
+                },
+                {
+                  kind: 'action',
+                  id: 'mute',
+                  label: 'Mute',
+                  checked: choice === 'mute',
+                  onSelect: () => toggle('mute'),
+                },
+              ]}
+            />
             <IconButton
               variant="ghost"
               icon={viewIcons.openInSource}

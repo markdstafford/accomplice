@@ -67,11 +67,11 @@ export function GroupedViewsSpecimen({ scheme }: { scheme: 'light' | 'dark' }) {
           playback={{ style: 'calm' }}
           actions={
             <TriageActions>
-              <Button variant="primary">
+              <Button variant="primary" aria-pressed={true}>
                 <Icon icon={viewIcons.done} />
                 Done <Keys hint={{ kind: 'key', keys: ['E'] }} />
               </Button>
-              <Button>
+              <Button aria-pressed={false}>
                 <Icon icon={viewIcons.mute} />
                 Mute <Keys hint={{ kind: 'key', keys: ['M'] }} />
               </Button>

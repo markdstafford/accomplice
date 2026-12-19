@@ -77,7 +77,7 @@ export {
   Tooltip,
 } from './components/overlays.tsx';
 export type { OverlayProps } from './components/overlays.tsx';
-export { Toast } from './components/toast.tsx';
+export { Toast, ToastStack } from './components/toast.tsx';
 
 export {
   CenterPane,

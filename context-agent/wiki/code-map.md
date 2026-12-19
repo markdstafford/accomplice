@@ -424,6 +424,16 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   authorization.
 - `packages/source-slack/src/read.ts` validates bounded Web API requests and responses.
   `map/` maps markup, records and visible references without fetching any linked target.
+  `message-content.ts` retains bounded optional content leaves without changing legacy
+  file-name validation. Its schema helpers expose decoded shapes to keep nested Zod
+  types out of the emitted history, reply and live envelope declarations.
+  `map/translate.ts` exports `translateSlackMessage` through
+  `map/index.ts`; `map/mrkdwn.ts` tokenizes Slack syntax before entity decoding.
+  The pure translator takes one parsed body and caller-bound lookups, chooses blocks,
+  text or standalone cards, and writes a Markdown draft plus evidence. Evidence paths
+  are relative to the parsed body; text ranges are UTF-16 offsets in the original field.
+  Only translation uses Markdown trust tokens. `mapMessage`, storage and delivery do
+  not use the translated body or its evidence in #145; #147 owns that handoff.
   `session.ts` and `pacing.ts` own user-binding checks, observation ordering and rate floors.
   `backfill.ts` owns window barriers, committed page checkpoints, exact-job reconciliation and
   separate coverage for history windows and discovered threads. `originals.ts` retrieves messages

@@ -14,7 +14,8 @@ import {
   mapPlace,
   membership,
 } from './index.js';
-import { slackReadRequest, validatePage } from '../read.js';
+import { slackMessage, slackReadRequest, validatePage } from '../read.js';
+import { richFixture } from '../../test/fixtures/translation.js';
 const ctx = {
   sourceId: 'source-1',
   sequence: 3,
@@ -28,6 +29,38 @@ const ctx = {
     grantedScopes: ['users:read.email'],
   },
 };
+
+test('new content fields do not alter legacy mapped markup or attachment names', () => {
+  const original = {
+    ts: '123.000001',
+    user: 'U1',
+    text: '<@U12> <https://example.test|original link>',
+    files: [{ name: 'keep.pdf' }, {}],
+  };
+  const enriched = slackMessage.parse({
+    ...original,
+    ...richFixture,
+    text: original.text,
+    files: [
+      {
+        name: 'keep.pdf',
+        id: 'F12',
+        title: 'Do not use',
+        permalink: 'https://example.test/file',
+      },
+      { title: 'Legacy does not substitute a title' },
+    ],
+  });
+  const legacy = mapMessage(ctx, 'C1', slackMessage.parse(original));
+  expect(legacy).toMatchObject({
+    kind: 'message',
+    message: {
+      markup: { text: original.text, mentions: [{ identifier: 'U12' }] },
+      attachmentNames: ['keep.pdf'],
+    },
+  });
+  expect(mapMessage(ctx, 'C1', enriched)).toEqual(legacy);
+});
 
 test('maps Slack tokens after tokenization and keeps visible references unresolved', () => {
   const text =

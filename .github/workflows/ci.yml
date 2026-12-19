@@ -133,11 +133,45 @@ jobs:
       - name: Common integration
         run: node tools/verify/ci.mjs run integration
 
+  # Selecting native checks on a hosted runner lets a change that needs none of
+  # them skip the macOS runner entirely instead of queueing for it.
+  native-plan:
+    name: Native selection
+    runs-on: ubuntu-latest
+    needs: comparison
+    if: github.event_name != 'push'
+    timeout-minutes: 10
+    outputs:
+      selected: ${{ steps.select.outputs.selected }}
+      rust: ${{ steps.select.outputs.rust }}
+      packaging: ${{ steps.select.outputs.packaging }}
+      tauri: ${{ steps.select.outputs.tauri }}
+    env:
+      VERIFY_HEAD: ${{ needs.comparison.outputs.head }}
+      VERIFY_MODE: ${{ needs.comparison.outputs.mode }}
+      VERIFY_NX_BASE: ${{ needs.comparison.outputs.base }}
+      VERIFY_PACKAGE_BASE: ${{ needs.comparison.outputs.package_base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .node-version
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+      - name: Select native preparation and caches
+        id: select
+        run: node tools/verify/ci.mjs native-plan
+
   # Preserve the required Common checks name and include every shard in it.
+  # Selected native checks are required too: Common checks waits for the macOS
+  # runner only when the change selects them.
   common:
     name: Common checks
     runs-on: ubuntu-latest
-    needs: [comparison, static, browser, integration]
+    needs: [comparison, static, browser, integration, native-plan, native]
     if: always()
     timeout-minutes: 2
     steps:
@@ -147,19 +181,29 @@ jobs:
           STATIC: ${{ needs.static.result }}
           BROWSER: ${{ needs.browser.result }}
           INTEGRATION: ${{ needs.integration.result }}
+          NATIVE_PLAN: ${{ needs.native-plan.result }}
+          NATIVE_SELECTED: ${{ needs.native-plan.outputs.selected }}
+          NATIVE: ${{ needs.native.result }}
         run: |
           [[ "$COMPARISON" == success && "$STATIC" == success ]] || exit 1
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
-            [[ "$BROWSER" == skipped && "$INTEGRATION" == skipped ]]
+            [[ "$BROWSER" == skipped && "$INTEGRATION" == skipped ]] || exit 1
+            [[ "$NATIVE_PLAN" == skipped && "$NATIVE" == skipped ]] || exit 1
+            exit 0
+          fi
+          [[ "$BROWSER" == success && "$INTEGRATION" == success ]] || exit 1
+          [[ "$NATIVE_PLAN" == success ]] || exit 1
+          if [[ "$NATIVE_SELECTED" == true ]]; then
+            [[ "$NATIVE" == success ]] || exit 1
           else
-            [[ "$BROWSER" == success && "$INTEGRATION" == success ]]
+            [[ "$NATIVE_SELECTED" == false && "$NATIVE" == skipped ]] || exit 1
           fi
 
   native:
     name: macOS native checks
     runs-on: ${{ vars.MACOS_RUNNER || 'macos-15' }}
-    needs: comparison
-    if: github.event_name != 'push'
+    needs: [comparison, native-plan]
+    if: github.event_name != 'push' && needs.native-plan.outputs.selected == 'true'
     # Hang guards: nightly and manual runs add the full service suite, and hosted
     # Mac speed varies widely. The DMG step retains its separate 25-minute cap.
     timeout-minutes: ${{ github.event_name != 'pull_request' && 90 || needs.comparison.outputs.packaging == 'true' && 45 || 25 }}
@@ -179,19 +223,15 @@ jobs:
           # Never upload the owner's store to this public repository's cache.
           cache: ${{ runner.environment == 'github-hosted' && 'pnpm' || '' }}
           cache-dependency-path: pnpm-lock.yaml
-      - name: Select native preparation and caches
-        id: select
-        run: node tools/verify/ci.mjs native-plan
-
       - uses: actions/cache@v4
-        if: (steps.select.outputs.rust == 'true' || steps.select.outputs.packaging == 'true') && runner.environment == 'github-hosted'
+        if: (needs.native-plan.outputs.rust == 'true' || needs.native-plan.outputs.packaging == 'true') && runner.environment == 'github-hosted'
         with:
           path: .verify/cargo/registry
           key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/mac/src-tauri/Cargo.lock') }}
 
       - name: Cache Cargo target
         uses: actions/cache@v4
-        if: (steps.select.outputs.rust == 'true' || steps.select.outputs.packaging == 'true') && runner.environment == 'github-hosted'
+        if: (needs.native-plan.outputs.rust == 'true' || needs.native-plan.outputs.packaging == 'true') && runner.environment == 'github-hosted'
         env:
           TARGET_KEY: cargo-target-macos15-${{ runner.arch }}-${{ hashFiles('apps/mac/src-tauri/Cargo.lock', 'apps/mac/src-tauri/rust-toolchain.toml', 'apps/mac/src-tauri/tauri.installed.conf.json') }}
         with:
@@ -204,13 +244,13 @@ jobs:
 
       - name: Cache the Tauri packaging CLI binary
         uses: actions/cache@v4
-        if: steps.select.outputs.packaging == 'true' && runner.environment == 'github-hosted'
+        if: needs.native-plan.outputs.packaging == 'true' && runner.environment == 'github-hosted'
         with:
           path: ${{ runner.temp }}/accomplice-tauri-cli/bin/cargo-tauri
-          key: cargo-tauri-macos15-${{ runner.arch }}-${{ steps.select.outputs.tauri }}
+          key: cargo-tauri-macos15-${{ runner.arch }}-${{ needs.native-plan.outputs.tauri }}
 
       - name: Prepare pinned packaging tools and audit the unsigned payload
-        if: steps.select.outputs.packaging == 'true'
+        if: needs.native-plan.outputs.packaging == 'true'
         run: node tools/verify/ci.mjs prepare packaging
 
       - name: Check packaged arm64 app and service with disposable signing

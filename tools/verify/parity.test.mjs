@@ -15,10 +15,8 @@ const orchestration = {
   static: new Map(),
   browser: new Map(),
   integration: new Map(),
-  native: new Map([
-    ['node tools/verify/ci.mjs native-plan', 'select'],
-    ['node tools/verify/ci.mjs prepare packaging', undefined],
-  ]),
+  'native-plan': new Map([['node tools/verify/ci.mjs native-plan', 'select']]),
+  native: new Map([['node tools/verify/ci.mjs prepare packaging', undefined]]),
 };
 const actions = {
   comparison: [
@@ -37,6 +35,11 @@ const actions = {
     'actions/setup-node@v4',
   ],
   integration: [
+    'actions/checkout@v4',
+    'pnpm/action-setup@v4',
+    'actions/setup-node@v4',
+  ],
+  'native-plan': [
     'actions/checkout@v4',
     'pnpm/action-setup@v4',
     'actions/setup-node@v4',
@@ -63,6 +66,7 @@ function checkWorkflow({ jobs }) {
     'comparison',
     'integration',
     'native',
+    'native-plan',
     'static',
   ]);
   assert.equal(jobs.common.name, 'Common checks');
@@ -71,6 +75,8 @@ function checkWorkflow({ jobs }) {
     'static',
     'browser',
     'integration',
+    'native-plan',
+    'native',
   ]);
   assert.equal(jobs.common.if, 'always()');
   assert.equal(jobs.common.steps.length, 1);
@@ -82,8 +88,17 @@ function checkWorkflow({ jobs }) {
     jobs.integration.env.VERIFY_INTEGRATION_SHARD,
     '${{ matrix.shard }}',
   );
-  for (const name of ['static', 'browser', 'integration', 'native']) {
-    assert.equal(jobs[name].needs, 'comparison');
+  for (const name of [
+    'static',
+    'browser',
+    'integration',
+    'native-plan',
+    'native',
+  ]) {
+    assert.deepEqual(
+      jobs[name].needs,
+      name === 'native' ? ['comparison', 'native-plan'] : 'comparison',
+    );
     assert.ok(jobs[name]['timeout-minutes']);
     for (const [key, value] of Object.entries({
       VERIFY_HEAD: 'head',
@@ -98,7 +113,16 @@ function checkWorkflow({ jobs }) {
   }
   assert.equal(jobs.browser.if, "github.event_name != 'push'");
   assert.equal(jobs.integration.if, "github.event_name != 'push'");
-  assert.equal(jobs.native.if, "github.event_name != 'push'");
+  assert.equal(jobs['native-plan'].if, "github.event_name != 'push'");
+  // The macOS runner is used only when the hosted selection needs it.
+  assert.equal(
+    jobs.native.if,
+    "github.event_name != 'push' && needs.native-plan.outputs.selected == 'true'",
+  );
+  assert.equal(
+    jobs['native-plan'].outputs.selected,
+    '${{ steps.select.outputs.selected }}',
+  );
   const seen = [];
   for (const job of Object.keys(orchestration)) {
     const definition = jobs[job];
@@ -263,18 +287,175 @@ test('the workflow check rejects missing, extra, duplicate, misplaced and inline
 
 test('the required check cannot pass with a failed, cancelled, or accidentally skipped job', () => {
   const [gate] = workflow().jobs.common.steps;
-  for (const [event, comparison, staticResult, browser, integration, pass] of [
-    ['pull_request', 'success', 'success', 'success', 'success', true],
-    ['pull_request', 'success', 'failure', 'success', 'success', false],
-    ['pull_request', 'success', 'success', 'failure', 'success', false],
-    ['pull_request', 'success', 'success', 'cancelled', 'success', false],
-    ['pull_request', 'success', 'success', 'skipped', 'success', false],
-    ['pull_request', 'success', 'success', 'success', 'failure', false],
-    ['pull_request', 'success', 'success', 'success', 'cancelled', false],
-    ['pull_request', 'success', 'success', 'success', 'skipped', false],
-    ['push', 'success', 'success', 'skipped', 'skipped', true],
-    ['push', 'success', 'failure', 'skipped', 'skipped', false],
-    ['push', 'failure', 'skipped', 'skipped', 'skipped', false],
+  // Each case: event, comparison, static, browser, integration, native plan,
+  // native selected, native, expected pass.
+  const ok = ['pull_request', 'success', 'success', 'success', 'success'];
+  for (const [
+    event,
+    comparison,
+    staticResult,
+    browser,
+    integration,
+    plan,
+    selected,
+    native,
+    pass,
+  ] of [
+    [...ok, 'success', 'true', 'success', true],
+    [...ok, 'success', 'false', 'skipped', true],
+    [
+      'pull_request',
+      'success',
+      'failure',
+      'success',
+      'success',
+      'success',
+      'false',
+      'skipped',
+      false,
+    ],
+    [
+      'pull_request',
+      'success',
+      'success',
+      'failure',
+      'success',
+      'success',
+      'false',
+      'skipped',
+      false,
+    ],
+    [
+      'pull_request',
+      'success',
+      'success',
+      'cancelled',
+      'success',
+      'success',
+      'false',
+      'skipped',
+      false,
+    ],
+    [
+      'pull_request',
+      'success',
+      'success',
+      'skipped',
+      'success',
+      'success',
+      'false',
+      'skipped',
+      false,
+    ],
+    [
+      'pull_request',
+      'success',
+      'success',
+      'success',
+      'failure',
+      'success',
+      'false',
+      'skipped',
+      false,
+    ],
+    [
+      'pull_request',
+      'success',
+      'success',
+      'success',
+      'cancelled',
+      'success',
+      'false',
+      'skipped',
+      false,
+    ],
+    [
+      'pull_request',
+      'success',
+      'success',
+      'success',
+      'skipped',
+      'success',
+      'false',
+      'skipped',
+      false,
+    ],
+    // A selected native job must pass; never queued, failed or skipped.
+    [...ok, 'success', 'true', 'failure', false],
+    [...ok, 'success', 'true', 'cancelled', false],
+    [...ok, 'success', 'true', 'skipped', false],
+    // The selection itself must succeed and say something definite.
+    [...ok, 'failure', '', 'skipped', false],
+    [...ok, 'cancelled', '', 'skipped', false],
+    [...ok, 'success', '', 'skipped', false],
+    // A native job that ran despite no selection is a gating mistake.
+    [...ok, 'success', 'false', 'success', false],
+    [
+      'schedule',
+      'success',
+      'success',
+      'success',
+      'success',
+      'success',
+      'true',
+      'success',
+      true,
+    ],
+    [
+      'schedule',
+      'success',
+      'success',
+      'success',
+      'success',
+      'success',
+      'true',
+      'failure',
+      false,
+    ],
+    [
+      'push',
+      'success',
+      'success',
+      'skipped',
+      'skipped',
+      'skipped',
+      '',
+      'skipped',
+      true,
+    ],
+    [
+      'push',
+      'success',
+      'failure',
+      'skipped',
+      'skipped',
+      'skipped',
+      '',
+      'skipped',
+      false,
+    ],
+    [
+      'push',
+      'failure',
+      'skipped',
+      'skipped',
+      'skipped',
+      'skipped',
+      '',
+      'skipped',
+      false,
+    ],
+    [
+      'push',
+      'success',
+      'success',
+      'skipped',
+      'skipped',
+      'success',
+      'true',
+      'success',
+      false,
+    ],
   ]) {
     const run = spawnSync('/bin/bash', ['-c', gate.run], {
       env: {
@@ -283,6 +464,9 @@ test('the required check cannot pass with a failed, cancelled, or accidentally s
         STATIC: staticResult,
         BROWSER: browser,
         INTEGRATION: integration,
+        NATIVE_PLAN: plan,
+        NATIVE_SELECTED: selected,
+        NATIVE: native,
       },
     });
     assert.equal(run.status === 0, pass);

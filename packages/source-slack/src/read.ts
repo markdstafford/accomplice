@@ -2,6 +2,7 @@ import { compareTime, exactTime } from '@accomplice/sources';
 import { z } from 'zod';
 import type { AccessIssue } from '@accomplice/contract';
 import { requiredUserScopes } from './manifest.js';
+import { slackContentFields, slackFileContent } from './message-content.js';
 
 export const slackId = z.string().regex(/^[A-Z][A-Z0-9]{0,63}$/);
 export const domain = z
@@ -83,6 +84,7 @@ export const slackPlace = z
     is_mpim: z.boolean().optional(),
     is_member: z.boolean().optional(),
     is_archived: z.boolean().optional(),
+    is_ext_shared: z.boolean().optional().catch(undefined),
   })
   .refine(
     (p) =>
@@ -136,6 +138,7 @@ export const slackBot = z.object({
   team_id: slackId.optional(),
 });
 const fields = z.object({
+  ...slackContentFields,
   type: z.literal('message').optional(),
   channel: slackId.optional(),
   ts: exactTime,
@@ -162,7 +165,7 @@ const fields = z.object({
     .max(2000)
     .optional(),
   files: z
-    .array(z.object({ name: title.optional() }))
+    .array(z.object({ name: title.optional(), ...slackFileContent }))
     .max(2000)
     .optional(),
   // Only explicit native identifiers on the relay are interpreted; no generic profile or attachment data.
@@ -181,6 +184,7 @@ const fields = z.object({
     .optional()
     .catch(undefined),
 });
+export type SlackMessageBody = z.output<typeof fields>;
 export const slackMessage = fields
   .extend({
     deleted_ts: exactTime.optional(),

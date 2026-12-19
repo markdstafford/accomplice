@@ -16,6 +16,7 @@
   "dependencies": {
     "@accomplice/contract": "workspace:*",
     "@accomplice/jobs": "workspace:*",
+    "@accomplice/markdown": "workspace:*",
     "@accomplice/sources": "workspace:*",
     "@accomplice/store": "workspace:*",
     "drizzle-orm": "0.45.2",

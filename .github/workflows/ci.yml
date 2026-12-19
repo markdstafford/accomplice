@@ -185,6 +185,7 @@ jobs:
           NATIVE_SELECTED: ${{ needs.native-plan.outputs.selected }}
           NATIVE: ${{ needs.native.result }}
         run: |
+          echo "comparison=$COMPARISON static=$STATIC browser=$BROWSER integration=$INTEGRATION native-plan=$NATIVE_PLAN selected=$NATIVE_SELECTED native=$NATIVE"
           [[ "$COMPARISON" == success && "$STATIC" == success ]] || exit 1
           if [[ "$GITHUB_EVENT_NAME" == push ]]; then
             [[ "$BROWSER" == skipped && "$INTEGRATION" == skipped ]] || exit 1

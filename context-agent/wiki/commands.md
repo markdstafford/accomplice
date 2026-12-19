@@ -766,3 +766,5 @@ The deadline fixture uses the reconciliation-only clock advance to expire just t
 while leaving Jobs ownership intact; use the regular advance to drive due Jobs timers.
 The daily fixture drains the real restart gap before exposing its older edit and replies,
 so it verifies recovery by the daily selection rather than by gap recovery.
+
+<!-- THROWAWAY (#181 proof): a docs-only change; this PR is closed unmerged. -->

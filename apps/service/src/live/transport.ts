@@ -61,7 +61,7 @@ function sendHeaders(
   contentType: string,
   status = 200,
 ): void {
-  reply.hijack();
+  if (!reply.sent) reply.hijack();
   reply.raw.writeHead(status, {
     'Cache-Control': 'no-store',
     'Content-Type': contentType,
@@ -685,9 +685,12 @@ export class LiveTransport {
       raw.destroy();
     };
 
-    const admit = async (initial: boolean) => {
+    // `expired`: the opening stream has waited a whole heartbeat interval.
+    const admit = async (expired = false) => {
       const admission = await this.permit.run(() => {
         if (closed || !checkAdmission(reply)) return;
+        // Until headers go out, every batch keeps first-batch semantics.
+        const initial = !raw.headersSent;
         if (raw.writableNeedDrain) {
           disconnect();
           return { issue: 'stream_backpressure' };
@@ -710,6 +713,18 @@ export class LiveTransport {
             check,
           );
         });
+        if (batch.waiting) {
+          if (!expired) {
+            // Fastify otherwise ends the response when the route returns.
+            // Reserve it now, but defer SSE headers until the first batch.
+            if (initial && !reply.sent) reply.hijack();
+            return { waiting: true as const };
+          }
+          batch = {
+            ...rejection(observedHead, 'not-replayable'),
+            views: 'reconcile-wait-expired',
+          };
+        }
         if (!batch.data) return;
         if (!batch.reason) {
           try {
@@ -722,18 +737,29 @@ export class LiveTransport {
         if (batch.reason) {
           raw.end(batch.data);
           detach();
-          return { issue: batch.reason, workMs: this.workNow() - start };
+          return {
+            issue: batch.reason,
+            workMs: this.workNow() - start,
+            views: batch.views,
+          };
         } else {
           raw.write(batch.data);
           checkpoint = { databaseId, position: batch.head };
           return { workMs: this.workNow() - start, frames: batch.frames };
         }
       });
-      if (admission?.issue)
+      if (admission && 'waiting' in admission)
+        this.log.debug(
+          { code: 'stream_waiting_for_views', views: 'reconciling' },
+          'stream publication',
+        );
+      else if (admission?.issue)
         this.log.warn(
           {
             code: admission.issue,
             ...(admission.workMs !== undefined && { workMs: admission.workMs }),
+            ...('views' in admission &&
+              admission.views && { views: admission.views }),
           },
           'stream batch rejected',
         );
@@ -759,9 +785,16 @@ export class LiveTransport {
           const observed = heartbeat
             ? this.reader.readCommitted(readLogHead)
             : undefined;
-          if (dirty || (observed && observed.head !== checkpoint?.position))
-            await admit(false);
-          if (observed && !closed) {
+          if (
+            dirty ||
+            (observed &&
+              (!raw.headersSent || observed.head !== checkpoint?.position))
+          )
+            // The first heartbeat tick ends an opening stream's wait, so the
+            // bound is one interval on the timer's own clock.
+            await admit(!!observed && !raw.headersSent);
+          // An opening stream that is still waiting for views sends nothing.
+          if (observed && !closed && raw.headersSent) {
             if (raw.writableNeedDrain) {
               this.log.warn({ code: 'stream_backpressure' }, 'stream closed');
               disconnect();
@@ -795,7 +828,7 @@ export class LiveTransport {
     this.#streams.add(disconnect);
     this.#listeners.add(wake);
     try {
-      await admit(true);
+      await admit();
     } catch (error) {
       if (raw.headersSent) {
         disconnect();

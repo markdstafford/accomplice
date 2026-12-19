@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { sql } from 'drizzle-orm';
 
-import type { FastifyReply } from 'fastify';
+import Fastify, { type FastifyReply } from 'fastify';
 import { streamEvent } from '@accomplice/contract';
 import { groupingDateChanged, type ViewHandoff } from '@accomplice/views';
 import {
@@ -141,6 +141,128 @@ test('a raw subscription checks current denials and heartbeats recover missed wa
     count: 1,
     items: [{ fields: { title: 'fixture' } }],
   });
+});
+
+function reconcilingTransport(built = true) {
+  let ready = false;
+  transport = new LiveTransport(
+    reader,
+    new PublicationPermit(),
+    new LiveProviders([
+      { ...scratchProvider, ready: () => ready, reconciling: () => built },
+    ]),
+    2,
+    log,
+    undefined,
+    () => 0,
+  );
+  return {
+    settle() {
+      ready = true;
+      transport.wake();
+    },
+  };
+}
+
+test('Fastify keeps the opening response pending until reconciliation', async () => {
+  vi.useRealTimers();
+  const f = reconcilingTransport();
+  const app = Fastify();
+  const returned = Promise.withResolvers<void>();
+  app.get('/stream', async (_request, reply) => {
+    await transport.stream(views, undefined, reply);
+    returned.resolve();
+  });
+  try {
+    const response = app.inject({ url: '/stream', payloadAsStream: true });
+    await returned.promise;
+    // Let Fastify process the handler's return before the next commit.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    f.settle();
+    const result = await response;
+    try {
+      expect(result.headers['content-type']).toBe('text/event-stream');
+    } finally {
+      result.raw.res.destroy();
+    }
+  } finally {
+    transport.closeStreams();
+    await app.close();
+  }
+});
+
+test('an opening stream waits for views to reconcile instead of forcing a resnapshot', async () => {
+  writer.transaction((tx) =>
+    mutateScratch(tx, {
+      route: 'hideScratchItem',
+      params: { id: 'one' },
+      body: undefined,
+    }),
+  );
+  const f = reconcilingTransport();
+  const socket = new SocketResponse();
+  await transport.stream(views, undefined, socket.reply());
+  // A commit burst lands while the views are still reconciling.
+  writer.transaction((tx) =>
+    mutateScratch(tx, {
+      route: 'createScratchItem',
+      params: undefined,
+      body: { id: 'two', title: 'later', rank: 1 },
+    }),
+  );
+  transport.wake();
+  await vi.advanceTimersByTimeAsync(14_000);
+  expect(socket.headersSent).toBe(false);
+  expect(socket.bytes).toEqual([]);
+  f.settle();
+  await vi.advanceTimersByTimeAsync(0);
+  // The first batch keeps its opening semantics, including current denials.
+  expect(socket.headersSent).toBe(true);
+  expect(socket.events().map(({ type }) => type)).toEqual([
+    'withdrawn',
+    'caught-up',
+  ]);
+});
+
+test('an opening stream refuses at once while a view is rebuilding', async () => {
+  reconcilingTransport(false);
+  log.warn.mockClear();
+  const socket = new SocketResponse();
+  await transport.stream(views, undefined, socket.reply());
+  expect(socket.events()).toEqual([
+    expect.objectContaining({
+      type: 'snapshot-required',
+      reason: 'not-replayable',
+    }),
+  ]);
+  expect(log.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ code: 'not-replayable', views: 'rebuilding' }),
+    expect.any(String),
+  );
+});
+
+test('an opening stream still waiting at the heartbeat falls back to a resnapshot', async () => {
+  reconcilingTransport();
+  log.warn.mockClear();
+  const socket = new SocketResponse();
+  await transport.stream(views, undefined, socket.reply());
+  await vi.advanceTimersByTimeAsync(14_999);
+  expect(socket.bytes).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(socket.events()).toEqual([
+    expect.objectContaining({
+      type: 'snapshot-required',
+      reason: 'not-replayable',
+    }),
+  ]);
+  expect(socket.writableEnded).toBe(true);
+  expect(log.warn).toHaveBeenCalledWith(
+    expect.objectContaining({
+      code: 'not-replayable',
+      views: 'reconcile-wait-expired',
+    }),
+    expect.any(String),
+  );
 });
 
 test('backpressure closes the socket without admitting subsequent content', async () => {

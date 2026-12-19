@@ -721,6 +721,25 @@ test('Browse waits for deferred reconciliation and returns only a fresh grouped 
     await resumed.close();
   }
   const current = follow(f.service, fresh.marker);
+  // A directory change reaches a live reader either as a view-directory
+  // frame or, when that batch cannot be admitted within its work budget, as
+  // the SDK's replacement snapshot. Both are the authorized update.
+  const delivered = (pinned: boolean, from: number, replaced?: ViewSnapshot) =>
+    current.frames
+      .slice(from)
+      .some(
+        (event) =>
+          event.type === 'view-directory' &&
+          event.directory.views.some(
+            ({ definition }) =>
+              definition.id === smallView && !!definition.pinned === pinned,
+          ),
+      ) ||
+    (current.replacement !== replaced &&
+      !!current.replacement?.directory?.views.some(
+        ({ definition }) =>
+          definition.id === smallView && !!definition.pinned === pinned,
+      ));
   try {
     await current.caughtUp();
     expect(current.frames.map(({ type }) => type)).toEqual(['caught-up']);
@@ -729,16 +748,27 @@ test('Browse waits for deferred reconciliation and returns only a fresh grouped 
       body: { pinned: true },
     });
     await waitFor(
-      () =>
-        current.frames.some(
-          (event) =>
-            event.type === 'view-directory' &&
-            event.directory.views.some(
-              ({ definition }) =>
-                definition.id === smallView && definition.pinned,
-            ),
-        ) || undefined,
+      () => delivered(true, 0) || undefined,
       settle('authorized update after the fresh marker'),
+    );
+    // Force the slow-runner schedule: the next stream batch overruns its
+    // budget. The reader must still receive the change, by resnapshot.
+    const from = current.frames.length;
+    const replaced = current.replacement;
+    await f.service.command({ kind: 'overrun-next-stream' });
+    await clientFor(f.service).patchView({
+      params: { viewId: smallView },
+      body: { pinned: false },
+    });
+    await waitFor(
+      () => delivered(false, from, replaced) || undefined,
+      settle('authorized update after a budget overrun'),
+    );
+    expect(current.frames.slice(from)).toContainEqual(
+      expect.objectContaining({
+        type: 'snapshot-required',
+        reason: 'not-replayable',
+      }),
     );
   } finally {
     await current.close();

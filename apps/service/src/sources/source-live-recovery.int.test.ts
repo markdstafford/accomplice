@@ -638,8 +638,12 @@ test(
     const finished = stream.completion.catch((error: unknown) => {
       streamError = error;
     });
+    const isLive = () => {
+      if (streamError !== undefined) throw streamError;
+      return states.at(-1) === 'live';
+    };
     try {
-      await until('All live before append', () => states.at(-1) === 'live');
+      await until('All live before append', isLive);
       const post = {
         type: 'message',
         channel: 'C0',
@@ -834,9 +838,22 @@ test(
       } finally {
         reader.close();
       }
-      expect(await preview()).toMatchObject({
-        status: 200,
-        body: { messages: [expect.objectContaining({ text: privateText })] },
+      // Deferred work for the reply (properties, embeddings) can commit after
+      // that read and briefly unsettle the views again. The preview then
+      // answers a temporary 503, which readers retry; so does this check.
+      await until('the private preview after the reply settles', async () => {
+        const response = await preview();
+        if (response.status === 503) {
+          expect(response.body).toMatchObject({
+            error: { code: 'storage_unavailable' },
+          });
+          return false;
+        }
+        expect(response).toMatchObject({
+          status: 200,
+          body: { messages: [expect.objectContaining({ text: privateText })] },
+        });
+        return true;
       });
 
       // The positive read also returned the stale root. It cannot replace
@@ -884,7 +901,7 @@ test(
       await liveAgain(c);
       await until(
         'All to replace its view without the private material',
-        () => states.at(-1) === 'live' && replacements.length > 0,
+        () => isLive() && replacements.length > 0,
       );
       expect(
         replacements.flatMap(({ items }) =>

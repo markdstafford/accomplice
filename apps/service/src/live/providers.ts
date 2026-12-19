@@ -64,6 +64,8 @@ export interface VisibilityProjection {
 export interface LiveProvider {
   kind: string;
   ready?(db: ReadDatabase): boolean;
+  /** Not ready only because built views are still applying newer input. */
+  reconciling?(db: ReadDatabase): boolean;
   directory?(db: ReadDatabase, check: CheckBudget): ViewDirectory;
   prepareRest?: PrepareViewRead;
   restHandoff?(db: ReadDatabase): ViewHandoff | undefined;
@@ -132,6 +134,16 @@ export class LiveProviders {
     return [...views].every(
       (view) => this.#views.get(view)?.ready?.(db) ?? true,
     );
+  }
+  /** Every unready view is only briefly behind, not rebuilding. */
+  isReconciling(db: ReadDatabase, views: ReadonlySet<string>) {
+    return [...views].every((view) => {
+      const provider = this.#views.get(view);
+      return (
+        (provider?.ready?.(db) ?? true) ||
+        (provider?.reconciling?.(db) ?? false)
+      );
+    });
   }
   read(db: ReadDatabase, check: CheckBudget) {
     const cache = new Map<LiveProvider, ReturnType<LiveProvider['read']>>();

@@ -43,6 +43,23 @@
   inspect warnings (including CPU work), changes since the snapshot, first frame and
   state sequence before attributing a replacement to a Slack event. The first
   append waits for live, so an earlier rejection belongs to initial replay.
+- An opening stream that finds built-in views built but behind their input waits
+  for the next committed wake instead of rejecting, until the first heartbeat tick
+  ([decision](../decisions/stream-opening-waits-for-views.md)). A rebuilding view
+  (`ready = false`) is still refused at once. `stream_waiting_for_views` is logged at
+  debug; a refusal's warning carries `views: rebuilding` or `reconcile-wait-expired`. Before #180, a `not-replayable` first frame with low `workMs`
+  and only replayable rows after the marker meant this window (deferred property or
+  embedding commits landing after the snapshot).
+- While waiting, `reply.sent` is true because Fastify has relinquished the reply.
+  Use `reply.raw.headersSent` for first-batch semantics. An empty 200 without
+  SSE headers terminates SDK recovery. With no frames and no warnings, check
+  stream completion even if the last state is connecting or reconciling.
+- A directory change normally reaches an open stream as a `view-directory` frame.
+  If that batch overruns the 25 ms CPU budget, the reader gets it in the SDK's
+  replacement snapshot instead. Tests must accept either delivery. The
+  prefix-rebuild fixture can force the second with the one-shot
+  `overrun-next-stream` command (an injected `liveWorkNow`). On the Mac that batch
+  costs about 8 ms for the 1,500-row fixture, close to the limit on CI runners.
 - The loopback integration tests freeze only the transport work clock through the
   emitted test launcher, including the 16-stream test. They still use real sockets
   and a real publication permit, and log the longest writer wait (target 250 ms).

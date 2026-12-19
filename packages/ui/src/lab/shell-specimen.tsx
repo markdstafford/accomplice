@@ -9,6 +9,7 @@ import {
   PreviewHeader,
   PreviewMessage,
   PreviewProperties,
+  restoreFocusWithoutTooltip,
   ViewChips,
   ViewSettingsPanel,
   ViewSettingLink,
@@ -40,14 +41,20 @@ import {
   Splitter,
   StatePane,
   SelectValue,
+  Select,
   Tag,
+  TextField,
   ToastStack,
   UndoMarker,
+  useShellWidth,
   ViewsColumn,
   ViewsRegion,
 } from '../index.ts';
 
 const titles = ['Night garden', 'Paper lanterns'];
+const crowdedTitle =
+  'Review the rollout checklist before the next deployment window';
+const crowdedSummary = 'Waiting for the release owner to sign off.';
 type Mode =
   'in-place' | 'overlay' | 'peek' | 'stacked' | 'empty' | 'error' | 'loading';
 
@@ -60,19 +67,27 @@ export function ShellSpecimen({
   scheme: 'light' | 'dark';
   reference?: boolean;
 }) {
+  const windowWidth = useShellWidth();
+  const width = reference ? Math.min(windowWidth, 1280) : windowWidth;
   const label = (name: string) =>
     `${name}, ${scheme} ${reference ? 'reference' : mode}`;
   const initialColumn = reference ? shellGeometry.column.initial : 210;
-  const [open, setOpen] = useState(
-    mode === 'in-place' || mode === 'overlay' || mode === 'peek',
-  );
+  const [explicitWide, setWideOpen] = useState<boolean>();
+  const [explicitOverlay, setOverlayOpen] = useState(false);
   const [previewShown, setPreviewShown] = useState(true);
   const [selection, select] = useState(mode === 'in-place' ? 0 : -1);
   const [columnWidth, setColumnWidth] = useState<number>(initialColumn);
-  const layout = mode === 'in-place' || mode === 'peek' ? mode : 'overlay';
+  const folded = reference && width <= shellGeometry.overlayAt;
+  const layout =
+    !folded && (mode === 'in-place' || mode === 'peek') ? mode : 'overlay';
+  const open = folded
+    ? explicitOverlay
+    : (explicitWide ??
+      (mode === 'in-place' || mode === 'overlay' || mode === 'peek'));
+  const setOpen = folded ? setOverlayOpen : setWideOpen;
   const inPlace = open && layout === 'in-place';
   const previewUsable =
-    1280 -
+    width -
     (inPlace ? columnWidth : 0) -
     shellGeometry.paneGap -
     shellGeometry.previewMargin;
@@ -81,13 +96,36 @@ export function ShellSpecimen({
     : 138;
   const [previewWidth, setPreviewWidth] = useState<number>();
   const previewMin = reference ? shellGeometry.paneMin : 96;
-  const previewMax = reference ? previewUsable - previewMin : 164;
-  const effectivePreview = Math.min(previewWidth ?? defaultPreview, previewMax);
+  const previewMax = reference
+    ? Math.max(previewMin, previewUsable - previewMin)
+    : 164;
+  const effectivePreview = Math.min(
+    Math.max(previewMin, previewWidth ?? defaultPreview),
+    previewMax,
+  );
   const [attempts, setAttempts] = useState(0);
   const list = useRef<HTMLDivElement>(null);
+  const [listPane, setListPane] = useState<HTMLDivElement | null>(null);
+  const [settings, setSettings] = useState(false);
+  const [properties, setProperties] = useState(false);
+  const [draft, setDraft] = useState('');
+  const afterMenu = useRef(false);
+  const more = useRef<HTMLButtonElement>(null);
+  const moreTrigger = (
+    <IconButton
+      ref={more}
+      label="Sample more"
+      icon={viewIcons.more}
+      variant="ghost"
+    />
+  );
+  const sampleTitles = reference
+    ? [titles[0]!, crowdedTitle, titles[1]!]
+    : titles;
   const navId = useId();
   const previewId = useId();
-  const stacked = mode === 'stacked';
+  const stacked =
+    mode === 'stacked' || (reference && width <= shellGeometry.stackAt);
   const live = mode !== 'empty' && mode !== 'error' && mode !== 'loading';
   const loading = mode === 'loading';
   function focusList() {
@@ -99,7 +137,7 @@ export function ShellSpecimen({
       className="ui-lab-shell-specimen"
       data-specimen={reference ? 'shell-reference' : undefined}
     >
-      <ShellFrame columnWidth={columnWidth} inPlace={inPlace}>
+      <ShellFrame columnWidth={columnWidth} inPlace={inPlace} width={width}>
         <ShellToolbar
           controls={
             <>
@@ -121,7 +159,7 @@ export function ShellSpecimen({
           title={
             <>
               <h3>Garden view</h3>
-              {live && !stacked && <ShellCount total={titles.length} />}
+              {live && !stacked && <ShellCount total={sampleTitles.length} />}
             </>
           }
           search={
@@ -162,41 +200,105 @@ export function ShellSpecimen({
                 variant="ghost"
                 disabled
               />
-              <Menu
-                label="Sample more"
-                trigger={
-                  <IconButton
-                    label="Sample more"
-                    icon={viewIcons.more}
-                    variant="ghost"
-                  />
-                }
-                items={[
-                  {
-                    kind: 'action',
-                    id: 'preview',
-                    label: previewShown ? 'Hide preview' : 'Show preview',
-                    icon: shellIcons.preview,
-                    onSelect: () => setPreviewShown(!previewShown),
-                  },
-                  {
-                    kind: 'action',
-                    id: 'view',
-                    label: 'View settings',
-                    icon: shellIcons.viewSettings,
-                    disabled: true,
-                    onSelect: () => undefined,
-                  },
-                  {
-                    kind: 'action',
-                    id: 'settings',
-                    label: 'App settings',
-                    icon: shellIcons.appSettings,
-                    disabled: true,
-                    onSelect: () => undefined,
-                  },
-                ]}
-              />
+              {settings ? (
+                <Popover
+                  width="view-settings"
+                  title={properties ? 'Properties' : 'View settings'}
+                  trigger={moreTrigger}
+                  boundary={previewShown ? listPane : null}
+                  open
+                  onOpenChange={(next) => {
+                    setSettings(next);
+                    if (!next) {
+                      setProperties(false);
+                      setDraft('');
+                    }
+                  }}
+                  onCloseAutoFocus={(event) => {
+                    if (
+                      document.activeElement === document.body &&
+                      more.current
+                    ) {
+                      event.preventDefault();
+                      restoreFocusWithoutTooltip(more.current);
+                    }
+                  }}
+                >
+                  <ViewSettingsPanel>
+                    {properties ? (
+                      <>
+                        <Button
+                          variant="ghost"
+                          onClick={() => setProperties(false)}
+                        >
+                          Back
+                        </Button>
+                        <TextField
+                          label="Search properties"
+                          value={draft}
+                          onChange={(event) =>
+                            setDraft(event.currentTarget.value)
+                          }
+                        />
+                        <Select
+                          label="Sample property"
+                          options={[
+                            { label: 'Title', value: 'title' },
+                            { label: 'State', value: 'state' },
+                          ]}
+                          defaultValue="title"
+                        />
+                      </>
+                    ) : (
+                      <ViewSettingLink
+                        kind="properties"
+                        label="Properties"
+                        onClick={() => setProperties(true)}
+                      >
+                        Title, State
+                      </ViewSettingLink>
+                    )}
+                  </ViewSettingsPanel>
+                </Popover>
+              ) : (
+                <Menu
+                  label="Sample more"
+                  trigger={moreTrigger}
+                  onCloseAutoFocus={(event) => {
+                    if (!afterMenu.current) return;
+                    afterMenu.current = false;
+                    event.preventDefault();
+                    setSettings(true);
+                  }}
+                  items={[
+                    {
+                      kind: 'action',
+                      id: 'preview',
+                      label: previewShown ? 'Hide preview' : 'Show preview',
+                      icon: shellIcons.preview,
+                      onSelect: () => setPreviewShown(!previewShown),
+                    },
+                    {
+                      kind: 'action',
+                      id: 'view',
+                      label: 'View settings',
+                      icon: shellIcons.viewSettings,
+                      disabled: !reference,
+                      onSelect: () => {
+                        afterMenu.current = true;
+                      },
+                    },
+                    {
+                      kind: 'action',
+                      id: 'settings',
+                      label: 'App settings',
+                      icon: shellIcons.appSettings,
+                      disabled: true,
+                      onSelect: () => undefined,
+                    },
+                  ]}
+                />
+              )}
             </>
           }
         />
@@ -244,6 +346,7 @@ export function ShellSpecimen({
               stacked={stacked}
               previewHidden={!previewShown}
               previewWidth={effectivePreview}
+              listRef={reference ? setListPane : null}
               handle={
                 live && !stacked ? (
                   <Splitter
@@ -277,15 +380,42 @@ export function ShellSpecimen({
                     onKeyDown={(event) => {
                       if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown')
                         return;
-                      select(event.key === 'ArrowUp' ? 0 : 1);
+                      select(
+                        Math.max(
+                          0,
+                          Math.min(
+                            sampleTitles.length - 1,
+                            selection + (event.key === 'ArrowUp' ? -1 : 1),
+                          ),
+                        ),
+                      );
                       event.preventDefault();
                     }}
                   >
-                    {titles.map((title, index) => (
+                    {sampleTitles.map((title, index) => (
                       <ListOption
                         id={`${previewId}-${index}`}
                         key={title}
                         title={title}
+                        state={
+                          index === 0
+                            ? 'Picking lighting for the garden'
+                            : reference && index === 1
+                              ? crowdedSummary
+                              : undefined
+                        }
+                        time={reference && index === 1 ? 'Dec 2' : undefined}
+                        unread={reference && index === 1}
+                        properties={
+                          reference &&
+                          index === 1 && (
+                            <>
+                              <Tag>Release engineering</Tag>
+                              <Tag>Quarterly planning</Tag>
+                              <Tag>Sign-off requested</Tag>
+                            </>
+                          )
+                        }
                         selected={index === selection}
                         onClick={() => {
                           select(index);
@@ -306,7 +436,12 @@ export function ShellSpecimen({
                   ) : selection < 0 ? (
                     <p>Select a sample to preview</p>
                   ) : (
-                    <h4>{titles[selection]}</h4>
+                    <>
+                      {reference && (
+                        <SamplePreviewHeader title={sampleTitles[selection]!} />
+                      )}
+                      <h4>{sampleTitles[selection]}</h4>
+                    </>
                   )}
                 </PreviewPane>
               }
@@ -337,7 +472,57 @@ export function ShellSpecimen({
           )}
         </ShellContent>
       </ShellFrame>
+      {reference && (
+        <Button onClick={() => setPreviewShown((shown) => !shown)}>
+          Toggle sample preview pane
+        </Button>
+      )}
     </div>
+  );
+}
+
+function SamplePreviewHeader({ title }: { title: string }) {
+  const [choice, setChoice] = useState<string>();
+  const items = (['done', 'mute', 'openInSource'] as const).map(
+    (id, index) => ({
+      kind: 'action' as const,
+      id,
+      label: ['Done', 'Mute', 'Open in source'][index]!,
+      icon: viewIcons[id],
+      hint: { kind: 'key', keys: [['E', 'M', 'V'][index]!] } as const,
+      ...(id !== 'openInSource' && { checked: choice === id }),
+      disabled: id === 'openInSource',
+      onSelect: () => setChoice(choice === id ? undefined : id),
+    }),
+  );
+  return (
+    <PreviewHeader
+      overflow={{
+        focusOwner: title,
+        items: [
+          ...items,
+          {
+            kind: 'action',
+            id: 'undo',
+            label: 'Undo',
+            disabled: !choice,
+            onSelect: () => setChoice(undefined),
+          },
+        ],
+      }}
+      actions={items.map(({ id, checked, onSelect, ...props }) => (
+        <IconButton
+          key={id}
+          variant="ghost"
+          {...props}
+          {...(checked === undefined
+            ? { onClick: onSelect }
+            : { pressed: checked, onPressedChange: onSelect })}
+        />
+      ))}
+    >
+      #garden-planning
+    </PreviewHeader>
   );
 }
 

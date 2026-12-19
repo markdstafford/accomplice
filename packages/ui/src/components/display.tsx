@@ -101,7 +101,11 @@ function RowBody({ title, state, time, properties, unread }: RowPresentation) {
       </span>
       <span className="ac-ui-row-text">
         <strong>{title}</strong>
-        {state !== undefined && <span>{state}</span>}
+        {state !== undefined && (
+          <span className="ac-ui-row-summary-slot">
+            <span>{state}</span>
+          </span>
+        )}
       </span>
       {properties && <span className="ac-ui-row-properties">{properties}</span>}
       {time !== undefined && <time>{time}</time>}

@@ -130,7 +130,7 @@ function Actions() {
               <Specimen
                 key={`${variant}-${state}`}
                 id={`button-${variant}-${state}`}
-                label={`${variant} · ${labelForAction[state]}`}
+                label={`${variant} · ${variant === 'primary' && state === 'disabled' ? 'Disabled · neutral' : labelForAction[state]}`}
               >
                 <Button {...props}>Run sample</Button>
               </Specimen>
@@ -151,7 +151,7 @@ function Actions() {
               <Specimen
                 key={`${variant}-${state}`}
                 id={`icon-${variant}-${state}`}
-                label={`${variant} icon · ${labelForAction[state]}`}
+                label={`${variant} icon · ${variant === 'primary' && state === 'disabled' ? 'Disabled · neutral' : labelForAction[state]}`}
               >
                 <IconButton
                   {...props}

@@ -234,13 +234,15 @@ At 1280×800, compact:
 
 | Width | Left column | Preview |
 | --- | --- | --- |
-| Above 900 | In place | Beside the list |
-| 900 and below | Hidden by default; the views button opens it over the content | Beside the list |
-| 680 and below | Same | Below the list (list keeps about 40% of the height). Never removed. |
+| Above 900 CSS px | In place, with a user toggle | Beside the list |
+| Above 680 through 900 CSS px | Hidden by default; the views button opens it over the content | Beside the list |
+| 680 CSS px and below | Hidden by default; opens over the content | Below the list; the list keeps about 40% of the pane height |
 
 At 680 and below the toolbar drops the counts. At 440 and below the toolbar also hides
-the unavailable Chat button to preserve room for the title and active controls. Opening
-the left column over the content must not change the list's or the preview's width. See [verification](design-system-verification.md)
+the unavailable Chat button to preserve room for the title and active controls. Use
+`useShellWidth` and `shellGeometry` for these inclusive window cutoffs. Opening or peeking
+the left column over the content does not change either pane's width. Stacking does not
+hide the preview, remount either pane, or write the preferred preview share. See [verification](design-system-verification.md)
 for measured scratch-shell offsets and the separate native measurement procedure.
 
 ## Scrollbars
@@ -260,6 +262,12 @@ scrollbar dimensions where the browser supports `scrollbar-color`.
   fills its row at the 8px fill edge, starts text at 16px, and may show a right-aligned count.
 - List dates use small type and omit the current year. The state shares remaining space with
   the title. Selection stays visible on pointer input. Grouped and flat lists use focus-visible.
+- The list pane's content box, before scrollbar or row padding, is an inline-size query
+  container. Below 460 CSS px it removes the row's summary (`state`) slot from layout and
+  accessibility. Starting at 460, the slot itself hides its text if its content box is
+  less than 8ch in the summary font. It keeps the same allocation whether or not the text
+  is drawn, and imposes no minimum width on titles, chips, or timestamps. Row height and
+  selection stay the same. The full-size lab shell has roomy, crowded, and absent summaries.
 - **Keyboard focus:** keep the selection edge inside the row. Use a 2px inset focus outline and the stronger tint so focus never expands the rectangle.
   A built-in view starts on its first visible row and resets there after Triage. Launch, reload, view navigation and Triage exit focus the list for immediate J/K movement. Respect focus already moved elsewhere during loading. Empty views focus the heading.
 - **Tags** (multi-select values such as topics): squared, neutral fill, muted text. **Single-select
@@ -269,11 +277,19 @@ scrollbar dimensions where the browser supports `scrollbar-color`.
 
 ## The preview
 
-- Top line: the place name on the left; icon buttons on the right for done, mute, ask about this, open in
-  source, and more. No labels. Each has a tooltip with its name and key cap, an accessible name, and
-  `aria-keyshortcuts`.
-- Then the title, a property list (label column 72px), and the messages, separated by space, not a line.
-- The row's context menu carries the same actions with their shortcuts.
+- In list mode, the lead keeps the place name on the left and preview controls on the right.
+  Below a measured 400 CSS px (the preview border box, including padding), only More stays
+  inline. At 400 and above, Done, Mute, and Open in source also appear inline. The title wraps
+  and does not force the pane wider.
+- More uses Done, Mute, Ask, Open in source, Reading mode, then Undo in that order. Skip the
+  unshipped Ask and Reading mode entries. Inline and menu controls share names, availability,
+  checked state, and confirmed hints. Do not draw a key cap for an unbound command.
+- If resize removes a focused inline control, move focus to More without opening its menu or
+  tooltip. Do not move focus back or close the menu on widening. Access changes and existing
+  selection reconciliation take precedence. Triage always keeps Open in source inline and
+  has no More fallback. Reading mode is unchanged.
+- Below the lead: the title, a property list (label column 72px), and the messages, separated
+  by space, not a line. The row's context menu is separate from preview More.
 
 ## Components
 
@@ -320,10 +336,19 @@ lab in every state listed.
   `Keys` takes display grammar, not a key binding; set `shortcut` only for a real binding.
   `TextField` and `SecretField` link help and errors through stable IDs. A secret stays in the DOM
   input, and caller-owned save state is announced by the form row.
+- Disabled primary buttons and icons use `color-bg-sunken`, `color-text-muted`, and
+  `color-border-control`, with no hover tone or press travel. The contrast inventory checks
+  muted ink against the sunken fill at 4.5:1. Text buttons are natively disabled; disabled
+  icons remain focusable for their tooltip without accepting activation. Busy uses the
+  resting button tone and spinner, not the disabled treatment.
 - Provide an `OverlayScope` with a mounted target for tooltip, menu, select, dialog, popover, and
   toast. The target shares the invoking tokens and lives within any active modal. A gallery preview
   and its portal target use the same accent and theme and inherit density, type, and reduced motion
   from the lab. Nested overlays mount in the specimen dialog, not in the global preview portal.
+- Opening a menu, Select, or popover closes the visible tooltip in its invoking scope.
+  A nested surface keeps suppression active when another surface closes, including the
+  handoff from More to View settings. Resuming tooltip behavior requires fresh pointer
+  entry or keyboard focus, not focus restoration or a stationary pointer during resize.
 - The gallery has labeled, invented specimens for both themes and densities, with actual
   interactive hover, focus, press, and open states. `required-specimens.test-support.ts` is the
   independent, spec-derived browser test inventory. It must not import gallery fixtures.
@@ -494,6 +519,13 @@ result on the right with its related items numbered 1 to 9; a footer of key hint
 
 Opened from More or with the View settings shortcut; 360px; the overlay treatment. Modeled on Notion's. The owner accepted
 this first design as close enough to build from; expect refinement.
+When a preview or its placeholder occupies the pane, anchor to the top of the visible list
+and keep the panel inside the list rectangle in both side-by-side and stacked layouts.
+Shrink it from the preferred width and scroll it if the list is short. With no preview pane,
+use the toolbar trigger and viewport bounds. Change placement in the same open panel: keep
+its subpanel, draft, and focus for the same editable view. Keep Radix dismissal and the toolbar
+focus return. The full-size shell demonstrates both anchors.
+
 Use full-width ghost buttons with a leading icon, label, trailing value and chevron for the
 implemented navigation rows. Stack them without gaps and retain the density’s minimum control height. Align the pin switch to the right. The list below includes planned controls.
 

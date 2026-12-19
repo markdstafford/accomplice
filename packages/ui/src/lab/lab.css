@@ -397,7 +397,7 @@
 }
 .ui-lab-shell-specimen[data-specimen='shell-reference'] {
   --ac-shell-height: 800px;
-  inline-size: 1280px;
+  inline-size: min(1280px, 100vw);
   background: var(--color-bg);
   color: var(--color-text);
   font-size: var(--ui-base-size);

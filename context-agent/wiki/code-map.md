@@ -321,7 +321,10 @@ by private workspace manifests. This is inferred package metadata, not a configu
   changing the saved preference. `row-motion.ts` supplies the committed view identity, generation,
   row keys, ranks, and withdrawal barriers to the shared effects. No stream metadata was added.
 - `apps/mac/src/shell/mac-shell.tsx` composes the toolbar, gated content, preview, and scoped
-  source popover. `views-column.tsx` owns wide visibility, explicit overlay visibility, and peek
+  overlays. It supplies `live/view-settings.tsx` with the mounted list boundary only while the
+  preview pane occupies space. `live/item-actions.tsx` projects authorized list-preview action
+  descriptors onto inline icons and More, separately from the unchanged row menu and Triage.
+  `views-column.tsx` owns wide visibility, explicit overlay visibility, and peek
   separately. `actions.ts` names the shipped local actions; `focus.ts` handles valid targets and
   captures focus before removing a surface. `content-state.tsx` maps safe status copy and owns the
   cancellable 200ms skeleton timer, mounted beside the session-keyed list so credentials do not
@@ -731,11 +734,16 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `Button` and `IconButton` opt into the pressed-action styling; `Chip` shares the base button
   styles and `aria-pressed`, but its active treatment is tint only.
   `menus.tsx` shares action/separator and radio rendering across dropdown and context menus.
+  `overlays.tsx` tracks menu-surface tooltip suppression per scope and positions the same
+  View settings content from either the list boundary or the toolbar trigger.
   `choices.tsx` keeps Radio Group separate from the single-selection Radix Toggle Group that backs
   segments. Their styles are a separate `@accomplice/ui/components.css`
   export. `components/shell.tsx` and `styles/shell.css` own shell sizing, pointer-captured
-  separators, the toolbar and pane slots; `display.tsx` shares row presentation between button
-  rows and listbox options. `motion-controls.tsx` shares the choice labels and controls.
+  separators, the toolbar and pane slots, including the list query container and preview
+  border-box observer. `display.tsx` shares row presentation and its summary slot between
+  button rows and listbox options. `live-view.tsx` keeps list-preview More stable as inline
+  actions overflow and handles removal focus. The full-size lab shell exercises these shared
+  controls. `motion-controls.tsx` shares the choice labels and controls.
   `row-motion.ts` plans duration and keyframes and resolves the scoped easing token for both
   list and triage Web Animations. `row-effects.ts` measures committed slots
   and samples the previous transform before replacing an in-flight move. It owns Web Animations,

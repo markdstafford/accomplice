@@ -243,7 +243,8 @@ export function MacShell({
 
   const previewId = useId();
   const [previewShown, setPreviewShown] = useState(true);
-  const preview = useRef<HTMLElement>(null);
+  const [preview, setPreview] = useState<HTMLElement | null>(null);
+  const [listPane, setListPane] = useState<HTMLDivElement | null>(null);
   const movement = useRef<((delta: 1 | -1) => void) | null>(null);
   const warningHadFocus = useRef(false);
   const previewHandleHadFocus = useRef(false);
@@ -343,7 +344,7 @@ export function MacShell({
 
   function togglePreview() {
     if (settingsActive || activeModal()) return;
-    if (previewShown && preview.current?.contains(document.activeElement))
+    if (previewShown && preview?.contains(document.activeElement))
       focusContent();
     setPreviewShown(!previewShown);
   }
@@ -404,7 +405,7 @@ export function MacShell({
                   shellAvailable &&
                   (id === 'undo' ||
                     list.current === document.activeElement ||
-                    preview.current?.contains(document.activeElement)) &&
+                    preview?.contains(document.activeElement)) &&
                   !!itemCommands.current[id]?.available(),
                 run: () => itemCommands.current[id]?.run(),
               },
@@ -469,6 +470,7 @@ export function MacShell({
 
   return (
     <ShellFrame
+      width={width}
       inPlace={inPlace}
       columnWidth={views.columnWidth}
       reducedMotion={reduced}
@@ -633,7 +635,14 @@ export function MacShell({
                     open={viewMenu}
                     setOpen={setViewMenu}
                     trigger={moreTrigger}
-                    returnFocus={() => focusAvailable(settingsButton.current)}
+                    boundary={previewShown && preview ? listPane : null}
+                    returnFocus={() => {
+                      if (
+                        !activeModal() &&
+                        !focusAvailable(settingsButton.current)
+                      )
+                        focusContent();
+                    }}
                   />
                 ) : (
                   <Menu
@@ -758,6 +767,7 @@ export function MacShell({
                   stacked={stacked}
                   previewWidth={previewWidth}
                   previewHidden={!previewShown}
+                  listRef={setListPane}
                   list={listbox}
                   empty={
                     state.kind === 'empty' &&
@@ -778,7 +788,7 @@ export function MacShell({
                     state.kind === 'empty' && title === undefined ? null : (
                       <PreviewPane
                         id={previewId}
-                        ref={preview}
+                        ref={setPreview}
                         tabIndex={0}
                         aria-label="Preview"
                       >

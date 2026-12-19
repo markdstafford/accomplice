@@ -9,11 +9,15 @@ import {
   Keys,
   spokenKeys,
   OverlayScope,
+  Popover,
+  PreviewHeader,
+  PreviewPane,
   SecretField,
   SegmentedControl,
   Splitter,
   StatePane,
 } from '../index.ts';
+import { useMenuSurface } from './overlays.tsx';
 
 let app: HTMLDivElement;
 let target: HTMLDivElement;
@@ -69,10 +73,16 @@ test('blocked buttons do not submit or run their action; busy does not displace 
             <Button type="submit" busy={busy} onClick={action}>
               Save
             </Button>
-            <Button disabled type="submit" onClick={action}>
+            <Button variant="primary" disabled type="submit" onClick={action}>
               Disabled
             </Button>
-            <IconButton disabled icon={Eye} label="Preview" onClick={action} />
+            <IconButton
+              variant="primary"
+              disabled
+              icon={Eye}
+              label="Preview"
+              onClick={action}
+            />
           </form>
         </OverlayScope>,
       ),
@@ -100,6 +110,201 @@ test('blocked buttons do not submit or run their action; busy does not displace 
   await act(async () => icon.focus());
   expect(document.activeElement).toBe(icon);
   expect(target.querySelector('[role="tooltip"]')?.textContent).toBe('Preview');
+});
+
+test('scoped surfaces close tooltips, gate nested hover, and do not replay a stationary pointer', async () => {
+  const nestedTarget = document.createElement('div');
+  document.body.append(nestedTarget);
+  function NestedSurface({ open }: { open: boolean }) {
+    useMenuSurface(open);
+    return null;
+  }
+  const render = (open: boolean, nested: boolean) =>
+    act(async () =>
+      root.render(
+        <>
+          <OverlayScope target={target}>
+            <IconButton icon={Eye} label="Scoped tooltip" />
+            <NestedSurface open={nested} />
+            <Popover
+              open={open}
+              title="Sample settings"
+              trigger={<Button>Settings</Button>}
+            >
+              <Button>First field</Button>
+            </Popover>
+          </OverlayScope>
+          <OverlayScope target={nestedTarget}>
+            <IconButton icon={Eye} label="Independent tooltip" />
+          </OverlayScope>
+        </>,
+      ),
+    );
+  try {
+    await render(false, false);
+    const trigger = app.querySelector<HTMLElement>(
+      '[aria-label="Scoped tooltip"]',
+    )!;
+    const independent = app.querySelector<HTMLElement>(
+      '[aria-label="Independent tooltip"]',
+    )!;
+    const move = (node: HTMLElement) =>
+      node.dispatchEvent(
+        new PointerEvent('pointermove', {
+          bubbles: true,
+          pointerType: 'mouse',
+        }),
+      );
+    const leave = (node: HTMLElement) =>
+      node.dispatchEvent(
+        new PointerEvent('pointerout', { bubbles: true, pointerType: 'mouse' }),
+      );
+    const tooltip = (portal: HTMLElement) =>
+      portal.querySelector('[role="tooltip"]');
+    await act(async () => move(trigger));
+    expect(tooltip(target)?.textContent).toBe('Scoped tooltip');
+    await render(true, true);
+    expect(tooltip(target)).toBeNull();
+    await render(true, false);
+    await act(async () => {
+      leave(trigger);
+      move(trigger);
+    });
+    expect(tooltip(target)).toBeNull();
+    await act(async () => move(independent));
+    expect(tooltip(nestedTarget)?.textContent).toBe('Independent tooltip');
+    await render(false, false);
+    await act(async () => move(trigger));
+    expect(tooltip(target)).toBeNull();
+    await act(async () => {
+      leave(trigger);
+      move(trigger);
+    });
+    expect(tooltip(target)?.textContent).toBe('Scoped tooltip');
+  } finally {
+    nestedTarget.remove();
+  }
+});
+
+test('the preview observes unrounded border-box width and restores only removed focus for the same item', async () => {
+  let observe: (width: number) => void = () => {};
+  const disconnect = vi.fn();
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      private previewObserver = false;
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(node: Element) {
+        if (!node.classList.contains('ac-ui-preview-pane')) return;
+        this.previewObserver = true;
+        observe = (inlineSize) =>
+          this.callback(
+            [
+              { borderBoxSize: [{ inlineSize }] },
+            ] as unknown as ResizeObserverEntry[],
+            this as unknown as ResizeObserver,
+          );
+      }
+      unobserve() {}
+      disconnect() {
+        if (this.previewObserver) disconnect();
+      }
+    },
+  );
+  const bounds = vi
+    .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+    .mockReturnValue(new DOMRect(0, 0, 400, 300));
+  const activate = vi.fn();
+  const render = (owner: string) =>
+    act(async () =>
+      root.render(
+        <OverlayScope target={target}>
+          <Button>Outside</Button>
+          <PreviewPane>
+            <PreviewHeader
+              actions={
+                <IconButton label="Done" icon={Pin} onClick={activate} />
+              }
+              overflow={{ focusOwner: owner, items: [] }}
+            >
+              Place
+            </PreviewHeader>
+          </PreviewPane>
+        </OverlayScope>,
+      ),
+    );
+  try {
+    await render('item-a');
+    const action = () =>
+      app.querySelector<HTMLButtonElement>('[aria-label="Done"]');
+    const more = app.querySelector<HTMLButtonElement>(
+      '[aria-label="More actions"]',
+    )!;
+    await act(async () => action()!.focus());
+    await act(async () => observe(399.99));
+    expect(action()).toBeNull();
+    expect(document.activeElement).toBe(more);
+    expect(more.getAttribute('aria-expanded')).toBe('false');
+    expect(target.querySelector('[role="tooltip"]')).toBeNull();
+    await act(async () => observe(401));
+    expect(action()).not.toBeNull();
+    expect(document.activeElement).toBe(more);
+    const outside = app.querySelector('button')!;
+    await act(async () => {
+      action()!.focus();
+      observe(399);
+      outside.focus();
+    });
+    expect(document.activeElement).toBe(outside);
+    await act(async () => observe(400));
+    await act(async () => {
+      action()!.focus();
+      observe(399);
+      root.render(null);
+    });
+    expect(more.isConnected).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+    expect(activate).not.toHaveBeenCalled();
+    expect(disconnect).toHaveBeenCalledOnce();
+  } finally {
+    bounds.mockRestore();
+  }
+});
+
+test('switching View settings placement leaves the draft and its focus mounted', async () => {
+  const boundary = document.createElement('div');
+  target.append(boundary);
+  const render = (pane: HTMLDivElement | null) =>
+    act(async () =>
+      root.render(
+        <OverlayScope target={target}>
+          <Popover
+            open
+            width="view-settings"
+            title="View settings"
+            trigger={<Button>More</Button>}
+            boundary={pane}
+          >
+            <input aria-label="Search properties" />
+          </Popover>
+        </OverlayScope>,
+      ),
+    );
+  await render(boundary);
+  const panel = target.querySelector('[role="dialog"]')!;
+  const input = panel.querySelector('input')!;
+  await act(async () => {
+    input.value = 'draft';
+    input.focus();
+  });
+  for (const anchor of [null, boundary]) {
+    await render(anchor);
+    expect(target.querySelector('[role="dialog"]')).toBe(panel);
+    expect(panel.hasAttribute('data-pane-bounded')).toBe(!!anchor);
+    expect(panel.querySelector('input')).toBe(input);
+    expect(input.value).toBe('draft');
+    expect(document.activeElement).toBe(input);
+  }
 });
 
 test('the icon hint is not a binding; shortcut metadata is explicit', async () => {

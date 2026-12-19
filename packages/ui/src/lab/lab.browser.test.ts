@@ -6,6 +6,7 @@ import { createServer } from 'vite';
 import type { ViteDevServer } from 'vite';
 import { afterAll, beforeAll, expect, test } from 'vitest';
 import { pairings } from '../tokens/pairings.ts';
+import { ratio } from '../tokens/contrast.ts';
 import { shippedTheme } from '../tokens/shipped.ts';
 
 import {
@@ -915,6 +916,34 @@ test.each(matrix)(
                 'rgba(0, 0, 0, 0)',
               ]);
             }
+            if (variant === 'primary' && state === 'disabled') {
+              const inkAndFill = () =>
+                target.evaluate((el) => {
+                  const css = getComputedStyle(el);
+                  return [
+                    css.color,
+                    css.backgroundColor,
+                    css.borderColor,
+                    css.transform,
+                  ];
+                });
+              const neutral = [
+                schemeColor(colors['text-muted']),
+                schemeColor(colors['bg-sunken']),
+                schemeColor(colors['border-control']),
+                'none',
+              ];
+              expect(await inkAndFill()).toEqual(neutral);
+              expect(
+                ratio(colors['text-muted'], colors['bg-sunken']),
+              ).toBeGreaterThanOrEqual(4.5);
+              if (theme === 'light' && density === 'compact') {
+                await target.hover();
+                await page.mouse.down();
+                expect(await inkAndFill()).toEqual(neutral);
+                await page.mouse.up();
+              }
+            }
             if (kind === 'icon') {
               expect(await target.getAttribute('aria-keyshortcuts')).toBeNull();
               await checkTip(
@@ -986,6 +1015,31 @@ test.each(matrix)(
             await page.keyboard.press('Escape');
             await closedTooltip(page);
           }
+
+      expect(
+        await preview
+          .locator('[data-specimen="shell-in-place"]')
+          .evaluate((root) => {
+            const list = root.querySelector<HTMLElement>('.ac-ui-list-pane')!;
+            const slot = list.querySelector<HTMLElement>(
+              '.ac-ui-row-summary-slot',
+            )!;
+            const row = slot.closest('[role="option"]')!;
+            const measure = (width: number) => {
+              list.style.inlineSize = width + 'px';
+              return [
+                row.getBoundingClientRect().height,
+                getComputedStyle(slot).display === 'none',
+              ];
+            };
+            const heights = [measure(459), measure(460)];
+            list.style.removeProperty('inline-size');
+            return heights;
+          }),
+      ).toEqual([
+        [density === 'compact' ? 32 : 40, true],
+        [density === 'compact' ? 32 : 40, false],
+      ]);
 
       for (const state of iconToggles) {
         const target = buttonIn(preview, 'icon-toggle-' + state);
@@ -2114,7 +2168,7 @@ test('the full-size compact shell matches the pane-relative alignment reference'
       .click();
     const specimen = page.locator('[data-specimen="shell-reference"]');
     const selected = specimen.getByRole('option', { selected: true });
-    expect(await selected.textContent()).toBe('Night garden');
+    expect(await selected.locator('strong').textContent()).toBe('Night garden');
     const actual = await specimen.evaluate((root) => {
       const rect = (selector: string) =>
         root.querySelector(selector)!.getBoundingClientRect();
@@ -2173,10 +2227,172 @@ test('the full-size compact shell matches the pane-relative alignment reference'
     expect(Math.abs(searchCenterDelta)).toBeLessThan(0.02);
     // The title and the smaller count share a baseline.
     expect(Math.abs(titleCenterDelta)).toBeLessThanOrEqual(1);
+    await exerciseReferencePanes(page, specimen);
   } finally {
     await page.close();
   }
 });
+
+async function exerciseReferencePanes(page: Page, specimen: Locator) {
+  const list = specimen.locator('.ac-ui-list-pane');
+  const preview = specimen.locator('.ac-ui-preview-pane');
+  const roomy = list.getByRole('option', { name: /^Night garden/ });
+  const crowded = list.getByRole('option', {
+    name: /Review the rollout checklist/,
+  });
+  const roomySlot = roomy.locator('.ac-ui-row-summary-slot');
+  const crampedSlot = crowded.locator('.ac-ui-row-summary-slot');
+  const summary = 'Waiting for the release owner to sign off.';
+  const panes = specimen.locator('.ac-ui-panes');
+  const listPlusPreview =
+    (await list.boundingBox())!.width + (await preview.boundingBox())!.width;
+  const setPreview = (width: number) =>
+    panes.evaluate(
+      (node, width) =>
+        node.style.setProperty('--ac-preview-width', width + 'px'),
+      width,
+    );
+  await specimen
+    .locator('header')
+    .evaluate((el) => el.scrollIntoView({ block: 'start' }));
+  for (const width of [459, 460, 461]) {
+    await setPreview(listPlusPreview - width);
+    expect((await list.boundingBox())!.width).toBe(width);
+    expect(await roomySlot.isVisible()).toBe(width >= 460);
+    expect(await roomySlot.locator('span').isVisible()).toBe(width >= 460);
+  }
+  await setPreview(listPlusPreview - 470);
+  const before = await crowded.evaluate((row) => {
+    const slot = row.querySelector<HTMLElement>('.ac-ui-row-summary-slot')!;
+    const probe = document.createElement('i');
+    probe.style.cssText = 'position:absolute;inline-size:8ch';
+    slot.append(probe);
+    const dimensions = {
+      height: row.getBoundingClientRect().height,
+      width: slot.getBoundingClientRect().width,
+      minimum: probe.getBoundingClientRect().width,
+    };
+    probe.remove();
+    return dimensions;
+  });
+  expect((await list.boundingBox())!.width).toBe(470);
+  expect(before.width).toBeLessThan(before.minimum);
+  expect(await crampedSlot.locator('span').isVisible()).toBe(false);
+  expect(await crowded.ariaSnapshot()).not.toContain(summary);
+  expect(await roomy.ariaSnapshot()).toContain(
+    'Picking lighting for the garden',
+  );
+  expect(await crowded.ariaSnapshot()).toMatch(
+    /Unread:.*Review the rollout checklist.*Release engineering.*Quarterly planning.*Sign-off requested.*Dec 2/,
+  );
+  for (const [basis, visible] of [
+    ['calc(8ch - 1px)', false],
+    ['8ch', true],
+  ] as const) {
+    await roomySlot.evaluate((slot, basis) => {
+      slot.style.flex = '0 0 ' + basis;
+    }, basis);
+    expect(await roomySlot.locator('span').isVisible()).toBe(visible);
+  }
+  await roomySlot.evaluate((slot) => slot.style.removeProperty('flex'));
+  await setPreview(399);
+  expect(await crampedSlot.locator('span').isVisible()).toBe(true);
+  expect(await crowded.ariaSnapshot()).toContain(summary);
+  expect((await crowded.boundingBox())!.height).toBe(before.height);
+  await crowded.click();
+  const inlineDone = preview.getByRole('button', { name: 'Done', exact: true });
+  const more = preview.getByRole('button', { name: 'More actions' });
+  const moreNode = await more.elementHandle();
+  await setPreview(400);
+  expect((await preview.boundingBox())!.width).toBe(400);
+  await inlineDone.focus();
+  expect(await inlineDone.isVisible()).toBe(true);
+  await setPreview(399);
+  expect((await preview.boundingBox())!.width).toBe(399);
+  await inlineDone.waitFor({ state: 'detached' });
+  await expectFocus(more);
+  expect(await page.getByRole('tooltip').count()).toBe(0);
+  expect(await preview.getByRole('button').count()).toBe(1);
+  expect(await preview.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(
+    0,
+  );
+  expect(
+    await preview.getByText('#garden-planning', { exact: true }).isVisible(),
+  ).toBe(true);
+  await more.press('Enter');
+  const menu = page.getByRole('menu', { name: 'More actions' });
+  await menu.waitFor();
+  await page.keyboard.press('Home');
+  const option = menu.getByRole('menuitemcheckbox', { name: /^Done/ });
+  await expectFocus(option);
+  await setPreview(401);
+  // The modal menu hides background controls from accessibility queries.
+  expect((await preview.boundingBox())!.width).toBe(401);
+  await preview.locator('button[aria-label="Done"]').waitFor();
+  await expectFocus(option);
+  expect(await menu.isVisible()).toBe(true);
+  await page.keyboard.press('Escape');
+  await menu.waitFor({ state: 'hidden' });
+  await expectFocus(more);
+  expect(
+    await more.evaluate((node, original) => node === original, moreNode),
+  ).toBe(true);
+
+  const toolbarMore = specimen.getByRole('button', { name: 'Sample more' });
+  await toolbarMore.press('Enter');
+  await page.getByRole('menuitem', { name: 'View settings' }).click();
+  const panel = page.getByRole('dialog', { name: 'View settings' });
+  await panel.getByRole('button', { name: /^Properties/ }).click();
+  const properties = page.getByRole('dialog', { name: 'Properties' });
+  const draft = properties.getByRole('textbox', { name: 'Search properties' });
+  await draft.fill('keep this draft');
+  const panelNode = await properties.elementHandle();
+  const inputNode = await draft.elementHandle();
+  const toggle = specimen.getByRole('button', {
+    name: 'Toggle sample preview pane',
+  });
+  for (const visible of [true, false, true]) {
+    // Drive fixture state, not keyboard dispatch or outside interaction.
+    const shown = (await preview.count()) > 0;
+    if (visible !== shown)
+      await toggle.evaluate((node) => (node as HTMLButtonElement).click());
+    await expect
+      .poll(async () => {
+        const bounds = visible
+          ? (await list.boundingBox())!
+          : (await toolbarMore.boundingBox())!;
+        const box = (await properties.boundingBox())!;
+        return visible
+          ? box.x >= bounds.x &&
+              box.y >= bounds.y &&
+              box.x + box.width <= bounds.x + bounds.width &&
+              box.y + box.height <= bounds.y + bounds.height
+          : box.y >= bounds.y + bounds.height && box.x + box.width <= 1280;
+      })
+      .toBe(true);
+    expect(await properties.getAttribute('data-pane-bounded')).toBe(
+      visible ? 'true' : null,
+    );
+    expect(
+      await properties.evaluate(
+        (node, original) => node === original,
+        panelNode,
+      ),
+    ).toBe(true);
+    expect(
+      await draft.evaluate(
+        (node, original) =>
+          node === original && node === document.activeElement,
+        inputNode,
+      ),
+    ).toBe(true);
+    expect(await draft.inputValue()).toBe('keep this draft');
+  }
+  await page.keyboard.press('Escape');
+  await properties.waitFor({ state: 'hidden' });
+  await expectFocus(toolbarMore);
+  expect(await page.getByRole('tooltip').count()).toBe(0);
+}
 
 test.each(matrix)(
   '%s / %s: first-run specimen exposes real navigation, validation and save states',

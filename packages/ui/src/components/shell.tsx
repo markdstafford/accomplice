@@ -1,6 +1,9 @@
 import {
+  createContext,
+  useImperativeHandle,
   useLayoutEffect,
   useRef,
+  useState,
   useSyncExternalStore,
   type ComponentPropsWithRef,
   type CSSProperties,
@@ -36,6 +39,8 @@ export const shellIcons = {
 export const shellGeometry = {
   overlayAt: 900,
   stackAt: 680,
+  hideUnavailableChatAt: 440,
+  previewOverflowBelow: 400,
   column: { min: 200, max: 420, initial: 244 },
   paneMin: 200,
   paneGap: 8,
@@ -64,11 +69,13 @@ export function ShellFrame({
   columnWidth,
   inPlace,
   reducedMotion,
+  width,
 }: {
   children: ReactNode;
   columnWidth: number;
   inPlace: boolean;
   reducedMotion?: boolean;
+  width: number;
 }) {
   return (
     <div
@@ -77,6 +84,8 @@ export function ShellFrame({
       style={{ '--ac-column-width': `${columnWidth}px` } as CSSProperties}
       data-in-place={inPlace}
       data-reduced-motion={reducedMotion}
+      data-compact-toolbar={width <= shellGeometry.hideUnavailableChatAt}
+      data-narrow-toolbar={width <= shellGeometry.stackAt}
     >
       {children}
     </div>
@@ -234,6 +243,7 @@ export function PaneFrame({
   stacked,
   previewWidth,
   previewHidden = false,
+  listRef,
 }: {
   list: ReactNode;
   preview: ReactNode;
@@ -242,6 +252,7 @@ export function PaneFrame({
   stacked: boolean;
   previewWidth: number;
   previewHidden?: boolean;
+  listRef?: Ref<HTMLDivElement>;
 }) {
   return (
     <div
@@ -251,7 +262,9 @@ export function PaneFrame({
       // eslint-disable-next-line accomplice-style/no-one-off -- Measured splitter geometry feeds this library-owned grid custom property.
       style={{ '--ac-preview-width': `${previewWidth}px` } as CSSProperties}
     >
-      <div className="ac-ui-list-pane">{list}</div>
+      <div className="ac-ui-list-pane" ref={listRef}>
+        {list}
+      </div>
       {!previewHidden && <div className="ac-ui-pane-gap">{handle}</div>}
       {!previewHidden && preview}
       {empty && <div className="ac-ui-panes-empty">{empty}</div>}
@@ -259,10 +272,45 @@ export function PaneFrame({
   );
 }
 
-export function PreviewPane(
-  props: Omit<ComponentPropsWithRef<'section'>, 'style' | 'className'>,
-) {
-  return <section {...props} className="ac-ui-preview-pane" />;
+export const PreviewOverflow = createContext(false);
+
+export function PreviewPane({
+  ref,
+  children,
+  ...props
+}: Omit<ComponentPropsWithRef<'section'>, 'style' | 'className'>) {
+  const pane = useRef<HTMLElement>(null);
+  const [narrow, setNarrow] = useState(false);
+  useImperativeHandle(ref, () => pane.current!, []);
+  useLayoutEffect(() => {
+    const node = pane.current;
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    let previous: boolean | undefined;
+    function measure(width: number) {
+      // A hidden shell has no pane geometry to apply.
+      if (width <= 0) return;
+      const next = width < shellGeometry.previewOverflowBelow;
+      if (next === previous) return;
+      previous = next;
+      setNarrow(next);
+    }
+    measure(node.getBoundingClientRect().width);
+    const observer = new ResizeObserver(([entry]) => {
+      measure(
+        entry?.borderBoxSize?.[0]?.inlineSize ??
+          node.getBoundingClientRect().width,
+      );
+    });
+    observer.observe(node, { box: 'border-box' });
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <section {...props} ref={pane} className="ac-ui-preview-pane">
+      <PreviewOverflow.Provider value={narrow}>
+        {children}
+      </PreviewOverflow.Provider>
+    </section>
+  );
 }
 
 export function RowList(

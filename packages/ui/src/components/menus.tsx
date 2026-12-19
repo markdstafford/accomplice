@@ -3,12 +3,17 @@ import * as Dropdown from '@radix-ui/react-dropdown-menu';
 import * as SelectPrimitive from '@radix-ui/react-select';
 import { Check, ChevronDown } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { useId, useRef, useState } from 'react';
+import { useId, useImperativeHandle, useRef, useState } from 'react';
 import type { KeyboardEvent, ReactElement } from 'react';
 import { Icon, Keys } from './keys.tsx';
 import type { KeyHint } from './keys.tsx';
 import type { ChoiceOption } from './choices.tsx';
-import { suppressReturnTooltip, useOverlayTarget } from './overlays.tsx';
+import {
+  restoreFocusWithoutTooltip,
+  suppressReturnTooltip,
+  useMenuSurface,
+  useOverlayTarget,
+} from './overlays.tsx';
 
 export type MenuOption = ChoiceOption & { hint?: KeyHint };
 type ChoiceMenu = {
@@ -44,9 +49,15 @@ export function Select({
   const [draft, setDraft] = useState(defaultValue ?? '');
   const selection = value ?? draft;
   const target = useOverlayTarget();
+  const origin = useRef<HTMLButtonElement>(null);
+  useImperativeHandle(ref, () => origin.current!, []);
+  const [open, setOpen] = useState(false);
+  useMenuSurface(open);
   const hints = useId();
   return (
     <SelectPrimitive.Root
+      open={open}
+      onOpenChange={setOpen}
       value={selection}
       onValueChange={(next) => {
         if (value === undefined) setDraft(next);
@@ -58,7 +69,7 @@ export function Select({
     >
       <SelectPrimitive.Trigger
         id={id}
-        ref={ref}
+        ref={origin}
         aria-label={label}
         className="ac-ui-button"
         data-variant="secondary"
@@ -73,6 +84,7 @@ export function Select({
       {target && (
         <SelectPrimitive.Portal container={target}>
           <SelectPrimitive.Content
+            onCloseAutoFocus={() => suppressReturnTooltip(origin.current)}
             aria-label={label}
             className="ac-ui-overlay ac-ui-select"
             position="popper"
@@ -222,8 +234,16 @@ export function Menu({
 }: MenuProps & SelectionMark & { onCloseAutoFocus?: (event: Event) => void }) {
   const target = useOverlayTarget();
   const origin = useRef<HTMLButtonElement>(null);
+  const open = useRef(false);
+  const [suppressing, setSuppressing] = useState(false);
+  useMenuSurface(suppressing);
   return (
-    <Dropdown.Root>
+    <Dropdown.Root
+      onOpenChange={(next) => {
+        open.current = next;
+        if (next) setSuppressing(true);
+      }}
+    >
       <Dropdown.Trigger asChild ref={origin}>
         {trigger}
       </Dropdown.Trigger>
@@ -233,6 +253,9 @@ export function Menu({
             onCloseAutoFocus={(event) => {
               suppressReturnTooltip(origin.current);
               onCloseAutoFocus?.(event);
+              // Keep the gate closed until the close callback has had a
+              // chance to hand off to another surface, such as View settings.
+              if (!open.current) setSuppressing(false);
             }}
             aria-labelledby={undefined}
             aria-label={label}
@@ -258,6 +281,7 @@ export function ContextMenu({
   const target = useOverlayTarget();
   const origin = useRef<HTMLElement>(null);
   const [open, setOpen] = useState(false);
+  useMenuSurface(open);
 
   function openFromKeyboard(event: KeyboardEvent<HTMLElement>) {
     if (
@@ -301,7 +325,7 @@ export function ContextMenu({
               if (origin.current?.isConnected) {
                 event.preventDefault();
                 if (returnFocus) returnFocus();
-                else origin.current.focus({ preventScroll: true });
+                else restoreFocusWithoutTooltip(origin.current);
               }
             }}
           >

@@ -590,6 +590,71 @@ test('the built-in preview saves one keyboard gesture by view, then follows comm
     caught(3),
   );
   expect(pixels()).toBe(draft);
+  const remembered = pixels();
+  const pane = preview();
+  const listbox = list();
+  const active = listbox.getAttribute('aria-activedescendant');
+  for (const width of [960, 900, 680, 1280]) await resize(width);
+  expect(preview()).toBe(pane);
+  expect(list()).toBe(listbox);
+  expect(listbox.getAttribute('aria-activedescendant')).toBe(active);
+  expect(Number(splitter('preview').getAttribute('aria-valuenow'))).toBe(
+    remembered,
+  );
+  expect(widths).toHaveLength(1);
+});
+
+test('list preview More shares command applicability, checked state, and confirmed hints with inline controls', async () => {
+  const { native, fetch } = createSettingsFixture();
+  await fetch(origin + '/v1/config/ui/shortcuts', {
+    method: 'PUT',
+    body: JSON.stringify({
+      value: { done: [[{ key: 'g', modifiers: [] }]], mute: [] },
+    }),
+  });
+  const actions = vi.fn();
+  const traced: typeof fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    const response = await fetch(input, init);
+    if (/\/(done|mute|undo)$/.test(path)) actions();
+    if (path.endsWith('/preview') && response.ok) {
+      const item = (await response.json()) as object;
+      return json({ ...item, links: [] });
+    }
+    return response;
+  };
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={traced} />));
+  await tick();
+  const inline = (label: string) =>
+    preview()!.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)!;
+  expect(inline('Done').getAttribute('aria-keyshortcuts')).toBe('G');
+  expect(inline('Mute').hasAttribute('aria-keyshortcuts')).toBe(false);
+  expect(inline('Open in source').getAttribute('aria-disabled')).toBe('true');
+  await press('Enter', inline('More actions'));
+  await tick(1);
+  const items = [
+    ...host.querySelectorAll<HTMLElement>(
+      '[role="menu"][aria-label="More actions"] [role^="menuitem"]',
+    ),
+  ];
+  expect(
+    items.map(
+      (item) =>
+        item.querySelector(':scope > span:not(.ac-ui-option-mark)')
+          ?.textContent,
+    ),
+  ).toEqual(['Done', 'Mute', 'Open in source', 'Undo']);
+  expect(items[0]?.querySelector('kbd')?.dataset.glyph).toBe('G');
+  expect(items[1]?.querySelector('kbd')).toBeNull();
+  for (const [index, label] of ['Done', 'Mute'].entries())
+    expect(items[index]?.getAttribute('aria-checked')).toBe(
+      inline(label).getAttribute('aria-pressed'),
+    );
+  expect(items[2]?.getAttribute('aria-disabled')).toBe('true');
+  expect(items[3]?.getAttribute('aria-disabled')).toBe('true');
+  await press('g', items[0]!);
+  expect(actions).not.toHaveBeenCalled();
 });
 
 test('renders the committed TanStack Query entry while sharing that client with Appearance', async () => {

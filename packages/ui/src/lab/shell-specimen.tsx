@@ -410,7 +410,7 @@ export function ShellSpecimen({
                           reference &&
                           index === 1 && (
                             <>
-                              <Tag>Release team</Tag>
+                              <Tag>Release engineering</Tag>
                               <Tag>Quarterly planning</Tag>
                               <Tag>Sign-off requested</Tag>
                             </>

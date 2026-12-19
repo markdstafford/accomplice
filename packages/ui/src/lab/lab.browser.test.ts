@@ -2284,7 +2284,7 @@ async function exerciseReferencePanes(page: Page, specimen: Locator) {
     'Picking lighting for the garden',
   );
   expect(await crowded.ariaSnapshot()).toMatch(
-    /Unread:.*Review the rollout checklist.*Release team.*Quarterly planning.*Sign-off requested.*Dec 2/,
+    /Unread:.*Review the rollout checklist.*Release engineering.*Quarterly planning.*Sign-off requested.*Dec 2/,
   );
   for (const [basis, visible] of [
     ['calc(8ch - 1px)', false],

@@ -679,6 +679,15 @@
   display: flex;
   gap: var(--spacing-ui-1);
 }
+.ac-ui-row-properties:has(> .ac-ui-tag) {
+  min-inline-size: 0;
+}
+.ac-ui-row-properties > .ac-ui-tag {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
 .ac-ui-undo {
   display: flex;
   align-items: center;

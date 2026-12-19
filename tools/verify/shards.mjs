@@ -85,3 +85,16 @@ export function planShards(
   }
   return bins;
 }
+
+// Each Nx project runs its own Vitest process with the same shard index, so
+// plan every recorded file across all projects together and return this
+// project's share. Otherwise every project packs its files onto the same low
+// shard numbers, including the one a solo file was meant to have alone.
+export function shardFor(files, index, count, options = {}) {
+  const seconds = options.seconds ?? record.seconds;
+  const all = [...new Set([...Object.keys(seconds), ...files])];
+  const mine = new Set(files);
+  return planShards(all, count, { ...options, seconds })[
+    index - 1
+  ].files.filter((file) => mine.has(file));
+}

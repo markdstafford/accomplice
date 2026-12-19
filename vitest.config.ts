@@ -3,7 +3,7 @@ import { configDefaults, defineConfig } from 'vitest/config';
 import { BaseSequencer, type TestSpecification } from 'vitest/node';
 import { relative, resolve } from 'node:path';
 import { existsSync } from 'node:fs';
-import { planShards } from './tools/verify/shards.mjs';
+import { shardFor } from './tools/verify/shards.mjs';
 
 // Shards follow recorded hosted durations (tools/verify/shards.mjs). Refresh
 // them from a nightly run with tools/verify/timings.mjs --write.
@@ -15,8 +15,9 @@ class IntegrationSequencer extends BaseSequencer {
         .split('\\')
         .join('/');
     const byPath = new Map(files.map((file) => [path(file), file]));
-    const plan = planShards([...byPath.keys()], count);
-    return plan[index - 1]!.files.map((file: string) => byPath.get(file)!);
+    return shardFor([...byPath.keys()], index, count).map((file: string) =>
+      byPath.get(file)!,
+    );
   }
 }
 

@@ -78,7 +78,10 @@ nightly; the same tests were steady on the Mac). The record now plans from the m
 runs, so `-deep` has a shard almost to itself. That was not enough: five runs on `d0bf3a1`
 (PR run 50527354234, attempts 1–5) had shard 1 at 366 / 395 / 613 / 500 / 614 s, with `-deep`
 at 463–468 s in the two slow ones. Every other shard stayed at or under 517 s. `-deep` now has a
-shard alone (`solo` in `tools/verify/shards.mjs`). Runs on the final head are in PR #187.
+shard alone (`solo` in `tools/verify/shards.mjs`). Five runs on `2dcc63d` (PR run 50532748879)
+were all green and all under 600 s, but shard 1 reached 591 and 592 s: other packages' files
+still landed on it, because each Nx project planned on its own. `shardFor` now plans across
+projects. Runs on the final head are in PR #187.
 
 **Owner's Mac (two concurrent shards).** `/bin/bash tools/verify/bootstrap.sh --only
 integration --all`, no CI or other heavy work running, load 2.5–5 on 10 cores:
@@ -89,6 +92,7 @@ integration --all`, no CI or other heavy work running, load 2.5–5 on 10 cores:
 | 18:18 | `09d3f32` | 567 s | 508 / 558 s |
 | 18:28 | `09d3f32` | 565 s | 507 / 558 s |
 | 18:38 | `3855d00` (final shard record) | 552 s | 535 / 545 s |
+| 20:50 | cross-project plan | 534 s | 500 / 527 s |
 
 The build step takes 6–8 s with a warm checkout. Summed per-file time rose about 5% (985 s
 to 1,039 s) from running two shards at once.

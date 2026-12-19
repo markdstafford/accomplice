@@ -47,7 +47,8 @@
 
 - `vitest.config.ts` assigns discovered integration files with `tools/verify/shards.mjs`,
   which packs the recorded hosted seconds in `tools/verify/integration-durations.json` and
-  keeps the reserved scale cases apart. `tools/verify/timings.mjs` reads a run's
+  keeps the reserved scale cases apart; `shardFor` plans every project's files together and gives
+  the `solo` deep reconciliation file a hosted shard alone. `tools/verify/timings.mjs` reads a run's
   `timings-*` artifacts and refreshes that record (`--write`); see
   [CI timings](ci-timings.md). `tools/verify/parity.test.mjs` checks the real partition.
 - `.github/workflows/speed.yml` builds two revisions. `tools/speed/compare.mjs` applies

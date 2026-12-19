@@ -160,12 +160,17 @@ export function selection(root, comparison, rt) {
 // all of the group's failures instead of hiding the later ones (#181).
 async function everyCheck(checks) {
   const failed = [];
+  const blocked = [];
   for (const check of checks) {
     try {
       await check();
     } catch (error) {
       if (error instanceof CheckFailed) {
         failed.push(error);
+        continue;
+      }
+      if (error instanceof Blocked) {
+        blocked.push(error.message);
         continue;
       }
       // A later check that cannot run (possibly because of an earlier
@@ -175,7 +180,12 @@ async function everyCheck(checks) {
       break;
     }
   }
-  if (!failed.length) return;
+  if (blocked.length && failed.length)
+    console.error('Could not run: ' + blocked.join('; '));
+  if (!failed.length) {
+    if (blocked.length) throw new Blocked(blocked.join('; '));
+    return;
+  }
   // Later failures print here; the caller replays the first one last, with
   // its exit code, exactly as when the group stopped at it.
   for (const error of failed.slice(1)) {
@@ -310,52 +320,58 @@ async function nativeMac({ rt, select, plan, setup }) {
       blockers.push(error.message);
     }
   }
-  await everyCheck([
-    () =>
-      plan.service &&
-      !setup &&
-      rt.nx('Native SQLite and launch plist unit tests', [
-        'run-many',
-        '-t',
-        'test',
-        '-c',
-        'unit',
-        '-p',
-        store,
-        service,
-        '--parallel=1',
-      ]),
-    () =>
-      plan.service &&
-      part(async () => {
-        await rt.loopback();
-        if (setup) return;
-        // Linux exercises the whole common suite. On a Mac PR or candidate,
-        // exercise native startup and secret-store integration without rebuilding
-        // the service just built for the unit tests above.
-        if (!plan.nativeFull)
-          rt.nx('Native service smoke', [
-            'run',
-            service + ':test-native-smoke',
-            '--parallel=1',
-          ]);
-        else
-          rt.nx('Full native service integration', [
-            'run',
-            service + ':test:integration',
-            '--parallel=1',
-            '--skip-nx-cache',
-          ]);
-      }),
-    () => {
-      if (!plan.rust || setup) return;
-      rt.cargoDependencies(rustBin);
-      rt.nx('Build web assets and run locked Rust checks', [
-        'run',
-        mac + ':rust-check',
-      ]);
-    },
-  ]);
+  try {
+    await everyCheck([
+      () =>
+        plan.service &&
+        !setup &&
+        rt.nx('Native SQLite and launch plist unit tests', [
+          'run-many',
+          '-t',
+          'test',
+          '-c',
+          'unit',
+          '-p',
+          store,
+          service,
+          '--parallel=1',
+        ]),
+      () =>
+        plan.service &&
+        part(async () => {
+          await rt.loopback();
+          if (setup) return;
+          // Linux exercises the whole common suite. On a Mac PR or candidate,
+          // exercise native startup and secret-store integration without rebuilding
+          // the service just built for the unit tests above.
+          if (!plan.nativeFull)
+            rt.nx('Native service smoke', [
+              'run',
+              service + ':test-native-smoke',
+              '--parallel=1',
+            ]);
+          else
+            rt.nx('Full native service integration', [
+              'run',
+              service + ':test:integration',
+              '--parallel=1',
+              '--skip-nx-cache',
+            ]);
+        }),
+      () => {
+        if (!plan.rust || setup) return;
+        rt.cargoDependencies(rustBin);
+        rt.nx('Build web assets and run locked Rust checks', [
+          'run',
+          mac + ':rust-check',
+        ]);
+      },
+    ]);
+  } catch (error) {
+    // Keep a skipped smoke visible when another native check also failed.
+    if (blockers.length) console.error('Could not run: ' + blockers.join('; '));
+    throw error;
+  }
   if (blockers.length) throw new Blocked(blockers.join('; '));
 }
 

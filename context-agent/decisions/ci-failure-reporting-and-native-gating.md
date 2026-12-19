@@ -13,7 +13,7 @@ superseded_by: null
 - The native job always queued on the macOS runner and decided inside the job whether to do anything. Requiring it would have made every PR wait for the runner. Moving the same `native-plan` selection to a hosted job keeps unselected changes off the runner entirely.
 
 **How it applies:**
-- `everyCheck` in `tools/verify/groups.mjs` wraps the static-unit, browser and native-mac checks. Later failures replay their output under `Also failed:`; the group's error names all of them and keeps the first failure's exit code and output, which the caller replays last. A check that cannot run after a failure stops the group without hiding the failures already found.
+- `everyCheck` in `tools/verify/groups.mjs` wraps the static-unit, browser and native-mac checks. Later failures replay their output under `Also failed:`; the group's error names all of them and keeps the first failure's exit code and output, which the caller replays last. A `Blocked` check is recorded and the group continues; any other error after a failure stops the group without hiding the failures already found.
 - The gate in `ci.yml` fails if native selection did not succeed or did not output a definite `true`/`false`, and fails if the native job ran when unselected. `tools/verify/parity.test.mjs` pins the job layout and every gate case.
 - The macOS job still recomputes selection with the same function; if it ever disagrees with the hosted plan, it reports `not selected` and passes.
 - Branch protection is the owner's setting: `Common checks` should be the required status check on `main`.

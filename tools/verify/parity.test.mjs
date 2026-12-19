@@ -79,6 +79,16 @@ function checkWorkflow({ jobs }) {
     'native',
   ]);
   assert.equal(jobs.common.if, 'always()');
+  // The gate test injects these values, so pin how they are wired.
+  assert.deepEqual(jobs.common.steps[0].env, {
+    COMPARISON: '${{ needs.comparison.result }}',
+    STATIC: '${{ needs.static.result }}',
+    BROWSER: '${{ needs.browser.result }}',
+    INTEGRATION: '${{ needs.integration.result }}',
+    NATIVE_PLAN: '${{ needs.native-plan.result }}',
+    NATIVE_SELECTED: '${{ needs.native-plan.outputs.selected }}',
+    NATIVE: '${{ needs.native.result }}',
+  });
   assert.equal(jobs.common.steps.length, 1);
   assert.deepEqual(jobs.integration.strategy, {
     'fail-fast': false,

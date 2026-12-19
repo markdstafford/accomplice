@@ -475,14 +475,28 @@ export function runtime(root, { ci = false } = {}) {
   }
   // Run Nx task commands at the same time, each with its own output, profile
   // and timing record (#182). Outputs replay in order once all have finished.
-  // Each result carries the CheckFailed its command would have thrown.
+  // Each failed result carries the CheckFailed or Blocked its command would
+  // have thrown.
   async function nxConcurrent(runs) {
     const started = performance.now();
+    // Open every output before starting any command, so a failed open
+    // cannot leave an earlier command running unreported.
+    const prepared = runs.map((run) => ({
+      ...run,
+      output: join(phase, 'output-' + ++serial),
+      profile: join(phase, 'nx-profile-' + serial + '.json'),
+    }));
+    const fds = [];
+    try {
+      for (const { output } of prepared)
+        fds.push(openSync(output, 'wx', 0o600));
+    } catch (error) {
+      for (const fd of fds) closeSync(fd);
+      throw error;
+    }
     const results = await Promise.all(
-      runs.map(async ({ name, args, extraEnv }) => {
-        const output = join(phase, 'output-' + ++serial);
-        const profile = join(phase, 'nx-profile-' + serial + '.json');
-        const fd = openSync(output, 'wx', 0o600);
+      prepared.map(async ({ name, args, extraEnv, output, profile }, i) => {
+        const fd = fds[i];
         const begun = performance.now();
         let exit;
         try {
@@ -536,10 +550,12 @@ export function runtime(root, { ci = false } = {}) {
         ...(samples.length ? { slowestFiles: samples, testFiles } : {}),
         ...(nxTasks ? { nxTasks } : {}),
       });
-      if (result.error) console.error(result.error.message);
       if (result.signal)
         console.error(result.name + ' terminated by ' + result.signal);
-      if (result.error || result.status !== 0)
+      // As in command(): a command that could not start is blocked, not failed.
+      if (result.error)
+        result.failure = new Blocked(result.name + ': ' + result.error.message);
+      else if (result.status !== 0)
         result.failure = new CheckFailed(
           result.name,
           result.status || 1,

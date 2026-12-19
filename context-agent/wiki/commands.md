@@ -43,8 +43,10 @@ Packaging uses the separate merge base of the PR base and the checked-out merge 
 Main pushes run static checks against the affected comparison. Nightly and manual runs
 exercise the full common and native suites plus packaging. PRs and candidates select the
 same project and native inputs when they compare the same changes; CI splits common
-integration across six runners, while the Mac declaration keeps one serial integration
-group.
+integration across six runners. An unsharded integration group (the Mac declaration, local
+`pnpm verify`) builds once, then runs two duration-planned shards at the same time, each
+serial, with `--excludeTaskDependencies` so no second build shares the checkout (#182; see
+[CI timings](ci-timings.md)).
 To replay explicit CI selection on a clean checkout of the logged check SHA:
 
 ```sh
@@ -338,7 +340,8 @@ uninterrupted import time.
   Reaching the target needs integration under about 3.5 minutes, which means running
   files in parallel on the Mac (reversing the serial rule in
   [integration test phases](../decisions/integration-test-phases.md)) or cutting the
-  suite's own time. That is the owner's decision and is not part of #76.
+  suite's own time. That is the owner's decision and is not part of #76. (Resolved in #182:
+  the owner chose two concurrent shards on the Mac.)
 - The other two measured runs the issue asks for, simultaneous real declarations,
   docs-only and client-only wall times, and the five-run hosted PR streak are still
   unmeasured. Do not replace private caches with shared writable paths; see the

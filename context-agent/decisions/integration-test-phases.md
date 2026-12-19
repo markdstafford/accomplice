@@ -23,3 +23,8 @@ compiles Rust if native/shared build inputs changed. It does not rerun the commo
 
 **Update (2026-12-15):** Browser fixtures run in their own Linux job. On a slow runner a full
 static and browser run passed 10 minutes in one job and was canceled while still working.
+
+**Update (2026-12-19, #182):** The owner approved running an unsharded integration group (the
+Mac and candidates) as two concurrent shards, each still serial, after one shared build:
+1,044 s became about 570 s on the owner's quiet Mac, and per-file times rose about 5%. CI keeps
+one shard per runner.

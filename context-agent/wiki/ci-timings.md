@@ -81,7 +81,19 @@ at 463–468 s in the two slow ones. Every other shard stayed at or under 517 s.
 shard alone (`solo` in `tools/verify/shards.mjs`). Five runs on `2dcc63d` (PR run 50532748879)
 were all green and all under 600 s, but shard 1 reached 591 and 592 s: other packages' files
 still landed on it, because each Nx project planned on its own. `shardFor` now plans across
-projects. Runs on the final head are in PR #187.
+projects. Five runs on that plan (`4c8c57d`, PR run 50539026176), all green:
+
+| Attempt | 1/6 | 2/6 | 3/6 | 4/6 | 5/6 | 6/6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 532 | 504 | 333 | 502 | 326 | 432 |
+| 2 | 568 | 451 | 320 | 507 | 458 | 457 |
+| 3 | 486 | 417 | 468 | 491 | 452 | 368 |
+| 4 | 356 | 325 | 531 | 491 | 366 | 428 |
+| 5 | 534 | 433 | 398 | 342 | 321 | 451 |
+
+Shard 1 holds only `deep_targets…` (up to about 470 s) plus about 70 s of builds and empty Vitest
+startups and 30 s of job setup, so about 570 s is the floor on a slow runner. Only making that
+test or its reconciliation path cheaper lowers it; more shards do not.
 
 **Owner's Mac (two concurrent shards).** `/bin/bash tools/verify/bootstrap.sh --only
 integration --all`, no CI or other heavy work running, load 2.5–5 on 10 cores:

@@ -33,6 +33,9 @@ export type Batch = {
   data: string;
   reason?: SnapshotRequiredReason;
   frames: number;
+  // The first batch found views still reconciling. Nothing was sent; the
+  // caller retries with first-batch semantics on the next committed wake.
+  waiting?: true;
 };
 
 export function encodeEvent(event: StreamEvent, builtIn = false): string {
@@ -166,10 +169,11 @@ export function renderBatch(
     )
       throw new UnsafeProjection();
     if (!providers.isReady(db, views)) {
-      if (
-        initial ||
-        rows.some((row) => row.withdrawal && !structurallyReplaced(row))
-      )
+      // Every commit burst leaves views briefly unreconciled. A stream that is
+      // still opening waits for the reconciliation commit instead of forcing
+      // its reader to resnapshot; the transport bounds that wait.
+      if (initial) return { head: after, data: '', frames: 0, waiting: true };
+      if (rows.some((row) => row.withdrawal && !structurallyReplaced(row)))
         throw new UnsafeProjection();
       return { head: after, data: '', frames: 0 };
     }

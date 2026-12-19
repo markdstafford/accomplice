@@ -43,6 +43,18 @@
   inspect warnings (including CPU work), changes since the snapshot, first frame and
   state sequence before attributing a replacement to a Slack event. The first
   append waits for live, so an earlier rejection belongs to initial replay.
+- An opening stream that finds built-in views unreconciled waits for the next
+  committed wake instead of rejecting, for up to one heartbeat interval
+  ([decision](../decisions/stream-opening-waits-for-views.md)). `stream_waiting_for_views`
+  is logged at debug. Before #180, a `not-replayable` first frame with low `workMs`
+  and only replayable rows after the marker meant this window (deferred property or
+  embedding commits landing after the snapshot).
+- A directory change normally reaches an open stream as a `view-directory` frame.
+  If that batch overruns the 25 ms CPU budget, the reader gets it in the SDK's
+  replacement snapshot instead. Tests must accept either delivery. The
+  prefix-rebuild fixture can force the second with the one-shot
+  `overrun-next-stream` command (an injected `liveWorkNow`). On the Mac that batch
+  costs about 8 ms for the 1,500-row fixture, close to the limit on CI runners.
 - The loopback integration tests freeze only the transport work clock through the
   emitted test launcher, including the 16-stream test. They still use real sockets
   and a real publication permit, and log the longest writer wait (target 250 ms).

@@ -667,6 +667,9 @@ export class LiveTransport {
     let cancelHeartbeat = () => {};
     let checkpoint = after;
     const browse = viewIds.some((id) => views.has(id));
+    // Wall time, not reader CPU: how long an opening stream has waited for
+    // views to reconcile before falling back to a resnapshot.
+    const opened = Date.now();
 
     const detach = () => {
       if (closed) return;
@@ -685,9 +688,11 @@ export class LiveTransport {
       raw.destroy();
     };
 
-    const admit = async (initial: boolean) => {
+    const admit = async () => {
       const admission = await this.permit.run(() => {
         if (closed || !checkAdmission(reply)) return;
+        // Until headers go out, every batch keeps first-batch semantics.
+        const initial = !raw.headersSent;
         if (raw.writableNeedDrain) {
           disconnect();
           return { issue: 'stream_backpressure' };
@@ -710,6 +715,11 @@ export class LiveTransport {
             check,
           );
         });
+        if (batch.waiting) {
+          if (Date.now() - opened < this.heartbeatInterval)
+            return { waiting: true as const };
+          batch = rejection(observedHead, 'not-replayable');
+        }
         if (!batch.data) return;
         if (!batch.reason) {
           try {
@@ -729,7 +739,12 @@ export class LiveTransport {
           return { workMs: this.workNow() - start, frames: batch.frames };
         }
       });
-      if (admission?.issue)
+      if (admission && 'waiting' in admission)
+        this.log.debug(
+          { code: 'stream_waiting_for_views' },
+          'stream publication',
+        );
+      else if (admission?.issue)
         this.log.warn(
           {
             code: admission.issue,
@@ -759,9 +774,14 @@ export class LiveTransport {
           const observed = heartbeat
             ? this.reader.readCommitted(readLogHead)
             : undefined;
-          if (dirty || (observed && observed.head !== checkpoint?.position))
-            await admit(false);
-          if (observed && !closed) {
+          if (
+            dirty ||
+            (observed &&
+              (!raw.headersSent || observed.head !== checkpoint?.position))
+          )
+            await admit();
+          // An opening stream that is still waiting for views sends nothing.
+          if (observed && !closed && raw.headersSent) {
             if (raw.writableNeedDrain) {
               this.log.warn({ code: 'stream_backpressure' }, 'stream closed');
               disconnect();
@@ -795,7 +815,7 @@ export class LiveTransport {
     this.#streams.add(disconnect);
     this.#listeners.add(wake);
     try {
-      await admit(true);
+      await admit();
     } catch (error) {
       if (raw.headersSent) {
         disconnect();

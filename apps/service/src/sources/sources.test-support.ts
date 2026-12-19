@@ -1058,7 +1058,9 @@ export async function launchPrefixRebuild(accountHome: string, data: string) {
     diagnostics,
     log,
     request: requester(port, bearer),
-    async command(command: ConversationFixture) {
+    async command(
+      command: ConversationFixture | { kind: 'overrun-next-stream' },
+    ) {
       const id = ++next;
       const reply = Promise.withResolvers<unknown>();
       pending.set(id, reply);

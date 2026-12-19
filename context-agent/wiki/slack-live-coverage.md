@@ -9,6 +9,10 @@
   participant singleton triggers another view reconciliation. Check singleton
   publication and view settlement in the same committed read, then require
   the single private preview to succeed; don't retry the preview on 503.
+  The "sparse #124 locale" stream used to fail about 1 in 3 runs on CI when
+  deferred property and embedding commits landed between the All snapshot and
+  the stream opening; the service now waits for reconciliation rather than
+  rejecting the first batch (#180), so the test needs no extra barrier.
 
 - The service process owns Socket Mode, the app-token slot, and ack handles. The
   worker sees normalized attributed events and a hash of the active slot pair.

@@ -73,9 +73,9 @@ run full replay on a separate oracle copy and do not start intake or a replay
 worker for the probes. A settled view and authenticated health check are the
 barriers; neither performs a Browse read.
 
-| File under service `src/sources/` | Setup and probes | Local Vitest 5.1.2 discovery |
+| File under service `src/sources/` | Setup and probes | Shard on 2026-12-19 |
 | --- | --- | --- |
-| `browse-join-heavy-recovery.int.test.ts` | 1,500 control joins, 10,507 source messages, and 32,769 unrelated tuning revisions. Compare three cold reads to an unpadded template, then exercise three SDK recoveries and a changed authority epoch on a separate copy. | 1/4 |
+| `browse-join-heavy-recovery.int.test.ts` | 1,500 control joins, 10,507 source messages, and 32,769 unrelated tuning revisions. Compare three cold reads to an unpadded template, then exercise three SDK recoveries and a changed authority epoch on a separate copy. | 3/4 |
 | `browse-large-closure.int.test.ts` | 34,895 structural operations across 26 places, including 12 closed joins and 12 withdrawn cuts. Four fresh processes first request directory, All, preview A, or preview B. | 4/4 |
 
 **Probe retries (#182).** The probe retries a read up to four times, as the SDK
@@ -91,9 +91,12 @@ same store returned 200 in about 460 ms. A 409 without the diagnostic still
 fails. Do not raise the 2 s deadline or the test timeout for this; whether
 cold snapshots slowed is a separate follow-up.
 
-`tools/verify/parity.test.mjs` enforces the separation by discovery. The same
-local list put `sources.int.test.ts` on 2/4, `source-history-import.int.test.ts`
-on 3/4, and the unchanged `view-read-populated.int.test.ts` on 4/4. The
+Shards are planned from recorded durations since #182
+([decision](../decisions/integration-shard-durations.md)), so these numbers move
+when the record is refreshed. `tools/verify/shards.mjs` keeps the two scale
+files apart from each other and from `sources.int.test.ts` and
+`source-history-import.int.test.ts`; `tools/verify/parity.test.mjs` checks
+that by discovery. The
 required hosted headroom of at most 560 s of other work on each target shard
 is not verified. Do not infer it from this map or extend the job cap.
 

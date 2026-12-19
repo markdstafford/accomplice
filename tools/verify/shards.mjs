@@ -1,0 +1,66 @@
+// Place integration files on the hosted CI shards from recorded durations
+// (#182). Refresh the record from a nightly run with tools/verify/timings.mjs;
+// a file without a record is planned at the median recorded cost.
+import { readFileSync } from 'node:fs';
+
+const record = JSON.parse(
+  readFileSync(
+    new URL('./integration-durations.json', import.meta.url),
+    'utf8',
+  ),
+);
+
+// The two Browse scale cases measure cold reads against the shard's other work,
+// so keep them apart from each other and from both large imports.
+const scales = [
+  'apps/service/src/sources/browse-join-heavy-recovery.int.test.ts',
+  'apps/service/src/sources/browse-large-closure.int.test.ts',
+];
+const imports = [
+  'apps/service/src/sources/sources.int.test.ts',
+  'apps/service/src/sources/source-history-import.int.test.ts',
+];
+export const apart = [
+  scales,
+  ...scales.flatMap((scale) => imports.map((file) => [scale, file])),
+];
+
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = sorted.length >> 1;
+  return sorted.length % 2
+    ? sorted[middle]
+    : (sorted[middle - 1] + sorted[middle]) / 2;
+}
+
+// files: repository-relative paths. Returns one list of paths per shard, each
+// with its planned cost in seconds. Largest first onto the least-loaded shard
+// that holds no conflicting file; ties keep path order, so the plan is stable.
+export function planShards(
+  files,
+  count,
+  { seconds = record.seconds, conflicts = apart } = {},
+) {
+  const typical = median(Object.values(seconds));
+  const against = new Map();
+  for (const [left, right] of conflicts) {
+    against.set(left, [...(against.get(left) ?? []), right]);
+    against.set(right, [...(against.get(right) ?? []), left]);
+  }
+  const bins = Array.from({ length: count }, () => ({ cost: 0, files: [] }));
+  const ranked = files
+    .map((file) => ({ file, cost: seconds[file] ?? typical }))
+    .sort((a, b) => b.cost - a.cost || a.file.localeCompare(b.file));
+  for (const { file, cost } of ranked) {
+    const blocked = against.get(file) ?? [];
+    const open = bins.filter(
+      (bin) => !bin.files.some((other) => blocked.includes(other)),
+    );
+    const bin = (open.length ? open : bins).reduce((a, b) =>
+      a.cost <= b.cost ? a : b,
+    );
+    bin.files.push(file);
+    bin.cost += cost;
+  }
+  return bins;
+}

@@ -778,14 +778,24 @@ export function useItemActions({
               onFocusFallback: onPreviewFocusFallback,
             }}
             actions={previewActions.map(
-              ({ id, icon, label, checked, disabled, onSelect, ...hints }) => (
+              ({
+                id,
+                icon,
+                label,
+                checked,
+                disabled,
+                onSelect,
+                hint,
+                shortcut,
+              }) => (
                 <IconButton
                   key={id}
                   variant="ghost"
                   icon={icon}
                   label={label}
                   disabled={disabled}
-                  {...hints}
+                  {...(hint === undefined ? {} : { hint })}
+                  {...(shortcut === undefined ? {} : { shortcut })}
                   {...(checked === undefined
                     ? { onClick: onSelect }
                     : { pressed: checked, onPressedChange: onSelect })}

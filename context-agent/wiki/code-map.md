@@ -324,6 +324,7 @@ by private workspace manifests. This is inferred package metadata, not a configu
   overlays. It supplies `live/view-settings.tsx` with the mounted list boundary only while the
   preview pane occupies space. `live/item-actions.tsx` projects authorized list-preview action
   descriptors onto inline icons and More, separately from the unchanged row menu and Triage.
+  The inline projection picks shortcut fields explicitly so menu-only props do not reach the DOM.
   `views-column.tsx` owns wide visibility, explicit overlay visibility, and peek
   separately. `actions.ts` names the shipped local actions; `focus.ts` handles valid targets and
   captures focus before removing a surface. `content-state.tsx` maps safe status copy and owns the

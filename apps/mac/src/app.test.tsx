@@ -631,6 +631,8 @@ test('list preview More shares command applicability, checked state, and confirm
   expect(inline('Done').getAttribute('aria-keyshortcuts')).toBe('G');
   expect(inline('Mute').hasAttribute('aria-keyshortcuts')).toBe(false);
   expect(inline('Open in source').getAttribute('aria-disabled')).toBe('true');
+  for (const label of ['Done', 'Mute', 'Open in source'])
+    expect(inline(label).hasAttribute('kind')).toBe(false);
   await press('Enter', inline('More actions'));
   await tick(1);
   const items = [

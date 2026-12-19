@@ -19,6 +19,10 @@ Browse scale separations), and refresh that record from the nightly run's timing
   took 601 s). Six put about 290 s of tests on each, leaving room for #147 and #171.
 - A file larger than one shard's share cannot be balanced, so `source-reconciliation`'s
   `deep_targets…` and `multi_day…` cases each moved verbatim into their own file.
+- `deep_targets…` is CPU-bound and runs 1.7× slower on some hosted runners (256–468 s) while other
+  files keep normal speed. Sharing a shard pushed it to 613 s twice in five runs on `d0bf3a1`
+  (PR run 50527354234), so with four or more shards `solo` gives it a shard alone. On the Mac's two
+  shards it packs normally, since running it alone would leave every other file on one shard.
 **Constraints:** Each shard runs files serially ([integration test phases](integration-test-phases.md)).
 The Browse scale cases stay apart from each other and from both large imports; `parity.test.mjs`
 checks that by discovery. The plan must be deterministic for a given record and file list.

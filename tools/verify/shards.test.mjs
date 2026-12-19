@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { apart, planShards } from './shards.mjs';
+import { apart, planShards, solo, soloFrom } from './shards.mjs';
 import { integrationSeconds, median } from './timings.mjs';
 
 const at = (name) => 'apps/service/src/' + name + '.int.test.ts';
@@ -102,4 +102,22 @@ test('timing records map project files to repository paths for shard planning', 
     'apps/service/src/main.int.test.ts': [71.9, 80],
   });
   assert.equal(median(seconds['apps/service/src/main.int.test.ts']), 76);
+});
+
+test('a solo file runs alone from soloFrom shards and is packed normally below', () => {
+  const seconds = {
+    'a.ts': 100,
+    'b.ts': 90,
+    'c.ts': 80,
+    'd.ts': 70,
+    'e.ts': 60,
+  };
+  const options = { seconds, conflicts: [], alone: ['e.ts'] };
+  const files = Object.keys(seconds);
+  const wide = planShards(files, soloFrom, options);
+  const own = wide.find((bin) => bin.files.includes('e.ts'));
+  assert.deepEqual(own.files, ['e.ts']);
+  const narrow = planShards(files, 2, options);
+  assert.ok(narrow.find((bin) => bin.files.includes('e.ts')).files.length > 1);
+  assert.equal(solo.length, 1);
 });

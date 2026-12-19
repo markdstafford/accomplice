@@ -25,6 +25,15 @@ export const apart = [
   ...scales.flatMap((scale) => imports.map((file) => [scale, file])),
 ];
 
+// One test in this file is CPU-bound and runs 1.7x slower on some hosted
+// runners (256-468 s); anything sharing its shard can push it over the 600 s
+// budget. With at least soloFrom shards it runs alone. Fewer shards (the
+// Mac's two) would leave the rest on one shard, so it is packed normally.
+export const solo = [
+  'apps/service/src/sources/source-reconciliation-deep.int.test.ts',
+];
+export const soloFrom = 4;
+
 function median(values) {
   const sorted = [...values].sort((a, b) => a - b);
   const middle = sorted.length >> 1;
@@ -36,10 +45,11 @@ function median(values) {
 // files: repository-relative paths. Returns one list of paths per shard, each
 // with its planned cost in seconds. Largest first onto the least-loaded shard
 // that holds no conflicting file; ties keep path order, so the plan is stable.
+// Solo files are placed first, each on an empty shard.
 export function planShards(
   files,
   count,
-  { seconds = record.seconds, conflicts = apart } = {},
+  { seconds = record.seconds, conflicts = apart, alone = solo } = {},
 ) {
   const typical = median(Object.values(seconds));
   const against = new Map();
@@ -48,13 +58,24 @@ export function planShards(
     against.set(right, [...(against.get(right) ?? []), left]);
   }
   const bins = Array.from({ length: count }, () => ({ cost: 0, files: [] }));
+  const kept =
+    count >= soloFrom ? alone.filter((file) => files.includes(file)) : [];
   const ranked = files
     .map((file) => ({ file, cost: seconds[file] ?? typical }))
-    .sort((a, b) => b.cost - a.cost || a.file.localeCompare(b.file));
+    .sort(
+      (a, b) =>
+        kept.includes(b.file) - kept.includes(a.file) ||
+        b.cost - a.cost ||
+        a.file.localeCompare(b.file),
+    );
   for (const { file, cost } of ranked) {
     const blocked = against.get(file) ?? [];
-    const open = bins.filter(
-      (bin) => !bin.files.some((other) => blocked.includes(other)),
+    const open = bins.filter((bin) =>
+      kept.includes(file)
+        ? !bin.files.length
+        : !bin.files.some(
+            (other) => blocked.includes(other) || kept.includes(other),
+          ),
     );
     const bin = (open.length ? open : bins).reduce((a, b) =>
       a.cost <= b.cost ? a : b,

@@ -75,7 +75,10 @@ in `deep_targets`, view membership reconciliation re-reading properties per item
 Attempt 3's shard 1 went over because hosted runners slowed the CPU-bound reconciliation
 files up to 1.7× while other files ran at normal speed (`-deep` took 449 s against 256 s
 nightly; the same tests were steady on the Mac). The record now plans from the median of three
-runs, so `-deep` has a shard almost to itself. Later runs are listed in PR #187.
+runs, so `-deep` has a shard almost to itself. That was not enough: five runs on `d0bf3a1`
+(PR run 50527354234, attempts 1–5) had shard 1 at 366 / 395 / 613 / 500 / 614 s, with `-deep`
+at 463–468 s in the two slow ones. Every other shard stayed at or under 517 s. `-deep` now has a
+shard alone (`solo` in `tools/verify/shards.mjs`). Runs on the final head are in PR #187.
 
 **Owner's Mac (two concurrent shards).** `/bin/bash tools/verify/bootstrap.sh --only
 integration --all`, no CI or other heavy work running, load 2.5–5 on 10 cores:

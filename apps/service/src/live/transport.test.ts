@@ -143,12 +143,14 @@ test('a raw subscription checks current denials and heartbeats recover missed wa
   });
 });
 
-function reconcilingTransport() {
+function reconcilingTransport(built = true) {
   let ready = false;
   transport = new LiveTransport(
     reader,
     new PublicationPermit(),
-    new LiveProviders([{ ...scratchProvider, ready: () => ready }]),
+    new LiveProviders([
+      { ...scratchProvider, ready: () => ready, reconciling: () => built },
+    ]),
     2,
     log,
     undefined,
@@ -195,8 +197,26 @@ test('an opening stream waits for views to reconcile instead of forcing a resnap
   ]);
 });
 
+test('an opening stream refuses at once while a view is rebuilding', async () => {
+  reconcilingTransport(false);
+  log.warn.mockClear();
+  const socket = new SocketResponse();
+  await transport.stream(views, undefined, socket.reply());
+  expect(socket.events()).toEqual([
+    expect.objectContaining({
+      type: 'snapshot-required',
+      reason: 'not-replayable',
+    }),
+  ]);
+  expect(log.warn).toHaveBeenCalledWith(
+    expect.objectContaining({ code: 'not-replayable', views: 'rebuilding' }),
+    expect.any(String),
+  );
+});
+
 test('an opening stream still waiting at the heartbeat falls back to a resnapshot', async () => {
   reconcilingTransport();
+  log.warn.mockClear();
   const socket = new SocketResponse();
   await transport.stream(views, undefined, socket.reply());
   await vi.advanceTimersByTimeAsync(14_999);
@@ -209,6 +229,13 @@ test('an opening stream still waiting at the heartbeat falls back to a resnapsho
     }),
   ]);
   expect(socket.writableEnded).toBe(true);
+  expect(log.warn).toHaveBeenCalledWith(
+    expect.objectContaining({
+      code: 'not-replayable',
+      views: 'reconcile-wait-expired',
+    }),
+    expect.any(String),
+  );
 });
 
 test('backpressure closes the socket without admitting subsequent content', async () => {

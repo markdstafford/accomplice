@@ -19,6 +19,7 @@ import {
   viewMembers,
   viewOwner,
   viewSettled,
+  viewsBuilt,
 } from './projection.js';
 
 const clock = {
@@ -60,6 +61,46 @@ async function stop(jobs: Jobs) {
   await stopped;
 }
 const lastActivity = Date.parse('2026-03-08T08:00:00Z');
+
+test('views stay built while applying an item change, but not while rebuilding', async () => {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  const db = new ApplicationDatabase(':memory:');
+  db.migrate();
+  const jobs = new Jobs(db, { clock });
+  const writer = new ViewProjectionWriter(db, jobs, {
+    catalog,
+    publicationPosition: () => 0,
+    refs: () => [first],
+    read: () => ({
+      visible: () => true,
+      read: (ref: ItemRef) => ({
+        ref,
+        suppressed: false,
+        choice: null,
+        value: () => pending(),
+      }),
+    }),
+  });
+  const state = () =>
+    db.read((db) => [viewSettled(db, viewOwner), viewsBuilt(db, viewOwner)]);
+  jobs.start();
+  try {
+    await vi.advanceTimersByTimeAsync(100);
+    expect(state()).toEqual([true, true]);
+    db.transaction((tx) => writer.changed(tx, first.itemId, false, false));
+    expect(state()).toEqual([false, true]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(state()).toEqual([true, true]);
+    db.transaction((tx) => writer.sourceChanged(tx));
+    expect(state()).toEqual([false, false]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(state()).toEqual([true, true]);
+  } finally {
+    await stop(jobs);
+    db.close();
+    vi.useRealTimers();
+  }
+});
 
 test('qualifies only committed terminal invalidations and their own reconciliation', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });

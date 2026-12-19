@@ -21,6 +21,7 @@ import {
   viewMembers,
   viewOwner,
   viewSettled,
+  viewsBuilt,
 } from '@accomplice/views';
 import type { ChangeRow, ReadDatabase } from '@accomplice/store';
 import {
@@ -76,6 +77,7 @@ export const attentionLive: LiveProvider = {
   kind: 'conversation',
   views: viewIds,
   ready: (db) => viewSettled(db, viewOwner),
+  reconciling: (db) => viewsBuilt(db, viewOwner),
   directory: viewDirectory,
   prepareRest: prepareConversationRead,
   restHandoff: (db) => readViewHandoff(db, currentConversationPublication),

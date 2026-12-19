@@ -33,9 +33,11 @@ export type Batch = {
   data: string;
   reason?: SnapshotRequiredReason;
   frames: number;
-  // The first batch found views still reconciling. Nothing was sent; the
-  // caller retries with first-batch semantics on the next committed wake.
+  // The first batch found built views still applying newer input. Nothing was
+  // sent; the caller retries with first-batch semantics on the next wake.
   waiting?: true;
+  // Why an opening stream was refused for unready views, for diagnostics.
+  views?: 'rebuilding' | 'reconcile-wait-expired';
 };
 
 export function encodeEvent(event: StreamEvent, builtIn = false): string {
@@ -169,10 +171,15 @@ export function renderBatch(
     )
       throw new UnsafeProjection();
     if (!providers.isReady(db, views)) {
-      // Every commit burst leaves views briefly unreconciled. A stream that is
-      // still opening waits for the reconciliation commit instead of forcing
-      // its reader to resnapshot; the transport bounds that wait.
-      if (initial) return { head: after, data: '', frames: 0, waiting: true };
+      // Every commit burst leaves built views briefly behind their input. A
+      // stream that is still opening waits for the reconciliation commit
+      // instead of forcing a resnapshot; the transport bounds that wait. A
+      // view that is rebuilding can take much longer: refuse at once, and let
+      // the reader's snapshot wait for it.
+      if (initial)
+        return providers.isReconciling(db, views)
+          ? { head: after, data: '', frames: 0, waiting: true }
+          : { ...rejected(), views: 'rebuilding' };
       if (rows.some((row) => row.withdrawal && !structurallyReplaced(row)))
         throw new UnsafeProjection();
       return { head: after, data: '', frames: 0 };

@@ -212,6 +212,18 @@ export const viewSettled = (db: ReadDatabase, ownerId: string) =>
     )
     .limit(builtinKeys.length + 1)
     .all().length === builtinKeys.length;
+/**
+ * Every built-in view has finished building, though some may still be
+ * applying newer input. False while any view is (re)building from scratch.
+ */
+export const viewsBuilt = (db: ReadDatabase, ownerId: string) =>
+  db
+    .select({ id: projectionState.viewId })
+    .from(projectionState)
+    .innerJoin(views, eq(views.id, projectionState.viewId))
+    .where(and(eq(views.ownerId, ownerId), eq(projectionState.ready, true)))
+    .limit(builtinKeys.length + 1)
+    .all().length === builtinKeys.length;
 export function savedDefinition(row: typeof views.$inferSelect) {
   return viewDefinition.parse({
     ...(row.json as object),

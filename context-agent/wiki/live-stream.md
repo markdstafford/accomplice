@@ -43,10 +43,11 @@
   inspect warnings (including CPU work), changes since the snapshot, first frame and
   state sequence before attributing a replacement to a Slack event. The first
   append waits for live, so an earlier rejection belongs to initial replay.
-- An opening stream that finds built-in views unreconciled waits for the next
-  committed wake instead of rejecting, for up to one heartbeat interval
-  ([decision](../decisions/stream-opening-waits-for-views.md)). `stream_waiting_for_views`
-  is logged at debug. Before #180, a `not-replayable` first frame with low `workMs`
+- An opening stream that finds built-in views built but behind their input waits
+  for the next committed wake instead of rejecting, until the first heartbeat tick
+  ([decision](../decisions/stream-opening-waits-for-views.md)). A rebuilding view
+  (`ready = false`) is still refused at once. `stream_waiting_for_views` is logged at
+  debug; a refusal's warning carries `views: rebuilding` or `reconcile-wait-expired`. Before #180, a `not-replayable` first frame with low `workMs`
   and only replayable rows after the marker meant this window (deferred property or
   embedding commits landing after the snapshot).
 - A directory change normally reaches an open stream as a `view-directory` frame.

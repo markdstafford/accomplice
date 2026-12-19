@@ -667,9 +667,6 @@ export class LiveTransport {
     let cancelHeartbeat = () => {};
     let checkpoint = after;
     const browse = viewIds.some((id) => views.has(id));
-    // Wall time, not reader CPU: how long an opening stream has waited for
-    // views to reconcile before falling back to a resnapshot.
-    const opened = Date.now();
 
     const detach = () => {
       if (closed) return;
@@ -688,7 +685,8 @@ export class LiveTransport {
       raw.destroy();
     };
 
-    const admit = async () => {
+    // `expired`: the opening stream has waited a whole heartbeat interval.
+    const admit = async (expired = false) => {
       const admission = await this.permit.run(() => {
         if (closed || !checkAdmission(reply)) return;
         // Until headers go out, every batch keeps first-batch semantics.
@@ -716,9 +714,11 @@ export class LiveTransport {
           );
         });
         if (batch.waiting) {
-          if (Date.now() - opened < this.heartbeatInterval)
-            return { waiting: true as const };
-          batch = rejection(observedHead, 'not-replayable');
+          if (!expired) return { waiting: true as const };
+          batch = {
+            ...rejection(observedHead, 'not-replayable'),
+            views: 'reconcile-wait-expired',
+          };
         }
         if (!batch.data) return;
         if (!batch.reason) {
@@ -732,7 +732,11 @@ export class LiveTransport {
         if (batch.reason) {
           raw.end(batch.data);
           detach();
-          return { issue: batch.reason, workMs: this.workNow() - start };
+          return {
+            issue: batch.reason,
+            workMs: this.workNow() - start,
+            views: batch.views,
+          };
         } else {
           raw.write(batch.data);
           checkpoint = { databaseId, position: batch.head };
@@ -741,7 +745,7 @@ export class LiveTransport {
       });
       if (admission && 'waiting' in admission)
         this.log.debug(
-          { code: 'stream_waiting_for_views' },
+          { code: 'stream_waiting_for_views', views: 'reconciling' },
           'stream publication',
         );
       else if (admission?.issue)
@@ -749,6 +753,8 @@ export class LiveTransport {
           {
             code: admission.issue,
             ...(admission.workMs !== undefined && { workMs: admission.workMs }),
+            ...('views' in admission &&
+              admission.views && { views: admission.views }),
           },
           'stream batch rejected',
         );
@@ -779,7 +785,9 @@ export class LiveTransport {
             (observed &&
               (!raw.headersSent || observed.head !== checkpoint?.position))
           )
-            await admit();
+            // The first heartbeat tick ends an opening stream's wait, so the
+            // bound is one interval on the timer's own clock.
+            await admit(!!observed && !raw.headersSent);
           // An opening stream that is still waiting for views sends nothing.
           if (observed && !closed && raw.headersSent) {
             if (raw.writableNeedDrain) {

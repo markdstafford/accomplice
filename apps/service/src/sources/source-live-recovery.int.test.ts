@@ -638,8 +638,12 @@ test(
     const finished = stream.completion.catch((error: unknown) => {
       streamError = error;
     });
+    const isLive = () => {
+      if (streamError !== undefined) throw streamError;
+      return states.at(-1) === 'live';
+    };
     try {
-      await until('All live before append', () => states.at(-1) === 'live');
+      await until('All live before append', isLive);
       const post = {
         type: 'message',
         channel: 'C0',
@@ -897,7 +901,7 @@ test(
       await liveAgain(c);
       await until(
         'All to replace its view without the private material',
-        () => states.at(-1) === 'live' && replacements.length > 0,
+        () => isLive() && replacements.length > 0,
       );
       expect(
         replacements.flatMap(({ items }) =>

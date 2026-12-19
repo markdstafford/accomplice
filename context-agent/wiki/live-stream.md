@@ -50,6 +50,10 @@
   debug; a refusal's warning carries `views: rebuilding` or `reconcile-wait-expired`. Before #180, a `not-replayable` first frame with low `workMs`
   and only replayable rows after the marker meant this window (deferred property or
   embedding commits landing after the snapshot).
+- While waiting, `reply.sent` is true because Fastify has relinquished the reply.
+  Use `reply.raw.headersSent` for first-batch semantics. An empty 200 without
+  SSE headers terminates SDK recovery. With no frames and no warnings, check
+  stream completion even if the last state is connecting or reconciling.
 - A directory change normally reaches an open stream as a `view-directory` frame.
   If that batch overruns the 25 ms CPU budget, the reader gets it in the SDK's
   replacement snapshot instead. Tests must accept either delivery. The

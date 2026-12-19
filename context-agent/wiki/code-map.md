@@ -1045,7 +1045,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   date-grouped views. `grouping.test.ts` and `projection.test.ts` exercise grouping,
   decision/arrival reconciliation, and daylight-saving, zone and restart behavior.
 - `apps/service/src/live/transport.ts` keeps replay synchronous and runs built-in
-  REST reads in short fenced turns. `view-rest.ts` pages authorized memberships,
+  REST reads in short fenced turns. It takes ownership of a waiting Fastify
+  stream before the handler returns and defers headers until the first batch.
+  `view-rest.ts` pages authorized memberships,
   presence proofs and group placements. `live/rest-body.ts` stages valid JSON
   fragments and fills one response buffer in bounded copies.
   For #100, the view writer adds narrowly scoped private provenance at the

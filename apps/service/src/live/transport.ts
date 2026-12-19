@@ -61,7 +61,7 @@ function sendHeaders(
   contentType: string,
   status = 200,
 ): void {
-  reply.hijack();
+  if (!reply.sent) reply.hijack();
   reply.raw.writeHead(status, {
     'Cache-Control': 'no-store',
     'Content-Type': contentType,
@@ -714,7 +714,12 @@ export class LiveTransport {
           );
         });
         if (batch.waiting) {
-          if (!expired) return { waiting: true as const };
+          if (!expired) {
+            // Fastify otherwise ends the response when the route returns.
+            // Reserve it now, but defer SSE headers until the first batch.
+            if (initial && !reply.sent) reply.hijack();
+            return { waiting: true as const };
+          }
           batch = {
             ...rejection(observedHead, 'not-replayable'),
             views: 'reconcile-wait-expired',

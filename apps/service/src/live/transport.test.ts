@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { sql } from 'drizzle-orm';
 
-import type { FastifyReply } from 'fastify';
+import Fastify, { type FastifyReply } from 'fastify';
 import { streamEvent } from '@accomplice/contract';
 import { groupingDateChanged, type ViewHandoff } from '@accomplice/views';
 import {
@@ -163,6 +163,33 @@ function reconcilingTransport(built = true) {
     },
   };
 }
+
+test('Fastify keeps the opening response pending until reconciliation', async () => {
+  vi.useRealTimers();
+  const f = reconcilingTransport();
+  const app = Fastify();
+  const returned = Promise.withResolvers<void>();
+  app.get('/stream', async (_request, reply) => {
+    await transport.stream(views, undefined, reply);
+    returned.resolve();
+  });
+  try {
+    const response = app.inject({ url: '/stream', payloadAsStream: true });
+    await returned.promise;
+    // Let Fastify process the handler's return before the next commit.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    f.settle();
+    const result = await response;
+    try {
+      expect(result.headers['content-type']).toBe('text/event-stream');
+    } finally {
+      result.raw.res.destroy();
+    }
+  } finally {
+    transport.closeStreams();
+    await app.close();
+  }
+});
 
 test('an opening stream waits for views to reconcile instead of forcing a resnapshot', async () => {
   writer.transaction((tx) =>

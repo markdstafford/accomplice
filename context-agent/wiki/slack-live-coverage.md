@@ -4,6 +4,11 @@
   publication of All. Poll the SDK snapshot itself and keep its first success.
   A separate readiness probe can race another publication. Only initial
   409 `view_catching_up` responses are excluded from the snapshot count.
+  The post-`EvRich` preview is different: seeing the targeted reply in
+  `source_messages` does not settle its newly anchored author. The deferred
+  participant singleton triggers another view reconciliation. Check singleton
+  publication and view settlement in the same committed read, then require
+  the single private preview to succeed; don't retry the preview on 503.
 
 - The service process owns Socket Mode, the app-token slot, and ack handles. The
   worker sees normalized attributed events and a hash of the active slot pair.

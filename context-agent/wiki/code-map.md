@@ -45,8 +45,12 @@
   Neither report controls job selection. A proposed skip that omits selected work
   needs investigation before rollout.
 
-- `vitest.config.ts` assigns discovered integration files by estimated cost and keeps
-  the reserved scale cases apart. `tools/verify/parity.test.mjs` checks the real partition.
+- `vitest.config.ts` assigns discovered integration files with `tools/verify/shards.mjs`,
+  which packs the recorded hosted seconds in `tools/verify/integration-durations.json` and
+  keeps the reserved scale cases apart; `shardFor` plans every project's files together and gives
+  the `solo` deep reconciliation file a hosted shard alone. `tools/verify/timings.mjs` reads a run's
+  `timings-*` artifacts and refreshes that record (`--write`); see
+  [CI timings](ci-timings.md). `tools/verify/parity.test.mjs` checks the real partition.
 - `.github/workflows/speed.yml` builds two revisions. `tools/speed/compare.mjs` applies
   `import.ts.fixture` to both and compares medians. Only the reporting job can file issues.
 - `tools/quarantine/{registry,setup,report}.mjs` validate project-local entries, skip
@@ -61,15 +65,18 @@
   installs into the private pnpm store before Nx selection. Host Rust uses direct pinned
   binaries; only CI can provision a toolchain.
 - `ci-comparison.mjs` publishes GitHub's comparison; `ci.mjs` checks the workflow context
-  before reaching CI signing. Linux runs static, browser and a four-way Vitest integration
+  before reaching CI signing. Linux runs static, browser and a six-way Vitest integration
   matrix in parallel with the Mac job. The required Common checks status depends on every
   Linux job. The Mac uses the uncached service `test-native-smoke` target and reserves
   its full service rerun for nightly/manual/explicit full verification. `parity.test.mjs`
   checks dispatch, the matrix and the status gate. The packaging selector stays in
   `tools/mac/package-selected.mjs`, independent of Nx.
-- `runtime.mjs` records subcommand times and build/test task totals from Nx profiles, and the ten slowest Vitest files from the
-  default reporter. `verify.mjs` records wall time for each requested group, including skips
-  and setup blockers. The measurement harness preserves those records.
+- `runtime.mjs` records subcommand times and build/test task totals from Nx profiles, and every
+  Vitest file time (with its Nx project) from the default reporter, printing the ten slowest.
+  `verify.mjs` records wall time for each requested group, including skips and setup blockers.
+  The measurement harness preserves those records; in CI, `ci.mjs` writes them to
+  `$RUNNER_TEMP/verify-<phase>-<group>.json` and the job summary, and the workflow keeps
+  them as `timings-*` artifacts.
 - `baselines.mjs` seeds private migration and prior OpenAPI files. The store migration generator
   accepts a seeded absolute output directory via `ACCOMPLICE_MIGRATIONS_OUT`.
 - `measure.mjs` collects disposable-checkout evidence in short or full mode. Statuses and

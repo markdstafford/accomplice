@@ -80,6 +80,16 @@ jobs:
       - name: Static and unit checks
         run: node tools/verify/ci.mjs run static-unit
 
+      - name: Keep timing records
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: timings-static
+          path: ${{ runner.temp }}/verify-*.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 90
+
   browser:
     name: Browser
     runs-on: ubuntu-latest
@@ -104,6 +114,16 @@ jobs:
       - name: Browser fixtures
         run: node tools/verify/ci.mjs run browser
 
+      - name: Keep timing records
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: timings-browser
+          path: ${{ runner.temp }}/verify-*.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 90
+
   integration:
     name: Integration (${{ matrix.shard }})
     runs-on: ubuntu-latest
@@ -113,7 +133,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: ['1/4', '2/4', '3/4', '4/4']
+        shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6']
     env:
       VERIFY_HEAD: ${{ needs.comparison.outputs.head }}
       VERIFY_MODE: ${{ needs.comparison.outputs.mode }}
@@ -132,6 +152,16 @@ jobs:
           cache-dependency-path: pnpm-lock.yaml
       - name: Common integration
         run: node tools/verify/ci.mjs run integration
+
+      - name: Keep timing records
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: timings-integration-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/verify-*.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 90
 
   # Selecting native checks on a hosted runner lets a change that needs none of
   # them skip the macOS runner entirely instead of queueing for it.
@@ -257,3 +287,13 @@ jobs:
       - name: Check packaged arm64 app and service with disposable signing
         timeout-minutes: 25
         run: node tools/verify/ci.mjs run packaging
+
+      - name: Keep timing records
+        uses: actions/upload-artifact@v4
+        if: always() && runner.environment == 'github-hosted'
+        with:
+          name: timings-native
+          path: ${{ runner.temp }}/verify-*.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 90

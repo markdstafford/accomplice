@@ -1,6 +1,11 @@
 import { reportMacShadow } from './mac-shadow.mjs';
-import { appendFileSync, existsSync, realpathSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import {
+  appendFileSync,
+  existsSync,
+  readFileSync,
+  realpathSync,
+} from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { CheckFailed, ciComparison, reportComparison } from './comparison.mjs';
 import { groups, selection, tauriVersion } from './groups.mjs';
 import { replay, runtime } from './runtime.mjs';
@@ -8,8 +13,8 @@ import { result, root, verify } from './verify.mjs';
 
 const integrationShard = (name, env) => {
   const shard = env.VERIFY_INTEGRATION_SHARD;
-  if (shard && (name !== 'integration' || !/^[1-4]\/4$/.test(shard)))
-    throw new Error('expected integration shard 1/4 through 4/4');
+  if (shard && (name !== 'integration' || !/^[1-6]\/6$/.test(shard)))
+    throw new Error('expected integration shard 1/6 through 6/6');
   return shard || undefined;
 };
 
@@ -45,6 +50,24 @@ function ciContext(env) {
   return { runnerTemp: RUNNER_TEMP };
 }
 
+// A readable copy of the timing record on the job's summary page.
+function summarize(evidenceOut, title) {
+  const summary = process.env.GITHUB_STEP_SUMMARY;
+  if (!summary || !existsSync(evidenceOut)) return;
+  const { commands } = JSON.parse(readFileSync(evidenceOut, 'utf8'));
+  const seconds = (ms) => (ms / 1000).toFixed(1) + ' s';
+  const lines = ['### ' + title, '', '| Command | Time |', '| --- | --- |'];
+  for (const { name, durationMs } of commands)
+    lines.push('| ' + name + ' | ' + seconds(durationMs) + ' |');
+  for (const { name, slowestFiles } of commands) {
+    if (!slowestFiles) continue;
+    lines.push('', 'Slowest files in ' + name + ':', '');
+    for (const { file, durationMs } of slowestFiles)
+      lines.push('- `' + file + '` ' + seconds(durationMs));
+  }
+  appendFileSync(summary, lines.join('\n') + '\n\n');
+}
+
 async function main([action, name, ...rest]) {
   if (
     rest.length ||
@@ -59,14 +82,25 @@ async function main([action, name, ...rest]) {
   const shard = integrationShard(name, process.env);
   if (action === 'replay') return verify({ only: name, explicit: true, shard });
   const ci = ciContext(process.env);
-  if (action !== 'native-plan')
-    return verify({
+  if (action !== 'native-plan') {
+    const phase = action === 'prepare' ? 'setup' : 'run';
+    // The workflow uploads these records; the nightly full run's set is the
+    // timing baseline (context-agent/wiki/ci-timings.md).
+    const evidenceOut = join(
+      ci.runnerTemp,
+      'verify-' + phase + '-' + name + '.json',
+    );
+    const code = await verify({
       only: name,
       explicit: true,
       ci,
       shard,
-      phase: action === 'prepare' ? 'setup' : 'run',
+      phase,
+      evidenceOut,
     });
+    summarize(evidenceOut, name + (shard ? ' (shard ' + shard + ')' : ''));
+    return code;
+  }
 
   const comparison = ciComparison(root, process.env);
   reportComparison(comparison);

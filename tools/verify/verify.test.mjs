@@ -24,7 +24,12 @@ import {
 } from './comparison.mjs';
 import { fixture, temporary, write } from './fixtures.mjs';
 import { groups, packageSelected, selection } from './groups.mjs';
-import { nxTaskTimes, runtime, slowestTestFiles } from './runtime.mjs';
+import {
+  nxTaskTimes,
+  runtime,
+  slowestTestFiles,
+  testFileTimes,
+} from './runtime.mjs';
 import { parseArgs, root, verify } from './verify.mjs';
 
 test('local comparison uses origin/main and includes committed and all dirty path kinds', (t) => {
@@ -383,6 +388,7 @@ test('common target/configuration union matches old full and affected coverage',
     [['@accomplice/mac'], false],
   ]) {
     const observed = [];
+    let prebuilt = false;
     const rt = {
       phase: temporary(t),
       dependencies() {},
@@ -390,7 +396,29 @@ test('common target/configuration union matches old full and affected coverage',
       loopback() {},
       node() {},
       command() {},
+      // Host integration builds once, then runs every shard of the same
+      // targets without rebuilding; count those targets once.
+      async nxConcurrent(runs) {
+        assert.ok(prebuilt, 'integration shards ran before the build');
+        assert.ok(runs.length > 1);
+        assert.equal(
+          new Set(runs.map(({ extraEnv }) => extraEnv.ACCOMPLICE_VERIFY_SHARD))
+            .size,
+          runs.length,
+        );
+        for (const { args } of runs) {
+          assert.ok(args.includes('--excludeTaskDependencies'));
+          assert.deepEqual(args, runs[0].args);
+        }
+        this.nx(runs[0].name, runs[0].args);
+        return runs.map(() => ({}));
+      },
       nx(name, argv, options) {
+        if (name === 'Build integration prerequisites') {
+          assert.ok(argv.includes('--skip-nx-cache'));
+          prebuilt = true;
+          return;
+        }
         if (options?.capture) return JSON.stringify(projects);
         if (!argv.includes('-t')) {
           const single = argv[1];
@@ -471,6 +499,42 @@ test('a group reports every failing check rather than stopping at the first', as
   assert.deepEqual(ran, [
     'Design lab and UI unit tests',
     'Mac Settings browser fixtures',
+  ]);
+});
+
+test('host integration reports every failed concurrent shard', async (t) => {
+  const dir = temporary(t);
+  const ran = [];
+  const rt = {
+    dependencies() {},
+    loopback() {},
+    nx(name) {
+      ran.push(name);
+    },
+    async nxConcurrent(runs) {
+      return runs.map(({ name }, i) => {
+        ran.push(name);
+        write(dir, i + '.log', name + ' output\n');
+        return { failure: new CheckFailed(name, 3 + i, join(dir, i + '.log')) };
+      });
+    },
+  };
+  await assert.rejects(
+    groups.get('integration').run({
+      rt,
+      select: { dependencies() {}, common: () => ['run-many'] },
+      plan: { selected: true, service: false },
+    }),
+    (error) =>
+      error instanceof CheckFailed &&
+      error.message ===
+        'Common integration tests (shard 1/2); Common integration tests (shard 2/2)' &&
+      error.code === 3,
+  );
+  assert.deepEqual(ran, [
+    'Build integration prerequisites',
+    'Common integration tests (shard 1/2)',
+    'Common integration tests (shard 2/2)',
   ]);
 });
 
@@ -861,6 +925,43 @@ test('timing summary reports the ten slowest Vitest file durations', () => {
       durationMs: 131 - i,
     })),
   );
+});
+
+test('file timings read the colored CI label and attribute each file to its Nx project', () => {
+  const badge = (label) => '\x1b[30m\x1b[46m ' + label + ' \x1b[49m\x1b[39m';
+  const raw = [
+    '##[group]✅ > nx run @accomplice/service:build',
+    '##[group]✅ > nx run @accomplice/store:test:integration',
+    ' ✓ ' + badge('integration') + ' src/migrate.int.test.ts (3 tests) 412ms',
+    '##[group]✅ > nx run @accomplice/service:test:integration',
+    ' RUN  v5.1.2 /home/runner/work/accomplice/accomplice/apps/service',
+    ' ✓  integration  src/sources/sources.int.test.ts (9 tests) 30010ms',
+    '   ✓ a slow case 2000ms',
+    ' × ' +
+      badge('integration') +
+      ' src/main.int.test.ts (4 tests | 1 failed) 7100ms',
+  ].join('\n');
+  assert.deepEqual(testFileTimes(raw), [
+    {
+      project: '@accomplice/store',
+      file: 'src/migrate.int.test.ts',
+      durationMs: 412,
+    },
+    {
+      project: '@accomplice/service',
+      file: 'src/sources/sources.int.test.ts',
+      durationMs: 30010,
+    },
+    {
+      project: '@accomplice/service',
+      file: 'src/main.int.test.ts',
+      durationMs: 7100,
+    },
+  ]);
+  assert.deepEqual(slowestTestFiles(raw)[0], {
+    file: 'src/sources/sources.int.test.ts',
+    durationMs: 30010,
+  });
 });
 
 test('Nx timings separate prerequisite builds from tests and do not bill cache hits as work', () => {

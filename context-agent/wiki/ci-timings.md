@@ -1,0 +1,110 @@
+# CI timings and the baseline (#182)
+
+Cite this page for "+N s over baseline" checks. Budgets: each hosted integration shard
+finishes under **600 s**; host service-integration verification on the owner's Mac takes at
+most **1,000 s** alone.
+
+## Where the baseline comes from
+
+- **The nightly full run.** `ci.yml`'s schedule (`0 10 * * *`, 10:00 UTC daily) runs every
+  group in bootstrap mode: static, browser, every integration shard (six since #182, four before) over every project,
+  and the Mac job's full service rerun. A manual `workflow_dispatch` run is the same.
+  PR runs select affected tests and main pushes skip browser and integration, so only these
+  runs are comparable with each other.
+- **Records.** Every verification job keeps `verify-<phase>-<group>.json` as a
+  `timings-*` artifact (90 days; the Mac job only on GitHub-hosted runners) and writes a
+  short table to its job summary. Each record has every command's time and every Vitest
+  file's time with its Nx project; integration records also carry the shard.
+- **Reading them.** `node tools/verify/timings.mjs <run-id>...` prints the job wall times
+  and per-file hosted integration seconds. Find recent nightly runs with
+  `gh run list --workflow CI --event schedule`.
+- **Shard plan.** `node tools/verify/timings.mjs --write <run-id>...` rewrites
+  `tools/verify/integration-durations.json` from the median per file across those runs.
+  Refresh it from a few nightly runs when a shard nears 600 s or files move; commit the
+  diff. See [the decision](../decisions/integration-shard-durations.md).
+
+Job wall time includes about 25–40 s of checkout, install and builds on top of test time.
+
+## Baseline before #182
+
+Nightly 50503548652 on `c424d55` (2026-12-19), all jobs green:
+
+| Job | Wall time |
+| --- | --- |
+| Static and unit | 213 s |
+| Browser | 388 s |
+| Integration 1/4 | 344 s |
+| Integration 2/4 | 592 s |
+| Integration 3/4 | 740 s |
+| Integration 4/4 | 424 s |
+| macOS native checks (hosted `macos-15`, full service rerun) | 1,383 s |
+
+Hosted integration test time summed to about 1,760 s. `source-reconciliation` took 497 s
+of shard 3's 714 s (its old weight list omitted it). Earlier PR runs: shard 3 took 813 s
+on #169 (run 50223250620) and 816 s on #174 (run 50378731567).
+
+Slowest hosted files: `source-reconciliation` 497 s (`deep_targets…` 256, `multi_day…`
+92, `upgrade_bootstrap…` 89, `sync_now_burst…` 43), `ai-process` 234, `source-prefix-rebuild`
+95, `view-read-populated` 90, `source-live-recovery` 86, `browse-join-heavy-recovery` 82,
+`main` 72.
+
+Owner's Mac, `/bin/bash tools/verify/bootstrap.sh --only integration --all` at `fc603fd`,
+quiet machine (load about 2–3 on 10 cores, nothing else heavy): **1,044 s**: install 16 s,
+integration tests 1,028 s (file time 985 s: `source-reconciliation` 279, `ai-process` 142,
+`source-prefix-rebuild` 54, `source-live-recovery` 53, `view-read-populated` 46).
+Autocatalyst host verification reported 1,130–1,350 s on recent runs, partly under load.
+
+## Where the time goes
+
+The slow reconciliation and Browse files are CPU-bound in the database worker, not waiting
+on timers. Profiles of `upgrade_bootstrap` and `deep_targets` (2026-12-19) found the worker
+idle under 10% of the time. The work is the reconciliation pump re-reading the Slack
+binding and source on each provider read, job queue publishes, Drizzle query building, and,
+in `deep_targets`, view membership reconciliation re-reading properties per item (about
+47 s of 100 s). Making those cheaper is product work on the ingestion and view paths.
+
+## After #182
+
+**Hosted (six shards).** PR #187 runs, job wall time per shard:
+
+| Run | 1/6 | 2/6 | 3/6 | 4/6 | 5/6 | 6/6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 50518362750 attempt 1–2 | 409 | 392 / 405 | 451 | 312 | 351 | 309 |
+| 50518362750 attempt 3 | 605 | 384 | 486 | 459 | 392 | 361 |
+
+Attempt 3's shard 1 went over because hosted runners slowed the CPU-bound reconciliation
+files up to 1.7× while other files ran at normal speed (`-deep` took 449 s against 256 s
+nightly; the same tests were steady on the Mac). The record now plans from the median of three
+runs, so `-deep` has a shard almost to itself. That was not enough: five runs on `d0bf3a1`
+(PR run 50527354234, attempts 1–5) had shard 1 at 366 / 395 / 613 / 500 / 614 s, with `-deep`
+at 463–468 s in the two slow ones. Every other shard stayed at or under 517 s. `-deep` now has a
+shard alone (`solo` in `tools/verify/shards.mjs`). Five runs on `2dcc63d` (PR run 50532748879)
+were all green and all under 600 s, but shard 1 reached 591 and 592 s: other packages' files
+still landed on it, because each Nx project planned on its own. `shardFor` now plans across
+projects. Five runs on that plan (`4c8c57d`, PR run 50539026176), all green:
+
+| Attempt | 1/6 | 2/6 | 3/6 | 4/6 | 5/6 | 6/6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 532 | 504 | 333 | 502 | 326 | 432 |
+| 2 | 568 | 451 | 320 | 507 | 458 | 457 |
+| 3 | 486 | 417 | 468 | 491 | 452 | 368 |
+| 4 | 356 | 325 | 531 | 491 | 366 | 428 |
+| 5 | 534 | 433 | 398 | 342 | 321 | 451 |
+
+Shard 1 holds only `deep_targets…` (up to about 470 s) plus about 70 s of builds and empty Vitest
+startups and 30 s of job setup, so about 570 s is the floor on a slow runner. Only making that
+test or its reconciliation path cheaper lowers it; more shards do not.
+
+**Owner's Mac (two concurrent shards).** `/bin/bash tools/verify/bootstrap.sh --only
+integration --all`, no CI or other heavy work running, load 2.5–5 on 10 cores:
+
+| Run (UTC, 2026-12-19) | Code | Wall time | Shards |
+| --- | --- | --- | --- |
+| 18:08 | `09d3f32` | 571 s | 503 / 564 s |
+| 18:18 | `09d3f32` | 567 s | 508 / 558 s |
+| 18:28 | `09d3f32` | 565 s | 507 / 558 s |
+| 18:38 | `3855d00` (final shard record) | 552 s | 535 / 545 s |
+| 20:50 | cross-project plan | 534 s | 500 / 527 s |
+
+The build step takes 6–8 s with a warm checkout. Summed per-file time rose about 5% (985 s
+to 1,039 s) from running two shards at once.

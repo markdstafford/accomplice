@@ -26,9 +26,36 @@ export async function runBrowseScale(mode: 'join-heavy' | 'large') {
         JSON.parse(line) as {
           phase: string;
           kind?: string;
+          route?: string;
+          attempt?: number;
+          status?: number;
         },
     );
   expect(stderr).toBe('');
+  // The probe retries a cold local-all snapshot that missed the 2 s request
+  // deadline (#182). An occasional miss is runner noise; every one missing is
+  // a cold-read regression the retry must not hide.
+  // Each probe process is cold only for its first local-all snapshot.
+  const cold: typeof samples = [];
+  let first = false;
+  for (const sample of samples) {
+    if (sample.phase === 'boot-start') first = true;
+    else if (
+      first &&
+      sample.phase === 'read' &&
+      sample.route === '/v1/views/local-all/snapshot'
+    ) {
+      cold.push(sample);
+      first = false;
+    }
+  }
+  // The large mode has one cold local-all read, so one miss there is allowed.
+  expect(cold.length).toBeGreaterThan(0);
+  if (cold.length > 1)
+    expect(
+      cold.filter(({ status }) => status === 409).length,
+      'every cold local-all snapshot missed the 2 s deadline',
+    ).toBeLessThan(cold.length);
   expect(samples.at(-1)?.phase).toBe('complete');
   expect(
     samples

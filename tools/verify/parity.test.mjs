@@ -28,16 +28,19 @@ const actions = {
     'actions/checkout@v4',
     'pnpm/action-setup@v4',
     'actions/setup-node@v4',
+    'actions/upload-artifact@v4',
   ],
   browser: [
     'actions/checkout@v4',
     'pnpm/action-setup@v4',
     'actions/setup-node@v4',
+    'actions/upload-artifact@v4',
   ],
   integration: [
     'actions/checkout@v4',
     'pnpm/action-setup@v4',
     'actions/setup-node@v4',
+    'actions/upload-artifact@v4',
   ],
   'native-plan': [
     'actions/checkout@v4',
@@ -51,6 +54,7 @@ const actions = {
     'actions/cache@v4',
     'actions/cache@v4',
     'actions/cache@v4',
+    'actions/upload-artifact@v4',
   ],
 };
 const cachePaths = [
@@ -92,7 +96,7 @@ function checkWorkflow({ jobs }) {
   assert.equal(jobs.common.steps.length, 1);
   assert.deepEqual(jobs.integration.strategy, {
     'fail-fast': false,
-    matrix: { shard: ['1/4', '2/4', '3/4', '4/4'] },
+    matrix: { shard: ['1/6', '2/6', '3/6', '4/6', '5/6', '6/6'] },
   });
   assert.equal(
     jobs.integration.env.VERIFY_INTEGRATION_SHARD,
@@ -156,6 +160,18 @@ function checkWorkflow({ jobs }) {
         }
         if (step.uses === 'pnpm/action-setup@v4')
           assert.equal(step.with, undefined);
+        // Timing records are kept even when a check fails, and never from
+        // the owner's self-hosted Mac, whose records show local paths.
+        if (step.uses === 'actions/upload-artifact@v4') {
+          assert.equal(step, definition.steps.at(-1));
+          assert.equal(
+            step.if,
+            job === 'native'
+              ? "always() && runner.environment == 'github-hosted'"
+              : 'always()',
+          );
+          assert.equal(step.with.path, '${{ runner.temp }}/verify-*.json');
+        }
         continue;
       }
       if (orchestration[job].has(step.run)) {

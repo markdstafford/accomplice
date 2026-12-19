@@ -1294,3 +1294,8 @@ test('all emitted replay rejections require an acknowledged SDK replacement', as
   service.child.kill('SIGTERM');
   await service.verifyExit(0);
 }, 75_000);
+
+// THROWAWAY (#181 proof): fails only where the macOS native smoke runs.
+test('THROWAWAY #181: a failing macOS-only native check', () => {
+  expect(process.platform).not.toBe('darwin');
+});

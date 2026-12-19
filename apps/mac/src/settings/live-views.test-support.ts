@@ -139,6 +139,7 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
   const settings = new Map<BuiltinViewKey, ViewPatch>();
   const denied = new Set<string>();
   let allSnapshots = 0;
+  let viewWrites = 0;
   let replacement: { promise: Promise<void>; release: () => void } | undefined;
   const watching = new Set([rows[3]!.itemRef.id]);
   const choices = new Map<
@@ -372,6 +373,7 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
     if (path === '/v1/views') return Response.json(directory());
     const patchKey = keyFor(path.slice('/v1/views/'.length));
     if (patchKey && init?.method === 'PATCH') {
+      viewWrites++;
       const patch = viewPatch.parse(JSON.parse(String(init.body)));
       settings.set(patchKey, { ...settings.get(patchKey), ...patch });
       position++;
@@ -556,6 +558,21 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
       if (atEnd) rows.push(row);
       else arrivals = [row];
       publish(prior, row);
+    },
+    viewWrites: () => viewWrites,
+    invalidateView: () => {
+      position++;
+      for (const { key, send } of subscribers)
+        send([
+          {
+            type: 'view-directory',
+            directory: {
+              views: directory().views.filter((view) => view.key !== key),
+            },
+            position,
+          },
+          caught(),
+        ]);
     },
     withdraw: (index: number) => {
       const row = rows[index]!;

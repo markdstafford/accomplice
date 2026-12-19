@@ -384,6 +384,13 @@ test.each(
     try {
       await open(page, scheme, density, 'inter');
       await page.addScriptTag({ path: axe });
+      if (width === 360 && scheme === 'light' && density === 'compact') {
+        const chat = button(page, 'Chat');
+        for (const size of [439, 440, 441, width]) {
+          await page.setViewportSize({ width: size, height: 800 });
+          await chat.waitFor({ state: size > 440 ? 'visible' : 'hidden' });
+        }
+      }
       await button(page, 'More').click();
       await page.getByRole('menuitem', { name: /View settings/ }).click();
       await button(page, 'Group None').click();
@@ -419,6 +426,19 @@ test.each(
       await button(page, 'Triage').click();
       const triage = page.getByRole('region', { name: 'Triage item' });
       await triage.getByRole('heading', { name: item }).waitFor();
+      if (width === 360 && scheme === 'light' && density === 'compact') {
+        expect(
+          (await page.locator('.ac-ui-triage-item').boundingBox())!.width,
+        ).toBeLessThan(400);
+        expect(
+          await triage
+            .getByRole('button', { name: 'Open in source' })
+            .isVisible(),
+        ).toBe(true);
+        expect(
+          await triage.getByRole('button', { name: 'More actions' }).count(),
+        ).toBe(0);
+      }
       expect(
         await triage.evaluate((node) => node === document.activeElement),
       ).toBe(true);
@@ -767,8 +787,35 @@ test.each(
       await audit(page, tip);
       await page.keyboard.press('Escape');
       await tip.waitFor({ state: 'hidden' });
+      const narrow = width === 1280 && scheme === 'light';
+      if (narrow) await exerciseNarrowPreview(page, list, preview);
       const slot = (await first.boundingBox())!;
-      await done.click();
+      if (narrow) {
+        await preview
+          .getByRole('button', { name: 'More actions' })
+          .press('Enter');
+        const menu = page.getByRole('menu', { name: 'More actions' });
+        await menu.waitFor();
+        const choices = menu.getByRole('menuitemcheckbox');
+        expect(await choices.count()).toBe(2);
+        expect(await menu.getByRole('menuitem').count()).toBe(2);
+        expect(await choices.first().getAttribute('aria-checked')).toBe(
+          'false',
+        );
+        expect(
+          await menu
+            .getByRole('menuitem', { name: /Open in source/ })
+            .isEnabled(),
+        ).toBe(true);
+        const target = choices.first();
+        await page.keyboard.press('Home');
+        await expect
+          .poll(() => target.evaluate((el) => el === document.activeElement))
+          .toBe(true);
+        await page.keyboard.press('Enter');
+      } else {
+        await done.click();
+      }
       await first.waitFor({ state: 'hidden' });
       await page.waitForFunction(
         () =>
@@ -800,6 +847,10 @@ test.each(
         expect(await page.getByLabel('Item count').textContent()).toBe(
           '1 unread | 2 total',
         );
+        await page.setViewportSize({ width: 640, height: 800 });
+        await feedback
+          .getByText('Approve launch checklist', { exact: true })
+          .waitFor();
         await list.focus();
         await page.keyboard.press('Meta+z');
       } else {
@@ -807,12 +858,192 @@ test.each(
       }
       await first.waitFor();
       await feedback.waitFor({ state: 'hidden' });
+      if (narrow) await exerciseSettingsWithdrawal(page, list, preview);
     } finally {
       await page.close();
     }
   },
   30_000,
 );
+
+async function exerciseNarrowPreview(
+  page: Page,
+  list: Locator,
+  preview: Locator,
+) {
+  const more = button(page, 'More');
+  const previewMore = preview.getByRole('button', { name: 'More actions' });
+  const done = preview.getByRole('button', { name: 'Done', exact: true });
+  const listNode = await list.elementHandle();
+  const previewNode = await preview.elementHandle();
+  const descendant = await list.getAttribute('aria-activedescendant');
+  const order = await list
+    .getByRole('option')
+    .evaluateAll((rows) => rows.map((row) => row.id));
+  const geometry = () =>
+    list.evaluate((node) => {
+      const layout = node.closest('.ac-ui-panes')!;
+      const list = node.closest('.ac-ui-list-pane')!.getBoundingClientRect();
+      const preview = layout
+        .querySelector('.ac-ui-preview-pane')!
+        .getBoundingClientRect();
+      return {
+        stacked: preview.top >= list.bottom,
+        widths: [list.width, preview.width],
+        count: !!document.querySelector('[aria-label="Item count"]'),
+        splitter: !!layout.querySelector('[role="separator"]'),
+        inPlace:
+          layout.closest('.ac-ui-shell')?.getAttribute('data-in-place') ===
+          'true',
+      };
+    });
+  await done.focus();
+  for (const width of [
+    1280, 960, 901, 900, 899, 860, 681, 680, 679, 640, 560,
+  ]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect
+      .poll(async () => {
+        const { stacked, count, splitter, inPlace } = await geometry();
+        return [stacked, count, splitter, inPlace];
+      })
+      .toEqual([width <= 680, width > 680, width > 680, width > 900]);
+    if (width === 960) {
+      await done.waitFor({ state: 'detached' });
+      expect(
+        await previewMore.evaluate((node) => node === document.activeElement),
+      ).toBe(true);
+      expect(await page.getByRole('tooltip').count()).toBe(0);
+    }
+    if (width === 900) {
+      const before = (await geometry()).widths;
+      await button(page, 'Views').click();
+      expect((await geometry()).widths).toEqual(before);
+      await button(page, 'Views').click();
+    }
+  }
+  expect(
+    await list.evaluate((node, original) => node === original, listNode),
+  ).toBe(true);
+  expect(
+    await preview.evaluate((node, original) => node === original, previewNode),
+  ).toBe(true);
+  expect(await list.getAttribute('aria-activedescendant')).toBe(descendant);
+  expect(
+    await list
+      .getByRole('option')
+      .evaluateAll((rows) => rows.map((row) => row.id)),
+  ).toEqual(order);
+  expect(await page.evaluate(() => window.viewFixture.viewWrites())).toBe(0);
+
+  await more.hover();
+  await page.getByRole('tooltip', { name: 'More', exact: true }).waitFor();
+  await more.press('Enter');
+  const toolbarMenu = page.getByRole('menu', { name: 'More', exact: true });
+  await toolbarMenu.waitFor();
+  expect(await page.getByRole('tooltip').count()).toBe(0);
+  await toolbarMenu.getByRole('menuitem', { name: /View settings/ }).click();
+  await expectSettingsOverList(page);
+  await page.getByRole('button', { name: /^Properties/ }).click();
+  const draft = page.getByRole('textbox', { name: 'Search properties' });
+  await draft.fill('draft text');
+  const draftNode = await draft.elementHandle();
+  // Make the list short enough to require scrolling, then cross into side-by-side layout.
+  await page.setViewportSize({ width: 640, height: 320 });
+  await expectSettingsOverList(page);
+  expect(
+    await page
+      .getByRole('dialog', { name: 'Properties' })
+      .evaluate((panel) => panel.scrollHeight > panel.clientHeight),
+  ).toBe(true);
+  await page.setViewportSize({ width: 860, height: 800 });
+  await expectSettingsOverList(page);
+  expect(
+    await draft.evaluate(
+      (node, original) => node === original && document.activeElement === node,
+      draftNode,
+    ),
+  ).toBe(true);
+  expect(await draft.inputValue()).toBe('draft text');
+  await button(page, 'Views').hover();
+  expect(await page.getByRole('tooltip').count()).toBe(0);
+  await page.keyboard.press(']');
+  expect(await preview.isVisible()).toBe(true);
+  await page.keyboard.press('Escape');
+  await page
+    .getByRole('dialog', { name: 'Properties' })
+    .waitFor({ state: 'hidden' });
+  await expect
+    .poll(() => more.evaluate((node) => node === document.activeElement))
+    .toBe(true);
+  expect(await page.getByRole('tooltip').count()).toBe(0);
+  await list.press('.');
+  await expectSettingsOverList(page);
+  const settings = page.getByRole('dialog', { name: 'View settings' });
+  await settings.getByRole('switch', { name: 'Pin to sidebar' }).press('Tab');
+  await settings.waitFor({ state: 'hidden' });
+  expect(await page.evaluate(() => window.viewFixture.viewWrites())).toBe(0);
+}
+
+async function expectSettingsOverList(page: Page) {
+  await expect
+    .poll(
+      () =>
+        page
+          .locator('.ac-ui-popover[data-width="view-settings"]')
+          .evaluate((panel) => {
+            const frame = document
+              .querySelector('.ac-ui-row-list')!
+              .closest('.ac-ui-panes')!;
+            const list = frame
+              .querySelector('.ac-ui-list-pane')!
+              .getBoundingClientRect();
+            const lead = frame
+              .querySelector('.ac-ui-preview-heading')!
+              .getBoundingClientRect();
+            const box = panel.getBoundingClientRect();
+            return (
+              panel.hasAttribute('data-pane-bounded') &&
+              box.width > 0 &&
+              box.height > 0 &&
+              box.left >= list.left &&
+              box.top >= list.top &&
+              box.right <= list.right &&
+              box.bottom <= list.bottom &&
+              (box.right <= lead.left || box.bottom <= lead.top)
+            );
+          })
+          .catch(() => false),
+      { timeout: 5000 },
+    )
+    .toBe(true);
+}
+
+async function exerciseSettingsWithdrawal(
+  page: Page,
+  list: Locator,
+  preview: Locator,
+) {
+  const original = preview.getByRole('heading', {
+    name: 'Approve launch checklist',
+  });
+  await original.waitFor();
+  await list.press('.');
+  const panel = page.getByRole('dialog', { name: 'View settings' });
+  await panel.waitFor();
+  await page.evaluate(() => window.viewFixture.withdraw(0));
+  await original.waitFor({ state: 'detached' });
+  expect(await panel.getAttribute('data-pane-bounded')).toBe('true');
+  await page.evaluate(() => {
+    window.viewFixture.withdraw(1);
+    window.viewFixture.withdraw(2);
+  });
+  await preview.waitFor({ state: 'detached' });
+  await expect.poll(() => panel.getAttribute('data-pane-bounded')).toBeNull();
+  expect(await panel.isVisible()).toBe(true);
+  await page.evaluate(() => window.viewFixture.invalidateView());
+  await panel.waitFor({ state: 'detached' });
+}
 
 async function checkDetailList(page: Page, label: string, expected: string[]) {
   const items = await page

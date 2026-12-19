@@ -37,6 +37,7 @@ export function ViewSettings({
   open,
   setOpen,
   trigger,
+  boundary,
   returnFocus,
 }: {
   preset: ViewPreset;
@@ -46,6 +47,7 @@ export function ViewSettings({
   open: boolean;
   setOpen: (value: boolean) => void;
   trigger: ReactElement;
+  boundary: HTMLElement | null;
   returnFocus: () => void;
 }) {
   const [panel, setPanel] = useState<Panel>('main');
@@ -100,6 +102,7 @@ export function ViewSettings({
       width="view-settings"
       title={labels[panel]}
       trigger={trigger}
+      boundary={boundary}
       onCloseAutoFocus={(event) => {
         if (document.activeElement === document.body) {
           event.preventDefault();

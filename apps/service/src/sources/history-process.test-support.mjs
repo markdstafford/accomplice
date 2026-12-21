@@ -138,12 +138,19 @@ process.once('message', async (input) => {
   const settings = readSettings({});
   const reader = openCommittedReader(filename);
   const ai = new AiHttp(worker, secrets, reader, undefined, permit);
+  // Send each warning's code to the parent, which prints them if the test
+  // fails, so a refused read names its cause (for example a view read refused
+  // as an unsafe projection rather than a missed deadline).
+  const diagnostic = (entry) => {
+    if (typeof entry?.code === 'string')
+      process.send({ kind: 'diagnostic', code: entry.code });
+  };
   const live = new LiveTransport(
     reader,
     permit,
     new LiveProviders([attentionLive]),
     settings.replayLimit,
-    { debug() {}, warn() {} },
+    { debug() {}, warn: diagnostic },
   );
   const app = buildApp({
     settings,
@@ -158,7 +165,18 @@ process.once('message', async (input) => {
     accessSecret: Buffer.from(bearer, 'base64url'),
     lifecycle: { status: 'ready' },
     version: 'test',
-    logger: { level: 'silent' },
+    logger: {
+      level: 'warn',
+      stream: {
+        write(line) {
+          try {
+            diagnostic(JSON.parse(line));
+          } catch {
+            // Only structured warnings are forwarded.
+          }
+        },
+      },
+    },
   });
   process.on('message', async (message) => {
     try {

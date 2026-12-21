@@ -2,6 +2,7 @@ import { and, eq } from 'drizzle-orm';
 import {
   canReadPlace,
   compareTime,
+  decodeMessage,
   originalsRequest,
   projectHealth,
   readMessageById,
@@ -167,7 +168,8 @@ export class SlackConnector implements SourceConnector {
     if (prepared.stored?.sourceVersion.kind === 'deleted')
       return result('deleted');
     const { binding } = prepared;
-    let id: string | undefined;
+    let candidateId: string | undefined;
+    let admittedOriginal: string | undefined;
     const parent = prepared.stored?.parentId?.slice(prefix.length);
     const fetched = await this.#traverse(
       binding,
@@ -188,7 +190,7 @@ export class SlackConnector implements SourceConnector {
             cursor: '',
           },
       (page, sequence) => {
-        for (const key of this.#write(
+        const written = this.#write(
           binding,
           place,
           page,
@@ -196,8 +198,9 @@ export class SlackConnector implements SourceConnector {
           (value) => value === timestamp,
           undefined,
           stillNeeded,
-        ).keys())
-          id = key;
+        );
+        for (const id of written.ids.keys()) candidateId = id;
+        admittedOriginal = written.admittedOriginal ?? admittedOriginal;
       },
       stillNeeded,
       work,
@@ -220,16 +223,30 @@ export class SlackConnector implements SourceConnector {
         return { status: 'held' };
       if (!this.#access(db, binding, place)) return result('unavailable');
       if (fetched.kind === 'retryable') return retryable(fetched);
-      const message = id && readMessageById(db, place.sourceId, id);
-      if (!message) return result('unavailable');
-      if (message.sourceVersion.kind === 'deleted') return result('deleted');
-      return message.deleted
-        ? result('unavailable')
-        : {
-            status: 'complete',
-            originals: [{ status: 'recovered', message }],
-            limits: [],
-          };
+      if (!candidateId) return result('unavailable');
+      const winner = db
+        .select()
+        .from(sourceMessages)
+        .where(
+          and(
+            eq(sourceMessages.sourceId, place.sourceId),
+            eq(sourceMessages.id, candidateId),
+          ),
+        )
+        .get();
+      if (winner?.sourceVersion.kind === 'deleted') return result('deleted');
+      if (
+        !winner ||
+        winner.id !== admittedOriginal ||
+        winner.deleted ||
+        winner.originalMissing
+      )
+        return result('unavailable');
+      return {
+        status: 'complete',
+        originals: [{ status: 'recovered', message: decodeMessage(winner)! }],
+        limits: [],
+      };
     });
   };
 
@@ -317,7 +334,7 @@ export class SlackConnector implements SourceConnector {
               sequence,
               (ts) => !!parent || ts === start,
             );
-            if (written.has(id)) found = true;
+            if (written.ids.has(id)) found = true;
           },
         );
         if (result.kind === 'retryable') return retryable(result);
@@ -375,7 +392,7 @@ export class SlackConnector implements SourceConnector {
         cursor: '',
       },
       (page, sequence) => {
-        const ids = this.#write(
+        const { ids } = this.#write(
           binding,
           place,
           page,
@@ -402,7 +419,7 @@ export class SlackConnector implements SourceConnector {
           cursor: '',
         },
         (page, sequence) => {
-          const ids = this.#write(binding, place, page, sequence);
+          const { ids } = this.#write(binding, place, page, sequence);
           for (const [id, ts] of ids) {
             if (ts === root) rootSeen = true;
             if (within(ts)) originals.add(id);
@@ -475,13 +492,15 @@ export class SlackConnector implements SourceConnector {
       sequence,
     };
     return this.scan.session.database.transaction((tx) => {
-      const ids = new Map<string, string>();
+      const written: { ids: Map<string, string>; admittedOriginal?: string } = {
+        ids: new Map(),
+      };
       const bots = new Set<string>();
       if (
         !this.#access(tx.db, binding, place) ||
         (stillNeeded && !stillNeeded(tx.db))
       )
-        return ids;
+        return written;
       this.scan.records.markOriginalsFetch(tx);
       for (const raw of page.rows) {
         const mapped = mapMessage(ctx, place.identifier, raw);
@@ -506,14 +525,20 @@ export class SlackConnector implements SourceConnector {
             mapped.message,
             this.scan.session.now(),
             ctx.identity.slackUserId,
+            true,
+            stillNeeded
+              ? (id) => {
+                  written.admittedOriginal = id;
+                }
+              : undefined,
           );
-          ids.set(row.id, mapped.timestamp);
+          written.ids.set(row.id, mapped.timestamp);
           if (mapped.thread) onThread?.(mapped.thread);
           if (mapped.bot) bots.add(mapped.bot);
         }
       }
       this.scan.enrichBots(tx, binding.record, bots);
-      return ids;
+      return written;
     });
   }
   async #traverse(

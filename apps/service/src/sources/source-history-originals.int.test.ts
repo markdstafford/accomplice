@@ -66,13 +66,13 @@ test.each(['tombstone', 'message_deleted'] as const)(
         parent_id: `C0/${root}`,
       },
     ]);
-    await expect(
+    const fetchRange = () =>
       client.database.fetchSlackOriginals({
         place: { sourceId: saved.id, identifier: 'C0' },
         from: now - 600_000,
         to: now,
-      }),
-    ).resolves.toMatchObject({
+      });
+    await expect(fetchRange()).resolves.toMatchObject({
       status: 'complete',
       limits: [],
       originals: [
@@ -80,6 +80,62 @@ test.each(['tombstone', 'message_deleted'] as const)(
         { status: 'recovered', message: { identifier: `C0/${reply}` } },
       ],
     });
+    const storedReply = () =>
+      query<{ id: string; source_version: string; evidence: string | null }>(
+        f.filename,
+        `SELECT m.id,m.text,m.deleted,m.original_missing,m.source_version,b.markdown,b.evidence
+         FROM source_messages m LEFT JOIN source_message_bodies b ON b.message_id=m.id
+         WHERE m.identifier=?`,
+        `C0/${reply}`,
+      )[0]!;
+    const first = storedReply();
+    expect(first).toMatchObject({
+      text: 'Surviving reply',
+      markdown: 'Surviving reply',
+    });
+    const edited = {
+      ts: reply,
+      thread_ts: root,
+      user: 'UOWNER',
+      text: 'Edited reply',
+      edited: { ts: ts(40) },
+    };
+    workspace.threads.set(`C0/${root}`, [deleted, edited]);
+    await fetchRange();
+    const changed = storedReply();
+    expect(changed).toMatchObject({
+      id: first.id,
+      deleted: 0,
+      original_missing: 0,
+      text: edited.text,
+      markdown: edited.text,
+    });
+    expect(JSON.parse(changed.evidence!)).toMatchObject({
+      original: { text: edited.text },
+      revision: JSON.parse(changed.source_version),
+    });
+    expect(JSON.parse(changed.source_version)).toMatchObject({
+      kind: 'edited',
+      edited: edited.edited.ts,
+    });
+    const replyDelete =
+      subtype === 'tombstone'
+        ? { ts: reply, subtype, thread_ts: root }
+        : { ts: ts(30), subtype, deleted_ts: reply, previous_message: edited };
+    workspace.threads.set(`C0/${root}`, [deleted, replyDelete]);
+    await fetchRange();
+    const cleared = storedReply();
+    expect(cleared).toMatchObject({
+      id: first.id,
+      deleted: 1,
+      original_missing: 0,
+      text: null,
+      markdown: null,
+      evidence: null,
+    });
+    workspace.threads.set(`C0/${root}`, [deleted, edited]);
+    await fetchRange();
+    expect(storedReply()).toEqual(cleared);
   },
   30_000,
 );

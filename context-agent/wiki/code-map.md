@@ -452,18 +452,25 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `mapMessage` passes only bounded body leaves and a deferred normalizer to the common
   writer; history, live intake, recovery, reconciliation and exact originals share it.
   `CommonRecords.message` invokes the hook after ordering and omission rules accept a body
-  change. For a pre-existing row with no tuple, only accepted changes to legacy text or
-  file names trigger normalization: missing rich fields are not evidence of a change.
+  change. For a pre-existing row with no tuple, an accepted legacy body change, a newer
+  body-bearing edit, or an authoritative restoration can create the tuple. Rich fields on
+  an otherwise unchanged observation do not normalize an old row.
   Migration 0040 adds the private `source_message_bodies` tuple (Markdown, accepted
   body revision, parsed original, translation evidence and context) and nullable place
   sharing evidence. The tuple commits or clears with the legacy original; reaction and
-  observation-only changes leave it alone. The body context uses the verified binding's
+  observation-only changes leave it alone. Explicit and inferred tombstones clear both
+  bodies while retaining the message identity; place access withdrawal leaves stored bodies
+  intact and revokes access and dependent material. The body context uses the verified binding's
   workspace ID, the accepted permalink, and accepted containing-place sharing. No Markdown
   trust tokens are stored, no consumer reads the tuple, and production has no emoji lookup.
   `session.ts` and `pacing.ts` own user-binding checks, observation ordering and rate floors.
   `backfill.ts` owns window barriers, committed page checkpoints, exact-job reconciliation and
   separate coverage for history windows and discovered threads. `originals.ts` retrieves messages
   or ranges without advancing the initial scan and applies gaps only to the relevant scope.
+  Exact recovery fetches outside the write, then checks the current place epoch and Lifecycle's
+  `stillNeeded` in the shared write transaction. It reports recovery only after the common
+  writer admits the body and the committed winner still has its original. Lifecycle owns the
+  attempt, retries, and disposition publication, including independently restored originals.
   When an imported reply projects before its root, background exact recovery yields to the
   pending import thread page instead of issuing a competing exact-time read.
 - `apps/service/src/sources/history-transport.ts` bridges the writer to main-thread credential

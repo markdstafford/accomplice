@@ -105,12 +105,34 @@ The sandbox denies pnpm's real store operation lock.
 
 ### Autocatalyst declaration
 
-The four entries took 13.6 minutes on the owner's Mac on 2026-12-04 (one `--short` run;
-see the measurements under "Verification budgets (#76)"). Each check timeout below is
-about four times that entry's measured time, so a check that slows badly fails instead
-of drifting. One cold pnpm install once took 23 min 24 s under #79; an install that slow
-now fails the entry, which is intended. Remeasure with `--short` after a change to the
-groups and adjust the timeouts. `packaging` is still pending outside the declaration.
+**Live since 2026-12-21:** the Autocatalyst project for this repo declares the three entries
+below, in this order. Autocatalyst runs them one after another before it opens a PR and
+stops at the first failure, so a format, type, unit or browser failure costs minutes, not a
+CI round trip. Before this, the live declaration was a single unsharded `nx test
+@accomplice/service -c integration` that bypassed `pnpm verify`: about 19 minutes, 75% of
+its 1500 s limit, and blind to static, browser and package integration failures (#143's
+browser regression and #171's `lifecycle.int.test.ts` failure surfaced only in PR CI).
+
+- **Order and time** on the owner's Mac (2026-12-21, cold private caches, a change touching
+  service, mac and ui): static-unit 2 min 18 s, browser 3 min 23 s, integration 10 min 11 s.
+  About 16 minutes in all.
+- **Package integration:** the integration group runs `nx affected -t test -c integration`
+  for every affected project except the Mac app, the same selection as CI's integration
+  job. Replaying #171 selected nine projects, including lifecycle (4.7 s) and participants
+  (4.8 s), passed in 9.6 min, and failed on #171's pre-repair lifecycle test as CI did.
+- **Environment:** each entry gets a fresh, detached checkout (full history, so the candidate
+  comparison works), a throwaway `HOME` and a bare `PATH`. `bootstrap.sh` finds Node through
+  `~/.config/accomplice/verify.conf`, so that's enough.
+- **Pinning:** a run copies the declaration at its first verification and reuses it for
+  repairs and `pr.verify`. A change affects only runs that haven't verified yet. Change it
+  only while no run is in a verify step.
+- **Not declared:** `native-mac` (CI's macOS job covers it; in the #76 matrix native
+  launches without toolchain config failed during tool preparation, so add it only after a
+  dry run, as the same pattern with a 1200 s check) and `packaging` (cannot run here).
+
+Check timeouts are roughly four times the measured time. Integration keeps 1500 s rather than
+#76's proposed 1800 s, since it now uses about 41% of it. Remeasure with `--short` after a
+change to the groups and adjust the timeouts.
 
 ```json
 [
@@ -142,20 +164,13 @@ groups and adjust the timeouts. `packaging` is still pending outside the declara
       "timeoutSeconds": 120
     },
     "command": "/bin/bash tools/verify/bootstrap.sh run integration --candidate",
-    "timeoutSeconds": 1800
-  },
-  {
-    "name": "native-mac",
-    "platform": "darwin",
-    "setup": {
-      "command": "/bin/bash tools/verify/bootstrap.sh setup native-mac --candidate",
-      "timeoutSeconds": 120
-    },
-    "command": "/bin/bash tools/verify/bootstrap.sh run native-mac --candidate",
-    "timeoutSeconds": 1200
+    "timeoutSeconds": 1500
   }
 ]
 ```
+
+The #76 measurements below are the original design evidence (four entries, 13.6 minutes on
+2026-12-04).
 
 ### Owner's Mac review evidence
 

@@ -15,6 +15,8 @@ test.each(['partial', 'permission-denied', 'rate-limited'] as const)(
   'a %s history traversal cannot prove absence',
   async (mode) => {
     const f = await liveGapFixture();
+    const before = gapMessage(f.filename, f.place, f.stamp);
+    expect(before).toMatchObject({ markdown: f.candidate.text });
     let attempts = 0;
     f.slack.history.override = (method, form) => {
       if (method !== 'conversations.history') return;
@@ -53,10 +55,7 @@ test.each(['partial', 'permission-denied', 'rate-limited'] as const)(
     }
     const health = await liveAgain(client);
     expect(attempts).toBe(mode === 'permission-denied' ? 1 : 2);
-    expect(gapMessage(f.filename, f.place, f.stamp)).toMatchObject({
-      text: f.candidate.text,
-      deleted: 0,
-    });
+    expect(gapMessage(f.filename, f.place, f.stamp)).toEqual(before);
     expect(health.coverageLimits?.map((x) => x.kind)).toEqual(
       expect.arrayContaining(['gap-read-limited', 'gap-edits-deletions']),
     );
@@ -65,9 +64,11 @@ test.each(['partial', 'permission-denied', 'rate-limited'] as const)(
 );
 
 test(
-  'ordinary history excludes replies from its absence proof; later positive evidence repairs only the inferred tombstone',
+  'clears both bodies for tombstones and revives only inferred deletions',
   async () => {
     const f = await liveGapFixture(true);
+    const before = gapMessage(f.filename, f.place, f.stamp)!;
+    expect(before).toMatchObject({ markdown: f.candidate.text });
     const held = pause();
     let observed = false;
     const client = await f.restart({
@@ -96,7 +97,14 @@ test(
 
     await liveAgain(client);
     const inferred = gapMessage(f.filename, f.place, f.stamp)!;
-    expect(inferred).toMatchObject({ deleted: 1, text: null });
+    expect(inferred).toMatchObject({
+      id: before.id,
+      deleted: 1,
+      original_missing: 0,
+      text: null,
+      markdown: null,
+      evidence: null,
+    });
     expect(JSON.parse(inferred.source_version)).toMatchObject({
       kind: 'inferred-deleted',
     });
@@ -128,13 +136,25 @@ test(
       from: f.from,
       to: f.from + 120_000,
     });
-    expect(gapMessage(f.filename, f.place, f.stamp)).toMatchObject({
+    const repaired = gapMessage(f.filename, f.place, f.stamp)!;
+    expect(repaired).toMatchObject({
       id: inferred.id,
       text: 'Later proof of existence',
       deleted: 0,
+      original_missing: 0,
+      markdown: 'Later proof of existence',
+    });
+    expect(JSON.parse(repaired.evidence!)).toMatchObject({
+      revision: JSON.parse(repaired.source_version),
+      original: { text: repaired.text },
     });
     const terminal = gapMessage(f.filename, f.place, explicit)!;
-    expect(terminal).toMatchObject({ deleted: 1, text: null });
+    expect(terminal).toMatchObject({
+      deleted: 1,
+      text: null,
+      markdown: null,
+      evidence: null,
+    });
     expect(JSON.parse(terminal.source_version)).toMatchObject({
       kind: 'deleted',
     });
@@ -212,11 +232,16 @@ test.each([
     } else await send('same', message);
     held.release();
     await liveAgain(client);
-    expect(gapMessage(f.filename, f.place, f.stamp)).toMatchObject({
+    const winner = gapMessage(f.filename, f.place, f.stamp)!;
+    const text =
+      change === 'new live edit' ? 'New live edit' : f.candidate.text;
+    expect(winner).toMatchObject({
       id: f.rows.find((row) => row.identifier === f.place + '/' + f.stamp)!.id,
       deleted: 0,
-      text: change === 'new live edit' ? 'New live edit' : f.candidate.text,
+      text,
+      markdown: text,
     });
+    expect(JSON.parse(winner.evidence!).original).toEqual({ text });
   },
   liveTestTimeoutMs,
 );

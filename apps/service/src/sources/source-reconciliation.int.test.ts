@@ -518,6 +518,14 @@ test('healthy_socket_and_exact_replay_do_not_duplicate_work', async () => {
     user: 'UPRIYA',
   });
   await acked(socket, 'live-first');
+  socket.deliver('untouched', 'EvUntouched', {
+    type: 'message',
+    channel: 'DSELF',
+    ts: untouched,
+    text: 'Keep this original',
+    user: 'UPRIYA',
+  });
+  await acked(socket, 'untouched');
   socket.deliver('about-to-delete', 'EvBeforeDelete', {
     type: 'message',
     channel: 'DSELF',
@@ -543,15 +551,34 @@ test('healthy_socket_and_exact_replay_do_not_duplicate_work', async () => {
   const outcome = () =>
     query(
       f.filename,
-      'SELECT identifier,material_version,deleted,text FROM source_messages WHERE identifier IN (?,?,?) ORDER BY identifier',
+      `SELECT m.identifier,m.material_version,m.deleted,m.text,b.markdown,b.evidence
+       FROM source_messages m LEFT JOIN source_message_bodies b ON b.message_id=m.id
+       WHERE m.identifier IN (?,?,?) ORDER BY m.identifier`,
       'DSELF/' + deleted,
       'DSELF/' + liveFirst,
       'DSELF/' + untouched,
     );
   const before = outcome();
   expect(before).toMatchObject([
-    { identifier: 'DSELF/' + deleted, deleted: 1, text: null },
-    { identifier: 'DSELF/' + liveFirst, deleted: 0, text: 'Live first' },
+    {
+      identifier: 'DSELF/' + deleted,
+      deleted: 1,
+      text: null,
+      markdown: null,
+      evidence: null,
+    },
+    {
+      identifier: 'DSELF/' + liveFirst,
+      deleted: 0,
+      text: 'Live first',
+      markdown: 'Live first',
+    },
+    {
+      identifier: 'DSELF/' + untouched,
+      deleted: 0,
+      text: 'Keep this original',
+      markdown: 'Keep this original',
+    },
   ]);
   stalePage.release();
   await until(
@@ -815,7 +842,8 @@ test('limits_rate_floors_and_permission_changes_preserve_coverage', async () => 
   const message = (place: string) =>
     query(
       f.filename,
-      'SELECT deleted,text FROM source_messages WHERE identifier=?',
+      `SELECT m.deleted,m.text,b.markdown,b.evidence FROM source_messages m
+       LEFT JOIN source_message_bodies b ON b.message_id=m.id WHERE m.identifier=?`,
       place + '/' + stamp,
     );
   await until(
@@ -829,7 +857,10 @@ test('limits_rate_floors_and_permission_changes_preserve_coverage', async () => 
     cursor: 'P1',
     attempts: 1,
   });
-  expect(message('C2')).toEqual([{ deleted: 0, text: existing.text }]);
+  const retained = message('C2');
+  expect(retained).toMatchObject([
+    { deleted: 0, text: existing.text, markdown: existing.text },
+  ]);
   const held = unit('C0')!;
   const deadline = now + 90_000;
   expect(held).toMatchObject({
@@ -862,6 +893,7 @@ test('limits_rate_floors_and_permission_changes_preserve_coverage', async () => 
     'retention marks the exact span limited',
     () => unit('C2')?.state === 'limited',
   );
+  expect(message('C2')).toEqual(retained);
   for (const place of ['C1', 'C2'])
     expect(unit(place)).toMatchObject({
       from_ms: held.from_ms,
@@ -992,7 +1024,7 @@ test('limits_rate_floors_and_permission_changes_preserve_coverage', async () => 
   ).toBeNull();
   expect(message('C0')).toEqual([]);
   expect(message('C3')).toEqual([]);
-  expect(message('C2')).toEqual([{ deleted: 0, text: existing.text }]);
+  expect(message('C2')).toEqual(retained);
   expect(providerHistoryCalls()).toBe(callsAtRateLimit);
   expect(limitedHistory).toBe(1);
   expect(

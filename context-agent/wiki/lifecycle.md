@@ -25,6 +25,9 @@
   Successful Originals reads use the CommonRecords Originals marker: recovered edits do not advance
   qualifying edit time. New records first observed by recovery supply content, but not an activity
   event or a terminal-outcome reconsideration signal.
+  A direct writer recovery fixture must supply the parsed `body` as Slack does; under the Originals
+  marker, legacy `markup` alone does not clear `originalMissing`. Keep the marker to exercise the
+  unchanged activity clock.
 - Work-item activity needs a current viewer-scoped `conversation-about-work-item` evidence assertion
   on a readable anchor plus explicitly scoped work-item and activity records. Unresolved source
   references do not qualify.

@@ -141,7 +141,7 @@ const storedBodies = (db: ApplicationDatabase) =>
     pair: d.select().from(sourceMessageBodies).get(),
   }));
 
-test('rolls back both bodies when the write fails after staging the original', () => {
+test('rolls back the body pair after staging an edit or deletion', () => {
   for (const update of [false, true]) {
     const { db, write } = database();
     try {
@@ -149,6 +149,7 @@ test('rolls back both bodies when the write fails after staging the original', (
       if (update)
         write({ ...base, body: { original: { text: 'first' }, normalize } });
       const before = storedBodies(db);
+      const head = db.changeLog.head();
       db.transaction((tx) => {
         tx.db
           .run(sql`CREATE TEMP TRIGGER fail_body BEFORE INSERT ON source_message_bodies
@@ -161,6 +162,7 @@ test('rolls back both bodies when the write fails after staging the original', (
       };
       expect(() => write(input)).toThrow('staged original');
       expect(storedBodies(db)).toEqual(before);
+      expect(db.changeLog.head()).toBe(head);
       db.transaction((tx) => tx.db.run(sql`DROP TRIGGER fail_body`));
       write(input);
       expect(storedBodies(db)).toMatchObject({
@@ -172,6 +174,30 @@ test('rolls back both bodies when the write fails after staging the original', (
             original: { text: 'edited' },
           },
         },
+      });
+      expect(normalize).toHaveBeenCalledTimes(update ? 3 : 2);
+      const accepted = storedBodies(db);
+      const editedHead = db.changeLog.head();
+      db.transaction((tx) => {
+        tx.db
+          .run(sql`CREATE TEMP TRIGGER fail_clear BEFORE DELETE ON source_message_bodies
+          WHEN EXISTS (SELECT 1 FROM source_messages WHERE id=old.message_id
+            AND deleted=1 AND text IS NULL AND original_missing=0)
+          BEGIN SELECT raise(ABORT, 'staged tombstone'); END`);
+      });
+      expect(() => write(tombstone)).toThrow('staged tombstone');
+      expect(storedBodies(db)).toEqual(accepted);
+      expect(db.changeLog.head()).toBe(editedHead);
+      db.transaction((tx) => tx.db.run(sql`DROP TRIGGER fail_clear`));
+      write(tombstone);
+      expect(storedBodies(db)).toMatchObject({
+        row: {
+          id: accepted.row!.id,
+          text: null,
+          deleted: true,
+          originalMissing: false,
+        },
+        pair: undefined,
       });
       expect(normalize).toHaveBeenCalledTimes(update ? 3 : 2);
     } finally {
@@ -283,18 +309,126 @@ test('normalizes only the body admitted by the existing ordering rules', () => {
   }
 });
 
-test('a pre-existing original does not get normalized until its body changes', () => {
+test.each(['live', 'reconciliation'] as const)(
+  'a pre-existing original is paired on a newer body-bearing edit (%s)',
+  (path) => {
+    const { db, records, write } = database();
+    try {
+      write(base);
+      const normalize = bodySpy();
+      const same = {
+        ...base,
+        body: { original: { text: 'first' }, normalize },
+      };
+      db.transaction((tx) => records.reconcileMessage(tx, same, 1000, user));
+      write({ ...same, sourceVersion: { kind: 'original', observation: 2 } });
+      expect(storedBodies(db).pair).toBeUndefined();
+      expect(normalize).not.toHaveBeenCalled();
+      write({ ...edited, markup: undefined, attachmentNames: undefined });
+      // A bodyless edit and then the same provider edit with no legacy delta
+      // must not establish a pair just because its observation changed.
+      write({
+        ...same,
+        sourceVersion: { ...edited.sourceVersion, observation: 4 },
+      });
+      expect(storedBodies(db).pair).toBeUndefined();
+      const revision = {
+        kind: 'edited',
+        edited: '110.000001',
+        observation: 5,
+      } as const;
+      const input = {
+        ...same,
+        sourceVersion: revision,
+        body: {
+          original: { text: 'first', blocks: [{ type: 'rich_text' }] },
+          normalize,
+        },
+      };
+      const edit = () =>
+        db.transaction((tx) =>
+          path === 'live'
+            ? records.message(tx, input, 1000, user, false)
+            : records.reconcileMessage(tx, input, 1000, user),
+        );
+      edit();
+      edit();
+      expect(storedBodies(db)).toMatchObject({
+        row: { text: 'first', sourceVersion: revision },
+        pair: {
+          markdown: 'first',
+          evidence: { revision, original: input.body.original },
+        },
+      });
+      expect(normalize).toHaveBeenCalledTimes(1);
+    } finally {
+      db.close();
+    }
+  },
+);
+
+test('drops stale normalization on an accepted legacy body change without replacement input', () => {
+  const { db, write } = database();
+  try {
+    const normalize = bodySpy();
+    const id = write({
+      ...base,
+      body: { original: { text: 'first' }, normalize },
+    }).id;
+    const initial = storedBodies(db).pair;
+    write({ ...base, sourceVersion: { kind: 'original', observation: 2 } });
+    expect(storedBodies(db).pair).toEqual(initial);
+    write(edited);
+    expect(storedBodies(db)).toMatchObject({
+      row: {
+        id,
+        text: 'edited',
+        deleted: false,
+        sourceVersion: edited.sourceVersion,
+      },
+      pair: undefined,
+    });
+    expect(normalize).toHaveBeenCalledTimes(1);
+  } finally {
+    db.close();
+  }
+});
+
+test('only a later authoritative body can repair an inferred tombstone', () => {
   const { db, records, write } = database();
   try {
-    write(base);
     const normalize = bodySpy();
-    const same = { ...base, body: { original: { text: 'first' }, normalize } };
-    db.transaction((tx) => records.reconcileMessage(tx, same, 1000, user));
-    write({ ...same, sourceVersion: { kind: 'original', observation: 2 } });
-    expect(storedBodies(db).pair).toBeUndefined();
-    expect(normalize).not.toHaveBeenCalled();
-    write({ ...edited, body: { original: { text: 'edited' }, normalize } });
-    expect(storedBodies(db).pair?.markdown).toBe('edited');
+    const id = write({
+      ...base,
+      body: { original: { text: 'first' }, normalize },
+    }).id;
+    const revision = { kind: 'inferred-deleted', observation: 3 } as const;
+    write({ ...base, sourceVersion: revision });
+    const cleared = storedBodies(db);
+    expect(cleared).toMatchObject({
+      row: { id, sourceVersion: revision, deleted: true, text: null },
+      pair: undefined,
+    });
+    const body = { original: { blocks: [{ type: 'rich_text' }] }, normalize };
+    const repair = {
+      ...base,
+      markup: undefined,
+      attachmentNames: undefined,
+      sourceVersion: { kind: 'original', observation: 4 } as const,
+      body,
+    };
+    write({ ...repair, sourceVersion: { kind: 'original', observation: 2 } });
+    db.transaction((tx) => records.message(tx, repair, 1000, user, false));
+    expect(storedBodies(db)).toEqual(cleared);
+    expect(normalize).toHaveBeenCalledTimes(1);
+    write(repair);
+    expect(storedBodies(db)).toMatchObject({
+      row: { id, deleted: false, text: null, originalMissing: false },
+      pair: {
+        evidence: { revision: repair.sourceVersion, original: body.original },
+      },
+    });
+    expect(normalize).toHaveBeenCalledTimes(2);
   } finally {
     db.close();
   }

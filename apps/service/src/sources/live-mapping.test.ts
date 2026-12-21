@@ -441,10 +441,10 @@ test('reconciliation adds no per-item reads or repeat translations', () => {
       const nativeId = 'URICH' + i;
       mentionIds.add(nativeId);
       const initial = { ts, text: 'Original' };
-      if (i % 3 === 0) return initial; // nothing admitted
-      if (i % 3 === 1)
+      if (i % 4 === 0) return initial; // nothing admitted
+      if (i % 4 === 1)
         return { ...initial, edited: { ts: f.ts(count + i + 1) } }; // stale original
-      return initial; // edited below
+      return i % 4 === 2 ? initial : { ts }; // newer edit or omission fill
     });
     for (const row of baseline) f.snapshot('CMAIN', row);
     f.db.transaction((tx) => {
@@ -453,11 +453,11 @@ test('reconciliation adds no per-item reads or repeat translations', () => {
     });
     const incoming = baseline.map((row, i) =>
       slackMessage.parse(
-        i % 3 === 2
+        i % 4 >= 2
           ? {
               ...row,
-              text: 'Accepted edit',
-              edited: { ts: f.ts(count + i + 1) },
+              text: 'Accepted content',
+              ...(i % 4 === 2 ? { edited: { ts: f.ts(count + i + 1) } } : {}),
               blocks: [
                 {
                   type: 'rich_text',
@@ -521,10 +521,10 @@ test('reconciliation adds no per-item reads or repeat translations', () => {
     };
     const first = page();
     const repeat = page();
-    expect(calls).toBe(enableBody ? count / 3 : 0);
+    expect(calls).toBe(enableBody ? count / 2 : 0);
     return { first, repeat };
   }
-  for (const count of [6, 60]) {
+  for (const count of [8, 60]) {
     const legacy = run(count, false);
     const normalized = run(count, true);
     // One page-level identity read and one containing-place read. Neither
@@ -762,7 +762,7 @@ test.each(['broadcast first', 'reply first'])(
   },
 );
 
-test('edits use original identity and exact revisions; explicit and delete-first tombstones scrub content', () => {
+test('late live and reconciliation deliveries cannot revive either body after deletion', () => {
   const f = writer();
   const root = f.ts(-1000);
   const original = {
@@ -781,12 +781,49 @@ test('edits use original identity and exact revisions; explicit and delete-first
     event_ts: stamp,
     message: { ts: root, edited: { ts: stamp }, text },
   });
+  const reconcile = (ts: string, text: string, edited?: string) => {
+    const mapped = mapMessage(
+      {
+        sourceId: f.sourceId,
+        identity: f.identity,
+        sequence: f.admitSnapshot(),
+      },
+      'CMAIN',
+      slackMessage.parse({
+        ts,
+        text,
+        ...(edited ? { edited: { ts: edited } } : {}),
+      }),
+    );
+    if (mapped.kind !== 'message' || !mapped.message.body)
+      throw new Error('Expected a body');
+    const normalize = vi.fn(mapped.message.body.normalize);
+    mapped.message.body.normalize = normalize;
+    f.db.transaction((tx) =>
+      f.records.reconcileMessage(tx, mapped.message, Date.now(), f.viewer),
+    );
+    return normalize;
+  };
+  expect(f.send(original, 'EvOriginal')).toBe('ack');
+  const id = f.message(root)!.id;
+  expect(f.body(id)).toMatchObject({
+    markdown: original.text,
+    evidence: { original: { text: original.text } },
+  });
   expect(
     f.send(
       edit(newer, 'Winner <https://github.com/example/repo/issues/9|Issue>'),
     ),
   ).toBe('ack');
-  const id = f.message(root)!.id;
+  expect(f.message(root)?.id).toBe(id);
+  const livePair = f.body(id);
+  expect(livePair).toMatchObject({
+    markdown: expect.stringContaining('Winner'),
+    evidence: {
+      revision: { kind: 'edited', edited: newer },
+      original: { text: expect.stringContaining('Winner') },
+    },
+  });
   expect(f.send(original)).toBe('ack');
   expect(f.send(edit(older, 'Stale edit'))).toBe('ack');
   f.snapshot(
@@ -800,6 +837,13 @@ test('edits use original identity and exact revisions; explicit and delete-first
     text: expect.stringContaining('Winner'),
   });
   expect(
+    reconcile(root, 'Equal edit cannot win', newer),
+  ).not.toHaveBeenCalled();
+  expect(
+    reconcile(root, 'Older edit cannot win', older),
+  ).not.toHaveBeenCalled();
+  expect(f.body(id)).toEqual(livePair);
+  expect(
     f.db.read((d) =>
       d
         .select()
@@ -808,6 +852,22 @@ test('edits use original identity and exact revisions; explicit and delete-first
         .all(),
     ),
   ).toHaveLength(1);
+  const revision = f.ts(-300);
+  expect(reconcile(root, 'API edit', revision)).toHaveBeenCalledTimes(1);
+  const reconciled = f.body(id);
+  expect(reconciled).toMatchObject({
+    markdown: 'API edit',
+    evidence: {
+      revision: { kind: 'edited', edited: revision },
+      original: { text: 'API edit' },
+    },
+  });
+  expect(f.send(edit(newer, 'Stale distinct event'), 'EvOlder')).toBe('ack');
+  expect(f.send(edit(newer, 'Stale distinct event'), 'EvOlder')).toBe(
+    'duplicate',
+  );
+  expect(f.message(root)?.text).toBe('API edit');
+  expect(f.body(id)).toEqual(reconciled);
   const erase = (stamp: string) =>
     f.send({
       type: 'message',
@@ -824,7 +884,15 @@ test('edits use original identity and exact revisions; explicit and delete-first
     mentions: [],
     reactions: [],
     deleted: true,
+    originalMissing: false,
   });
+  expect(f.body(id)).toBeUndefined();
+  expect(f.send(original, 'EvLateOriginal')).toBe('ack');
+  expect(f.send(edit(f.ts(-100), 'Late live edit'), 'EvLateEdit')).toBe('ack');
+  expect(reconcile(root, 'Late API original')).not.toHaveBeenCalled();
+  expect(reconcile(root, 'Late API edit', f.ts(-100))).not.toHaveBeenCalled();
+  expect(f.message(root)).toMatchObject({ id, text: null, deleted: true });
+  expect(f.body(id)).toBeUndefined();
   expect(f.property('source-message', id, 'text')).toMatchObject({
     state: 'pending',
     pendingReason: 'withdrawn',
@@ -847,6 +915,8 @@ test('edits use original identity and exact revisions; explicit and delete-first
     text: null,
     sourceVersion: { kind: 'deleted' },
   });
+  expect(reconcile(missing, 'Late API edit', newer)).not.toHaveBeenCalled();
+  expect(f.body(f.message(missing)!.id)).toBeUndefined();
 });
 
 test.each(['before target', 'after target'])(
@@ -930,6 +1000,9 @@ test('membership loss withdraws material in the receipt transaction; stale joins
     }),
   ).toBe('ack');
   const id = f.message(stamp, 'GPRIVATE')!.id;
+  const original = f.message(stamp, 'GPRIVATE');
+  const pair = f.body(id);
+  expect(pair).toMatchObject({ markdown: 'Synthetic private content' });
   expect(f.property('source-message', id, 'text')).toMatchObject({
     value: 'Synthetic private content',
   });
@@ -972,6 +1045,8 @@ test('membership loss withdraws material in the receipt transaction; stale joins
   });
   expect(membership('member_left_channel', f.ts(-900), 'EvLeave')).toBe('ack');
   expect(f.visible('GPRIVATE')).toBe(false);
+  expect(f.message(stamp, 'GPRIVATE')).toEqual(original);
+  expect(f.body(id)).toEqual(pair);
   expect(f.property('source-message', id, 'text')).toMatchObject({
     state: 'pending',
     pendingReason: 'withdrawn',

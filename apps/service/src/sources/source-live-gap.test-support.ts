@@ -87,10 +87,15 @@ function gapMessage(filename: string, place: string, ts: string) {
     id: string;
     text: string | null;
     deleted: number;
+    original_missing: number;
     source_version: string;
+    markdown: string | null;
+    evidence: string | null;
   }>(
     filename,
-    'SELECT id,text,deleted,source_version FROM source_messages WHERE place_id=? AND timestamp=?',
+    `SELECT m.id,m.text,m.deleted,m.original_missing,m.source_version,b.markdown,b.evidence
+     FROM source_messages m LEFT JOIN source_message_bodies b ON b.message_id=m.id
+     WHERE m.place_id=? AND m.timestamp=?`,
     place,
     ts,
   )[0];

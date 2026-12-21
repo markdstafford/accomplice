@@ -126,12 +126,19 @@ test(
     );
     expect(placed).toBeDefined();
     const body = () =>
-      query<{ markdown: string; evidence: string }>(
+      query<{
+        text: string;
+        source_version: string;
+        markdown: string;
+        evidence: string;
+      }>(
         f.filename,
-        'SELECT markdown, evidence FROM source_message_bodies WHERE message_id=?',
+        `SELECT m.text,m.source_version,b.markdown,b.evidence FROM source_messages m
+         JOIN source_message_bodies b ON b.message_id=m.id WHERE m.id=?`,
         placed!.id,
       )[0]!;
     const firstBody = body();
+    expect(firstBody.text).toBe(message.text);
     const [richAccount] = query<{ id: string; name: null }>(
       f.filename,
       "SELECT id, name FROM source_accounts WHERE source_id=? AND identifier='URICH'",
@@ -155,6 +162,7 @@ test(
       'accomplice://places/' + richPlace!.id,
     );
     expect(JSON.parse(firstBody.evidence)).toMatchObject({
+      revision: JSON.parse(firstBody.source_version),
       original: { text: message.text, blocks: message.blocks },
       translation: {
         representation: 'blocks',

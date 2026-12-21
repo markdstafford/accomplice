@@ -16,6 +16,8 @@ import {
   readSlackSource,
   registerSourceChanges,
   slackEventReceipts,
+  sourceMessageBodies,
+  sourceMessages,
   sourceReactionOrder,
   writeSlackConnection,
   writeSourceHealth,
@@ -172,6 +174,29 @@ test('receipt expiry recurs in bounded batches, survives real reopen/repair and 
     const event = first.attach();
     for (let i = 0; i < 100; i++)
       expect(event(account('Ev' + i, f.at))).toBe('ack');
+    expect(
+      event({
+        kind: 'message',
+        eventId: 'EvStoredBody',
+        time: f.at,
+        revision: slackTime(f.at),
+        place: 'CFIXTURE',
+        message: {
+          ts: slackTime(f.at - 2000),
+          text: 'Stored through receipt expiry',
+        },
+      }),
+    ).toBe('ack');
+    const bodySnapshot = (db: ApplicationDatabase) =>
+      db.readCommitted((d) => ({
+        original: d.select().from(sourceMessages).get(),
+        normalized: d.select().from(sourceMessageBodies).get(),
+      }));
+    const before = bodySnapshot(first.db);
+    expect(before).toMatchObject({
+      original: { text: 'Stored through receipt expiry', deleted: false },
+      normalized: { markdown: 'Stored through receipt expiry' },
+    });
     const removal: LiveEvent = {
       kind: 'reaction',
       eventId: 'EvRemoval',
@@ -192,7 +217,7 @@ test('receipt expiry recurs in bounded batches, survives real reopen/repair and 
     first.tx((tx) => {
       first.db.changeLog.prune(tx, f.at + minute, 10_000);
     });
-    expect(first.receipts()).toHaveLength(102);
+    expect(first.receipts()).toHaveLength(103);
     await first.close();
 
     vi.setSystemTime(f.at + retention - 2 * minute);
@@ -201,9 +226,9 @@ test('receipt expiry recurs in bounded batches, survives real reopen/repair and 
     expect(second.attach()(removal)).toBe('duplicate');
     second.start();
     await vi.advanceTimersByTimeAsync(2 * minute - 1);
-    expect(second.receipts()).toHaveLength(102);
+    expect(second.receipts()).toHaveLength(103);
     await vi.advanceTimersByTimeAsync(1);
-    expect(second.receipts()).toHaveLength(2);
+    expect(second.receipts()).toHaveLength(3);
     expect(second.receipts().some((x) => x.eventId === future.eventId)).toBe(
       true,
     );
@@ -213,6 +238,7 @@ test('receipt expiry recurs in bounded batches, survives real reopen/repair and 
     third.start();
     await vi.advanceTimersByTimeAsync(65_000);
     expect(third.receipts().map((x) => x.eventId)).toEqual([future.eventId]);
+    expect(bodySnapshot(third.db)).toEqual(before);
     expect(
       third.db.read((d) => d.select().from(sourceReactionOrder).all()),
     ).toEqual([

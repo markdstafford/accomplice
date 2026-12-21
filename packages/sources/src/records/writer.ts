@@ -777,6 +777,8 @@ export class CommonRecords {
     now: number,
     viewer: string,
     authoritative = true,
+    // Internal write outcome for exact originals; never part of MessageRecord.
+    onOriginalAdmitted?: (id: string) => void,
   ) {
     return this.#atomic(tx, () => {
       const { body, ...legacy } = input;
@@ -855,6 +857,7 @@ export class CommonRecords {
       const deleted =
         msg.sourceVersion.kind === 'deleted' ||
         msg.sourceVersion.kind === 'inferred-deleted';
+      const originalsFetch = this.isOriginalsFetch(tx);
       if (deleted && advances) {
         tx.db
           .delete(sourceMessageThreads)
@@ -912,17 +915,19 @@ export class CommonRecords {
           ? false
           : (msg.originalMissing ??
             (authoritative &&
-            (msg.markup !== undefined || msg.attachmentNames !== undefined)
+            (body ||
+              (!originalsFetch &&
+                (msg.markup !== undefined ||
+                  msg.attachmentNames !== undefined)))
               ? false
               : (prior?.originalMissing ?? false))),
         edited:
           msg.sourceVersion.kind === 'edited'
             ? msg.sourceVersion.edited
             : (prior?.edited ?? null),
-        qualifyingPost:
-          (prior?.qualifyingPost ?? false) || !this.isOriginalsFetch(tx),
+        qualifyingPost: (prior?.qualifyingPost ?? false) || !originalsFetch,
         qualifyingEdit:
-          msg.sourceVersion.kind === 'edited' && !this.isOriginalsFetch(tx)
+          msg.sourceVersion.kind === 'edited' && !originalsFetch
             ? msg.sourceVersion.edited
             : (prior?.qualifyingEdit ?? null),
         observation: observation(msg.sourceVersion),
@@ -966,9 +971,21 @@ export class CommonRecords {
         row.text !== (prior?.text ?? null) ||
         !equal(row.attachmentNames, prior?.attachmentNames ?? []);
       const storedOriginal = withBody?.body?.evidence.original;
-      // Legacy rows did not retain rich fields. Their presence in a later
-      // observation is not evidence of a body change.
-      if (!deleted && body && (!prior || legacyBodyChanged || storedOriginal)) {
+      const restoresOriginal =
+        authoritative && (prior?.originalMissing || prior?.deleted);
+      // For an unpaired row, rich fields alone don't make an unchanged
+      // observation a body write. A newer edit or restoration does.
+      const admittedBody =
+        !deleted &&
+        body &&
+        (!prior ||
+          legacyBodyChanged ||
+          storedOriginal ||
+          restoresOriginal ||
+          (msg.sourceVersion.kind === 'edited' &&
+            (prior.edited === null ||
+              compareTime(msg.sourceVersion.edited, prior.edited) > 0)));
+      if (body && admittedBody) {
         const previous = storedOriginal ?? {
           ...(prior?.text != null ? { text: prior.text } : {}),
           ...(prior?.attachmentNames.length
@@ -1093,6 +1110,7 @@ export class CommonRecords {
         getPlaceAccess(tx.db, msg.place, viewer)?.visible === true
       )
         this.#provenance(tx, 'message', row, row.text, now, msg.place, true);
+      if (admittedBody && !row.originalMissing) onOriginalAdmitted?.(id);
       return decodeMessage(row)!;
     });
   }

@@ -266,6 +266,57 @@ test('preserves both bodies and evidence on reaction-only observations', () => {
   expect(normalize).toHaveBeenCalledTimes(1);
 });
 
+test('a newer Slack observation does not normalize unchanged legacy text and files', () => {
+  const f = writer();
+  const stamp = f.ts(1);
+  const raw = slackMessage.parse({
+    ts: stamp,
+    text: 'See the draft',
+    blocks: [
+      { type: 'section', text: { type: 'mrkdwn', text: 'See the *draft*' } },
+    ],
+    files: [{ id: 'FDRAFT', name: 'draft.txt', title: 'Draft' }],
+  });
+  const map = (sequence: number) => {
+    const mapped = mapMessage(
+      { sourceId: f.sourceId, identity: f.identity, sequence },
+      'CMAIN',
+      raw,
+    );
+    if (mapped.kind !== 'message' || !mapped.message.body)
+      throw new Error('Expected a message with a body');
+    return { ...mapped.message, body: mapped.message.body };
+  };
+  const { body, ...legacy } = map(f.admitSnapshot());
+  expect(body.original).toMatchObject({
+    blocks: [{ type: 'section' }],
+    files: [{ id: 'FDRAFT' }],
+  });
+  const initial = f.db.transaction((tx) =>
+    f.records.message(tx, legacy, Date.now(), f.viewer),
+  );
+  expect(f.body(initial.id)).toBeUndefined();
+
+  const sequence = f.admitSnapshot();
+  const observed = map(sequence);
+  const normalize = vi.fn(observed.body.normalize);
+  f.db.transaction((tx) =>
+    f.records.message(
+      tx,
+      { ...observed, body: { ...observed.body, normalize } },
+      Date.now(),
+      f.viewer,
+    ),
+  );
+  expect(f.message(stamp)).toMatchObject({
+    observation: sequence,
+    text: 'See the draft',
+    attachmentNames: ['draft.txt'],
+  });
+  expect(normalize).not.toHaveBeenCalled();
+  expect(f.body(initial.id)).toBeUndefined();
+});
+
 test('passes explicit non-shared evidence and verified workspace ID to an injected emoji lookup', () => {
   const f = writer();
   expect(

@@ -449,7 +449,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `mapMessage` passes only bounded body leaves and a deferred normalizer to the common
   writer; history, live intake, recovery, reconciliation and exact originals share it.
   `CommonRecords.message` invokes the hook after ordering and omission rules accept a body
-  change. Migration 0040 adds the private `source_message_bodies` tuple (Markdown, accepted
+  change. For a pre-existing row with no tuple, only accepted changes to legacy text or
+  file names trigger normalization: missing rich fields are not evidence of a change.
+  Migration 0040 adds the private `source_message_bodies` tuple (Markdown, accepted
   body revision, parsed original, translation evidence and context) and nullable place
   sharing evidence. The tuple commits or clears with the legacy original; reaction and
   observation-only changes leave it alone. The body context uses the verified binding's

@@ -965,8 +965,11 @@ export class CommonRecords {
       const legacyBodyChanged =
         row.text !== (prior?.text ?? null) ||
         !equal(row.attachmentNames, prior?.attachmentNames ?? []);
-      if (!deleted && body) {
-        const previous = withBody?.body?.evidence.original ?? {
+      const storedOriginal = withBody?.body?.evidence.original;
+      // Legacy rows did not retain rich fields. Their presence in a later
+      // observation is not evidence of a body change.
+      if (!deleted && body && (!prior || legacyBodyChanged || storedOriginal)) {
+        const previous = storedOriginal ?? {
           ...(prior?.text != null ? { text: prior.text } : {}),
           ...(prior?.attachmentNames.length
             ? { files: prior.attachmentNames.map((name) => ({ name })) }
@@ -989,7 +992,11 @@ export class CommonRecords {
         const original = Object.keys(effective).some((key) => key !== 'text')
           ? (JSON.parse(JSON.stringify(effective)) as ParsedMessageBody)
           : effective;
-        if (!prior || legacyBodyChanged || !equal(original, previous)) {
+        if (
+          !storedOriginal ||
+          legacyBodyChanged ||
+          !equal(original, storedOriginal)
+        ) {
           const { markdown, translation, context } = body.normalize(original, {
             messagePermalink: row.link,
             externallyShared: this.#externallyShared(tx, msg.place),

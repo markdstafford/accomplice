@@ -12,11 +12,7 @@ type LinkKind = keyof typeof collections;
 
 export type ReferenceTarget =
   | { readonly kind: LinkKind; readonly id: string }
-  | {
-      readonly kind: 'workspace-emoji';
-      readonly workspace: string;
-      readonly shortcode: string;
-    };
+  | { readonly kind: 'emoji'; readonly id: string };
 
 export type MarkdownFailureKind =
   | 'malformed-reference'
@@ -44,13 +40,16 @@ function segment(value: string, pattern: RegExp): boolean {
 }
 
 const idPattern = /^[A-Za-z0-9_-]+$/;
-const shortcodePattern = /^[A-Za-z0-9_+-]+$/;
+const shortcodeAltPattern = /^:[A-Za-z0-9_+-]+:$/;
+
+export function isEmojiAlt(alt: string | null | undefined): alt is string {
+  return typeof alt === 'string' && shortcodeAltPattern.test(alt);
+}
 
 export function referenceAddress(target: ReferenceTarget): string | undefined {
-  if (target.kind === 'workspace-emoji') {
-    return segment(target.workspace, idPattern) &&
-      segment(target.shortcode, shortcodePattern)
-      ? 'accomplice://emoji/' + target.workspace + '/' + target.shortcode
+  if (target.kind === 'emoji') {
+    return segment(target.id, idPattern)
+      ? 'accomplice://emoji/' + target.id
       : undefined;
   }
   return Object.hasOwn(collections, target.kind) &&
@@ -62,16 +61,16 @@ export function referenceAddress(target: ReferenceTarget): string | undefined {
 export function parseReferenceAddress(
   address: string,
 ): ReferenceTarget | undefined {
-  const [scheme, empty, collection, id, shortcode, ...rest] =
-    address.split('/');
-  if (scheme !== 'accomplice:' || empty !== '' || !id || !idPattern.test(id))
+  const [scheme, empty, collection, id, extra] = address.split('/');
+  if (
+    scheme !== 'accomplice:' ||
+    empty !== '' ||
+    !id ||
+    !idPattern.test(id) ||
+    extra !== undefined
+  )
     return undefined;
-  if (collection === 'emoji') {
-    return shortcode && shortcodePattern.test(shortcode) && rest.length === 0
-      ? { kind: 'workspace-emoji', workspace: id, shortcode }
-      : undefined;
-  }
-  if (shortcode !== undefined) return undefined;
+  if (collection === 'emoji') return { kind: 'emoji', id };
   for (const kind of Object.keys(collections) as LinkKind[]) {
     if (collection === collections[kind]) return { kind, id };
   }
@@ -120,8 +119,8 @@ export function inspectInternal(
   if (
     indirect ||
     context === 'definition' ||
-    (target.kind === 'workspace-emoji'
-      ? context !== 'image' || alt !== ':' + target.shortcode + ':'
+    (target.kind === 'emoji'
+      ? context !== 'image' || !isEmojiAlt(alt)
       : context !== 'link')
   ) {
     return {
@@ -169,15 +168,15 @@ export function trustedAddress(token: TrustedReference): string | undefined {
 
 export function referenceNode(
   token: TrustedReference,
-  { label }: { readonly label?: string } = {},
+  { label, alt }: { readonly label?: string; readonly alt?: string } = {},
 ): Link | Image {
   const reference = tokens.get(token);
   if (!reference) throw new TypeError('Expected a trusted reference token');
   const { target, address: url } = reference;
-  if (target.kind === 'workspace-emoji') {
-    if (label !== undefined)
-      throw new TypeError('Workspace emoji do not accept a label');
-    return { type: 'image', url, alt: ':' + target.shortcode + ':' };
+  if (target.kind === 'emoji') {
+    if (label !== undefined || !isEmojiAlt(alt))
+      throw new TypeError('Emoji images require a shortcode alt and no label');
+    return { type: 'image', url, alt };
   }
   return {
     type: 'link',

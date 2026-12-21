@@ -21,10 +21,7 @@ import {
   type SlackMessageBody,
 } from '../read.js';
 import { mapMarkup } from './markup.js';
-import {
-  translateSlackMessage,
-  type SlackTranslationContext,
-} from './translate.js';
+import { translateSlackMessage } from './translate.js';
 export { mapMarkup };
 export {
   translateSlackMessage,
@@ -190,7 +187,6 @@ export function mapMessage(
   channel: string,
   envelope: z.infer<typeof slackMessage>,
   options?: {
-    lookupEmoji?: SlackTranslationContext['lookupEmoji'];
     prepareIdentities?: () => void;
   },
 ): Mapped {
@@ -297,13 +293,20 @@ export function mapMessage(
               original,
               normalize: (
                 original,
-                { messagePermalink, externallyShared, resolveIdentity },
+                {
+                  messagePermalink,
+                  placeId,
+                  externallyShared,
+                  resolveIdentity,
+                  resolveEmoji,
+                },
               ) => {
                 const context = {
                   sourceId,
                   workspaceId,
+                  placeId,
                   messagePermalink,
-                  place: { is_ext_shared: externallyShared ?? undefined },
+                  place: { is_ext_shared: externallyShared },
                 };
                 const { body, evidence } = translateSlackMessage(
                   {
@@ -319,18 +322,13 @@ export function mapMessage(
                       options?.prepareIdentities?.();
                       return resolveIdentity(target, identifier);
                     },
-                    ...(options?.lookupEmoji
-                      ? { lookupEmoji: options.lookupEmoji }
-                      : {}),
+                    resolveEmoji,
                   },
                 );
                 return {
                   markdown: body,
                   translation: evidence,
-                  context: {
-                    ...context,
-                    place: { is_ext_shared: externallyShared },
-                  },
+                  context,
                 };
               },
             },

@@ -6,7 +6,7 @@ import {
   type ReferenceTarget,
   type TrustedReference,
 } from '@accomplice/markdown';
-import type { SlackIdentity } from '@accomplice/contract';
+import type { EmojiAnchorRequest } from '@accomplice/sources';
 import type {
   SlackRichElements,
   SlackRichInline,
@@ -30,28 +30,22 @@ import {
 } from './mrkdwn.js';
 
 type IdentityKind = 'account' | 'place';
-type EmojiLookup =
-  | {
-      readonly kind: 'custom';
-      readonly artwork: 'available-and-permitted' | 'unavailable';
-    }
-  | { readonly kind: 'standard'; readonly unicode: string };
-
 export interface SlackTranslationContext {
   readonly sourceId: string;
   /** Verified auth.test team_id (not a domain or Enterprise Grid org). */
-  readonly workspaceId: SlackIdentity['workspaceId'];
+  readonly workspaceId: string | null;
+  readonly placeId: string;
   readonly messagePermalink?: string | null;
-  readonly place?: { readonly is_ext_shared?: boolean | undefined };
+  readonly place?: { readonly is_ext_shared?: boolean | null | undefined };
   /** The caller binds this lookup to sourceId, not to the workspace catalog. */
   readonly resolveIdentity: (
     kind: IdentityKind,
     slackId: string,
   ) => string | null | undefined;
-  readonly lookupEmoji?: (
-    workspaceId: string,
-    shortcode: string,
-  ) => EmojiLookup | null | undefined;
+  /** The caller binds place scope to the accepted source and place. */
+  readonly resolveEmoji: (
+    request: EmojiAnchorRequest,
+  ) => string | null | undefined;
 }
 
 type Path = readonly (string | number)[];
@@ -184,47 +178,37 @@ class SlackText {
   }
 
   emoji(
-    name: string | undefined,
+    {
+      name,
+      unicode: supplied,
+      skin_tone: tone,
+    }: Extract<SlackRichInline, { type: 'emoji' }>,
     at: SourceLocation,
-    supplied?: string,
   ): Inline[] {
     const unicode = unicodeEmoji(supplied);
     if (unicode) return literal(unicode);
     if (!name) return [];
     const label = ':' + name + ':';
-    if (!/^[A-Za-z0-9_+-]+(?:::skin-tone-[2-6])?$/.test(name))
-      return literal(label);
-    const [, base, tone] = /^(.+?)::skin-tone-([2-6])$/.exec(name) ?? [];
-    const { workspaceId, place, lookupEmoji } = this.context;
-    const found =
-      place?.is_ext_shared === false && /^T[A-Z0-9]+$/.test(workspaceId)
-        ? lookupEmoji?.(workspaceId, base ?? name)
-        : undefined;
-    if (found?.kind === 'standard') {
-      const value = unicodeEmoji(found.unicode);
-      if (value) {
-        const modified =
-          tone && !/\p{Emoji_Modifier}/u.test(value)
-            ? value.replace(
-                /\p{Emoji_Modifier_Base}/u,
-                (base) => base + String.fromCodePoint(0x1f3f9 + Number(tone)),
-              )
-            : value;
-        this.state.occurrences.push({ kind: 'emoji', shortcode: name, ...at });
-        return literal(modified);
-      }
-    } else if (!tone && found?.artwork === 'available-and-permitted') {
-      const target = {
-        kind: 'workspace-emoji',
-        workspace: workspaceId,
-        shortcode: name,
-      } as const;
+    if (!/^[A-Za-z0-9_+-]+$/.test(name)) return literal(label);
+    if (tone !== undefined)
+      return literal(
+        tone === null ? label : label + ':skin-tone-' + tone + ':',
+      );
+    if (!this.selected) return literal(label);
+
+    const { workspaceId, place, resolveEmoji } = this.context;
+    const id = resolveEmoji(
+      place?.is_ext_shared === false &&
+        workspaceId &&
+        /^T[A-Z0-9]+$/.test(workspaceId)
+        ? { scope: 'workspace', workspaceId, shortcode: name }
+        : { scope: 'place', shortcode: name },
+    );
+    if (id) {
+      const target = { kind: 'emoji', id } as const;
       const trusted = createTrustedReference(
         target,
-        (candidate) =>
-          candidate.kind === 'workspace-emoji' &&
-          candidate.workspace === workspaceId &&
-          candidate.shortcode === name,
+        (candidate) => candidate.kind === 'emoji' && candidate.id === id,
       );
       if (trusted.ok) {
         this.state.tokens.push(trusted.token);
@@ -234,7 +218,7 @@ class SlackText {
           target,
           ...at,
         });
-        return [referenceNode(trusted.token)];
+        return [referenceNode(trusted.token, { alt: label })];
       }
     }
     this.state.occurrences.push({ kind: 'emoji', shortcode: name, ...at });
@@ -278,8 +262,7 @@ class SlackText {
         angle: (value, range) => this.angle(value, { path, range }),
         url: (value, range) =>
           ordinary(this.state, value, undefined, { path, range }),
-        emoji: (value, range) =>
-          this.emoji(value.slice(1, -1), { path, range }),
+        emoji: (value) => literal(value),
       },
       formatting,
     );
@@ -312,11 +295,7 @@ class SlackText {
           });
           break;
         case 'emoji':
-          children = this.emoji(
-            element.name,
-            { path: [...path, 'name'] },
-            element.unicode,
-          );
+          children = this.emoji(element, { path: [...path, 'name'] });
           break;
         case 'link':
           children = ordinary(this.state, element.url, element.text, {
@@ -469,19 +448,49 @@ function richBlocks(
   return result;
 }
 
-function tableWording(elements: SlackRichElements): string {
-  const wording = (leaves: (SlackRichInline | null)[] | undefined) =>
-    leaves?.map((leaf) => (leaf ? richLiteral(leaf) : '')).join('') ?? '';
-  return (elements ?? [])
-    .flatMap((group) =>
-      !group
-        ? []
-        : group.type === 'rich_text_list'
-          ? (group.elements ?? []).map((row) => wording(row?.elements))
-          : [wording(group.elements)],
-    )
-    .filter(meaningful)
-    .join('\n');
+function tableInlines(
+  elements: SlackRichElements,
+  path: Path,
+  reader: SlackText,
+): Inline[] {
+  const content: Inline[] = [];
+  const append = (
+    leaves: (SlackRichInline | null)[] | undefined,
+    at: Path,
+    preformatted = false,
+  ) => {
+    const nodes: Inline[] = [];
+    let wording = '';
+    leaves?.forEach((leaf, index) => {
+      if (!leaf) return;
+      if (leaf.type === 'emoji' && !preformatted && !leaf.style?.code) {
+        nodes.push(
+          ...literal(wording),
+          ...reader.emoji(leaf, {
+            path: [...at, 'elements', index, 'name'],
+          }),
+        );
+        wording = '';
+      } else {
+        wording += richLiteral(leaf);
+      }
+    });
+    nodes.push(...literal(wording));
+    if (nodes.some((node) => visible(node).trim())) {
+      if (content.length) content.push({ type: 'break' });
+      content.push(...nodes);
+    }
+  };
+  elements?.forEach((group, index) => {
+    if (!group) return;
+    const at = [...path, 'elements', index];
+    if (group.type === 'rich_text_list')
+      group.elements?.forEach((row, i) =>
+        append(row?.elements, [...at, 'elements', i]),
+      );
+    else append(group.elements, at, group.type === 'rich_text_preformatted');
+  });
+  return content;
 }
 
 type File = NonNullable<SlackMessageBody['files']>[number];
@@ -581,18 +590,22 @@ function bodyBlock(
     case 'table': {
       // Slack table rows do not designate their header cells. Retain
       // column positions, even when a cell could not be parsed.
-      const nodes = (block.rows ?? []).flatMap((row) =>
+      const nodes = (block.rows ?? []).flatMap((row, rowIndex) =>
         paragraph(
           (row ?? []).flatMap((cell, index, cells) => {
             if (!cell) return [];
-            const value = meaningful(
+            const content =
               cell.type === 'raw_text'
-                ? cell.text
-                : tableWording(cell.elements),
-            );
-            if (!value) return [];
+                ? literal(meaningful(cell.text) ?? '')
+                : tableInlines(
+                    cell.elements,
+                    [...path, 'rows', rowIndex, index],
+                    reader,
+                  );
+            if (!content.length) return [];
             return [
-              ...literal('Column ' + (index + 1) + ': ' + value),
+              text('Column ' + (index + 1) + ': '),
+              ...content,
               ...(index < cells.length - 1 ? [{ type: 'break' } as const] : []),
             ];
           }),

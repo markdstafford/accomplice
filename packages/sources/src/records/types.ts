@@ -271,17 +271,24 @@ export type ParsedMessageBody = {
   [field: string]: unknown;
 };
 
+export type EmojiAnchorRequest = { readonly shortcode: string } & (
+  | { readonly scope: 'workspace'; readonly workspaceId: string }
+  | { readonly scope: 'place' }
+);
+
 export type MessageBodyWrite = {
   original: ParsedMessageBody;
   normalize: (
     original: ParsedMessageBody,
     context: {
       messagePermalink: string | null;
+      placeId: string;
       externallyShared: boolean | null;
       resolveIdentity: (
         kind: 'account' | 'place',
         identifier: string,
       ) => string;
+      resolveEmoji: (request: EmojiAnchorRequest) => string;
     },
   ) => { markdown: string; translation: unknown; context: object };
 };

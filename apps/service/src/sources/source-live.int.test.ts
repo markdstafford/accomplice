@@ -539,6 +539,130 @@ test.each([false, true])(
 );
 
 test(
+  'commits emoji references with new and edited Slack messages',
+  async () => {
+    const f = await fixture(true);
+    const workspace = syntheticHistory();
+    workspace.places.splice(1);
+    const home = { ...workspace.places[0]!, is_ext_shared: false };
+    workspace.places[0] = home;
+    workspace.messages.set('C0', []);
+    f.slack.history.workspace = workspace;
+    const c = await f.restart({ live: true, history: true });
+    const saved = connected((await c.request(tokens, 'POST', pair)).body);
+    await until('the live socket', () => c.wire.sockets.length === 1);
+    const socket = c.wire.sockets[0]!;
+    socket.hello();
+    await waitForHistory(c.list, saved.id);
+    await until(
+      'the live socket to be current',
+      async () => (await c.list())[0]!.health.live.status === 'current',
+    );
+    const ts = slackTime(Date.now());
+    const text = 'Unchanged legacy text';
+    const blocks = (name: string) => [
+      {
+        type: 'rich_text',
+        elements: [
+          {
+            type: 'rich_text_section',
+            elements: [{ type: 'emoji', name }],
+          },
+        ],
+      },
+    ];
+    const event = {
+      type: 'message',
+      channel: 'C0',
+      ts,
+      text,
+      blocks: blocks('shipit'),
+    };
+    const body = () =>
+      query<{ markdown: string; evidence: string }>(
+        f.filename,
+        'SELECT b.markdown, b.evidence FROM source_messages m JOIN source_message_bodies b ON b.message_id=m.id WHERE m.source_id=? AND m.identifier=?',
+        saved.id,
+        'C0/' + ts,
+      )[0];
+    const emoji = () =>
+      query<{
+        id: string;
+        shortcode: string;
+        workspace_id: string;
+        source_id: string | null;
+        place_identifier: string | null;
+      }>(f.filename, 'SELECT * FROM source_emoji ORDER BY shortcode');
+    const check = (shortcode: string, original: object, revision: object) => {
+      const row = emoji().find((row) => row.shortcode === shortcode);
+      expect(row).toMatchObject({
+        workspace_id: saved.workspaceId,
+        source_id: null,
+        place_identifier: null,
+      });
+      const stored = body()!;
+      expect(stored.markdown).toBe(
+        '![:' + shortcode + ':](accomplice://emoji/' + row!.id + ')',
+      );
+      expect(JSON.parse(stored.evidence)).toMatchObject({
+        original,
+        revision,
+        translation: {
+          occurrences: [
+            {
+              kind: 'emoji',
+              shortcode,
+              target: { kind: 'emoji', id: row!.id },
+            },
+          ],
+        },
+      });
+    };
+
+    socket.deliver('emoji-new', 'EvEmojiNew', event);
+    await acked(socket, 'emoji-new');
+    check('shipit', { text, blocks: event.blocks }, { kind: 'original' });
+    const [first] = emoji();
+
+    const editTime = slackTime(Date.now() + 100);
+    const edited = {
+      ts,
+      text,
+      blocks: blocks('approved'),
+      edited: { ts: editTime },
+    };
+    const update = {
+      type: 'message',
+      channel: 'C0',
+      subtype: 'message_changed',
+      event_ts: editTime,
+      message: edited,
+      previous_message: event,
+    };
+    socket.deliver('emoji-edit', 'EvEmojiEdit', update);
+    await acked(socket, 'emoji-edit');
+    check(
+      'approved',
+      { text, blocks: edited.blocks },
+      { kind: 'edited', edited: editTime },
+    );
+    const accepted = body();
+    const rows = emoji();
+    expect(rows).toHaveLength(2);
+    expect(rows.find((row) => row.shortcode === 'shipit')).toEqual(first);
+
+    socket.deliver('emoji-stale', 'EvEmojiStale', {
+      ...update,
+      message: { ...edited, blocks: blocks('stale'), edited: { ts } },
+    });
+    await acked(socket, 'emoji-stale');
+    expect(body()).toEqual(accepted);
+    expect(emoji()).toEqual(rows);
+  },
+  liveTestTimeoutMs,
+);
+
+test(
   'accepts live delivery through the same body writer',
   async () => {
     const f = await fixture(true);

@@ -19,6 +19,7 @@ import {
   type ReferenceTarget,
   type TrustedReference,
 } from './index.js';
+import { internalImageFallback } from './destinations.js';
 import { indexDefinitions, referenceKey, walk } from './tree.js';
 
 function stored(body: string): MarkdownWriteInput {
@@ -166,9 +167,12 @@ describe('shared dialect', () => {
 describe('references, destinations, and generated text', () => {
   it('builds reference nodes from evidenced targets', () => {
     const tokens = fixtures.references.evidence.map(tokenFor);
-    expect(tokens.map((token) => referenceNode(token).url)).toEqual(
-      fixtures.references.destinations,
-    );
+    expect(
+      tokens.map(
+        (token, index) =>
+          referenceNode(token, index >= 4 ? { alt: ':party-parrot:' } : {}).url,
+      ),
+    ).toEqual(fixtures.references.destinations);
     expect(referenceNode(tokens[0]!)).toMatchObject({
       type: 'link',
       children: [{ type: 'text', value: fixtures.references.destinations[0] }],
@@ -176,7 +180,7 @@ describe('references, destinations, and generated text', () => {
     expect(referenceNode(tokens[1]!, { label: '**literal**' })).toMatchObject({
       children: [{ type: 'text', value: '**literal**' }],
     });
-    expect(referenceNode(tokens[4]!)).toMatchObject({
+    expect(referenceNode(tokens[4]!, { alt: ':party-parrot:' })).toMatchObject({
       type: 'image',
       alt: ':party-parrot:',
     });
@@ -207,22 +211,77 @@ describe('references, destinations, and generated text', () => {
       ).toEqual({ ok: false, error: { kind: 'malformed-reference' } });
     }
     expect(
-      createTrustedReference(
-        { kind: 'workspace-emoji', workspace: 'test', shortcode: ':party:' },
-        () => true,
-      ).ok,
-    ).toBe(false);
-    expect(
-      createTrustedReference(
-        { kind: 'workspace-emoji', workspace: 'test', shortcode: 'A_+b-C' },
-        () => true,
-      ).ok,
-    ).toBe(true);
-    expect(
       collectReferenceCandidates(
         parseMarkdown('[profile](https://example.org/accounts/42)'),
       ),
     ).toEqual([]);
+  });
+
+  it('round-trips an ID-based emoji image with its exact shortcode alt', () => {
+    const target = { kind: 'emoji', id: 'emoji-a' } as const;
+    const token = tokenFor(target);
+    const alt = ':ShipIt+_Now:';
+    const destination = 'accomplice://emoji/emoji-a';
+    const body = writeMarkdown(draft([referenceNode(token, { alt })], [token]));
+    expect(writeMarkdown(stored(body))).toBe(body);
+    expect(ofType(parseMarkdown(body), 'image')).toMatchObject([
+      { url: destination, alt },
+    ]);
+    expect(collectReferenceCandidates(parseMarkdown(body))).toMatchObject([
+      { ok: true, context: 'image', target },
+    ]);
+    for (const alt of ['', 'ShipIt', ':Ship It:']) {
+      expect(() => referenceNode(token, { alt })).toThrow(TypeError);
+      expect(internalImageFallback(destination, alt)).toBe(':emoji:');
+    }
+    expect(() => referenceNode(token)).toThrow(TypeError);
+    for (const misplaced of [
+      '[link](' + destination + ')',
+      '<' + destination + '>',
+      '![:ShipIt:][emoji]\n\n[emoji]: ' + destination,
+      '[emoji]: ' + destination,
+      '![:ShipIt:](accomplice://emoji/team/ShipIt)',
+      '![:ShipIt:](accomplice://emoji/emoji%20a)',
+      '![:ShipIt:](accomplice://emoji/emoji-a/)',
+      '![:ShipIt:](accomplice://emoji/)',
+    ]) {
+      const candidates = collectReferenceCandidates(parseMarkdown(misplaced));
+      expect(candidates.length, misplaced).toBeGreaterThan(0);
+      expect(
+        candidates.every(({ ok }) => !ok),
+        misplaced,
+      ).toBe(true);
+    }
+  });
+
+  it('uses supplied artwork or exact shortcode for the same stored emoji image', () => {
+    const body = '![:ShipIt:](accomplice://emoji/emoji-a)';
+    const artwork = new Map<string, string>();
+    const render = () => {
+      const [image] = ofType(parseMarkdown(body), 'image');
+      const alt = image!.alt ?? '';
+      const result = classifyDestination(image!.url, 'image', { alt });
+      const src =
+        result.kind === 'internal' && result.target.kind === 'emoji'
+          ? artwork.get(result.target.id)
+          : undefined;
+      return src ? { src, alt } : internalImageFallback(image!.url, alt);
+    };
+    artwork.set(
+      'emoji-b',
+      'https://example.test/same-shortcode-other-record.png',
+    );
+    expect(render()).toBe(':ShipIt:');
+    artwork.set('emoji-a', 'https://example.test/shipit.png');
+    expect(render()).toEqual({
+      src: 'https://example.test/shipit.png',
+      alt: ':ShipIt:',
+    });
+    artwork.delete('emoji-a');
+    expect(render()).toBe(':ShipIt:');
+    expect(
+      internalImageFallback('accomplice://emoji/team/ShipIt', ':ShipIt:'),
+    ).toBe(':emoji:');
   });
 
   it('rejects invalid and unadmitted generated references', () => {
@@ -236,14 +295,8 @@ describe('references, destinations, and generated text', () => {
       ['<accomplice://accounts/42?part>', 'malformed-reference'],
       ['<accomplice://user@accounts/42>', 'malformed-reference'],
       ['![x](accomplice://accounts/42)', 'misplaced-reference'],
-      [
-        '[x](accomplice://emoji/workspace-a/party-parrot)',
-        'misplaced-reference',
-      ],
-      [
-        '![wrong](accomplice://emoji/workspace-a/party-parrot)',
-        'misplaced-reference',
-      ],
+      ['[x](accomplice://emoji/emoji-a)', 'misplaced-reference'],
+      ['![wrong](accomplice://emoji/emoji-a)', 'misplaced-reference'],
       ['[internal]: accomplice://accounts/42', 'misplaced-reference'],
       ['[^n]: Footnote', 'footnote'],
     ] as const;
@@ -420,7 +473,14 @@ describe('safe standalone writing', () => {
     const tokens = fixtures.references.evidence.map(tokenFor);
     const children: PhrasingContent[] = tokens.flatMap((token, index) => [
       ...(index === 0 ? [] : [{ type: 'text' as const, value: ' ' }]),
-      referenceNode(token, index === 1 ? { label: '**literal**' } : {}),
+      referenceNode(
+        token,
+        index === 1
+          ? { label: '**literal**' }
+          : index >= 4
+            ? { alt: ':party-parrot:' }
+            : {},
+      ),
     ]);
     const normalized = writeMarkdown(draft(children, tokens));
     expect(normalized).toContain('<accomplice://accounts/42>');
@@ -437,7 +497,7 @@ describe('safe standalone writing', () => {
 
   it('preserves stored references without minting draft trust', () => {
     const invalid =
-      ' <Accomplice://accounts/42> [room](accomplice://emoji/workspace-a/party-parrot)';
+      ' <Accomplice://accounts/42> [room](accomplice://emoji/emoji-a)';
     const body = fixtures.stored.body + invalid;
     const tree = parseMarkdown(body);
     const kept = parseMarkdown(writeMarkdown(stored(body)));
@@ -661,7 +721,7 @@ describe('fallback text and fixtures', () => {
     const body = [
       '[Notes](https://example.org/a) <https://example.org> /reader@example.org ![Diagram](https://example.org/d)',
       '<accomplice://accounts/42> [](accomplice://places/87) [private](accomplice://conversations/c) <accomplice://participants/p>',
-      '[hidden](accomplice://accounts/%64) [private][blocked] ![untrusted][blocked] ![:party-parrot:](accomplice://emoji/workspace-a/party-parrot)',
+      '[hidden](accomplice://accounts/%64) [private][blocked] ![untrusted][blocked] ![:party-parrot:](accomplice://emoji/emoji-a)',
       '\\<accomplice://accounts/42> \x60<example>  :party:\x60',
       '',
       '\x60\x60\x60',

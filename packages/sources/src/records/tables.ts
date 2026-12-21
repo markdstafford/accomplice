@@ -1,11 +1,13 @@
 import { sql } from 'drizzle-orm';
 import {
+  check,
   index,
   integer,
   primaryKey,
   sqliteTable,
   text,
   unique,
+  uniqueIndex,
 } from 'drizzle-orm/sqlite-core';
 import type { z } from 'zod';
 import { sources } from '../schema/sources.js';
@@ -165,6 +167,29 @@ export const sourceMessageBodies = sqliteTable('source_message_bodies', {
     }>()
     .notNull(),
 });
+export const sourceEmoji = sqliteTable(
+  'source_emoji',
+  {
+    id: text().primaryKey().notNull(),
+    shortcode: text().notNull(),
+    workspaceId: text('workspace_id'),
+    sourceId: text('source_id').references(() => sources.id),
+    placeIdentifier: text('place_identifier'),
+  },
+  (t) => [
+    check(
+      'source_emoji_scope',
+      sql`(${t.workspaceId} IS NOT NULL AND ${t.sourceId} IS NULL AND ${t.placeIdentifier} IS NULL)
+        OR (${t.workspaceId} IS NULL AND ${t.sourceId} IS NOT NULL AND ${t.placeIdentifier} IS NOT NULL)`,
+    ),
+    uniqueIndex('source_emoji_workspace')
+      .on(t.workspaceId, t.shortcode)
+      .where(sql`${t.workspaceId} IS NOT NULL`),
+    uniqueIndex('source_emoji_place')
+      .on(t.sourceId, t.placeIdentifier, t.shortcode)
+      .where(sql`${t.workspaceId} IS NULL`),
+  ],
+);
 export const sourceMessageThreads = sqliteTable(
   'source_message_thread',
   {

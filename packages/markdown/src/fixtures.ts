@@ -57,29 +57,21 @@ export const markdownFixtures = {
       { kind: 'place', id: '87' },
       { kind: 'conversation', id: 'conversation-A' },
       { kind: 'participant', id: 'd943b17a-9a62-4570-a623-b18f765b0ea3' },
-      {
-        kind: 'workspace-emoji',
-        workspace: 'workspace-a',
-        shortcode: 'party-parrot',
-      },
-      {
-        kind: 'workspace-emoji',
-        workspace: 'workspace-b',
-        shortcode: 'party-parrot',
-      },
+      { kind: 'emoji', id: 'emoji-a' },
+      { kind: 'emoji', id: 'emoji-b' },
     ] satisfies readonly ReferenceTarget[],
     destinations: [
       'accomplice://accounts/42',
       'accomplice://places/87',
       'accomplice://conversations/conversation-A',
       'accomplice://participants/d943b17a-9a62-4570-a623-b18f765b0ea3',
-      'accomplice://emoji/workspace-a/party-parrot',
-      'accomplice://emoji/workspace-b/party-parrot',
+      'accomplice://emoji/emoji-a',
+      'accomplice://emoji/emoji-b',
     ],
   },
   stored: {
     kind: 'stored-normalized',
-    body: '<accomplice://accounts/42> ![:party-parrot:](accomplice://emoji/workspace-a/party-parrot) \\<accomplice://places/87>',
+    body: '<accomplice://accounts/42> ![:party-parrot:](accomplice://emoji/emoji-a) \\<accomplice://places/87>',
   } satisfies MarkdownWriteInput,
   localDefinitions: [
     {

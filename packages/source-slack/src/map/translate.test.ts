@@ -20,6 +20,8 @@ import {
 const context = {
   sourceId: 'source-1',
   workspaceId: 'TTEAM',
+  placeId: 'CMAIN',
+  resolveEmoji: () => undefined,
   resolveIdentity: (kind, id) =>
     kind === 'account' && id === 'U12'
       ? 'account_12'
@@ -327,87 +329,84 @@ test('dates, broadcast and control labels stay readable; malformed and denied ta
   expect(rich.evidence.occurrences).toEqual([]);
 });
 
-test('emoji lookups use verified team scope and never run on external or unknown places', () => {
-  const lookupEmoji = vi.fn<
-    NonNullable<SlackTranslationContext['lookupEmoji']>
-  >((_, name) =>
-    name === 'check'
-      ? { kind: 'custom', artwork: 'available-and-permitted' }
-      : name === 'missing'
-        ? { kind: 'custom', artwork: 'unavailable' }
-        : name === 'technologist'
-          ? { kind: 'standard', unicode: '1f469-200d-1f4bb' }
-          : undefined,
-  );
-  const input = {
-    text: '✅ :check: :missing: :technologist::skin-tone-4: :unknown: 👩🏽‍💻',
+function richEmoji(...elements: object[]) {
+  return {
+    type: 'rich_text',
+    elements: [{ type: 'rich_text_section', elements }],
   };
-  const local = { ...context, lookupEmoji, place: { is_ext_shared: false } };
-  const first = translate(input, local);
-  const same = translate(input, { ...local, sourceId: 'source-2' });
-  const other = translate(input, { ...local, workspaceId: 'TOTHER' });
-  expect(first.body).toBe(same.body);
-  expect(first.wording).toBe('✅ :check: :missing: 👩🏽‍💻 :unknown: 👩🏽‍💻');
-  expect(first.tree.children[0]).toMatchObject({
-    children: expect.arrayContaining([
-      expect.objectContaining({
-        type: 'image',
-        url: 'accomplice://emoji/TTEAM/check',
-        alt: ':check:',
-      }),
-    ]),
+}
+
+test('keeps typed :not-an-emoji: as text beside a structured emoji', () => {
+  const resolveEmoji = vi.fn<SlackTranslationContext['resolveEmoji']>(
+    () => 'emoji-a',
+  );
+  const result = translate(
+    {
+      text: 'Unused fallback :unused:',
+      blocks: [
+        richEmoji(
+          { type: 'text', text: ':not-an-emoji: :ShipIt: ' },
+          { type: 'emoji', name: 'ShipIt' },
+        ),
+      ],
+      attachments: [{ blocks: [richEmoji({ type: 'emoji', name: 'unfurl' })] }],
+    },
+    { ...context, resolveEmoji, place: { is_ext_shared: false } },
+  );
+  expect(result.body).toBe(
+    ':not-an-emoji: :ShipIt: ![:ShipIt:](accomplice://emoji/emoji-a)',
+  );
+  expect(resolveEmoji).toHaveBeenCalledExactlyOnceWith({
+    scope: 'workspace',
+    workspaceId: 'TTEAM',
+    shortcode: 'ShipIt',
   });
-  expect(other.body).toContain('accomplice://emoji/TOTHER/check');
-  expect(first.evidence.occurrences).toMatchObject([
+  expect(result.evidence.occurrences).toEqual([
     {
       kind: 'emoji',
-      shortcode: 'check',
-      target: {
-        kind: 'workspace-emoji',
-        workspace: 'TTEAM',
-        shortcode: 'check',
-      },
+      shortcode: 'ShipIt',
+      target: { kind: 'emoji', id: 'emoji-a' },
+      path: ['blocks', 0, 'elements', 0, 'elements', 1, 'name'],
     },
-    { kind: 'emoji', shortcode: 'missing' },
-    { kind: 'emoji', shortcode: 'technologist::skin-tone-4' },
-    { kind: 'emoji', shortcode: 'unknown' },
   ]);
-  expect(lookupEmoji.mock.calls).toEqual(
-    ['TTEAM', 'TTEAM', 'TOTHER'].flatMap((team) =>
-      ['check', 'missing', 'technologist', 'unknown'].map((name) => [
-        team,
-        name,
-      ]),
-    ),
+});
+
+test('leaves ambiguous mrkdwn shortcodes and code spans and blocks untouched', () => {
+  const resolveEmoji = vi.fn(() => 'emoji-a');
+  const local = { ...context, resolveEmoji, place: { is_ext_shared: false } };
+  const code = String.fromCharCode(96);
+  const fence = code.repeat(3);
+  const topLevel = translate(
+    {
+      text:
+        ':shipit: ' +
+        code +
+        ':shipit:' +
+        code +
+        '\n' +
+        fence +
+        '\n:shipit:\n' +
+        fence,
+    },
+    local,
   );
-  lookupEmoji.mockClear();
-  for (const place of [{}, { is_ext_shared: true }]) {
-    const shared = translate(input, { ...local, place });
-    expect(shared.wording).toBe(input.text);
-    expect(
-      shared.evidence.occurrences.every((item) => !('target' in item)),
-    ).toBe(true);
-  }
-  expect(lookupEmoji).not.toHaveBeenCalled();
-  const rich = translate(
+  expect(topLevel.wording).toBe(':shipit: :shipit: :shipit:');
+  expect(topLevel.tree.children[1]).toMatchObject({
+    type: 'code',
+    value: ':shipit:',
+  });
+  const scoped = translate(
     {
       blocks: [
+        { type: 'section', text: { type: 'mrkdwn', text: ':shipit:' } },
+        { type: 'section', text: { type: 'plain_text', text: ':shipit:' } },
+        richEmoji({ type: 'emoji', name: 'shipit', style: { code: true } }),
         {
           type: 'rich_text',
           elements: [
             {
-              type: 'rich_text_section',
-              elements: [
-                {
-                  type: 'emoji',
-                  name: 'check',
-                  unicode: '1f469-1f3fd-200d-1f4bb',
-                },
-                { type: 'text', text: ' ' },
-                { type: 'emoji', name: 'check', unicode: '2764-fe0f' },
-                { type: 'text', text: ' ' },
-                { type: 'emoji', name: 'check' },
-              ],
+              type: 'rich_text_preformatted',
+              elements: [{ type: 'emoji', name: 'shipit' }],
             },
           ],
         },
@@ -415,14 +414,125 @@ test('emoji lookups use verified team scope and never run on external or unknown
     },
     local,
   );
-  expect(rich.wording).toBe('👩🏽‍💻 ❤️ :check:');
-  expect(rich.evidence.occurrences).toMatchObject([
+  expect(scoped.wording).toBe(':shipit: :shipit: :shipit: :shipit:');
+  expect(scoped.tree.children[2]).toMatchObject({
+    children: [{ type: 'inlineCode', value: ':shipit:' }],
+  });
+  expect(scoped.tree.children[3]).toMatchObject({
+    type: 'code',
+    value: ':shipit:',
+  });
+  const card = translate(
     {
-      shortcode: 'check',
-      path: ['blocks', 0, 'elements', 0, 'elements', 4, 'name'],
+      attachments: [{ blocks: [richEmoji({ type: 'emoji', name: 'shipit' })] }],
+    },
+    local,
+  );
+  expect(card.evidence.representation).toBe('attachments');
+  expect(card.wording).toBe(':shipit:');
+  expect(resolveEmoji).not.toHaveBeenCalled();
+});
+
+test('preserves supplied Unicode and leaves unsupported tone shortcodes literal', () => {
+  const resolveEmoji = vi.fn(() => 'emoji-a');
+  const raw = {
+    ts: '123.000001',
+    blocks: [
+      richEmoji(
+        {
+          type: 'emoji',
+          name: 'technologist',
+          unicode: '1f469-1f3fd-200d-1f4bb',
+          skin_tone: 6,
+        },
+        { type: 'text', text: ' ' },
+        { type: 'emoji', name: 'heart', unicode: '2764-fe0f', skin_tone: 3 },
+        { type: 'text', text: ' ' },
+        { type: 'emoji', name: 'wave::skin-tone-5', skin_tone: 4 },
+        { type: 'text', text: ' ' },
+        { type: 'emoji', name: 'wave', skin_tone: 3, unicode: 'not emoji' },
+        { type: 'text', text: ' ' },
+        { type: 'emoji', name: 'wave', skin_tone: '3' },
+        { type: 'text', text: ' ' },
+        { type: 'emoji', name: 'not a valid name' },
+        { type: 'text', text: ' 👋🏿' },
+      ),
+    ],
+  };
+  const parsed = slackMessage.parse(raw);
+  expect(parsed.blocks).toMatchObject([
+    {
+      elements: [
+        {
+          elements: [
+            { skin_tone: 6 },
+            {},
+            { skin_tone: 3 },
+            {},
+            { skin_tone: 4 },
+            {},
+            { skin_tone: 3 },
+            {},
+            { skin_tone: null },
+            {},
+            expect.not.objectContaining({ skin_tone: expect.anything() }),
+            {},
+          ],
+        },
+      ],
     },
   ]);
-  expect(lookupEmoji.mock.calls).toEqual([['TTEAM', 'check']]);
+  const { body } = translateSlackMessage(parsed, { ...context, resolveEmoji });
+  expect(extractPlainText(body)).toBe(
+    '👩🏽‍💻 ❤️ :wave::skin-tone-5: :wave::skin-tone-3: :wave: :not a valid name: 👋🏿',
+  );
+  expect(resolveEmoji).not.toHaveBeenCalled();
+});
+
+test('a selected rich table cell keeps its emoji but not preformatted evidence', () => {
+  const resolveEmoji = vi.fn<SlackTranslationContext['resolveEmoji']>(
+    () => 'emoji-place',
+  );
+  const result = translate(
+    {
+      blocks: [
+        {
+          type: 'table',
+          rows: [
+            [
+              richEmoji({ type: 'emoji', name: 'shipit' }),
+              {
+                type: 'rich_text',
+                elements: [
+                  {
+                    type: 'rich_text_preformatted',
+                    elements: [{ type: 'emoji', name: 'shipit' }],
+                  },
+                ],
+              },
+            ],
+          ],
+        },
+      ],
+    },
+    {
+      ...context,
+      resolveEmoji,
+      workspaceId: null,
+      place: { is_ext_shared: false },
+    },
+  );
+  expect(result.wording).toBe('Column 1: :shipit: Column 2: :shipit:');
+  expect(resolveEmoji).toHaveBeenCalledExactlyOnceWith({
+    scope: 'place',
+    shortcode: 'shipit',
+  });
+  expect(result.evidence.occurrences).toMatchObject([
+    {
+      path: ['blocks', 0, 'rows', 0, 0, 'elements', 0, 'elements', 0, 'name'],
+      target: { kind: 'emoji', id: 'emoji-place' },
+    },
+  ]);
 });
 
 test('inline and already-linked files keep their positions without duplicate attachments', () => {

@@ -66,6 +66,7 @@ const inline = z.discriminatedUnion('type', [
     type: z.literal('emoji'),
     name: optional(z.string().max(512)),
     unicode: optional(z.string().max(512)),
+    skin_tone: z.int().min(2).max(6).nullable().catch(null).optional(),
     style,
   }),
   z.object({ type: z.literal('date'), fallback: optional(wording), style }),

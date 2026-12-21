@@ -288,6 +288,13 @@
       "when": 1797827967146,
       "tag": "0040_source_message_bodies",
       "breakpoints": true
+    },
+    {
+      "idx": 41,
+      "version": "6",
+      "when": 1797873808600,
+      "tag": "0041_source_emoji",
+      "breakpoints": true
     }
   ]
 }

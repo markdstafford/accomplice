@@ -108,3 +108,16 @@ integration --all`, no CI or other heavy work running, load 2.5–5 on 10 cores:
 
 The build step takes 6–8 s with a warm checkout. Summed per-file time rose about 5% (985 s
 to 1,039 s) from running two shards at once.
+
+## #147 ingestion normalization
+
+The 120-place deep reconciliation case passed locally in 231 s on Node 26.13.1. It still
+made 90 edit-window reads and 240 reply reads, and the committed edit and all 240 replies
+had normalized bodies. The focused read-count test adds two reads for a changed page of
+one place (one identity batch and one place lookup), independent of item count, and none
+for a repeat. The normal path reuses the containing-place anchor when it is already loaded.
+
+The hosted planning weight is 289.6 s for the test; the slow-run record is about 470 s for
+the test and 570 s with solo shard overhead. The local result is not a hosted comparison:
+GitHub timing records for the change were unavailable from the implementation sandbox.
+The placement and 600 s budget are unchanged.

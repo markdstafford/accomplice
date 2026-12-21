@@ -20,6 +20,7 @@ import {
   validatePage,
   type SlackReadTransport,
 } from '@accomplice/source-slack';
+import { waitFor } from '../wait-for.test-support.js';
 
 test('enriches unknown user display facts without a selected manager field or a bot profile lookup', async () => {
   const db = new ApplicationDatabase(':memory:');
@@ -174,6 +175,104 @@ test('enriches unknown user display facts without a selected manager field or a 
     ).toEqual([]);
   } finally {
     release.resolve();
+    await jobs.stop();
+    db.close();
+  }
+});
+
+test('enriches an account anchored after the profile scan and before the directory goes idle', async () => {
+  const db = new ApplicationDatabase(':memory:');
+  db.migrate();
+  registerSourceChanges(db);
+  const phase = () =>
+    db.readCommitted(
+      (r) =>
+        r.get<{ phase: string }>(sql`SELECT phase FROM slack_directory_cycles`)
+          ?.phase,
+    );
+  const vipQueued = Promise.withResolvers<void>();
+  const jobs = new Jobs(db, {
+    log(event) {
+      if (
+        event.type === 'slack.participant-directory' &&
+        event.event === 'commit' &&
+        event.outcome === 'committed-current' &&
+        phase() === 'vip'
+      )
+        vipQueued.resolve();
+    },
+  });
+  const properties = new Properties(db, jobs);
+  const records = new CommonRecords(db, properties, jobs);
+  for (const method of ['team.profile.get', 'users.profile.get'])
+    jobs.defineDestination('slack.' + method, {
+      ratePerSecond: 1000,
+      burst: 1,
+      maxInFlight: 1,
+    });
+  properties.seal();
+  const sourceId = randomUUID();
+  const viewer = 'USELF';
+  const session = new SlackSession(
+    db,
+    () => 'fixture-slot',
+    async (request) =>
+      validatePage(
+        request,
+        request.method === 'team.profile.get'
+          ? { ok: true, profile: { fields: [] } }
+          : { ok: true, profile: { display_name: 'Invented profile' } },
+      ),
+  );
+  const directory = new SlackDirectory(session, jobs, records, () => null);
+  try {
+    db.transaction((tx) => {
+      writeSlackConnection(
+        tx,
+        sourceId,
+        {
+          workspaceId: 'TTEST',
+          workspaceName: 'Fixture',
+          workspaceDomain: 'fixture',
+          slackUserId: viewer,
+          slackUserDisplayName: null,
+          appId: 'ATEST',
+          grantedScopes: [],
+        },
+        Date.now(),
+        false,
+      );
+      writeSourceHealth(tx, sourceId, initialHealth(Date.now()), Date.now());
+      directory.configure(tx);
+    });
+    jobs.start();
+    await waitFor(() => vipQueued.promise.then(() => true), {
+      description:
+        'the directory to finish scanning profiles and queue VIP work',
+      deadlineMs: 5_000,
+      intervalMs: 20,
+    });
+    // The commit event precedes the next worker timer. Insert the anchor
+    // between the two actual directory jobs, without a synthetic VIP reader.
+    expect(phase()).toBe('vip');
+    const identifier = 'URICH';
+    const id = db.transaction((tx) =>
+      ensureSourceIdentity(
+        records,
+        tx,
+        'account',
+        { sourceId, identifier },
+        Date.now(),
+        viewer,
+      ),
+    );
+    await vi.waitFor(() => expect(phase()).toBe('idle'));
+    expect(
+      db.readCommitted((r) =>
+        r.select().from(sourceAccounts).where(eq(sourceAccounts.id, id)).get(),
+      ),
+    ).toMatchObject({ identifier, name: 'Invented profile', kind: 'unknown' });
+  } finally {
     await jobs.stop();
     db.close();
   }

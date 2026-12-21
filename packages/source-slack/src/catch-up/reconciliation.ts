@@ -42,7 +42,10 @@ import {
 import { getLive, placeOrder } from '../live/state.js';
 import type { SlackIntake } from '../live/intake.js';
 import { mapMessage, slackTime } from '../map/index.js';
-import { anchorMappedObservation } from '../map/identities.js';
+import {
+  anchorMappedObservation,
+  pageBodyIdentities,
+} from '../map/identities.js';
 import {
   memberTypes,
   positiveSlackRead,
@@ -1478,6 +1481,12 @@ export class SlackReconciliation {
         page.method === 'conversations.replies'
       ) {
         const identity = binding.record.identity;
+        const prepareIdentities = pageBodyIdentities(
+          this.records,
+          tx,
+          id,
+          page.rows,
+        );
         for (const raw of page.rows) {
           if (
             !positiveSlackRead(
@@ -1502,6 +1511,7 @@ export class SlackReconciliation {
             { sourceId: id, identity, sequence },
             unit.place,
             raw,
+            { prepareIdentities },
           );
           anchorMappedObservation(
             this.records,

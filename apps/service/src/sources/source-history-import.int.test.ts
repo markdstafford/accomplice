@@ -14,9 +14,10 @@ import {
   launchHistory,
 } from './sources.test-support.js';
 
-test('emitted service imports the 12-place workspace newest first, resumes the exact held page, and retrieves originals', async () => {
+test('imports both bodies and evidence through the common writer', async () => {
   const f = await fixture(true, { unmigrated: true });
   const workspace = (f.slack.history.workspace = syntheticHistory());
+  Object.assign(workspace.places[0]!, { is_ext_shared: false });
   let throttled = false;
   let historyRetriedAt: number | undefined;
   f.slack.history.override = (method) => {
@@ -160,6 +161,38 @@ test('emitted service imports the 12-place workspace newest first, resumes the e
     'C0/' + workspace.reply,
   );
   expect(reply?.parent_id).toBe('C0/' + workspace.root);
+  const [stored] = query<{
+    original: string;
+    markdown: string;
+    evidence: string;
+    revision: string;
+  }>(
+    f.filename,
+    `SELECT m.text AS original, b.markdown, b.evidence, m.source_version AS revision
+      FROM source_messages m JOIN source_message_bodies b ON b.message_id=m.id WHERE m.id=?`,
+    reply!.id,
+  );
+  expect(stored?.original).toBe(
+    '<https://ampcode.com/threads/T-synthetic|Finished>',
+  );
+  expect(stored!.markdown.trim()).toBe(
+    '[Finished](https://ampcode.com/threads/T-synthetic)',
+  );
+  const evidence = JSON.parse(stored!.evidence);
+  expect(evidence).toMatchObject({
+    original: { text: stored!.original },
+    revision: { kind: 'original', observation: expect.any(Number) },
+    context: {
+      sourceId: saved.id,
+      workspaceId: 'TACME',
+      place: { is_ext_shared: false },
+    },
+    translation: { representation: 'text', occurrences: [], blocks: [] },
+  });
+  // The thread page can advance the observation without changing the body.
+  expect(evidence.revision.observation).toBeLessThanOrEqual(
+    JSON.parse(stored!.revision).observation,
+  );
   const [deleted] = query<{ id: string }>(
     f.filename,
     'SELECT id FROM source_messages WHERE identifier = ? AND deleted=1 AND text IS NULL',

@@ -229,14 +229,19 @@ test('deep_targets_older_threads_and_reuses_recent_history', async () => {
   expect(
     query(
       f.filename,
-      'SELECT text FROM source_messages WHERE identifier=?',
+      `SELECT m.text, b.markdown FROM source_messages m
+        JOIN source_message_bodies b ON b.message_id=m.id WHERE m.identifier=?`,
       'C0/' + edited.ts,
     ),
-  ).toEqual([{ text: 'Edited by the provider' }]);
+  ).toEqual([
+    { text: 'Edited by the provider', markdown: 'Edited by the provider' },
+  ]);
   expect(
     query(
       f.filename,
-      "SELECT count(*) AS n FROM source_messages WHERE text='Older reply'",
+      `SELECT count(*) AS n FROM source_messages m
+        JOIN source_message_bodies b ON b.message_id=m.id
+        WHERE m.text='Older reply' AND b.markdown='Older reply'`,
     ),
   ).toEqual([{ n: 240 }]);
 }, 720_000);

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { and, eq, sql } from 'drizzle-orm';
-import { afterEach, expect, test } from 'vitest';
+import { afterEach, expect, test, vi } from 'vitest';
 import { Jobs } from '@accomplice/jobs';
 import { Properties } from '@accomplice/properties';
 import {
@@ -15,6 +15,7 @@ import {
   slackObservations,
   sourceAccounts,
   sourceActivities,
+  sourceMessageBodies,
   sourceMessages,
   sourceMessageThreads,
   sourcePlaces,
@@ -27,7 +28,9 @@ import { ApplicationDatabase } from '@accomplice/store';
 import {
   decodeDelivery,
   mapMessage,
+  mapPlace,
   slackMessage,
+  slackPlace,
   slackTime,
   SlackIntake,
   SlackSession,
@@ -134,11 +137,17 @@ function writer() {
       return sequence;
     });
   }
-  function snapshot(place: string, row: object, sequence = admitSnapshot()) {
+  function snapshot(
+    place: string,
+    row: object,
+    sequence = admitSnapshot(),
+    options?: Parameters<typeof mapMessage>[3],
+  ) {
     const mapped = mapMessage(
       { sourceId, identity, sequence },
       place,
       slackMessage.parse(row),
+      options,
     );
     if (mapped.kind !== 'message')
       throw new Error('Expected a message fixture');
@@ -146,6 +155,28 @@ function writer() {
       records.message(tx, mapped.message, now, viewer),
     );
   }
+  function observePlace(
+    place: string,
+    attributes: object,
+    sequence = admitSnapshot(),
+  ) {
+    return db.transaction((tx) => {
+      const mapped = mapPlace(
+        { sourceId, identity, sequence },
+        slackPlace.parse({ id: place, is_channel: true, ...attributes }),
+      );
+      if (!mapped) throw new Error('Expected a place fixture');
+      return records.place(tx, mapped, now, viewer);
+    });
+  }
+  const body = (messageId: string) =>
+    db.readCommitted((d) =>
+      d
+        .select()
+        .from(sourceMessageBodies)
+        .where(eq(sourceMessageBodies.messageId, messageId))
+        .get(),
+    );
   const message = (stamp: string, place = 'CMAIN') =>
     db.readCommitted((d) =>
       d
@@ -167,17 +198,341 @@ function writer() {
     db.readCommitted((d) => placeAccessEvidence(d, id(place), viewer)?.visible);
   return {
     db,
+    records,
+    identity,
+    sourceId,
     id,
+    body,
     message,
     property,
     send,
     snapshot,
+    observePlace,
     admitSnapshot,
     ts,
     viewer,
     visible,
   };
 }
+
+test('preserves both bodies and evidence on reaction-only observations', () => {
+  const f = writer();
+  const stamp = f.ts(1);
+  const mapped = mapMessage(
+    { sourceId: f.sourceId, identity: f.identity, sequence: f.admitSnapshot() },
+    'CMAIN',
+    slackMessage.parse({ ts: stamp, text: 'Hello *there*' }),
+  );
+  if (mapped.kind !== 'message' || !mapped.message.body)
+    throw new Error('Expected a message with a body');
+  const normalize = vi.fn(mapped.message.body.normalize);
+  mapped.message.body.normalize = normalize;
+  const initial = f.db.transaction((tx) =>
+    f.records.message(tx, mapped.message, Date.now(), f.viewer),
+  );
+  const before = f.body(initial.id);
+  expect(before?.markdown.trim()).toBe('Hello **there**');
+  const imported = mapMessage(
+    { sourceId: f.sourceId, identity: f.identity, sequence: f.admitSnapshot() },
+    'CMAIN',
+    slackMessage.parse({
+      ts: stamp,
+      reactions: [{ name: 'wave', count: 1, users: ['UONE'] }],
+    }),
+  );
+  if (imported.kind !== 'message') throw new Error('Expected a message');
+  expect(imported.message.body).toBeUndefined();
+  f.db.transaction((tx) =>
+    f.records.message(tx, imported.message, Date.now(), f.viewer),
+  );
+  expect(f.message(stamp)?.reactions).toEqual([
+    { name: 'wave', count: 1, users: ['UONE'] },
+  ]);
+  expect(f.body(initial.id)).toEqual(before);
+  expect(
+    f.send({
+      type: 'reaction_added',
+      user: 'UTWO',
+      reaction: 'wave',
+      item: { type: 'message', channel: 'CMAIN', ts: stamp },
+      event_ts: f.ts(2),
+    }),
+  ).toBe('ack');
+  expect(f.message(stamp)).toMatchObject({
+    text: 'Hello *there*',
+    reactions: [{ name: 'wave', count: 2, users: ['UONE', 'UTWO'] }],
+  });
+  expect(f.body(initial.id)).toEqual(before);
+  expect(normalize).toHaveBeenCalledTimes(1);
+});
+
+test('a newer Slack observation does not normalize unchanged legacy text and files', () => {
+  const f = writer();
+  const stamp = f.ts(1);
+  const raw = slackMessage.parse({
+    ts: stamp,
+    text: 'See the draft',
+    blocks: [
+      { type: 'section', text: { type: 'mrkdwn', text: 'See the *draft*' } },
+    ],
+    files: [{ id: 'FDRAFT', name: 'draft.txt', title: 'Draft' }],
+  });
+  const map = (sequence: number) => {
+    const mapped = mapMessage(
+      { sourceId: f.sourceId, identity: f.identity, sequence },
+      'CMAIN',
+      raw,
+    );
+    if (mapped.kind !== 'message' || !mapped.message.body)
+      throw new Error('Expected a message with a body');
+    return { ...mapped.message, body: mapped.message.body };
+  };
+  const { body, ...legacy } = map(f.admitSnapshot());
+  expect(body.original).toMatchObject({
+    blocks: [{ type: 'section' }],
+    files: [{ id: 'FDRAFT' }],
+  });
+  const initial = f.db.transaction((tx) =>
+    f.records.message(tx, legacy, Date.now(), f.viewer),
+  );
+  expect(f.body(initial.id)).toBeUndefined();
+
+  const sequence = f.admitSnapshot();
+  const observed = map(sequence);
+  const normalize = vi.fn(observed.body.normalize);
+  f.db.transaction((tx) =>
+    f.records.message(
+      tx,
+      { ...observed, body: { ...observed.body, normalize } },
+      Date.now(),
+      f.viewer,
+    ),
+  );
+  expect(f.message(stamp)).toMatchObject({
+    observation: sequence,
+    text: 'See the draft',
+    attachmentNames: ['draft.txt'],
+  });
+  expect(normalize).not.toHaveBeenCalled();
+  expect(f.body(initial.id)).toBeUndefined();
+});
+
+test('passes explicit non-shared evidence and verified workspace ID to an injected emoji lookup', () => {
+  const f = writer();
+  expect(
+    f.observePlace('CMAIN', { is_ext_shared: false }).externallyShared,
+  ).toBe(false);
+  const lookupEmoji = vi.fn(
+    () => ({ kind: 'custom', artwork: 'available-and-permitted' }) as const,
+  );
+  const stamp = f.ts(1);
+  const message = f.snapshot(
+    'CMAIN',
+    { ts: stamp, text: ':invented:' },
+    undefined,
+    { lookupEmoji },
+  );
+  expect(lookupEmoji).toHaveBeenCalledExactlyOnceWith('TTEAM', 'invented');
+  const pair = f.body(message.id)!;
+  expect(pair.markdown).toContain('accomplice://emoji/TTEAM/invented');
+  expect(pair.evidence).toMatchObject({
+    context: {
+      sourceId: f.sourceId,
+      workspaceId: 'TTEAM',
+      messagePermalink: message.link,
+      place: { is_ext_shared: false },
+    },
+    translation: {
+      representation: 'text',
+      occurrences: [
+        {
+          path: ['text'],
+          range: [0, 10],
+          shortcode: 'invented',
+          target: {
+            kind: 'workspace-emoji',
+            workspace: 'TTEAM',
+            shortcode: 'invented',
+          },
+        },
+      ],
+    },
+  });
+  f.observePlace('CMAIN', { is_ext_shared: true });
+  expect(f.body(message.id)).toEqual(pair);
+});
+
+test('keeps shared and unknown place emoji as shortcodes without consulting the lookup', () => {
+  const f = writer();
+  const lookupEmoji = vi.fn(
+    () => ({ kind: 'custom', artwork: 'available-and-permitted' }) as const,
+  );
+  const observed = f.admitSnapshot();
+  expect(
+    f.observePlace('CMAIN', { is_ext_shared: true }, observed).externallyShared,
+  ).toBe(true);
+  expect(
+    f.observePlace('CMAIN', { is_ext_shared: false }, observed - 1)
+      .externallyShared,
+  ).toBe(true);
+  expect(f.observePlace('CMAIN', {}).externallyShared).toBe(true);
+  expect(
+    f.observePlace('CMAIN', { is_ext_shared: 'invalid' }).externallyShared,
+  ).toBe(true);
+  for (const [index, place, shared] of [
+    [1, 'CMAIN', true],
+    [2, 'GPRIVATE', null],
+    [3, 'CUNKNOWN', null],
+  ] as const) {
+    if (place === 'CUNKNOWN')
+      f.db.transaction((tx) =>
+        f.records.place(
+          tx,
+          { ...f.id(place), identityOnly: true },
+          Date.now(),
+          f.viewer,
+        ),
+      );
+    const message = f.snapshot(
+      place,
+      { ts: f.ts(index), text: ':invented:' },
+      undefined,
+      { lookupEmoji },
+    );
+    expect(f.body(message.id)).toMatchObject({
+      markdown: ':invented:',
+      evidence: { context: { place: { is_ext_shared: shared } } },
+    });
+  }
+  expect(lookupEmoji).not.toHaveBeenCalled();
+});
+
+test('keeps production custom and alias-only emoji as shortcodes', () => {
+  const f = writer();
+  f.observePlace('CMAIN', { is_ext_shared: false });
+  const message = f.snapshot('CMAIN', {
+    ts: f.ts(1),
+    text: ':invented: :wave: 👋',
+  });
+  expect(f.body(message.id)?.markdown.trim()).toBe(':invented: :wave: 👋');
+});
+
+test('repeated parsed bodies with invalid leaves keep the accepted body revision', () => {
+  const f = writer();
+  const stamp = f.ts(1);
+  const raw = {
+    ts: stamp,
+    text: 'Original',
+    blocks: [{ type: 'header', text: { type: 'plain_text', text: false } }],
+  };
+  const first = f.snapshot('CMAIN', raw);
+  const before = f.body(first.id);
+  f.snapshot('CMAIN', raw);
+  expect(f.message(stamp)?.observation).toBeGreaterThan(first.observation!);
+  expect(f.body(first.id)).toEqual(before);
+});
+
+test('reconciliation adds no per-item reads or repeat translations', () => {
+  function run(count: number, enableBody: boolean) {
+    const f = writer();
+    const mentionIds = new Set<string>();
+    const baseline = Array.from({ length: count }, (_, i) => {
+      const ts = f.ts(i + 1);
+      const nativeId = 'URICH' + i;
+      mentionIds.add(nativeId);
+      const initial = { ts, text: 'Original' };
+      if (i % 3 === 0) return initial; // nothing admitted
+      if (i % 3 === 1)
+        return { ...initial, edited: { ts: f.ts(count + i + 1) } }; // stale original
+      return initial; // edited below
+    });
+    for (const row of baseline) f.snapshot('CMAIN', row);
+    f.db.transaction((tx) => {
+      for (const id of mentionIds)
+        f.records.account(tx, { ...f.id(id), identityOnly: true }, Date.now());
+    });
+    const incoming = baseline.map((row, i) =>
+      slackMessage.parse(
+        i % 3 === 2
+          ? {
+              ...row,
+              text: 'Accepted edit',
+              edited: { ts: f.ts(count + i + 1) },
+              blocks: [
+                {
+                  type: 'rich_text',
+                  elements: [
+                    {
+                      type: 'rich_text_section',
+                      elements: [{ type: 'user', user_id: 'URICH' + i }],
+                    },
+                  ],
+                },
+              ],
+            }
+          : { ts: row.ts, text: 'Not accepted' },
+      ),
+    );
+    let calls = 0;
+    const page = () => {
+      const sequence = f.admitSnapshot();
+      return f.db.transaction((tx) => {
+        const reads = vi.spyOn(tx.db, 'select');
+        let prepared = false;
+        for (const raw of incoming) {
+          const mapped = mapMessage(
+            { sourceId: f.sourceId, identity: f.identity, sequence },
+            'CMAIN',
+            raw,
+            {
+              prepareIdentities() {
+                if (prepared) return;
+                prepared = true;
+                f.records.preloadSourceIdentities(
+                  tx,
+                  f.sourceId,
+                  'account',
+                  mentionIds,
+                );
+              },
+            },
+          );
+          if (mapped.kind !== 'message' || !mapped.message.body)
+            throw new Error('Expected a body observation');
+          const { body, ...legacy } = mapped.message;
+          if (enableBody) {
+            const translate = body.normalize;
+            body.normalize = (...args) => {
+              calls++;
+              return translate(...args);
+            };
+          }
+          f.records.reconcileMessage(
+            tx,
+            enableBody ? mapped.message : legacy,
+            Date.now(),
+            f.viewer,
+          );
+        }
+        const total = reads.mock.calls.length;
+        reads.mockRestore();
+        return total;
+      });
+    };
+    const first = page();
+    const repeat = page();
+    expect(calls).toBe(enableBody ? count / 3 : 0);
+    return { first, repeat };
+  }
+  for (const count of [6, 60]) {
+    const legacy = run(count, false);
+    const normalized = run(count, true);
+    // One page-level identity read and one containing-place read. Neither
+    // increases with the number of accepted, unchanged or stale rows.
+    expect(normalized.first - legacy.first).toBe(2);
+    expect(normalized.repeat).toBe(legacy.repeat);
+  }
+});
 
 function localePair(ts: string) {
   const copy = { type: 'message', ts, user: 'UOTHER', text: 'Plain original' };

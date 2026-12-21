@@ -431,9 +431,14 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   service-internal connector contract; the older `records.ts` still owns connection metadata.
   `records/identities.ts` exposes transaction-only `ensureSourceIdentity` and
   the loaded/SQL known-place rule. Slack's `map/identities.ts` collects the admitted author,
-  containing place, and explicit user or channel selections before the existing record write;
-  history, intake, recovery, reconciliation, and exact originals share it. The lookup is not
-  authorization.
+  containing place, and legacy user or channel selections before the existing record write.
+  The deferred normalizer uses the same transaction-local anchor cache (source, kind, native ID)
+  for rich selections. The lookup is not authorization. New account anchors coalesce a profile
+  continuation in `packages/source-slack/src/directory.ts`, resuming from its cursor when idle
+  or when the profile scan has handed off to VIP. `directory-writer.test.ts` inserts an anchor
+  between the committed profile scan and the next job to cover that lost-wake window.
+  Reference-only places can acquire names through normal positive membership discovery.
+  Neither gates reply placement.
 - `packages/source-slack/src/read.ts` validates bounded Web API requests and responses.
   `map/` maps markup, records and visible references without fetching any linked target.
   `message-content.ts` retains bounded optional content leaves without changing legacy
@@ -444,8 +449,17 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   The pure translator takes one parsed body and caller-bound lookups, chooses blocks,
   text or standalone cards, and writes a Markdown draft plus evidence. Evidence paths
   are relative to the parsed body; text ranges are UTF-16 offsets in the original field.
-  Only translation uses Markdown trust tokens. `mapMessage`, storage and delivery do
-  not use the translated body or its evidence in #145; #147 owns that handoff.
+  `mapMessage` passes only bounded body leaves and a deferred normalizer to the common
+  writer; history, live intake, recovery, reconciliation and exact originals share it.
+  `CommonRecords.message` invokes the hook after ordering and omission rules accept a body
+  change. For a pre-existing row with no tuple, only accepted changes to legacy text or
+  file names trigger normalization: missing rich fields are not evidence of a change.
+  Migration 0040 adds the private `source_message_bodies` tuple (Markdown, accepted
+  body revision, parsed original, translation evidence and context) and nullable place
+  sharing evidence. The tuple commits or clears with the legacy original; reaction and
+  observation-only changes leave it alone. The body context uses the verified binding's
+  workspace ID, the accepted permalink, and accepted containing-place sharing. No Markdown
+  trust tokens are stored, no consumer reads the tuple, and production has no emoji lookup.
   `session.ts` and `pacing.ts` own user-binding checks, observation ordering and rate floors.
   `backfill.ts` owns window barriers, committed page checkpoints, exact-job reconciliation and
   separate coverage for history windows and discovered threads. `originals.ts` retrieves messages
@@ -525,6 +539,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   durable discovery/history/replies continuations and the separate daily selection. It uses
   `SlackIntake.discover` for positive membership and `CommonRecords.reconcileMessage` for
   positive writes. `reconciliation-status.ts` projects authorized committed summaries.
+  The writer uses the existing containing-place anchor read (or one read per place per
+  transaction) and lazily preloads possible rich selection IDs in page batches. An unchanged
+  page never invokes the deferred normalizer.
   A newer partial pass leaves the last all-known-eligible summary intact; its pending and limited
   spans show the newer work separately.
   The scheduler does not change known-gap lifecycle or run a second importer.

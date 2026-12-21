@@ -96,7 +96,7 @@ async function loopbackPort() {
 const temporary = /_work_budget_exceeded$|^view_request_timeout$/;
 const maxReadRetries = 4;
 // A local-all snapshot that misses the 2 s request deadline answers 409
-// view_catching_up instead, and the SDK retries that too. Hosted cold snapshots
+// view_catching_up instead, which the Mac live view waits through. Hosted cold snapshots
 // run close to the deadline, so retry it only with that timeout diagnostic; any
 // other 409 is a genuine readiness failure. Only a first attempt retries this;
 // the runner fails if every cold local-all snapshot missed the deadline.

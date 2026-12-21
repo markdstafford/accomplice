@@ -78,8 +78,7 @@ barriers; neither performs a Browse read.
 | `browse-join-heavy-recovery.int.test.ts` | 1,500 control joins, 10,507 source messages, and 32,769 unrelated tuning revisions. Compare three cold reads to an unpadded template, then exercise three SDK recoveries and a changed authority epoch on a separate copy. | 5/6 |
 | `browse-large-closure.int.test.ts` | 34,895 structural operations across 26 places, including 12 closed joins and 12 withdrawn cuts. Four fresh processes first request directory, All, preview A, or preview B. | 6/6 |
 
-**Probe retries (#182).** The probe retries a read up to four times, as the SDK
-does, only for a 503 with a work-budget or `view_request_timeout` diagnostic,
+**Probe retries (#182).** The probe retries a read up to four times, only for a 503 with a work-budget or `view_request_timeout` diagnostic,
 or a `local-all` snapshot 409 `view_catching_up` that carries
 `view_request_timeout`. That 409 is how the transport answers a `local-all`
 snapshot that misses its 2 s request deadline (`handoffRequestMs`); other
@@ -91,7 +90,32 @@ same store returned 200 in about 460 ms. A 409 without the diagnostic still
 fails. Only a first attempt retries that 409, and the runner fails
 when every cold `local-all` snapshot in a run with more than one missed, so a
 cold-read regression cannot hide behind the warm retry. Do not raise the 2 s deadline or the test timeout for this; whether
-cold snapshots slowed is a separate follow-up.
+cold snapshots slowed is a separate follow-up. This is stricter than the real
+clients: the SDK's REST client never retries reads (only writes), while the SDK
+stream and the Mac's `retryContentRead` retry any `storage_unavailable`.
+
+**History service warnings in test failures.** The forked history service
+(`history-process.test-support.mjs`, used by `launchHistory`) sends each
+warning's `code` to the parent over IPC, and a failing test prints them as
+`History service warnings: …`. A Browse refusal names its cause there:
+`directory_unsafe_projection` / `snapshot_unsafe_projection` (views not settled
+or routing coverage behind publication, or a member failing proof),
+`*_work_budget_exceeded`, `view_request_timeout`, `view_read_invalidated`.
+Every one of them reaches the client as 503 `storage_unavailable` (only a
+`local-all` snapshot gets 409 `view_catching_up`).
+
+**Unexplained: the held-history-page directory 503.** `sources.int.test.ts` ›
+"browse and setup stay usable during a held history import page" failed 2 times
+in CI (PR #187 heads, 2026-12-19) and 2 of 20 throwaway shard loops the next
+evening; then 0 of 100 a day later, including the same code. Both captured
+failures were `listViews` refused with `directory_unsafe_projection` from
+`refuseReadiness`. Locally, about 110 ms after the import holds, the first
+publication leaves all three views behind for about 8 ms, and a directory read
+in that window is refused. But the test's own snapshot only succeeds once views
+settle, and nothing reopens a gap after it, so that window alone does not
+explain the CI failures. Slowing the views job (200 ms, 2 s) does not reproduce
+them, and the failing jobs were not on slow runners. Mark paused the
+investigation and wants a real cause before changing the refusal rule.
 
 Shards are planned from recorded durations since #182
 ([decision](../decisions/integration-shard-durations.md)), so these numbers move

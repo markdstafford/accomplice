@@ -28,7 +28,7 @@ import {
   type SlackHistoryEvent,
 } from '@accomplice/source-slack';
 import { source, slackSubmitResult, type Source } from '@accomplice/contract';
-import { afterAll, afterEach, expect, vi } from 'vitest';
+import { afterAll, afterEach, expect, onTestFailed, vi } from 'vitest';
 import type { AiFetch } from '@accomplice/ai';
 import { waitFor } from '../wait-for.test-support.js';
 import { freePort, requester } from '../network.test-support.js';
@@ -658,11 +658,20 @@ async function launchHistory(
     (event: { value?: unknown; failed?: boolean }) => void
   >();
   const historyEvents: SlackHistoryEvent[] = [];
+  // The service child's warning codes, in order. A failing test prints them.
+  const diagnostics: string[] = [];
+  onTestFailed(() => {
+    console.error(
+      'History service warnings: ' +
+        (diagnostics.length ? diagnostics.join(', ') : 'none'),
+    );
+  });
   let profileGate:
     { user: string; captured: () => void; released: Promise<void> } | undefined;
   type Event =
     | { kind: 'ready' }
     | { kind: 'history-event'; event: SlackHistoryEvent }
+    | { kind: 'diagnostic'; code: string }
     | {
         kind: 'held';
         request: Extract<SlackReadRequest, { method: 'conversations.history' }>;
@@ -676,6 +685,9 @@ async function launchHistory(
         break;
       case 'history-event':
         historyEvents.push(message.event);
+        break;
+      case 'diagnostic':
+        diagnostics.push(message.code);
         break;
       case 'held':
         signalHeld(message.request);
@@ -817,6 +829,7 @@ async function launchHistory(
   return {
     held,
     historyEvents,
+    diagnostics,
     holdProfileReply(user: string) {
       if (profileGate) throw new Error('Profile reply gate already armed');
       const captured = Promise.withResolvers<void>();

@@ -993,6 +993,7 @@ test('recovery can refresh the evidence for a structural member without creating
     lastQualifyingActivityAt: set(epoch),
   });
   await vi.advanceTimersByTimeAsync(1000);
+  const text = 'live';
   f.db.transaction((tx) => {
     f.records.markOriginalsFetch(tx);
     f.records.message(
@@ -1000,7 +1001,15 @@ test('recovery can refresh the evidence for a structural member without creating
       {
         ...identityAndPlacement,
         sourceVersion: { kind: 'edited', edited: stamp(Date.now()) },
-        markup: { text: 'live', mentions: [], links: [], references: [] },
+        markup: { text, mentions: [], links: [], references: [] },
+        body: {
+          original: { text },
+          normalize: (original) => ({
+            markdown: original.text ?? '',
+            translation: {},
+            context: {},
+          }),
+        },
       },
       Date.now(),
       viewer,

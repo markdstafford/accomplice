@@ -22,6 +22,7 @@ import type {
   visibleLink,
   SourceVersion,
   MessageVersion,
+  ParsedMessageBody,
 } from './types.js';
 type Identity = z.infer<typeof identity>;
 function base<V>() {
@@ -82,6 +83,7 @@ export const sourcePlaces = sqliteTable(
     archived: integer({ mode: 'boolean' }).notNull().default(false),
     removed: integer({ mode: 'boolean' }).notNull().default(false),
     name: text(),
+    externallyShared: integer('externally_shared', { mode: 'boolean' }),
   },
   (t) => [unique().on(t.sourceId, t.identifier)],
 );
@@ -146,6 +148,23 @@ export const sourceMessages = sqliteTable(
     ),
   ],
 );
+// Kept apart from reader-facing records: a read of the legacy original must
+// not fetch or decode the translation payload.
+export const sourceMessageBodies = sqliteTable('source_message_bodies', {
+  messageId: text('message_id')
+    .primaryKey()
+    .notNull()
+    .references(() => sourceMessages.id, { onDelete: 'cascade' }),
+  markdown: text().notNull(),
+  evidence: text({ mode: 'json' })
+    .$type<{
+      revision: MessageVersion;
+      original: ParsedMessageBody;
+      context: object;
+      translation: unknown;
+    }>()
+    .notNull(),
+});
 export const sourceMessageThreads = sqliteTable(
   'source_message_thread',
   {

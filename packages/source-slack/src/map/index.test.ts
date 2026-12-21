@@ -59,7 +59,21 @@ test('new content fields do not alter legacy mapped markup or attachment names',
       attachmentNames: ['keep.pdf'],
     },
   });
-  expect(mapMessage(ctx, 'C1', enriched)).toEqual(legacy);
+  const mapped = mapMessage(ctx, 'C1', enriched);
+  if (mapped.kind !== 'message' || legacy.kind !== 'message')
+    throw new Error('Expected message mappings');
+  const { body, ...record } = mapped.message;
+  const { body: legacyBody, ...legacyRecord } = legacy.message;
+  expect(record).toEqual(legacyRecord);
+  expect(body?.original).toEqual({
+    text: enriched.text,
+    blocks: enriched.blocks,
+    files: enriched.files,
+    ...(enriched.attachments !== undefined
+      ? { attachments: enriched.attachments }
+      : {}),
+  });
+  expect(body?.original).not.toEqual(legacyBody?.original);
 });
 
 test('maps Slack tokens after tokenization and keeps visible references unresolved', () => {
@@ -236,7 +250,9 @@ test('edit and delete target the native message, not the envelope; broadcasts re
   });
   for (const mapped of [edit, gone, broadcast]) {
     if (mapped.kind !== 'message') throw new Error('Missing message');
-    expect(messageInput.parse(mapped.message)).toMatchObject({
+    const legacy = { ...mapped.message };
+    delete legacy.body;
+    expect(messageInput.parse(legacy)).toMatchObject({
       identifier: 'C1/125.000000',
       parent: { identifier: 'C1/123.000000' },
       link: 'https://workshop.slack.com/archives/C1/p125000000?thread_ts=123.000000&cid=C1',

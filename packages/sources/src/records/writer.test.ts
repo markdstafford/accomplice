@@ -3,7 +3,7 @@ import { Properties } from '@accomplice/properties';
 import { ApplicationDatabase } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { initialHealth, writeSourceHealth } from '../health.js';
 import {
   lockSourceIdentity,
@@ -22,9 +22,19 @@ import {
   knownPlaceType,
   knownPlaceTypeWhere,
 } from './identities.js';
-import { sourceAccounts, sourcePlaceAccess, sourcePlaces } from './tables.js';
+import {
+  sourceAccounts,
+  sourceMessageBodies,
+  sourceMessages,
+  sourcePlaceAccess,
+  sourcePlaces,
+} from './tables.js';
 import { sourceReferences } from './references.js';
-import type { messageInput } from './types.js';
+import type {
+  messageInput,
+  MessageBodyWrite,
+  MessageWriteInput,
+} from './types.js';
 
 const place = { sourceId: 'src', identifier: 'C1' };
 const user = 'U1';
@@ -91,7 +101,7 @@ function database() {
       user,
     );
   });
-  const write = (input: z.input<typeof messageInput>) =>
+  const write = (input: MessageWriteInput) =>
     db.transaction((tx) => records.message(tx, input, 1000, user));
   return { db, records, write, properties };
 }
@@ -118,6 +128,213 @@ const edited = {
   markup: { ...base.markup!, text: 'edited' },
 };
 const tombstone = { ...base, sourceVersion: { kind: 'deleted' } as const };
+
+const bodySpy = () =>
+  vi.fn<MessageBodyWrite['normalize']>((original, context) => ({
+    markdown: original.text ?? '',
+    translation: { blocks: original.blocks ?? [], occurrences: [] },
+    context: { messagePermalink: context.messagePermalink },
+  }));
+const storedBodies = (db: ApplicationDatabase) =>
+  db.readCommitted((d) => ({
+    row: d.select().from(sourceMessages).get(),
+    pair: d.select().from(sourceMessageBodies).get(),
+  }));
+
+test('rolls back both bodies when the write fails after staging the original', () => {
+  for (const update of [false, true]) {
+    const { db, write } = database();
+    try {
+      const normalize = bodySpy();
+      if (update)
+        write({ ...base, body: { original: { text: 'first' }, normalize } });
+      const before = storedBodies(db);
+      db.transaction((tx) => {
+        tx.db
+          .run(sql`CREATE TEMP TRIGGER fail_body BEFORE INSERT ON source_message_bodies
+          WHEN (SELECT text FROM source_messages WHERE id = new.message_id) = 'edited'
+          BEGIN SELECT raise(ABORT, 'staged original'); END`);
+      });
+      const input = {
+        ...edited,
+        body: { original: { text: 'edited' }, normalize },
+      };
+      expect(() => write(input)).toThrow('staged original');
+      expect(storedBodies(db)).toEqual(before);
+      db.transaction((tx) => tx.db.run(sql`DROP TRIGGER fail_body`));
+      write(input);
+      expect(storedBodies(db)).toMatchObject({
+        row: { text: 'edited', sourceVersion: edited.sourceVersion },
+        pair: {
+          markdown: 'edited',
+          evidence: {
+            revision: edited.sourceVersion,
+            original: { text: 'edited' },
+          },
+        },
+      });
+      expect(normalize).toHaveBeenCalledTimes(update ? 3 : 2);
+    } finally {
+      db.close();
+    }
+  }
+});
+
+test('normalizes only the body admitted by the existing ordering rules', () => {
+  const { db, records, write } = database();
+  try {
+    const normalize = bodySpy();
+    const body = (original: MessageBodyWrite['original']) => ({
+      original,
+      normalize,
+    });
+    const version = (observation: number) =>
+      ({ kind: 'original', observation }) as const;
+    const { markup, ...rest } = base;
+    const identity = { ...rest, attachmentNames: undefined };
+    const reconcile = (input: MessageWriteInput) =>
+      db.transaction((tx) => records.reconcileMessage(tx, input, 1000, user));
+    write(identity);
+    expect(storedBodies(db).pair).toBeUndefined();
+    const blocks = [{ type: 'rich_text' }];
+    reconcile({
+      ...identity,
+      sourceVersion: version(2),
+      markup,
+      body: body({ text: 'first', blocks, files: [{ name: 'kept' }] }),
+      attachmentNames: ['kept'],
+    });
+    const initial = storedBodies(db).pair;
+    expect(initial).toMatchObject({
+      markdown: 'first',
+      evidence: {
+        revision: version(2),
+        original: { text: 'first', blocks },
+        translation: { blocks },
+      },
+    });
+    const latest = {
+      ...identity,
+      markup: { ...markup!, text: 'unaccepted snapshot' },
+      body: body({
+        text: 'unaccepted snapshot',
+        blocks: [{ type: 'unknown' }],
+      }),
+    };
+    write(latest); // stale
+    write({ ...latest, sourceVersion: version(2) }); // duplicate
+    reconcile({
+      ...latest,
+      sourceVersion: version(3),
+      link: 'https://fixture.test/fill',
+    });
+    write({ ...identity, sourceVersion: version(4), author: null });
+    expect(storedBodies(db)).toMatchObject({
+      row: { link: 'https://fixture.test/fill', observation: 4, text: 'first' },
+      pair: initial,
+    });
+    expect(normalize).toHaveBeenCalledTimes(1);
+    write({
+      ...identity,
+      sourceVersion: version(5),
+      body: body({ files: [{ name: 'updated' }] }),
+      attachmentNames: ['updated'],
+    });
+    expect(storedBodies(db).pair?.evidence.original).toEqual({
+      text: 'first',
+      blocks,
+      files: [{ name: 'updated' }],
+    });
+    write({
+      ...edited,
+      sourceVersion: { ...edited.sourceVersion, observation: 6 },
+      attachmentNames: undefined,
+      body: body({ text: 'edited' }),
+    });
+    expect(storedBodies(db).pair?.evidence.original).toEqual({
+      text: 'edited',
+      files: [{ name: 'updated' }],
+    });
+    write({
+      ...edited,
+      sourceVersion: { ...edited.sourceVersion, observation: 7 },
+      markup: { ...markup!, text: '' },
+      attachmentNames: [],
+      body: body({ text: '', files: [] }),
+    });
+    expect(storedBodies(db)).toMatchObject({
+      row: { text: '' },
+      pair: {
+        markdown: '',
+        evidence: {
+          revision: { observation: 7 },
+          original: { text: '', files: [] },
+        },
+      },
+    });
+    write({ ...tombstone, body: body({ text: 'ignored' }) });
+    expect(storedBodies(db)).toMatchObject({
+      row: { text: null, deleted: true },
+      pair: undefined,
+    });
+    expect(normalize).toHaveBeenCalledTimes(4);
+  } finally {
+    db.close();
+  }
+});
+
+test('a pre-existing original does not get normalized until its body changes', () => {
+  const { db, records, write } = database();
+  try {
+    write(base);
+    const normalize = bodySpy();
+    const same = { ...base, body: { original: { text: 'first' }, normalize } };
+    db.transaction((tx) => records.reconcileMessage(tx, same, 1000, user));
+    write({ ...same, sourceVersion: { kind: 'original', observation: 2 } });
+    expect(storedBodies(db).pair).toBeUndefined();
+    expect(normalize).not.toHaveBeenCalled();
+    write({ ...edited, body: { original: { text: 'edited' }, normalize } });
+    expect(storedBodies(db).pair?.markdown).toBe('edited');
+  } finally {
+    db.close();
+  }
+});
+
+test('a text omission fill does not replace already accepted rich formatting', () => {
+  const { db, records, write } = database();
+  try {
+    const normalize = bodySpy();
+    const blocks = [{ type: 'rich_text' }];
+    write({
+      ...base,
+      markup: undefined,
+      body: { original: { blocks }, normalize },
+    });
+    const revision = { kind: 'original', observation: 2 } as const;
+    db.transaction((tx) =>
+      records.reconcileMessage(
+        tx,
+        {
+          ...base,
+          sourceVersion: revision,
+          body: {
+            original: { text: 'first', blocks: [{ type: 'section' }] },
+            normalize,
+          },
+        },
+        1000,
+        user,
+      ),
+    );
+    expect(storedBodies(db)).toMatchObject({
+      row: { text: 'first' },
+      pair: { evidence: { revision, original: { text: 'first', blocks } } },
+    });
+    expect(normalize).toHaveBeenCalledTimes(2);
+  } finally {
+    db.close();
+  }
+});
 
 test('reply collection ignores a channel timeline but tracks a known thread root', () => {
   const { db, records, write } = database();

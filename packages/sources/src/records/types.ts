@@ -118,7 +118,7 @@ export const removedPlaceInput = placeInput.omit({ type: true }).extend({
 export const accountWriteInput = z.union([identityOnlyInput, accountInput]);
 export const placeWriteInput = z.union([
   identityOnlyInput,
-  placeInput,
+  placeInput.extend({ externallyShared: z.boolean().optional() }),
   removedPlaceInput,
 ]);
 export const placeAccessInput = z.strictObject({
@@ -262,3 +262,31 @@ export const messageRecord = base.extend({
   observation: sequence.nullable(),
 });
 export type MessageRecord = z.infer<typeof messageRecord>;
+
+/** Parsed body fields only, never a provider envelope. Text and files are
+ * independently optional; connector formatting belongs to the supplied content. */
+export type ParsedMessageBody = {
+  text?: string;
+  files?: unknown;
+  [field: string]: unknown;
+};
+
+export type MessageBodyWrite = {
+  original: ParsedMessageBody;
+  normalize: (
+    original: ParsedMessageBody,
+    context: {
+      messagePermalink: string | null;
+      externallyShared: boolean | null;
+      resolveIdentity: (
+        kind: 'account' | 'place',
+        identifier: string,
+      ) => string;
+    },
+  ) => { markdown: string; translation: unknown; context: object };
+};
+
+/** Writer-only input. The deferred operation isn't part of the record schema. */
+export type MessageWriteInput = z.input<typeof messageInput> & {
+  body?: MessageBodyWrite;
+};

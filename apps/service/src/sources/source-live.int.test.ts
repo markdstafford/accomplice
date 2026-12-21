@@ -20,23 +20,32 @@ import {
 } from './sources.test-support.js';
 
 test(
-  'places a Slack reply while its author and mentioned account are unknown and gives no human or manager evidence',
+  'places a reply before missing labels are enriched',
   async () => {
     const f = await fixture(true);
     const workspace = syntheticHistory();
     f.slack.history.workspace = workspace;
     let releaseHistory!: () => void;
     let releaseMembers!: () => void;
+    let releaseProfiles!: () => void;
     const history = new Promise<void>((resolve) => {
       releaseHistory = resolve;
     });
     const members = new Promise<void>((resolve) => {
       releaseMembers = resolve;
     });
+    const profiles = new Promise<void>((resolve) => {
+      releaseProfiles = resolve;
+    });
+    f.slack.history.override = (method, params) =>
+      method === 'users.profile.get' && params.get('user') === 'URICH'
+        ? { body: { ok: true, profile: { display_name: 'Invented profile' } } }
+        : undefined;
     let holdMembers = false;
     cleanups.push(async () => {
       releaseHistory();
       releaseMembers();
+      releaseProfiles();
     });
     const client = await f.restart({
       live: true,
@@ -45,6 +54,7 @@ test(
       afterRead: async (request, _slot, signal) => {
         if (
           request.method === 'conversations.history' ||
+          request.method === 'users.profile.get' ||
           (holdMembers && request.method === 'users.conversations')
         ) {
           const cancel = new Promise<void>((resolve) =>
@@ -52,7 +62,11 @@ test(
           );
           await Promise.race([
             cancel,
-            request.method === 'conversations.history' ? history : members,
+            request.method === 'conversations.history'
+              ? history
+              : request.method === 'users.profile.get'
+                ? profiles
+                : members,
           ]);
         }
       },
@@ -79,6 +93,20 @@ test(
       thread_ts: rootTs,
       user: 'UANCHOR',
       text: 'Invented live message <@UTAG> <#CREFERENCE> <https://example.slack.com/team/ULINK>',
+      blocks: [
+        {
+          type: 'rich_text',
+          elements: [
+            {
+              type: 'rich_text_section',
+              elements: [
+                { type: 'user', user_id: 'URICH' },
+                { type: 'channel', channel_id: 'CRICH' },
+              ],
+            },
+          ],
+        },
+      ],
     };
     socket.deliver('env1', 'EvLive', message);
     await acked(socket, 'env1');
@@ -97,6 +125,48 @@ test(
       'C0/' + ts,
     );
     expect(placed).toBeDefined();
+    const body = () =>
+      query<{ markdown: string; evidence: string }>(
+        f.filename,
+        'SELECT markdown, evidence FROM source_message_bodies WHERE message_id=?',
+        placed!.id,
+      )[0]!;
+    const firstBody = body();
+    const [richAccount] = query<{ id: string; name: null }>(
+      f.filename,
+      "SELECT id, name FROM source_accounts WHERE source_id=? AND identifier='URICH'",
+      saved.id,
+    );
+    const [richPlace] = query<{
+      id: string;
+      name: null;
+      reference_only: number;
+    }>(
+      f.filename,
+      "SELECT id, name, reference_only FROM source_places WHERE source_id=? AND identifier='CRICH'",
+      saved.id,
+    );
+    expect(richAccount).toMatchObject({ name: null });
+    expect(richPlace).toMatchObject({ name: null, reference_only: 1 });
+    expect(firstBody.markdown).toContain(
+      'accomplice://accounts/' + richAccount!.id,
+    );
+    expect(firstBody.markdown).toContain(
+      'accomplice://places/' + richPlace!.id,
+    );
+    expect(JSON.parse(firstBody.evidence)).toMatchObject({
+      original: { text: message.text, blocks: message.blocks },
+      translation: {
+        representation: 'blocks',
+        occurrences: [
+          {
+            nativeId: 'URICH',
+            target: { kind: 'account', id: richAccount!.id },
+          },
+          { nativeId: 'CRICH', target: { kind: 'place', id: richPlace!.id } },
+        ],
+      },
+    });
     expect(
       query(
         f.filename,
@@ -184,6 +254,18 @@ test(
     socket.deliver('env2', 'EvLive', message);
     await acked(socket, 'env2');
     expect(log()).toHaveLength(1);
+    expect(body()).toEqual(firstBody);
+    releaseProfiles();
+    await until(
+      'the rich account profile to be committed',
+      () =>
+        query<{ name: string }>(
+          f.filename,
+          'SELECT name FROM source_accounts WHERE id=?',
+          richAccount!.id,
+        )[0]?.name === 'Invented profile',
+    );
+    expect(body()).toEqual(firstBody);
 
     holdMembers = true;
     workspace.places.unshift({ ...workspace.places[2]!, id: 'DNEW' });
@@ -449,7 +531,7 @@ test.each([false, true])(
 );
 
 test(
-  'pre-commit rollback leaves no ack; post-commit lost ack retries only the receipt',
+  'accepts live delivery through the same body writer',
   async () => {
     const f = await fixture(true);
     const workspace = syntheticHistory();
@@ -488,12 +570,20 @@ test(
       type: 'message',
       channel: 'C0',
       ts,
-      text: 'Atomic test message',
+      text: 'Atomic *test* message',
+      edited: { ts },
     };
     const effect = () =>
-      query(
+      query<{
+        text: string;
+        markdown: string;
+        evidence: string;
+        revision: string;
+      }>(
         f.filename,
-        'SELECT id FROM source_messages WHERE identifier=?',
+        `SELECT m.text, b.markdown, b.evidence, m.source_version AS revision
+          FROM source_messages m LEFT JOIN source_message_bodies b ON b.message_id=m.id
+          WHERE m.identifier=?`,
         'C0/' + ts,
       );
     const receipts = () =>
@@ -520,10 +610,14 @@ test(
     // Observe the rejected writer call before the coordinator commits the
     // independent socket gap, which legitimately writes visibility and jobs.
     let rolledBack: ReturnType<typeof formation> | undefined;
+    let beforeAck: ReturnType<typeof effect> | undefined;
     const live = c.database.slackLive.bind(c.database);
     vi.spyOn(c.database, 'slackLive').mockImplementation(async (command) => {
       try {
-        return await live(command);
+        const reply = await live(command);
+        if (command.kind === 'event' && command.event.eventId === 'EvCrash')
+          beforeAck = effect();
+        return reply;
       } catch (error) {
         if (command.kind === 'event' && command.event.eventId === 'EvCrash')
           rolledBack = formation();
@@ -554,12 +648,22 @@ test(
       );
       expect(second.acks).not.toContain('second');
       expect(effect()).toHaveLength(1);
+      const accepted = beforeAck!;
+      expect(accepted).toEqual(effect());
+      expect(accepted[0]?.text).toBe(event.text);
+      expect(accepted[0]?.markdown.trim()).toBe('Atomic **test** message');
+      expect(JSON.parse(accepted[0]!.evidence)).toMatchObject({
+        revision: JSON.parse(accepted[0]!.revision),
+        original: { text: event.text },
+        context: { workspaceId: 'TACME' },
+        translation: { representation: 'text', occurrences: [], blocks: [] },
+      });
       expect(receipts()).toEqual([{ event_id: 'EvCrash' }]);
-      workspace.messages.set('C0', [{ ts, text: 'Atomic test message' }]);
+      workspace.messages.set('C0', [{ ts, text: 'Older original' }]);
       const third = await active(2);
       third.retry('second', 'third', 'EvCrash', event, Date.now());
       await acked(third, 'third');
-      expect(effect()).toHaveLength(1);
+      expect(effect()).toEqual(accepted);
       expect(receipts()).toEqual([{ event_id: 'EvCrash' }]);
       expect(
         query(

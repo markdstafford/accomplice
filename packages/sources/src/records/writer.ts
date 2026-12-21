@@ -24,6 +24,8 @@ import {
   workItemInput,
   workItemRecord,
   type MessageVersion,
+  type MessageWriteInput,
+  type ParsedMessageBody,
   type RecordIdentity,
   type SourceVersion,
 } from './types.js';
@@ -41,6 +43,7 @@ import {
   sourceAccounts,
   sourceActivities,
   sourceMessages,
+  sourceMessageBodies,
   sourceReactionOrder,
   sourceMessageThreads,
   sourcePlaceAccess,
@@ -351,6 +354,7 @@ type ReferenceTarget = Pick<
   'namespace' | 'identifier'
 >;
 type MessageGroupingChange = {
+  identityAnchor?: RecordIdentity;
   replyContentChanged?: boolean;
   messageInputChanged?: boolean;
   authorKindChanged?: RecordIdentity;
@@ -387,6 +391,92 @@ export type RecordProjectionChange =
       previousFact?: typeof sourceEvidence.$inferSelect;
     };
 export class CommonRecords {
+  readonly #identityAnchors = new WeakMap<
+    DatabaseTransaction,
+    Map<string, string | null>
+  >();
+  #anchors(tx: DatabaseTransaction) {
+    let values = this.#identityAnchors.get(tx);
+    if (!values) this.#identityAnchors.set(tx, (values = new Map()));
+    return values;
+  }
+  #anchorKey(kind: 'account' | 'place', key: RecordIdentity) {
+    return JSON.stringify([kind, key.sourceId, key.identifier]);
+  }
+  /** Load a bounded page of identity candidates, without creating any. */
+  preloadSourceIdentities(
+    tx: DatabaseTransaction,
+    sourceId: string,
+    kind: 'account' | 'place',
+    candidates: ReadonlySet<string>,
+  ) {
+    const cache = this.#anchors(tx);
+    const makeKey = (identifier: string) =>
+      this.#anchorKey(kind, { sourceId, identifier });
+    const missing = [...candidates].filter((id) => !cache.has(makeKey(id)));
+    if (!missing.length) return;
+    const table = kind === 'account' ? sourceAccounts : sourcePlaces;
+    const found = tx.db
+      .select({ id: table.id, identifier: table.identifier })
+      .from(table)
+      .where(
+        and(
+          eq(table.sourceId, sourceId),
+          sql`${table.identifier} IN (SELECT value FROM json_each(${JSON.stringify(missing)}))`,
+        ),
+      )
+      .all();
+    for (const id of missing) cache.set(makeKey(id), null);
+    for (const row of found) cache.set(makeKey(row.identifier), row.id);
+  }
+  anchorSourceIdentity(
+    tx: DatabaseTransaction,
+    kind: 'account' | 'place',
+    key: RecordIdentity,
+    now: number,
+    viewer: string,
+  ): string {
+    return this.#atomic(tx, () => {
+      const cache = this.#anchors(tx);
+      const name = this.#anchorKey(kind, key);
+      const cached = cache.get(name);
+      if (cached) return cached;
+      const input = { ...key, identityOnly: true } as const;
+      const row =
+        cached === null
+          ? kind === 'account'
+            ? this.#insertAccountAnchor(tx, key)
+            : this.#insertPlaceAnchor(tx, key)
+          : kind === 'account'
+            ? this.account(tx, input, now)
+            : this.place(tx, input, now, viewer);
+      cache.set(name, row.id);
+      return row.id;
+    });
+  }
+  readonly #placeSharing = new WeakMap<
+    DatabaseTransaction,
+    Map<string, boolean | null>
+  >();
+  #sharing(tx: DatabaseTransaction) {
+    let values = this.#placeSharing.get(tx);
+    if (!values) this.#placeSharing.set(tx, (values = new Map()));
+    return values;
+  }
+  #externallyShared(tx: DatabaseTransaction, place: RecordIdentity) {
+    const values = this.#sharing(tx);
+    const key = JSON.stringify([place.sourceId, place.identifier]);
+    if (!values.has(key))
+      values.set(
+        key,
+        tx.db
+          .select({ value: sourcePlaces.externallyShared })
+          .from(sourcePlaces)
+          .where(find(sourcePlaces, place))
+          .get()?.value ?? null,
+      );
+    return values.get(key)!;
+  }
   readonly #originalsFetches = new WeakSet<DatabaseTransaction>();
   markOriginalsFetch(tx: DatabaseTransaction): void {
     this.#originalsFetches.add(tx);
@@ -609,15 +699,22 @@ export class CommonRecords {
    */
   reconcileMessage(
     tx: DatabaseTransaction,
-    input: z.input<typeof messageInput>,
+    input: MessageWriteInput,
     now: number,
     viewer: string,
   ): boolean {
-    const row = tx.db
-      .select()
+    const prior = tx.db
+      .select({
+        row: sourceMessages,
+        hasBody: sql<boolean>`CASE WHEN ${sourceMessages.text} IS NULL THEN EXISTS (
+          SELECT 1 FROM ${sourceMessageBodies}
+          WHERE ${sourceMessageBodies.messageId} = ${sourceMessages.id}
+        ) ELSE 0 END`,
+      })
       .from(sourceMessages)
       .where(find(sourceMessages, input))
       .get();
+    const row = prior?.row;
     const message = { ...input };
     delete message.reactions;
     this.#reconciliationPages.add(tx);
@@ -641,13 +738,22 @@ export class CommonRecords {
       (row.observation ?? 0) >= (version.observation ?? 0)
     )
       return false;
-    const { markup, attachmentNames, author, parent, link, ...identity } =
+    const { markup, attachmentNames, author, parent, link, body, ...identity } =
       message;
     delete identity.threadMetadata;
     const omission = {
       ...(row.text === null && markup !== undefined ? { markup } : {}),
       ...(row.text === null && attachmentNames !== undefined
         ? { attachmentNames }
+        : {}),
+      ...(row.text === null && body
+        ? !prior?.hasBody
+          ? { body }
+          : markup !== undefined || attachmentNames !== undefined
+            ? // An equal provider revision may fill the legacy text/files but
+              // cannot replace formatting that was already accepted.
+              { body: { ...body, original: { files: body.original.files } } }
+            : {}
         : {}),
       ...(row.author === null && author != null ? { author } : {}),
       ...(row.link === null && link != null ? { link } : {}),
@@ -667,18 +773,32 @@ export class CommonRecords {
 
   message(
     tx: DatabaseTransaction,
-    input: z.input<typeof messageInput>,
+    input: MessageWriteInput,
     now: number,
     viewer: string,
     authoritative = true,
   ) {
     return this.#atomic(tx, () => {
-      const msg = messageInput.parse(input);
-      const prior = tx.db
-        .select()
-        .from(sourceMessages)
-        .where(find(sourceMessages, msg))
-        .get();
+      const { body, ...legacy } = input;
+      const msg = messageInput.parse(legacy);
+      const withBody = body
+        ? tx.db
+            .select({ row: sourceMessages, body: sourceMessageBodies })
+            .from(sourceMessages)
+            .leftJoin(
+              sourceMessageBodies,
+              eq(sourceMessageBodies.messageId, sourceMessages.id),
+            )
+            .where(find(sourceMessages, msg))
+            .get()
+        : undefined;
+      const prior = body
+        ? withBody?.row
+        : tx.db
+            .select()
+            .from(sourceMessages)
+            .where(find(sourceMessages, msg))
+            .get();
       if (
         prior &&
         (prior.placeId !== msg.place.identifier ||
@@ -842,6 +962,71 @@ export class CommonRecords {
         .values(row)
         .onConflictDoUpdate({ target: sourceMessages.id, set: row })
         .run();
+      const legacyBodyChanged =
+        row.text !== (prior?.text ?? null) ||
+        !equal(row.attachmentNames, prior?.attachmentNames ?? []);
+      if (!deleted && body) {
+        const previous = withBody?.body?.evidence.original ?? {
+          ...(prior?.text != null ? { text: prior.text } : {}),
+          ...(prior?.attachmentNames.length
+            ? { files: prior.attachmentNames.map((name) => ({ name })) }
+            : {}),
+        };
+        const { files, ...content } = body.original;
+        const { files: priorFiles, ...priorContent } = previous;
+        // A fresh content observation owns its formatting. A file-only
+        // observation leaves content alone. Existing legacy fields still
+        // decide the accepted text and whether file names were supplied.
+        const effective: ParsedMessageBody = {
+          ...(Object.keys(content).length ? content : priorContent),
+          ...(row.text !== null ? { text: row.text } : {}),
+          ...(files !== undefined || priorFiles !== undefined
+            ? { files: provided(files, priorFiles, undefined) }
+            : {}),
+        };
+        // Tolerant parsers can leave undefined fields on rich objects. JSON
+        // drops those fields; compare the same shape we persist.
+        const original = Object.keys(effective).some((key) => key !== 'text')
+          ? (JSON.parse(JSON.stringify(effective)) as ParsedMessageBody)
+          : effective;
+        if (!prior || legacyBodyChanged || !equal(original, previous)) {
+          const { markdown, translation, context } = body.normalize(original, {
+            messagePermalink: row.link,
+            externallyShared: this.#externallyShared(tx, msg.place),
+            resolveIdentity: (kind, identifier) =>
+              this.anchorSourceIdentity(
+                tx,
+                kind,
+                { sourceId: msg.sourceId, identifier },
+                now,
+                viewer,
+              ),
+          });
+          const pair = {
+            messageId: id,
+            markdown,
+            evidence: {
+              revision: row.sourceVersion,
+              original,
+              context,
+              translation,
+            },
+          };
+          tx.db
+            .insert(sourceMessageBodies)
+            .values(pair)
+            .onConflictDoUpdate({
+              target: sourceMessageBodies.messageId,
+              set: pair,
+            })
+            .run();
+        }
+      } else if (prior && (deleted || legacyBodyChanged)) {
+        tx.db
+          .delete(sourceMessageBodies)
+          .where(eq(sourceMessageBodies.messageId, id))
+          .run();
+      }
       if (!same) {
         this.#changeReplyCollection(
           tx,
@@ -1278,27 +1463,7 @@ export class CommonRecords {
         .get();
       if ('identityOnly' in next) {
         if (before) return before;
-        const { sourceId, identifier } = next;
-        const row = tx.db
-          .insert(sourceAccounts)
-          .values({
-            sourceId,
-            identifier,
-            id: randomUUID(),
-            kind: 'unknown',
-            ordered: false,
-            // The non-null version column predates anchors; ordered controls comparison.
-            sourceVersion: { kind: 'immutable' },
-            materialVersion: 1,
-          })
-          .returning()
-          .get();
-        const ref = material('account', row.id);
-        this.properties.bindSourceMaterial(tx, ref, row.sourceId);
-        this.properties.materialChanged(tx, ref, row.materialVersion);
-        this.properties.materialAccessGained(tx, [ref]);
-        this.#announce(tx, 'account', row.id, 'new');
-        return row;
+        return this.#insertAccountAnchor(tx, next);
       }
       const displayOnly = next.observation === 'profile';
       if ((!before && !next.kind) || (displayOnly && !before))
@@ -1402,6 +1567,9 @@ export class CommonRecords {
         .values(row)
         .onConflictDoUpdate({ target: sourceAccounts.id, set: row })
         .run();
+      this.#identityAnchors
+        .get(tx)
+        ?.set(this.#anchorKey('account', row), row.id);
       if (changed)
         this.#publish(
           tx,
@@ -1426,6 +1594,54 @@ export class CommonRecords {
     });
   }
 
+  #insertAccountAnchor(tx: DatabaseTransaction, key: RecordIdentity) {
+    const { sourceId, identifier } = key;
+    const row = tx.db
+      .insert(sourceAccounts)
+      .values({
+        sourceId,
+        identifier,
+        id: randomUUID(),
+        kind: 'unknown',
+        ordered: false,
+        // The non-null version column predates anchors; ordered controls comparison.
+        sourceVersion: { kind: 'immutable' },
+        materialVersion: 1,
+      })
+      .returning()
+      .get();
+    this.#identityAnchors.get(tx)?.set(this.#anchorKey('account', row), row.id);
+    const ref = material('account', row.id);
+    this.properties.bindSourceMaterial(tx, ref, row.sourceId);
+    this.properties.materialChanged(tx, ref, row.materialVersion);
+    this.properties.materialAccessGained(tx, [ref]);
+    this.#announce(tx, 'account', row.id, 'new', {
+      identityAnchor: { sourceId, identifier },
+    });
+    return row;
+  }
+
+  #insertPlaceAnchor(tx: DatabaseTransaction, key: RecordIdentity) {
+    const { sourceId, identifier } = key;
+    const row = tx.db
+      .insert(sourcePlaces)
+      .values({
+        sourceId,
+        identifier,
+        id: randomUUID(),
+        type: 'unknown',
+        ordered: false,
+        referenceOnly: true,
+        sourceVersion: { kind: 'immutable' },
+        materialVersion: 1,
+      })
+      .returning()
+      .get();
+    this.#identityAnchors.get(tx)?.set(this.#anchorKey('place', row), row.id);
+    this.#sharing(tx).set(JSON.stringify([sourceId, identifier]), null);
+    return row;
+  }
+
   place(
     tx: DatabaseTransaction,
     input: z.input<typeof placeWriteInput>,
@@ -1439,23 +1655,12 @@ export class CommonRecords {
         .from(sourcePlaces)
         .where(find(sourcePlaces, next))
         .get();
+      const sharing = this.#sharing(tx);
+      const sharingKey = JSON.stringify([next.sourceId, next.identifier]);
+      sharing.set(sharingKey, before?.externallyShared ?? null);
       if ('identityOnly' in next) {
         if (before) return before;
-        const { sourceId, identifier } = next;
-        return tx.db
-          .insert(sourcePlaces)
-          .values({
-            sourceId,
-            identifier,
-            id: randomUUID(),
-            type: 'unknown',
-            ordered: false,
-            referenceOnly: true,
-            sourceVersion: { kind: 'immutable' },
-            materialVersion: 1,
-          })
-          .returning()
-          .get();
+        return this.#insertPlaceAnchor(tx, next);
       }
       if (
         before?.removed ||
@@ -1503,15 +1708,26 @@ export class CommonRecords {
             : null,
         archived: next.archived ?? before?.archived ?? false,
         removed: next.removed ?? before?.removed ?? false,
+        externallyShared:
+          ('externallyShared' in next ? next.externallyShared : undefined) ??
+          before?.externallyShared ??
+          null,
       };
       const changed =
-        !before || !equal(row, { ...before, sourceVersion: row.sourceVersion });
+        !before ||
+        !equal(row, {
+          ...before,
+          sourceVersion: row.sourceVersion,
+          externallyShared: row.externallyShared,
+        });
       if (changed) row.materialVersion++;
       tx.db
         .insert(sourcePlaces)
         .values(row)
         .onConflictDoUpdate({ target: sourcePlaces.id, set: row })
         .run();
+      sharing.set(sharingKey, row.externallyShared);
+      this.#identityAnchors.get(tx)?.set(this.#anchorKey('place', row), row.id);
       if (changed)
         this.#publish(
           tx,

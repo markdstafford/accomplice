@@ -115,6 +115,23 @@ export class SlackDirectory {
       onLeaseExpired: 'reclaim',
       handler: (ctx, input) => this.#run(ctx, input),
     });
+    const woken = new WeakMap<DatabaseTransaction, Set<string>>();
+    records.onProjectionChange((tx, change) => {
+      if (change.kind !== 'account' || !change.identityAnchor) return;
+      const { sourceId, identifier } = change.identityAnchor;
+      if (!userRef.safeParse(identifier).success) return;
+      let sources = woken.get(tx);
+      if (!sources) woken.set(tx, (sources = new Set()));
+      if (sources.has(sourceId)) return;
+      sources.add(sourceId);
+      const current = readCycle(tx.db, sourceId);
+      // A running profile pass already scans newly appended accounts. If
+      // idle, continue from its cursor without restarting the daily cycle.
+      if (current?.phase !== 'idle') return;
+      const next = { ...current, phase: 'profiles' as const };
+      this.#save(tx, next);
+      this.#enqueue(tx, next);
+    });
     jobs.registerRecovery((tx) => this.configure(tx));
   }
 

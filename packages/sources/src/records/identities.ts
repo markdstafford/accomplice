@@ -13,12 +13,7 @@ export function ensureSourceIdentity(
   now: number,
   viewer: string,
 ): string {
-  const input = { ...key, identityOnly: true } as const;
-  return (
-    target === 'account'
-      ? records.account(tx, input, now)
-      : records.place(tx, input, now, viewer)
-  ).id;
+  return records.anchorSourceIdentity(tx, target, key, now, viewer);
 }
 
 export function knownPlaceType(

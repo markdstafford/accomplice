@@ -3,8 +3,8 @@ import {
   profilePhoto,
   type accountInput,
   type activityInput,
-  type messageInput,
   type placeInput,
+  type MessageWriteInput,
   type evidenceInput,
   evidenceValue,
   type RecordIdentity,
@@ -18,8 +18,13 @@ import {
   type slackMessage,
   type slackMember,
   type slackBot,
+  type SlackMessageBody,
 } from '../read.js';
 import { mapMarkup } from './markup.js';
+import {
+  translateSlackMessage,
+  type SlackTranslationContext,
+} from './translate.js';
 export { mapMarkup };
 export {
   translateSlackMessage,
@@ -59,7 +64,7 @@ export function placeLink(
 export function mapPlace(
   ctx: MappingContext,
   raw: z.infer<typeof slackPlace>,
-): z.input<typeof placeInput> | null {
+): (z.input<typeof placeInput> & { externallyShared?: boolean }) | null {
   const type = raw.is_im
     ? 'dm'
     : raw.is_mpim
@@ -79,6 +84,9 @@ export function mapPlace(
     name: raw.name ?? undefined,
     ...(type === 'dm' && raw.user !== undefined ? { dmPeer: raw.user } : {}),
     ...(raw.is_archived === undefined ? {} : { archived: raw.is_archived }),
+    ...(typeof raw.is_ext_shared === 'boolean'
+      ? { externallyShared: raw.is_ext_shared }
+      : {}),
   };
 }
 export function membership(
@@ -172,7 +180,7 @@ type Mapped =
     }
   | {
       kind: 'message';
-      message: z.input<typeof messageInput>;
+      message: MessageWriteInput;
       timestamp: string;
       thread?: string;
       bot?: string;
@@ -181,6 +189,10 @@ export function mapMessage(
   ctx: Omit<MappingContext, 'sequence'> & { sequence?: number },
   channel: string,
   envelope: z.infer<typeof slackMessage>,
+  options?: {
+    lookupEmoji?: SlackTranslationContext['lookupEmoji'];
+    prepareIdentities?: () => void;
+  },
 ): Mapped {
   const place = key(ctx, channel);
   const deleted =
@@ -251,6 +263,17 @@ export function mapMessage(
       : { kind: 'original', ...observation };
   const thread =
     parent ?? ((raw.reply_count ?? 0) > 0 || raw.latest_reply ? ts : undefined);
+  const { text, blocks, attachments, files } = raw;
+  const original = {
+    ...(text !== undefined ? { text } : {}),
+    ...(blocks !== undefined ? { blocks } : {}),
+    ...(attachments !== undefined ? { attachments } : {}),
+    ...(files !== undefined ? { files } : {}),
+  };
+  const {
+    sourceId,
+    identity: { workspaceId },
+  } = ctx;
   return {
     kind: 'message',
     timestamp: ts,
@@ -268,6 +291,51 @@ export function mapMessage(
           : permalink,
       ...(actor ? { author: key(ctx, actor) } : {}),
       ...(parent ? { parent: key(ctx, messageKey(channel, parent)) } : {}),
+      ...(!deleted && Object.keys(original).length
+        ? {
+            body: {
+              original,
+              normalize: (
+                original,
+                { messagePermalink, externallyShared, resolveIdentity },
+              ) => {
+                const context = {
+                  sourceId,
+                  workspaceId,
+                  messagePermalink,
+                  place: { is_ext_shared: externallyShared ?? undefined },
+                };
+                const { body, evidence } = translateSlackMessage(
+                  {
+                    ts,
+                    ...(original as Pick<
+                      SlackMessageBody,
+                      'text' | 'blocks' | 'attachments' | 'files'
+                    >),
+                  },
+                  {
+                    ...context,
+                    resolveIdentity: (target, identifier) => {
+                      options?.prepareIdentities?.();
+                      return resolveIdentity(target, identifier);
+                    },
+                    ...(options?.lookupEmoji
+                      ? { lookupEmoji: options.lookupEmoji }
+                      : {}),
+                  },
+                );
+                return {
+                  markdown: body,
+                  translation: evidence,
+                  context: {
+                    ...context,
+                    place: { is_ext_shared: externallyShared },
+                  },
+                };
+              },
+            },
+          }
+        : {}),
       ...(!deleted && raw.text !== undefined
         ? { markup: mapMarkup(raw.text, raw.metadata?.event_payload) }
         : {}),

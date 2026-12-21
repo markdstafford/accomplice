@@ -125,9 +125,9 @@ export class SlackDirectory {
       if (sources.has(sourceId)) return;
       sources.add(sourceId);
       const current = readCycle(tx.db, sourceId);
-      // A running profile pass already scans newly appended accounts. If
-      // idle, continue from its cursor without restarting the daily cycle.
-      if (current?.phase !== 'idle') return;
+      // A running profile pass already scans appended accounts. After it
+      // hands off to VIP, it won't scan again unless we resume from its cursor.
+      if (current?.phase !== 'idle' && current?.phase !== 'vip') return;
       const next = { ...current, phase: 'profiles' as const };
       this.#save(tx, next);
       this.#enqueue(tx, next);

@@ -434,8 +434,11 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   containing place, and legacy user or channel selections before the existing record write.
   The deferred normalizer uses the same transaction-local anchor cache (source, kind, native ID)
   for rich selections. The lookup is not authorization. New account anchors coalesce a profile
-  continuation in the existing Slack directory job; reference-only places can acquire names
-  through normal positive membership discovery. Neither gates reply placement.
+  continuation in `packages/source-slack/src/directory.ts`, resuming from its cursor when idle
+  or when the profile scan has handed off to VIP. `directory-writer.test.ts` inserts an anchor
+  between the committed profile scan and the next job to cover that lost-wake window.
+  Reference-only places can acquire names through normal positive membership discovery.
+  Neither gates reply placement.
 - `packages/source-slack/src/read.ts` validates bounded Web API requests and responses.
   `map/` maps markup, records and visible references without fetching any linked target.
   `message-content.ts` retains bounded optional content leaves without changing legacy

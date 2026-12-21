@@ -24,6 +24,7 @@ import {
 } from './identities.js';
 import {
   sourceAccounts,
+  sourceEmoji,
   sourceMessageBodies,
   sourceMessages,
   sourcePlaceAccess,
@@ -31,6 +32,7 @@ import {
 } from './tables.js';
 import { sourceReferences } from './references.js';
 import type {
+  EmojiAnchorRequest,
   messageInput,
   MessageBodyWrite,
   MessageWriteInput,
@@ -203,6 +205,197 @@ test('rolls back the body pair after staging an edit or deletion', () => {
     } finally {
       db.close();
     }
+  }
+});
+
+function anchoredBody(
+  request: EmojiAnchorRequest,
+  repeat = 1,
+): MessageBodyWrite {
+  const names = Array.from({ length: repeat }, () => request.shortcode);
+  return {
+    original: { blocks: names },
+    normalize: (original, { resolveEmoji }) => ({
+      markdown: (original.blocks as string[])
+        .map((shortcode) => resolveEmoji({ ...request, shortcode }))
+        .join(' '),
+      translation: {},
+      context: {},
+    }),
+  };
+}
+
+const emojis = (db: ApplicationDatabase) =>
+  db.readCommitted((d) => d.select().from(sourceEmoji).all());
+
+test.each(['insert', 'update'] as const)(
+  'rolls back a new emoji anchor when saving the body fails (%s)',
+  (operation) => {
+    const { db, write } = database();
+    try {
+      if (operation === 'update')
+        write({
+          ...base,
+          body: anchoredBody({ scope: 'place', shortcode: 'before' }),
+        });
+      const before = storedBodies(db);
+      const priorAnchors = emojis(db);
+      const head = db.changeLog.head();
+      db.transaction((tx) =>
+        tx.db.run(
+          sql.raw(
+            'CREATE TEMP TRIGGER fail_emoji_body BEFORE ' +
+              operation +
+              " ON source_message_bodies BEGIN SELECT raise(ABORT, 'staged emoji'); END",
+          ),
+        ),
+      );
+
+      const body = anchoredBody({ scope: 'place', shortcode: 'shipit' });
+      const staged: string[] = [];
+      const input = {
+        ...(operation === 'update' ? edited : base),
+        body: {
+          ...body,
+          normalize: (...args: Parameters<MessageBodyWrite['normalize']>) => {
+            const result = body.normalize(...args);
+            staged.push(result.markdown);
+            return result;
+          },
+        },
+      };
+      expect(() => write(input)).toThrow('staged emoji');
+      expect(storedBodies(db)).toEqual(before);
+      expect(emojis(db)).toEqual(priorAnchors);
+      expect(db.changeLog.head()).toBe(head);
+      db.transaction((tx) => tx.db.run(sql`DROP TRIGGER fail_emoji_body`));
+      write(input);
+      const rows = emojis(db);
+      expect(rows).toHaveLength(priorAnchors.length + 1);
+      expect(rows).toEqual(expect.arrayContaining(priorAnchors));
+      expect(staged).toHaveLength(2);
+      expect(staged[1]).not.toBe(staged[0]);
+      expect(rows.find((row) => row.shortcode === 'shipit')?.id).toBe(
+        staged[1],
+      );
+      expect(storedBodies(db).pair?.markdown).toBe(staged[1]);
+
+      write(tombstone);
+      expect(storedBodies(db).pair).toBeUndefined();
+      expect(emojis(db)).toEqual(rows);
+    } finally {
+      db.close();
+    }
+  },
+);
+
+test.each([
+  { scope: 'workspace', workspaceId: 'T1', shortcode: 'shipit' },
+  { scope: 'place', shortcode: 'shipit' },
+] as const)(
+  'adds no per-item emoji reads during reconciliation ($scope)',
+  (request) => {
+    const { db, records, write } = database();
+    try {
+      write(base);
+      const literal = {
+        ...base,
+        identifier: 'C1/102.000001',
+        markup: { ...base.markup!, text: ':shipit:' },
+        body: { original: { text: ':shipit:' }, normalize: bodySpy() },
+      };
+      const collect = (inputs: MessageWriteInput[], reconcile = true) =>
+        db.transaction((tx) => {
+          const { $client } = tx.db as typeof tx.db & {
+            $client: { prepare(sql: string): unknown };
+          };
+          const prepare = vi.spyOn($client, 'prepare');
+          try {
+            for (const input of inputs) {
+              if (reconcile) records.reconcileMessage(tx, input, 1000, user);
+              else records.message(tx, input, 1000, user);
+            }
+            return prepare.mock.calls
+              .map(([query]) => query)
+              .filter((query) => /\bsource_emoji\b/i.test(query));
+          } finally {
+            prepare.mockRestore();
+          }
+        });
+
+      const existingBody = anchoredBody(request, 3);
+      const distinctBody = anchoredBody({ ...request, shortcode: 'ShipIt' }, 2);
+      const firstEdit = { ...edited, body: existingBody };
+      const returningUpsert = expect.stringMatching(
+        /^insert into "source_emoji".*on conflict .* where workspace_id IS (?:NOT )?NULL do update set "shortcode" = excluded.shortcode returning "id"$/i,
+      );
+      expect(collect([firstEdit, literal])).toEqual([returningUpsert]);
+      const [firstAnchor] = emojis(db);
+      expect(firstAnchor?.shortcode).toBe('shipit');
+      expect(
+        collect([
+          { ...base, body: distinctBody },
+          {
+            ...firstEdit,
+            sourceVersion: { ...edited.sourceVersion, observation: 4 },
+            body: distinctBody,
+          },
+        ]),
+      ).toEqual([]);
+      expect(
+        collect(
+          [
+            {
+              ...firstEdit,
+              sourceVersion: { ...edited.sourceVersion, observation: 4 },
+            },
+          ],
+          false,
+        ),
+      ).toEqual([]);
+
+      const next = {
+        ...firstEdit,
+        sourceVersion: { ...edited.sourceVersion, edited: '106.000001' },
+        body: anchoredBody(request, 2),
+      };
+      expect(
+        collect([
+          next,
+          { ...next, identifier: 'C1/103.000001' },
+          { ...next, identifier: 'C1/104.000001', body: distinctBody },
+        ]),
+      ).toEqual([returningUpsert, returningUpsert]);
+      expect(emojis(db)).toEqual([
+        firstAnchor,
+        expect.objectContaining({ shortcode: 'ShipIt' }),
+      ]);
+      expect(storedBodies(db).pair?.markdown).toBe(
+        firstAnchor!.id + ' ' + firstAnchor!.id,
+      );
+    } finally {
+      db.close();
+    }
+  },
+);
+
+test('workspace anchors do not collapse equal names from different workspaces', () => {
+  const { db, records } = database();
+  try {
+    const make = (workspaceId: string, placeKey = place) =>
+      db.transaction((tx) =>
+        records.anchorSourceEmoji(tx, placeKey, {
+          scope: 'workspace',
+          workspaceId,
+          shortcode: 'shipit',
+        }),
+      );
+    const home = make('T1');
+    expect(make('T1', { ...place, identifier: 'C2' })).toBe(home);
+    expect(make('T2')).not.toBe(home);
+    expect(emojis(db)).toHaveLength(2);
+  } finally {
+    db.close();
   }
 });
 

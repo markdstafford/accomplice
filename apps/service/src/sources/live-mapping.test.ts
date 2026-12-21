@@ -15,6 +15,7 @@ import {
   slackObservations,
   sourceAccounts,
   sourceActivities,
+  sourceEmoji,
   sourceMessageBodies,
   sourceMessages,
   sourceMessageThreads,
@@ -32,6 +33,8 @@ import {
   slackMessage,
   slackPlace,
   slackTime,
+  translateSlackMessage,
+  type SlackTranslationContext,
   SlackIntake,
   SlackSession,
 } from '@accomplice/source-slack';
@@ -137,17 +140,11 @@ function writer() {
       return sequence;
     });
   }
-  function snapshot(
-    place: string,
-    row: object,
-    sequence = admitSnapshot(),
-    options?: Parameters<typeof mapMessage>[3],
-  ) {
+  function snapshot(place: string, row: object, sequence = admitSnapshot()) {
     const mapped = mapMessage(
       { sourceId, identity, sequence },
       place,
       slackMessage.parse(row),
-      options,
     );
     if (mapped.kind !== 'message')
       throw new Error('Expected a message fixture');
@@ -317,56 +314,51 @@ test('a newer Slack observation does not normalize unchanged legacy text and fil
   expect(f.body(initial.id)).toBeUndefined();
 });
 
-test('passes explicit non-shared evidence and verified workspace ID to an injected emoji lookup', () => {
+const emojiBlocks = (...elements: object[]) => [
+  {
+    type: 'rich_text',
+    elements: [{ type: 'rich_text_section', elements }],
+  },
+];
+const emojiRows = (f: ReturnType<typeof writer>) =>
+  f.db.readCommitted((d) => d.select().from(sourceEmoji).all());
+
+test('gives shared-channel and home-workspace :shipit: different records', () => {
   const f = writer();
   expect(
     f.observePlace('CMAIN', { is_ext_shared: false }).externallyShared,
   ).toBe(false);
-  const lookupEmoji = vi.fn(
-    () => ({ kind: 'custom', artwork: 'available-and-permitted' }) as const,
-  );
-  const stamp = f.ts(1);
-  const message = f.snapshot(
-    'CMAIN',
-    { ts: stamp, text: ':invented:' },
-    undefined,
-    { lookupEmoji },
-  );
-  expect(lookupEmoji).toHaveBeenCalledExactlyOnceWith('TTEAM', 'invented');
-  const pair = f.body(message.id)!;
-  expect(pair.markdown).toContain('accomplice://emoji/TTEAM/invented');
-  expect(pair.evidence).toMatchObject({
-    context: {
-      sourceId: f.sourceId,
-      workspaceId: 'TTEAM',
-      messagePermalink: message.link,
-      place: { is_ext_shared: false },
-    },
-    translation: {
-      representation: 'text',
-      occurrences: [
-        {
-          path: ['text'],
-          range: [0, 10],
-          shortcode: 'invented',
-          target: {
-            kind: 'workspace-emoji',
-            workspace: 'TTEAM',
-            shortcode: 'invented',
-          },
-        },
-      ],
+  const post = (place: string, index: number, name = 'shipit') =>
+    f.snapshot(place, {
+      ts: f.ts(index),
+      text: ':' + name + ':',
+      blocks: emojiBlocks({ type: 'emoji', name }),
+    });
+
+  const home = post('CMAIN', 1);
+  const homePair = f.body(home.id);
+  const [workspace] = emojiRows(f);
+  expect(workspace).toMatchObject({
+    workspaceId: 'TTEAM',
+    shortcode: 'shipit',
+    sourceId: null,
+    placeIdentifier: null,
+  });
+  expect(homePair).toMatchObject({
+    markdown: '![:shipit:](accomplice://emoji/' + workspace!.id + ')',
+    evidence: {
+      context: {
+        sourceId: f.sourceId,
+        workspaceId: 'TTEAM',
+        placeId: 'CMAIN',
+        messagePermalink: home.link,
+        place: { is_ext_shared: false },
+      },
     },
   });
-  f.observePlace('CMAIN', { is_ext_shared: true });
-  expect(f.body(message.id)).toEqual(pair);
-});
+  expect(f.body(post('CMAIN', 2).id)?.markdown).toBe(homePair?.markdown);
+  post('CMAIN', 3, 'ShipIt');
 
-test('keeps shared and unknown place emoji as shortcodes without consulting the lookup', () => {
-  const f = writer();
-  const lookupEmoji = vi.fn(
-    () => ({ kind: 'custom', artwork: 'available-and-permitted' }) as const,
-  );
   const observed = f.admitSnapshot();
   expect(
     f.observePlace('CMAIN', { is_ext_shared: true }, observed).externallyShared,
@@ -375,46 +367,171 @@ test('keeps shared and unknown place emoji as shortcodes without consulting the 
     f.observePlace('CMAIN', { is_ext_shared: false }, observed - 1)
       .externallyShared,
   ).toBe(true);
-  expect(f.observePlace('CMAIN', {}).externallyShared).toBe(true);
   expect(
     f.observePlace('CMAIN', { is_ext_shared: 'invalid' }).externallyShared,
   ).toBe(true);
-  for (const [index, place, shared] of [
-    [1, 'CMAIN', true],
-    [2, 'GPRIVATE', null],
-    [3, 'CUNKNOWN', null],
+  const shared = post('CMAIN', 4);
+  const unknown = post('GPRIVATE', 5);
+  const rows = emojiRows(f);
+  expect(rows).toHaveLength(4);
+  for (const [message, placeId, is_ext_shared] of [
+    [shared, 'CMAIN', true],
+    [unknown, 'GPRIVATE', null],
   ] as const) {
-    if (place === 'CUNKNOWN')
-      f.db.transaction((tx) =>
-        f.records.place(
-          tx,
-          { ...f.id(place), identityOnly: true },
-          Date.now(),
-          f.viewer,
-        ),
-      );
-    const message = f.snapshot(
-      place,
-      { ts: f.ts(index), text: ':invented:' },
-      undefined,
-      { lookupEmoji },
-    );
+    const row = rows.find((row) => row.placeIdentifier === placeId);
+    expect(row).toMatchObject({
+      sourceId: f.sourceId,
+      shortcode: 'shipit',
+      workspaceId: null,
+    });
     expect(f.body(message.id)).toMatchObject({
-      markdown: ':invented:',
-      evidence: { context: { place: { is_ext_shared: shared } } },
+      markdown: '![:shipit:](accomplice://emoji/' + row!.id + ')',
+      evidence: { context: { placeId, place: { is_ext_shared } } },
     });
   }
-  expect(lookupEmoji).not.toHaveBeenCalled();
+  expect(f.body(home.id)).toEqual(homePair);
 });
 
-test('keeps production custom and alias-only emoji as shortcodes', () => {
+test('retains skin tone in an accepted newer Slack edit', () => {
+  const f = writer();
+  const ts = f.ts(1);
+  const original = { ts, text: ':wave:' };
+  expect(f.send({ type: 'message', channel: 'CMAIN', ...original })).toBe(
+    'ack',
+  );
+  const message = f.message(ts)!;
+  const edited = {
+    ...original,
+    edited: { ts: f.ts(2) },
+    blocks: emojiBlocks({ type: 'emoji', name: 'wave', skin_tone: 3 }),
+  };
+  expect(
+    f.send({
+      type: 'message',
+      subtype: 'message_changed',
+      channel: 'CMAIN',
+      event_ts: edited.edited.ts,
+      message: edited,
+      previous_message: original,
+    }),
+  ).toBe('ack');
+  const pair = f.body(message.id);
+  expect(pair).toMatchObject({
+    markdown: ':wave::skin-tone-3:',
+    evidence: {
+      revision: { kind: 'edited', edited: edited.edited.ts },
+      original: { text: original.text, blocks: edited.blocks },
+    },
+  });
+  expect(emojiRows(f)).toEqual([]);
+  f.snapshot('CMAIN', edited);
+  expect(f.body(message.id)).toEqual(pair);
+});
+
+test('replays a stored Slack original to the same emoji ID without Slack', () => {
+  const f = writer();
+  const stamp = f.ts(1);
+  const message = f.snapshot('CMAIN', { ts: stamp, text: ':shipit:' });
+  const oldContext = {
+    sourceId: f.sourceId,
+    workspaceId: f.identity.workspaceId,
+    messagePermalink: message.link,
+    place: { is_ext_shared: true },
+  };
+  const oldTuple = {
+    messageId: message.id,
+    markdown: ':shipit:',
+    evidence: {
+      revision: message.sourceVersion,
+      original: {
+        text: ':shipit:',
+        blocks: emojiBlocks({ type: 'emoji', name: 'shipit' }),
+      },
+      context: oldContext,
+      translation: { representation: 'blocks', occurrences: [] },
+    },
+  };
+  f.db.transaction((tx) =>
+    tx.db
+      .update(sourceMessageBodies)
+      .set(oldTuple)
+      .where(eq(sourceMessageBodies.messageId, message.id))
+      .run(),
+  );
+  const replay = () =>
+    f.db.transaction((tx) => {
+      const { original, context } = tx.db
+        .select({ evidence: sourceMessageBodies.evidence })
+        .from(sourceMessageBodies)
+        .where(eq(sourceMessageBodies.messageId, message.id))
+        .get()!.evidence;
+      const owner = tx.db
+        .select({
+          sourceId: sourceMessages.sourceId,
+          placeId: sourceMessages.placeId,
+        })
+        .from(sourceMessages)
+        .where(eq(sourceMessages.id, message.id))
+        .get()!;
+      const recorded = context as Omit<
+        SlackTranslationContext,
+        'resolveIdentity' | 'resolveEmoji' | 'placeId'
+      > & {
+        placeId?: string;
+      };
+      const placeId = recorded.placeId ?? owner.placeId;
+      return translateSlackMessage(
+        { ...original, ts: stamp } as ReturnType<typeof slackMessage.parse>,
+        {
+          ...recorded,
+          placeId,
+          resolveIdentity: () => {
+            throw new Error('Unexpected identity lookup');
+          },
+          resolveEmoji: (request) =>
+            f.records.anchorSourceEmoji(
+              tx,
+              {
+                sourceId: owner.sourceId,
+                identifier: placeId,
+              },
+              request,
+            ),
+        },
+      );
+    });
+  const first = replay();
+  f.observePlace('CMAIN', { is_ext_shared: false });
+  expect(replay()).toEqual(first);
+  const [record] = emojiRows(f);
+  expect(emojiRows(f)).toEqual([
+    {
+      id: record!.id,
+      sourceId: f.sourceId,
+      placeIdentifier: 'CMAIN',
+      shortcode: 'shipit',
+      workspaceId: null,
+    },
+  ]);
+  expect(first.body).toBe('![:shipit:](accomplice://emoji/' + record!.id + ')');
+  expect(f.body(message.id)).toEqual(oldTuple);
+});
+
+test('keeps text-only Slack messages literal even when the shortcode is anchored', () => {
   const f = writer();
   f.observePlace('CMAIN', { is_ext_shared: false });
-  const message = f.snapshot('CMAIN', {
+  f.snapshot('CMAIN', {
     ts: f.ts(1),
+    blocks: emojiBlocks({ type: 'emoji', name: 'invented' }),
+  });
+  const before = emojiRows(f);
+  expect(before).toHaveLength(1);
+  const message = f.snapshot('CMAIN', {
+    ts: f.ts(2),
     text: ':invented: :wave: 👋',
   });
   expect(f.body(message.id)?.markdown.trim()).toBe(':invented: :wave: 👋');
+  expect(emojiRows(f)).toEqual(before);
 });
 
 test('repeated parsed bodies with invalid leaves keep the accepted body revision', () => {

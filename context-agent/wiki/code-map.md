@@ -162,7 +162,7 @@ by private workspace manifests. This is inferred package metadata, not a configu
 - `write.ts` handles safe serialization for draft and stored-normalized inputs. `assembly.ts`
   quotes each isolated body, with local definition uses expanded; join the results with an
   unquoted blank line. `plain-text.ts` projects one fallback line with neutral internal labels.
-  No connector, model, service read path, or client component is wired to this package yet.
+  Slack ingestion uses the draft path. There is no service or client reader for the stored tuple yet.
 
 ## Workspace wiring
 
@@ -461,8 +461,16 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   observation-only changes leave it alone. Explicit and inferred tombstones clear both
   bodies while retaining the message identity; place access withdrawal leaves stored bodies
   intact and revokes access and dependent material. The body context uses the verified binding's
-  workspace ID, the accepted permalink, and accepted containing-place sharing. No Markdown
-  trust tokens are stored, no consumer reads the tuple, and production has no emoji lookup.
+  workspace ID, the accepted permalink, native place ID, and tri-state sharing. No Markdown
+  trust tokens are stored and no consumer reads the tuple.
+- Migration 0041 adds empty `source_emoji` anchors. Only non-code rich emoji in the selected
+  message body can anchor; colon text, cards, usable Unicode and unresolved tone variants
+  cannot. The writer binds place scope to the accepted source and native place. Explicit
+  non-shared evidence plus the verified team ID uses workspace scope; all other cases use
+  place scope. A transaction-local cache shares one returning upsert per scoped shortcode.
+  Anchors commit with body evidence, survive edits and deletion, and confer no artwork access.
+  Replay uses recorded sharing and falls back to the owning message's native place ID for
+  pre-0041 evidence. It cannot recover a tone the old parser discarded.
   `session.ts` and `pacing.ts` own user-binding checks, observation ordering and rate floors.
   `backfill.ts` owns window barriers, committed page checkpoints, exact-job reconciliation and
   separate coverage for history windows and discovered threads. `originals.ts` retrieves messages

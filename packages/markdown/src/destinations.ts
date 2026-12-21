@@ -1,5 +1,6 @@
 import {
   inspectInternal,
+  isEmojiAlt,
   isInternalDestination,
   parseReferenceAddress,
   type DestinationContext,
@@ -77,8 +78,5 @@ export function internalImageFallback(
   alt: string,
 ): string {
   const target = parseReferenceAddress(destination);
-  return target?.kind === 'workspace-emoji' &&
-    alt === ':' + target.shortcode + ':'
-    ? alt
-    : ':emoji:';
+  return target?.kind === 'emoji' && isEmojiAlt(alt) ? alt : ':emoji:';
 }

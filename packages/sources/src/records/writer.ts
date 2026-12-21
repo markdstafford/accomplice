@@ -24,6 +24,7 @@ import {
   workItemInput,
   workItemRecord,
   type MessageVersion,
+  type EmojiAnchorRequest,
   type MessageWriteInput,
   type ParsedMessageBody,
   type RecordIdentity,
@@ -42,6 +43,7 @@ import {
 import {
   sourceAccounts,
   sourceActivities,
+  sourceEmoji,
   sourceMessages,
   sourceMessageBodies,
   sourceReactionOrder,
@@ -452,6 +454,57 @@ export class CommonRecords {
             : this.place(tx, input, now, viewer);
       cache.set(name, row.id);
       return row.id;
+    });
+  }
+  readonly #emojiAnchors = new WeakMap<
+    DatabaseTransaction,
+    Map<string, string>
+  >();
+  /** Place scope always comes from the owning message, not the occurrence. */
+  anchorSourceEmoji(
+    tx: DatabaseTransaction,
+    place: RecordIdentity,
+    request: EmojiAnchorRequest,
+  ): string {
+    return this.#atomic(tx, () => {
+      let cache = this.#emojiAnchors.get(tx);
+      if (!cache) this.#emojiAnchors.set(tx, (cache = new Map()));
+      const { shortcode } = request;
+      const workspace = request.scope === 'workspace';
+      const key = JSON.stringify(
+        workspace
+          ? ['workspace', request.workspaceId, shortcode]
+          : ['place', place.sourceId, place.identifier, shortcode],
+      );
+      const cached = cache.get(key);
+      if (cached) return cached;
+
+      const { id } = tx.db
+        .insert(sourceEmoji)
+        .values({
+          id: randomUUID(),
+          shortcode,
+          workspaceId: workspace ? request.workspaceId : null,
+          sourceId: workspace ? null : place.sourceId,
+          placeIdentifier: workspace ? null : place.identifier,
+        })
+        .onConflictDoUpdate({
+          target: workspace
+            ? [sourceEmoji.workspaceId, sourceEmoji.shortcode]
+            : [
+                sourceEmoji.sourceId,
+                sourceEmoji.placeIdentifier,
+                sourceEmoji.shortcode,
+              ],
+          targetWhere: workspace
+            ? sql`workspace_id IS NOT NULL`
+            : sql`workspace_id IS NULL`,
+          set: { shortcode: sql`excluded.shortcode` },
+        })
+        .returning({ id: sourceEmoji.id })
+        .get();
+      cache.set(key, id);
+      return id;
     });
   }
   readonly #placeSharing = new WeakMap<
@@ -1016,6 +1069,7 @@ export class CommonRecords {
         ) {
           const { markdown, translation, context } = body.normalize(original, {
             messagePermalink: row.link,
+            placeId: row.placeId,
             externallyShared: this.#externallyShared(tx, msg.place),
             resolveIdentity: (kind, identifier) =>
               this.anchorSourceIdentity(
@@ -1025,6 +1079,8 @@ export class CommonRecords {
                 now,
                 viewer,
               ),
+            resolveEmoji: (request) =>
+              this.anchorSourceEmoji(tx, msg.place, request),
           });
           const pair = {
             messageId: id,

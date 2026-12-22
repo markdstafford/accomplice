@@ -1,9 +1,7 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
-  placeAccessEvidence,
   placeMaterial,
-  messageVersion,
   sourceMessageBodies,
   type MessageVersion,
   sourceMessages,
@@ -20,6 +18,7 @@ import {
 import {
   admitGeneratedMarkdown,
   encodeGeneratedExcerpt,
+  generatedAliases,
   referenceAddress,
   type ReferenceTarget,
 } from '@accomplice/markdown';
@@ -33,6 +32,17 @@ import {
 } from '../visibility/properties.js';
 import type { Row } from '../visibility/replay.js';
 import { shortTask, summaryTask, type GeneratedTask } from './definitions.js';
+
+import {
+  coveredBodiesCurrent as bodiesCurrent,
+  generatedReferencePermits,
+  normalizedBodyFields,
+  normalizedBodyRevision,
+  occurrenceTargets,
+  type BodyBasis,
+  type ReferenceLookup,
+} from './inputs.js';
+export type { ReferenceLookup } from './inputs.js';
 
 export const sourceMaterial = (sourceId: string) =>
   'conversation-source-access:' + sourceId;
@@ -166,12 +176,6 @@ export type RecipeMessage = {
   place: Place | null;
   occurrences?: ReadonlySet<string>;
 };
-export type ReferenceLookup = (
-  tx: DatabaseTransaction,
-  sourceId: string,
-  viewer: string,
-  target: ReferenceTarget,
-) => readonly MaterialEvidence[] | undefined;
 const omission = { omitted: true } as const;
 const excerptLength = 1800;
 export const recipeBudget = 16_384;
@@ -251,8 +255,7 @@ export function packRecipe(
   function render(indexes: readonly number[]): Packed {
     const places = new Map<string, Place>();
     const participants = new Map<string, Participant>();
-    const aliases = new Map<string, ReferenceTarget>();
-    const byTarget = new Map<string, string>();
+    const allocation = generatedAliases();
     const hints: { alias: string; kind: ReferenceTarget['kind'] }[] = [];
     const metadata = () => ({
       places: [...places.values()],
@@ -298,25 +301,18 @@ export function packRecipe(
               !allowed(target)
             )
               return;
-            const prior = byTarget.get(address);
-            if (prior) return prior;
-            const alias = 'ac-ref:r' + (hints.length + 1);
-            hints.push({ alias, kind: target.kind });
-            if (!metadataFits()) {
+            return allocation.offer(target, (alias) => {
+              hints.push({ alias, kind: target.kind });
+              if (metadataFits()) return true;
               hints.pop();
-              return;
-            }
-            byTarget.set(address, alias);
-            aliases.set(alias, target);
-            return alias;
+              return false;
+            });
           },
           source.length < markdown.length,
         );
         if (Buffer.byteLength(JSON.stringify(text)) <= 2100) break;
-        for (const { alias } of hints.splice(hintStart)) {
-          byTarget.delete(referenceAddress(aliases.get(alias)!)!);
-          aliases.delete(alias);
-        }
+        hints.splice(hintStart);
+        allocation.truncate(hintStart);
         end = Math.floor(end / 2);
       }
       if (!text.trim()) {
@@ -361,8 +357,8 @@ export function packRecipe(
       prompt,
       version,
       messagesRead,
-      aliases,
-      referenceTargets: [...byTarget.keys()],
+      aliases: allocation.aliases,
+      referenceTargets: allocation.addresses(),
       placeIds: [...places.keys()],
       participantIds: new Set(participants.keys()),
       coverage: {
@@ -415,53 +411,15 @@ export function packRecipe(
 }
 
 const bodyFields = {
+  ...normalizedBodyFields,
   markdown: sql<
     string | null
   >`substr(${sourceMessageBodies.markdown}, 1, ${excerptLength + 1})`,
-  revision: sql<
-    string | null
-  >`json_extract(${sourceMessageBodies.evidence}, '$.revision')`,
-  occurrences: sql<string>`(
-    SELECT json_group_array(json_extract(value, '$.target'))
-    FROM json_each(${sourceMessageBodies.evidence}, '$.translation.occurrences')
-    WHERE CASE WHEN type = 'object' THEN json_type(value, '$.target') = 'object' ELSE 0 END
-  )`,
 };
-type BodyBasis = {
-  markdown: string | null;
-  revision: string | null;
-  occurrences: string;
-};
-function occurrenceTargets(raw: string) {
-  const targets = new Set<string>();
-  for (const target of JSON.parse(raw) as ReferenceTarget[]) {
-    const address = referenceAddress(target);
-    if (address) targets.add(address);
-  }
-  return targets;
-}
-
-export function coveredBodiesCurrent(
+export const coveredBodiesCurrent = (
   db: ReadDatabase,
-  captured: ReadonlyMap<string, BodyBasis>,
-) {
-  const live = db
-    .select({ id: sourceMessageBodies.messageId, ...bodyFields })
-    .from(sourceMessageBodies)
-    .where(inArray(sourceMessageBodies.messageId, [...captured.keys()]))
-    .all();
-  return (
-    live.length === captured.size &&
-    live.every(({ id, markdown, revision, occurrences }) => {
-      const before = captured.get(id)!;
-      return (
-        markdown === before.markdown &&
-        revision === before.revision &&
-        occurrences === before.occurrences
-      );
-    })
-  );
-}
+  covered: ReadonlyMap<string, BodyBasis>,
+) => bodiesCurrent(db, covered, excerptLength + 1);
 
 export function captureRecipe(
   tx: DatabaseTransaction,
@@ -561,15 +519,13 @@ export function captureRecipe(
     if (!evidence || evidence[0]!.observedVersion !== message.version)
       return [];
     const { id, version, time, markdown, revision, occurrences } = message;
-    const bodyRevision =
-      revision && messageVersion.safeParse(JSON.parse(revision));
+    const bodyRevision = normalizedBodyRevision(revision);
     const excerpt: RecipeMessage = {
       id,
       version,
       time,
       markdown,
-      bodyRevision:
-        bodyRevision && bodyRevision.success ? bodyRevision.data : null,
+      bodyRevision,
       place: null,
       author: null,
     };
@@ -604,35 +560,19 @@ export function captureRecipe(
     excerpt.occurrences = occurrenceTargets(occurrences);
     return [excerpt];
   });
-  const permits = new Map<string, readonly MaterialEvidence[] | undefined>();
+  const permit = generatedReferencePermits(
+    tx,
+    properties,
+    sourceId,
+    viewer,
+    referencePermission,
+  );
+  const proofs = new Map<string, readonly MaterialEvidence[]>();
   const packed = packRecipe(task, input, (target) => {
-    const address = referenceAddress(target)!;
-    if (!permits.has(address)) {
-      let proof: readonly MaterialEvidence[] | undefined;
-      if (target.kind === 'place') {
-        const place = tx.db
-          .select({ identifier: sourcePlaces.identifier })
-          .from(sourcePlaces)
-          .where(
-            and(
-              eq(sourcePlaces.id, target.id),
-              eq(sourcePlaces.sourceId, sourceId),
-              eq(sourcePlaces.removed, false),
-            ),
-          )
-          .get();
-        if (
-          place &&
-          placeAccessEvidence(tx.db, { sourceId, ...place }, viewer)?.visible
-        )
-          proof = optional([
-            'source-place:' + target.id,
-            accessFor(place.identifier),
-          ]);
-      } else proof = referencePermission?.(tx, sourceId, viewer, target);
-      permits.set(address, proof);
-    }
-    return !!permits.get(address)?.length;
+    const proof = permit(target);
+    if (!proof?.length) return false;
+    proofs.set(referenceAddress(target)!, proof);
+    return true;
   });
   const covered = new Map<string, BodyBasis>();
   for (const { id } of packed.messagesRead) {
@@ -644,6 +584,6 @@ export function captureRecipe(
   for (const id of packed.participantIds)
     for (const edge of participants.get(id)!) addWithParent(edge);
   for (const address of packed.referenceTargets)
-    for (const edge of permits.get(address)!) addWithParent(edge);
+    for (const edge of proofs.get(address)!) addWithParent(edge);
   return { ...packed, covered, support: [...support.values()] };
 }

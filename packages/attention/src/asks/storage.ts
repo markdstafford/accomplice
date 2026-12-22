@@ -166,7 +166,12 @@ export function handlingEvidence(
   db: ReadDatabase,
   properties: Properties,
   ask: StoredAsk,
-  messages: ReadonlyMap<string, string>,
+  model: {
+    witnesses: ReadonlyMap<string, string>;
+    legacyWitness(id: string): string | undefined;
+    continuity: ReadonlyMap<string, string>;
+    unavailableWitnesses: ReadonlyMap<string, number>;
+  },
 ) {
   const handled = handlingFor(db, ask);
   if (!handled?.handledReason) return;
@@ -177,12 +182,24 @@ export function handlingEvidence(
   );
   if (
     !witnessIds.length ||
-    !witnessIds.every(
-      (id, index) =>
-        messages.has(id) &&
-        (witnesses[index]!.semanticHash === null ||
-          messages.get(id) === witnesses[index]!.semanticHash),
-    )
+    !witnessIds.every((id, index) => {
+      const { semanticHash, observedVersion } = witnesses[index]!;
+      if (semanticHash?.startsWith('normalized-v1:')) {
+        const [, witness, lineage] = semanticHash.split(':');
+        // A missing body supplies no new evidence. Preserve an accepted
+        // witness on the same source revision even after reaction bookkeeping.
+        return (
+          model.witnesses.get(id) === witness ||
+          (model.unavailableWitnesses.has(id) &&
+            model.continuity.get(id) === lineage)
+        );
+      }
+      return (
+        semanticHash === model.legacyWitness(id) ||
+        model.unavailableWitnesses.get(id) === observedVersion ||
+        (semanticHash === null && model.witnesses.has(id))
+      );
+    })
   )
     return;
   const evidence = edges.map(evidenceOf);

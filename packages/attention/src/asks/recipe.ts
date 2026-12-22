@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { askHandledReason, askKind } from '@accomplice/contract';
 import { asksRecipe } from '@accomplice/ai';
+import {
+  admitGeneratedMarkdown,
+  extractPlainText,
+  generatedInlineIdentity,
+  type ReferenceTarget,
+} from '@accomplice/markdown';
 
 const id = z.uuid();
 const messageIds = z.array(id);
@@ -77,6 +83,8 @@ const shared = [
   'Use answered-by-user only for an answer from an own account. Use answered-by-other for an answer from another participant, taken-on-by-other for an explicit and credible takeover, and moot only if evidence shows the request no longer needs action.',
 ];
 const generation = [
+  'Write descriptions as inline Markdown. To cite a supplied account or place copy its direct alias link, never an internal URI or an invented alias. Do not use blocks or emoji references.',
+  'Preserve the prior ask when its introduction has no readable excerpt unless another message proves handling. A blank message is not evidence.',
   'Return outstanding in headline order. Keep separate requests separate, even multiple optional invitations in one message.',
   'Bind continuations to labeled prior IDs, including edits, reminders and repetitions. Reuse the original introduction, not the reminder. When ambiguous keep the prior ID rather than closing or duplicating it.',
   'Use null existingAskId only for a distinct, newly discovered request with a readable introduction.',
@@ -99,10 +107,51 @@ export function asksPrompt(mode: 'generate' | 'check', input: RecipeInput) {
   ].join('\n');
 }
 
+export function admitResult(
+  mode: 'generate' | 'check',
+  input: RecipeInput,
+  output: unknown,
+  offered: ReadonlyMap<string, ReferenceTarget> = new Map(),
+  canonicalPrior: ReadonlyMap<string, string> = new Map(),
+): Generation | ReplyCheck | undefined {
+  if (mode === 'check') {
+    const parsed = checkSchema.safeParse(output);
+    if (
+      parsed.success &&
+      validateLedger(mode, input, parsed.data, canonicalPrior)
+    )
+      return parsed.data;
+    return;
+  }
+  const parsed = generationSchema.safeParse(output);
+  if (!parsed.success) return;
+  const outstanding: Candidate[] = [];
+  for (const ask of parsed.data.outstanding) {
+    const text = admitGeneratedMarkdown(ask.text, 'title', offered);
+    if (!text || text.length > 4096 || !extractPlainText(text)) return;
+    outstanding.push({ ...ask, text });
+  }
+  const result = { outstanding, handled: parsed.data.handled };
+  return validateLedger(mode, input, result, canonicalPrior)
+    ? result
+    : undefined;
+}
+
 export function validateResult(
   mode: 'generate' | 'check',
   input: RecipeInput,
+  output: unknown,
+  offered?: ReadonlyMap<string, ReferenceTarget>,
+  canonicalPrior?: ReadonlyMap<string, string>,
+) {
+  return !!admitResult(mode, input, output, offered, canonicalPrior);
+}
+
+function validateLedger(
+  mode: 'generate' | 'check',
+  input: RecipeInput,
   output: Generation | ReplyCheck,
+  canonicalPrior: ReadonlyMap<string, string>,
 ): boolean {
   const known = new Map(input.prior.map((ask) => [ask.id, ask]));
   const messages = new Map(
@@ -155,14 +204,14 @@ export function validateResult(
       return false;
   } else {
     if (!('outstanding' in output)) return false;
-    const normalize = (text: string) =>
-      text.toLowerCase().replace(/\s+/g, ' ').trim();
+    const normalize = generatedInlineIdentity;
     const priorRequests = new Set(
-      input.prior.flatMap((ask) =>
-        ask.text && ask.askerId
-          ? [JSON.stringify([ask.askerId, ask.kind, normalize(ask.text)])]
-          : [],
-      ),
+      input.prior.flatMap((ask) => {
+        const description = canonicalPrior.get(ask.id);
+        return description && ask.askerId
+          ? [JSON.stringify([ask.askerId, ask.kind, normalize(description)])]
+          : [];
+      }),
     );
     const requests = new Set<string>();
     for (const entry of output.outstanding) {
@@ -187,6 +236,23 @@ export function validateResult(
         !readable(intro.id) ||
         intro.author !== entry.askerId ||
         intro.own ||
+        input.prior.some(
+          (ask) =>
+            ask.status === 'outstanding' &&
+            ask.askerId === entry.askerId &&
+            ask.kind === entry.kind &&
+            !ask.text &&
+            ask.introducingMessageId !== intro.id &&
+            !output.handled.some(({ askId }) => askId === ask.id) &&
+            (() => {
+              const old = readable(ask.introducingMessageId)?.text;
+              return (
+                !old ||
+                normalize(old)[0] === normalize(intro.text!)[0] ||
+                normalize(old)[0] === normalize(entry.text)[0]
+              );
+            })(),
+        ) ||
         // An otherwise exact restatement needs the prior ID, not a new
         // arrival sourced from a later reminder.
         priorRequests.has(

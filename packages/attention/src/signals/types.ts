@@ -26,6 +26,7 @@ export interface SignalMessage {
   knownAuthor?: boolean;
   place: SignalPlace | null;
   text: string | null;
+  normalizedMarkdown?: string | undefined;
 }
 export interface SignalActivity {
   id: string;
@@ -38,6 +39,7 @@ export interface SignalAsk {
   requester: Contributor;
   since: number;
   need: string;
+  normalizedMarkdown?: string | undefined;
   introduction: RecordReference | null;
 }
 export interface SignalTopic {
@@ -59,5 +61,15 @@ export interface ItemSignals {
   topics: readonly SignalTopic[] | null;
   topicsComplete?: boolean | undefined;
   checking: boolean;
+  modelInput?: {
+    excerpts: ReadonlyMap<string, string | null>;
+    descriptions: ReadonlyMap<string, string | null>;
+    targets: readonly string[];
+    missingNormalized: number;
+    witnesses: ReadonlyMap<string, string>;
+    witnessContinuity: ReadonlyMap<string, string>;
+    legacyWitness(id: string): string | undefined;
+    unavailableWitnesses: ReadonlyMap<string, number>;
+  };
   revisions: { asks: number; topics: number; actors: number };
 }

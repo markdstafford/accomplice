@@ -3,6 +3,7 @@ import {
   captureConversationPermission,
   currentConversationPlace,
   type currentConversationMessage,
+  currentConversationMessages,
   type ConversationBinding,
   type currentConversationRow,
 } from '@accomplice/conversations';
@@ -11,6 +12,10 @@ import type { DatabaseTransaction } from '@accomplice/store';
 import type { Attention } from '../asks/coordinator.js';
 import {
   admitMessages,
+  attentionPermits,
+  captureModelMessages,
+  describePrior,
+  readableMemberIds,
   capture,
   unique,
   type InputsPort,
@@ -112,8 +117,22 @@ export function assemble(
     binding,
     row,
   );
-  const admitted = admitMessages(tx.db, port, binding, row.address, profile);
+  const membership = currentConversationMessages(tx.db, binding, row.address);
+  const admitted = admitMessages(
+    tx.db,
+    port,
+    binding,
+    row.address,
+    profile,
+    membership,
+  );
   const messages = admitted.filter((m) => !m.deleted);
+  const model = captureModelMessages(
+    tx.db,
+    admitted,
+    attentionPermits(tx, properties, port, binding),
+    { tombstones: false, members: readableMemberIds(membership) },
+  );
   const placeSupport: MaterialEvidence[] = [];
   const placed = new Map<string, SignalPlace>();
   for (const { placeId } of admitted) {
@@ -135,6 +154,18 @@ export function assemble(
   const current = outstanding(ask.admitted);
   const askSupport = capture(tx.db, ask.material);
   const topicSupport = capture(tx.db, topics.material);
+  const descriptions = new Map<string, string | null>();
+  const descriptionSupport: MaterialEvidence[] = [];
+  if (askSupport)
+    for (const entry of ask.descriptions) {
+      const description = describePrior(tx.db, properties, entry, model);
+      descriptions.set(entry.askId, description.text);
+      const current = capture(
+        tx.db,
+        description.support.map(({ materialRef }) => materialRef),
+      );
+      if (current) descriptionSupport.push(...current);
+    }
   const participants = new Map(
     messages.flatMap(({ input }) =>
       input.author
@@ -160,6 +191,29 @@ export function assemble(
       return [name, value];
     }),
   );
+  const byId = new Map(messages.map((message) => [message.id, message]));
+  const signalMessages = messages.map((m) => ({
+    id: m.id,
+    text: m.input.text,
+    own: m.input.own,
+    knownAuthor: m.author !== null,
+    place: placed.get(m.placeId) ?? null,
+    actor: m.input.author
+      ? {
+          id: m.input.author,
+          kind: contributorKind(m.input.participantKind),
+          own: m.input.own,
+        }
+      : null,
+    mentionedViewer: directlyMentionsViewer(
+      m.mentions,
+      profile.accounts,
+      binding.sourceId,
+    ),
+  }));
+  const signalsById = new Map(
+    signalMessages.map((signal) => [signal.id, signal]),
+  );
   const signals: ItemSignals = {
     self: profile.self,
     profile: resolveProfile(profile, topicSupport ? topics.values : null, [
@@ -167,25 +221,7 @@ export function assemble(
     ]),
     upstream,
     manager: profile.manager,
-    messages: messages.map((m) => ({
-      id: m.id,
-      text: m.input.text,
-      own: m.input.own,
-      knownAuthor: m.author !== null,
-      place: placed.get(m.placeId) ?? null,
-      actor: m.input.author
-        ? {
-            id: m.input.author,
-            kind: contributorKind(m.input.participantKind),
-            own: m.input.own,
-          }
-        : null,
-      mentionedViewer: directlyMentionsViewer(
-        m.mentions,
-        profile.accounts,
-        binding.sourceId,
-      ),
-    })),
+    messages: signalMessages,
     activities: activity.values,
     places: [...placed.values()],
     asks:
@@ -209,6 +245,36 @@ export function assemble(
     topics: topicSupport ? topics.values : null,
     topicsComplete: topicSupport ? topics.complete : false,
     checking: ask.admitted.checking,
+    modelInput: {
+      excerpts: new Map(model.messages.map(({ id, text }) => [id, text])),
+      descriptions,
+      targets: model.allocation.addresses(),
+      missingNormalized: model.coverage.missingNormalized,
+      witnesses: model.witnesses,
+      witnessContinuity: new Map(
+        signalMessages.map(({ id, actor, mentionedViewer, place }) => [
+          id,
+          digest([
+            model.continuity.get(id),
+            actor,
+            mentionedViewer,
+            place?.addressedToViewer ?? false,
+          ]),
+        ]),
+      ),
+      legacyWitness(id) {
+        const signal = signalsById.get(id);
+        if (signal)
+          return digest([
+            signal.actor,
+            byId.get(id)!.text,
+            signal.mentionedViewer,
+            signal.own,
+            signal.place?.addressedToViewer ?? false,
+          ]);
+      },
+      unavailableWitnesses: model.unavailableWitnesses,
+    },
     revisions: {
       asks: ask.revision,
       topics: topics.revision,
@@ -239,6 +305,8 @@ export function assemble(
     ...(topicSupport ?? []),
     ...requesterSupport,
     ...placeSupport,
+    ...descriptionSupport,
+    ...model.usedProof.values(),
   ]);
   const versions = Object.fromEntries(
     Object.entries(upstream).map(([name, value]) => [
@@ -254,6 +322,8 @@ export function assemble(
     return capture(tx.db, proof) ?? [];
   });
   return {
+    model,
+    askBasis: ask.basis,
     signals,
     admittedAsks: ask.admitted,
     versions,
@@ -264,9 +334,7 @@ export function assemble(
       ...activity.support,
       ...upstreamSupport,
     ]),
-    messages: new Map(
-      messages.map((message) => [message.id, message] as const),
-    ),
+    messages: byId,
   };
 }
 

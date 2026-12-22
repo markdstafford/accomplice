@@ -339,7 +339,9 @@ async function walkthrough(
       ...(options.author && { author: identity(options.author) }),
       ...(options.parent && { parent: identity(options.parent.identifier) }),
       sourceVersion: { kind: 'original', observation: 1 },
-      ...((lifecycleScript || generatedScript) && { normalizedMarkdown: text }),
+      ...((lifecycleScript || generatedScript || askScript || policyScript) && {
+        normalizedMarkdown: text,
+      }),
       markup: {
         text,
         mentions: [],
@@ -408,8 +410,14 @@ async function walkthrough(
       throw new Error('Missing visible fixture address');
     return result;
   };
-  const detail = async (path: string) => {
-    const reply = await request('/v1/conversations/' + path);
+  // Temporary: `retries` tolerates a read refused because of unrelated saves.
+  // Remove it with https://github.com/markdstafford/accomplice/issues/201.
+  const detail = async (path: string, retries = 0) => {
+    let reply = await request('/v1/conversations/' + path);
+    for (; reply.status === 503 && retries > 0; retries--) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      reply = await request('/v1/conversations/' + path);
+    }
     expect(reply.status).toBe(200);
     return conversationResponse.parse(reply.body);
   };

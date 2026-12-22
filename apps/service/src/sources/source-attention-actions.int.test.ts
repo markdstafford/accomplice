@@ -171,13 +171,16 @@ test('attention SDK replays its choice, surfaces only new asks, and withholds a 
     });
     await w.advanceWork(5_200);
     await w.wait(
-      'reminder admitted as evidence for the existing ask',
+      'accepted result read the reminder and kept the existing ask',
       () =>
         w.rows(
-          `SELECT a.ask_id FROM attention_asks a JOIN attention_ask_support s
-         ON a.viewer_id=s.viewer_id AND a.ask_id=s.ask_id
-         WHERE a.text='Old decision' AND s.owner_ordinal=0 AND s.role='supporting' AND s.material_ref=?`,
-          'source-message:' + reminderId,
+          `SELECT a.ask_id FROM attention_asks a
+           JOIN property_provenance p
+             ON p.property_ref='property:conversation:' || a.row_item_id || ':asks'
+           JOIN json_each(p.details, '$.messagesRead') m
+           WHERE a.text='Old decision' AND a.status='outstanding'
+             AND json_extract(m.value, '$.id')=?`,
+          reminderId!,
         )[0],
     );
     expect(await read()).toMatchObject({

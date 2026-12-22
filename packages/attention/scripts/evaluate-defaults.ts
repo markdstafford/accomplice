@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import {
   adaptReview,
   evaluateDefaults,
+  hasNormalizedInputs,
   evaluateCase,
   evaluationCacheValue,
   type EvaluatedCase,
@@ -60,7 +61,7 @@ try {
       );
       const cache = previous.success ? previous.data : {};
       outputs = new Map();
-      for (const entry of input.cases)
+      for (const entry of input.cases.filter(hasNormalizedInputs))
         outputs.set(
           entry.id,
           await evaluateCase(entry, model.broker, model.topics, cache),

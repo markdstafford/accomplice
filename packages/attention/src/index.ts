@@ -15,6 +15,7 @@ export { judgmentTiming } from './tuning.js';
 export {
   adaptReview,
   evaluateDefaults,
+  hasNormalizedInputs,
   type ReviewCase,
   type EvaluatedCase,
 } from './evaluation.js';

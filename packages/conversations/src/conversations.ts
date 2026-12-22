@@ -137,6 +137,8 @@ export interface ConversationProjectionObserver {
     changes: {
       changed: ReadonlySet<string>;
       asksChanged: ReadonlySet<string>;
+      /** Rows notified only by a committed paired body change. */
+      bodyOnly?: ReadonlySet<string>;
       retired: ReadonlySet<string>;
       reshaped: ReadonlySet<string>;
       permissions: ReadonlySet<string>;
@@ -193,6 +195,7 @@ export class Conversations {
       topology: boolean;
       messages: Set<string>;
       askMessages: Set<string>;
+      bodyMessages: Set<string>;
       newMessages: Set<string>;
       acceptedMessages: Map<string, AcceptedConversationMessage>;
       authors: Map<string, RecordIdentity>;
@@ -440,6 +443,7 @@ export class Conversations {
       topology: false,
       messages: new Set(),
       askMessages: new Set(),
+      bodyMessages: new Set(),
       newMessages: new Set(),
       acceptedMessages: new Map(),
       authors: new Map(),
@@ -453,6 +457,7 @@ export class Conversations {
       this.#generation.delete(tx);
       const changed = new Set<string>();
       const asksChanged = new Set<string>();
+      const bodyOnly = new Set<string>();
       const placeMetadataOnly = new Set<string>();
       const retired = new Set<string>();
       const reshaped = new Set<string>();
@@ -537,6 +542,17 @@ export class Conversations {
           for (const id of generated.forPlace(tx.db, viewer, ref))
             if (!changed.has(id)) placeMetadataOnly.add(id);
       }
+      if (source && state.bodyMessages.size) {
+        for (const address of generated.forMessages(
+          tx.db,
+          source.identity.slackUserId,
+          [...state.bodyMessages],
+        )) {
+          if (!asksChanged.has(address)) bodyOnly.add(address);
+          changed.add(address);
+          asksChanged.add(address);
+        }
+      }
       for (const observer of this.#observers)
         observer.admitNewMessages(tx, state.newMessages, reshaped);
       for (const id of placeMetadataOnly) changed.add(id);
@@ -545,6 +561,7 @@ export class Conversations {
         observer.reconcile(tx, {
           changed,
           asksChanged,
+          bodyOnly,
           retired,
           reshaped,
           permissions,
@@ -829,6 +846,14 @@ export class Conversations {
       this.#projectionObserver(tx, viewer, early),
       pageSize,
     );
+  }
+
+  /** Notify after changing a paired body in the writer transaction. This is
+   * model input only: never synthesize a live reply or a topology change. */
+  messageBodyChanged(tx: DatabaseTransaction, messageId: string) {
+    const changes = this.#collect(tx);
+    if (!changes) return;
+    changes.bodyMessages.add(messageId);
   }
 
   #projectionObserver(

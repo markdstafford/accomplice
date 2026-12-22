@@ -22,6 +22,8 @@ export const attentionAsks = sqliteTable(
     since: integer().notNull(),
     firstArrival: integer('first_arrival').notNull(),
     text: text().notNull(),
+    descriptionFormat: text('description_format').notNull().default('legacy'),
+    descriptionRevision: integer('description_revision').notNull().default(0),
     introductionKind: text('introduction_kind')
       .$type<'message' | 'activity'>()
       .notNull(),

@@ -8,6 +8,8 @@ export { extractPlainText } from './plain-text.js';
 export {
   admitGeneratedMarkdown,
   encodeGeneratedExcerpt,
+  generatedAliases,
+  generatedInlineIdentity,
 } from './generated-references.js';
 export {
   collectReferenceCandidates,

@@ -42,6 +42,7 @@ const ask = z.strictObject({
   kind: askKind,
   since: z.int().nonnegative(),
   need: z.string(),
+  normalizedMarkdown: z.string().optional(),
   requester: actor,
   introduction: z
     .strictObject({ kind: z.enum(['message', 'activity']), id: key })
@@ -56,7 +57,8 @@ const signals = z.strictObject({
       actor: actor.nullable(),
       place: place.nullable().default(null),
       mentionedViewer: z.boolean().default(false),
-      text: z.string().nullable(),
+      text: z.string().nullable().default(null),
+      normalizedMarkdown: z.string().optional(),
     }),
   ),
   activities: z
@@ -287,6 +289,11 @@ export interface EvaluatedCase {
   signals: ItemSignals;
   decisions: Decisions;
 }
+export function hasNormalizedInputs({ signals }: ReviewCase) {
+  return signals.messages.every(
+    ({ normalizedMarkdown }) => normalizedMarkdown !== undefined,
+  );
+}
 export function evaluateDefaults(
   input: ReviewInput,
   model?: ReadonlyMap<string, EvaluatedCase | null>,
@@ -300,7 +307,12 @@ export function evaluateDefaults(
     rules: string[];
   }[] = [];
   let unscored = 0;
+  let missingNormalized = 0;
   for (const candidate of input.cases) {
+    if (model && !hasNormalizedInputs(candidate)) {
+      missingNormalized++;
+      continue;
+    }
     const chosen = model?.get(candidate.id);
     if (model && !chosen) {
       unscored++;
@@ -348,8 +360,15 @@ export function evaluateDefaults(
     importance,
     disagreements,
     missing: input.missing,
-    skipped: { ...input.skipped, unscored },
-    coverage: { eligible: input.cases.length, scored: attention.scored },
+    skipped: {
+      ...input.skipped,
+      unscored,
+      ...(model && { missingNormalized }),
+    },
+    coverage: {
+      eligible: input.cases.length - missingNormalized,
+      scored: attention.scored,
+    },
   };
 }
 

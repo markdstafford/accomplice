@@ -1,7 +1,9 @@
+import { Attention, type AttentionOptions } from '@accomplice/attention';
 import {
   Conversations,
   registerConversationTuning,
   type GeneratedOptions,
+  type ReferenceLookup,
 } from '@accomplice/conversations';
 import { Jobs } from '@accomplice/jobs';
 import { Participants } from '@accomplice/participants';
@@ -27,6 +29,7 @@ export function generatedReferenceFixture(
     db: ApplicationDatabase,
     jobs: Jobs,
   ) => GeneratedOptions['generate'],
+  askModel?: AttentionOptions['generate'],
 ) {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(10_000);
@@ -50,6 +53,15 @@ export function generatedReferenceFixture(
   const participants = new Participants(db, properties, jobs, records);
   const registry = new NamespaceRegistry();
   registerConversationTuning(registry);
+  const referencePermission: ReferenceLookup = (
+    tx,
+    sourceId,
+    viewer,
+    target,
+  ) =>
+    target.kind === 'account'
+      ? participants.captureAccountReference(tx, sourceId, viewer, target.id)
+      : undefined;
   const conversations = new Conversations(
     db,
     jobs,
@@ -62,19 +74,38 @@ export function generatedReferenceFixture(
     {
       priority: () => 0,
       tuning: { pauseMs: 25, maxWaitMs: 25 },
-      modelConfigured: (_tx, task) => task === 'conversation-summary',
-      referencePermission: (tx, sourceId, viewer, target) =>
-        target.kind === 'account'
-          ? participants.captureAccountReference(
-              tx,
-              sourceId,
-              viewer,
-              target.id,
-            )
-          : undefined,
+      modelConfigured: (_tx, task) =>
+        !askModel && task === 'conversation-summary',
+      referencePermission,
       generate: compose(db, jobs),
     },
   );
+  const attention =
+    askModel &&
+    new Attention(db, properties, jobs, {
+      author: () => ({
+        id: '00000000-0000-4000-8000-000000000642',
+        kind: 'person',
+        material: [],
+      }),
+      profile: () => ({
+        accounts: [],
+        self: null,
+        manager: null,
+        material: [],
+      }),
+      prepareProjection: (tx, who) => conversations.prepareProjection(tx, who),
+      referencePermission,
+      generate: askModel,
+    });
+  if (attention)
+    conversations.observeProjection({
+      admitNewMessages() {},
+      reconcile: (tx, changes) => attention.reconcile(tx, changes),
+      project: (tx, address) => attention.project(tx, address),
+      seed: (tx) => attention.projectionReady(tx),
+      wakeSource: (tx, source) => attention.wakeSource(tx, source),
+    });
   conversations.initialize();
   properties.seal();
   const { account, denied } = db.transaction((tx) => {
@@ -151,6 +182,7 @@ export function generatedReferenceFixture(
           link: null,
           parent: index === 1 ? null : { sourceId, identifier: 'C1/1.000001' },
           sourceVersion: { kind: 'original', observation: 1 },
+          ...(askModel && { author: { sourceId, identifier: 'U4' } }),
           markup: {
             text: 'Legacy wording',
             links: [],
@@ -197,6 +229,8 @@ export function generatedReferenceFixture(
     denied,
     destination,
     post,
+    asks: (address: string) =>
+      db.transaction((tx) => attention?.project(tx, address).asks),
     address: (id: string) => conversations.addressOf(id, viewer)!,
     read: (address: string) =>
       db.read((db) => properties.readValue(db, item(address), 'summary')),

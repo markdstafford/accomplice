@@ -10,6 +10,7 @@ import {
   inspectInternal,
   isInternalDestination,
   referenceNode,
+  referenceAddress,
   type ReferenceTarget,
 } from './references.js';
 import { indexDefinitions, mapChildren, referenceKey, walk } from './tree.js';
@@ -235,4 +236,51 @@ export function admitGeneratedMarkdown(
     }).ok
   )
     return canonical;
+}
+
+/** The caller proves each occurrence before offering a target. Allocation and
+ * rollback are shared by bounded and unbounded request builders. */
+export function generatedAliases() {
+  const aliases = new Map<string, ReferenceTarget>();
+  const byTarget = new Map<string, string>();
+  return {
+    aliases,
+    addresses: () => [...byTarget.keys()],
+    offer(
+      target: ReferenceTarget,
+      accept: (alias: string) => boolean = () => true,
+    ) {
+      const address = referenceAddress(target);
+      if (!address || address.length > 128 || target.kind === 'emoji') return;
+      const prior = byTarget.get(address);
+      if (prior) return prior;
+      const alias = 'ac-ref:r' + (aliases.size + 1);
+      if (!accept(alias)) return;
+      aliases.set(alias, target);
+      byTarget.set(address, alias);
+      return alias;
+    },
+    truncate(size: number) {
+      for (const [alias, target] of [...aliases].slice(size)) {
+        aliases.delete(alias);
+        byTarget.delete(referenceAddress(target)!);
+      }
+    },
+  };
+}
+
+/** Compare admitted prose plus ordered, case-sensitive targets, not labels. */
+export function generatedInlineIdentity(markdown: string) {
+  const tree = parseMarkdown(markdown);
+  const targets: string[] = [];
+  walk(tree, (node) => {
+    if (node.type !== 'link' && node.type !== 'image') return;
+    const candidate = inspectInternal(
+      node.url,
+      node.type,
+      node.type === 'image' ? node.alt : undefined,
+    );
+    if (candidate.ok) targets.push(referenceAddress(candidate.target)!);
+  });
+  return [projectPlainText(tree).toLowerCase(), targets] as const;
 }

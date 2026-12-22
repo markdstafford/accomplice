@@ -903,7 +903,11 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   public provenance; private coverage and fingerprints stay in model details. See the
   [generated reference decision](../decisions/generated-reference-aliases.md).
 - `conversations.ts` gathers CommonRecords and author changes before commit.
-  `visibility/replay.ts` reports changes to current identities. The model-batch
+  `visibility/replay.ts` reports changes to current identities. `generated/inputs.ts`
+  shares exact target permits, typed occurrences and body fences with Attention, not the
+  title/summary packer. A paired body producer calls `Conversations.messageBodyChanged`
+  in the write transaction to refresh the keyed conversation without synthesizing a reply.
+  The model-batch
   registration in `packages/properties/src/properties.ts` uses the standard slot,
   support, withdrawal and `search.ts` FTS mechanisms.
 - `apps/service/src/database-worker.ts` connects both jobs to `AiJobs.generateStructured`;
@@ -954,10 +958,16 @@ job and foreground replay reconcile generated work from that suffix. The separat
 
 - `packages/attention/src/asks/coordinator.ts` registers the personal slots and durable seed,
   generation, and priority check jobs. `inputs.ts` captures permitted messages, profile, and
-  prior identities; `recipe.ts` builds and validates the two structured prompts.
+  prior identities, and the shared whole-conversation normalized-body gate for all three
+  Attention model recipes. Missing rows pause inference; empty or textless rows are present
+  but make no excerpt or witness. `recipe.ts` admits inline descriptions before either
+  broker acceptance or ledger publication.
   `reconcile.ts` applies the accepted ranked snapshot and status transitions.
   `storage.ts` is the private ledger and support read/write layer. `asks/schema.ts`
   owns the tables discovered through `src/schema/attention.ts` in migration 0022.
+  Migration 0043 adds the private description format and revision. Only generation writes
+  `normalized-v1`; status updates retain the original description proof. Current reads
+  keep both formats literal. See [normalized Attention inputs](../decisions/attention-normalized-model-inputs.md).
   `src/tuning.ts` holds the normal 5 s pause, 30 s maximum wait, and seed batch size.
   The same migration includes the generation baseline and semantic witness digests;
   `inputs.ts` compares meaning independently of broad record clocks.
@@ -985,6 +995,12 @@ job and foreground replay reconcile generated work from that suffix. The separat
   ordered asks selectors. The worker reads the slot and admitted ledger entries in one
   transaction; `conversation-http.ts` rechecks the publication permit before sending.
   The writer tests in `apps/service/src/conversation-asks.int.test.ts` use a controlled Jobs clock.
+  Its selective-handling/restoration and merge/split cases cover identity continuity. The
+  in-memory writer fixture in `packages/attention/src/model.test-support.ts` drives held
+  generate, reply-check and rules calls through edits, body clears, deletion and
+  reference-access loss/regain. Place access uses the source writer; the fake exact-account
+  lookup uses real Properties withdrawal epochs. Separate races hold the successor so
+  an incorrect late publication cannot be hidden by a later valid result.
   The emitted Slack-to-broker walkthrough lives in `apps/service/src/sources/source-asks.int.test.ts`.
   See [fences and scheduling](../decisions/conversation-asks-fences.md).
 
@@ -1036,6 +1052,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   scoped combination and canonical why, and the validated matrix recipe on AI's `attention` route.
   `signals/assemble.ts` joins the authorized message/placement read port, #18 admitted asks, Topics
   membership and Lifecycle activity; `profile/places.ts` owns viewer-local important channels.
+  Formal facts stay independent of normalized model excerpts. Model rule decisions must account
+  for every expected pair and may cite only text-bearing excerpts. The private rules manifest
+  keeps actual reads, prior-description proof, and coverage without storing prompts or aliases.
   Participants resolves effective manager, team and VIP labels. The pure mention filter in
   `signals/assemble.ts` takes only user mentions of accounts on the current source.
 - `policy/policy.test.ts` pins the 14 shipped policy rows and the recorded walkthroughs;
@@ -1062,7 +1081,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   identifier-only detail invalidations, with no additional subscribed view. Contract and SDK own
   the three read routes; there is no policy/profile write endpoint.
 - `evaluation.ts` normalizes labels and summarizes disagreement; `evaluation-model.ts` validates
-  and caches local recipe decisions by semantic input and route version. The local script and
+  and caches local recipe decisions by semantic input and route version. The model lane excludes
+  legacy-only fixtures from scoring and reports missing normalized bodies separately from failed
+  calls. The formal-only lane retains its own denominator. The local script and
   service's read-only evaluation transport are not part of service startup. See
   [attention policy decisions](../decisions/attention-judgment-policy.md).
 

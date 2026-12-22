@@ -240,7 +240,72 @@ test('model matrices reject missing or duplicate pairs and old ask or message ba
   expect(
     modelMatches(output, proof, {
       ...base,
-      messages: [{ ...base.messages[0]!, text: 'Changed' }],
+      messages: [{ ...base.messages[0]!, normalizedMarkdown: 'Changed' }],
     }),
   ).toEqual([]);
+});
+
+test('rules send normalized excerpts and reject unknown or duplicate decision and witness IDs', () => {
+  const base = signals({
+    messages: [
+      {
+        ...msg(peer),
+        text: 'LEGACY SENTINEL',
+        normalizedMarkdown: 'Normalized question',
+      },
+      {
+        ...msg(peer),
+        id: 'blank',
+        text: 'LEGACY SENTINEL',
+        normalizedMarkdown: '',
+      },
+    ],
+    asks: [ask('a')],
+  });
+  const input = recipeInput(policy, base);
+  expect(JSON.stringify(input)).not.toContain('LEGACY SENTINEL');
+  expect(input.messages.map(({ text }) => text)).toEqual([
+    'Normalized question',
+    null,
+  ]);
+  const matrix = {
+    decisions: input.rules.flatMap(({ id, askIds }) =>
+      askIds.map((askId) => ({
+        ruleId: id,
+        askId,
+        matched: false,
+        messageIds: ['message'],
+      })),
+    ),
+  };
+  expect(validMatrix(matrix, input)).toBe(true);
+  for (const ids of [['blank'], ['unknown'], ['message', 'message']])
+    expect(
+      validMatrix(
+        {
+          decisions: [
+            { ...matrix.decisions[0]!, messageIds: ids },
+            ...matrix.decisions.slice(1),
+          ],
+        },
+        input,
+      ),
+    ).toBe(false);
+  expect(
+    validMatrix(
+      { decisions: [...matrix.decisions, matrix.decisions[0]!] },
+      input,
+    ),
+  ).toBe(false);
+  expect(
+    validMatrix(
+      {
+        decisions: [
+          { ...matrix.decisions[0]!, ruleId: 'unknown' },
+          ...matrix.decisions.slice(1),
+        ],
+      },
+      input,
+    ),
+  ).toBe(false);
 });

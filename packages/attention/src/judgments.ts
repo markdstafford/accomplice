@@ -1,3 +1,5 @@
+import type { ItemSignals } from './signals/types.js';
+import { modelBodiesCurrent } from './asks/inputs.js';
 import { materialSnapshotAccessible } from '@accomplice/properties';
 import * as z from 'zod';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
@@ -135,6 +137,16 @@ const judgePayload = payload.extend({
 });
 const task = attentionRulesRecipe.routingKey;
 const recipeVersion = attentionRulesRecipe.promptVersion;
+const compatibleRecipe = (version: number) =>
+  version === recipeVersion || version === 1;
+const ruleFingerprint = (route: string, signals: ItemSignals) =>
+  fingerprint(
+    defaultPolicy,
+    route,
+    recipeInput(defaultPolicy, signals),
+    signals.modelInput?.targets,
+    signals.modelInput?.missingNormalized,
+  );
 const hold = (sourceId: string) => 'attention-rules-source-held:' + sourceId;
 const historyHold = 'attention-rules-history-import';
 const checkingHold = (address: string) =>
@@ -1019,7 +1031,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
           model &&
           model.topology === current.topology &&
           model.policyVersion === defaultPolicy.version &&
-          model.recipeVersion === recipeVersion &&
+          compatibleRecipe(model.recipeVersion) &&
           model.routeIdentity === route &&
           model.routeGeneration === generation &&
           this.properties.materialSnapshotAccessible(
@@ -1034,10 +1046,9 @@ export class AttentionJudgments implements ConversationProjectionObserver {
           ...evaluateFormal(defaultPolicy, signals),
           ...carried,
         ]);
-        const fullRecipe = fingerprint(
-          defaultPolicy,
+        const fullRecipe = ruleFingerprint(
           generation + ':' + route,
-          recipeInput(defaultPolicy, current.signals),
+          current.signals,
         );
         filtered = {
           attention: combined.attention,
@@ -1051,7 +1062,15 @@ export class AttentionJudgments implements ConversationProjectionObserver {
               ruleId: id,
               state: setup
                 ? 'waiting for AI setup'
-                : usable && !model.stale && model.fingerprint === fullRecipe
+                : usable &&
+                    (model.recipeVersion === recipeVersion
+                      ? !model.stale && model.fingerprint === fullRecipe
+                      : this.#legacySettled(
+                          tx.db,
+                          model,
+                          stored,
+                          current.signals,
+                        ))
                   ? 'ready'
                   : 'checking',
             })),
@@ -1249,10 +1268,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       .where(policyScope(viewer))
       .get();
     const upgrade = assignment?.policyVersion !== defaultPolicy.version;
-    const routeChanged =
-      !prior ||
-      prior.routeIdentity !== identity ||
-      prior.recipeVersion !== recipeVersion;
+    const routeChanged = !prior || prior.routeIdentity !== identity;
     if (upgrade) {
       tx.db
         .insert(policies)
@@ -1267,6 +1283,17 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         })
         .run();
     }
+    if (
+      prior &&
+      !routeChanged &&
+      !upgrade &&
+      prior.recipeVersion !== recipeVersion
+    )
+      tx.db
+        .update(refresh)
+        .set({ recipeVersion })
+        .where(refreshScope(viewer))
+        .run();
     if (upgrade || routeChanged) {
       const state = {
         viewerId: viewer,
@@ -1346,6 +1373,8 @@ export class AttentionJudgments implements ConversationProjectionObserver {
           .where(rowScope(projections, binding, itemId))
           .run();
       }
+      if (changes.asksChanged.has(address))
+        this.#markLegacyInputChanged(tx, binding.viewer, itemId);
       this.#queue(
         tx,
         address,
@@ -1384,7 +1413,47 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     return true;
   }
 
+  #markLegacyInputChanged(
+    tx: DatabaseTransaction,
+    viewer: string,
+    itemId: string,
+  ) {
+    if (getModel(tx.db, viewer, itemId)?.recipeVersion !== 1) return;
+    const manifest = getJudgment(tx.db, viewer, itemId)?.manifest;
+    if (manifest && !manifest.normalizedInputsChanged)
+      tx.db
+        .update(judgments)
+        .set({ manifest: { ...manifest, normalizedInputsChanged: true } })
+        .where(judgmentScope(viewer, itemId))
+        .run();
+  }
+
+  #legacySettled(
+    db: ReadDatabase,
+    result: NonNullable<ReturnType<typeof getModel>>,
+    judgment: ReturnType<typeof getJudgment>,
+    signals: ItemSignals,
+  ) {
+    return (
+      result.recipeVersion === 1 &&
+      !result.stale &&
+      !judgment?.manifest?.normalizedInputsChanged &&
+      judgment?.manifest?.askStamp?.checking !== true &&
+      result.manifest.semantic === result.fingerprint &&
+      askSetBasis(signals) === result.askSet &&
+      Object.entries(signals.revisions).every(
+        ([name, revision]) => result.manifest.revisions[name] === revision,
+      ) &&
+      this.properties.materialSnapshotAccessible(db, result.manifest.support, {
+        lastKnown: true,
+      })
+    );
+  }
+
   inputsChanged(tx: DatabaseTransaction, address: string) {
+    const binding = currentConversationBinding(tx.db);
+    if (binding)
+      this.#markLegacyInputChanged(tx, binding.viewer, rowItemId(address));
     this.#queue(tx, address, false);
   }
 
@@ -1596,7 +1665,11 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     live: boolean,
   ) {
     const current = this.#capture(tx, address);
-    if (!current || current.signals.checking) return;
+    if (
+      !current ||
+      (current.signals.checking && !current.model.coverage.missingNormalized)
+    )
+      return;
     const {
       itemId,
       binding: { viewer },
@@ -1606,18 +1679,14 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     const { identity: route, setup, dispatchConfigured } = policyRoute(tx.db);
     const routeGeneration = getRefresh(tx.db, viewer)?.routeGeneration ?? 0;
     const input = recipeInput(defaultPolicy, signals);
-    const recipe = fingerprint(
-      defaultPolicy,
-      routeGeneration + ':' + route,
-      input,
-    );
+    const recipe = ruleFingerprint(routeGeneration + ':' + route, signals);
     const prior = getJudgment(tx.db, viewer, itemId);
     const result = getModel(tx.db, viewer, itemId);
     const usable =
       !setup &&
       result &&
       result.policyVersion === defaultPolicy.version &&
-      result.recipeVersion === recipeVersion &&
+      compatibleRecipe(result.recipeVersion) &&
       result.routeGeneration === routeGeneration &&
       result.routeIdentity === route &&
       result.topology === topology &&
@@ -1626,7 +1695,11 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         result.manifest.support,
         { lastKnown: true },
       );
-    const settled = usable && result.fingerprint === recipe && !result.stale;
+    const settled =
+      usable &&
+      (result.recipeVersion === recipeVersion
+        ? result.fingerprint === recipe && !result.stale
+        : this.#legacySettled(tx.db, result, prior, signals));
     const carried = usable
       ? modelMatches(decisionsSchema.parse(result.decisions), result, signals)
       : [];
@@ -1686,6 +1759,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       support,
       revisions: { ...signals.revisions, ...current.versions },
       semantic: recipe,
+      normalizedInputsChanged: prior?.manifest?.normalizedInputsChanged,
       askStamp: askStamp(current.admittedAsks),
       citations,
     });
@@ -1733,6 +1807,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     }
     if (
       !settled &&
+      !current.model.coverage.missingNormalized &&
       dispatchConfigured &&
       signals.asks !== null &&
       prior?.manifest?.semantic !== recipe
@@ -1759,10 +1834,10 @@ export class AttentionJudgments implements ConversationProjectionObserver {
   async #unstructured(job: JobContext, address: string, live: boolean) {
     const current = this.database.transaction((tx) => {
       if (!this.jobs.ownsAttempt(tx, job.job)) return;
+      const snapshot = this.#capture(tx, address);
+      if (!snapshot || snapshot.model.coverage.missingNormalized) return;
       if (!live && currentConversationHistoryImport(tx.db))
         return { hold: historyHold };
-      const snapshot = this.#capture(tx, address);
-      if (!snapshot) return;
       if (snapshot.signals.checking) return { hold: checkingHold(address) };
       if (!snapshot.binding.dispatchAllowed(tx.db))
         return { hold: hold(snapshot.binding.sourceId) };
@@ -1792,15 +1867,23 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       if (snapshot.signals.asks === null)
         return { hold: checkingHold(address) };
       const input = recipeInput(defaultPolicy, snapshot.signals);
-      const recipe = fingerprint(
-        defaultPolicy,
+      const recipe = ruleFingerprint(
         generation + ':' + route,
-        input,
+        snapshot.signals,
       );
+      if (judgment.manifest?.semantic !== recipe) {
+        this.#queue(tx, address, live);
+        return;
+      }
       const prior = getModel(tx.db, snapshot.binding.viewer, snapshot.itemId);
       if (
-        prior?.fingerprint === recipe &&
-        !prior.stale &&
+        prior &&
+        (prior.recipeVersion === recipeVersion
+          ? prior.fingerprint === recipe && !prior.stale
+          : this.#legacySettled(tx.db, prior, judgment, snapshot.signals)) &&
+        prior.policyVersion === defaultPolicy.version &&
+        prior.routeGeneration === generation &&
+        prior.routeIdentity === route &&
         prior.topology === snapshot.topology &&
         this.properties.materialSnapshotAccessible(
           tx.db,
@@ -1842,10 +1925,15 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       itemId,
       recipeSupport,
     } = current;
+    const recipeIsCurrent = (db: ReadDatabase) =>
+      getJudgment(db, binding.viewer, itemId)?.manifest?.semantic === recipe &&
+      this.asks.judgmentBasis(db, binding, address) === current.askBasis &&
+      modelBodiesCurrent(db, binding, address, current.model);
     const guards: ModelGuards = {
-      inputFingerprint: fingerprint(defaultPolicy, '', input),
+      inputFingerprint: ruleFingerprint('', signals),
       accessIntact: (db) =>
         currentConversationBinding(db)?.viewer === binding.viewer &&
+        currentConversationBinding(db)?.sourceId === binding.sourceId &&
         currentConversationRow(db, binding, address)?.born === topology &&
         this.properties.materialSnapshotAccessible(db, recipeSupport, {
           lastKnown: true,
@@ -1853,11 +1941,14 @@ export class AttentionJudgments implements ConversationProjectionObserver {
       notSuperseded: (db) =>
         policyRoute(db).identity === route &&
         getRefresh(db, binding.viewer)?.routeGeneration === generation &&
+        getJudgment(db, binding.viewer, itemId)?.policyVersion ===
+          defaultPolicy.version &&
+        recipeIsCurrent(db) &&
         (getModel(db, binding.viewer, itemId)?.acceptedSequence ?? -1) <=
           job.job.lastTriggerSeq,
       inputsUnchanged: (db) =>
-        getJudgment(db, binding.viewer, itemId)?.manifest?.semantic ===
-          recipe && this.properties.materialSnapshotCurrent(db, recipeSupport),
+        recipeIsCurrent(db) &&
+        this.properties.materialSnapshotCurrent(db, recipeSupport),
       dispatchBlock: (db) => {
         if (!binding.dispatchAllowed(db)) return hold(binding.sourceId);
         if (!live && currentConversationHistoryImport(db)) return historyHold;
@@ -1885,30 +1976,18 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     const valid = decisionsSchema.parse(result.value);
     if (!validMatrix(valid, input))
       throw new Error('Invalid attention rules matrix');
-    const visible = new Set(input.messages.map(({ id }) => id));
     const published = job.commitIfCurrent(guards, (tx) => {
       const admitted = this.#capture(tx, address);
-      if (!admitted) return;
-      const readable = new Set(admitted.signals.messages.map(({ id }) => id));
-      const decisions = {
-        decisions: valid.decisions.map((decision) => ({
-          ...decision,
-          messageIds: [
-            ...new Set(
-              decision.messageIds.filter(
-                (id) => visible.has(id) && readable.has(id),
-              ),
-            ),
-          ].sort(),
-        })),
-      };
+      if (
+        !admitted ||
+        admitted.model.coverage.missingNormalized ||
+        ruleFingerprint(generation + ':' + route, admitted.signals) !==
+          recipe ||
+        admitted.askBasis !== current.askBasis ||
+        !validMatrix(valid, recipeInput(defaultPolicy, admitted.signals))
+      )
+        return;
       const previous = getModel(tx.db, binding.viewer, itemId);
-      const exact =
-        fingerprint(
-          defaultPolicy,
-          generation + ':' + route,
-          recipeInput(defaultPolicy, admitted.signals),
-        ) === recipe;
       const next = {
         viewerId: binding.viewer,
         itemId,
@@ -1925,9 +2004,17 @@ export class AttentionJudgments implements ConversationProjectionObserver {
           support: recipeSupport,
           revisions: signals.revisions,
           semantic: recipe,
+          coverage: current.model.coverage,
+          messagesRead: current.model.messagesRead,
+          witnessContinuity: Object.fromEntries(
+            current.model.messagesRead.flatMap(({ id }) => {
+              const stamp = signals.modelInput?.witnessContinuity.get(id);
+              return stamp ? [[id, stamp]] : [];
+            }),
+          ),
         }),
-        decisions,
-        stale: !exact,
+        decisions: valid,
+        stale: false,
         routeGeneration: generation,
         routeIdentity: route,
         ...result.provenance,
@@ -1943,8 +2030,6 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         .run();
       this.#basis(tx, binding.viewer, itemId, 'model', recipeSupport);
       this.#queue(tx, address, live);
-      if (!exact)
-        this.#modelQueue(tx, address, this.jobs.tuning.minBasePriority, live);
     });
     this.options.onOutcome?.(published);
   }

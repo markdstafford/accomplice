@@ -34,6 +34,8 @@ export type {
 } from './definitions.js';
 export {
   PropertyAccessError,
+  attentionCoverage,
+  attentionMessagesRead,
   modelRecipeFingerprint,
   materialEvidenceCurrent,
   materialSourceHeld,
@@ -50,6 +52,7 @@ export type {
   ConversationCoverage,
   OutcomeModelDetails,
   AsksModelDetails,
+  AttentionCoverage,
   UserDetails,
 } from './evidence.js';
 export type { ComputerRegistration, ComputeReadContext } from './computers.js';

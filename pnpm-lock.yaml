@@ -378,6 +378,9 @@ importers:
       '@accomplice/jobs':
         specifier: workspace:*
         version: link:../jobs
+      '@accomplice/markdown':
+        specifier: workspace:*
+        version: link:../markdown
       '@accomplice/properties':
         specifier: workspace:*
         version: link:../properties
@@ -390,6 +393,10 @@ importers:
       zod:
         specifier: 4.4.3
         version: 4.4.3
+    devDependencies:
+      '@accomplice/sources':
+        specifier: workspace:*
+        version: link:../sources
 
   packages/contract:
     dependencies:

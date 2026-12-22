@@ -29,3 +29,10 @@ export {
   type GeneratedMarkdownResult,
 } from './validate.js';
 export { writeMarkdown, type MarkdownWriteInput } from './write.js';
+export {
+  displayBodyBytes,
+  parseDisplayBody,
+  projectDisplayBody,
+  safeReferenceWording,
+  type DisplayBody,
+} from './read-projection.js';

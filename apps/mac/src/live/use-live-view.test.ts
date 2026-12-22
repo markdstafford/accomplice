@@ -116,3 +116,57 @@ test('closed SDK callbacks and old credentials cannot change the acknowledged ca
   expect(view.access.get().size).toBe(0);
   view.clear();
 });
+
+test('a content barrier does not acknowledge a checkpoint or replace the list', async () => {
+  const cache = createClientCache();
+  const view = new LiveView('local-all', cache);
+  const fixture = new Fixture();
+  const callbacks: OpenViewStreamOptions[] = [];
+  const session = {
+    id: 7,
+    client: {
+      ...createClient({ baseUrl: origin, secret, fetch: fixture.fetch }),
+      getViewSnapshot: async () => ({
+        ...snapshot([row('a', 0, 'Unchanged')]),
+        viewId: 'local-all',
+      }),
+      openViewStream: (options: OpenViewStreamOptions) => {
+        callbacks.push(options);
+        return {
+          marker: options.marker,
+          completion: new Promise<never>(() => {}),
+          close: vi.fn(),
+        };
+      },
+    },
+  };
+  view.follow(session, new AbortController().signal, {
+    lost: vi.fn(),
+    failed: vi.fn(),
+    resnapshot: vi.fn(),
+  });
+  try {
+    await vi.waitFor(() => expect(callbacks).toHaveLength(1));
+    const stream = callbacks[0]!;
+    await stream.onEvent(caught(1));
+    await stream.onState({ heldBack: false, status: 'live' });
+    const list = view.getCommitted();
+    const notice = {
+      type: 'preview-content-invalidated',
+      position: 2,
+    } as const;
+    await stream.onEvent(notice);
+    expect(view.getMarker()).toBe('marker-1');
+    expect(view.getPreviewHeld()).toBe(true);
+    expect(view.getPreviewContentAt()).toBe(2);
+    expect(view.getCommitted()).toBe(list);
+    await stream.onEvent(caught(2));
+    expect(view.getMarker()).toBe('marker-2');
+    expect(view.getPreviewHeld()).toBe(false);
+    await stream.onEvent(notice);
+    expect(view.getPreviewHeld()).toBe(false);
+    expect(view.getCommitted()).toBe(list);
+  } finally {
+    view.clear();
+  }
+});

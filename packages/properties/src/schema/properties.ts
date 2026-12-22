@@ -166,7 +166,8 @@ export const materialRows = sqliteTable(
     accessEpoch: integer('access_epoch').notNull().default(0),
     contentVersion: integer('content_version'),
   },
-  () => [
+  (t) => [
+    index('material_state_visibility').on(t.visibilityRef),
     check(
       'material_access_contract',
       sql`deleted IN (0,1) AND accessible IN (0,1)

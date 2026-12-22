@@ -41,6 +41,8 @@ export type ViewPresentation =
       projection: ViewState['committed'];
       withdrawnAt: ViewState['withdrawnAt'];
       marker?: ViewMarker;
+      previewContentAt?: number;
+      previewHeld?: boolean;
     });
 
 interface Lifecycle {
@@ -66,13 +68,36 @@ export function useLiveView(
     engine.access.get,
   );
   const marker = useSyncExternalStore(engine.subscribeCache, engine.getMarker);
+  const previewContentAt = useSyncExternalStore(
+    engine.subscribeCache,
+    engine.getPreviewContentAt,
+  );
+  const previewHeld = useSyncExternalStore(
+    engine.subscribeCache,
+    engine.getPreviewHeld,
+  );
   return useMemo(() => {
     if (!healthy) return { status: 'held' };
     if (view.status !== 'live') return view;
     return projection && withdrawnAt
-      ? { ...view, projection, withdrawnAt, ...(marker ? { marker } : {}) }
+      ? {
+          ...view,
+          projection,
+          withdrawnAt,
+          ...(marker ? { marker } : {}),
+          ...(previewContentAt !== undefined && { previewContentAt }),
+          ...(previewHeld && { previewHeld }),
+        }
       : { status: 'held' };
-  }, [healthy, view, projection, withdrawnAt, marker]);
+  }, [
+    healthy,
+    view,
+    projection,
+    withdrawnAt,
+    marker,
+    previewContentAt,
+    previewHeld,
+  ]);
 }
 
 /** One session/view per engine. SDK callbacks are fenced by an individual follow token. */
@@ -271,6 +296,9 @@ export class LiveView {
       }
     }
   }
+
+  getPreviewContentAt = () => this.#get()?.previewContentAt;
+  getPreviewHeld = () => this.#get()?.previewHeld;
 
   pause() {
     const token = this.#subscription;

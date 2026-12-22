@@ -299,6 +299,9 @@ importers:
       '@accomplice/lifecycle':
         specifier: workspace:*
         version: link:../../packages/lifecycle
+      '@accomplice/markdown':
+        specifier: workspace:*
+        version: link:../../packages/markdown
       '@accomplice/participants':
         specifier: workspace:*
         version: link:../../packages/participants

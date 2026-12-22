@@ -16,7 +16,11 @@ import type {
   ParticipantRelationship,
 } from '@accomplice/contract';
 import type { Jobs } from '@accomplice/jobs';
-import { PropertyAccessError, type Properties } from '@accomplice/properties';
+import {
+  PropertyAccessError,
+  readPersonalUserText,
+  type Properties,
+} from '@accomplice/properties';
 import {
   accountMaterial,
   readSlackSource,
@@ -85,6 +89,7 @@ import {
   nameOf,
   nativeKey,
   reconcileTopology,
+  referenceAccounts,
   selectName,
   viewAccounts,
   viewGraph,
@@ -1236,36 +1241,7 @@ export class Participants {
     viewer: string,
     id: string,
   ) {
-    const binding = readSlackSource(db);
-    if (
-      binding?.status !== 'connected' ||
-      binding.id !== sourceId ||
-      binding.identity.slackUserId !== viewer
-    )
-      return;
-    const account = db
-      .select({ id: sourceAccounts.id, sourceId: sourceAccounts.sourceId })
-      .from(sourceAccounts)
-      .where(
-        and(eq(sourceAccounts.id, id), eq(sourceAccounts.sourceId, sourceId)),
-      )
-      .get();
-    if (!account || !canReadAccount(db, account, binding)) return;
-    // Some source owners report denial under the native viewer rather than local.
-    if (
-      db
-        .select({ visible: sourceAccountAccess.visible })
-        .from(sourceAccountAccess)
-        .where(
-          and(
-            eq(sourceAccountAccess.accountId, id),
-            eq(sourceAccountAccess.viewer, viewer),
-          ),
-        )
-        .get()?.visible === false
-    )
-      return;
-    return account;
+    return referenceAccounts(db, sourceId, viewer, [id])[0];
   }
 
   /** Label-free grant for the exact account, including an unenriched anchor. */
@@ -1292,20 +1268,8 @@ export class Participants {
     viewer: string,
     id: string,
   ) {
-    if (!this.#referenceAccount(db, sourceId, viewer, id)) return;
-    const personal = this.properties.readValue(
-      db,
-      accountLabel(id),
-      labelProperty,
-    );
-    return personal.state === 'set' && typeof personal.value === 'string'
-      ? personal.value
-      : db
-          .select({ name: sourceAccounts.name })
-          .from(sourceAccounts)
-          .where(eq(sourceAccounts.id, id))
-          .get()
-          ?.name?.trim() || '@someone';
+    const account = referenceAccountLabels(db, sourceId, viewer, [id])[0];
+    return account && (account.label ?? '@someone');
   }
 
   setAccountReferenceLabel(
@@ -2026,4 +1990,29 @@ export class Participants {
     this.#refresh(tx, [id]);
     return null;
   }
+}
+
+/** Labels are scoped to an exact account, not participant topology. */
+export function referenceAccountLabels(
+  db: ReadDatabase,
+  sourceId: string,
+  viewer: string,
+  keys: readonly string[],
+  key: 'opaque' | 'native' = 'opaque',
+  queried?: () => void,
+) {
+  const accounts = referenceAccounts(db, sourceId, viewer, keys, key);
+  if (keys.length) queried?.();
+  if (accounts.length) queried?.();
+  const personal = readPersonalUserText(
+    db,
+    'source-account',
+    labelProperty,
+    accounts.map(({ id }) => ({ id, visibility: accountMaterial(id) })),
+  );
+  return accounts.map(({ id, identifier, name }) => ({
+    id,
+    identifier,
+    label: (personal.get(id) ?? name)?.trim() || undefined,
+  }));
 }

@@ -1116,6 +1116,19 @@ job and foreground replay reconcile generated work from that suffix. The separat
   exact provenance, then build a new response through ordinary authorization.
   When shutdown cancels an active REST preparation, the refusal disables
   keep-alive so its connection cannot stall the HTTP drain.
+- `apps/service/src/reference-resolution.ts` resolves normalized preview bodies newest first
+  in rolling windows, using exact Participants accounts, Properties user labels,
+  Conversations places and Sources emoji. `view-cohort.ts` proves each slot and reads
+  a bounded UTF-8 prefix only for paired bodies. `packages/markdown/src/read-projection.ts`
+  rebuilds safe wording and display Markdown; neither becomes stored Markdown.
+  `view-rest.ts` emits all staged slots in the original order, including the missing-pair,
+  empty and deadline states. Title and pin safety is preview-wire only, not #153.
+- Migration 0042 extends the existing fence; Store's `preview-content-changes.ts`
+  uses TEMP triggers with transaction-local keys and compares paired changes against the writer's
+  recorded item invalidations. `live/replay.ts` can send the single ID-free invalidation
+  before reconciliation without acknowledging a checkpoint. Mac holds just the selected
+  preview until `caught-up`, then refetches behind the latest notice or withdrawal.
+  See [viewer-scoped reference resolution](../decisions/viewer-scoped-reference-resolution.md).
 - Store migration 0033 adds the private view-read revision, dependency triggers,
   and grouped occurrence ordinals. `store/src/view-read-fence.ts` reads the
   revision alongside the log head; `view-read-json.ts` decodes large persisted

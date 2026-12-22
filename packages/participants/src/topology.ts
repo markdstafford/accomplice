@@ -56,6 +56,56 @@ export function bindingAllowed(db: ReadDatabase, binding: Binding): boolean {
       .get()?.visible !== false
   );
 }
+/** Exact-account grant, shared by the single-label and batched reader. */
+export function referenceAccounts(
+  db: ReadDatabase,
+  sourceId: string,
+  viewer: string,
+  keys: readonly string[],
+  key: 'opaque' | 'native' = 'opaque',
+) {
+  if (!keys.length) return [];
+  return db
+    .select({
+      id: sourceAccounts.id,
+      sourceId: sourceAccounts.sourceId,
+      identifier: sourceAccounts.identifier,
+      name: sourceAccounts.name,
+    })
+    .from(sourceAccounts)
+    .where(
+      and(
+        eq(sourceAccounts.sourceId, sourceId),
+        inArray(
+          key === 'opaque' ? sourceAccounts.id : sourceAccounts.identifier,
+          keys,
+        ),
+        sql`EXISTS (
+          SELECT 1 FROM (
+            SELECT source.id, source.status, connection.slack_user_id
+            FROM sources AS source JOIN slack_connections AS connection ON connection.source_id = source.id
+            LIMIT 1
+          ) AS source
+          JOIN source_health AS health ON health.source_id = source.id
+          WHERE source.id = ${sourceId} AND source.status = 'connected'
+            AND source.slack_user_id = ${viewer} AND health.access_issue IS NULL
+            AND NOT EXISTS (
+              SELECT 1 FROM ${participantBindingAccess}
+              WHERE ${participantBindingAccess.sourceId} = source.id
+                AND ${participantBindingAccess.visible} = 0
+            )
+        )`,
+        sql`NOT EXISTS (
+      SELECT 1 FROM ${sourceAccountAccess}
+      WHERE ${sourceAccountAccess.accountId} = ${sourceAccounts.id}
+        AND ${sourceAccountAccess.viewer} IN (${localViewer}, ${viewer})
+        AND ${sourceAccountAccess.visible} = 0
+    )`,
+      ),
+    )
+    .all();
+}
+
 export function canReadAccount(
   db: ReadDatabase,
   account: Pick<Account, 'id' | 'sourceId'>,

@@ -2,7 +2,8 @@ import { sql } from 'drizzle-orm';
 import type { ReadDatabase } from './database.js';
 import { readLogHead } from './change-log.js';
 
-/** The revision protects private read inputs; the public marker still uses head. */
+/** The revision protects private read inputs (including normalized pairs and
+ * reference permits); the public marker still uses only the log head. */
 export function readViewReadFence(db: ReadDatabase) {
   const { databaseId, head } = readLogHead(db);
   // Text avoids lossy conversion of SQLite's full signed 64-bit counter.

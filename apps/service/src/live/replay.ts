@@ -14,6 +14,7 @@ import {
 } from '@accomplice/contract';
 import {
   logRequiresResnapshot,
+  previewContentChange,
   readLogHead,
   readLogRange,
   type ReadDatabase,
@@ -107,13 +108,23 @@ export function renderBatch(
     // Slack uses source-health resets to fence gate-sensitive views on a
     // hold and reopen. Topic reads instead use stored permissions; actual
     // source authority changes publish topic withdrawals or invalidations.
-    const rows = topicsOnly
-      ? range.filter(
-          (row) =>
-            row.subjectKind !== 'source' ||
-            row.kind !== 'source-health-changed',
-        )
-      : range;
+    const rows = range.filter(
+      (row) =>
+        !(
+          topicsOnly &&
+          row.subjectKind === 'source' &&
+          row.kind === 'source-health-changed'
+        ) &&
+        // The exact-account personal label is preview-only. Its withdrawal
+        // has no list row; the coalesced notice purges its display instead.
+        !(
+          builtIn &&
+          row.kind === 'property.changed' &&
+          row.subjectKind === 'source-account' &&
+          row.data.name === 'personalReferenceLabel' &&
+          !row.requiresResnapshot
+        ),
+    );
     if (topicsOnly && rows.some((row) => row.requiresResnapshot))
       throw new UnsafeProjection();
     const scope = providers.read(db, check);
@@ -170,6 +181,23 @@ export function renderBatch(
       rows.some((row) => row.requiresResnapshot && !structurallyReplaced(row))
     )
       throw new UnsafeProjection();
+    // This notice conveys no row data and can purge the preview before the
+    // list is ready. Keep the server checkpoint at the last caught-up frame.
+    let contentPrefix = '';
+    if (builtIn)
+      for (let i = rows.length - 1; i >= 0; i--) {
+        check();
+        if (rows[i]!.kind === previewContentChange) {
+          contentPrefix = encodeEvent(
+            {
+              type: 'preview-content-invalidated',
+              position: rows[i]!.position,
+            },
+            true,
+          );
+          break;
+        }
+      }
     if (!providers.isReady(db, views)) {
       // Every commit burst leaves built views briefly behind their input. A
       // stream that is still opening waits for the reconciliation commit
@@ -182,7 +210,11 @@ export function renderBatch(
           : { ...rejected(), views: 'rebuilding' };
       if (rows.some((row) => row.withdrawal && !structurallyReplaced(row)))
         throw new UnsafeProjection();
-      return { head: after, data: '', frames: 0 };
+      return {
+        head: after,
+        data: contentPrefix,
+        frames: contentPrefix ? 1 : 0,
+      };
     }
     const logged: { ref: ItemRef; position: number }[] = [];
     const deniedUntilEnter = new Map<string, number>();
@@ -201,8 +233,8 @@ export function renderBatch(
     const withdrawnRefs = new Set(deniedUntilEnter.keys());
 
     const ordinary: string[] = [];
-    const prefix: string[] = [];
-    let bytes = 0;
+    const prefix: string[] = contentPrefix ? [contentPrefix] : [];
+    let bytes = Buffer.byteLength(contentPrefix);
     const append = (event: StreamEvent, to: string[]) => {
       check();
       const data = encodeEvent(event, builtIn);
@@ -219,7 +251,7 @@ export function renderBatch(
       Extract<StreamEvent, { type: 'view-directory' }>['directory'] | undefined;
     for (const row of rows) {
       check();
-      if (row.withdrawal) continue;
+      if (row.withdrawal || row.kind === previewContentChange) continue;
       for (const event of scope.project(row, views)) {
         check();
         if (
@@ -320,7 +352,7 @@ export function renderBatch(
     }
     if (
       !directory &&
-      prefix.length &&
+      prefix.length > (contentPrefix ? 1 : 0) &&
       [...views].some((view) => providers.hasDirectory(view))
     )
       directory = providers.directory(db, check);

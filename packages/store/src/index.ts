@@ -58,3 +58,7 @@ export {
   type SecretLocation,
   type SecretGarbage,
 } from './secret-metadata.js';
+export {
+  previewContentChange,
+  trackPreviewContentChanges,
+} from './preview-content-changes.js';

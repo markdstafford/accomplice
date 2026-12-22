@@ -4,6 +4,7 @@ import {
   eq,
   exists,
   gt,
+  inArray,
   isNull,
   placeholder,
   sql,
@@ -445,14 +446,24 @@ export function captureConversationPermission(
   return edges;
 }
 
-/** Current channel identity and permission, never an opaque place alias. */
+/** Current channel identity and permission, never a place alias. */
 export function currentConversationPlace(
   db: ReadDatabase,
   binding: ConversationBinding,
   identifier: string,
   key: 'native' | 'opaque' = 'native',
 ) {
-  const row = db
+  return currentConversationPlaces(db, binding, [identifier], key)[0];
+}
+
+export function currentConversationPlaces(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  identifiers: readonly string[],
+  key: 'native' | 'opaque' = 'opaque',
+) {
+  if (!identifiers.length) return [];
+  return db
     .select({
       id: sourcePlaces.id,
       kind: sourcePlaces.type,
@@ -472,16 +483,18 @@ export function currentConversationPlace(
     .where(
       and(
         eq(sourcePlaces.sourceId, binding.sourceId),
-        eq(
+        inArray(
           key === 'native' ? sourcePlaces.identifier : sourcePlaces.id,
-          identifier,
+          identifiers,
         ),
         eq(sourcePlaces.removed, false),
         knownPlaceTypeWhere(),
       ),
     )
-    .get();
-  return row && row.kind !== 'unknown' ? { ...row, kind: row.kind } : undefined;
+    .all()
+    .flatMap((row) =>
+      row.kind === 'unknown' ? [] : [{ ...row, kind: row.kind }],
+    );
 }
 
 /** Stable accepted order, independent of wall-clock time and of model admission. */

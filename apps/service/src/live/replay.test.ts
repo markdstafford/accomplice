@@ -1,3 +1,13 @@
+import {
+  previewContentChange,
+  trackPreviewContentChanges,
+} from '@accomplice/store';
+import { previewItemCoverage } from '../attention-live.js';
+import {
+  addMessage,
+  itemId,
+  referenceFixture,
+} from '../reference-resolution.test-support.js';
 import { routes, type StreamEvent } from '@accomplice/contract';
 import {
   ApplicationDatabase,
@@ -336,4 +346,104 @@ test('a later hide suppresses earlier item content rather than exposing a privat
     { type: 'count', count: 1 },
     { type: 'caught-up', position: after + 4 },
   ]);
+});
+
+test('preview notices coalesce reference changes and suppress only item-covered body edits', () => {
+  referenceFixture(db);
+  db.transaction((tx) => addMessage(tx, 0, 'original'));
+  trackPreviewContentChanges(db, viewIds, previewItemCoverage);
+  db.changeLog.registerKind('fixture.item-changed', {});
+  const after = db.changeLog.head();
+  const recordItem = (tx: DatabaseTransaction) =>
+    tx.recordChange({
+      kind: 'fixture.item-changed',
+      subjectKind: 'conversation',
+      subjectId: itemId,
+      data: {},
+    });
+  const notices = () =>
+    db.changeLog
+      .readAfter(after, 100)
+      .filter((row) => row.kind === previewContentChange);
+  db.transaction((tx) => {
+    tx.db.run(sql`UPDATE source_message_bodies SET markdown = 'covered'`);
+    recordItem(tx);
+  });
+  expect(notices()).toHaveLength(0);
+
+  db.transaction((tx) => {
+    tx.db.run(sql`UPDATE source_messages SET text = 'not an item event'`);
+    tx.db.run(sql`UPDATE source_message_bodies SET markdown = 'uncovered'`);
+  });
+  expect(notices()).toHaveLength(1);
+
+  db.transaction((tx) => {
+    tx.db.run(sql`UPDATE source_message_bodies SET markdown = 'covered again'`);
+    tx.db.run(sql`UPDATE source_emoji SET shortcode = 'launch'`);
+    tx.db.run(
+      sql`UPDATE source_accounts SET name = 'Enriched' WHERE id = 'account-alex'`,
+    );
+    tx.db.run(
+      sql`UPDATE source_place_access SET visible = 0 WHERE place = 'CREFERENCE'`,
+    );
+    recordItem(tx);
+  });
+  expect(notices()).toHaveLength(2);
+
+  expect(() =>
+    db.transaction((tx) => {
+      tx.db.run(sql`UPDATE source_emoji SET shortcode = 'rolledback'`);
+      throw new Error('rollback');
+    }),
+  ).toThrow('rollback');
+  db.transaction((tx) => {
+    tx.db.run(
+      sql`UPDATE source_message_bodies SET markdown = markdown, evidence = '{"new":"evidence"}'`,
+    );
+    tx.db.run(sql`UPDATE source_accounts SET name = name`);
+    tx.db.run(sql`UPDATE source_emoji SET shortcode = shortcode`);
+    tx.db.run(sql`UPDATE source_places SET archived = 1`);
+    tx.db
+      .run(sql`INSERT INTO material_state (material_ref, current_version, accessible, content_version)
+      VALUES ('property:source-account:account-alex:unrelated', 1, 1, 1)`);
+  });
+  expect(notices()).toHaveLength(2);
+  const last = notices()[1]!.position;
+  const before = notices()[0]!.position;
+  const batch = read(before, { views: new Set(['local-all']), initial: false });
+  expect(
+    batch.events.filter(({ type }) => type === 'preview-content-invalidated'),
+  ).toEqual([{ type: 'preview-content-invalidated', position: last }]);
+  expect(batch.events.at(-1)).toMatchObject({
+    type: 'caught-up',
+    position: db.changeLog.head(),
+  });
+  expect(
+    read(before, { views: scratch, initial: false }).events.map(
+      ({ type }) => type,
+    ),
+  ).toEqual(['caught-up']);
+
+  db.readCommitted((scope) => {
+    const { databaseId } = scope.get<{ databaseId: string }>(
+      sql`SELECT database_id AS databaseId FROM meta`,
+    )!;
+    const stalled = new LiveProviders([
+      { ...attentionLive, ready: () => false },
+    ]);
+    const early = renderBatch(
+      scope,
+      stalled,
+      new Set(['local-all']),
+      { databaseId, position: before },
+      false,
+      100,
+      () => {},
+    );
+    expect(early).toMatchObject({ head: before, frames: 1 });
+    expect(JSON.parse(early.data.slice(6))).toEqual({
+      type: 'preview-content-invalidated',
+      position: last,
+    });
+  });
 });

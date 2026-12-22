@@ -56,3 +56,5 @@ export type { ComputerRegistration, ComputeReadContext } from './computers.js';
 export type { ReferenceNameProvider } from './search.js';
 export { propertyTuningDefaults } from './tuning.js';
 export type { PropertyTuning } from './tuning.js';
+
+export { readPersonalUserText } from './user-text.js';

@@ -141,16 +141,22 @@ process.once('message', async (input) => {
   // Send each warning's code to the parent, which prints them if the test
   // fails, so a refused read names its cause (for example a view read refused
   // as an unsafe projection rather than a missed deadline).
-  const diagnostic = (entry) => {
+  const diagnostic = (entry, detail) => {
     if (typeof entry?.code === 'string')
-      process.send({ kind: 'diagnostic', code: entry.code });
+      process.send({ kind: 'diagnostic', code: entry.code, detail });
   };
   const live = new LiveTransport(
     reader,
     permit,
     new LiveProviders([attentionLive]),
     settings.replayLimit,
-    { debug() {}, warn: diagnostic },
+    {
+      debug() {},
+      // The transport's own fields say which views were behind and why.
+      warn({ code, ...detail }) {
+        diagnostic({ code }, detail);
+      },
+    },
   );
   const app = buildApp({
     settings,

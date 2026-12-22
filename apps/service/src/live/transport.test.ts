@@ -461,6 +461,12 @@ function boundedTransport(
   return transport;
 }
 
+const lag = {
+  behind: [{ view: 'local-all', ready: true, input: 3, applied: 2 }],
+  dirtyItems: 1,
+  head: 7,
+  recent: [{ kind: 'views.fenced', count: 1 }],
+};
 function handoffTransport(fixture: RestReadFixture, startsReady = false) {
   vi.useRealTimers();
   log.warn.mockClear();
@@ -483,6 +489,7 @@ function handoffTransport(fixture: RestReadFixture, startsReady = false) {
         views: ['local-catch-up'],
         ready: () => ready,
         restHandoff: () => handoff,
+        lag: () => lag,
         prepareRest(_db, body) {
           return {
             expired: () => false,
@@ -610,11 +617,37 @@ test.each([undefined, 'p-11'])(
     await refused;
     expect(socket.headersSent).toBe(false);
     expect(log.warn).toHaveBeenCalledWith(
-      { code: 'directory_unsafe_projection' },
+      {
+        code: 'directory_unsafe_projection',
+        reason: 'handoff_replaced',
+        importing: false,
+        waitedForHandoff: true,
+        firstHead: expect.any(Number),
+        ...lag,
+      },
       expect.any(String),
     );
   },
 );
+
+test('a refused read with nothing to wait for logs which views were behind', async () => {
+  const f = handoffTransport({ trace() {} });
+  f.invalidate();
+  await expect(
+    transport.listViews(new SocketResponse().reply()),
+  ).rejects.toBeInstanceOf(PublicationUnavailable);
+  expect(log.warn).toHaveBeenCalledExactlyOnceWith(
+    {
+      code: 'directory_unsafe_projection',
+      reason: 'views_unsettled',
+      importing: false,
+      waitedForHandoff: false,
+      firstHead: expect.any(Number),
+      ...lag,
+    },
+    expect.any(String),
+  );
+});
 
 test('waiters share the preparation capacity, release it on disconnect, and cancel on shutdown', async () => {
   const full = Promise.withResolvers<void>();

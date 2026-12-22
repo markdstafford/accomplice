@@ -313,6 +313,22 @@ const field = (page: Page, name: string) =>
 const button = (page: Page, name: string) =>
   page.getByRole('button', { name, exact: true });
 
+// setViewportSize resolves before the page dispatches its resize event, and an
+// open Select closes on resize. Wait for the event before opening one, or a late
+// event closes the menu and the next Escape leaves Settings instead.
+async function resizeViewport(page: Page, width: number, height: number) {
+  const resized = await page.evaluateHandle((width) => {
+    const state = { handled: false };
+    window.addEventListener('resize', function handle() {
+      if (window.innerWidth !== width) return;
+      window.removeEventListener('resize', handle);
+      state.handled = true;
+    });
+    return state;
+  }, width);
+  await page.setViewportSize({ width, height });
+  await page.waitForFunction((state) => state.handled, resized);
+}
 async function choose(page: Page, name: string, option: string) {
   await field(page, name).click();
   await page
@@ -387,7 +403,7 @@ test.each(
       if (width === 360 && scheme === 'light' && density === 'compact') {
         const chat = button(page, 'Chat');
         for (const size of [439, 440, 441, width]) {
-          await page.setViewportSize({ width: size, height: 800 });
+          await resizeViewport(page, size, 800);
           await chat.waitFor({ state: size > 440 ? 'visible' : 'hidden' });
         }
       }
@@ -1533,9 +1549,9 @@ test.each(
       await assertAppearancePositions();
       if (width === 390) {
         await narrowAppearance(page);
-        await page.setViewportSize({ width: 360, height: 800 });
+        await resizeViewport(page, 360, 800);
         await narrowAppearance(page);
-        await page.setViewportSize({ width, height: 800 });
+        await resizeViewport(page, width, 800);
       }
 
       if (scheme === 'light' && density === 'compact' && width === 1280)

@@ -11,6 +11,7 @@ import {
 import {
   capabilities,
   readViewHandoff,
+  readViewLag,
   savedDefinition,
   savedViews,
   topologyChange,
@@ -81,6 +82,7 @@ export const attentionLive: LiveProvider = {
   directory: viewDirectory,
   prepareRest: prepareConversationRead,
   restHandoff: (db) => readViewHandoff(db, currentConversationPublication),
+  lag: readViewLag,
   read(db, check) {
     const ports = conversationViewReads(db);
     let placementChecked = false;

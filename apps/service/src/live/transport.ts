@@ -73,6 +73,12 @@ const maxPreparing = 16;
 const handoffWaitMs = 750;
 const handoffRequestMs = 2000;
 class ViewReadInvalidated extends Error {}
+/** Views were not settled. The detail is logged and holds no content. */
+class ReadinessRefused extends UnsafeProjection {
+  constructor(readonly detail: object) {
+    super();
+  }
+}
 class HandoffTimeout extends Error {}
 class HandoffPending extends Error {
   constructor(readonly handoff: ViewHandoff) {
@@ -361,10 +367,19 @@ export class LiveTransport {
         throw error;
       }
     };
-    const refuseReadiness = () => {
+    const refuseReadiness = (
+      db: ReadDatabase,
+      reason: 'views_unsettled' | 'handoff_replaced' | 'handoff_unready',
+    ) => {
       if (previewId === undefined && viewId === 'local-all')
         throw new ViewCatchingUp();
-      throw new UnsafeProjection();
+      throw new ReadinessRefused({
+        reason,
+        importing: !!currentConversationHistoryImport(db),
+        waitedForHandoff: handoffStarted !== undefined,
+        firstHead,
+        ...this.providers.restLag(db, viewId),
+      });
     };
     const ready = (
       db: ReadDatabase,
@@ -387,7 +402,7 @@ export class LiveTransport {
             throw new HandoffPending(handoff);
           }
         }
-        if (!changed) refuseReadiness();
+        if (!changed) refuseReadiness(db, 'views_unsettled');
       }
       if (changed) throw new ViewReadInvalidated();
     };
@@ -436,8 +451,9 @@ export class LiveTransport {
                 current.publication !== handoff.publication ||
                 currentConversationHistoryImport(db)
               )
-                return refuseReadiness();
-              if (current.state === 'settled') return refuseReadiness();
+                return refuseReadiness(db, 'handoff_replaced');
+              if (current.state === 'settled')
+                return refuseReadiness(db, 'handoff_unready');
               return ready;
             });
             if (finish() >= maxWorkMs) throw new WorkBudgetExceeded();
@@ -638,6 +654,7 @@ export class LiveTransport {
                     error instanceof UnprovedBrowseProjection
                   ? route + '_unsafe_projection'
                   : 'view_read_invalidated',
+            ...(error instanceof ReadinessRefused && error.detail),
           },
           'view read not admitted',
         );

@@ -1104,6 +1104,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   obligations against current owner inputs, and schedules one keyed calendar boundary for
   date-grouped views. `grouping.test.ts` and `projection.test.ts` exercise grouping,
   decision/arrival reconciliation, and daylight-saving, zone and restart behavior.
+  `readViewLag` reports which views are behind and the recent change kinds, for the transport's
+  refusal log only ([fields](browse-routing.md)).
 - `apps/service/src/live/transport.ts` keeps replay synchronous and runs built-in
   REST reads in short fenced turns. It takes ownership of a waiting Fastify
   stream before the handler returns and defers headers until the first batch.

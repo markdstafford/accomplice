@@ -1,8 +1,10 @@
-import { and, eq, asc, gt, sql } from 'drizzle-orm';
+import { and, count, eq, asc, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { blocked, type Jobs } from '@accomplice/jobs';
 import {
   readLogEntry,
+  readLogHead,
+  readLogRange,
   readViewReadFence,
   type ApplicationDatabase,
   type DatabaseTransaction,
@@ -224,6 +226,46 @@ export const viewsBuilt = (db: ReadDatabase, ownerId: string) =>
     .where(and(eq(views.ownerId, ownerId), eq(projectionState.ready, true)))
     .limit(builtinKeys.length + 1)
     .all().length === builtinKeys.length;
+const recentChanges = 32;
+/**
+ * Why views are not settled, for diagnostics only. Built-in view ids, counts
+ * and registered change kinds; never item ids or content. Views can also fall
+ * behind without a log row (a time zone change), so `recent` is evidence, not
+ * proof, of what put them there.
+ */
+export function readViewLag(db: ReadDatabase) {
+  const { head } = readLogHead(db);
+  const recent: { kind: string; count: number }[] = [];
+  for (const { kind } of readLogRange(
+    db,
+    Math.max(0, head - recentChanges),
+    head,
+  ).reverse()) {
+    const run = recent.at(-1);
+    if (run?.kind === kind) run.count++;
+    else recent.push({ kind, count: 1 });
+  }
+  return {
+    behind: db
+      .select({
+        view: projectionState.viewId,
+        ready: projectionState.ready,
+        input: projectionState.input,
+        applied: projectionState.applied,
+      })
+      .from(projectionState)
+      .innerJoin(views, eq(views.id, projectionState.viewId))
+      .where(eq(views.ownerId, viewOwner))
+      .orderBy(projectionState.viewId)
+      .all()
+      .filter(({ ready, input, applied }) => !ready || input !== applied),
+    dirtyItems: db.select({ count: count() }).from(dirtyViewRefs).get()!.count,
+    head,
+    /** Newest first, with consecutive rows of one kind counted together. */
+    recent,
+  };
+}
+export type ViewLag = ReturnType<typeof readViewLag>;
 export function savedDefinition(row: typeof views.$inferSelect) {
   return viewDefinition.parse({
     ...(row.json as object),

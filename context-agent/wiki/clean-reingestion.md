@@ -167,7 +167,7 @@ launch agent, and the Mac's security software can quarantine an agent session th
 One script does the switching: `tools/reingestion/switch.sh`. It remembers both profiles, so
 you can close Terminal, restart the Mac or come back days later. It checks before each change,
 and prints `STOPPED:` with the reason if something is wrong. Fix the reason and run the same
-command again; that is always safe. Its tests use stand-ins for the Mac's launch agent, so the
+command again; that is always safe. If it says the service is still running, run `stop` first. Its tests use stand-ins for the Mac's launch agent, so the
 first real switch is the first time it meets the real one.
 
 You need `fnm`, Rust and the Tauri command for the Mac app, and 20 GB free. Step 3
@@ -214,7 +214,8 @@ checks all but `fnm`.
 
    This can take two minutes. If it says the service is still running, check that the app is
    closed and run it again. Don't disconnect Slack in the old profile, and don't revoke its
-   tokens.
+   tokens. If the Mac restarts, the profile you last started comes back by itself, so run
+   `stop` again.
 
 5. **Start the new profile.** It also copies the local search model from the old profile,
    which saves a 1.2 GB download.
@@ -235,7 +236,8 @@ checks all but `fnm`.
    ```
 
 7. **Open the app.** This keeps its Terminal window busy, so use another window for later
-   steps. The first time, it takes several minutes to build.
+   steps. The first time, it takes several minutes to build. macOS will probably ask for your
+   login password so the new app can read Accomplice's Keychain item. Choose **Always Allow**.
 
    ```sh
    tools/reingestion/switch.sh app
@@ -302,8 +304,9 @@ In the app, open **All conversations** and check that:
 
 ## Go back
 
-This loses nothing in the old profile. It catches up with Slack when it starts. Quit the app
-first, then:
+Everything the old profile had is still there, and it catches up with Slack when it starts.
+Messages deleted in Slack while it was off stay visible in it. Edits to older messages can take
+a day or more to arrive. Quit the app first, then:
 
 ```sh
 cd "$HOME/accomplice-clean" &&

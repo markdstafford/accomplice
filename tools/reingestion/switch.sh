@@ -25,6 +25,7 @@ WAY="$HOME/accomplice-way-back"
 ENTRY=/apps/service/dist/development.js
 
 die() { trap - EXIT; echo "STOPPED: $*" >&2; exit 1; }
+trap 'trap - EXIT; echo "Interrupted. Run the same command again, or see where things are with: $0 status" >&2; exit 130' INT
 trap '[[ $? == 0 ]] || echo "STOPPED: a command failed; see above. It is safe to run this again." >&2' EXIT
 setting() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null; }
 data_of() { setting "$1" EnvironmentVariables:ACCOMPLICE_DATA_DIR; }
@@ -60,12 +61,18 @@ wait_ready() {
   local now
   for _ in $(seq 120); do
     now="$(pid)"
-    if [[ -n "$now" ]] && grep "\"pid\":$now," "$1/service.log" 2>/dev/null | grep -q '"service ready"'; then
+    if [[ -n "$now" ]] && grep -q "\"pid\":$now,.*\"service ready\"" "$1/service.log" 2>/dev/null; then
       return 0
     fi
     sleep 1
   done
   return 1
+}
+# The commit alone can be right while the built files are not.
+fingerprint() {
+  git -C "$1" rev-parse HEAD
+  (cd "$1" && find apps/service packages -name node_modules -prune -o -path '*/dist/*' -name '*.js' -type f -print0 |
+    sort -z | xargs -0 shasum | shasum | cut -d' ' -f1)
 }
 new_folder() {
   local folder
@@ -88,11 +95,11 @@ prepare() {
   free="$(df -g "$HOME" | awk 'NR==2 {print $4}')"
   (( free >= 20 )) || die "Only $free GB free. Have at least 20."
   local draft commit
-  commit="$(git -C "${entry%"$ENTRY"}" rev-parse HEAD)"
+  commit="$(fingerprint "${entry%"$ENTRY"}")"
   # Appears all at once, so an interruption leaves nothing half saved.
   draft="$(mktemp -d "$WAY.XXXXXX")"
   cp -p "$PLIST" "$draft/$LABEL.plist"
-  echo "$commit" >"$draft/old-commit"
+  echo "$commit" >"$draft/old-build"
   echo "Old profile:  $old"
   echo "Old build:    ${entry%"$ENTRY"} at ${commit:0:7}"
   new_folder "$draft"
@@ -155,6 +162,8 @@ start() {
 depth() {
   load
   need_new
+  [[ "${1:-}" =~ ^[0-9]+$ ]] && (( 10#$1 >= 30 )) || die "Give a number of days, at least 30: $0 depth 60"
+  [[ -n "$(pid)" ]] || die "The service is not running. Run '$0 start' first."
   use_node "$REPO"
   ACCOMPLICE_PORT="$PORT" node tools/reingestion/set-depth.mjs "$NEW" "${1:-}"
 }
@@ -169,7 +178,7 @@ report() {
 
 app() {
   load
-  [[ -n "$(pid)" ]] || die "The service is not running."
+  [[ -n "$(pid)" ]] || die "The service is not running. Run '$0 start' for the new profile, or '$0 go-back' for the old one."
   local entry
   entry="$(setting "$PLIST" ProgramArguments:1)"
   use_node "${entry%"$ENTRY"}"
@@ -179,7 +188,10 @@ app() {
 start_over() {
   load
   need_stopped
-  [[ -e "$NEW" ]] || die "The new profile has not been started yet, so there is nothing to start over."
+  if [[ ! -e "$NEW" ]]; then
+    echo "A new folder is already chosen: $NEW"
+    return
+  fi
   echo "Kept:         $NEW"
   new_folder "$WAY"
   echo "Now run '$0 start'."
@@ -189,10 +201,10 @@ go_back() {
   load
   need_stopped
   local tries=0 commit
-  commit="$(cat "$WAY/old-commit")"
+  commit="$(cat "$WAY/old-build")"
   # A newer build would upgrade the old database for good.
-  [[ -f "$OLD_BUILD$ENTRY" && "$(git -C "$OLD_BUILD" rev-parse HEAD)" == "$commit" ]] ||
-    die "The old build at $OLD_BUILD has changed. Put it back to commit $commit and build it, then run this again. Nothing was changed."
+  [[ -f "$OLD_BUILD$ENTRY" && "$(fingerprint "$OLD_BUILD")" == "$commit" ]] ||
+    die "The old build at $OLD_BUILD has changed. Put it back to commit ${commit%%$'\n'*} and build it, then run this again. Nothing was changed."
   launchctl bootout "$AGENT" 2>/dev/null || true
   cp -p "$WAY/$LABEL.plist" "$PLIST"
   # The old job can take a moment to go away.

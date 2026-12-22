@@ -54,6 +54,7 @@ function setUp(t) {
   );
   const entry = put('old-build/apps/service/dist/development.js');
   put(`home/Library/LaunchAgents/${label}.plist`, plist(old, entry));
+  mkdirSync(join(root, 'old-build/packages'));
   put('new-build/apps/service/dist/development.js');
   put('new-build/.node-version', process.versions.node);
   put('old-build/.node-version', process.versions.node);
@@ -78,7 +79,8 @@ esac`,
   stub(
     'serve',
     `N=$(( $(cat "$S/n") + 1 )); echo $N >"$S/n"; echo $N >"$S/pid"
-[[ -f "$S/silent" ]] || echo '{"level":30,"pid":'$N',"msg":"service ready"}' >>"$1/service.log"`,
+[[ -f "$S/silent" ]] || echo '{"level":30,"pid":'$N',"msg":"service ready"}' >>"$1/service.log"
+for ((i = 0; i < 1500; i++)); do echo '{"level":20,"pid":'$N',"msg":"a busy start writes far more than a pipe can hold, all after the ready line"}'; done >>"$1/service.log"`,
   );
   stub('lsof', 'cat "$S/port" 2>/dev/null; true');
   stub('git', 'cat "$S/commit"');
@@ -151,6 +153,7 @@ test(
     refuse(/already saved/, 'prepare');
     assert.equal(read(`home/accomplice-way-back/${label}.plist`), before);
     assert.equal(read('home/accomplice-way-back/new-profile'), chosen);
+    refuse(/at least 30/, 'depth', '7');
     pass('depth', '90');
     assert.match(
       read('state/calls'),
@@ -188,7 +191,8 @@ test(
     pass('prepare');
     const first = read('home/accomplice-way-back/new-profile');
     pass('stop');
-    refuse(/nothing to start over/, 'start-over');
+    assert.match(pass('start-over'), /already chosen/);
+    assert.equal(read('home/accomplice-way-back/new-profile'), first);
     pass('start');
     pass('stop');
     // Folder names are to the second.
@@ -266,5 +270,9 @@ test('never opens the old profile with a changed build', { skip }, (t) => {
   refuse(/changed\. Put it back to commit abc1234/, 'go-back');
   assert.equal(readFileSync(agent, 'utf8'), before);
   put('state/commit', 'abc1234');
+  // The right commit with other built files is refused too.
+  put('old-build/apps/service/dist/development.js', 'newer');
+  refuse(/changed\. Put it back/, 'go-back');
+  put('old-build/apps/service/dist/development.js');
   pass('go-back');
 });

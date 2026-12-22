@@ -1224,7 +1224,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - `apps/service/src/sources/browse-scale-{seed,process,probe}.test-support.mjs`
   builds offline templates and separate full replay oracles, then launches
   fresh authenticated HTTP probes. The two integration files keep the cold
-  join-heavy/recovery and large-closure cases separate. `tools/verify/parity.test.mjs`
+  join-heavy/recovery and large-closure cases separate. The large template
+  writes normalized pairs; its exact preview probes keep the full message
+  oracle and allow the deadline placeholder only in the oldest unfinished
+  slots after the real optional-work cutoff. `tools/verify/parity.test.mjs`
   checks their shard ownership. `browse-preparation.test.ts` models the shipped
   supervisor exit/load policy; native `installed.rs` tests the refusal path
   without starting a launch agent.

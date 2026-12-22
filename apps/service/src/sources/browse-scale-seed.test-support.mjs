@@ -187,6 +187,18 @@ export async function makeTemplate(path, mode, setupDeadline) {
               link: null,
               sourceVersion,
               markup: { text, links: [], mentions: [], references: [] },
+              // Only the large case opens message previews. Supply a pair
+              // through the normal writer for its synthetic plain text.
+              ...(large && {
+                body: {
+                  original: { text },
+                  normalize: (original) => ({
+                    markdown: original.text,
+                    translation: { occurrences: [] },
+                    context: {},
+                  }),
+                },
+              }),
             },
             now,
             viewer,

@@ -40,14 +40,40 @@ export function probeApp(path, port) {
   const reader = openCommittedReader(path);
   const diagnostics = [];
   const reconstructions = [];
+  const previewBudgets = [];
   const permit = new PublicationPermit();
   const providers = new LiveProviders([
     {
       ...attentionLive,
-      prepareRest: (...args) =>
-        prepareConversationRead(...args, (sample) =>
-          reconstructions.push(sample),
-        ),
+      prepareRest: (
+        db,
+        body,
+        viewId,
+        marker,
+        catchingUp,
+        previewId,
+        expired,
+      ) => {
+        const budget = {};
+        if (previewId !== undefined) previewBudgets.push(budget);
+        return prepareConversationRead(
+          db,
+          body,
+          viewId,
+          marker,
+          catchingUp,
+          previewId,
+          () => {
+            const exhausted = expired();
+            // For these restored cohorts the first optional check gates
+            // the fallback title. Observe the real clock without changing it.
+            budget.expiredAtTitle ??= exhausted;
+            budget.expired = exhausted;
+            return exhausted;
+          },
+          (sample) => reconstructions.push(sample),
+        );
+      },
     },
   ]);
   const transport = new LiveTransport(reader, permit, providers, 1000, {
@@ -77,7 +103,15 @@ export function probeApp(path, port) {
     },
     logger: { level: 'silent' },
   });
-  return { app, reader, diagnostics, reconstructions, permit, transport };
+  return {
+    app,
+    reader,
+    diagnostics,
+    reconstructions,
+    previewBudgets,
+    permit,
+    transport,
+  };
 }
 
 async function loopbackPort() {
@@ -110,8 +144,15 @@ async function run(path, expected, kind) {
   const boot = performance.now();
   console.log(JSON.stringify({ phase: 'boot-start', kind }));
   const port = await loopbackPort();
-  const { app, reader, diagnostics, reconstructions, permit, transport } =
-    probeApp(path, port);
+  const {
+    app,
+    reader,
+    diagnostics,
+    reconstructions,
+    previewBudgets,
+    permit,
+    transport,
+  } = probeApp(path, port);
   let retries = 0;
   // A refusal between finishing and caching a reconstruction repeats it.
   const assertReconstructions = (count) =>
@@ -284,8 +325,35 @@ async function run(path, expected, kind) {
         await readHttp('/v1/items/' + ref + '/preview?view=' + all),
       );
       assert.equal(data.itemRef.id, ref);
-      assert.deepEqual(data.messages, members);
-      assert.equal(data.title, members[0].text);
+      // Cold history proof can use the optional-work window before any
+      // body is read. Only a witnessed cutoff permits the exact placeholder
+      // in the oldest unfinished slots; a missing pair is never accepted.
+      const budget = previewBudgets.at(-1);
+      assert.equal(typeof budget?.expired, 'boolean');
+      const { placeholders } = diagnostics.findLast(
+        ({ code }) =>
+          code === 'preview_admitted' || code === 'preview_submission_overrun',
+      );
+      assert.ok(Number.isInteger(placeholders));
+      assert.ok(placeholders >= 0 && placeholders <= members.length);
+      if (budget.expiredAtTitle) assert.equal(placeholders, members.length);
+      if (!budget.expired) assert.equal(placeholders, 0);
+      assert.deepEqual(
+        data.messages,
+        members.map((entry, index) =>
+          index < placeholders
+            ? {
+                ...entry,
+                text: 'Message not shown in this preview.',
+                resolvedMarkdown: null,
+              }
+            : { ...entry, resolvedMarkdown: entry.text },
+        ),
+      );
+      assert.equal(
+        data.title,
+        budget.expiredAtTitle ? 'Conversation' : members[0].text,
+      );
       const place = kind === 'preview-a' ? 'CA' : 'CB';
       assert.equal(data.place, 'Synthetic ' + place);
       assert.deepEqual(data.pins, [{ property: 'state', state: 'pending' }]);

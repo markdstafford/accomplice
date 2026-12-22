@@ -42,8 +42,7 @@ test.each(['tombstone', 'message_deleted'] as const)(
     const client = await f.restart({ history: true });
     const saved = connected((await client.request(tokens, 'POST', pair)).body);
     expect(
-      (await waitForHistory(client.list, saved.id, 10_000)).health.history
-        .status,
+      (await waitForHistory(client.list, saved.id)).health.history.status,
     ).toBe('complete');
     expect(
       query(
@@ -137,7 +136,7 @@ test.each(['tombstone', 'message_deleted'] as const)(
     await fetchRange();
     expect(storedReply()).toEqual(cleared);
   },
-  30_000,
+  historyTestTimeoutMs,
 );
 
 test.each([

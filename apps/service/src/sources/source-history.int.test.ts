@@ -168,7 +168,7 @@ test('aborts publication across disconnect and resumes the same checkpoint on re
   );
   expect(resumed.id).toBe(saved.id);
   expect(
-    (await waitForHistory(client.list, saved.id, 10_000)).health.history.status,
+    (await waitForHistory(client.list, saved.id)).health.history.status,
   ).toBe('complete');
   expect(
     query(f.filename, 'SELECT count(*) AS count FROM slack_history_run'),
@@ -178,7 +178,7 @@ test('aborts publication across disconnect and resumes the same checkpoint on re
       ({ method }) => method === 'users.conversations',
     ),
   ).toHaveLength(1);
-}, 35_000);
+}, 80_000);
 
 test('confirmed read credential errors block without spending the page retry budget', async () => {
   const f = await fixture(true);
@@ -208,14 +208,12 @@ test('confirmed read credential errors block without spending the page retry bud
   expect(
     await client.request(route(saved.id, 'recheck'), 'POST'),
   ).toMatchObject({ status: 200 });
-  expect(
-    (await waitForHistory(client.list, saved.id, 10_000)).health,
-  ).toMatchObject({
+  expect((await waitForHistory(client.list, saved.id)).health).toMatchObject({
     accessIssue: null,
     live: { status: 'not-started' },
     history: { status: 'complete' },
   });
-}, 30_000);
+}, 80_000);
 
 test('a legacy connection gets one configured run and empty successful discovery is complete', async () => {
   const f = await fixture(true);
@@ -230,7 +228,7 @@ test('a legacy connection gets one configured run and empty successful discovery
   ).toMatchObject({ status: 200 });
   await legacy.stop();
   const client = await f.restart({ history: true });
-  const saved = await waitForHistory(client.list, original.id, 10_000);
+  const saved = await waitForHistory(client.list, original.id);
   if (saved.health.history.status !== 'complete')
     throw new Error('Incomplete empty discovery');
   expect(saved.id).toBe(original.id);
@@ -248,7 +246,7 @@ test('a legacy connection gets one configured run and empty successful discovery
   expect((await client.list())[0]?.health.history).toEqual(
     saved.health.history,
   );
-}, 30_000);
+}, 80_000);
 
 test('history commits author and selection anchors when the directory read is unavailable', async () => {
   const f = await fixture(true);

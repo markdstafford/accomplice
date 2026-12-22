@@ -8,7 +8,6 @@ import {
 import {
   createTrustedReference,
   inspectInternal,
-  isEmojiAlt,
   isInternalDestination,
   referenceNode,
   type ReferenceTarget,
@@ -34,6 +33,7 @@ const text = (value: string): Nodes => ({ type: 'text', value });
 /**
  * Encode one excerpt, never a concatenation. The owner must supply exact
  * occurrence and access evidence before allocating an alias for a target.
+ * Custom emoji always become shortcode text and are never offered.
  */
 export function encodeGeneratedExcerpt(
   excerpt: string,
@@ -70,6 +70,7 @@ export function encodeGeneratedExcerpt(
         );
         if (
           candidate.ok &&
+          candidate.target.kind !== 'emoji' &&
           (node.position?.end.offset ?? Infinity) <= referenceEnd
         ) {
           const destination = offer(candidate.target);
@@ -78,17 +79,12 @@ export function encodeGeneratedExcerpt(
             if (ref.ok)
               return [
                 {
-                  ...referenceNode(
-                    ref.token,
-                    node.type === 'image'
-                      ? { alt: node.alt ?? '' }
-                      : {
-                          label:
-                            candidate.target.kind === 'account'
-                              ? 'account'
-                              : internalLinkFallback(node.url),
-                        },
-                  ),
+                  ...referenceNode(ref.token, {
+                    label:
+                      candidate.target.kind === 'account'
+                        ? 'account'
+                        : internalLinkFallback(node.url),
+                  }),
                   url: destination,
                 },
               ];
@@ -197,23 +193,18 @@ export function admitGeneratedMarkdown(
         invalid = true;
         continue;
       }
-      const canonical =
-        target?.kind === 'emoji'
-          ? node.type === 'image' && isEmojiAlt(node.alt)
-            ? referenceNode(token.token, { alt: node.alt })
-            : undefined
-          : referenceNode(token.token);
-      if (!canonical || canonical.type !== node.type) {
+      // The shortcode cannot be checked against the record from here, so
+      // generated text never cites emoji, even if a caller offers one.
+      if (target?.kind === 'emoji' || node.type !== 'link') {
         invalid = true;
         continue;
       }
+      const canonical = referenceNode(token.token);
       replacements.set(
         node,
-        canonical.type === 'image'
-          ? canonical
-          : referenceNode(token.token, {
-              label: internalLinkFallback(canonical.url),
-            }),
+        referenceNode(token.token, {
+          label: internalLinkFallback(canonical.url),
+        }),
       );
     }
   });

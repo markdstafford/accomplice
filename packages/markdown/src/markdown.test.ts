@@ -794,26 +794,28 @@ test('uses shared reference shapes and falls back when proof is missing', () => 
     },
   );
   expect(encoded).toContain('[account](ac-ref:r1)');
-  expect(encoded).toContain('![:party:](ac-ref:r2)');
-  expect(encoded.match(/ac-ref:/g)).toHaveLength(2);
+  expect(encoded).toContain(' :party: ');
+  expect(encoded.match(/ac-ref:/g)).toHaveLength(1);
+  expect([...offered.values()]).toEqual([account]);
   expect(encoded).not.toMatch(
     /accomplice:|Private Name|Other Name|Secret|Malformed|Fake/,
   );
   expect(
-    admitGeneratedMarkdown(
-      '[Model Label](ac-ref:r1) ![:party:](ac-ref:r2)',
-      'body',
-      offered,
-    ),
-  ).toBe(
-    '[@someone](accomplice://accounts/opaque-id) ![:party:](accomplice://emoji/E1)',
-  );
-  expect(
-    admitGeneratedMarkdown('![invalid alt](ac-ref:r2)', 'body', offered),
-  ).toBeUndefined();
-  expect(
-    admitGeneratedMarkdown('[emoji](ac-ref:r2)', 'body', offered),
-  ).toBeUndefined();
+    admitGeneratedMarkdown('[Model Label](ac-ref:r1) :party:', 'body', offered),
+  ).toBe('[@someone](accomplice://accounts/opaque-id) :party:');
+  // Generated text never cites emoji, even if a caller offers one: matching,
+  // mismatched and invalid alt text, a link, and a pasted address all fail.
+  const withEmoji = new Map(offered).set('ac-ref:r2', emoji);
+  for (const output of [
+    '![:party:](ac-ref:r2)',
+    '![:other:](ac-ref:r2)',
+    '![invalid alt](ac-ref:r2)',
+    '[emoji](ac-ref:r2)',
+    '![:party:](accomplice://emoji/E1)',
+    '![account](ac-ref:r1)',
+  ])
+    for (const kind of ['title', 'body'] as const)
+      expect(admitGeneratedMarkdown(output, kind, withEmoji)).toBeUndefined();
   // Clipping the close of an inline code example does not offer a citation,
   // even if this target has independent evidence elsewhere in the body.
   const unexpected = vi.fn(() => 'ac-ref:r1');

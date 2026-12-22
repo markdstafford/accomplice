@@ -163,11 +163,11 @@ by private workspace manifests. This is inferred package metadata, not a configu
   quotes each isolated body, with local definition uses expanded; join the results with an
   unquoted blank line. `plain-text.ts` projects one fallback line with neutral internal labels.
   Slack ingestion uses the draft path. There is no service or client reader for the stored tuple yet.
-  `generated-references.ts` encodes permitted request-local links and images and rejects
+  `generated-references.ts` encodes permitted request-local links and rejects
   invented, misplaced, or pasted destinations before canonical output validation. It is
   reusable by #173; consumers supply occurrence and access proof. No view read is wired yet.
   Emoji targets carry only the record ID; image nodes carry the shortcode alt.
-  Conversation generation offers no emoji aliases. Its excerpts and the plain-text
+  Generated text never cites emoji; the helper refuses them even when offered. Excerpts and the plain-text
   extractor keep valid shortcode alts as text rather than exposing emoji destinations.
 
 ## Workspace wiring

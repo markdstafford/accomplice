@@ -6,7 +6,7 @@ import type {
   ViewDirectory,
 } from '@accomplice/contract';
 import type { ChangeRow, ReadDatabase } from '@accomplice/store';
-import type { ViewHandoff } from '@accomplice/views';
+import type { ViewHandoff, ViewLag } from '@accomplice/views';
 import type { RestBody } from './rest-body.js';
 
 type OrdinaryEvent = Extract<
@@ -81,6 +81,8 @@ export interface LiveProvider {
   directory?(db: ReadDatabase, check: CheckBudget): ViewDirectory;
   prepareRest?: PrepareViewRead;
   restHandoff?(db: ReadDatabase): ViewHandoff | undefined;
+  /** What is behind when not ready. Logged, so ids and counts only. */
+  lag?(db: ReadDatabase): ViewLag;
   views: readonly string[];
   read(
     db: ReadDatabase,
@@ -138,6 +140,13 @@ export class LiveProviders {
         ? this.#kinds.get('conversation')
         : this.#views.get(viewId)
     )?.restHandoff?.(db);
+  }
+  restLag(db: ReadDatabase, viewId?: string) {
+    return (
+      viewId === undefined
+        ? this.#kinds.get('conversation')
+        : this.#views.get(viewId)
+    )?.lag?.(db);
   }
   directory(db: ReadDatabase, check: CheckBudget) {
     return this.#kinds.get('conversation')?.directory?.(db, check);

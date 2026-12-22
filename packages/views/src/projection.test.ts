@@ -15,8 +15,10 @@ import { known, pending } from './membership.js';
 import {
   groupedPlacements,
   readViewHandoff,
+  readViewLag,
   ViewProjectionWriter,
   viewMembers,
+  viewIds,
   viewOwner,
   viewSettled,
   viewsBuilt,
@@ -89,12 +91,21 @@ test('views stay built while applying an item change, but not while rebuilding',
     expect(state()).toEqual([true, true]);
     db.transaction((tx) => writer.changed(tx, first.itemId, false, false));
     expect(state()).toEqual([false, true]);
+    const lag = db.read(readViewLag);
+    expect(lag.behind.map(({ view }) => view)).toEqual([...viewIds].sort());
+    for (const { ready, input, applied } of lag.behind)
+      expect([ready, input - applied]).toEqual([true, 1]);
+    expect(lag.dirtyItems).toBe(1);
     await vi.advanceTimersByTimeAsync(100);
     expect(state()).toEqual([true, true]);
     db.transaction((tx) => writer.sourceChanged(tx));
     expect(state()).toEqual([false, false]);
+    const rebuilding = db.read(readViewLag);
+    expect(rebuilding.behind.every(({ ready }) => !ready)).toBe(true);
+    expect(rebuilding.recent[0]).toEqual({ kind: 'views.fenced', count: 1 });
     await vi.advanceTimersByTimeAsync(100);
     expect(state()).toEqual([true, true]);
+    expect(db.read(readViewLag)).toMatchObject({ behind: [], dirtyItems: 0 });
   } finally {
     await stop(jobs);
     db.close();

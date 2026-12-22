@@ -101,6 +101,22 @@ warning's `code` to the parent over IPC, and a failing test prints them as
 `directory_unsafe_projection` / `snapshot_unsafe_projection` (views not settled
 or routing coverage behind publication, or a member failing proof),
 `*_work_budget_exceeded`, `view_request_timeout`, `view_read_invalidated`.
+An `*_unsafe_projection` raised because views were not settled also carries, from the
+refusing read's own database snapshot (`readViewLag`):
+
+- `reason`: `views_unsettled` (no handoff to wait for), `handoff_replaced` (another
+  publication, an import or a serving write superseded the one it waited for) or
+  `handoff_unready` (that handoff settled, but views fell behind again).
+- `behind`: each unsettled built-in view with `ready`, `input` and `applied`. `ready: false`
+  is a rebuild; `ready: true` with `input` above `applied` is newer input not applied yet.
+- `dirtyItems`: how many conversations wait to be applied. 0 with `ready: true` means only
+  grouping was invalidated.
+- `recent`: the kinds of the last 32 change-log rows, newest first, with runs counted. This is
+  what most likely put the views behind. A time zone change writes no row.
+- `importing`, `waitedForHandoff`, and `firstHead` against `head` (what committed during the read).
+
+Without a `reason`, the read failed a member, placement or routing-coverage proof instead.
+The line never holds item ids or content.
 Every one of them reaches the client as 503 `storage_unavailable` (only a
 `local-all` snapshot gets 409 `view_catching_up`).
 
@@ -116,6 +132,7 @@ settle, and nothing reopens a gap after it, so that window alone does not
 explain the CI failures. Slowing the views job (200 ms, 2 s) does not reproduce
 them, and the failing jobs were not on slow runners. Mark paused the
 investigation and wants a real cause before changing the refusal rule.
+The next failure prints the fields above; read `reason`, `behind` and `recent` first.
 
 Shards are planned from recorded durations since #182
 ([decision](../decisions/integration-shard-durations.md)), so these numbers move

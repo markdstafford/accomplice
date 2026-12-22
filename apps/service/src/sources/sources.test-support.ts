@@ -658,7 +658,7 @@ async function launchHistory(
     (event: { value?: unknown; failed?: boolean }) => void
   >();
   const historyEvents: SlackHistoryEvent[] = [];
-  // The service child's warning codes, in order. A failing test prints them.
+  // The service child's warning codes and any refusal detail, in order. A failing test prints them.
   const diagnostics: string[] = [];
   onTestFailed(() => {
     console.error(
@@ -671,7 +671,7 @@ async function launchHistory(
   type Event =
     | { kind: 'ready' }
     | { kind: 'history-event'; event: SlackHistoryEvent }
-    | { kind: 'diagnostic'; code: string }
+    | { kind: 'diagnostic'; code: string; detail?: object }
     | {
         kind: 'held';
         request: Extract<SlackReadRequest, { method: 'conversations.history' }>;
@@ -687,7 +687,11 @@ async function launchHistory(
         historyEvents.push(message.event);
         break;
       case 'diagnostic':
-        diagnostics.push(message.code);
+        diagnostics.push(
+          message.detail && Object.keys(message.detail).length
+            ? message.code + ' ' + JSON.stringify(message.detail)
+            : message.code,
+        );
         break;
       case 'held':
         signalHeld(message.request);

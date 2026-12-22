@@ -329,6 +329,30 @@ async function resizeViewport(page: Page, width: number, height: number) {
   await page.setViewportSize({ width, height });
   await page.waitForFunction((state) => state.handled, resized);
 }
+// What a failed wait was looking at. An open Select hides the rest of the page
+// from role queries, so read the DOM: a missing heading may be hidden or gone.
+const onScreen = (page: Page) =>
+  page.evaluate(() => {
+    const name = (el: Element | null) =>
+      el &&
+      `${el.tagName.toLowerCase()} ${el.getAttribute('role') ?? ''} "${(
+        el.getAttribute('aria-label') ??
+        el.textContent ??
+        ''
+      ).slice(0, 60)}"`;
+    return JSON.stringify({
+      headings: [...document.querySelectorAll('h1, h2')].map(
+        (el) =>
+          name(el) + (el.closest('[aria-hidden="true"]') ? ' (hidden)' : ''),
+      ),
+      open: [
+        ...document.querySelectorAll(
+          '[role="listbox"], [role="menu"], [role="dialog"]',
+        ),
+      ].map(name),
+      focus: name(document.activeElement),
+    });
+  });
 async function choose(page: Page, name: string, option: string) {
   await field(page, name).click();
   await page
@@ -1591,7 +1615,12 @@ test.each(
       await page.keyboard.press('Escape');
       await page
         .getByRole('heading', { name: 'Settings › Appearance' })
-        .waitFor();
+        .waitFor()
+        .catch(async (error: unknown) => {
+          throw new Error('After Escape: ' + (await onScreen(page)), {
+            cause: error,
+          });
+        });
       await page.keyboard.press('Escape');
       expect(
         await page

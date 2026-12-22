@@ -260,7 +260,11 @@
 .ac-ui-preview-pane > * + :is(h2, h4, p, .ac-ui-preview-message) {
   margin-block-start: var(--spacing-ui-3);
 }
-.ac-ui-preview-message > div {
+.ac-ui-preview-message,
+.ac-ui-preview-message-body {
+  min-inline-size: 0;
+}
+.ac-ui-preview-message-byline {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
@@ -270,7 +274,7 @@
   color: var(--color-text-muted);
   font-size: var(--text-ui-small);
 }
-.ac-ui-preview-message p {
+.ac-ui-plain-message {
   white-space: pre-wrap;
 }
 .ac-ui-list-pane {

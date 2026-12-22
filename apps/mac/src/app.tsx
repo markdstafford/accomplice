@@ -505,6 +505,12 @@ export function App({
             selectView={connection.selectView}
             viewIdentity={view.viewId}
             openSource={native.openSource}
+            openMarkdownLink={native.openMarkdownLink}
+            readPreviewAccess={(key) => {
+              const now = connection.state.get();
+              if (now.phase === 'ready' && now.healthy)
+                return view.readPreviewAccess(key);
+            }}
             motion={effectiveMotion(value, reduced)}
             motionPreferenceKey={JSON.stringify([
               value.style,

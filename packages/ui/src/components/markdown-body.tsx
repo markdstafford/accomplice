@@ -1,0 +1,185 @@
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Tooltip } from './overlays.tsx';
+
+export function MarkdownBody({
+  children,
+  inline = false,
+}: {
+  children: ReactNode;
+  inline?: boolean;
+}) {
+  return inline ? (
+    <span className="ac-ui-markdown-inline">{children}</span>
+  ) : (
+    <div className="ac-ui-markdown-body">{children}</div>
+  );
+}
+
+export function PlainMessageBody({ children }: { children: ReactNode }) {
+  return <div className="ac-ui-plain-message">{children}</div>;
+}
+
+export function MarkdownHeading({
+  level,
+  children,
+}: {
+  level: number;
+  children: ReactNode;
+}) {
+  return (
+    <div className="ac-ui-markdown-heading" data-level={level}>
+      {children}
+    </div>
+  );
+}
+
+export function MarkdownEmoji({
+  children,
+  shortcode = false,
+}: {
+  children: ReactNode;
+  shortcode?: boolean;
+}) {
+  return (
+    <span
+      className="ac-ui-markdown-emoji"
+      data-kind={shortcode ? 'shortcode' : 'standard'}
+    >
+      {children}
+    </span>
+  );
+}
+
+export function MarkdownMention({
+  children,
+  onOpen,
+}: {
+  children: ReactNode;
+  onOpen?: (() => void) | undefined;
+}) {
+  return onOpen ? (
+    <button className="ac-ui-markdown-mention" type="button" onClick={onOpen}>
+      {children}
+    </button>
+  ) : (
+    <span className="ac-ui-markdown-mention">{children}</span>
+  );
+}
+
+export function MarkdownLink({
+  destination,
+  label,
+  children,
+  onOpen,
+}: {
+  destination: string;
+  label: string;
+  children: ReactNode;
+  onOpen: (destination: string) => void;
+}) {
+  const disclose = label !== destination;
+  const link = (
+    <a
+      className="ac-ui-markdown-link"
+      href={destination}
+      aria-label={disclose ? `${label} — ${destination}` : undefined}
+      onClick={(event) => {
+        event.preventDefault();
+        if (
+          event.button === 0 &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.shiftKey &&
+          !event.altKey
+        )
+          onOpen(destination);
+      }}
+      onAuxClick={(event) => event.preventDefault()}
+      onContextMenu={(event) => event.preventDefault()}
+      onDragStart={(event) => event.preventDefault()}
+    >
+      {children}
+    </a>
+  );
+  return disclose ? (
+    <Tooltip kind="destination" trigger={link} label={destination} />
+  ) : (
+    link
+  );
+}
+
+export function MarkdownBlock({
+  kind,
+  children,
+}: {
+  kind: 'table' | 'code';
+  children: ReactNode;
+}) {
+  const box = useRef<HTMLDivElement>(null);
+  const inner = useRef<HTMLDivElement>(null);
+  const [overflow, setOverflow] = useState(false);
+  useLayoutEffect(() => {
+    const outer = box.current!;
+    const measure = () =>
+      setOverflow(
+        outer.scrollWidth > outer.clientWidth ||
+          outer.scrollHeight > outer.clientHeight,
+      );
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(outer);
+    observer.observe(inner.current!);
+    return () => observer.disconnect();
+  }, [children]);
+  return (
+    <div
+      className="ac-ui-markdown-scroll"
+      ref={box}
+      role={overflow ? 'region' : undefined}
+      aria-label={
+        overflow
+          ? kind === 'table'
+            ? 'Scrollable table'
+            : 'Scrollable code'
+          : undefined
+      }
+      tabIndex={overflow ? 0 : undefined}
+    >
+      <div className="ac-ui-markdown-scroll-content" ref={inner}>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+export function MarkdownTaskState({
+  checked,
+  label,
+}: {
+  checked: boolean;
+  label: string;
+}) {
+  return (
+    <input
+      className="ac-ui-markdown-task-state"
+      type="checkbox"
+      disabled
+      checked={checked}
+      aria-label={label}
+      tabIndex={-1}
+    />
+  );
+}
+
+export function MarkdownTaskWording({ children }: { children: ReactNode }) {
+  return <span className="ac-ui-markdown-task-done">{children}</span>;
+}
+
+export function MarkdownTaskItem({ children }: { children: ReactNode }) {
+  return (
+    <li className="ac-ui-markdown-task" role="listitem">
+      {children}
+    </li>
+  );
+}

@@ -305,10 +305,12 @@ export function Tooltip({
   trigger,
   label,
   hint,
+  kind,
 }: {
   trigger: ReactElement;
   label: string;
   hint?: KeyHint | undefined;
+  kind?: 'destination';
 }) {
   const target = useOverlayTarget();
   const gate = useContext(ScopedTooltipGate);
@@ -380,6 +382,7 @@ export function Tooltip({
           <TooltipPrimitive.Portal container={target}>
             <TooltipPrimitive.Content
               className="ac-ui-overlay ac-ui-tooltip"
+              data-kind={kind}
               sideOffset={8}
               collisionPadding={8}
             >

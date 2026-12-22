@@ -32,6 +32,7 @@ export interface NativeClient {
   connectionInfo(): Promise<ConnectionInfo>;
   startService(): Promise<void>;
   openSource?(url: string): Promise<void>;
+  openMarkdownLink?(url: string): Promise<void>;
   openSlackSetup?(): Promise<void>;
   updateShortcutHints?(hints: {
     settings: string;
@@ -89,6 +90,9 @@ export const nativeClient: NativeClient = {
   },
   async openSource(url) {
     await tauri().core.invoke('open_source', { url });
+  },
+  async openMarkdownLink(url) {
+    await tauri().core.invoke('open_markdown_link', { url });
   },
   async openSlackSetup() {
     return tauri().core.invoke('open_slack_setup');

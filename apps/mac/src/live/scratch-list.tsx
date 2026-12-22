@@ -44,7 +44,11 @@ import {
   useItemActions,
   type SurfaceResult,
 } from './item-actions.js';
-import type { Session, ViewPresentation } from './use-live-view.js';
+import type {
+  ReadPreviewAccess,
+  Session,
+  ViewPresentation,
+} from './use-live-view.js';
 import {
   accessIsCurrent,
   type AttentionActions,
@@ -84,6 +88,8 @@ export function ScratchList({
   session,
   previewShown,
   openSource,
+  openMarkdownLink,
+  readPreviewAccess,
   actionCommands,
   attention,
 }: {
@@ -100,6 +106,8 @@ export function ScratchList({
   session?: Session | undefined;
   previewShown?: boolean;
   openSource?: ((url: string) => Promise<void>) | undefined;
+  openMarkdownLink?: ((url: string) => Promise<void>) | undefined;
+  readPreviewAccess?: ReadPreviewAccess | undefined;
   actionCommands?: RefObject<Commands>;
   attention?: AttentionActions | undefined;
   renderPanes: (
@@ -368,6 +376,8 @@ export function ScratchList({
       if (document.activeElement === document.body) onEmptyFocus();
     },
     openSource,
+    openMarkdownLink,
+    readPreviewAccess,
     interaction,
     previousOrder: previous,
     onResult: accept,

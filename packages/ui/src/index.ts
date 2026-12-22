@@ -148,3 +148,16 @@ export {
 export { Typeahead } from './components/typeahead.tsx';
 export { AppearancePreview } from './components/appearance-preview.tsx';
 export { ConversationSample } from './components/conversation-sample.tsx';
+
+export {
+  MarkdownBlock,
+  MarkdownBody,
+  MarkdownEmoji,
+  MarkdownHeading,
+  MarkdownLink,
+  MarkdownMention,
+  MarkdownTaskItem,
+  MarkdownTaskState,
+  MarkdownTaskWording,
+  PlainMessageBody,
+} from './components/markdown-body.tsx';

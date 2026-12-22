@@ -2,7 +2,19 @@
 
 mod connection;
 mod local_service_settings;
+mod markdown_link;
 mod power;
+// Use the same command registration for the app and the mock IPC harness.
+macro_rules! app_commands {
+    ($($additional:path),* $(,)?) => {
+        tauri::generate_handler![
+            crate::connection::connection_info,
+            crate::connection::start_service,
+            crate::markdown_link::open_markdown_link,
+            $($additional),*
+        ]
+    };
+}
 mod startup;
 
 use tauri::{
@@ -147,9 +159,7 @@ fn main() {
     startup::install_capability_failure_hook();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_http::init())
-        .invoke_handler(tauri::generate_handler![
-            connection::connection_info,
-            connection::start_service,
+        .invoke_handler(app_commands![
             connection::background_status,
             connection::remove_background_service,
             connection::setup_background_service,

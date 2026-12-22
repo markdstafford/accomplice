@@ -11,6 +11,7 @@
   --text-ui-small: 12px;
   --text-ui-compact: 13px;
   --text-ui-regular: 14px;
+  --text-ui-emoji: 16px;
   --text-ui-heading: 16px;
   --text-ui-title: 20px;
   --leading-ui-tight: 16px;
@@ -43,6 +44,7 @@
 }
 
 :root {
+  --ui-markdown-block-max: 16rem;
   --ui-code-typeface: 'Fira Code VF', 'Fira Code', ui-monospace, monospace;
   --ui-system-typeface: system-ui, sans-serif;
   --ui-column-size: 244px;

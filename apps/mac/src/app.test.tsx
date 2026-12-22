@@ -45,6 +45,20 @@ import { sourceWarning } from './shell/source-health.js';
 import type { ConnectionInfo } from './connection/native.js';
 import type { ViewState } from './live/reducer.js';
 
+const parseMarkdownBody = vi.hoisted(() => vi.fn());
+vi.mock('@accomplice/markdown', async (load) => {
+  const actual = await load<typeof import('@accomplice/markdown')>();
+  return {
+    ...actual,
+    contentRemarkPlugins: () => [
+      ...actual.contentRemarkPlugins(),
+      () => () => {
+        parseMarkdownBody();
+      },
+    ],
+  };
+});
+
 let root: Root | undefined;
 let host: HTMLDivElement;
 let media: EventTarget & { matches: boolean };
@@ -4249,8 +4263,114 @@ test('sources_sync_now_shows_coverage_separately', async () => {
   expect(settingsPage().textContent).toContain('Joined the current Slack sync');
 });
 
+test('list and triage distinguish every wire body state and preserve message metadata', async () => {
+  const { native, fetch } = createSettingsFixture();
+  const open = vi.fn<(url: string) => Promise<void>>(async () => {});
+  const messages = [
+    {
+      id: 'one',
+      at: 1,
+      author: 'Alex',
+      text: 'Never show this',
+      resolvedMarkdown: '**Resolved** [guide](https://example.test/guide)',
+    },
+    {
+      id: 'two',
+      at: 2,
+      author: 'Bea',
+      text: 'Do not show this either',
+      resolvedMarkdown: '',
+    },
+    {
+      id: 'three',
+      at: 3,
+      author: 'Cory',
+      text: 'Message not shown in this preview.',
+      resolvedMarkdown: null,
+    },
+    {
+      id: 'four',
+      at: 4,
+      author: 'Dev',
+      text: 'Unexpected private fallback',
+      resolvedMarkdown: null,
+    },
+    {
+      id: 'five',
+      at: 5,
+      author: 'Eli',
+      text: '**Literal**\naccomplice://places/opaque https://example.test/',
+    },
+    {
+      id: 'six',
+      at: 6,
+      author: 'Fran',
+      text: 'Message unavailable.',
+      resolvedMarkdown: null,
+    },
+  ];
+  const transport: typeof fetch = async (input, init) => {
+    const response = await fetch(input, init);
+    if (!new URL(String(input)).pathname.endsWith('/preview') || !response.ok)
+      return response;
+    return json({ ...(await response.json()), messages });
+  };
+  const opener = { ...native, openMarkdownLink: open };
+  root = createRoot(host);
+  await act(async () =>
+    root!.render(<App native={opener} fetch={transport} />),
+  );
+  await tick();
+  act(() => list().focus());
+  await tick();
+  function assertMessages(container: Element) {
+    const slots = [...container.querySelectorAll('.ac-ui-preview-message')];
+    expect(
+      slots.map(
+        (slot) =>
+          slot.querySelector('.ac-ui-preview-message-byline strong')
+            ?.textContent,
+      ),
+    ).toEqual(['Alex', 'Bea', 'Cory', 'Dev', 'Eli', 'Fran']);
+    expect(slots.map((slot) => slot.querySelector('time')?.dateTime)).toEqual(
+      messages.map((m) => new Date(m.at).toISOString()),
+    );
+    expect(
+      slots.map(
+        (slot) =>
+          slot.querySelector('.ac-ui-preview-message-body')?.textContent,
+      ),
+    ).toEqual([
+      'Resolved guide',
+      '',
+      'Message not shown in this preview.',
+      'Message unavailable.',
+      '**Literal**\nreference https://example.test/',
+      'Message unavailable.',
+    ]);
+    expect(
+      slots[0]?.querySelector('.ac-ui-markdown-body strong'),
+    ).not.toBeNull();
+    expect(container.querySelectorAll('.ac-ui-preview-message a')).toHaveLength(
+      1,
+    );
+  }
+  assertMessages(preview()!);
+  await press('t', document.activeElement as HTMLElement);
+  await tick();
+  const triage = host.querySelector('[aria-label="Triage item"]')!;
+  assertMessages(triage);
+  await act(async () => triage.querySelector('a')!.click());
+  expect(open).toHaveBeenCalledExactlyOnceWith('https://example.test/guide');
+});
+
 test('a content notice purges only the selected preview, waits for caught-up and rejects a late reply', async () => {
   const service = new Fixture();
+  const cache = createClientCache();
+  const nativeReply = deferred<void>();
+  const url = 'https://example.test/release';
+  const open = vi.fn<(url: string) => Promise<void>>(() => nativeReply.promise);
+  service.native.openMarkdownLink = open;
   const viewId = 'local-all';
   const first = {
     ...row('r-' + 'a'.repeat(43), 0, 'Release conversation'),
@@ -4261,14 +4381,22 @@ test('a content notice purges only the selected preview, waits for caught-up and
       btoa(JSON.stringify([1, 'test-database', position])).replace(/=+$/, ''),
     );
   const pending = deferred<Response>();
-  const data = (at: number, text: string, resolvedMarkdown: string) =>
+  const data = (at: number, resolvedMarkdown: string) =>
     json({
       marker: checkpoint(at),
       itemRef: first.itemRef,
       title: 'Current preview',
       place: null,
       pins: [],
-      messages: [{ id: 'one', text, at: 1, author: 'Alex', resolvedMarkdown }],
+      messages: [
+        {
+          id: 'one',
+          text: 'Plain backup',
+          at: 1,
+          author: 'Alex',
+          resolvedMarkdown,
+        },
+      ],
       asks: null,
       attention: null,
       links: [],
@@ -4284,44 +4412,84 @@ test('a content notice purges only the selected preview, waits for caught-up and
       if (reads.length === 1)
         return data(
           1,
-          'Ask @Alex in #rollout',
-          'Ask @Alex in [rollout](accomplice://places/private)',
+          `Ask [@Private Mira](accomplice://accounts/private) about [Release handbook](${url}).`,
         );
       if (reads.length === 2) return pending.promise;
-      return data(3, 'Ask @Renamed in #channel', 'Ask @Renamed in #channel');
+      return data(4, 'Ask @someone in #channel');
     }
     return defaultFetch(input, init);
   };
-  await mount(service, true, undefined, viewId);
+  parseMarkdownBody.mockClear();
+  await mount(service, true, cache, viewId);
   await send(service, caught(1, checkpoint(1)));
   expect(options()).toHaveLength(1);
   await act(async () => (options()[0] as HTMLElement).click());
-  expect(preview()?.textContent).toContain('Ask @Alex in #rollout');
-  await send(
-    service,
-    { type: 'preview-invalidated', itemRef: first.itemRef, position: 2 },
-    caught(2, checkpoint(2)),
-  );
-  expect(reads).toHaveLength(2);
-  await send(service, { type: 'preview-content-invalidated', position: 3 });
-  expect(preview()?.textContent).not.toContain('#rollout');
+  expect(parseMarkdownBody).toHaveBeenCalledTimes(1);
+  expect(preview()?.textContent).toContain('@Private Mira');
+  await send(service, caught(2, checkpoint(2)));
+  expect(reads).toHaveLength(1);
+  expect(parseMarkdownBody).toHaveBeenCalledTimes(1);
+
+  const link = preview()!.querySelector('a')!;
+  expect(link.ariaLabel).toBe(`Release handbook — ${url}`);
+  await act(async () => link.click());
+  expect(open).toHaveBeenCalledExactlyOnceWith(url);
+  await act(async () => link.focus());
+  expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(url);
+
+  // Query cache subscribers run during the engine's write, before React
+  // commits. Exercise the still-connected old trigger in that interval.
+  let raced = false;
+  const unsubscribe = cache.getQueryCache().subscribe(({ query }) => {
+    if (
+      raced ||
+      (query.state.data as ViewState | undefined)?.previewContentAt !== 3
+    )
+      return;
+    raced = true;
+    expect(link.isConnected).toBe(true);
+    expect(
+      link.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true }),
+      ),
+    ).toBe(false);
+  });
+  try {
+    await send(service, { type: 'preview-content-invalidated', position: 3 });
+  } finally {
+    unsubscribe();
+  }
+  expect(raced).toBe(true);
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(link.isConnected).toBe(false);
+  expect(
+    document.querySelector(
+      '[aria-label^="Release handbook"], [role="tooltip"]',
+    ),
+  ).toBeNull();
+  expect(host.innerHTML).not.toContain(url);
+  expect(host.textContent).not.toMatch(/Release handbook|Private Mira/);
   expect(options()).toHaveLength(1);
+  await act(async () =>
+    nativeReply.reject(new Error('synthetic launcher error')),
+  );
+  expect(host.textContent).not.toContain('Could not open link.');
+
+  await send(service, caught(3, checkpoint(3)));
+  expect(reads).toHaveLength(2);
+  await send(service, { type: 'preview-content-invalidated', position: 4 });
   expect(reads[1]?.aborted).toBe(true);
   await act(async () =>
     pending.resolve(
-      data(
-        2,
-        'Stale private channel',
-        '[private](accomplice://places/private)',
-      ),
+      data(3, '[Stale private channel](accomplice://places/private)'),
     ),
   );
-  expect(preview()?.textContent).not.toContain('Stale private channel');
+  expect(host.textContent).not.toContain('Stale private channel');
   expect(reads).toHaveLength(2);
-  await send(service, caught(3, checkpoint(3)));
-  expect(preview()?.textContent).toContain('Ask @Renamed in #channel');
+  await send(service, caught(4, checkpoint(4)));
+  expect(preview()?.textContent).toContain('Ask @someone in #channel');
   expect(reads).toHaveLength(3);
-  await send(service, { type: 'preview-content-invalidated', position: 3 });
+  await send(service, { type: 'preview-content-invalidated', position: 4 });
   expect(reads).toHaveLength(3);
   expect(options()).toHaveLength(1);
 });

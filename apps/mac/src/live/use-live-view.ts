@@ -45,6 +45,18 @@ export type ViewPresentation =
       previewHeld?: boolean;
     });
 
+export type ReadPreviewAccess = (key: string) =>
+  | {
+      session: number;
+      viewId: string;
+      generation: number;
+      marker: ViewMarker;
+      contentAt: number | undefined;
+      invalidatedAt: number | undefined;
+      withdrawnAt: number | undefined;
+    }
+  | undefined;
+
 interface Lifecycle {
   lost(): void;
   resnapshot(reason: SnapshotRequiredReason): void;
@@ -143,6 +155,29 @@ export class LiveView {
 
   getCommitted = () => this.#get()?.committed;
   getMarker = () => this.#get()?.marker;
+
+  // Ordinary item invalidations can already be in the working batch, even
+  // though the rendered projection is still waiting for caught-up.
+  readPreviewAccess: ReadPreviewAccess = (key) => {
+    const view = this.presentation.get();
+    const state = this.#get();
+    if (
+      view.status !== 'live' ||
+      !state ||
+      state.previewHeld ||
+      this.#session === undefined
+    )
+      return;
+    return {
+      session: this.#session,
+      viewId: view.viewId,
+      generation: view.generation,
+      marker: state.marker,
+      contentAt: state.previewContentAt,
+      invalidatedAt: state.working.invalidations?.get(key),
+      withdrawnAt: this.access.get().get(key),
+    };
+  };
 
   follow(session: Session, budget: AbortSignal, lifecycle: Lifecycle) {
     if (this.#session !== session.id) {

@@ -189,7 +189,11 @@ test.each([
         expect([...new Set(swatchColors)]).toEqual([accent]);
       }
 
-      const firstPair = panels.first().getByRole('row').nth(1);
+      const firstPair = panels
+        .first()
+        .getByRole('table', { name: 'Contrast pairings', exact: true })
+        .getByRole('row')
+        .nth(1);
       expect(await firstPair.innerText()).toMatch(
         /text on bg\s+\d+\.\d+:1\s+4\.5:1\s+Pass/,
       );

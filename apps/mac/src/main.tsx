@@ -8,7 +8,11 @@ if (!root) {
   throw new Error('Accomplice root element is missing');
 }
 
-createRoot(root).render(<App fetch={nativeHttpFetch} />);
+createRoot(root, {
+  // The per-message boundary has already supplied a fallback. Do not let
+  // React log the underlying exception: parser failures can contain content.
+  onCaughtError: () => {},
+}).render(<App fetch={nativeHttpFetch} />);
 
 if (import.meta.env.ACCOMPLICE_MAC_DEV) {
   let openingOrOpen = false;

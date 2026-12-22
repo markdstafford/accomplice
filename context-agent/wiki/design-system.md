@@ -44,7 +44,7 @@ Produced from the palette by the derivation function.
 | --- | --- |
 | `color-bg` | The page: list, content area. |
 | `color-bg-sunken` | The left column, the toolbar, the preview, cards. |
-| `color-bg-deep` | Hover on sunken surfaces, neutral tags, avatars. |
+| `color-bg-deep` | Hover on sunken surfaces, neutral tags, avatars, inline code. |
 | `color-text`, `color-text-muted` | Body text; secondary text and placeholders. |
 | `color-accent`, `color-on-accent` | Accent as a fill (primary button, unread dot) and the text on it. |
 | `color-accent-hover`, `color-danger-hover` | Contrasting tone steps for primary and danger hover. |
@@ -672,3 +672,27 @@ It uses the same label, hint, error, and focus rules as the date field. See the 
 Sources places **Sync now** beside **Recheck** in the existing `SettingsActions` group.
 Use the shared busy state to keep focus on submission, and a polite note for the committed
 outcome. Coverage polling is not a live announcement.
+
+## Read-only Markdown
+
+The lab’s **Release rehearsal** conversation uses the same primitives as the Mac preview.
+The existing theme columns and density control cover all four combinations. Each body owns its
+own formatting below the unchanged byline. Plain fallbacks preserve line breaks.
+
+- Visual Markdown headings use body-sized semibold text and spacing by level; they do not
+  extend the pane’s outline. Each quote step is `--spacing-ui-3`; inline code uses the code
+  face and `--color-bg-deep` fill, including inside active links.
+- Mentions use accent text and remain selectable, with a text-labeled focusable button only
+  when the caller provides an action. Active external links stay underlined and disclose an
+  exact, different destination in the shared tooltip and accessible label. Refused links are
+  text, not controls.
+- Code and tables scroll in their own labeled, focusable regions when needed. Both keep
+  their bordered sunken surfaces and use `--ui-markdown-block-max`; cells keep their column
+  headers. Images use wording and may
+  offer a link, never a fetched image.
+- Standard emoji use `--text-ui-emoji` (16px), independent of heading typography. Workspace
+  shortcode fallbacks inherit the surrounding text size in the same slot. Future artwork
+  can use the 16px token. Inline and block code do not use the emoji slot.
+- A disabled checkbox exposes task state without a Tab stop. Strike is visual on completed
+  wording only, not on surrounding whitespace, the checkbox, or nested items. Authored
+  strike remains semantic.

@@ -1,5 +1,19 @@
 # Design system build verification
 
+## Read-only Markdown lab repair (#154, 2026-12-22)
+
+- The scoped previews case matched the new Markdown table's `Dry run / Ready` row
+  instead of the contrast measurement. Scoping to the named contrast table exposed
+  axe's duplicate Markdown region names; each region now includes its scheme. A
+  focused Chromium probe against routed build assets reproduced the old locator and
+  passed the corrected row, swatch colors, and axe at rest and with the accent picker
+  open in all four theme/density combinations. This was not the full browser group.
+- The `light / compact: required specimens and real control states` tooltip dismissal
+  case is a known intermittent failure unrelated to this change.
+- Local `pnpm verify` could not run static-unit, browser, integration, or native-mac:
+  the sandbox denied pnpm's store operation lock. The direct lab suite also could
+  not bind loopback. Packaging is CI-only on this host.
+
 ## Keyboard shortcuts (#52, 2026-12-01)
 
 - Catalog, SDK, Mac unit and component checks ran with synthetic bindings and service responses.

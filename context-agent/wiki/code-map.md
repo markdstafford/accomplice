@@ -148,11 +148,28 @@ by private workspace manifests. This is inferred package metadata, not a configu
 
 ## Markdown content contract
 
+- `apps/mac/src/live/read-only-markdown.tsx` adapts the shared dialect to React:
+  exact decoded destinations, safe node projection, document-local boundary and memo.
+  Its prose pass recognizes standalone shortcodes without treating times or
+  colon-delimited identifiers as emoji. Task wrapping keeps edge whitespace
+  outside the strike without removing it from the DOM.
+  `item-actions.tsx` picks the four wire states and shares the list/triage preview.
+  It checks the committed preview stamp and read marker and synchronous
+  `LiveView.readPreviewAccess` before invoking the opener. Holding content unmounts
+  the body and its portal; no preview-wide or cross-preview parse cache.
+- `packages/ui/src/components/markdown-body.tsx` owns presentation and overflow
+  affordances, shared with the lab's Release rehearsal specimen. It does not parse
+  or fetch. Its emoji slot distinguishes size-token glyphs from inherited-size
+  shortcode text. The Mac native bridge calls `open_markdown_link`; the generated Tauri
+  manifest and `main-window.json` grant it only to `main`. `markdown_link.rs`
+  validates independently and dispatches to `/usr/bin/open`. Renderer unit tests,
+  the Mac preview/browser cases, and mock native IPC tests exercise the boundaries.
+
 - `packages/markdown` is the private ESM `@accomplice/markdown` library (`scope:contract`).
   The main and `@accomplice/markdown/fixtures` subpath exports point to emitted JavaScript and
   declarations. The fixture export is synthetic data; colocated tests run in `static-unit`.
   The Nx test target builds the package first so the fixture test loads the emitted subpath.
-- `dialect.ts` provides `parseMarkdown` and a fresh `contentRemarkPlugins()` list for the future
+- `dialect.ts` provides `parseMarkdown` and a fresh `contentRemarkPlugins()` list for the shared
   Mac renderer. The pinned GFM secondary transform is wrapped by identity; keep its lockfile
   instance shared with the dialect and rerun the escape alignment tests on upgrades.
 - `references.ts` handles grammar, candidate inspection and evidence tokens. `destinations.ts`
@@ -863,6 +880,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   token specimens in each preview after density changes. The comparison's focus handler reveals
   the full focused control and its outline when native Tab leaves it partly outside the horizontal
   scrollport; CSS reserves the outline clearance for vertical focus scrolling.
+  The read-only Markdown specimen has a scheme-qualified region name because both
+  specimens share a page. The contrast check locates the named Contrast pairings
+  table before selecting its first data row; the Markdown specimen also contains a table.
   `src/lab/lab.browser.test.ts` checks an
   independent inventory, live keyboard states, open overlays, axe, and clipped toast placement
   across both theme columns. It scopes the Settings and first-run disclosures by their independent

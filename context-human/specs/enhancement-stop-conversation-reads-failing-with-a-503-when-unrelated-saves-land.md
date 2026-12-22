@@ -1,0 +1,155 @@
+---
+created: 2026-12-22
+last_updated: 2026-12-22
+status: draft
+issue: 201
+specced_by: autocatalyst
+---
+# Enhancement: Stop unrelated saves from refusing conversation reads
+
+**Decision for review:** Replace the global change-log comparison with a save-free turn from projection to response submission, on the first read and on one final attempt if needed. This replaces #201's proposed per-dependency comparison and makes the protected read the normal path, not just the fallback. The tradeoff is that more reads briefly defer saves. Tests will force saves to reach the writer during the protected interval and prove they cannot commit inside it. Separate tests will abandon a projected result, commit changes before its delayed admission callback, and prove the abandoned bytes cannot escape. The timing comparison below is required before accepting this tradeoff for release.
+
+## Parent feature
+
+[Form conversations from Slack structure](feature-slack-conversation-formation.md#properties-and-api) defines the authenticated read, current viewer projection, and retired-address choices. [Group conversations by outcome](feature-conversation-grouping-by-outcome.md#read-contract) extends the evidence the same route can return. The existing [generated properties](feature-generated-conversation-properties.md), [lifecycle](feature-conversation-lifecycle.md), and [asks](feature-conversation-asks.md) selectors remain unchanged.
+
+## What
+
+`GET /v1/conversations/:address` returns a current, consistent result without refusing it just because other conversations are being saved. A committed edit, deletion, or withdrawal that wins the turn before submission is reflected in the result; obsolete bytes are never submitted. Missing and inaccessible addresses still have the same response, and an address with several visible destinations still returns choices. If the service cannot safely complete the read, it returns the existing temporary storage error rather than an outdated result.
+
+## Why
+
+The route currently treats any change-log advance as if this conversation changed. Background attention work can exhaust both attempts; the SDK sends the resulting 503 to the caller. #201 records the failure in hosted run `51091341790` and on a Mac. The Mac app does not yet use this endpoint. Fix the service before a screen depends on it, without losing the protection against sending data after access is withdrawn.
+
+## User stories
+
+- A reader can open a conversation while other conversations are being saved without receiving a storage error because of those saves.
+- A reader can see an edit or deletion that committed before their result was admitted, without receiving a mixture of old and new content.
+- A reader can reopen a saved address and see only its current, permitted destinations, even when access or membership has changed.
+- A person saving changes can keep making progress while several conversation reads are pending or a reader disconnects.
+
+## Design changes
+
+*Backend only; no client interaction or visual change.* Preserve the installation bearer, bounded opaque address and selector validation, `Cache-Control: no-store`, `200 row`, `200 choices`, indistinguishable `404 not_found`, and existing error contract. Do not redirect, disclose a hidden choice, expose proofs beyond today's response, add an SDK retry, or send any response in pieces. An authorized explicit deletion may still appear as a tombstone with null text. The boundary is submission to the server socket, not receipt by the client: a commit after submission cannot recall bytes already queued.
+
+## Technical changes
+
+### Affected files
+
+- `apps/service/src/conversation-http.ts`, `database-protocol.ts`, `database-client.ts`, `database-worker.ts`, and `boot.ts` — replace the head check and source-ID shortcut; wire a request-local writer handoff, cancellation, and shutdown cleanup for this route.
+- `apps/service/src/live/permit.ts` — keep the existing fair FIFO and synchronous final publication. Add no general permit lease, owner stealing, or change to writer timeout or reader work guard.
+- `packages/conversations/src/conversations.ts` and its projection, proof, and selector ports — keep the writer projection and assemble the reply from settled inputs. If needed, add a narrowly scoped synchronous read-after-finalization hook in `packages/store/src/database.ts`; no new schema, migration, cache, or revision.
+- Focused service and conversation tests; `apps/service/src/sources/{sources.test-support.ts,source-formation.int.test.ts,source-generated.int.test.ts,source-outcome.test-support.ts}` — adapt the existing barrier and remove the temporary retry from PR #200.
+- `context-agent/wiki/{code-map,conversations}.md` and `context-agent/decisions/conversation-read-admission.md` — document the boundary, ordering, timing evidence, limitations, and rejected alternatives in the implementation change.
+
+### Changes
+
+#### Current behavior and constraints
+
+Verified at `78380ef` on the current branch and local `origin/main`. `ConversationHttp` asks the worker for a projection, validates and serializes it, and then compares the global head under the publication permit. It also checks the Slack source ID, connected status, and absence of an access issue, but the worker supplies no source ID for `not_found`. Two discarded results become `StorageUnavailable`. `conversation_read` uses `ApplicationDatabase.transaction` on the sole writer, under the writer permit and `BEGIN IMMEDIATE`. `readInstallation` checks the seed and source; `#resolve` projects the viewer's current rows, resolves the address, and can write rule properties, update replay state, run observers, and advance the head itself. Moving this work onto the HTTP reader connection is not a read-only refactor.
+
+Keep [ADR-004](../adrs/adr-004-persistence.md), [ADR-005](../adrs/adr-005-api-and-live-updates.md), and the [publication permit decision](../../context-agent/decisions/publication-permit.md). The writer latches unhealthy if it waits 1,000 ms for the existing permit. The [view fence](../../context-agent/decisions/view-read-fence.md) is one store-wide revision; it would still reject unrelated commits and is not used here. View, preview, and live stream reads, the 25 ms reader work guard, payload selection, SDK retries, and projection performance redesign are out of scope. Attention, topics, and profile reads still compare the global head; review them separately.
+
+#### Admission options
+
+| Option | Safety and writer cost | Decision |
+| --- | --- | --- |
+| A. Capture dependency evidence during projection and compare under the permit | Can leave saves free during encoding and IPC. Would need transactional evidence for changed, inserted, deleted, and absent dependencies, including alternate destinations, hidden bridges that can become visible, off-row proofs, and support behind optional selectors. It also needs a writer-held fallback. The log, the view revision, and a list of returned IDs are each insufficient. | Reject for this slice: more code and more ways to miss a withdrawal. Reconsider if the measured hold for B is unacceptable. |
+| B. Project and submit in one save-free turn | All committed inputs, including off-row proofs and dependencies that currently resolve to nothing, stay fixed. Only live clock predicates need a separate check. The SQLite projection already occupies the writer; the additional cost is settling and encoding the result and transferring the turn to HTTP. Every successful conversation read pays that cost. | Recommend as the smaller safety proof. Confirm total hold and writer progress against main before release; do not infer performance from the lease length. |
+
+#### Protected turn and final attempt
+
+1. Admit one conversation turn at a time to the existing writer scheduler. Start measuring when the worker takes the operation and can first delay a save, including time it spends waiting to enter `BEGIN IMMEDIATE`. Project for the current installation inside the normal writer transaction. Keep the existing seed, rebuild, and temporary-unavailability rules. No network or model call, response IPC wait, or socket operation runs inside SQLite.
+2. Seal the result on the same writer stack after projection effects settle. In particular, a lifecycle observer can write in `beforeCommit`; do not send a DTO made stale by the read's own transaction. Keep replay, retirement, and rule publication in the mutable phase. Assemble from the settled rows, access, current rule values, and selector values in a read-only phase after derived writes, using the same resolution and support checks. If an end-of-transaction capture is used, it runs after mutating hooks and finalizers, before the transaction commits; release no bytes on rollback. Audit synchronous post-commit callbacks reachable from this operation: any callback that can change serving inputs must run before sealing, or be deferred until after handoff. Do not retain an open read scope or transaction handle for HTTP. If a capture cannot prove that the disposition and all returned inputs agree, discard it rather than sending an approximation.
+3. Validate against the existing route and exact selector and encode once before admission. Prepare transferable bytes on the worker, rather than doing validation or JSON encoding while HTTP owns the permit. After the commit, hold only a private reservation on the sole writer's next turn. For this reservation use a per-attempt shared atomic state and an absolute monotonic deadline, starting before the encoded message is posted. Cap the post-encoding handoff at **100 ms**, independent of the HTTP event loop. The worker can use a timed atomic wait and must release the reservation in `finally`; it holds neither SQLite nor the publication permit while waiting. No other save callback runs on the sole writer during that interval. The deadline applies even if delivery or close notification never arrives.
+4. HTTP joins the ordinary publication FIFO with a cancellable request that expires with the reservation. In the synchronous permit callback, verify the matching attempt and deadline, socket availability, and the clock predicates below. Atomically claim the still-live reservation and notify the worker. While HTTP owns the permit, synchronously submit the already encoded status, headers, and body using the existing `hijack`/`writeHead`/`end` path. The writer can leave its reservation on a successful claim, but cannot enter SQLite before HTTP releases the permit. If expiry or cancellation wins, the claim fails and neither headers nor body from that attempt are sent. No await, drain, read of SQLite, re-encoding, synchronous logging, or retry of bytes occurs in the callback. The same rule applies to `row`, `choices`, and `not_found`.
+5. An unadmitted result is never carried forward. If the first attempt lost its reservation, encountered a changed clock predicate, or could not seal a consistent result, allow exactly one fresh protected turn, at the tail of the normal scheduling order. The last read begins from current committed state and uses the same 100 ms handoff and final submission rule. On final expiry or unresolved consistency, return the existing sanitized `503 storage_unavailable` to a still-open caller before any conversation bytes. Actual seed, storage, and service failures keep their existing mapping; unexpected encoding or transport failures keep the sanitized error path. If the socket is gone, send nothing. If a transport exception occurs after submission starts, destroy the response instead of trying to append an error or retrying.
+
+On cancellation, disconnect, or shutdown, cancel queued HTTP work, revoke any unclaimed reservation and notify the worker, and discard late messages by attempt ID. Signal shutdown before draining HTTP. Use the worker-side deadline as the backstop if HTTP cannot run cleanup. Rollback, serialization errors, posting errors, and HTTP exceptions must leave no reservation or waiter entry behind. The final sync submission relies on the same nonblocking socket-enqueue assumption as the existing permit: the deadline bounds the cross-thread hold, not arbitrary OS suspension inside a native socket call or the existing projection/SQLite execution. Never steal a permit from a callback that may still submit. If tests show a transport path can block in that final callback, do not ship it or increase the 1,000 ms threshold.
+
+**Fair turns.** Keep normal saves and due jobs eligible between protected attempts. Keep a single outstanding protected operation in the worker mailbox for this route, hand the worker back to its normal message/job dispatch after each operation, and only then dispatch the next protected operation. Do not run a conversation-only drain loop, bypass ready saves on a retry, or hold a writer wait bit while waiting for HTTP. A steady stream of unrelated commits may delay the start of a turn but cannot invalidate one or consume its handoff budget before it starts. With ready saves and multiple readers, test alternating progress rather than requiring identical scheduling across runners. Genuine storage failure or transport overload is not a change-log conflict.
+
+#### Reply dependency inventory
+
+`R` = row, `C` = choices, `N` = not found. **Turn** means the normal writer commits the change before projection so the current read sees it, or cannot commit it until HTTP submits or abandons the result. In the latter case no stale attempt may be resumed. This covers additions and negative lookups as well as withdrawals. The head column describes existing write paths; it is not used in the decision.
+
+| Input and affected forms | What changes it; does the log head move today? | How admission covers it |
+| --- | --- | --- |
+| Seed and replay readiness — R/C/N | Local seed, reset, rebuild, checkpoint or serving-prefix progress. Seed baseline and topology operations log; checkpoint and bookkeeping writes are not a universal log signal. | Turn. Check seeded state and use the existing current projection/replay guards; unready is not a definitive 404. |
+| Installation viewer binding — R/C/N | Slack connection pairing, identity or viewer replacement, source removal. Public setup/health paths can log, but binding and private bookkeeping are not an independent head fence. | Turn. Read the bound source and its Slack user inside the turn, including when no source/binding exists. Never reuse a prior viewer's projection. |
+| Source connection, health, and gates — R/C/N | Disconnect, forget, access issue, recorded hold, or gate renewals. `writeHealth` records `source-health-changed`; `setSourceGate` can update private material access state without an event of its own. Clock expiry needs no write. | Turn for persisted source and gate state. Apply current connected/no-access-issue and stored-permission rules, including on 404. Recheck actual time predicates at submission as below. |
+| Place permission and place metadata — R/C/N for visibility; R for place properties and support | `source_place_access` grant/revoke, removal/type or evidence changes. Ordinary place transitions can log via CommonRecords and conversation visibility operations; private material access and reference-only changes need not carry a direct change entry. | Turn. Read current per-viewer permission, readable place, and material support, including a proof's place even when it is outside the requested row. |
+| Participant permit, identity, and labels — R for author properties, proof, and selected values; C/N only if a participant-backed proof changes topology | `source_account_access`, `participant_binding_access`, view/account joins or retirement, proof/label changes. Source or property writes can log; a permit-only or private reference write is not required to append one. | Turn. Re-run current `visibleAuthor` and material/proof checks where used. A raw participant label not read by the selected projection is not independently exposed. Prove a same-head withdrawal with an access-only writer fixture. |
+| Address retirement and choices — R/C/N | Exact row appears or disappears, merge/split freezes a cohort, or replay catches up. Formation operations log via `recordOperation`; materializing the address registry is private. | Turn. Resolve exact current row first; else intersect latest retired cohort with current visible members. Protect absence of both exact row and cohort, and all choices and their ordering/counts. |
+| Membership — R/C/N | Join, split, move, new message, removed visible member, private bridge, or access change. Authoritative membership operations log; private projection changes and permission-only removals are not universally tracked by the head. | Turn. Resolve over current viewer membership with present access and proof, not the previous IDs or shared membership alone. |
+| Messages, edits, deletes, and paired bodies — R; C for summary and counts; N for eligibility | CommonRecords normally logs accepted message changes. Normalization-only writes may lack a message event; a preview invalidation, if emitted, is not a general access signal. | Turn. Read raw display text, timestamps and tombstones from current stored messages; use current normalized bodies only for existing consumers that consult them, such as handled-ask evidence and generated input validation. No switch to normalized display text. |
+| Links and proof in other conversations — R; C/N if the same evidence changes a destination through a merge | New or retired links, endpoint membership/access, deleted or edited witnesses, changed citation or supporting material. Link and source operations usually log; a private support withdrawal need not. | Turn. Resolve endpoint addresses from the current projected rows, then validate surviving proof bundles, each witness's access and version. Mere overlap with the requested row is not an independence test. |
+| Merge explanations — R; C/N through join applicability | Edge revision, split, invalidated proof, place or participant access. Merge/split/evidence operations normally log; private access can change at the same head. | Turn. Project with the current applied edges and re-admit disclosed and non-disclosed support before returning an explanation or deriving destinations. |
+| Rule properties — R | Projection publishes places, participants, first/last time and count from current members and support. Published value changes can log; support and dirty-cache bookkeeping do not always do so. The read itself can advance the log. | Turn. Settle the read's own rule writes and expose only permitted values and provenance from that turn. |
+| Generated values — R with `generated` | Job publication, row/input changes, provenance/support suppression or withdrawal. Value changes can log; support and job changes are not a universal signal. | Turn. Use existing `generatedProjection` and Properties access checks. Do not expose an unsupported stored value or change existing `stale`/`pending` semantics. Not read for C/N. |
+| Lifecycle — R with `lifecycle` | Activities, status evidence, inactivity job, fidelity inventory and originals recovery. Visible property updates can log; private retention/recovery state and a timer becoming due need not. | Turn. Read after lifecycle hooks settle, validate status evidence and inventory together. Timer-driven published state changes at the timer's commit, not merely on crossing its due time. Not read for C/N. |
+| Asks and attention — R with `asks`; no attention endpoint change | Ask ledger revisions, accepted generation/checking flags, proof withdrawal, normalized witness changes, and inputs from profile/attention work. Some ask and property publications log; private support, generation and job writes need not. | Turn. Keep the existing `asks.project` path, current ledger revision and handling evidence. Attention writes matter only through inputs this route consumes; standalone attention values are not added to the reply. Not read for C/N. |
+| Time-only changes — all forms if a live time predicate affects them | `slackAccessAt` and Properties `gateOpen` can change with wall/monotonic time, window boundaries or clock divergence without any commit. Scheduled participant, lifecycle or attention work changes committed values only when its job runs. | In the sealed read, carry the arguments and observed result of each **actually used** live predicate, including a false result that excluded a destination or value. In the final permit callback evaluate the same helpers against current wall and monotonic time; if any answer differs or cannot be checked within the short turn, discard and reproject. No expiry is added to last-known paths: stored permission is still required, but a heartbeat-only expiry does not withdraw content that `captureLastKnown*`, committed place checks, or `readLastKnown` Properties intentionally allow. Test both behaviors with independent clocks. |
+
+The explicit same-head gap in the old check is a change to account/binding permit or private material support with no log entry and unchanged Slack ID/status/access issue. The old check could admit a participant reference or supported value from before that change. It also had no binding check of its own for `not_found`. A test must demonstrate changed access and unchanged head, not just inject a no-op write. `0033_view_read_fence` and `0042_preview_reference_fence` are evidence of private inputs outside the public log, not complete definitions of conversation dependencies.
+
+#### Timing and diagnostics
+
+Use invented, offline data and the real worker transaction on the same runner for the main baseline and candidate. On main `78380ef` and on the candidate, run a small conversation (about 10 messages), a long one (at least 1,000 messages), and a small target in a populated store (at least 1,500 conversations). Record exact sizes, selectors, seed/replay state, runner and versions. Measure settled reads and a pending save; include at least the default and `generated` paths. Repeat comparable runs and report median and maximum of the full interval from when a ready save first could be blocked until the writer can proceed, plus transaction (including projection, hooks and commit), encoding, handoff, final submission, and actual queued-save wait. On main also record the separate final publication turn and any repeated attempt. The existing `writer_wait` diagnostic alone does not measure this hold.
+
+The total-hold target is **250 ms**, recorded rather than asserted as a runner-dependent test threshold. The 100 ms handoff cap is not a cap on that total. If main's long projection alone exceeds 250 ms, report that figure and the added time separately; do not redesign the projection or relax either permit limit. If the candidate adds material delay or fails writer-progress checks, bring the tradeoff back for review before rollout. No baseline or candidate timing was measured in this authoring run: the workspace is read-only, has no installed dependencies, and implementation has not started. Do not mark timing or `pnpm verify` passed from this draft.
+
+Emit a content-free final reason for a refusal, such as `handoff_expired`, `clock_predicate_changed`, `projection_unavailable`, `permit_unavailable`, or `worker_unavailable`; record attempt count and numeric phase durations. Use fixed codes only, without addresses, names, proof IDs, bodies, or content-bearing exception text. A disconnected socket is not a 503. Keep logs out of protected sections and preserve existing worker health reporting.
+
+#### Deterministic verification
+
+- At a test-only checkpoint after the result is sealed and before admission, queue more unrelated commits than the two allowed turns. Test first and last turns, forcing the last through an explicit first-turn abandonment, not through write traffic. Confirm the unrelated saves are ready, do not commit inside a live protected interval, and commit when it releases. Assert `200` and the expected body. Also commit unrelated writes between turns, and test that waiting behind ready saves does not use the reservation budget. The writer fixture must use the emitted service's sole writer, not a second SQLite connection.
+- At the same checkpoint, deliberately expire or cancel the first reservation, commit the mutation, and run the old admission callback late. For each distinct path — place withdrawal, participant/account permit or material withdrawal, source health access issue, disconnect/binding loss, and membership removal — assert no withdrawn text, IDs, or proof appear in **any** bytes submitted by the abandoned or final response. Include a permit/support mutation with a proven unchanged head and a cross-conversation witness withdrawal. In a separate last-turn case, expire the final reservation, commit a withdrawal, and prove late HTTP receives only the allowed error if it is open. A save queued during a still-valid reservation cannot be used as evidence of a committed withdrawal.
+- Force an edit and a deletion in separate cases between discarded projection and final admission. Check current text or tombstone, visible IDs, counts, and affected proof agree. Cover a retired address losing a choice and a previously valid 404 becoming a visible row after a grant. Check the reverse transition too, and keep missing and inaccessible 404 bodies identical.
+- Drive expiry and clock divergence with controlled clocks and ordered barriers, not sleeps. Exercise losses before claim, successful claim racing expiry, sender exception, client disconnect, and service shutdown while the last turn is waiting. Assert cleanup, no late submission or duplicate reply, actual save completion, and a subsequent worker probe and read. Queue several conversation reads with ready saves and a due synthetic job; prove writer progress between protected turns. Test pre-admission time rejection separately from the intentional last-known heartbeat behavior.
+- #173 / PR #200 is already in the inspected base. Remove `retries`, the temporary sleep loop and comments in `source-outcome.test-support.ts`, and the `5` argument and comment in `source-generated.int.test.ts`. Keep the test's last `w.client.getConversation(... properties: 'generated')` single-shot too: it uses the same admission path and included generated support is settled within the turn. Keep the existing assertions. Run focused unit/service checks, the existing hosted test on its normal shard without a retry, and `pnpm verify` in implementation; name any groups that could not run. Use no live Slack or model calls, added sleeps, test retries, longer timeouts, shard changes, or slow new cases in the nearly full 600 s integration shard.
+
+## Task list
+
+Planning output only; this list does not authorize implementation.
+
+- [ ] **Story: Submit only a current conversation response**
+  - [ ] **Task: Capture the main timing baseline**
+    - **Description**: Measure the three synthetic fixture sizes on `78380ef` with phase markers and an explicitly ready save. Keep the diagnostic out of the normal integration shard.
+    - **Acceptance criteria**:
+      - [ ] The baseline records full blocked intervals, transaction and projection times, and any separate publication or repeat turns.
+      - [ ] The report records the measured long projection even if it exceeds 250 ms and contains no real data.
+    - **Dependencies**: None.
+  - [ ] **Task: Seal the worker result after derived writes**
+    - **Description**: Keep `readInstallation` on the writer, separate mutable preparation from final response capture, and validate and encode the settled response for the exact selector.
+    - **Acceptance criteria**:
+      - [ ] Row, choices and not-found use a consistent viewer basis; a read's own lifecycle or rule writes cannot stale its reply.
+      - [ ] Rollback, unresolved projection state and validation failure produce no body for submission; the HTTP contract and selector shapes are unchanged.
+    - **Dependencies**: None.
+  - [ ] **Task: Connect the bounded handoff to HTTP admission**
+    - **Description**: Implement the request-local reservation, two-attempt policy, ordinary final publication turn and cancellation wiring. Remove the conversation head comparison and source-ID shortcut.
+    - **Acceptance criteria**:
+      - [ ] Only a live reservation can be claimed under the permit; the worker releases independently on expiry, and no socket operation waits asynchronously while holding the permit.
+      - [ ] A pre-submit refusal is sanitized, late results cannot send, exceptions/disconnect/shutdown release saves, and other read routes retain their current behavior.
+      - [ ] The final reason and timings are logged without content or identifiers; multiple readers do not bypass ready saves.
+    - **Dependencies**: Task: Seal the worker result after derived writes.
+- [ ] **Story: Prove overlap, withdrawal and the writer budget**
+  - [ ] **Task: Force the admission and access races**
+    - **Description**: Use the sealed-result checkpoint, sole-writer fixtures, raw response assertions, and controlled clocks to exercise the success, final-turn and failure cases above.
+    - **Acceptance criteria**:
+      - [ ] More unrelated saves than attempts make progress and do not cause a 503; deterministic writer/read ordering is asserted.
+      - [ ] Each withdrawal path, a same-head change, off-row evidence, message edit/delete, choice change and negative-to-positive transition are checked.
+      - [ ] Expiry, failed submission, disconnect and shutdown leave no active hold or stale output; a following save, health probe and read succeed.
+    - **Dependencies**: Task: Connect the bounded handoff to HTTP admission.
+  - [ ] **Task: Compare candidate holds and document the decision**
+    - **Description**: Measure against the baseline and update the agent code map, read contract and decision with the evidence and limits.
+    - **Acceptance criteria**:
+      - [ ] The report breaks out the total hold and candidate delta for all three fixture sizes and compares the total with the recorded 250 ms target without asserting wall time in CI.
+      - [ ] The documentation explains the save-free turn, handoff deadline, fairness, last-known behavior, and why a global revision or an incomplete dependency list was rejected.
+    - **Dependencies**: Task: Capture the main timing baseline; Task: Force the admission and access races.
+  - [ ] **Task: Remove the temporary retry and verify the hosted test**
+    - **Description**: Remove the #200 retry and its comments, keep the last generated read single-shot, and run the existing checks within current budgets.
+    - **Acceptance criteria**:
+      - [ ] Both reads pass in the existing hosted test without a retry, sleep, increased timeout, moved shard or increased budget.
+      - [ ] `pnpm verify` results and any unrun groups are reported accurately.
+    - **Dependencies**: Task: Force the admission and access races; Task: Compare candidate holds and document the decision.

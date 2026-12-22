@@ -433,6 +433,12 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 
 ## Slack history and originals
 
+- `tools/reingestion/` holds `switch.sh` (old and new profile switching, tested in
+  `tools/verify/reingestion-switch.test.mjs`), the counts report, the depth setter, and a rehearsal
+  that boots the built service on made-up Slack in its own folder. `show-app.mjs` serves the real
+  Mac interface in a browser for that rehearsal. The steps are in
+  [clean reingestion](clean-reingestion.md).
+
 - `packages/sources/src/records/` holds common record schemas, ordered common writers,
   references, and evidence. The writer uses the Properties registry and enqueues registered
   followers in the same transaction as the identifier-only changes. `connector.ts` is the

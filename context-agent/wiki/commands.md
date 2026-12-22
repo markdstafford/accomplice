@@ -362,11 +362,11 @@ uninterrupted import time.
   unmeasured. Do not replace private caches with shared writable paths; see the
   [cache proposal](../decisions/verification-group-entry-points.md).
 
-The macOS job runs on GitHub's `macos-15` (arm64). The owner's Mac was used from 2026-12-01
-to 2026-12-15 because GitHub's runners had a bad day; it then went offline mid-job twice and
-left four nightly runs queued for 24 hours. Nightly and manual runs have a 90-minute hang guard.
-Setting the repository variable `MACOS_RUNNER` overrides the runner. GitHub's macOS arm64 runners were short on 2026-12-01: three jobs were
-cancelled unassigned after 15 minutes and others ran 2.3 times slower. To use a registered
+The macOS job runs on the owner's Mac: the repository variable `MACOS_RUNNER` is `self-hosted`.
+Without it the job uses GitHub's `macos-15` (arm64), and GitHub often assigns no runner. On
+2026-12-22, jobs on both `macos-15` and `macos-26` were cancelled unassigned after 15 minutes, as three
+were on 2026-12-01. The owner's Mac has its own risk: before 2026-12-15 it went offline mid-job twice
+and left four nightly runs queued for 24 hours. Nightly and manual runs have a 90-minute hang guard. To use a registered
 Mac, start its runner (`~/actions-runner/run.sh`) and run
 `gh variable set MACOS_RUNNER --body self-hosted`; `gh variable delete MACOS_RUNNER`
 switches back. The repository is public, so keep fork pull request approval at

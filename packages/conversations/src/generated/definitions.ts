@@ -20,7 +20,13 @@ const common = {
 } as const;
 export const conversationGeneratedProperties = [
   ...['title', 'state', 'outcome', 'progress', 'summary'].map(
-    (name) => ({ ...common, name, kind: 'text' }) as const,
+    (name) =>
+      ({
+        ...common,
+        name,
+        kind: 'text',
+        textProjection: 'validated-markdown',
+      }) as const,
   ),
   {
     ...common,

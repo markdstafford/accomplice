@@ -82,7 +82,10 @@ const definitionSchema = z.discriminatedUnion('kind', [
     kind: z.literal('number'),
     groupRanges: groupRanges.optional(),
   }),
-  common.extend({ kind: z.literal('text') }),
+  common.extend({
+    kind: z.literal('text'),
+    textProjection: z.enum(['validated-markdown', 'none']).optional(),
+  }),
   common.extend({
     kind: z.literal('structured'),
     schema: z.custom<z.ZodType<Record<string, unknown>>>(

@@ -163,6 +163,12 @@ by private workspace manifests. This is inferred package metadata, not a configu
   quotes each isolated body, with local definition uses expanded; join the results with an
   unquoted blank line. `plain-text.ts` projects one fallback line with neutral internal labels.
   Slack ingestion uses the draft path. There is no service or client reader for the stored tuple yet.
+  `generated-references.ts` encodes permitted request-local links and rejects
+  invented, misplaced, or pasted destinations before canonical output validation. It is
+  reusable by #173; consumers supply occurrence and access proof. No view read is wired yet.
+  Emoji targets carry only the record ID; image nodes carry the shortcode alt.
+  Generated text never cites emoji; the helper refuses them even when offered. Excerpts and the plain-text
+  extractor keep valid shortcode alts as text rather than exposing emoji destinations.
 
 ## Workspace wiring
 
@@ -378,6 +384,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `schema/properties.ts` defines the tables discovered by the store migration glob.
   `packages/store/migrations/0002_properties_core.sql` adds the tables and FTS5 index.
   `search.ts` maintains current projections, name evidence, and guarded FTS matching.
+  For the five opted-in generated text slots, accepted private coverage selects Markdown
+  plain-text indexing on rebuild. Older results and other text retain literal indexing.
 - See [property authoring](properties.md) and the [production registry list](property-schema.md).
 
 ## Slack setup and health
@@ -584,7 +592,11 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   Public ranking reads candidate actors through the activity index and checks the activity
   scope as well as affected-place access. The visible before/after membership delta drives
   author notifications and reply withdrawal, not the private candidate graph. `trust.ts`
-  and `joins.ts` admit and evaluate versioned identity proof bundles.
+  and `joins.ts` admit and evaluate versioned identity proof bundles. The projector's
+  exact-account permit is independent of membership and labels; the existing account-access
+  notification withdraws its reverse support. The presentation-only label lookup reads an
+  exact account's personal choice (a non-indexed text property) without substituting a
+  participant or changing recipe inputs.
 - `ledger.ts` persists immutable choices and assignment revisions; `choices.ts` resolves
   eligible anchors. `relationships.ts` maps current bound directory facts and workspace
   evidence; `importance.ts` evaluates eligible Slack message turns and expiry.
@@ -881,11 +893,15 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 
 - `packages/conversations/src/generated/definitions.ts` registers the six model
   slots and the two atomic publication groups. `recipe.ts` captures authorized
-  message text and evidence, bounds the serialized request, and owns the versioned
-  prompts and local Zod checks. `jobs.ts` owns debounce, seeding and the publication
-  fence, compares independent packed-recipe digests, and checks the exact short
+  normalized message pairs and occurrence evidence, bounds the serialized request, and owns
+  the versioned prompts and request-local Zod checks. `jobs.ts` owns debounce, seeding and the
+  publication fence, compares packed-recipe digests with ordered exact alias bindings, and
+  rechecks captured body revisions and bounded evidence before publishing. Current v1 batches without
+  a digest can skip an unchanged, alias-free obligation with the same ordered message manifest; the
+  skip does not certify v2 coverage or refresh proof. It checks the exact short
   key and seed cursor for outstanding work. `projection.ts` explicitly maps
-  public provenance; it never copies private fields from model details.
+  public provenance; private coverage and fingerprints stay in model details. See the
+  [generated reference decision](../decisions/generated-reference-aliases.md).
 - `conversations.ts` gathers CommonRecords and author changes before commit.
   `visibility/replay.ts` reports changes to current identities. The model-batch
   registration in `packages/properties/src/properties.ts` uses the standard slot,
@@ -895,6 +911,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `conversation-http.ts` permit, contract, and SDK select strict decoders for
   legacy and opt-in readers; both keep last-known permitted content during a hold.
   `conversation-clock.ts` advances emitted-worker job timing, not Slack liveness.
+  The development-only `grouping-inputs` fixture accepts explicit `normalizedMarkdown`
+  and supplies the paired write through CommonRecords; without it, fixture messages are
+  legacy-only. Generation and lifecycle fixtures that need short-property release must
+  supply pairs on both intake and text edits.
   Live replies by the bound viewer still publish placement in their intake
   transaction during a history import so the reply check can see them.
 - `packages/conversations/src/generated/recipe.test.ts` tests wire bounds and

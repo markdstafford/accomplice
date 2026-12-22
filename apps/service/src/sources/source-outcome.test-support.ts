@@ -339,6 +339,7 @@ async function walkthrough(
       ...(options.author && { author: identity(options.author) }),
       ...(options.parent && { parent: identity(options.parent.identifier) }),
       sourceVersion: { kind: 'original', observation: 1 },
+      ...((lifecycleScript || generatedScript) && { normalizedMarkdown: text }),
       markup: {
         text,
         mentions: [],
@@ -360,6 +361,9 @@ async function walkthrough(
   ): FixtureMessage => ({
     ...previous,
     markup: patch.markup!,
+    ...(patch.normalizedMarkdown !== undefined && {
+      normalizedMarkdown: patch.normalizedMarkdown,
+    }),
     sourceVersion: {
       kind: 'edited',
       edited: slackTime(now + revision),

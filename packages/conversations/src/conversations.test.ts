@@ -8,6 +8,7 @@ import {
   writeSlackConnection,
   writeSourceHealth,
   sourceMessages,
+  sourceMessageBodies,
   sourcePlaceAccess,
   sourceAccounts,
   slackLiveState,
@@ -15,10 +16,12 @@ import {
   sourceEvidence,
   evidenceMaterial,
   type messageInput,
+  type MessageWriteInput,
   type RecordIdentity,
 } from '@accomplice/sources';
 import {
   ApplicationDatabase,
+  type DatabaseTransaction,
   ConfigurationStore,
   NamespaceRegistry,
 } from '@accomplice/store';
@@ -187,8 +190,37 @@ function fixture(
       ),
     );
   }
-  function write(row: z.input<typeof messageInput>) {
-    return db.transaction((tx) => records.message(tx, row, clock(), viewer)).id;
+  function writeStored(
+    tx: DatabaseTransaction,
+    row: z.input<typeof messageInput>,
+    normalized?: MessageWriteInput['body'] | null,
+  ) {
+    const body =
+      normalized === null
+        ? undefined
+        : (normalized ??
+          (generated
+            ? {
+                original: {},
+                normalize: (input: { text?: string }) => ({
+                  markdown: input.text ?? '',
+                  context: {},
+                  translation: { occurrences: [] },
+                }),
+              }
+            : undefined));
+    return records.message(
+      tx,
+      { ...row, ...(body && { body }) },
+      clock(),
+      viewer,
+    );
+  }
+  function write(
+    row: z.input<typeof messageInput>,
+    normalized?: MessageWriteInput['body'] | null,
+  ) {
+    return db.transaction((tx) => writeStored(tx, row, normalized)).id;
   }
   function conversation(messageId: string) {
     return db.read(
@@ -233,6 +265,7 @@ function fixture(
     channel,
     access,
     write,
+    writeStored,
     conversation,
     proof,
     address,
@@ -1861,7 +1894,7 @@ test('the fifth distinct arrival schedules an active check without another unit'
   const drafts = Array.from({ length: 5 }, (_, i) =>
     message('A', `${i + 1}.000000`),
   );
-  const ids = drafts.slice(0, 4).map(f.write);
+  const ids = drafts.slice(0, 4).map((draft) => f.write(draft));
   f.write(drafts[2]!);
   f.write(edits(drafts[2]!, 'an edit is not an arrival'));
   const work = () =>
@@ -2880,13 +2913,17 @@ test('an unsupported partial partition keeps its window pending until the eviden
 
 function model(
   script: (task: string, prompt: string) => unknown | Promise<unknown>,
+  bypassValidation = false,
 ): GeneratedOptions {
   return {
     priority: () => 0,
     async generate(_job, task, prompt, schema) {
+      const raw = await script(task, prompt);
       return {
         kind: 'result',
-        value: schema.parse(await script(task, prompt)),
+        value: bypassValidation
+          ? (raw as z.output<typeof schema>)
+          : schema.parse(raw),
         provenance: {
           task,
           provider: 'scripted',
@@ -2987,7 +3024,7 @@ test.each([false, true])(
   },
 );
 
-test('the cap admits a continuous burst; a held, authorized result commits stale without overlapping its successor', async () => {
+test('an ordinary update keeps permitted stale text and refreshes through one successor', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(10_000);
   let releaseFirst!: () => void;
@@ -3011,7 +3048,7 @@ test('the cap admits a continuous burst; a held, authorized result commits stale
       if (task !== summaryTask) return shortOutput;
       if (++summaryCalls === 1) await first;
       else await successor;
-      return { summary: 'Snapshot ' + summaryCalls };
+      return { summary: '**Snapshot** ' + summaryCalls };
     }),
   );
   f.jobs.start();
@@ -3026,7 +3063,7 @@ test('the cap admits a continuous burst; a held, authorized result commits stale
     expect(summaryCalls).toBe(0);
     await vi.advanceTimersByTimeAsync(12_001);
     expect(summaryCalls).toBe(1);
-    f.write(message('C1', '14.000001', '1.000001'));
+    const appended = f.write(message('C1', '14.000001', '1.000001'));
     await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
     expect(summaryCalls).toBe(1);
     releaseFirst();
@@ -3041,14 +3078,38 @@ test('the cap admits a continuous burst; a held, authorized result commits stale
     expect(commits.map(({ outcome }) => outcome)).toContain('committed-stale');
     expect(generatedSlots(f, address).summary).toMatchObject({
       stale: true,
-      value: 'Snapshot 1',
+      value: '**Snapshot** 1',
+      provenance: {
+        messagesRead: expect.arrayContaining([{ id, version: 1 }]),
+      },
     });
+    expect(fts(f, address, 'summary')).toBe('Snapshot 1');
+    const captured = privateSummary(f, address).provenance?.details;
+    expect(captured).toMatchObject({
+      coverage: {
+        excerpts: expect.arrayContaining([
+          {
+            id,
+            bodyRevision: { kind: 'original', observation: 1 },
+            sourceExtent: 9,
+            partial: false,
+          },
+        ]),
+      },
+    });
+    expect(JSON.stringify(captured)).not.toContain(appended);
     releaseSuccessor();
     await vi.advanceTimersByTimeAsync(5);
     expect(generatedSlots(f, address).summary).toMatchObject({
       stale: false,
-      value: 'Snapshot 2',
+      value: '**Snapshot** 2',
     });
+    expect(fts(f, address, 'summary')).toBe('Snapshot 2');
+    expect(
+      JSON.stringify(privateSummary(f, address).provenance?.details),
+    ).toContain(appended);
+    await modelTurn();
+    expect(summaryCalls).toBe(2);
   } finally {
     releaseFirst();
     releaseSuccessor();
@@ -3346,7 +3407,7 @@ test('an edit outside coverage marks the old summary stale but leaves its exact 
         markup: { ...msg.markup!, text: 'Support '.repeat(350) + i },
       };
     });
-    const ids = records.map(f.write);
+    const ids = records.map((record) => f.write(record));
     const address = f.address(ids[0]!);
     await vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
     const before = generatedSlots(f, address).summary as {
@@ -3674,14 +3735,9 @@ test('history pages can publish a Browse prefix but defer generation to the quie
       f.db.read((db) => db.select().from(conversationProjectedRows).all());
     const id = f.db.transaction((tx) => {
       f.records.markHistoryPage(tx);
-      const { id } = f.records.message(tx, first, Date.now(), viewer);
+      const { id } = f.writeStored(tx, first);
       for (let i = 2; i <= 10; i++)
-        f.records.message(
-          tx,
-          message('HISTORY', i + '.000001', '1.000001'),
-          Date.now(),
-          viewer,
-        );
+        f.writeStored(tx, message('HISTORY', i + '.000001', '1.000001'));
       return id;
     });
     expect(readJobs()).toBe(0);
@@ -3689,12 +3745,7 @@ test('history pages can publish a Browse prefix but defer generation to the quie
     await vi.advanceTimersByTimeAsync(251);
     f.db.transaction((tx) => {
       f.records.markHistoryPage(tx);
-      f.records.message(
-        tx,
-        message('HISTORY', '11.000001', '1.000001'),
-        Date.now(),
-        viewer,
-      );
+      f.writeStored(tx, message('HISTORY', '11.000001', '1.000001'));
     });
     await vi.advanceTimersByTimeAsync(251);
     expect(projectedRows()).toHaveLength(1);
@@ -3729,16 +3780,11 @@ test('history pages can publish a Browse prefix but defer generation to the quie
     });
     f.db.transaction((tx) => {
       f.records.markHistoryPage(tx);
-      f.records.message(
-        tx,
-        {
-          ...first,
-          sourceVersion: { kind: 'edited', edited: '11.000001' },
-          markup: { ...first.markup!, text: 'Edited historical input' },
-        },
-        Date.now(),
-        viewer,
-      );
+      f.writeStored(tx, {
+        ...first,
+        sourceVersion: { kind: 'edited', edited: '11.000001' },
+        markup: { ...first.markup!, text: 'Edited historical input' },
+      });
     });
     expect(readJobs()).toBe(2);
     const marker = () =>
@@ -4215,3 +4261,322 @@ test('expired rebuild claims and failed publication leave the last committed cur
     await f.jobs.stop();
   }
 }, 25000);
+
+function modelFixture(options: GeneratedOptions) {
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.setSystemTime(10_000);
+  const f = fixture(
+    ':memory:',
+    true,
+    true,
+    Date.now,
+    undefined,
+    undefined,
+    undefined,
+    options,
+  );
+  f.jobs.start();
+  f.channel('C1');
+  return f;
+}
+
+async function stopModel(f: ReturnType<typeof fixture>) {
+  const stopped = f.jobs.stop();
+  await vi.advanceTimersByTimeAsync(1);
+  await stopped;
+  vi.useRealTimers();
+}
+
+const modelTurn = () =>
+  vi.advanceTimersByTimeAsync(generatedTuning.pauseMs + 10);
+const generatedItem = (address: string) => ({
+  itemKind: 'conversation',
+  itemId: 'r-' + address,
+});
+function privateSummary(f: ReturnType<typeof fixture>, address: string) {
+  return f.db.read((db) =>
+    f.properties.readValue(db, generatedItem(address), 'summary'),
+  );
+}
+function fts(f: ReturnType<typeof fixture>, address: string, name: string) {
+  const ref = 'property:conversation:r-' + address + ':' + name;
+  return f.db.read(
+    (db) =>
+      db.get<{ text: string }>(sql`
+    SELECT text FROM property_text_fts WHERE property_ref = ${ref}
+  `)?.text,
+  );
+}
+
+test('skips generation when no normalized excerpt is usable', async () => {
+  const calls = vi.fn();
+  const onSkip = vi.fn();
+  const f = modelFixture({ ...model(calls), onSkip });
+  try {
+    const id = f.write(message('C1', '1.000001'), null);
+    f.write(message('C1', '2.000001', '1.000001'), {
+      original: {},
+      normalize: () => ({
+        markdown: '\n  ',
+        context: {},
+        translation: { occurrences: [] },
+      }),
+    });
+    await modelTurn();
+    const address = f.address(id);
+    expect(calls).not.toHaveBeenCalled();
+    for (const task of [shortTask, summaryTask])
+      expect(onSkip).toHaveBeenCalledWith(task, {
+        missingNormalized: 1,
+        unusable: 1,
+        omitted: 0,
+      });
+    expect(generatedSlots(f, address).title).toEqual({
+      state: 'pending',
+      stale: false,
+    });
+    expect(privateSummary(f, address)).toMatchObject({
+      state: 'pending',
+      provenance: null,
+    });
+    expect(fts(f, address, 'summary')).toBeUndefined();
+  } finally {
+    await stopModel(f);
+  }
+});
+
+test('indexes validated generated Markdown as plain text without destinations', async () => {
+  const id = 'opaque-id';
+  const target = { kind: 'account', id };
+  const canonical = 'accomplice://accounts/' + id;
+  const citation = 'Ask [account](ac-ref:r1) about **rollout**';
+  let summary = citation;
+  const prompts: string[] = [];
+  const f = modelFixture({
+    ...model((task, prompt) => {
+      prompts.push(prompt);
+      return task === summaryTask
+        ? { summary }
+        : {
+            ...shortOutput,
+            title: citation,
+            state: 'See [tracking label](https://example.test/find-me-not)',
+            outcome: '### Aim\n\n**Launch**',
+            progress: '- Initial **testing**',
+          };
+    }, true),
+    referencePermission: (tx, _sourceId, _viewer, target) =>
+      target.kind === 'account' && target.id === id
+        ? [f.properties.captureLastKnownMaterial(tx, 'test-permission:account')]
+        : undefined,
+  });
+  try {
+    f.db.transaction((tx) => {
+      f.properties.materialChanged(tx, 'test-permission:account', 1);
+      f.properties.materialAccessGained(tx, ['test-permission:account']);
+    });
+    const messageId = f.write(
+      {
+        ...message('C1', '1.000001'),
+        markup: {
+          text: 'Literal **legacy**',
+          mentions: [],
+          links: [],
+          references: [],
+        },
+      },
+      {
+        original: {},
+        normalize: () => ({
+          markdown: '[source label](' + canonical + ')',
+          context: {},
+          translation: { occurrences: [{ kind: 'account', target }] },
+        }),
+      },
+    );
+    const normalizedOnly = f.write(
+      { ...message('C1', '1.500001', '1.000001'), markup: undefined },
+      {
+        original: {},
+        normalize: () => ({
+          markdown: 'Normalized-only evidence',
+          context: {},
+          translation: { occurrences: [] },
+        }),
+      },
+    );
+    const address = f.address(messageId);
+    await modelTurn();
+    expect(prompts).toHaveLength(2);
+    for (const prompt of prompts) {
+      expect(prompt).toContain('Normalized-only evidence');
+      expect(prompt).not.toContain('Literal **legacy**');
+    }
+    const accepted = generatedSlots(f, address).summary;
+    expect(accepted).toMatchObject({
+      value: 'Ask [@someone](' + canonical + ') about **rollout**',
+      provenance: {
+        messagesRead: [
+          { id: messageId, version: 1 },
+          { id: normalizedOnly, version: 1 },
+        ],
+      },
+    });
+    expect(accepted).not.toHaveProperty('provenance.coverage');
+    expect(fts(f, address, 'summary')).toBe('Ask @someone about rollout');
+    expect(fts(f, address, 'title')).toBe('Ask @someone about rollout');
+    expect(fts(f, address, 'state')).toBe('See tracking label');
+    expect(fts(f, address, 'outcome')).toBe('Aim Launch');
+    expect(fts(f, address, 'progress')).toBe('Initial testing');
+    const search = (word: string) =>
+      f.db.read((db) =>
+        f.properties.searchText(db, word, { itemKind: 'conversation' }),
+      );
+    expect(search('rollout')).toEqual([generatedItem(address)]);
+    expect(search('"opaque-id"')).toEqual([]);
+    expect(search('"find-me-not"')).toEqual([]);
+    expect(
+      f.db.read(
+        (db) =>
+          db.get<{ text: string }>(sql`
+      SELECT text FROM property_text_fts
+      WHERE property_ref LIKE ${'property:source-message:' + messageId + ':%'}
+    `)?.text,
+      ),
+    ).toBe('Literal **legacy**');
+
+    summary = 'Invalid [fabrication](ac-ref:r9)';
+    f.write(message('C1', '2.000001', '1.000001'));
+    await modelTurn();
+    expect(privateSummary(f, address)).toMatchObject({
+      state: 'set',
+      stale: true,
+    });
+    expect(fts(f, address, 'summary')).toBe('Ask @someone about rollout');
+
+    summary = citation;
+    f.write(message('C1', '3.000001', '1.000001'));
+    await modelTurn();
+    expect(privateSummary(f, address).stale).toBe(false);
+
+    // Simulate a previously accepted legacy slot, then use the normal stale
+    // rebuild path. Only slots with accepted coverage get Markdown indexing.
+    f.db.transaction((tx) =>
+      tx.db.run(sql`
+      UPDATE property_provenance
+      SET details = json_remove(details, '$.coverage')
+      WHERE property_ref = ${'property:conversation:r-' + address + ':summary'}
+    `),
+    );
+    f.write(message('C1', '4.000001', '1.000001'));
+    summary = '---';
+    expect(privateSummary(f, address).stale).toBe(true);
+    expect(fts(f, address, 'summary')).toBe(
+      'Ask [@someone](' + canonical + ') about **rollout**',
+    );
+    await modelTurn();
+    expect(privateSummary(f, address)).toMatchObject({
+      state: 'set',
+      stale: false,
+    });
+    expect(fts(f, address, 'summary')).toBeUndefined();
+  } finally {
+    await stopModel(f);
+  }
+});
+
+test.each([
+  'edit',
+  'same revision',
+  'clear',
+  'deletion',
+  'place loss',
+] as const)(
+  'a late result cannot restore replaced or withdrawn normalized text',
+  async (change) => {
+    let releaseOld!: () => void;
+    let releaseFresh!: () => void;
+    const old = new Promise<void>((resolve) => {
+      releaseOld = resolve;
+    });
+    const fresh = new Promise<void>((resolve) => {
+      releaseFresh = resolve;
+    });
+    let calls = 0;
+    const f = modelFixture({
+      ...model(async (task) => {
+        if (task !== summaryTask) return shortOutput;
+        if (++calls === 1) return { summary: 'Accepted **wording**' };
+        if (calls === 2) {
+          await old;
+          return { summary: 'Obsolete **wording**' };
+        }
+        await fresh;
+        return { summary: 'Successor **wording**' };
+      }),
+      modelConfigured: (_tx, task) => task === summaryTask,
+    });
+    try {
+      const initial = message('C1', '1.000001');
+      const id = f.write(initial);
+      const address = f.address(id);
+      await modelTurn();
+      expect(fts(f, address, 'summary')).toBe('Accepted wording');
+      f.write(message('C1', '2.000001', '1.000001'));
+      await modelTurn();
+      expect(calls).toBe(2);
+
+      if (change === 'edit')
+        f.write({
+          ...initial,
+          sourceVersion: { kind: 'edited', edited: '3.000001' },
+          markup: { ...initial.markup!, text: 'Replacement' },
+        });
+      else if (change === 'same revision')
+        f.db.transaction((tx) =>
+          tx.db
+            .update(sourceMessageBodies)
+            .set({ markdown: 'Replacement' })
+            .where(eq(sourceMessageBodies.messageId, id))
+            .run(),
+        );
+      else if (change === 'clear')
+        f.db.transaction((tx) =>
+          tx.db
+            .delete(sourceMessageBodies)
+            .where(eq(sourceMessageBodies.messageId, id))
+            .run(),
+        );
+      else if (change === 'deletion')
+        f.write({ ...initial, sourceVersion: { kind: 'deleted' } });
+      else f.access('C1', false, 2);
+
+      const withdrawn = change === 'deletion' || change === 'place loss';
+      const expected = withdrawn ? undefined : 'Accepted wording';
+      expect(fts(f, address, 'summary')).toBe(expected);
+      releaseOld();
+      await vi.advanceTimersByTimeAsync(5);
+      expect(fts(f, address, 'summary')).toBe(expected);
+      expect(privateSummary(f, address)).toMatchObject(
+        withdrawn
+          ? { state: 'pending', provenance: null }
+          : { state: 'set', value: 'Accepted **wording**', stale: true },
+      );
+      if (!withdrawn) {
+        await modelTurn();
+        expect(calls).toBe(3);
+        releaseFresh();
+        await vi.advanceTimersByTimeAsync(5);
+        expect(privateSummary(f, address)).toMatchObject({
+          stale: false,
+          value: 'Successor **wording**',
+        });
+        expect(fts(f, address, 'summary')).toBe('Successor wording');
+      }
+    } finally {
+      releaseOld();
+      releaseFresh();
+      await stopModel(f);
+    }
+  },
+);

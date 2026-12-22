@@ -464,6 +464,14 @@ test.for(['gap', 'endpoint'] as const)(
                 identifier: place.identifier + '/' + timestamp,
                 link: null,
                 sourceVersion: { kind: 'original', observation: 1 },
+                body: {
+                  original: {},
+                  normalize: (original) => ({
+                    markdown: original.text ?? '',
+                    translation: { occurrences: [] },
+                    context: {},
+                  }),
+                },
                 markup: {
                   text: 'Synthetic conversation ' + n,
                   mentions: [],

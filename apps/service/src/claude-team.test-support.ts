@@ -196,7 +196,10 @@ export async function postTeamMessage(
         sourceVersion: { kind: 'snapshot', sequence: 1 },
       },
     ],
-    messages,
+    messages: messages.map((message) => ({
+      ...message,
+      normalizedMarkdown: text,
+    })),
   });
   const [messageId] = messageIds;
   const address = await waitFor(

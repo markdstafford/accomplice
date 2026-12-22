@@ -1,3 +1,4 @@
+import { extractPlainText } from '@accomplice/markdown';
 import {
   assertSynchronousCallback,
   assertSynchronousResult,
@@ -129,17 +130,37 @@ export class SearchIndex {
     addr: Address,
     version: number,
     value: ValueState,
+    validatedMarkdown: boolean,
   ): void {
     const db = this.database.requireTransaction(tx);
     this.remove(tx, addr.key, addr.def.scope);
-    if (value.state !== 'set') return;
+    if (
+      value.state !== 'set' ||
+      (addr.def.kind === 'text' && addr.def.textProjection === 'none')
+    )
+      return;
     const projection: Projection | undefined =
       addr.def.kind === 'text'
-        ? { text: value.value as string, kind: 'text', evidence: [] }
+        ? {
+            text:
+              validatedMarkdown &&
+              addr.def.textProjection === 'validated-markdown'
+                ? extractPlainText(value.value as string)
+                : (value.value as string),
+            kind: 'text',
+            evidence: [],
+          }
         : addr.def.kind === 'reference' && this.#provider
           ? this.database.read((read) => this.#names(read, addr, value))
           : undefined;
-    if (!projection) return;
+    if (
+      !projection ||
+      (validatedMarkdown &&
+        addr.def.kind === 'text' &&
+        addr.def.textProjection === 'validated-markdown' &&
+        !projection.text)
+    )
+      return;
 
     const { id } = db
       .insert(projectionRows)

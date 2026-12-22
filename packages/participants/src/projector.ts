@@ -16,7 +16,7 @@ import type {
   ParticipantRelationship,
 } from '@accomplice/contract';
 import type { Jobs } from '@accomplice/jobs';
-import type { Properties } from '@accomplice/properties';
+import { PropertyAccessError, type Properties } from '@accomplice/properties';
 import {
   accountMaterial,
   readSlackSource,
@@ -108,6 +108,13 @@ const guards = {
   inputsUnchanged: () => true,
   notSuperseded: () => true,
 };
+const accountPermitMaterial = (id: string) =>
+  'participant-account-access:' + id;
+const accountLabel = (itemId: string) => ({
+  itemKind: 'source-account',
+  itemId,
+});
+const labelProperty = 'personalReferenceLabel';
 const item = (itemId: string) => ({ itemKind: 'participant', itemId });
 const pending = { state: 'pending' } as const;
 const set = <T>(value: T) => ({ state: 'set', value }) as const;
@@ -319,6 +326,15 @@ export class Participants {
       choices: ['low', 'medium', 'high'],
       origin: 'rule',
       scope: 'personal',
+    });
+    properties.defineProperty({
+      itemKind: 'source-account',
+      name: labelProperty,
+      scope: 'personal',
+      origin: 'user',
+      kind: 'text',
+      textProjection: 'none',
+      viewOperations: false,
     });
     this.#kind = properties.registerRuleProjection('participant', 'kind');
     this.#inactive = properties.registerRuleProjection(
@@ -707,6 +723,14 @@ export class Participants {
         return;
       }
       case 'account-access':
+        if (
+          !change.visible &&
+          (change.viewer === localViewer ||
+            change.viewer === readSlackSource(tx.db)?.identity.slackUserId)
+        )
+          this.properties.materialAccessLost(tx, [
+            accountPermitMaterial(change.id),
+          ]);
         if (change.viewer === localViewer) {
           const account = tx.db
             .select()
@@ -1204,6 +1228,102 @@ export class Participants {
           identifier,
         }))
       : [];
+  }
+
+  #referenceAccount(
+    db: ReadDatabase,
+    sourceId: string,
+    viewer: string,
+    id: string,
+  ) {
+    const binding = readSlackSource(db);
+    if (
+      binding?.status !== 'connected' ||
+      binding.id !== sourceId ||
+      binding.identity.slackUserId !== viewer
+    )
+      return;
+    const account = db
+      .select({ id: sourceAccounts.id, sourceId: sourceAccounts.sourceId })
+      .from(sourceAccounts)
+      .where(
+        and(eq(sourceAccounts.id, id), eq(sourceAccounts.sourceId, sourceId)),
+      )
+      .get();
+    if (!account || !canReadAccount(db, account, binding)) return;
+    // Some source owners report denial under the native viewer rather than local.
+    if (
+      db
+        .select({ visible: sourceAccountAccess.visible })
+        .from(sourceAccountAccess)
+        .where(
+          and(
+            eq(sourceAccountAccess.accountId, id),
+            eq(sourceAccountAccess.viewer, viewer),
+          ),
+        )
+        .get()?.visible === false
+    )
+      return;
+    return account;
+  }
+
+  /** Label-free grant for the exact account, including an unenriched anchor. */
+  captureAccountReference(
+    tx: DatabaseTransaction,
+    sourceId: string,
+    viewer: string,
+    id: string,
+  ) {
+    if (!this.#referenceAccount(tx.db, sourceId, viewer, id)) return;
+    const ref = accountPermitMaterial(id);
+    this.properties.bindSourceMaterial(tx, ref, sourceId);
+    this.#ensureMaterial(tx, ref);
+    this.#ensureMaterial(tx, bindingMaterial);
+    return [ref, bindingMaterial].map((key) =>
+      this.properties.captureLastKnownMaterial(tx, key),
+    );
+  }
+
+  /** Presentation boundary: no participant substitution, including for merged views. */
+  accountReferenceLabel(
+    db: ReadDatabase,
+    sourceId: string,
+    viewer: string,
+    id: string,
+  ) {
+    if (!this.#referenceAccount(db, sourceId, viewer, id)) return;
+    const personal = this.properties.readValue(
+      db,
+      accountLabel(id),
+      labelProperty,
+    );
+    return personal.state === 'set' && typeof personal.value === 'string'
+      ? personal.value
+      : db
+          .select({ name: sourceAccounts.name })
+          .from(sourceAccounts)
+          .where(eq(sourceAccounts.id, id))
+          .get()
+          ?.name?.trim() || '@someone';
+  }
+
+  setAccountReferenceLabel(
+    tx: DatabaseTransaction,
+    sourceId: string,
+    viewer: string,
+    id: string,
+    name: string,
+  ) {
+    if (!this.#referenceAccount(tx.db, sourceId, viewer, id))
+      throw new PropertyAccessError();
+    const label = name.trim();
+    if (!label || label.length > 256)
+      throw new TypeError('Invalid account label');
+    this.properties.setUserValue(tx, accountLabel(id), labelProperty, {
+      state: 'set',
+      value: label,
+    });
   }
 
   /** A current, permission-checked view identity for an author in another concept. */

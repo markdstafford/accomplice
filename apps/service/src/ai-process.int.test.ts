@@ -2615,6 +2615,7 @@ test.each([
             edited: ((Date.now() - 1000) / 1000).toFixed(6),
             observation: 2,
           },
+          normalizedMarkdown: 'Material change: invented-prompt-secret.',
           markup: {
             ...original!.markup,
             text: 'Material change: invented-prompt-secret.',

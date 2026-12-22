@@ -6,9 +6,14 @@ export {
 export { contentRemarkPlugins, parseMarkdown } from './dialect.js';
 export { extractPlainText } from './plain-text.js';
 export {
+  admitGeneratedMarkdown,
+  encodeGeneratedExcerpt,
+} from './generated-references.js';
+export {
   collectReferenceCandidates,
   createTrustedReference,
   referenceNode,
+  referenceAddress,
   type DestinationContext,
   type MarkdownFailure,
   type MarkdownFailureKind,

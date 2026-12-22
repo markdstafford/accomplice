@@ -51,6 +51,14 @@ const snapshot = (sequence: number) =>
   ({ kind: 'snapshot', sequence }) as const;
 const identity = (identifier: string) => ({ sourceId, identifier });
 const stamp = (ms: number) => (ms / 1000).toFixed(6);
+const normalizedBody = (text: string) => ({
+  original: { text },
+  normalize: () => ({
+    markdown: text,
+    translation: { occurrences: [] },
+    context: {},
+  }),
+});
 type Input = {
   kind: 'message' | 'activity';
   id: string;
@@ -321,6 +329,7 @@ function fixture(
             ? {}
             : { parent: identity(channel + '/' + stamp(parent)) }),
           markup: { text, mentions: [], links: [], references: [] },
+          ...(options.short && { body: normalizedBody(text) }),
         },
         Date.now(),
         who,
@@ -1044,6 +1053,7 @@ test('identical reaction aggregates preserve material versions, model jobs and d
           sourceVersion: { kind: 'original', observation: sequence },
           markup: { text: 'live', mentions: [], links: [], references: [] },
           reactions: [{ name: 'ack', count: 1, users: ['U5'] }],
+          body: normalizedBody('live'),
         },
         Date.now(),
         f.who,
@@ -1120,6 +1130,7 @@ test('reopening a quiet gate keeps all permitted lifecycle slots and dispatches 
         sourceVersion: { kind: 'original', observation: 1 },
         link: null,
         markup: { text: 'live', mentions: [], links: [], references: [] },
+        body: normalizedBody('live'),
       },
       Date.now(),
       f.who,
@@ -1513,7 +1524,11 @@ test('legacy model slots make no boot or unchanged obligation calls and learn on
   try {
     offline.transaction((tx) =>
       tx.db.run(sql`UPDATE property_provenance
-      SET details=json_remove(details, '$.inputFingerprint', '$.witnessSelector')
+      SET details=CASE
+        WHEN json_extract(details, '$.task') IN ('conversation-summary', 'conversation-properties')
+        THEN json_set(json_remove(details, '$.inputFingerprint', '$.coverage'), '$.promptVersion', 1)
+        ELSE json_remove(details, '$.inputFingerprint', '$.witnessSelector')
+      END
       WHERE origin='model'`),
     );
   } finally {
@@ -1547,7 +1562,7 @@ test('legacy model slots make no boot or unchanged obligation calls and learn on
   expect(legacy.every(({ fingerprint }) => fingerprint === null)).toBe(true);
 
   // Explicitly exercise the settled-slot branch in each normal handler. These
-  // are the unchanged v1 manifests that current main also skips.
+  // are unchanged v1 manifests, not v2 recipe hits.
   f.db.transaction((tx) => {
     for (const type of [
       'lifecycle.evidence',

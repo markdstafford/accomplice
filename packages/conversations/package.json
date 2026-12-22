@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@accomplice/jobs": "workspace:*",
+    "@accomplice/markdown": "workspace:*",
     "@accomplice/properties": "workspace:*",
     "@accomplice/sources": "workspace:*",
     "@accomplice/store": "workspace:*",

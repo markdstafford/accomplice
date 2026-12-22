@@ -142,6 +142,7 @@ export interface JobEvent {
   reason?: string;
   durationMs?: number;
   count?: number;
+  counts?: Readonly<Record<string, number>>;
   modelCall?: {
     id: string;
     failureClass?: string;

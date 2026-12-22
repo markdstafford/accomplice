@@ -36,8 +36,8 @@ A profile is one data folder: the database, its logs and the local search model.
 ## Rehearse it
 
 You need a checkout of this repository, and `fnm`, which supplies the right Node and pnpm.
-Everything here is made up. The rehearsal service has its own folder,
-port, password and lock. It has no network, and can't call Slack or a model.
+Everything here is made up. The rehearsal service has its own folder, port, password and lock.
+It has no network, and can't call Slack or a model.
 
 Run every command from the root of the checkout. Allow about 10 minutes. Every new terminal
 needs this line first, or `node` and `pnpm` may be missing or the wrong version:
@@ -140,7 +140,7 @@ eval "$(fnm env)"; fnm use --install-if-missing
    ```
 
    Many titles show raw codes such as `<@UJUNO>`. That is a [known limit](#known-limits).
-   Scroll down the list to the conversation titled `Build *passed*`; it can be anywhere in the
+   Find the conversation titled `Build *passed*`; it can be anywhere in the
    list. It is in the channel `launch` and has five
    messages: `Build passed`, `launch-notes.pdf`, `Edited plan here`, `Plain text only :shipit:`,
    and `Morning @Robin Vale, see #planning :shipit:` with a party emoji. The deleted message
@@ -166,23 +166,26 @@ launch agent, and the Mac's security software can quarantine an agent session th
 
 One script does the switching: `tools/reingestion/switch.sh`. It remembers both profiles, so
 you can close Terminal, restart the Mac or come back days later. It checks before each change,
-and prints `STOPPED:` with the reason if something is wrong. When it does, nothing after that
-point has happened. Its tests use stand-ins for the Mac's launch agent, so the first real
-switch is the first time it meets the real one.
+and prints `STOPPED:` with the reason if something is wrong. Fix the reason and run the same
+command again; that is always safe. Its tests use stand-ins for the Mac's launch agent, so the
+first real switch is the first time it meets the real one.
 
-You need `fnm`, Rust for the Mac app, and 20 GB free. Step 3 checks all but `fnm`.
+You need `fnm`, Rust and the Tauri command for the Mac app, and 20 GB free. Step 3
+checks all but `fnm`.
 
 1. **Write down what you want to set again** from the list in
    [What to know first](#what-to-know-first).
 
 2. **Build the new version in its own folder.** The old service keeps running. Do this after
-   the change that added this page is on `main`. If `~/accomplice-clean` already exists, stop
-   and find out why.
+   the change that added this page is on `main`. If installing or building fails, fix the
+   cause and run the block again without its first line.
 
    ```sh
    git clone https://github.com/markdstafford/accomplice.git "$HOME/accomplice-clean" &&
-     cd "$HOME/accomplice-clean" && eval "$(fnm env)" && fnm use --install-if-missing &&
-     pnpm install --frozen-lockfile && pnpm nx run-many -t build
+     cd "$HOME/accomplice-clean" &&
+     eval "$(fnm env)" && fnm use --install-if-missing &&
+     pnpm install --frozen-lockfile &&
+     pnpm nx run-many -t build
    ```
 
    Every later command starts from this folder: `cd "$HOME/accomplice-clean"`.
@@ -194,9 +197,13 @@ You need `fnm`, Rust for the Mac app, and 20 GB free. Step 3 checks all but `fnm
    ```
 
    It prints the old profile, the old build and the new profile's folder, then `Ready.` Check
-   that the old profile is the one you use now. From here on, don't update, rebuild or delete
-   the old build. In particular, don't run `accomplice-debug update`. The old build is what
-   can read the old profile.
+   that the old profile is the one you use now. If it isn't, delete `~/accomplice-way-back` and
+   find out what the launch agent is running before you go on.
+
+   From here on, don't use `accomplice-debug`. Its `update` changes the old build, even when
+   it then says nothing was stopped, and its `client` opens the wrong app after the switch.
+   Don't update, rebuild or delete the old build yourself either. Only that build can read the
+   old profile, and going back refuses to run if it has changed.
 
 4. **Quit the Accomplice app, then stop the old service.** An open app can start the service
    again.
@@ -252,8 +259,14 @@ You need `fnm`, Rust for the Mac app, and 20 GB free. Step 3 checks all but `fnm
     Settings › Sources shows the same progress. The conversation list stays short, or nearly
     empty, until the import finishes. That is normal.
 
-**If you chose the wrong depth,** quit the app and run `switch.sh stop`, `switch.sh start-over`
-and `switch.sh start`, then carry on from step 6. The import begins again in another new folder.
+**If you chose the wrong depth,** quit the app and run this, then carry on from step 6. The
+import begins again in another new folder.
+
+```sh
+tools/reingestion/switch.sh stop &&
+  tools/reingestion/switch.sh start-over &&
+  tools/reingestion/switch.sh start
+```
 
 **If you lose track,** `tools/reingestion/switch.sh status` says which profile is in use and
 whether it is running.
@@ -293,17 +306,23 @@ This loses nothing in the old profile. It catches up with Slack when it starts. 
 first, then:
 
 ```sh
-cd "$HOME/accomplice-clean"
-tools/reingestion/switch.sh stop
-tools/reingestion/switch.sh go-back
-tools/reingestion/switch.sh app
+cd "$HOME/accomplice-clean" &&
+  tools/reingestion/switch.sh stop &&
+  tools/reingestion/switch.sh go-back &&
+  tools/reingestion/switch.sh app
 ```
 
-The second command ends with `The old profile is running.` The last one opens the old build's
-app. Your old conversations, settings and views are there.
+It prints `The old profile is running.` and then opens the old build's app. Your old conversations, settings and views are there.
 
-The new profile stays too. To return to it, quit the app and run `switch.sh stop`, then
-`switch.sh start`. Don't delete the old folder, the old build or `~/accomplice-way-back` until
+The new profile stays too. To return to it, quit the app and run this:
+
+```sh
+cd "$HOME/accomplice-clean" &&
+  tools/reingestion/switch.sh stop &&
+  tools/reingestion/switch.sh start
+```
+
+Don't delete the old folder, the old build or `~/accomplice-way-back` until
 you have used the new profile for a while.
 
 ## Time and size

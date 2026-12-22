@@ -24,7 +24,8 @@ PROFILES="$HOME/Library/Application Support"
 WAY="$HOME/accomplice-way-back"
 ENTRY=/apps/service/dist/development.js
 
-die() { echo "STOPPED: $*" >&2; exit 1; }
+die() { trap - EXIT; echo "STOPPED: $*" >&2; exit 1; }
+trap '[[ $? == 0 ]] || echo "STOPPED: a command failed; see above. It is safe to run this again." >&2' EXIT
 setting() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null; }
 data_of() { setting "$1" EnvironmentVariables:ACCOMPLICE_DATA_DIR; }
 pid() { launchctl print "$AGENT" 2>/dev/null | awk '/^\tpid = /{print $3; exit}'; }
@@ -43,6 +44,8 @@ load() {
   NEW="$(cat "$WAY/new-profile")"
   OLD="$(data_of "$WAY/$LABEL.plist")"
   PORT="$(setting "$WAY/$LABEL.plist" EnvironmentVariables:ACCOMPLICE_PORT)"
+  OLD_BUILD="$(setting "$WAY/$LABEL.plist" ProgramArguments:1)"
+  OLD_BUILD="${OLD_BUILD%"$ENTRY"}"
   [[ -n "$NEW" && -n "$OLD" && -n "$PORT" && "$NEW" != "$OLD" ]] || die "$WAY is damaged. Don't go on."
 }
 in_use() { data_of "$PLIST" || true; }
@@ -51,10 +54,13 @@ need_stopped() {
   [[ -z "$(pid)" ]] || die "The service is still running. Quit the app, then run '$0 stop'."
   [[ -z "$(port_user)" ]] || die "Port $PORT is used by process $(port_user), which is not the launch agent. Stop that first."
 }
-# An unsigned request answers 401 as soon as the service is up.
+# The port answers before the database is open, so wait for the log line that
+# this exact process writes once it is ready.
 wait_ready() {
+  local now
   for _ in $(seq 120); do
-    if [[ -n "$(pid)" && "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/health" || true)" == 401 ]]; then
+    now="$(pid)"
+    if [[ -n "$now" ]] && grep "\"pid\":$now," "$1/service.log" 2>/dev/null | grep -q '"service ready"'; then
       return 0
     fi
     sleep 1
@@ -65,7 +71,7 @@ new_folder() {
   local folder
   folder="$PROFILES/Accomplice-clean-$(date +%Y%m%d-%H%M%S)"
   [[ ! -e "$folder" ]] || die "$folder already exists."
-  printf '%s' "$folder" >"$WAY/new-profile"
+  printf '%s' "$folder" >"$1/new-profile"
   echo "New profile:  $folder"
 }
 
@@ -78,14 +84,19 @@ prepare() {
   [[ "$entry" == *"$ENTRY" && -f "$entry" ]] || die "The launch agent doesn't name a built checkout."
   [[ "$(cd "${entry%"$ENTRY"}" && pwd -P)" != "$REPO" ]] || die "This checkout runs the old profile. Use a separate one."
   [[ -f "$REPO$ENTRY" ]] || die "Build this checkout first."
-  command -v cargo >/dev/null || die "The Mac app needs Rust (cargo), which is not installed."
+  command -v cargo >/dev/null && command -v cargo-tauri >/dev/null || die "The Mac app needs Rust and the Tauri command (cargo and cargo-tauri)."
   free="$(df -g "$HOME" | awk 'NR==2 {print $4}')"
   (( free >= 20 )) || die "Only $free GB free. Have at least 20."
-  mkdir -m 700 "$WAY"
-  cp -p "$PLIST" "$WAY/$LABEL.plist"
+  local draft commit
+  commit="$(git -C "${entry%"$ENTRY"}" rev-parse HEAD)"
+  # Appears all at once, so an interruption leaves nothing half saved.
+  draft="$(mktemp -d "$WAY.XXXXXX")"
+  cp -p "$PLIST" "$draft/$LABEL.plist"
+  echo "$commit" >"$draft/old-commit"
   echo "Old profile:  $old"
-  echo "Old build:    ${entry%"$ENTRY"}"
-  new_folder
+  echo "Old build:    ${entry%"$ENTRY"} at ${commit:0:7}"
+  new_folder "$draft"
+  mv "$draft" "$WAY"
   echo "Way back:     $WAY"
   echo "Ready. Nothing has been stopped or changed."
 }
@@ -116,21 +127,27 @@ stop() {
 start() {
   load
   need_stopped
-  local active model
+  local active model tries=0
   active="$(in_use)"
   [[ "$active" == "$OLD" || "$active" == "$NEW" ]] || [[ "$active" == "$PROFILES"/Accomplice-clean-* ]] || die "The launch agent names another profile: $active"
-  if [[ ! -e "$NEW" ]]; then
-    mkdir -m 700 "$NEW" "$NEW/models"
-    for model in "$OLD"/models/*.gguf; do
-      if [[ -f "$model" ]]; then
-        echo "Copying the local search model."
-        cp "$model" "$NEW/models/"
-      fi
-    done
-  fi
+  mkdir -p -m 700 "$NEW" "$NEW/models"
+  for model in "$OLD"/models/*.gguf; do
+    if [[ -f "$model" && ! -e "$NEW/models/${model##*/}" ]]; then
+      echo "Copying the local search model."
+      cp "$model" "$NEW/copying-model"
+      mv "$NEW/copying-model" "$NEW/models/${model##*/}"
+    fi
+  done
   use_node "$REPO"
-  ACCOMPLICE_DATA_DIR="$NEW" ACCOMPLICE_PORT="$PORT" pnpm nx run service:install-agent
-  wait_ready || die "The new profile did not start. Look in $NEW/service.log, or go back: '$0 stop', then '$0 go-back'."
+  unset "${!ACCOMPLICE_@}"
+  # The old job can take a moment to go away.
+  until ACCOMPLICE_DATA_DIR="$NEW" ACCOMPLICE_PORT="$PORT" ACCOMPLICE_LOG_LEVEL=info \
+    ACCOMPLICE_SECRET_STORE=keychain ACCOMPLICE_DEV_FIXTURES=0 pnpm nx run service:install-agent; do
+    tries=$((tries + 1))
+    (( tries < 3 )) || die "The launch agent could not be installed. Run '$0 start' again, or '$0 go-back'."
+    sleep 3
+  done
+  wait_ready "$NEW" || die "The new profile did not become ready. Look in $NEW/service.log, or go back: '$0 stop', then '$0 go-back'."
   echo "The new profile is running."
   report
 }
@@ -146,6 +163,7 @@ report() {
   load
   [[ -f "$NEW/accomplice.sqlite" ]] || die "The new profile has not been started yet."
   use_node "$REPO"
+  echo "New profile:  $NEW"
   node tools/reingestion/report.mjs "$NEW"
 }
 
@@ -163,14 +181,18 @@ start_over() {
   need_stopped
   [[ -e "$NEW" ]] || die "The new profile has not been started yet, so there is nothing to start over."
   echo "Kept:         $NEW"
-  new_folder
+  new_folder "$WAY"
   echo "Now run '$0 start'."
 }
 
 go_back() {
   load
   need_stopped
-  local tries=0
+  local tries=0 commit
+  commit="$(cat "$WAY/old-commit")"
+  # A newer build would upgrade the old database for good.
+  [[ -f "$OLD_BUILD$ENTRY" && "$(git -C "$OLD_BUILD" rev-parse HEAD)" == "$commit" ]] ||
+    die "The old build at $OLD_BUILD has changed. Put it back to commit $commit and build it, then run this again. Nothing was changed."
   launchctl bootout "$AGENT" 2>/dev/null || true
   cp -p "$WAY/$LABEL.plist" "$PLIST"
   # The old job can take a moment to go away.
@@ -179,7 +201,7 @@ go_back() {
     (( tries < 10 )) || die "macOS would not load the old launch agent. It is back in place; restart the Mac to load it."
     sleep 2
   done
-  wait_ready || die "The old profile did not start. Look in $OLD/service.log."
+  wait_ready "$OLD" || die "The old profile did not become ready. Look in $OLD/service.log."
   echo "The old profile is running."
 }
 

@@ -61,6 +61,8 @@ function setUp(t) {
   cpSync(source, join(root, 'new-build/tools/reingestion/switch.sh'));
   put('state/pid', '1');
   put('state/free', '100');
+  put('state/commit', 'abc1234');
+  put('state/n', '1');
   const stub = (name, body) =>
     put('bin/' + name, '#!/bin/bash\nS="' + root + '/state"\n' + body, 0o700);
   stub(
@@ -69,11 +71,18 @@ function setUp(t) {
 case "$1" in
   print) [[ -s "$S/pid" ]] && printf '\\tpid = %s\\n' "$(cat "$S/pid")" ;;
   kill | bootout) : >"$S/pid" ;;
-  bootstrap) [[ ! -f "$S/refuse" ]] && echo 2 >"$S/pid" ;;
+  bootstrap) [[ ! -f "$S/refuse" ]] && "$S/../bin/serve" "${old}" ;;
 esac`,
   );
+  // A start gets a new process number, and says it is ready unless told not to.
+  stub(
+    'serve',
+    `N=$(( $(cat "$S/n") + 1 )); echo $N >"$S/n"; echo $N >"$S/pid"
+[[ -f "$S/silent" ]] || echo '{"level":30,"pid":'$N',"msg":"service ready"}' >>"$1/service.log"`,
+  );
   stub('lsof', 'cat "$S/port" 2>/dev/null; true');
-  stub('curl', 'printf 401');
+  stub('git', 'cat "$S/commit"');
+  stub('cargo-tauri', 'true');
   stub('fnm', 'true');
   stub('cargo', 'true');
   stub('sleep', 'true');
@@ -86,7 +95,8 @@ esac`,
     'pnpm',
     `echo "pnpm $* in $PWD port $ACCOMPLICE_PORT" >>"$S/calls"
 if [[ "$*" == *install-agent ]]; then
-  touch "$ACCOMPLICE_DATA_DIR/accomplice.sqlite"; echo 2 >"$S/pid"
+  if [[ -s "$S/fail" ]]; then read -r F <"$S/fail"; ((F > 1)) && echo $((F - 1)) >"$S/fail" || : >"$S/fail"; exit 1; fi
+  touch "$ACCOMPLICE_DATA_DIR/accomplice.sqlite"; "$S/../bin/serve" "$ACCOMPLICE_DATA_DIR"
   sed -e "s|<string>${old}</string>|<string>$ACCOMPLICE_DATA_DIR</string>|" -e "s|${root}/old-build|${root}/new-build|" "${agent}" >"$S/plist"
   cp "$S/plist" "${agent}"
 fi`,
@@ -218,3 +228,43 @@ test(
     assert.match(readFileSync(agent, 'utf8'), /Accomplice-old one/);
   },
 );
+
+test('says so when a profile does not become ready', { skip }, (t) => {
+  const { pass, put, refuse, old } = setUp(t);
+  pass('prepare');
+  pass('stop');
+  // An earlier process was ready; this one is not.
+  put(
+    'home/Library/Application Support/Accomplice-old one/service.log',
+    '{"pid":1,"msg":"service ready"}\n',
+  );
+  put('state/silent');
+  refuse(/did not become ready/, 'start');
+  pass('stop');
+  refuse(/old profile did not become ready/, 'go-back');
+  assert.ok(existsSync(join(old, 'accomplice.sqlite')));
+});
+
+test('retries the launch agent, then gives up safely', { skip }, (t) => {
+  const { pass, put, refuse } = setUp(t);
+  pass('prepare');
+  pass('stop');
+  put('state/fail', '3\n');
+  refuse(/could not be installed/, 'start');
+  put('state/fail', '2\n');
+  assert.match(pass('start'), /new profile is running/);
+});
+
+test('never opens the old profile with a changed build', { skip }, (t) => {
+  const { agent, pass, put, refuse } = setUp(t);
+  pass('prepare');
+  pass('stop');
+  pass('start');
+  pass('stop');
+  const before = readFileSync(agent, 'utf8');
+  put('state/commit', 'fff9999');
+  refuse(/changed\. Put it back to commit abc1234/, 'go-back');
+  assert.equal(readFileSync(agent, 'utf8'), before);
+  put('state/commit', 'abc1234');
+  pass('go-back');
+});

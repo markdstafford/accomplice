@@ -186,6 +186,51 @@ test('scoped surfaces close tooltips, gate nested hover, and do not replay a sta
   }
 });
 
+test.each(['leave', 'Escape', 'blur'] as const)(
+  'a tooltip still waiting to draw is canceled by %s',
+  async (reason) => {
+    await act(async () =>
+      root.render(
+        <OverlayScope target={target}>
+          <IconButton icon={Eye} label="Late tooltip" disabled />
+        </OverlayScope>,
+      ),
+    );
+    const trigger = app.querySelector('button')!;
+    const pointer = (type: string) =>
+      trigger.dispatchEvent(
+        new PointerEvent(type, { bubbles: true, pointerType: 'mouse' }),
+      );
+    const escape = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    const cancel = {
+      leave: () => pointer('pointerout'),
+      Escape: () => document.body.dispatchEvent(escape),
+      blur: () => window.dispatchEvent(new Event('blur')),
+    }[reason];
+    const tooltip = () => target.querySelector('[role="tooltip"]');
+    // One act: React has not drawn the tooltip when the second event arrives.
+    await act(async () => {
+      pointer('pointermove');
+      cancel();
+    });
+    expect(tooltip()).toBeNull();
+    // Nothing was showing, so Escape still belongs to the surface behind it.
+    expect(escape.defaultPrevented).toBe(false);
+
+    // The next visit opens as usual, and leaving a drawn tooltip keeps it
+    // open so the pointer can move onto it.
+    await act(async () => pointer('pointerout'));
+    await act(async () => pointer('pointermove'));
+    expect(tooltip()?.textContent).toBe('Late tooltip');
+    await act(async () => pointer('pointerout'));
+    expect(tooltip()?.textContent).toBe('Late tooltip');
+  },
+);
+
 test('the preview observes unrounded border-box width and restores only removed focus for the same item', async () => {
   let observe: (width: number) => void = () => {};
   const disconnect = vi.fn();

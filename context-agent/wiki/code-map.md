@@ -675,10 +675,15 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   takes the canonical Accomplice directory under the fixture account home
   and the fixture's data directory directly (the `ACCOMPLICE_DATA_DIR` override).
   See [the #100 proof](live-stream.md#prefix-rebuild-publication-100).
-- `apps/service/src/conversation-http.ts` admits the writer result under the publication
-  permit. `packages/contract/src/conversations.ts` owns the wire variants. See
-  [formation storage and API](conversations.md) and the
-  [identity decision](../decisions/conversation-identity.md).
+- `apps/service/src/database-client.ts` queues one detail turn at a time in the
+  worker mailbox. `database-worker.ts` runs mutable projection, lets commit hooks
+  settle, then seals through the Conversations read-only ports and transfers the
+  validated UTF-8 bytes. `conversation-reservation.ts` owns the single-use
+  shared deadline and claim. `conversation-http.ts` claims under the existing
+  publication FIFO and submits synchronously; `boot.ts` revokes unclaimed offers
+  before draining HTTP. The contract/SDK wire forms are unchanged.
+  See [admission evidence](conversations.md#detail-admission-201) and the
+  [admission decision](../decisions/conversation-read-admission.md).
 
 ### Grouping by outcome
 
@@ -1018,8 +1023,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   recipe in `packages/ai/src/tasks.ts` uses the existing `attention` route. Properties
   calls Attention during withdrawal; Jobs calls it in the terminal-failure transaction.
 - `packages/contract/src/conversations.ts` and `packages/sdk/src/rest.ts` add the four
-  ordered asks selectors. The worker reads the slot and admitted ledger entries in one
-  transaction; `conversation-http.ts` rechecks the publication permit before sending.
+  ordered asks selectors. The worker seals the slot and admitted ledger entries
+  together in its post-commit read phase; HTTP submits only a claimed offer.
   The writer tests in `apps/service/src/conversation-asks.int.test.ts` use a controlled Jobs clock.
   Its selective-handling/restoration and merge/split cases cover identity continuity. The
   in-memory writer fixture in `packages/attention/src/model.test-support.ts` drives held

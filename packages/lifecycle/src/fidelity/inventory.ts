@@ -9,7 +9,7 @@ import {
   placeMaterial,
   sourceMessages,
 } from '@accomplice/sources';
-import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
+import type { ReadDatabase } from '@accomplice/store';
 import { missingOriginals } from '../schema/lifecycle.js';
 import {
   expectedRelations,
@@ -44,7 +44,7 @@ export const recordOf = (
     )
     .get();
 export function missingInventory(
-  tx: DatabaseTransaction,
+  db: ReadDatabase,
   properties: Properties,
   binding: Binding,
   address: string,
@@ -63,9 +63,9 @@ export function missingInventory(
     const place = { sourceId, identifier: placeId };
     if (message.deleted || message.originalMissing) {
       const basis = message.deleted
-        ? placeSupport(tx, properties, place)
+        ? placeSupport(db, properties, place)
         : permitted(
-            tx,
+            db,
             properties,
             'source-message:' + message.id,
             placeMaterial(place),
@@ -78,7 +78,7 @@ export function missingInventory(
     }
     if (!message.deleted) {
       const basis = permitted(
-        tx,
+        db,
         properties,
         'source-message:' + message.id,
         placeMaterial(place),
@@ -94,11 +94,7 @@ export function missingInventory(
           basis,
           threadOnly: true,
         });
-      for (const relation of expectedRelations(
-        tx.db,
-        binding.viewer,
-        message,
-      )) {
+      for (const relation of expectedRelations(db, binding.viewer, message)) {
         const assertion = relation.assertion;
         if (
           assertion.state !== 'asserted' ||
@@ -106,7 +102,7 @@ export function missingInventory(
         )
           continue;
         const related = recordSupport(
-          tx,
+          db,
           properties,
           binding,
           evidenceMaterial(relation.id),
@@ -127,12 +123,12 @@ export function missingInventory(
   }
 
   return [...eligible.values()].flatMap(({ target, basis, threadOnly }) => {
-    const record = recordOf(tx.db, target);
+    const record = recordOf(db, target);
     if (record && record.placeId !== target.placeId) return [];
     // A visible split is stronger than the source thread identity. Only use
     // the projected target owner here; shared hidden grouping is not evidence.
     if (record && threadOnly) {
-      const owner = tx.db
+      const owner = db
         .select({ address: members.address })
         .from(members)
         .where(
@@ -145,13 +141,13 @@ export function missingInventory(
       if (owner && owner.address !== address) return [];
     }
     const key = originalJobId(binding.viewer, target);
-    const ledger = tx.db
+    const ledger = db
       .select()
       .from(missingOriginals)
       .where(eq(missingOriginals.key, key))
       .get();
     const access = placeAccessEvidence(
-      tx.db,
+      db,
       { sourceId: target.sourceId, identifier: target.placeId },
       binding.viewer,
     );
@@ -162,7 +158,7 @@ export function missingInventory(
       !record.deleted &&
       !record.originalMissing &&
       allowed &&
-      permitted(tx, properties, 'source-message:' + record.id);
+      permitted(db, properties, 'source-message:' + record.id);
     const reason: MissingReason | undefined =
       record?.sourceVersion.kind === 'deleted' || ledger?.reason === 'deleted'
         ? 'deleted'

@@ -135,7 +135,7 @@ export class Recovery {
           if (access?.visible === false) return;
           const needs = originalOwners(db, binding.viewer, row).flatMap(
             (address) => {
-              const entry = this.inventory(tx, binding, address).find(
+              const entry = this.inventory(tx.db, binding, address).find(
                 (entry) => entry.key === key,
               );
               return entry ? [{ address, basis: entry.basis }] : [];
@@ -272,18 +272,18 @@ export class Recovery {
     });
   }
 
-  inventory(tx: DatabaseTransaction, binding: Binding, address: string) {
+  inventory(db: ReadDatabase, binding: Binding, address: string) {
     return missingInventory(
-      tx,
+      db,
       this.properties,
       binding,
       address,
-      visibleMessages(tx.db, binding, address),
+      visibleMessages(db, binding, address),
     );
   }
 
   reconcile(tx: DatabaseTransaction, binding: Binding, address: string) {
-    const inventory = this.inventory(tx, binding, address);
+    const inventory = this.inventory(tx.db, binding, address);
     for (const entry of inventory) {
       const { target, key, reason, ledger: prior, epoch } = entry;
       const retryAt =

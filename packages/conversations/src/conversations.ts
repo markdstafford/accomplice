@@ -31,7 +31,7 @@ import type {
 } from '@accomplice/store';
 import { merge, split, type JoinEvidence } from './identity/mutations.js';
 import {
-  captureProof,
+  captureLastKnownProof,
   currentGroupingFact,
   groupingFact,
   messageRef,
@@ -75,6 +75,7 @@ import {
   prepareRebuildStep,
   publishProject,
   readRebuild,
+  settledProjection,
   rebuildHandoff,
   type ProjectionChanges,
   type RebuildWrite,
@@ -155,11 +156,8 @@ export interface ConversationProjectionObserver {
     messages: ReadonlySet<string>,
     reshaped: ReadonlySet<string>,
   ): void;
-  project(tx: DatabaseTransaction, address: string): Record<string, unknown>;
-  projectAsks?(
-    tx: DatabaseTransaction,
-    address: string,
-  ): Record<string, unknown>;
+  project(db: ReadDatabase, address: string): Record<string, unknown>;
+  projectAsks?(db: ReadDatabase, address: string): Record<string, unknown>;
   wakeSource(tx: DatabaseTransaction, sourceId: string): void;
   seed(tx: DatabaseTransaction): void;
 }
@@ -891,16 +889,20 @@ export class Conversations {
     return this.#project(tx, viewer);
   }
 
-  #messages(tx: DatabaseTransaction, row: Row): StoredMessage[] {
+  #messages(db: ReadDatabase, row: Row): StoredMessage[] {
     const indexed = new Map(
-      tx.db
+      db
         .select()
         .from(sourceMessages)
         .where(inArray(sourceMessages.id, row.members))
         .all()
         .map((message) => [message.id, message]),
     );
-    return row.members.map((id) => indexed.get(id)!);
+    return row.members.map((id) => {
+      const message = indexed.get(id);
+      if (!message) throw new ConversationUnavailable();
+      return message;
+    });
   }
 
   /**
@@ -921,7 +923,7 @@ export class Conversations {
       members: visible.map(({ id }) => id),
       explanations: placement.explanations,
     };
-    this.#publishRules(tx, row, this.#messages(tx, row), binding.viewer);
+    this.#publishRules(tx, row, this.#messages(tx.db, row), binding.viewer);
     return true;
   }
 
@@ -975,20 +977,43 @@ export class Conversations {
     return this.#projection.publish(tx, row, messages, viewer, dependencies);
   }
 
-  #resolve(
-    tx: DatabaseTransaction,
-    address: string,
+  #prepare(tx: DatabaseTransaction, address: string, viewer: string) {
+    const rows = this.#current(tx, viewer);
+    const found = destinations(tx.db, address, viewer, rows);
+    const row = found.length === 1 ? found[0] : undefined;
+    if (row) this.#publishRules(tx, row, this.#messages(tx.db, row), viewer);
+    return { rows, found, row };
+  }
+
+  #assemble(
+    db: ReadDatabase,
     viewer: string,
+    rows: Row[],
+    found: Row[],
     generated = false,
     lifecycle = false,
     asks = false,
   ) {
-    const rows = this.#current(tx, viewer);
-    const found = destinations(tx.db, address, viewer, rows);
     if (!found.length) return { kind: 'not_found' } as const;
+    const explain = (row: Row) =>
+      row.explanations.map((bundle) => ({
+        support: bundle.flatMap((input) => {
+          const captured = captureLastKnownProof(
+            db,
+            this.properties,
+            viewer,
+            input,
+          );
+          if (!captured) throw new PropertyAccessError();
+          return input.disclose === false ? [] : [captured];
+        }),
+      }));
     if (found.length > 1) {
       const choices = found
-        .map((row) => summary(row.id, this.#messages(tx, row)))
+        .map((row) => {
+          explain(row); // Hidden support can still affect a destination's membership.
+          return summary(row.id, this.#messages(db, row));
+        })
         .sort(
           (a, b) =>
             a.startedAt - b.startedAt || compareKey(a.address, b.address),
@@ -996,16 +1021,20 @@ export class Conversations {
       return { kind: 'choices', choices } as const;
     }
     const row = found[0]!;
-    const messages = this.#messages(tx, row);
-    const properties = this.#publishRules(tx, row, messages, viewer);
-    const links = visibleLinks(tx, row, rows, viewer, this.properties);
-    const mergeExplanations = row.explanations.map((bundle) => ({
-      support: bundle.flatMap((input) => {
-        const captured = captureProof(tx, this.properties, viewer, input, true);
-        if (!captured) throw new PropertyAccessError();
-        return input.disclose === false ? [] : [captured];
-      }),
-    }));
+    const messages = this.#messages(db, row);
+    const properties = this.#projection.read(db, row.id);
+    const stats = summary(row.id, messages);
+    if (
+      properties.messageCount.state !== 'set' ||
+      properties.messageCount.value !== stats.messageCount ||
+      properties.startedAt.state !== 'set' ||
+      properties.startedAt.value !== stats.startedAt ||
+      properties.lastActivityAt.state !== 'set' ||
+      properties.lastActivityAt.value !== stats.lastActivityAt
+    )
+      throw new ConversationUnavailable();
+    const links = visibleLinks(db, row, rows, viewer, this.properties);
+    const mergeExplanations = explain(row);
     return {
       kind: 'row',
       row: {
@@ -1013,13 +1042,13 @@ export class Conversations {
         properties: {
           ...properties,
           ...(generated
-            ? generatedProjection(tx, this.properties, row.id)
+            ? generatedProjection(db, this.properties, row.id)
             : {}),
           ...(lifecycle
             ? Object.assign(
                 {},
                 ...this.#observers.map((observer) =>
-                  observer.project(tx, row.id),
+                  observer.project(db, row.id),
                 ),
               )
             : {}),
@@ -1027,7 +1056,7 @@ export class Conversations {
             ? Object.assign(
                 {},
                 ...this.#observers.map((observer) =>
-                  observer.projectAsks?.(tx, row.id),
+                  observer.projectAsks?.(db, row.id),
                 ),
               )
             : {}),
@@ -1046,7 +1075,10 @@ export class Conversations {
   }
 
   resolveAddress(address: string, viewer: string) {
-    return this.db.transaction((tx) => this.#resolve(tx, address, viewer));
+    return this.db.transaction((tx) => {
+      const { rows, found } = this.#prepare(tx, address, viewer);
+      return this.#assemble(tx.db, viewer, rows, found);
+    });
   }
 
   readMeasurements(db: ReadDatabase, viewer?: string) {
@@ -1091,23 +1123,65 @@ export class Conversations {
     return states?.at ?? null;
   }
 
-  readInstallation(
-    tx: DatabaseTransaction,
+  #installationSource(db: ReadDatabase) {
+    if (!this.#maintenance.state(db)?.seeded)
+      throw new ConversationUnavailable();
+    const source = readSlackSource(db);
+    return source?.status === 'connected' && !source.health.accessIssue
+      ? source
+      : undefined;
+  }
+
+  /** Mutable projection, retirement, and rule publication on the owner. */
+  prepareInstallationRead(tx: DatabaseTransaction, address: string) {
+    const source = this.#installationSource(tx.db);
+    if (!source) return;
+    const viewer = source.identity.slackUserId;
+    try {
+      const { row } = this.#prepare(tx, address, viewer);
+      return { sourceId: source.id, viewer, row };
+    } catch (error) {
+      if (error instanceof PropertyAccessError)
+        throw new ConversationUnavailable();
+      throw error;
+    }
+  }
+
+  /** Called on the writer stack after commit and synchronous notifications. */
+  sealInstallationRead(
+    db: ReadDatabase,
     address: string,
+    prepared: ReturnType<Conversations['prepareInstallationRead']>,
     generated = false,
     lifecycle = false,
     asks = false,
   ) {
-    if (!this.#maintenance.state(tx.db)?.seeded)
+    const source = this.#installationSource(db);
+    if (!source) return { kind: 'not_found' } as const;
+    const viewer = source.identity.slackUserId;
+    if (prepared?.sourceId !== source.id || prepared.viewer !== viewer)
       throw new ConversationUnavailable();
-    const source = readSlackSource(tx.db);
-    if (!source || source.status !== 'connected' || source.health.accessIssue)
-      return { kind: 'not_found' } as const;
+    // A hook can leave new replay work to do; only a fresh mutable turn
+    // may do that work.
+    const rows = settledProjection(db, viewer);
+    if (!rows) throw new ConversationUnavailable();
+    const found = destinations(db, address, viewer, rows);
+    if (found.length === 1) {
+      const row = found[0]!;
+      const previous = prepared.row;
+      if (
+        row.id !== previous?.id ||
+        row.members.length !== previous.members.length ||
+        row.members.some((id, i) => id !== previous.members[i])
+      )
+        throw new ConversationUnavailable();
+    }
     try {
-      return this.#resolve(
-        tx,
-        address,
-        source.identity.slackUserId,
+      return this.#assemble(
+        db,
+        viewer,
+        rows,
+        found,
         generated,
         lifecycle,
         asks,
@@ -1117,6 +1191,25 @@ export class Conversations {
         throw new ConversationUnavailable();
       throw error;
     }
+  }
+
+  /** In-transaction projection for writer clients. HTTP seals after commit. */
+  readInstallation(
+    tx: DatabaseTransaction,
+    address: string,
+    generated = false,
+    lifecycle = false,
+    asks = false,
+  ) {
+    const prepared = this.prepareInstallationRead(tx, address);
+    return this.sealInstallationRead(
+      tx.db,
+      address,
+      prepared,
+      generated,
+      lifecycle,
+      asks,
+    );
   }
 
   scopeOf(address: string, viewer: string): ConversationScope | undefined {

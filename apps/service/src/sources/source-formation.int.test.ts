@@ -1,3 +1,4 @@
+import type { ConversationReservation } from '../conversation-reservation.js';
 import { readFile, mkdir, copyFile, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { sql } from 'drizzle-orm';
@@ -268,12 +269,15 @@ test(
     workspace.threads.clear();
     workspace.places.forEach((place) => workspace.messages.set(place.id, []));
     f.slack.history.workspace = workspace;
-    let afterRead: (() => Promise<void>) | undefined;
+    let afterRead:
+      | ((reservation: ConversationReservation, last: boolean) => Promise<void>)
+      | undefined;
     const c = await f.restart({
       live: true,
       history: true,
       conversations: true,
-      afterConversationRead: async () => afterRead?.(),
+      afterConversationOffer: async (reservation, last) =>
+        afterRead?.(reservation, last),
     });
     connected((await c.request(tokens, 'POST', pair)).body);
     const socket = await hello(c);
@@ -367,6 +371,110 @@ test(
       body: { kind: 'row', row: { visibleMessageIds: [a.id, b.id] } },
     });
 
+    const sourceId = query<{ source_id: string }>(
+      f.filename,
+      'SELECT source_id FROM source_messages WHERE id=?',
+      a.id,
+    )[0]!.source_id;
+    const detailPath = '/v1/conversations/' + left;
+    const unrelated = (offset: number) => {
+      const timestamp = slackTime(time + offset);
+      const identifier = 'D2/' + timestamp;
+      return {
+        identifier,
+        sourceId,
+        link: null,
+        timestamp,
+        sourceTime: time + offset,
+        place: { sourceId, identifier: 'D2' },
+        sourceVersion: { kind: 'original', observation: 1 } as const,
+        markup: {
+          text: 'Invented unrelated save',
+          mentions: [],
+          links: [],
+          references: [],
+        },
+      };
+    };
+    const nativeMessage = (id: string) =>
+      query(
+        f.filename,
+        'SELECT id FROM source_messages WHERE identifier=?',
+        id,
+      );
+
+    // Queue real writes on the sole writer before letting either attempt enter
+    // HTTP admission. On the final-attempt case also commit a write between
+    // turns, after explicitly revoking the first reservation.
+    for (const forceLast of [false, true]) {
+      const seen: boolean[] = [];
+      const messages = [0, 1, 2].map((i) =>
+        unrelated(4000 + Number(forceLast) * 1000 + i * 100),
+      );
+      let saves: Promise<unknown>[] = [];
+      afterRead = async (reservation, last) => {
+        seen.push(last);
+        if (forceLast && !last) {
+          reservation.cancel();
+          await c.database.conversationFixture({
+            kind: 'grouping-inputs',
+            messages: [unrelated(3800)],
+          });
+          return;
+        }
+        saves = messages.map((message) =>
+          c.database.conversationFixture({
+            kind: 'grouping-inputs',
+            messages: [message],
+          }),
+        );
+        for (const message of messages)
+          expect(nativeMessage(message.identifier)).toEqual([]);
+      };
+      const result = await c.request(detailPath);
+      afterRead = undefined;
+      expect(result).toMatchObject({
+        status: 200,
+        body: { kind: 'row', row: { visibleMessageIds: [a.id, b.id] } },
+      });
+      expect(seen).toEqual(forceLast ? [false, true] : [false]);
+      await Promise.all(saves);
+      for (const message of messages)
+        expect(nativeMessage(message.identifier)).toHaveLength(1);
+    }
+
+    // Several pending protected reads must not keep normal saves or due job
+    // dispatch asleep. Don't require the job to win a particular turn.
+    const due = 'synthetic-due-read-progress';
+    const concurrent = unrelated(5600);
+    let background: Promise<unknown[]> | undefined;
+    afterRead = async () => {
+      if (background) return;
+      background = Promise.all([
+        c.database.conversationFixture({
+          kind: 'grouping-inputs',
+          messages: [concurrent],
+        }),
+        c.database.conversationFixture({ kind: 'topic-retry', address: due }),
+      ]);
+    };
+    const readers = await Promise.all(
+      Array.from({ length: 4 }, () => c.request(detailPath)),
+    );
+    afterRead = undefined;
+    expect(readers.map(({ status }) => status)).toEqual([200, 200, 200, 200]);
+    await background;
+    expect(nativeMessage(concurrent.identifier)).toHaveLength(1);
+    await until(
+      'the due job is dispatched alongside the reads',
+      () =>
+        query(
+          f.filename,
+          "SELECT id FROM jobs WHERE type='topics.assign' AND key LIKE ? AND state NOT IN ('pending','running')",
+          '%' + due,
+        ).length === 1,
+    );
+
     // The two public rows are initially separate after the split. Merge
     // them again using just a private post, then revoke after the writer
     // returns the combined snapshot but before Fastify admits it.
@@ -402,8 +510,9 @@ test(
     });
     const held = Promise.withResolvers<void>();
     const finished = Promise.withResolvers<void>();
-    afterRead = async () => {
+    afterRead = async (reservation) => {
       afterRead = undefined;
+      reservation.cancel();
       held.resolve();
       await finished.promise;
     };
@@ -441,6 +550,130 @@ test(
       status: 200,
       body: { row: { visibleMessageIds: [b2.id], mergeExplanations: [] } },
     });
+    const bNative = {
+      ...unrelated(1000),
+      identifier: 'C8/' + slackTime(time + 1000),
+      place: { sourceId, identifier: 'C8' },
+    };
+    for (const deleted of [false, true]) {
+      afterRead = async (reservation) => {
+        afterRead = undefined;
+        reservation.cancel();
+        await c.database.conversationFixture({
+          kind: 'grouping-inputs',
+          messages: [
+            {
+              ...bNative,
+              sourceVersion: deleted
+                ? { kind: 'deleted', revision: slackTime(time + 6500) }
+                : {
+                    kind: 'edited',
+                    edited: slackTime(time + 6000),
+                    observation: 2,
+                  },
+              markup: { ...bNative.markup, text: 'Invented replacement text' },
+            },
+          ],
+        });
+      };
+      const updated = await c.request(detailPath);
+      expect(updated).toMatchObject({
+        status: 200,
+        body: {
+          kind: 'row',
+          row: {
+            visibleMessageIds: [a.id, b.id],
+            properties: { messageCount: { value: 2 } },
+            messages: expect.arrayContaining([
+              {
+                id: b.id,
+                sourceTime: bNative.timestamp,
+                deleted,
+                text: deleted ? null : 'Invented replacement text',
+              },
+            ]),
+          },
+        },
+      });
+      expect(JSON.stringify(updated)).not.toContain(
+        'Invented rollout follow-up',
+      );
+    }
+
+    // Leave the final reservation untouched. A real save can only finish
+    // here if the writer expires independently of the blocked HTTP callback.
+    afterRead = async (reservation, last) => {
+      if (!last) {
+        reservation.cancel();
+        return;
+      }
+      afterRead = undefined;
+      await c.database.conversationFixture({
+        kind: 'grouping-inputs',
+        access: [
+          {
+            viewer: 'UPRIYA',
+            place: { sourceId, identifier: 'C0' },
+            visible: false,
+            sourceVersion: {
+              kind: 'snapshot',
+              sequence: Number.MAX_SAFE_INTEGER - 1,
+            },
+          },
+        ],
+      });
+    };
+    const refused = await c.request(detailPath);
+    expect(refused).toEqual({
+      status: 503,
+      body: {
+        error: { code: 'storage_unavailable', message: expect.any(String) },
+      },
+    });
+    expect(await c.request('/health')).toMatchObject({ status: 200 });
+    const missing = await c.request('/v1/conversations/synthetic-missing');
+    const rightPath = '/v1/conversations/' + right;
+    const changeAccess = (visible: boolean, sequence: number) =>
+      c.database.conversationFixture({
+        kind: 'grouping-inputs',
+        access: [
+          {
+            viewer: 'UPRIYA',
+            place: { sourceId, identifier: 'C8' },
+            visible,
+            sourceVersion: { kind: 'snapshot', sequence },
+          },
+        ],
+      });
+    const max = Number.MAX_SAFE_INTEGER;
+    await changeAccess(false, max - 3);
+    expect(await c.request(rightPath)).toEqual(missing);
+    afterRead = async (reservation) => {
+      afterRead = undefined;
+      reservation.cancel();
+      await changeAccess(true, max - 2);
+    };
+    expect(await c.request(rightPath)).toMatchObject({
+      status: 200,
+      body: { kind: 'row', row: { visibleMessageIds: [b2.id] } },
+    });
+    afterRead = async (reservation) => {
+      afterRead = undefined;
+      reservation.cancel();
+      await changeAccess(false, max - 1);
+    };
+    expect(await c.request(rightPath)).toEqual(missing);
+    await changeAccess(true, max);
+    expect((await c.request(rightPath)).status).toBe(200);
+    afterRead = async (reservation) => {
+      afterRead = undefined;
+      reservation.cancel();
+      await c.database.conversationFixture({
+        kind: 'topic-binding',
+        viewer: 'UREPLACEMENT',
+      });
+    };
+    expect(await c.request(rightPath)).toEqual(missing);
     expect(gapLogRecords(f.logs.join(''))).toEqual([]);
   },
   liveTestTimeoutMs,
@@ -464,10 +697,18 @@ test(
       deleted: false,
     });
     f.slack.history.workspace = workspace;
+    let changeBeforeAdmission: (() => Promise<void>) | undefined;
     const c = await f.restart({
       live: true,
       history: true,
       conversations: true,
+      async afterConversationOffer(reservation) {
+        const change = changeBeforeAdmission;
+        if (!change) return;
+        changeBeforeAdmission = undefined;
+        reservation.cancel();
+        await change();
+      },
     });
     const source = connected((await c.request(tokens, 'POST', pair)).body);
     const socket = await hello(c);
@@ -778,11 +1019,71 @@ test(
         choices: [{ address: rolloutAddress }, { address: privateAddress }],
       },
     });
-    await access('EvSecondPrivateRevoke', false);
+    changeBeforeAdmission = () => access('EvSecondPrivateRevoke', false);
+    const savedAfterWithdrawal = await read(saved);
     const direct = await read(rolloutAddress);
     expect(direct).toMatchObject({ status: 200, body: { kind: 'row' } });
-    expect(await read(saved)).toEqual(direct);
+    expect(savedAfterWithdrawal).toEqual(direct);
+    expect(JSON.stringify(savedAfterWithdrawal)).not.toContain(privateAddress);
     expect(await read(privateAddress)).toEqual({
+      status: 404,
+      body: { kind: 'not_found' },
+    });
+    const account = query<{ id: string }>(
+      f.filename,
+      "SELECT id FROM source_accounts WHERE identifier='UPRIYA'",
+    )[0]!.id;
+    const oldAuthor = authors.get('UPRIYA')!;
+    expect(JSON.stringify(direct)).toContain(oldAuthor);
+    const accountAccess = async (visible: boolean, sequence: number) => {
+      await c.database.conversationFixture({
+        kind: 'grouping-inputs',
+        accountAccess: [{ id: account, visible, sequence }],
+      });
+    };
+    changeBeforeAdmission = () =>
+      accountAccess(false, Number.MAX_SAFE_INTEGER - 1);
+    const denied = await row(rolloutAddress);
+    expect(denied.visibleMessageIds).toEqual(visible.visibleMessageIds);
+    expect(JSON.stringify(denied)).not.toContain(oldAuthor);
+
+    await accountAccess(true, Number.MAX_SAFE_INTEGER);
+    const author = await waitFor(async () => {
+      const { participants } = (await row(rolloutAddress)).properties;
+      if (participants.state === 'set') return participants.value[0]?.itemId;
+    }, settle('the synthetic participant permit is restored'));
+    changeBeforeAdmission = async () => {
+      const heads = await c.database.conversationFixture({
+        kind: 'quiet-author-withdrawal',
+        accountId: account,
+      });
+      expect(heads).toEqual([expect.any(String), expect.any(String)]);
+      expect(heads?.[0]).toBe(heads?.[1]);
+    };
+    const withoutAuthor = await row(rolloutAddress);
+    expect(withoutAuthor.visibleMessageIds).toEqual(visible.visibleMessageIds);
+    expect(JSON.stringify(withoutAuthor)).not.toContain(author);
+    expect(JSON.stringify(withoutAuthor)).not.toContain(
+      'source-account:' + account,
+    );
+
+    // Unlike the last-known reads during liveness hold, a committed
+    // credential withdrawal must defeat the earlier valid row.
+    const { binding } = query<{ binding: string }>(
+      f.filename,
+      'SELECT binding FROM slack_live_state',
+    )[0]!;
+    changeBeforeAdmission = async () => {
+      expect(
+        await c.database.slackLive({
+          kind: 'credential',
+          sourceId: source.id,
+          binding,
+          issue: { code: 'token-revoked', credentialRole: 'user' },
+        }),
+      ).toEqual({ kind: 'revoked' });
+    };
+    expect(await read(rolloutAddress)).toEqual({
       status: 404,
       body: { kind: 'not_found' },
     });

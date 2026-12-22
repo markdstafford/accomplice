@@ -107,6 +107,7 @@ export async function boot(
   let reader: CommittedReader | undefined;
   let live: LiveTransport | undefined;
   let worker: DatabaseWorker | undefined;
+  let conversations: ConversationHttp | undefined;
   let sources: SourceCoordinator | undefined;
   let slackLive: SlackLiveCoordinator | undefined;
   const enableLive =
@@ -153,6 +154,7 @@ export async function boot(
 
   function stop(): void {
     stopping = true;
+    conversations?.beginDrain();
     sources?.beginDrain();
     void slackLive?.close();
     managedSecrets?.beginDrain();
@@ -350,8 +352,7 @@ export async function boot(
           deps.probeDatabase = () =>
             owner.running && Boolean(committed.readCommitted(readLogHead));
 
-          deps.conversations = new ConversationHttp(
-            reader,
+          deps.conversations = conversations = new ConversationHttp(
             permit,
             worker,
             app.log,
@@ -466,7 +467,8 @@ export async function boot(
       );
     }
   } finally {
-    // Order is intentional: drain requests before closing the writer, then unlock.
+    // Order is intentional: cancel protected reads, drain HTTP, then close the writer.
+    conversations?.beginDrain();
     sources?.beginDrain();
     ai?.close();
     managedSecrets?.beginDrain();

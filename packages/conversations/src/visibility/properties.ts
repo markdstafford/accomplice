@@ -347,7 +347,7 @@ export class ConversationProperties {
         previous.provenance.details.ruleVersion === 1 &&
         versions(previous.provenance.support) === versions(support)
       )
-        return authorizedValue(previous);
+        return;
       write(tx, target, {
         base: {
           value,
@@ -356,30 +356,36 @@ export class ConversationProperties {
           support,
         },
       });
-      return authorizedValue(this.properties.readValue(tx, target, name));
     };
     const stats = summary(row.id, messages);
+    publish('places', this.#places, references(places), placeSupport);
+    publish(
+      'participants',
+      this.#participants,
+      references(authors),
+      content,
+      authorSupport,
+    );
+    publish('startedAt', this.#startedAt, set(stats.startedAt));
+    publish(
+      'lastActivityAt',
+      this.#lastActivityAt,
+      set(stats.lastActivityAt),
+      content,
+    );
+    publish('messageCount', this.#messageCount, set(stats.messageCount));
+  }
+
+  read(db: ReadDatabase, address: string) {
+    const item = { itemKind: kind, itemId: rowItemId(address) };
+    const read = (name: (typeof conversationRuleProperties)[number]['name']) =>
+      authorizedValue(this.properties.readValue(db, item, name));
     return {
-      places: publish('places', this.#places, references(places), placeSupport),
-      participants: publish(
-        'participants',
-        this.#participants,
-        references(authors),
-        content,
-        authorSupport,
-      ),
-      startedAt: publish('startedAt', this.#startedAt, set(stats.startedAt)),
-      lastActivityAt: publish(
-        'lastActivityAt',
-        this.#lastActivityAt,
-        set(stats.lastActivityAt),
-        content,
-      ),
-      messageCount: publish(
-        'messageCount',
-        this.#messageCount,
-        set(stats.messageCount),
-      ),
+      places: read('places'),
+      participants: read('participants'),
+      startedAt: read('startedAt'),
+      lastActivityAt: read('lastActivityAt'),
+      messageCount: read('messageCount'),
     };
   }
 }

@@ -934,23 +934,20 @@ export class Attention {
     }
   }
 
-  project(
-    tx: DatabaseTransaction,
-    address: string,
-  ): { asks: ConversationAsks } {
-    const binding = currentConversationBinding(tx.db);
+  project(db: ReadDatabase, address: string): { asks: ConversationAsks } {
+    const binding = currentConversationBinding(db);
     const item = ref(address);
-    const value = this.properties.readValue(tx, item, slot);
+    const value = this.properties.readValue(db, item, slot);
     if (
       !binding ||
       value.state === 'pending' ||
-      !currentConversationRow(tx.db, binding, address)
+      !currentConversationRow(db, binding, address)
     )
       return { asks: pending };
-    const owner = rowState(tx.db, binding.viewer, address);
+    const owner = rowState(db, binding.viewer, address);
     if (!owner?.acceptedRevision) return { asks: pending };
     const records = new Map(
-      rowAsks(tx.db, binding.viewer, address)
+      rowAsks(db, binding.viewer, address)
         .filter(
           (ask) => ask.rowRevision === owner.acceptedRevision && !!ask.text,
         )
@@ -959,8 +956,8 @@ export class Attention {
     const handled: Extract<Ask, { status: 'handled' }>[] = [];
     if (owner.handledIds.length) {
       const model = captureModelMessages(
-        tx.db,
-        admitMessages(tx.db, this.options, binding, address),
+        db,
+        admitMessages(db, this.options, binding, address),
         undefined,
         { tombstones: false },
       );
@@ -968,7 +965,7 @@ export class Attention {
         const ask = records.get(id);
         const evidence =
           ask?.status === 'handled' &&
-          handlingEvidence(tx.db, this.properties, ask, model);
+          handlingEvidence(db, this.properties, ask, model);
         if (ask && evidence) {
           const item = asWire(ask, evidence.reason);
           if (item.status === 'handled') handled.push(item);
@@ -987,7 +984,7 @@ export class Attention {
       return wire.status === 'outstanding' ? [wire] : [];
     });
     if (items.length !== ids.length) return { asks: pending };
-    const marker = this.properties.readValue(tx, item, flag);
+    const marker = this.properties.readValue(db, item, flag);
     return {
       asks: {
         state: 'set',
@@ -1043,7 +1040,7 @@ export class Attention {
     binding: ConversationBinding,
     address: string,
   ) {
-    const { asks: admitted } = this.project(tx, address);
+    const { asks: admitted } = this.project(tx.db, address);
     const { provenance } = this.properties.readValue(tx, ref(address), slot);
     const entries =
       admitted.state === 'set'
@@ -1080,11 +1077,8 @@ export class Attention {
   }
 
   /** Private timing metadata for the authorized detail publication log. */
-  checkingStoredAt(
-    tx: DatabaseTransaction,
-    address: string,
-  ): number | undefined {
-    const marker = this.properties.readValue(tx, ref(address), flag);
+  checkingStoredAt(db: ReadDatabase, address: string): number | undefined {
+    const marker = this.properties.readValue(db, ref(address), flag);
     return marker.state === 'set' &&
       marker.value === true &&
       marker.provenance?.origin === 'rule'

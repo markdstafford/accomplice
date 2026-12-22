@@ -13,7 +13,7 @@ import {
   admitProof,
   InvalidConversationOperation,
   messageRef,
-  captureProof,
+  captureLastKnownProof,
 } from '../identity/proof.js';
 import {
   proofBundles,
@@ -347,13 +347,12 @@ export function retireLinkProof(
 }
 
 export function visibleLinks(
-  tx: DatabaseTransaction,
+  db: ReadDatabase,
   row: Row,
   rows: Row[],
   viewer: string,
   properties: Properties,
 ) {
-  const db = tx.db;
   const membership = new Map(
     rows.flatMap((r) => r.members.map((id) => [id, r.id] as const)),
   );
@@ -395,7 +394,7 @@ export function visibleLinks(
       const admitted: MaterialEvidence[] = [];
       let complete = true;
       for (const item of bundle) {
-        const proof = captureProof(tx, properties, viewer, item, true);
+        const proof = captureLastKnownProof(db, properties, viewer, item);
         if (!proof) {
           complete = false;
           break;

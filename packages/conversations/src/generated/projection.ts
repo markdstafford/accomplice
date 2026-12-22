@@ -1,5 +1,5 @@
 import type { Properties, PropertyValue } from '@accomplice/properties';
-import type { DatabaseTransaction } from '@accomplice/store';
+import type { ReadDatabase } from '@accomplice/store';
 import { rowItemId } from '../visibility/properties.js';
 import { generatedNames, shortTask, summaryTask } from './definitions.js';
 
@@ -51,7 +51,7 @@ function slot(value: PropertyValue) {
 }
 
 export function generatedProjection(
-  tx: DatabaseTransaction,
+  db: ReadDatabase,
   properties: Properties,
   address: string,
 ) {
@@ -61,6 +61,6 @@ export function generatedProjection(
     ...generatedNames[summaryTask],
   ] as const;
   return Object.fromEntries(
-    names.map((name) => [name, slot(properties.readValue(tx, item, name))]),
+    names.map((name) => [name, slot(properties.readValue(db, item, name))]),
   );
 }

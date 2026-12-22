@@ -317,7 +317,7 @@ lab in every state listed.
 | Section label | 11px, 600, uppercase, 0.06em tracking, muted. |
 | Card, panel | Sunken, 6 or 8px radius, no border. |
 | Dialog, popover | The overlay treatment for the theme; 8px radius. Dialogs have a scrim. |
-| Tooltip | One inverted surface in both themes: `color-text` fills to the edge; `color-bg` colors text and key glyphs. Use the standard overlay edge and shadow, but no `overlay-bg` frame or separate inner surface. Opens on pointer movement or keyboard focus, stays closed on programmatic focus return, dismisses with Escape or window blur, and contains no interactive controls. |
+| Tooltip | One inverted surface in both themes: `color-text` fills to the edge; `color-bg` colors text and key glyphs. Use the standard overlay edge and shadow, but no `overlay-bg` frame or separate inner surface. Opens on pointer movement or keyboard focus, stays closed on programmatic focus return, dismisses with Escape or window blur, and contains no interactive controls. Leaving, Escape or blur before it has drawn cancels it; that Escape is not consumed. |
 | Toast | Overlay treatment; bottom center of the content area; one at a time. |
 | Badge (pill) | ok, warn, danger, accent, plain; with or without a dot. Plain uses a control outline and muted text without a fill. |
 | Tag, select value | See Rows. |

@@ -316,18 +316,29 @@ export function Tooltip({
   const gate = useContext(ScopedTooltipGate);
   const document = target?.ownerDocument;
   const movedInside = useRef(false);
+  // Set from the request to open until Radix listens for dismissal, which it
+  // does only once the tooltip has drawn. A busy page can make that gap long.
+  const stopWaiting = useRef<(() => void) | null>(null);
   const [open, setOpen] = useState(false);
   const [registration] = useState(() => ({
     gate,
-    close: () => setOpen(false),
+    close: () => {
+      stopWaiting.current?.();
+      setOpen(false);
+    },
   }));
   useEffect(
     () => () => {
+      stopWaiting.current?.();
       if (document && activeTooltip.get(document) === registration)
         activeTooltip.delete(document);
     },
     [document, registration],
   );
+
+  useEffect(() => {
+    if (open) stopWaiting.current?.();
+  }, [open]);
 
   useEffect(() => {
     if (!open || !document?.defaultView) return;
@@ -337,8 +348,27 @@ export function Tooltip({
     return () => win.removeEventListener('blur', close);
   }, [document, open]);
 
+  function cancelWhileWaiting() {
+    const win = document?.defaultView;
+    if (!win) return;
+    const cancel = () => changeOpen(false);
+    // Leave the event alone: nothing is showing for Escape to dismiss.
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') cancel();
+    };
+    win.addEventListener('keydown', onKeyDown, true);
+    win.addEventListener('blur', cancel);
+    stopWaiting.current = () => {
+      win.removeEventListener('keydown', onKeyDown, true);
+      win.removeEventListener('blur', cancel);
+      stopWaiting.current = null;
+    };
+  }
+
   function changeOpen(next: boolean) {
     if (next && gate?.openSurfaces) return;
+    if (!next) stopWaiting.current?.();
+    else if (!open && !stopWaiting.current) cancelWhileWaiting();
     if (document) {
       const previous = activeTooltip.get(document);
       if (next && previous !== registration) {
@@ -374,6 +404,8 @@ export function Tooltip({
           }}
           onPointerLeave={() => {
             movedInside.current = false;
+            // Once drawn, Radix lets the pointer travel onto the tooltip.
+            if (stopWaiting.current) changeOpen(false);
           }}
         >
           {trigger}

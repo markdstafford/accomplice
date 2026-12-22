@@ -35,11 +35,16 @@ A profile is one data folder: the database, its logs and the local search model.
 
 ## Rehearse it
 
-You need this repository checked out with the pinned Node and pnpm (see
-[commands](commands.md)). Everything here is made up. The rehearsal service has its own folder,
+You need a checkout of this repository, and `fnm`, which supplies the right Node and pnpm.
+Everything here is made up. The rehearsal service has its own folder,
 port, password and lock. It has no network, and can't call Slack or a model.
 
-Run every command from the root of the checkout. Allow about 10 minutes.
+Run every command from the root of the checkout. Allow about 10 minutes. Every new terminal
+needs this line first, or `node` and `pnpm` may be missing or the wrong version:
+
+```sh
+eval "$(fnm env)"; fnm use --install-if-missing
+```
 
 1. Build the service, then choose an empty place for the rehearsal. It must be outside
    `~/Library`.
@@ -50,8 +55,8 @@ Run every command from the root of the checkout. Allow about 10 minutes.
    REHEARSAL="$(mktemp -d)"; echo "$REHEARSAL"
    ```
 
-   Use the same `$REHEARSAL` in every step. If you open a new terminal, set it again to the
-   path that was printed.
+   Use the same `$REHEARSAL` in every step. In a new terminal, run the `fnm` line above again
+   and set `REHEARSAL` to the path that was printed.
 
 2. Start a profile to stand in for the old one, and connect its made-up Slack. Leave the
    service running in the background.
@@ -73,6 +78,8 @@ Run every command from the root of the checkout. Allow about 10 minutes.
    node tools/reingestion/report.mjs "$REHEARSAL/old/profile"
    ```
 
+   There are 400 made-up messages. The finished report shows 399 kept and 1 deleted in Slack.
+
 4. Stop the old profile, as you would before switching. It prints `Stopped.`
 
    ```sh
@@ -89,8 +96,9 @@ Run every command from the root of the checkout. Allow about 10 minutes.
    node tools/reingestion/connect-made-up-slack.mjs "$REHEARSAL/new/profile"
    ```
 
-   The report says `not started`, with 0 messages and 0 on every AI line. That is the proof
-   that nothing came along. Then the depth is set to 35 days and Slack connects.
+   The report says `not started (Slack is not connected)`, with 0 messages and 0 on every AI
+   line. That is the proof that nothing came along. Its last line is `NOT YET`, as expected.
+   Then it prints `Import depth set to 35 days.` and Slack connects.
 
 6. Interrupt the import once. After about a minute, stop the service and start it again. The
    import carries on where it was. Don't connect Slack again.
@@ -99,16 +107,21 @@ Run every command from the root of the checkout. Allow about 10 minutes.
    sleep 60
    node tools/reingestion/rehearse.mjs "$REHEARSAL/new" --stop
    node tools/reingestion/rehearse.mjs "$REHEARSAL/new" >> "$REHEARSAL/new.log" 2>&1 &
+   sleep 10; tail -3 "$REHEARSAL/new.log"
    ```
 
-7. Wait for `PASS` again, as in step 3. Allow 4 to 5 minutes.
+   It prints `Stopped.`, then the address of the restarted service. The address is new each
+   time.
+
+7. Wait for `PASS` again, as in step 3. Allow about 4 minutes.
 
    ```sh
    node tools/reingestion/report.mjs "$REHEARSAL/new/profile"
    ```
 
    Check that `WITHOUT a clean version` is 0, `Gaps Slack would not fill` is 0, `Depth (days)`
-   is 35, and every AI line is 0.
+   is 35, and every AI line is 0. The number of messages is the same as before, because the
+   made-up workspace has nothing older than 30 days.
 
 8. Check the messages themselves, and that both imports gave the same result. The last line
    is `PASS: the made-up import is right.`
@@ -118,14 +131,17 @@ Run every command from the root of the checkout. Allow about 10 minutes.
    ```
 
 9. Look at it. This shows the real interface in a browser, connected only to the rehearsal.
-   Open the address it prints. Skip each first-run step, choose **Finish**, then
-   choose **All conversations** in the left column.
+   Open the address it prints. On each first-run page choose **Skip**, scrolling down if you
+   can't see it. On the last page, "Topics you own", choose **Finish**. Then choose
+   **All conversations** in the left column.
 
    ```sh
    node tools/reingestion/show-app.mjs "$REHEARSAL/new/profile"
    ```
 
-   Open the conversation titled `Build *passed*`. It is in the channel `launch` and has five
+   Many titles show raw codes such as `<@UJUNO>`. That is a [known limit](#known-limits).
+   Scroll down the list to the conversation titled `Build *passed*`; it can be anywhere in the
+   list. It is in the channel `launch` and has five
    messages: `Build passed`, `launch-notes.pdf`, `Edited plan here`, `Plain text only :shipit:`,
    and `Morning @Robin Vale, see #planning :shipit:` with a party emoji. The deleted message
    isn't there. Press Control-C in the terminal when done.
@@ -145,90 +161,102 @@ Delete the `$REHEARSAL` folder when you no longer need it.
 
 ## Do it for real
 
-The owner runs these in Terminal, not an agent. Steps 5 and 6 stop the running service and
-write a launch agent, and the Mac's security software can quarantine an agent session that
-does that. Those steps can't be rehearsed without replacing the running profile. Their
-commands are the ones already used to install the service.
+The owner runs these in Terminal, not an agent. They stop the running service and write a
+launch agent, and the Mac's security software can quarantine an agent session that does that.
 
-1. **Name both profiles.** Use the same Terminal window for all the steps.
+One script does the switching: `tools/reingestion/switch.sh`. It remembers both profiles, so
+you can close Terminal, restart the Mac or come back days later. It checks before each change,
+and prints `STOPPED:` with the reason if something is wrong. When it does, nothing after that
+point has happened. Its tests use stand-ins for the Mac's launch agent, so the first real
+switch is the first time it meets the real one.
 
-   ```sh
-   PLIST="$HOME/Library/LaunchAgents/com.accomplice.service.dev.plist"
-   OLD="$(/usr/libexec/PlistBuddy -c 'Print :EnvironmentVariables:ACCOMPLICE_DATA_DIR' "$PLIST")"
-   NEW="$HOME/Library/Application Support/Accomplice-clean-$(date +%Y%m%d)"
-   echo "$OLD"; echo "$NEW"; ls -d "$NEW"
-   /usr/libexec/PlistBuddy -c 'Print :ProgramArguments:1' "$PLIST"
-   ```
+You need `fnm`, Rust for the Mac app, and 20 GB free. Step 3 checks all but `fnm`.
 
-   `ls` must say `No such file or directory`. The last line is the old build. Don't update,
-   rebuild or delete that checkout while you may still want to go back. In particular, don't
-   run `accomplice-debug update`.
+1. **Write down what you want to set again** from the list in
+   [What to know first](#what-to-know-first).
 
-2. **Build the new version in its own checkout.** The old service keeps running.
+2. **Build the new version in its own folder.** The old service keeps running. Do this after
+   the change that added this page is on `main`. If `~/accomplice-clean` already exists, stop
+   and find out why.
 
    ```sh
-   git clone https://github.com/markdstafford/accomplice.git "$HOME/accomplice-clean"
-   cd "$HOME/accomplice-clean"
-   eval "$(fnm env)"; fnm use --install-if-missing
-   pnpm install --frozen-lockfile
-   pnpm nx run-many -t build
+   git clone https://github.com/markdstafford/accomplice.git "$HOME/accomplice-clean" &&
+     cd "$HOME/accomplice-clean" && eval "$(fnm env)" && fnm use --install-if-missing &&
+     pnpm install --frozen-lockfile && pnpm nx run-many -t build
    ```
 
-3. **Note the old import depth**, and write down any settings you want to set again.
+   Every later command starts from this folder: `cd "$HOME/accomplice-clean"`.
+
+3. **Save the way back.** Nothing running changes.
 
    ```sh
-   node tools/reingestion/report.mjs "$OLD"
+   tools/reingestion/switch.sh prepare
    ```
 
-4. **Save the way back.** This copies the old launch agent file.
+   It prints the old profile, the old build and the new profile's folder, then `Ready.` Check
+   that the old profile is the one you use now. From here on, don't update, rebuild or delete
+   the old build. In particular, don't run `accomplice-debug update`. The old build is what
+   can read the old profile.
+
+4. **Quit the Accomplice app, then stop the old service.** An open app can start the service
+   again.
 
    ```sh
-   mkdir -m 700 "$HOME/accomplice-way-back"
-   cp -p "$PLIST" "$HOME/accomplice-way-back/"
+   tools/reingestion/switch.sh stop
    ```
 
-5. **Stop the old service.** Quit the Accomplice app first. Repeat the second command until
-   it prints nothing, which can take up to two minutes.
+   This can take two minutes. If it says the service is still running, check that the app is
+   closed and run it again. Don't disconnect Slack in the old profile, and don't revoke its
+   tokens.
+
+5. **Start the new profile.** It also copies the local search model from the old profile,
+   which saves a 1.2 GB download.
 
    ```sh
-   launchctl kill SIGTERM "gui/$(id -u)/com.accomplice.service.dev"
-   lsof -nP -iTCP:43127 -sTCP:LISTEN
+   tools/reingestion/switch.sh start
    ```
 
-   Don't disconnect Slack in the old profile, and don't revoke its tokens.
+   It ends with a report. That must say `not started (Slack is not connected)`, 0 messages,
+   and 0 on every AI line. Its last line is `NOT YET`, as expected. If anything else shows,
+   [go back](#go-back).
 
-6. **Start the new profile.** The first two lines copy the local search model, which saves a
-   1.2 GB download. The model is the same file in both.
+6. **Decide the import depth now.** It is 30 days, and it can't change once Slack connects.
+   For more, choose a number using [Time and size](#time-and-size), and run this with it:
 
    ```sh
-   mkdir -m 700 "$NEW" "$NEW/models"
-   cp "$OLD"/models/*.gguf "$NEW/models/"
-   ACCOMPLICE_DATA_DIR="$NEW" pnpm nx run service:install-agent
-   sleep 15; node tools/reingestion/report.mjs "$NEW"
+   tools/reingestion/switch.sh depth 60
    ```
 
-   The report must say `not started`, 0 messages, and 0 on every AI line. If it doesn't, stop
-   and [go back](#go-back).
-
-7. **Set the import depth now**, if you want more than 30 days. It can't change later. See
-   [Time and size](#time-and-size) before choosing a large number.
+7. **Open the app.** This keeps its Terminal window busy, so use another window for later
+   steps. The first time, it takes several minutes to build.
 
    ```sh
-   node tools/reingestion/set-depth.mjs "$NEW" 90
+   tools/reingestion/switch.sh app
    ```
 
-8. **Connect Slack.** Start the app from the new checkout with `pnpm nx run mac:dev`. In
-   first-run, choose Slack, then **I already have both tokens**. Paste the same **User OAuth
-   Token** and **App-level token** as before. They are on the Slack app's pages, under
-   **OAuth & Permissions** and **Basic Information**. Don't regenerate them, or the old
-   profile stops working.
+8. **Connect Slack.** In first-run, choose Slack, then **I already have both tokens**. Paste
+   the same **User OAuth Token** and **App-level token** as before. They are on the Slack
+   app's pages, under **OAuth & Permissions** and **Basic Information**. Don't regenerate
+   them, or the old profile stops working.
 
 9. **Skip "Set up AI".** Leave it alone until the import passes, and preferably until #151.
+   Manager, VIPs and topics are safe to fill in now or later.
 
 10. **Leave the Mac awake and online.** `caffeinate -i` in a spare Terminal window does it. A
-    restart or a dropped connection is fine, and the import carries on. Check it with the
-    report from step 6. Settings › Sources shows the same progress. The
-    conversation list stays short, or nearly empty, until the import finishes. That is normal.
+    restart or a dropped connection is fine, and the import carries on. Check on it with:
+
+    ```sh
+    tools/reingestion/switch.sh report
+    ```
+
+    Settings › Sources shows the same progress. The conversation list stays short, or nearly
+    empty, until the import finishes. That is normal.
+
+**If you chose the wrong depth,** quit the app and run `switch.sh stop`, `switch.sh start-over`
+and `switch.sh start`, then carry on from step 6. The import begins again in another new folder.
+
+**If you lose track,** `tools/reingestion/switch.sh status` says which profile is in use and
+whether it is running.
 
 ## Check the result
 
@@ -236,7 +264,7 @@ Run the report. The last line must start with `PASS`. It only counts; it never p
 messages or names.
 
 ```sh
-node tools/reingestion/report.mjs "$NEW"
+tools/reingestion/switch.sh report
 ```
 
 - **Clean versions:** `WITHOUT a clean version` must be 0.
@@ -244,8 +272,9 @@ node tools/reingestion/report.mjs "$NEW"
   itself with the local model. That is free, sends nothing out, and isn't counted here.
 - **Gaps:** `Gaps Slack would not fill` should be 0. If it isn't, Settings › Sources ›
   **Coverage details** lists the periods. The rest of the import is still good.
-- **Blank messages:** a few are normal, for messages that hold only something Accomplice can't
-  read. If it is more than about 1 in 100, tell the owner before going on.
+- **Blank messages:** `Clean but blank` counts messages that hold only something Accomplice
+  can't read. Up to 1 in 100 is normal. More than that suggests a bug, so report it before
+  you set everything else up.
 
 ### Look at a few messages
 
@@ -261,25 +290,21 @@ In the app, open **All conversations** and check that:
 ## Go back
 
 This loses nothing in the old profile. It catches up with Slack when it starts. Quit the app
-first.
+first, then:
 
 ```sh
-PLIST="$HOME/Library/LaunchAgents/com.accomplice.service.dev.plist"
-launchctl kill SIGTERM "gui/$(id -u)/com.accomplice.service.dev"
-lsof -nP -iTCP:43127 -sTCP:LISTEN
+cd "$HOME/accomplice-clean"
+tools/reingestion/switch.sh stop
+tools/reingestion/switch.sh go-back
+tools/reingestion/switch.sh app
 ```
 
-Repeat the last line until it prints nothing. Then put the old launch agent back:
+The second command ends with `The old profile is running.` The last one opens the old build's
+app. Your old conversations, settings and views are there.
 
-```sh
-launchctl bootout "gui/$(id -u)/com.accomplice.service.dev"
-cp -p "$HOME/accomplice-way-back/com.accomplice.service.dev.plist" "$PLIST"
-launchctl bootstrap "gui/$(id -u)" "$PLIST"
-```
-
-Start the app from the old checkout. The new profile's folder stays, and you can return to it
-by repeating step 6 without its first two lines. Don't delete the old folder until you have
-used the new profile for a while.
+The new profile stays too. To return to it, quit the app and run `switch.sh stop`, then
+`switch.sh start`. Don't delete the old folder, the old build or `~/accomplice-way-back` until
+you have used the new profile for a while.
 
 ## Time and size
 
@@ -302,7 +327,7 @@ messages are longer or shorter, and real channels are busier or quieter.
 - **Long unbroken conversations cost far more.** A conversation continues while gaps stay
   under 45 minutes. In a channel that posts all day and night, such as build alerts, space and
   work grow with the square of its length: 1,500 messages took 484 MB, and 3,000 would take
-  about 2 GB. Have at least 20 GB free, and check the size in the report during the first
+  about 2 GB. Check the size in the report during the first
   hour. The result is still correct.
 
 ## Known limits
@@ -319,11 +344,12 @@ messages are longer or shorter, and real channels are busier or quieter.
 
 ## The tools
 
-All are in `tools/reingestion/`. The first two work on any profile. The rest refuse anything
-but a rehearsal.
+All are in `tools/reingestion/`. The first three work on real profiles. The rest refuse
+anything but a rehearsal.
 
 | File | What it does |
 | --- | --- |
+| `switch.sh` | Switches the launch agent between the old and new profile. Tested by `tools/verify/reingestion-switch.test.mjs`, on a Mac only. |
 | `report.mjs` | Counts messages, clean versions, AI use and size. Read-only. |
 | `set-depth.mjs` | Sets the import depth, and refuses once the import has started. |
 | `rehearse.mjs` | Runs the built service on made-up Slack. `--stop` stops it. |

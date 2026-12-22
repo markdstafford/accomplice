@@ -433,7 +433,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 
 ## Slack history and originals
 
-- `tools/reingestion/` holds the counts report and depth setter for a new profile, and a rehearsal
+- `tools/reingestion/` holds `switch.sh` (old and new profile switching, tested in
+  `tools/verify/reingestion-switch.test.mjs`), the counts report, the depth setter, and a rehearsal
   that boots the built service on made-up Slack in its own folder. `show-app.mjs` serves the real
   Mac interface in a browser for that rehearsal. The steps are in
   [clean reingestion](clean-reingestion.md).

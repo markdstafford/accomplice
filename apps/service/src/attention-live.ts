@@ -43,6 +43,27 @@ const rowId = /^r-[A-Za-z0-9_-]{43}$/;
 const catalog = capabilities(liveCatalog);
 const item = (id: string): ItemRef => ({ kind: 'conversation', id });
 
+/** Log rows that replay an item preview invalidation (or a withdrawal).
+ * The writer uses the exact same classification for body-notice coverage. */
+export function previewItemCoverage(
+  change: Omit<ChangeRow, 'committedAt'>,
+): readonly string[] {
+  const { subjectId, subjectKind, kind, data } = change;
+  if (subjectKind !== 'conversation' || !rowId.test(subjectId)) return [];
+  if (change.withdrawal || change.requiresResnapshot) return [subjectId];
+  if (kind === viewChange || kind === viewGroupsChanged) return [];
+  if (kind === topologyChange)
+    return [
+      subjectId,
+      ...(Array.isArray(data.related)
+        ? data.related.filter(
+            (id): id is string => typeof id === 'string' && rowId.test(id),
+          )
+        : []),
+    ];
+  return [subjectId];
+}
+
 function viewDirectory(
   db: ReadDatabase,
   check: CheckBudget,
@@ -315,7 +336,7 @@ export const attentionLive: LiveProvider = {
               position,
               fields: { attentionChanged: true },
             });
-          if (builtIn)
+          if (builtIn && previewItemCoverage(change).length)
             events.push({ type: 'preview-invalidated', itemRef, position });
           return events;
         },

@@ -132,6 +132,7 @@ export const streamEvent = z.discriminatedUnion('type', [
     replacements: z.array(viewGroup),
   }),
   frame.extend({ type: z.literal('view-directory'), directory: viewDirectory }),
+  frame.extend({ type: z.literal('preview-content-invalidated') }),
   frame.extend({
     type: z.literal('preview-invalidated'),
     itemRef,

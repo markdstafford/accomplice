@@ -11862,6 +11862,16 @@
                       "type": "null"
                     }
                   ]
+                },
+                "resolvedMarkdown": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
                 }
               },
               "required": [
@@ -16005,6 +16015,24 @@
               "position",
               "type",
               "directory"
+            ]
+          },
+          {
+            "type": "object",
+            "properties": {
+              "position": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "type": {
+                "type": "string",
+                "const": "preview-content-invalidated"
+              }
+            },
+            "required": [
+              "position",
+              "type"
             ]
           },
           {

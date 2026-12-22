@@ -1,3 +1,5 @@
+import { advance } from './transport.js';
+import { WorkBudgetExceeded } from './replay.js';
 import { EventEmitter } from 'node:events';
 import { sql } from 'drizzle-orm';
 
@@ -953,3 +955,78 @@ test.each(['disconnect', 'shutdown'])(
     expect(socket.listenerCount('close')).toBe(0);
   },
 );
+
+test('advance packs cheap steps to the soft target and checks the hard guard even on completion', () => {
+  let work = 0;
+  let steps = 0;
+  function* bodies() {
+    for (;;) {
+      work = ++steps / 100;
+      yield;
+    }
+  }
+  expect(advance(bodies(), () => work).done).toBe(false);
+  expect(steps).toBe(1200);
+  expect(work).toBe(12);
+  function* costly() {
+    yield;
+    work = 25;
+    return 'cannot publish';
+  }
+  work = 0;
+  expect(() => advance(costly(), () => work)).toThrow(WorkBudgetExceeded);
+});
+
+test('preview optional work stops at 1.2 s but finishing uses the existing request deadline', async () => {
+  let wall = 0;
+  let optionalSteps = 0;
+  let finishingSteps = 0;
+  const providers = new LiveProviders([
+    {
+      ...scratchProvider,
+      kind: 'conversation',
+      prepareRest: (_db, body, _view, _marker, _catchingUp, _id, expired) => ({
+        expired: () => false,
+        steps: (function* () {
+          while (!expired!()) {
+            wall += 10;
+            optionalSteps++;
+            yield;
+          }
+          for (let i = 0; i < 50; i++) {
+            wall += 10;
+            finishingSteps++;
+            yield;
+          }
+          body.append('{"finished":true}');
+        })(),
+      }),
+    },
+  ]);
+  const instance = new LiveTransport(
+    reader,
+    new PublicationPermit(),
+    providers,
+    2,
+    log,
+    undefined,
+    () => 0,
+    undefined,
+    () => wall,
+  );
+  const socket = new SocketResponse();
+  try {
+    await instance.preview('scratch', 'one', socket.reply());
+    expect(optionalSteps).toBe(120);
+    expect(finishingSteps).toBe(50);
+    expect(socket.bytes.map(String)).toEqual(['{"finished":true}']);
+    // With no reader CPU used on this clock, all 170 steps fit in one
+    // preparation turn; assembly and final admission each take one more.
+    expect(log.debug).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'preview_admitted', turns: 3 }),
+      expect.any(String),
+    );
+  } finally {
+    instance.closeStreams();
+  }
+});

@@ -1,3 +1,18 @@
+import {
+  previewContentChange,
+  readViewReadFence,
+  trackPreviewContentChanges,
+} from '@accomplice/store';
+import { previewItemCoverage } from '../attention-live.js';
+import {
+  addMessage,
+  address,
+  itemId,
+  now,
+  referenceFixture,
+  sourceId,
+  viewer,
+} from '../reference-resolution.test-support.js';
 import { routes, type StreamEvent } from '@accomplice/contract';
 import {
   ApplicationDatabase,
@@ -336,4 +351,178 @@ test('a later hide suppresses earlier item content rather than exposing a privat
     { type: 'count', count: 1 },
     { type: 'caught-up', position: after + 4 },
   ]);
+});
+
+test('preview notices coalesce reference changes and suppress only item-covered body edits', () => {
+  referenceFixture(db);
+  db.transaction((tx) => addMessage(tx, 0, 'original'));
+  trackPreviewContentChanges(db, viewIds, previewItemCoverage);
+  db.changeLog.registerKind('fixture.item-changed', {});
+  const after = db.changeLog.head();
+  const recordItem = (tx: DatabaseTransaction) =>
+    tx.recordChange({
+      kind: 'fixture.item-changed',
+      subjectKind: 'conversation',
+      subjectId: itemId,
+      data: {},
+    });
+  const notices = () =>
+    db.changeLog
+      .readAfter(after, 100)
+      .filter((row) => row.kind === previewContentChange);
+  db.transaction((tx) => {
+    tx.db.run(sql`UPDATE source_message_bodies SET markdown = 'covered'`);
+    recordItem(tx);
+  });
+  expect(notices()).toHaveLength(0);
+
+  db.transaction((tx) => {
+    tx.db.run(sql`UPDATE source_messages SET text = 'not an item event'`);
+    tx.db.run(sql`UPDATE source_message_bodies SET markdown = 'uncovered'`);
+  });
+  expect(notices()).toHaveLength(1);
+
+  db.transaction((tx) => {
+    tx.db.run(sql`UPDATE source_message_bodies SET markdown = 'covered again'`);
+    tx.db.run(sql`UPDATE source_emoji SET shortcode = 'launch'`);
+    tx.db.run(
+      sql`UPDATE source_accounts SET name = 'Enriched' WHERE id = 'account-alex'`,
+    );
+    tx.db.run(
+      sql`UPDATE source_place_access SET visible = 0 WHERE place = 'CREFERENCE'`,
+    );
+    recordItem(tx);
+  });
+  expect(notices()).toHaveLength(2);
+
+  expect(() =>
+    db.transaction((tx) => {
+      tx.db.run(sql`UPDATE source_emoji SET shortcode = 'rolledback'`);
+      throw new Error('rollback');
+    }),
+  ).toThrow('rollback');
+  db.transaction((tx) => {
+    tx.db.run(
+      sql`UPDATE source_message_bodies SET markdown = markdown, evidence = '{"new":"evidence"}'`,
+    );
+    tx.db.run(sql`UPDATE source_accounts SET name = name`);
+    tx.db.run(sql`UPDATE source_emoji SET shortcode = shortcode`);
+    tx.db.run(sql`UPDATE source_places SET archived = 1`);
+    tx.db
+      .run(sql`INSERT INTO material_state (material_ref, current_version, accessible, content_version)
+      VALUES ('property:source-account:account-alex:unrelated', 1, 1, 1)`);
+  });
+  expect(notices()).toHaveLength(2);
+  const last = notices()[1]!.position;
+  const before = notices()[0]!.position;
+  const batch = read(before, { views: new Set(['local-all']), initial: false });
+  expect(
+    batch.events.filter(({ type }) => type === 'preview-content-invalidated'),
+  ).toEqual([{ type: 'preview-content-invalidated', position: last }]);
+  expect(batch.events.at(-1)).toMatchObject({
+    type: 'caught-up',
+    position: db.changeLog.head(),
+  });
+  expect(
+    read(before, { views: scratch, initial: false }).events.map(
+      ({ type }) => type,
+    ),
+  ).toEqual(['caught-up']);
+
+  db.readCommitted((scope) => {
+    const { databaseId } = scope.get<{ databaseId: string }>(
+      sql`SELECT database_id AS databaseId FROM meta`,
+    )!;
+    const stalled = new LiveProviders([
+      { ...attentionLive, ready: () => false },
+    ]);
+    const early = renderBatch(
+      scope,
+      stalled,
+      new Set(['local-all']),
+      { databaseId, position: before },
+      false,
+      100,
+      () => {},
+    );
+    expect(early).toMatchObject({ head: before, frames: 1 });
+    expect(JSON.parse(early.data.slice(6))).toEqual({
+      type: 'preview-content-invalidated',
+      position: last,
+    });
+  });
+});
+
+test('source gate renewals are quiet unless the prior window no longer covers the checkpoint', () => {
+  const { records } = referenceFixture(db);
+  trackPreviewContentChanges(db, viewIds, previewItemCoverage);
+  const check = (write: (tx: DatabaseTransaction) => void, count: number) => {
+    const before = db.read(readViewReadFence);
+    db.transaction(write);
+    const after = db.read(readViewReadFence);
+    const notices = db.changeLog
+      .readAfter(before.head, 100)
+      .filter(({ kind }) => kind === previewContentChange);
+    expect(notices).toHaveLength(count);
+    expect(BigInt(after.revision) - BigInt(before.revision)).toBe(
+      BigInt(count),
+    );
+  };
+  const renew = (at: number, mono: number, count: number) =>
+    check((tx) => records.setSourceGate(tx, sourceId, false, at, mono), count);
+  const remove = ({ db }: DatabaseTransaction) => {
+    db.run(sql`DELETE FROM material_source_gate WHERE source_id = ${sourceId}`);
+  };
+  check((tx) => records.setSourceGate(tx, sourceId, false, null, null), 0);
+  check(remove, 0);
+  check((tx) => records.setSourceGate(tx, sourceId, true, null, null), 1);
+  check(remove, 1);
+
+  renew(now, 0, 1);
+  for (let i = 1; i <= 12; i++) renew(now + i * 5000, i * 5000, 0);
+  check((tx) => records.setSourceGate(tx, sourceId, true, null, null), 1);
+  renew(now + 65_000, 65_000, 1); // reopen after a hold
+  renew(now + 86_000, 86_000, 1); // both clocks passed the old deadline
+  renew(now + 105_500, 106_500, 1); // only the monotonic clock passed it
+  check(remove, 1);
+
+  const wall = Date.now();
+  renew(wall - 25_000, 0, 1);
+  renew(wall - 10_000, 15_000, 1); // sampled in time, written after wall expiry
+});
+
+test('paired bodies only notify for uncovered former or current conversation rows', () => {
+  referenceFixture(db);
+  const { key } = db.transaction((tx) => {
+    const message = addMessage(tx, 0, null);
+    tx.db.run(sql`DELETE FROM conversation_projected_members`);
+    return message;
+  });
+  trackPreviewContentChanges(db, viewIds, previewItemCoverage);
+  const after = db.changeLog.head();
+  const notices = () =>
+    db.changeLog
+      .readAfter(after, 100)
+      .filter(({ kind }) => kind === previewContentChange);
+  db.transaction(({ db }) => {
+    db.run(
+      sql`INSERT INTO source_message_bodies VALUES (${key}, 'unplaced', '{}')`,
+    );
+  });
+  expect(notices()).toHaveLength(0);
+  db.transaction(({ db }) => {
+    db.run(sql`UPDATE source_message_bodies SET markdown = 'joining'`);
+    db.run(sql`INSERT INTO conversation_projected_members
+      VALUES (${viewer}, ${key}, ${address}, 0, NULL)`);
+  });
+  expect(notices()).toHaveLength(1);
+  db.transaction(({ db }) => {
+    db.run(sql`UPDATE source_message_bodies SET markdown = 'leaving'`);
+    db.run(sql`DELETE FROM conversation_projected_members`);
+  });
+  expect(notices()).toHaveLength(2);
+  db.transaction(({ db }) => {
+    db.run(sql`DELETE FROM source_message_bodies`);
+  });
+  expect(notices()).toHaveLength(2);
 });

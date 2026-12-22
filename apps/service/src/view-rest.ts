@@ -1,4 +1,11 @@
 import {
+  displayBodyBytes,
+  parseDisplayBody,
+  projectDisplayBody,
+  safeReferenceWording,
+} from '@accomplice/markdown';
+import { readSlackSource } from '@accomplice/sources';
+import {
   itemRef,
   marker as markerSchema,
   previewBody,
@@ -59,10 +66,17 @@ import {
   UnsafeProjection,
   ViewCatchingUp,
   type RestViewRead,
+  type PreviewReadSample,
 } from './live/providers.js';
 import { encodeJson, type RestBody } from './live/rest-body.js';
 import { errorReply } from './actions.js';
-import { cohortMessage, readCohortValues } from './view-cohort.js';
+import {
+  cohortMessage,
+  previewMessageInput,
+  previewMessageSlot,
+  readCohortValues,
+} from './view-cohort.js';
+import { referenceResolution } from './reference-resolution.js';
 
 const catalog = capabilities(liveCatalog);
 const unsafe = (): never => {
@@ -390,6 +404,37 @@ function* encodeCorrectedGroups(body: RestBody, groups: readonly Group[]) {
   body.append(']');
 }
 
+function* previewFallbackTitle(
+  db: ReadDatabase,
+  binding: NonNullable<ReturnType<typeof currentConversationBinding>>,
+  id: string,
+) {
+  const input = previewMessageInput(db, binding, id);
+  yield;
+  if (!input) return 'Conversation';
+  const parsed = parseDisplayBody(input.markdown, input.clipped);
+  yield;
+  const { text } = yield* projectDisplayBody(parsed, {
+    label: () => undefined,
+    picture: () => undefined,
+  });
+  return yield* fallbackTitle(
+    text && text !== 'Message shortened.' ? text : undefined,
+  );
+}
+
+function* safePreviewField(value: string): Generator<void, string | undefined> {
+  if (
+    value.length > displayBodyBytes ||
+    Buffer.byteLength(value) > displayBodyBytes
+  )
+    return;
+  const parsed = parseDisplayBody(value);
+  yield;
+  const { markdown, shortened } = yield* projectDisplayBody(parsed);
+  return shortened ? undefined : markdown || undefined;
+}
+
 function* encodePreview(
   db: () => ReadDatabase,
   body: RestBody,
@@ -398,16 +443,19 @@ function* encodePreview(
   id: string,
   marker: string,
   corrections: BrowseCohorts,
+  optionalExpired: () => boolean,
+  stats: PreviewReadSample,
 ): Generator<void, 200 | 404> {
   const saved = savedView(db(), viewId, viewOwner);
-  const binding = ports.binding;
+  const reader = ports.binding;
   const address = id.slice(2);
   const ref = { itemKind: 'conversation', itemId: id };
   const notFound = function* () {
     yield* encodeJson(body, errorReply('not_found').body);
     return 404 as const;
   };
-  if (!saved || !validRow.test(id) || !binding) return yield* notFound();
+  if (!saved || !validRow.test(id) || !reader) return yield* notFound();
+  const binding = reader;
 
   let restored: readonly string[] | undefined;
   for (const replacements of corrections.values())
@@ -421,55 +469,79 @@ function* encodePreview(
       !conversationViewHasRow(db(), binding, address))
   )
     return yield* notFound();
-  const messages: string[] = [];
+  type Entry = {
+    id: string;
+    at: number;
+    text: string;
+    author: string | null;
+    resolvedMarkdown: string | null;
+  };
+  const entries: Entry[] = [];
+  const byId = new Map<string, Entry>();
+  const stage = (id: string) => {
+    stats.slotReads++;
+    const slot = previewMessageSlot(db(), binding, id);
+    if (slot) {
+      const { bytes, at } = slot;
+      const entry = {
+        id,
+        at,
+        author: null,
+        text:
+          bytes === null
+            ? 'Message unavailable.'
+            : bytes === 0
+              ? ''
+              : 'Message not shown in this preview.',
+        resolvedMarkdown: bytes === 0 ? '' : null,
+      };
+      entries.push(entry);
+      stats.entries++;
+      if (bytes) stats.placeholders++;
+      if (bytes !== null) byId.set(id, entry);
+    }
+  };
   if (restored) {
     for (const member of restored) {
-      messages.push(member);
+      stage(member);
       yield;
     }
   } else {
     let after = -1;
+    let found = false;
     for (;;) {
+      stats.membershipPages++;
       const page = conversationViewCandidatePage(db(), binding, address, after);
       yield;
       for (const candidate of page) {
-        if (candidate.id !== null && candidate.hasText)
-          messages.push(candidate.id);
+        if (candidate.id !== null) {
+          found = true;
+          if (candidate.hasText) {
+            stage(candidate.id);
+            yield;
+          }
+        }
         after = candidate.ordinal;
       }
       if (page.length < 32) break;
     }
-    if (!messages.length) {
-      // A readable row whose originals are all missing still has a preview.
-      let found: boolean;
-      for (let after = -1; ;) {
-        const page = conversationViewCandidatePage(
-          db(),
-          binding,
-          address,
-          after,
-        );
-        yield;
-        found = page.some(({ id: member }) => member !== null);
-        if (found || page.length < 32) break;
-        after = page.at(-1)!.ordinal;
-      }
-      if (!found) return yield* notFound();
-    }
+    // A readable row whose originals are all missing still has a preview.
+    if (!found) return yield* notFound();
   }
   const values = restored && (yield* readCohortValues(db, binding, restored));
   if (restored && !values) return unsafe();
   const row = ports.row(ref);
-  const firstId = values ? values.firstText : messages[0];
-  const first = firstId && cohortMessage(db(), binding, firstId);
+  const firstId = values ? values.firstText : entries[0]?.id;
+  const first = firstId ? cohortMessage(db(), binding, firstId) : undefined;
   const place = first && currentConversationPlace(db(), binding, first.placeId);
-  const title = values
-    ? yield* fallbackTitle(
-        firstId
-          ? (conversationViewText(db(), firstId) ?? undefined)
-          : undefined,
-      )
-    : yield* ports.title(ref, yield* row.value('title'));
+  const savedTitle = values ? undefined : yield* row.value('title');
+  let title = 'Conversation';
+  if (savedTitle?.state === 'set' && typeof savedTitle.value === 'string') {
+    title = (yield* safePreviewField(savedTitle.value)) ?? title;
+  } else if (firstId && !optionalExpired()) {
+    stats.bodyReads++;
+    title = yield* previewFallbackTitle(db(), binding, firstId);
+  }
   const link =
     first &&
     place &&
@@ -481,7 +553,7 @@ function* encodePreview(
     itemRef: wire(ref),
     title,
     marker,
-    place: place ? (place.name ?? null) : null,
+    place: place?.name ? safeReferenceWording(place.name) : null,
     asks: values ? null : yield* readPreviewAsks(db, binding, address),
     attention: values ? null : ((yield* row.detail()) ?? null),
     links: link ? [{ label: 'Open in Slack', url: link }] : [],
@@ -498,14 +570,24 @@ function* encodePreview(
     saved,
   ).pinnedPreviewProperties.entries()) {
     const value = values ? values.value(property) : yield* row.value(property);
+    const safeValue =
+      value.state === 'set' &&
+      typeof value.value === 'string' &&
+      storedViewProperties.get(property)?.kind === 'text'
+        ? yield* safePreviewField(value.value)
+        : value.state === 'set'
+          ? value.value
+          : undefined;
     const pin =
       value.state === 'set'
-        ? {
-            property,
-            state: value.state,
-            value: value.value,
-            stale: value.stale,
-          }
+        ? safeValue === undefined
+          ? { property, state: 'pending' }
+          : {
+              property,
+              state: value.state,
+              value: safeValue,
+              stale: value.stale,
+            }
         : value.state === 'empty'
           ? { property, state: value.state, stale: value.stale }
           : { property, state: value.state };
@@ -513,21 +595,41 @@ function* encodePreview(
     yield* encodeJson(body, pin);
   }
   body.append('],"messages":[');
-  let written = false;
-  for (const member of messages) {
-    const message = cohortMessage(db(), binding, member);
-    yield;
-    if (!message) return unsafe();
-    if (message.missing) continue;
-    if (written) body.append(',');
-    written = true;
-    const entry = previewBody.shape.messages.element.parse({
-      id: member,
-      text: conversationViewText(db(), member) ?? '',
-      at: message.at,
-      author: null,
-    });
-    yield* encodeJson(body, entry);
+  const workspace = optionalExpired()
+    ? undefined
+    : readSlackSource(db())?.identity.workspaceId;
+  yield;
+  const resolver = referenceResolution(db, binding, workspace, {
+    lookup: () => stats.referenceBatches++,
+    queried: () => stats.referenceSql++,
+  });
+  function* newest() {
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const { id } = entries[i]!;
+      if (!byId.has(id)) yield undefined;
+      else {
+        stats.bodyReads++;
+        yield previewMessageInput(db(), binding, id);
+      }
+    }
+  }
+  yield* resolver.project(
+    newest(),
+    (value) => {
+      const entry = byId.get(value.key)!;
+      if (entry.resolvedMarkdown === null) stats.placeholders--;
+      entry.text = value.text;
+      entry.resolvedMarkdown = value.markdown;
+      entry.author = value.author?.label ?? null;
+    },
+    optionalExpired,
+    (key, author) => {
+      byId.get(key)!.author = author?.label ?? null;
+    },
+  );
+  for (const [index, entry] of entries.entries()) {
+    if (index) body.append(',');
+    yield* encodeJson(body, previewBody.shape.messages.element.parse(entry));
   }
   body.append(']}');
   return 200;
@@ -540,10 +642,23 @@ export function prepareConversationRead(
   marker: string,
   catchingUp: boolean,
   previewId?: string,
+  optionalExpired: () => boolean = () => false,
   report?: (sample: BrowseReconstruction) => void,
 ): RestViewRead {
   const now = Date.now();
   let status: 200 | 404 = 200;
+  const preview: PreviewReadSample | undefined =
+    previewId === undefined
+      ? undefined
+      : {
+          membershipPages: 0,
+          slotReads: 0,
+          bodyReads: 0,
+          referenceBatches: 0,
+          referenceSql: 0,
+          entries: 0,
+          placeholders: 0,
+        };
   let dateChanged: ((at: number) => boolean) | undefined;
   function* steps(): Generator<void> {
     const ports = readers(db);
@@ -564,6 +679,8 @@ export function prepareConversationRead(
         previewId,
         marker,
         corrections,
+        optionalExpired,
+        preview!,
       );
       return;
     }
@@ -790,6 +907,7 @@ export function prepareConversationRead(
   }
   return {
     steps: steps(),
+    ...(preview && { preview }),
     status: () => status,
     expired: () => dateChanged?.(Date.now()) ?? false,
   };

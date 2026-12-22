@@ -1,4 +1,8 @@
-import type { ApplicationDatabase } from '@accomplice/store';
+import { previewItemCoverage } from './attention-live.js';
+import {
+  trackPreviewContentChanges,
+  type ApplicationDatabase,
+} from '@accomplice/store';
 import type { Jobs } from '@accomplice/jobs';
 import {
   conversationRuleProperties,
@@ -13,6 +17,7 @@ import {
   viewAccessLost,
   viewGroupsChanged,
   viewFence,
+  viewIds,
 } from '@accomplice/views';
 import {
   conversationViewReads,
@@ -175,5 +180,6 @@ export function attachConversationViews(
     wakeSource() {},
     seed() {},
   });
+  trackPreviewContentChanges(db, viewIds, previewItemCoverage);
   return writer;
 }

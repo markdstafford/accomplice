@@ -40,14 +40,40 @@ export function probeApp(path, port) {
   const reader = openCommittedReader(path);
   const diagnostics = [];
   const reconstructions = [];
+  const previewBudgets = [];
   const permit = new PublicationPermit();
   const providers = new LiveProviders([
     {
       ...attentionLive,
-      prepareRest: (...args) =>
-        prepareConversationRead(...args, (sample) =>
-          reconstructions.push(sample),
-        ),
+      prepareRest: (
+        db,
+        body,
+        viewId,
+        marker,
+        catchingUp,
+        previewId,
+        expired,
+      ) => {
+        const budget = {};
+        if (previewId !== undefined) previewBudgets.push(budget);
+        return prepareConversationRead(
+          db,
+          body,
+          viewId,
+          marker,
+          catchingUp,
+          previewId,
+          () => {
+            const exhausted = expired();
+            // For these restored cohorts the first optional check gates
+            // the fallback title. Observe the real clock without changing it.
+            budget.expiredAtTitle ??= exhausted;
+            budget.expired = exhausted;
+            return exhausted;
+          },
+          (sample) => reconstructions.push(sample),
+        );
+      },
     },
   ]);
   const transport = new LiveTransport(reader, permit, providers, 1000, {
@@ -77,7 +103,15 @@ export function probeApp(path, port) {
     },
     logger: { level: 'silent' },
   });
-  return { app, reader, diagnostics, reconstructions, permit, transport };
+  return {
+    app,
+    reader,
+    diagnostics,
+    reconstructions,
+    previewBudgets,
+    permit,
+    transport,
+  };
 }
 
 async function loopbackPort() {
@@ -91,8 +125,8 @@ async function loopbackPort() {
   });
 }
 
-// The app retries a temporary 503. A slow runner can push one reader turn past
-// the service's CPU limit, so do the same, boundedly, and record each retry.
+// All reads, including cold previews, retry temporary refusals within the
+// existing bound. The separate partial-content retry requires a witnessed cutoff.
 const temporary = /_work_budget_exceeded$|^view_request_timeout$/;
 const maxReadRetries = 4;
 // A local-all snapshot that misses the 2 s request deadline answers 409
@@ -110,8 +144,15 @@ async function run(path, expected, kind) {
   const boot = performance.now();
   console.log(JSON.stringify({ phase: 'boot-start', kind }));
   const port = await loopbackPort();
-  const { app, reader, diagnostics, reconstructions, permit, transport } =
-    probeApp(path, port);
+  const {
+    app,
+    reader,
+    diagnostics,
+    reconstructions,
+    previewBudgets,
+    permit,
+    transport,
+  } = probeApp(path, port);
   let retries = 0;
   // A refusal between finishing and caching a reconstruction repeats it.
   const assertReconstructions = (count) =>
@@ -150,6 +191,7 @@ async function run(path, expected, kind) {
     );
     const refs = kind === 'before' ? expected.before : expected.refs;
     const readHttp = async (route, admitted = true, attempt = 0) => {
+      const isPreview = route.includes('/preview');
       const start = performance.now();
       const startLog = diagnostics.length;
       let response, raw;
@@ -197,7 +239,7 @@ async function run(path, expected, kind) {
       assert.equal(response.status, 200, route + ': ' + raw.slice(0, 240));
       if (admitted) {
         assert.equal(response.headers.get('cache-control'), 'no-store');
-        const name = route.includes('/preview')
+        const name = isPreview
           ? 'preview'
           : route.endsWith('/snapshot')
             ? 'snapshot'
@@ -280,11 +322,29 @@ async function run(path, expected, kind) {
     else if (kind === 'small') await getSnapshot(small);
     else if (kind === 'preview-a' || kind === 'preview-b') {
       const { ref, members } = expected.original[kind === 'preview-a' ? 0 : 1];
-      const data = routes.getItemPreview.responses[200].schema.parse(
-        await readHttp('/v1/items/' + ref + '/preview?view=' + all),
-      );
+      const route = '/v1/items/' + ref + '/preview?view=' + all;
+      const placeholders = () =>
+        diagnostics.findLast(
+          ({ code }) =>
+            code === 'preview_admitted' ||
+            code === 'preview_submission_overrun',
+        ).placeholders;
+      let result = await readHttp(route);
+      const budget = previewBudgets.at(-1);
+      assert.equal(typeof budget?.expired, 'boolean');
+      // The first request is cold. If the proof really used up optional work,
+      // allow one warm retry, but never accept reduced content as the oracle.
+      if (budget.expired && (budget.expiredAtTitle || placeholders() > 0)) {
+        retries++;
+        result = await readHttp(route, true, 1);
+      }
+      const data = routes.getItemPreview.responses[200].schema.parse(result);
       assert.equal(data.itemRef.id, ref);
-      assert.deepEqual(data.messages, members);
+      assert.equal(placeholders(), 0);
+      assert.deepEqual(
+        data.messages,
+        members.map((entry) => ({ ...entry, resolvedMarkdown: entry.text })),
+      );
       assert.equal(data.title, members[0].text);
       const place = kind === 'preview-a' ? 'CA' : 'CB';
       assert.equal(data.place, 'Synthetic ' + place);

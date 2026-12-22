@@ -1,3 +1,6 @@
+import { displayBodyBytes } from '@accomplice/markdown';
+import type { RecordIdentity } from '@accomplice/sources';
+import type { ReferenceInput } from './reference-resolution.js';
 import { sql } from 'drizzle-orm';
 import {
   currentConversationPlace,
@@ -41,6 +44,71 @@ export function cohortMessage(
           AND access.viewer = ${binding.viewer} AND access.visible = 1
       )
   `);
+}
+
+// The same proof guards both fallback staging and the later bounded body read.
+const pairedMessage = (binding: ConversationBinding, id: string) => sql`
+  FROM source_messages AS message
+  LEFT JOIN source_message_bodies AS body ON body.message_id = message.id
+  WHERE message.id = ${id} AND message.source_id = ${binding.sourceId}
+    AND message.deleted = 0 AND message.original_missing = 0
+    AND EXISTS (
+      SELECT 1 FROM sources AS source
+      JOIN slack_connections AS connection ON connection.source_id = source.id
+      JOIN source_health AS health ON health.source_id = source.id
+      WHERE source.id = message.source_id AND source.status = 'connected'
+        AND health.access_issue IS NULL AND connection.slack_user_id = ${binding.viewer}
+    )
+    AND EXISTS (
+      SELECT 1 FROM source_place_access AS access
+      WHERE access.source_id = message.source_id AND access.place = message.place_id
+        AND access.viewer = ${binding.viewer} AND access.visible = 1
+    )
+`;
+
+export function previewMessageSlot(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  id: string,
+) {
+  return db.get<{ at: number; bytes: number | null }>(sql`
+    SELECT message.source_time_ms AS at, length(CAST(body.markdown AS BLOB)) AS bytes
+    ${pairedMessage(binding, id)}
+  `);
+}
+
+export function previewMessageInput(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  id: string,
+): ReferenceInput | undefined {
+  const row = db.get<{
+    prefix: Uint8Array | null;
+    clipped: 0 | 1;
+    author: string | null;
+    place: string;
+  }>(sql`
+    SELECT CASE WHEN body.markdown = '' THEN NULL
+      ELSE substr(CAST(body.markdown AS BLOB), 1, ${displayBodyBytes}) END AS prefix,
+      length(CAST(body.markdown AS BLOB)) > ${displayBodyBytes} AS clipped,
+      message.author, message.place_id AS place
+    ${pairedMessage(binding, id)} AND body.message_id IS NOT NULL
+  `);
+  if (!row) return;
+  return {
+    key: id,
+    markdown: new TextDecoder('utf-8', { ignoreBOM: true }).decode(
+      row.prefix ?? undefined,
+      {
+        stream: !!row.clipped,
+      },
+    ),
+    clipped: !!row.clipped,
+    ...(row.author !== null && {
+      sourceAuthor: JSON.parse(row.author) as RecordIdentity,
+    }),
+    containingPlace: { sourceId: binding.sourceId, identifier: row.place },
+  };
 }
 
 export function* readCohortValues(

@@ -174,3 +174,59 @@ test('the migration preserves existing occurrence order even when IDs sort diffe
     rmSync(folder, { recursive: true, force: true });
   }
 });
+
+test('preview fence covers paired Markdown, emoji scope and exact-account permits without fencing evidence', () => {
+  const writer = new ApplicationDatabase(':memory:');
+  try {
+    writer.migrate();
+    const execute = (command: string) =>
+      writer.transaction(({ db }) => db.run(sql.raw(command)));
+    execute(
+      "INSERT INTO sources (id, kind, display_name, status, created_at_ms) VALUES ('source', 'slack', 'fixture', 'connected', 0)",
+    );
+    execute(`INSERT INTO source_messages
+      (id, source_id, identifier, source_version, material_version, place_id, timestamp, source_time_ms,
+       mentions, links, reactions, attachment_names, deleted)
+      VALUES ('message', 'source', 'identifier', '{}', 1, 'place', '1.000000', 1000, '[]', '[]', '[]', '[]', 0)`);
+    execute(`INSERT INTO source_places
+      (id, source_id, identifier, source_version, material_version, type)
+      VALUES ('place-id', 'source', 'place', '{}', 1, 'channel')`);
+    const initial = writer.read(readViewReadFence);
+    for (const command of [
+      "INSERT INTO source_message_bodies VALUES ('message', 'paired', '{}')",
+      "UPDATE source_message_bodies SET markdown = 'edited'",
+      'DELETE FROM source_message_bodies',
+      "INSERT INTO source_emoji (id, shortcode, workspace_id) VALUES ('emoji', 'shipit', 'team')",
+      "UPDATE source_emoji SET shortcode = 'launch'",
+      'DELETE FROM source_emoji',
+      "INSERT INTO participant_binding_access VALUES ('source', 1)",
+      "UPDATE participant_binding_access SET visible = 0 WHERE source_id = 'source'",
+      "INSERT INTO material_source_gate (source_id, held, generation) VALUES ('source', 1, 1)",
+      "UPDATE source_places SET reference_only = 1 WHERE id = 'place-id'",
+      "UPDATE material_source_gate SET held = 0 WHERE source_id = 'source'",
+    ]) {
+      const before = writer.read(readViewReadFence);
+      execute(command);
+      const after = writer.read(readViewReadFence);
+      expect(after.head).toBe(initial.head);
+      expect(BigInt(after.revision)).toBe(BigInt(before.revision) + 1n);
+    }
+    execute(
+      "INSERT INTO source_message_bodies VALUES ('message', 'paired', '{}')",
+    );
+    const stable = writer.read(readViewReadFence);
+    execute(
+      'UPDATE source_message_bodies SET markdown = markdown, evidence = \'{"changed":true}\'',
+    );
+    execute('UPDATE participant_binding_access SET visible = visible');
+    expect(() =>
+      writer.transaction(({ db }) => {
+        db.run(sql`DELETE FROM source_message_bodies`);
+        throw new Error('rollback');
+      }),
+    ).toThrow('rollback');
+    expect(writer.read(readViewReadFence)).toEqual(stable);
+  } finally {
+    writer.close();
+  }
+});

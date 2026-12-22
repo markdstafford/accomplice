@@ -56,6 +56,12 @@ export class ApplicationDatabase {
   readonly #db: BetterSQLite3Database;
   readonly changeLog = new ChangeLog(this);
   #scope: Scope | undefined;
+  readonly #finalizers = new Set<
+    (
+      tx: DatabaseTransaction,
+      entries: readonly Omit<ChangeRow, 'committedAt'>[],
+    ) => void
+  >();
   #reading = false;
   #closed = false;
   #dispatching = false;
@@ -118,6 +124,18 @@ export class ApplicationDatabase {
     this.#scope!.before.add(hook);
   }
 
+  /** Coalesce a notice after derived writes settle, before the log is flushed. */
+  finalizeChanges(
+    finalize: (
+      tx: DatabaseTransaction,
+      entries: readonly Omit<ChangeRow, 'committedAt'>[],
+    ) => void,
+  ): void {
+    if (this.#scope) throw new Error('Cannot register a finalizer in a write');
+    assertSynchronousCallback(finalize);
+    this.#finalizers.add(finalize);
+  }
+
   /** A multi-step mutation failed; the caller cannot catch it and commit partial effects. */
   markRollbackOnly(tx: DatabaseTransaction): void {
     this.requireTransaction(tx);
@@ -172,6 +190,9 @@ export class ApplicationDatabase {
           if (scope.rollbackOnly) break;
           assertSynchronousResult(hook());
         }
+        if (!scope.rollbackOnly)
+          for (const finalize of this.#finalizers)
+            assertSynchronousResult(finalize(tx, scope.entries));
         if (scope.rollbackOnly)
           throw new Error('Database transaction must roll back');
         if (!this.#sqlite.inTransaction)

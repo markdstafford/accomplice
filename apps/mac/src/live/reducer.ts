@@ -37,6 +37,8 @@ export interface ViewState {
   readonly working: Projection;
   /** Content-free barriers survive retry, including for refs outside this view. */
   readonly withdrawnAt: ReadonlyMap<string, number>;
+  readonly previewContentAt?: number;
+  readonly previewHeld?: boolean;
   readonly ordinaryPosition: number;
   /** Full event identities only at the current ordinary position, grouped by ref. */
   readonly seen: ReadonlyMap<string, ReadonlySet<string>>;
@@ -81,7 +83,15 @@ export function commitViewBatch(state: ViewState, event: CaughtUp): ViewState {
       ? { ...state.working, items: scratchOrder(state.working.items) }
       : state.working;
   validateGroups(state.viewId, committed);
-  return resetViewBatch({ ...state, committed, marker: event.marker });
+  return resetViewBatch({
+    ...state,
+    committed,
+    marker: event.marker,
+    ...(state.previewHeld &&
+    event.position >= (state.previewContentAt ?? Infinity)
+      ? { previewHeld: false }
+      : {}),
+  });
 }
 
 function scratchOrder(items: readonly ViewRow[]): readonly ViewRow[] {
@@ -185,6 +195,10 @@ export function applyViewEvent(
   event: StreamEvent,
 ): ViewState {
   switch (event.type) {
+    case 'preview-content-invalidated':
+      return event.position <= (state.previewContentAt ?? -1)
+        ? state
+        : { ...state, previewContentAt: event.position, previewHeld: true };
     case 'withdrawn':
       return withdraw(state, event);
     case 'caught-up':

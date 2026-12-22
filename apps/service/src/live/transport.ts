@@ -69,6 +69,7 @@ function sendHeaders(
 }
 
 const turnTargetMs = 12;
+const previewOptionalMs = 1200;
 const maxPreparing = 16;
 const handoffWaitMs = 750;
 const handoffRequestMs = 2000;
@@ -132,7 +133,7 @@ const sameFence = (left: Fence, right: Fence) =>
   left.covered === right.covered &&
   left.importing === right.importing;
 
-function advance<T>(steps: Generator<void, T>, elapsed: () => number) {
+export function advance<T>(steps: Generator<void, T>, elapsed: () => number) {
   let workMs = elapsed();
   if (workMs >= maxWorkMs) throw new WorkBudgetExceeded();
   while (workMs < turnTargetMs) {
@@ -159,6 +160,7 @@ export class LiveTransport {
     private readonly heartbeatInterval = heartbeatMs,
     private readonly workNow: () => number = readerCpuMs,
     private readonly fixture?: RestReadFixture,
+    private readonly elapsedNow: () => number = () => performance.now(),
   ) {}
 
   has(view: string) {
@@ -311,7 +313,9 @@ export class LiveTransport {
       if (signal.aborted || this.#closed || !checkAdmission(reply))
         throw new PublicationUnavailable();
     };
-    const started = performance.now();
+    const started = this.elapsedNow();
+    const optionalExpired = () =>
+      this.elapsedNow() >= started + previewOptionalMs;
     const route =
       previewId !== undefined
         ? 'preview'
@@ -328,16 +332,25 @@ export class LiveTransport {
     ]);
     let waitMs = 0;
     let workMs = 0;
+    let totalCpuMs = 0;
+    let fenceChecks = 0;
+    const fenceAt = (db: ReadDatabase) => {
+      fenceChecks++;
+      return readBrowseFence(db);
+    };
     let turns = 0;
     const measure = () => {
       const start = this.workNow();
       turns++;
+      let counted = 0;
       const elapsed = () => this.workNow() - start;
       return {
         elapsed,
         finish: () => {
           const used = elapsed();
           workMs = Math.max(used, workMs);
+          totalCpuMs += used - counted;
+          counted = used;
           return used;
         },
       };
@@ -345,7 +358,7 @@ export class LiveTransport {
     const checkRequestDeadline = () => {
       if (
         (requestSignal.aborted && !signal.aborted) ||
-        performance.now() >= requestDeadline
+        this.elapsedNow() >= requestDeadline
       )
         throw new HandoffTimeout();
     };
@@ -353,11 +366,11 @@ export class LiveTransport {
       fn: () => Synchronous<T>,
       turnSignal = requestSignal,
     ) => {
-      const queued = performance.now();
+      const queued = this.elapsedNow();
       checkRequestDeadline();
       try {
         return await this.permit.run<T>(() => {
-          waitMs += performance.now() - queued;
+          waitMs += this.elapsedNow() - queued;
           checkOpen();
           checkRequestDeadline();
           return fn();
@@ -412,7 +425,7 @@ export class LiveTransport {
       currentConversationHistoryImport(db);
 
     const waitForHandoff = async (handoff: ViewHandoff) => {
-      handoffStarted = performance.now();
+      handoffStarted = this.elapsedNow();
       checkRequestDeadline();
       const deadline = Math.min(
         requestDeadline,
@@ -437,7 +450,7 @@ export class LiveTransport {
         );
         for (;;) {
           checkOpen();
-          if (waiting.aborted || performance.now() >= deadline)
+          if (waiting.aborted || this.elapsedNow() >= deadline)
             throw new HandoffTimeout();
           const next = changed.promise;
           const settled = await acquire(() => {
@@ -459,9 +472,9 @@ export class LiveTransport {
             if (finish() >= maxWorkMs) throw new WorkBudgetExceeded();
             return result;
           }, waiting);
-          if (performance.now() >= deadline) throw new HandoffTimeout();
+          if (this.elapsedNow() >= deadline) throw new HandoffTimeout();
           if (settled) {
-            handoffWaitedMs = performance.now() - handoffStarted;
+            handoffWaitedMs = this.elapsedNow() - handoffStarted;
             return;
           }
           await next;
@@ -470,7 +483,7 @@ export class LiveTransport {
       } catch (error) {
         if (
           !signal.aborted &&
-          (timeout.aborted || performance.now() >= deadline)
+          (timeout.aborted || this.elapsedNow() >= deadline)
         )
           throw new HandoffTimeout();
         throw error;
@@ -492,7 +505,7 @@ export class LiveTransport {
             !(await acquire(() => {
               const { elapsed, finish } = measure();
               const done = this.reader.readCommitted((db) => {
-                const current = readBrowseFence(db);
+                const current = fenceAt(db);
                 firstHead ??= current.head;
                 if (fence)
                   ready(
@@ -515,6 +528,7 @@ export class LiveTransport {
                     encodeMarker(fence.databaseId, fence.head),
                     catchingUp,
                     previewId,
+                    optionalExpired,
                   );
                 }
                 scope = db;
@@ -556,7 +570,7 @@ export class LiveTransport {
               this.reader.readCommitted((db) => {
                 ready(
                   db,
-                  !sameFence(fence!, readBrowseFence(db)) ||
+                  !sameFence(fence!, fenceAt(db)) ||
                     catchingUp !== importInProgress(db),
                   finish,
                 );
@@ -597,8 +611,9 @@ export class LiveTransport {
             waitMs,
             turns,
             restarts: restart,
-            responseMs: performance.now() - started,
+            responseMs: this.elapsedNow() - started,
             submissionMs,
+            ...(plan?.preview && { totalCpuMs, fenceChecks, ...plan.preview }),
             ...(handoffWaitedMs !== undefined && { handoffWaitedMs }),
           };
           if (submissionMs >= maxWorkMs)

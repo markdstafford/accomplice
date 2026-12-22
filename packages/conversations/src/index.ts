@@ -62,6 +62,7 @@ export {
   currentConversationAddress,
   currentConversationPage,
   currentConversationPlace,
+  currentConversationPlaces,
   currentConversationHistoryImport,
   captureConversationPermission,
   type ConversationBinding,

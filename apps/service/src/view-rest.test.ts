@@ -1,3 +1,13 @@
+import {
+  referenceFixture,
+  addMessage,
+  itemId,
+  repeatedBody,
+  now as fixtureNow,
+} from './reference-resolution.test-support.js';
+import { prepareConversationRead } from './view-rest.js';
+import { RestBody } from './live/rest-body.js';
+import { encodeMarker } from './live/marker.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -292,5 +302,201 @@ test('a high-fan-out row is proved and grouped across turns without truncating v
     reader.close();
     writer.close();
     rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('preview resolves all 240 chronological slots within normal admission and retries a same-head pair edit', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'reference-preview-'));
+  const path = join(folder, 'preview.sqlite');
+  const writer = new ApplicationDatabase(path);
+  let changeBeforeAdmission = false;
+  const debug = vi.fn();
+  const warn = vi.fn();
+  const settings = readSettings({});
+  const bearer = Buffer.alloc(32, 31);
+  writer.migrate();
+  referenceFixture(writer);
+  writer.transaction((tx) => addMessage(tx, 0, repeatedBody));
+  const reader = openCommittedReader(path);
+  const originalHead = writer.changeLog.head();
+  const transport = new LiveTransport(
+    reader,
+    new PublicationPermit(),
+    new LiveProviders([attentionLive]),
+    1000,
+    { debug, warn },
+    undefined,
+    undefined,
+    {
+      trace() {},
+      afterPrepare: () => {
+        if (!changeBeforeAdmission) return;
+        changeBeforeAdmission = false;
+        writer.transaction(({ db }) => {
+          db.run(
+            sql`UPDATE source_message_bodies SET markdown = 'Edited ' || markdown WHERE message_id = 'message-239'`,
+          );
+        });
+        expect(writer.changeLog.head()).toBe(originalHead);
+      },
+    },
+  );
+  const app = buildApp({
+    settings,
+    live: transport,
+    now: Date.now,
+    accessSecret: bearer,
+    database: {
+      async probe() {
+        return true;
+      },
+      async list() {
+        return { ok: true, value: [] };
+      },
+      async mutate() {
+        throw new Error('Read-only fixture');
+      },
+    },
+    lifecycle: { status: 'ready' },
+    version: 'test',
+    logger: { level: 'silent' },
+  });
+  try {
+    const request = () =>
+      app.inject({
+        url: '/v1/items/' + itemId + '/preview?view=local-all',
+        headers: {
+          host: '127.0.0.1:' + settings.port,
+          authorization: 'Bearer ' + bearer.toString('base64url'),
+        },
+      });
+    const single = await request();
+    expect(single.statusCode).toBe(200);
+    expect(single.json().messages).toHaveLength(1);
+    writer.transaction((tx) => {
+      for (let i = 1; i < 240; i++) addMessage(tx, i, repeatedBody);
+      addMessage(tx, 240, 'denied place', { place: 'CDENIED' });
+      addMessage(tx, 241, 'deleted', { deleted: true });
+      addMessage(tx, 242, 'source original missing', { missing: true });
+    });
+    const normal = await request();
+    expect(normal.statusCode).toBe(200);
+    expect(normal.json().messages).toHaveLength(240);
+    const [oneSample, fullSample] = debug.mock.calls.map(([sample]) => sample);
+    expect(fullSample).toMatchObject({
+      code: 'preview_admitted',
+      entries: 240,
+      placeholders: 0,
+      referenceSql: oneSample.referenceSql,
+      referenceBatches: oneSample.referenceBatches,
+    });
+    changeBeforeAdmission = true;
+    const response = await request();
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+    const { messages } = routes.getItemPreview.responses[200].schema.parse(
+      response.json(),
+    );
+    expect(messages).toHaveLength(240);
+    for (const [i, message] of messages.entries()) {
+      expect(message).toMatchObject({
+        id: 'message-' + i,
+        at: fixtureNow + i * 1000,
+        text: (i === 239 ? 'Edited ' : '') + 'Ask @Alex in #rollout :shipit:',
+        author: 'Alex',
+        resolvedMarkdown: expect.stringContaining(
+          'accomplice://places/place-reference',
+        ),
+      });
+    }
+    expect(debug).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'preview_admitted', restarts: 1 }),
+      expect.any(String),
+    );
+    expect(warn).not.toHaveBeenCalled();
+    if (process.env['ACCOMPLICE_MEASURE_PREVIEW'])
+      console.log({
+        oneSample,
+        fullSample,
+        retry: debug.mock.calls.at(-1)?.[0],
+      });
+  } finally {
+    transport.closeStreams();
+    await app.close();
+    reader.close();
+    writer.close();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('cutoff retains all slots, gives recent bodies priority, and preserves empty and missing pairs', () => {
+  const writer = new ApplicationDatabase(':memory:');
+  try {
+    writer.migrate();
+    referenceFixture(writer);
+    const long =
+      'Hello π '.repeat(100) +
+      '[private label](accomplice://accounts/' +
+      'x'.repeat(8200) +
+      ')';
+    writer.transaction((tx) => {
+      addMessage(tx, 0, null);
+      addMessage(tx, 1, '');
+      for (let i = 2; i < 70; i++) addMessage(tx, i, repeatedBody);
+      addMessage(tx, 70, long);
+    });
+    const render = (cutoff: number) =>
+      writer.read((db) => {
+        const body = new RestBody();
+        let steps = 0;
+        const plan = prepareConversationRead(
+          () => db,
+          body,
+          'local-all',
+          encodeMarker('fixture', 0),
+          false,
+          itemId,
+          () => steps >= cutoff,
+        );
+        while (!plan.steps.next().done) steps++;
+        const assembly = body.assemble();
+        for (;;) {
+          const block = assembly.next();
+          if (block.done)
+            return routes.getItemPreview.responses[200].schema.parse(
+              JSON.parse(block.value.toString()),
+            );
+        }
+      });
+    const complete = render(Infinity);
+    expect(complete.messages[70]!.text).toMatch(
+      /^Hello π .*Message shortened\.$/,
+    );
+    expect(complete.messages[70]!.resolvedMarkdown).not.toMatch(
+      /private label|accomplice:/,
+    );
+    const partial = render(340);
+    expect(partial.messages.map(({ id, at }) => ({ id, at }))).toEqual(
+      complete.messages.map(({ id, at }) => ({ id, at })),
+    );
+    expect(partial.messages[0]).toMatchObject({
+      text: 'Message unavailable.',
+      author: null,
+      resolvedMarkdown: null,
+    });
+    expect(partial.messages[1]).toMatchObject({
+      text: '',
+      resolvedMarkdown: '',
+    });
+    expect(partial.messages[2]).toMatchObject({
+      text: 'Message not shown in this preview.',
+      resolvedMarkdown: null,
+    });
+    expect(partial.messages[70]?.resolvedMarkdown).toContain(
+      'Message shortened.',
+    );
+    expect(partial.messages[69]?.text).toBe('Ask @Alex in #rollout :shipit:');
+  } finally {
+    writer.close();
   }
 });

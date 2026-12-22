@@ -232,13 +232,20 @@ export function useItemActions({
     ':' +
     (key ? (live?.withdrawnAt.get(key) ?? '') : '') +
     ':' +
+    (live?.previewContentAt ?? '') +
+    ':' +
     JSON.stringify(preset?.definition.pinnedPreviewProperties) +
     ':' +
     reload;
   const current =
-    preview?.stamp === stamp && selection && shown
+    preview?.stamp === stamp && selection && shown && live && !live.previewHeld
       ? preview.preview
       : undefined;
+  useLayoutEffect(() => {
+    setPreview((value) =>
+      value?.stamp === stamp && !live?.previewHeld ? value : undefined,
+    );
+  }, [stamp, live?.previewHeld]);
   const latest = useRef({
     binding,
     key,
@@ -319,7 +326,8 @@ export function useItemActions({
   }, [session, binding]);
 
   useEffect(() => {
-    if (!selection || !live || !session || !row || !shown) return;
+    if (!selection || !live || live.previewHeld || !session || !row || !shown)
+      return;
     const controller = new AbortController();
     const { id } = row.itemRef;
     void session.client
@@ -330,10 +338,11 @@ export function useItemActions({
       })
       .then((detail) => {
         const view = latest.current.live;
-        const invalidatedAt = key
-          ? (view?.projection.invalidations?.get(key) ??
-            view?.withdrawnAt.get(key))
-          : undefined;
+        const barrier = Math.max(
+          view?.previewContentAt ?? -1,
+          (key ? view?.projection.invalidations?.get(key) : undefined) ?? -1,
+          (key ? view?.withdrawnAt.get(key) : undefined) ?? -1,
+        );
         if (
           !controller.signal.aborted &&
           latest.current.stamp === stamp &&
@@ -341,7 +350,12 @@ export function useItemActions({
           detail.itemRef.id === id &&
           detail.itemRef.kind === row.itemRef.kind &&
           view?.marker &&
-          itemReadIsCurrent(detail.marker, view.marker, invalidatedAt)
+          !view.previewHeld &&
+          itemReadIsCurrent(
+            detail.marker,
+            view.marker,
+            barrier < 0 ? undefined : barrier,
+          )
         ) {
           setPreview({ stamp, preview: detail });
           setPreviewFailed(undefined);
@@ -362,6 +376,7 @@ export function useItemActions({
     selection,
     shown,
     live?.viewId,
+    live?.previewHeld,
     row?.itemRef.id,
     choiceRead,
   ]); // Inputs that identify the read, not unrelated list changes.

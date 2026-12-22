@@ -30,10 +30,21 @@ type OrdinaryEvent = Extract<
 >;
 export type CheckBudget = () => void;
 
+export interface PreviewReadSample {
+  membershipPages: number;
+  slotReads: number;
+  bodyReads: number;
+  referenceBatches: number;
+  referenceSql: number;
+  entries: number;
+  placeholders: number;
+}
+
 export interface RestViewRead {
   steps: Generator<void>;
   expired(): boolean;
   status?(): 200 | 404;
+  readonly preview?: PreviewReadSample;
 }
 
 export type PrepareViewRead = (
@@ -43,6 +54,7 @@ export type PrepareViewRead = (
   marker: string,
   catchingUp: boolean,
   previewId?: string,
+  optionalExpired?: () => boolean,
 ) => RestViewRead;
 
 export interface ViewProjection {

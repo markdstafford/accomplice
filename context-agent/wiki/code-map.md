@@ -12,8 +12,8 @@
   its accessible name can start with `Unread:` and change after it is opened.
   It centers the option before clicking to establish a nonzero list offset even if the row
   is already fully visible.
-- `packages/ui/src/components/live-view.tsx` owns `PreviewMessage`. The service currently
-  emits null authors in `apps/service/src/view-rest.ts`. The fixture also exercises named authors.
+- `packages/ui/src/components/live-view.tsx` owns the preview message display. The service
+  supplies viewer-scoped author labels in `apps/service/src/view-rest.ts`.
   `components/settings.tsx` exports `SettingsActions` for source and setup button groups.
 
 ## Parking and interactive reads
@@ -1107,7 +1107,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   `readViewLag` reports which views are behind and the recent change kinds, for the transport's
   refusal log only ([fields](browse-routing.md)).
 - `apps/service/src/live/transport.ts` keeps replay synchronous and runs built-in
-  REST reads in short fenced turns. It takes ownership of a waiting Fastify
+  REST reads in short fenced turns. Cold proof, preview projection and assembly
+  pack bounded steps to the 12 ms CPU soft target, without a step-count cap.
+  It takes ownership of a waiting Fastify
   stream before the handler returns and defers headers until the first batch.
   `view-rest.ts` pages authorized memberships,
   presence proofs and group placements. `live/rest-body.ts` stages valid JSON
@@ -1118,6 +1120,21 @@ job and foreground replay reconcile generated work from that suffix. The separat
   exact provenance, then build a new response through ordinary authorization.
   When shutdown cancels an active REST preparation, the refusal disables
   keep-alive so its connection cannot stall the HTTP drain.
+- `apps/service/src/reference-resolution.ts` resolves normalized preview bodies newest first
+  in rolling windows, using exact Participants accounts, Properties user labels,
+  Conversations places and Sources emoji. `view-cohort.ts` proves each slot and reads
+  a bounded UTF-8 prefix only for paired bodies. `packages/markdown/src/read-projection.ts`
+  rebuilds safe wording and display Markdown; neither becomes stored Markdown.
+  `view-rest.ts` emits all staged slots in the original order, including the missing-pair,
+  empty and deadline states. Title and pin safety is preview-wire only, not #153.
+- Migration 0042 extends the existing fence; Store's `preview-content-changes.ts`
+  uses TEMP triggers with transaction-local keys and compares former and current
+  rows for changed pairs against recorded item invalidations. Unplaced bodies
+  do not notify. Both trigger sets ignore continuous source gate renewals.
+  `live/replay.ts` can send the single ID-free invalidation
+  before reconciliation without acknowledging a checkpoint. Mac holds just the selected
+  preview until `caught-up`, then refetches behind the latest notice or withdrawal.
+  See [viewer-scoped reference resolution](../decisions/viewer-scoped-reference-resolution.md).
 - Store migration 0033 adds the private view-read revision, dependency triggers,
   and grouped occurrence ordinals. `store/src/view-read-fence.ts` reads the
   revision alongside the log head; `view-read-json.ts` decodes large persisted
@@ -1211,7 +1228,11 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - `apps/service/src/sources/browse-scale-{seed,process,probe}.test-support.mjs`
   builds offline templates and separate full replay oracles, then launches
   fresh authenticated HTTP probes. The two integration files keep the cold
-  join-heavy/recovery and large-closure cases separate. `tools/verify/parity.test.mjs`
+  join-heavy/recovery and large-closure cases separate. The large template
+  writes normalized pairs; both preview probes require the exact title, text
+  and display Markdown with zero placeholders. They share the bounded retry
+  for temporary refusals and separately allow one retry for partial content
+  after a witnessed optional-work cutoff. `tools/verify/parity.test.mjs`
   checks their shard ownership. `browse-preparation.test.ts` models the shipped
   supervisor exit/load policy; native `installed.rs` tests the refusal path
   without starting a launch agent.

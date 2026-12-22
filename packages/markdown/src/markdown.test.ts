@@ -1,3 +1,4 @@
+import { parseDisplayBody, projectDisplayBody } from './read-projection.js';
 import type { Nodes, PhrasingContent, Root } from 'mdast';
 import { gfmAutolinkLiteralFromMarkdown } from 'mdast-util-gfm-autolink-literal';
 import { remark } from 'remark';
@@ -837,4 +838,81 @@ test('falls back to shortcode text for unoffered emoji images', () => {
   const fallback = ':shipit: :emoji: :emoji: :blocked: :emoji:';
   expect(encodeGeneratedExcerpt(body, () => undefined)).toBe(fallback);
   expect(extractPlainText(body)).toBe(fallback);
+});
+
+test('display projection makes denied, unnamed, and unknown occurrences indistinguishable', () => {
+  const result = (body: string, clipped = false) => {
+    const steps = projectDisplayBody(parseDisplayBody(body, clipped), {
+      label: () => undefined,
+      picture: () => undefined,
+    });
+    for (;;) {
+      const step = steps.next();
+      if (step.done) return step.value;
+    }
+  };
+  expect(
+    result(
+      'Ask [old account](accomplice://accounts/private "old title") in [private place](accomplice://places/CSECRET)',
+    ),
+  ).toEqual(
+    result(
+      'Ask [unknown](accomplice://accounts/other) in [unknown](accomplice://places/other)',
+    ),
+  );
+  expect(
+    result(
+      'Ask [a](accomplice://accounts/private) in [b](accomplice://places/private)',
+    ).text,
+  ).toBe('Ask @someone in #channel');
+  const code = result(
+    '`accomplice://accounts/private` <accomplice://places/other> [name][bad]\n\n[bad]: accomplice://accounts/private "private"',
+  );
+  expect(code.text).toBe('reference #channel @someone');
+  expect(code.markdown).not.toMatch(/accomplice:|private|\[bad\]:/);
+  expect(
+    result(
+      '[File](http://example.invalid/one?q=two) ![art](https://example.invalid/F.png) ![:shipit:](accomplice://emoji/private)',
+    ).markdown,
+  ).toBe(
+    '[File](http://example.invalid/one?q=two) ![art](https://example.invalid/F.png) :shipit:',
+  );
+  for (const partial of [
+    'Safe π prose [old label',
+    'Safe π prose [old label](accomplice://accounts/',
+    'Safe π prose\n\n[bad]: <accomplice://accounts/',
+    'Safe π prose <https://example.invalid/mid',
+  ]) {
+    const output = result(partial, true);
+    expect(output.text).toBe('Safe π prose Message shortened.');
+    expect(output.markdown).toBe('Safe π prose\n\nMessage shortened.');
+  }
+});
+
+test('clipping keeps a complete earlier reference, not a tail made linkable by truncation', () => {
+  const prefix =
+    'Ask [Alex](accomplice://accounts/alex) then [private](accomplice://places/not-complete';
+  const steps = projectDisplayBody(parseDisplayBody(prefix, true), {
+    label: ({ kind }) => (kind === 'account' ? 'Alex' : 'Cannot be visible'),
+    picture: () => undefined,
+  });
+  let result = steps.next();
+  while (!result.done) result = steps.next();
+  expect(result.value).toEqual({
+    text: 'Ask @Alex then Message shortened.',
+    markdown:
+      'Ask [@Alex](accomplice://accounts/alex) then\n\nMessage shortened.',
+    shortened: true,
+  });
+});
+
+test('generated preview fields keep wording but never carry internal destinations', () => {
+  const tree = parseDisplayBody(
+    'Release [plan](accomplice://conversations/hidden "private title") and `accomplice://accounts/hidden`',
+  );
+  const steps = projectDisplayBody(tree);
+  let result = steps.next();
+  while (!result.done) result = steps.next();
+  expect(result.value.text).toBe('Release plan and reference');
+  expect(result.value.markdown).toBe('Release plan and `reference`');
 });

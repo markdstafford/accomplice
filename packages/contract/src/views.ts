@@ -127,6 +127,7 @@ export const previewBody = z.strictObject({
       text: z.string(),
       at: z.number(),
       author: z.string().nullable(),
+      resolvedMarkdown: z.string().nullable().optional(),
     }),
   ),
   asks: conversationAsks.nullable(),

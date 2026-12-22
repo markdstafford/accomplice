@@ -4248,3 +4248,80 @@ test('sources_sync_now_shows_coverage_separately', async () => {
   await click('Sync now');
   expect(settingsPage().textContent).toContain('Joined the current Slack sync');
 });
+
+test('a content notice purges only the selected preview, waits for caught-up and rejects a late reply', async () => {
+  const service = new Fixture();
+  const viewId = 'local-all';
+  const first = {
+    ...row('r-' + 'a'.repeat(43), 0, 'Release conversation'),
+    itemRef: { kind: 'conversation', id: 'r-' + 'a'.repeat(43) },
+  };
+  const checkpoint = (position: number) =>
+    marker.parse(
+      btoa(JSON.stringify([1, 'test-database', position])).replace(/=+$/, ''),
+    );
+  const pending = deferred<Response>();
+  const data = (at: number, text: string, resolvedMarkdown: string) =>
+    json({
+      marker: checkpoint(at),
+      itemRef: first.itemRef,
+      title: 'Current preview',
+      place: null,
+      pins: [],
+      messages: [{ id: 'one', text, at: 1, author: 'Alex', resolvedMarkdown }],
+      asks: null,
+      attention: null,
+      links: [],
+    });
+  const reads: (AbortSignal | null | undefined)[] = [];
+  const defaultFetch = service.fetch;
+  service.fetch = async (input, init) => {
+    const path = new URL(String(input)).pathname;
+    if (path === '/v1/views/' + viewId + '/snapshot')
+      return json({ ...snapshot([first]), viewId, marker: checkpoint(1) });
+    if (path === '/v1/items/' + first.itemRef.id + '/preview') {
+      reads.push(init?.signal);
+      if (reads.length === 1)
+        return data(
+          1,
+          'Ask @Alex in #rollout',
+          'Ask @Alex in [rollout](accomplice://places/private)',
+        );
+      if (reads.length === 2) return pending.promise;
+      return data(3, 'Ask @Renamed in #channel', 'Ask @Renamed in #channel');
+    }
+    return defaultFetch(input, init);
+  };
+  await mount(service, true, undefined, viewId);
+  await send(service, caught(1, checkpoint(1)));
+  expect(options()).toHaveLength(1);
+  await act(async () => (options()[0] as HTMLElement).click());
+  expect(preview()?.textContent).toContain('Ask @Alex in #rollout');
+  await send(
+    service,
+    { type: 'preview-invalidated', itemRef: first.itemRef, position: 2 },
+    caught(2, checkpoint(2)),
+  );
+  expect(reads).toHaveLength(2);
+  await send(service, { type: 'preview-content-invalidated', position: 3 });
+  expect(preview()?.textContent).not.toContain('#rollout');
+  expect(options()).toHaveLength(1);
+  expect(reads[1]?.aborted).toBe(true);
+  await act(async () =>
+    pending.resolve(
+      data(
+        2,
+        'Stale private channel',
+        '[private](accomplice://places/private)',
+      ),
+    ),
+  );
+  expect(preview()?.textContent).not.toContain('Stale private channel');
+  expect(reads).toHaveLength(2);
+  await send(service, caught(3, checkpoint(3)));
+  expect(preview()?.textContent).toContain('Ask @Renamed in #channel');
+  expect(reads).toHaveLength(3);
+  await send(service, { type: 'preview-content-invalidated', position: 3 });
+  expect(reads).toHaveLength(3);
+  expect(options()).toHaveLength(1);
+});

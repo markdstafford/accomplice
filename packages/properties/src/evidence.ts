@@ -235,7 +235,12 @@ export function materialGate(db: ReadDatabase, sourceId: string | null) {
     .get();
 }
 export const gateOpen = (
-  gate: ReturnType<typeof materialGate>,
+  gate:
+    | Pick<
+        NonNullable<ReturnType<typeof materialGate>>,
+        'held' | 'validFrom' | 'monotonicFrom' | 'validUntil'
+      >
+    | undefined,
   now = Date.now(),
   mono = Number(process.hrtime.bigint() / 1_000_000n),
 ) => {

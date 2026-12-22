@@ -192,6 +192,24 @@ export function attentionPermits(
   );
 }
 
+// Every judgment captures the whole conversation inside a writer transaction.
+// Text that offers no reference encodes the same way for every reader and
+// permission state, so repeated captures reuse it. Text with one is re-encoded.
+const encodedLimit = 4_000_000;
+const encodedText = new Map<string, string | null>();
+let encodedSize = 0;
+function rememberEncoded(markdown: string, text: string | null) {
+  const size = markdown.length + (text?.length ?? 0);
+  if (size > encodedLimit / 10) return;
+  encodedText.set(markdown, text);
+  encodedSize += size;
+  for (const [key, value] of encodedText) {
+    if (encodedSize <= encodedLimit) break;
+    encodedText.delete(key);
+    encodedSize -= key.length + (value?.length ?? 0);
+  }
+}
+
 /** Presence is independent of selection and of whether encoding produces text. */
 export function captureModelMessages(
   db: ReadDatabase,
@@ -225,9 +243,13 @@ export function captureModelMessages(
     markdown: string,
     allowed: (address: string, edges: readonly MaterialEvidence[]) => boolean,
   ) => {
+    const known = encodedText.get(markdown);
+    if (known !== undefined) return known;
+    let offered = false;
     const start = allocation.aliases.size;
     const permitsUsed = new Map<string, readonly MaterialEvidence[]>();
     const text = encodeGeneratedExcerpt(markdown, (target) => {
+      offered = true;
       const address = referenceAddress(target);
       if (!address) return;
       const edges = permit(target);
@@ -236,7 +258,9 @@ export function captureModelMessages(
       if (alias) permitsUsed.set(address, edges);
       return alias;
     });
-    if (!extractPlainText(text)) {
+    const usable = extractPlainText(text) ? text : null;
+    if (!offered) rememberEncoded(markdown, usable);
+    if (usable === null) {
       allocation.truncate(start);
       return null;
     }

@@ -1,10 +1,13 @@
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import { and, eq } from 'drizzle-orm';
 import { currentConversationBinding } from '@accomplice/conversations';
-import type { Properties } from '@accomplice/properties';
+import * as markdown from '@accomplice/markdown';
+import type { MaterialEvidence, Properties } from '@accomplice/properties';
 import { modelFixture } from '../model.test-support.js';
 import { admitMessages, captureModelMessages } from './inputs.js';
 import { attentionAsks, attentionAskSupport } from './schema.js';
+
+vi.mock('@accomplice/markdown', { spy: true });
 
 const target = {
   kind: 'account',
@@ -150,6 +153,60 @@ test('an absent body outside the selected excerpts still closes the shared gate'
         missingNormalized: 0,
         omitted: 1,
       });
+  } finally {
+    await f.stop();
+  }
+});
+
+test('repeated captures reuse plain text but recheck every reference', async () => {
+  const f = modelFixture();
+  try {
+    const plain = f.post(1);
+    const linked = f.post(2);
+    const link = '[Name](accomplice://accounts/' + target.id + ')';
+    f.body(plain, 'Reused plain text');
+    f.body(linked, 'Rechecked ' + link, true, [{ kind: 'account', target }]);
+    const address = f.address(plain);
+    const port = {
+      author: () => undefined,
+      profile: () => ({
+        accounts: [],
+        self: null,
+        manager: null,
+        material: [],
+      }),
+    };
+    const encoded = vi.mocked(markdown.encodeGeneratedExcerpt);
+    const capture = (proof?: readonly MaterialEvidence[]) => {
+      encoded.mockClear();
+      const { messages } = f.db.read((db) =>
+        captureModelMessages(
+          db,
+          admitMessages(db, port, currentConversationBinding(db)!, address),
+          () => proof,
+          { tombstones: false },
+        ),
+      );
+      return {
+        texts: messages.map(({ text }) => text?.trim()),
+        encoded: encoded.mock.calls.map(([source]) => source),
+      };
+    };
+    const proof = [
+      { materialRef: grant, observedVersion: 1, accessEpoch: 1 },
+    ] as MaterialEvidence[];
+    const first = capture(proof);
+    expect(first.encoded).toHaveLength(2);
+    expect(first.texts).toEqual([
+      'Reused plain text',
+      'Rechecked [account](ac-ref:r1)',
+    ]);
+    const again = capture(proof);
+    expect(again.encoded).toEqual(['Rechecked ' + link]);
+    expect(again.texts).toEqual(first.texts);
+    const denied = capture();
+    expect(denied.texts[0]).toBe('Reused plain text');
+    expect(denied.texts[1]).not.toContain('ac-ref:');
   } finally {
     await f.stop();
   }

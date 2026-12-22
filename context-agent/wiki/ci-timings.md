@@ -121,3 +121,24 @@ The hosted planning weight is 289.6 s for the test; the slow-run record is about
 the test and 570 s with solo shard overhead. The local result is not a hosted comparison:
 GitHub timing records for the change were unavailable from the implementation sandbox.
 The placement and 600 s budget are unchanged.
+
+## Duration refresh, 2026-12-22
+
+Shard 3 took 514 and 613 s of job wall time on #152's last two runs. Its files had grown
+since the first record (planned from 2026-12-19 runs): `source-reconciliation` 205 to 243 s,
+`source-generated` and `source-history` by about 13 s each. The record is now the median of
+the five newest green runs that covered all 43 files (50739274976, 50871251581, 50882052612,
+50964672735, 50966715880). Planned test seconds per shard, without the 60–100 s of job overhead:
+
+| Plan | 1/6 | 2/6 | 3/6 | 4/6 | 5/6 | 6/6 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Old plan, old record | 290 | 313 | 313 | 314 | 313 | 313 |
+| Old plan, new record | 390 | 325 | 379 | 335 | 330 | 321 |
+| New plan, new record | 390 | 338 | 338 | 338 | 338 | 338 |
+
+Replaying each of those runs' file times against both plans, the slowest shard after shard 1
+falls from 514 to 457 s in the worst run (50966715880). There `source-reconciliation` alone took
+356 s, against a 243 s median, so it swings with the runner as `-deep` does. A plan cannot remove
+that. It now leads shard 2, so watch shard 2 rather than shard 3.
+
+Skip PR runs that covered fewer files when refreshing: they select only affected projects.

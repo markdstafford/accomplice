@@ -61,8 +61,8 @@ Linux fixtures cover selection, staging and policy but not real signing or mount
   synthetic input) or bind IPv4 loopback (`EPERM`). Do not retry packaging here
   or use checks on the staged app as evidence of a mounted signed image.
 - Run the workflow's packaging group on the native arm64 runner with working Metal,
-  disk-image mounts and IPv4 loopback. The workflow pins `macos-15` unless
-  `MACOS_RUNNER` overrides it. For the implementation PR, the selected
+  disk-image mounts and IPv4 loopback. The workflow uses `macos-15` unless
+  `MACOS_RUNNER` overrides it; it is set to the owner's Mac (see [commands](commands.md)). For the implementation PR, the selected
   **macOS native checks** job must pass before merge; its disposable signing,
   mounted-image signature verification, and authenticated service smoke are the
   packaging evidence. No successful CI smoke has been recorded here. A pass on 15

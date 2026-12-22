@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -13,11 +14,13 @@ import {
   type ViewRow,
   type ViewPreset,
 } from '@accomplice/contract';
+import { safeReferenceWording } from '@accomplice/markdown';
 import { ApiError, itemReadIsCurrent } from '@accomplice/sdk';
 import {
   ActionFailure,
   Badge,
   IconButton,
+  PlainMessageBody,
   PreviewHeader,
   PreviewMessage,
   PreviewProperties,
@@ -29,7 +32,12 @@ import {
   type MenuItem,
 } from '@accomplice/ui';
 import { controlHint, hintFor } from '../keyboard/hints.js';
-import type { Session, ViewPresentation } from './use-live-view.js';
+import type {
+  ReadPreviewAccess,
+  Session,
+  ViewPresentation,
+} from './use-live-view.js';
+import { messageUnavailable, ReadOnlyMarkdown } from './read-only-markdown.js';
 import { occurrenceKey, type Occurrence } from './occurrences.js';
 import { itemKey } from './reducer.js';
 import {
@@ -170,6 +178,8 @@ export function useItemActions({
   lingering = false,
   shortcuts,
   openSource,
+  openMarkdownLink,
+  readPreviewAccess,
   onResult,
   visibleSlots,
   interaction,
@@ -186,6 +196,8 @@ export function useItemActions({
   lingering?: boolean;
   shortcuts: ShortcutOverrides | undefined;
   openSource: ((url: string) => Promise<void>) | undefined;
+  openMarkdownLink: ((url: string) => Promise<void>) | undefined;
+  readPreviewAccess: ReadPreviewAccess | undefined;
   onResult: (result: SurfaceResult) => void;
   interaction: { current: number };
   previousOrder: { current: readonly Occurrence[] };
@@ -194,6 +206,7 @@ export function useItemActions({
   visibleSlots: () => readonly Slot[];
 }) {
   const [preview, setPreview] = useState<PreviewValue>();
+  const [linkFailure, setLinkFailure] = useState<string>();
   const [previewFailed, setPreviewFailed] = useState<string>();
   const [reload, setReload] = useState(0);
   const [choiceRead, setChoiceRead] = useState(0);
@@ -246,6 +259,10 @@ export function useItemActions({
       value?.stamp === stamp && !live?.previewHeld ? value : undefined,
     );
   }, [stamp, live?.previewHeld]);
+  const documentScope = current
+    ? JSON.stringify([stamp, current.marker])
+    : undefined;
+  useLayoutEffect(() => setLinkFailure(undefined), [documentScope]);
   const latest = useRef({
     binding,
     key,
@@ -254,6 +271,8 @@ export function useItemActions({
     shown,
     current,
     onResult,
+    readPreviewAccess,
+    openMarkdownLink,
   });
   useLayoutEffect(() => {
     setMarkers([]);
@@ -270,7 +289,17 @@ export function useItemActions({
     };
   }, [binding]);
   useLayoutEffect(() => {
-    latest.current = { binding, key, stamp, live, shown, current, onResult };
+    latest.current = {
+      binding,
+      key,
+      stamp,
+      live,
+      shown,
+      current,
+      onResult,
+      readPreviewAccess,
+      openMarkdownLink,
+    };
   });
 
   const withdrawals = live?.withdrawnAt;
@@ -782,6 +811,62 @@ export function useItemActions({
               : choose(row, id, 'preview'),
         }))
       : [];
+  function linkIsCurrent() {
+    const displayed = latest.current;
+    if (
+      !current ||
+      !live ||
+      !session ||
+      !key ||
+      !binding ||
+      displayed.binding !== binding ||
+      displayed.key !== key ||
+      displayed.stamp !== stamp ||
+      !displayed.shown ||
+      displayed.current?.marker !== current.marker
+    )
+      return false;
+    const now = displayed.readPreviewAccess?.(key);
+    if (
+      !now ||
+      now.session !== session.id ||
+      now.viewId !== live.viewId ||
+      now.generation !== live.generation ||
+      now.contentAt !== live.previewContentAt ||
+      now.invalidatedAt !== live.projection.invalidations?.get(key) ||
+      now.withdrawnAt !== live.withdrawnAt.get(key)
+    )
+      return false;
+    const barrier = Math.max(
+      now.contentAt ?? -1,
+      now.invalidatedAt ?? -1,
+      now.withdrawnAt ?? -1,
+    );
+    return itemReadIsCurrent(
+      current.marker,
+      now.marker,
+      barrier < 0 ? undefined : barrier,
+    );
+  }
+
+  const activateLink =
+    openMarkdownLink && readPreviewAccess
+      ? (url: string) => {
+          const opener = latest.current.openMarkdownLink;
+          if (!opener || !linkIsCurrent()) return;
+          const failed = () => {
+            if (linkIsCurrent()) setLinkFailure(documentScope);
+          };
+          // A notice already applied to the engine wins over the old React tree.
+          // Nothing asynchronous may run between the guard and this dispatch.
+          try {
+            void opener(url).catch(failed);
+          } catch {
+            failed();
+          }
+        }
+      : undefined;
+
   const previewNode =
     current && row ? (
       <>
@@ -867,15 +952,36 @@ export function useItemActions({
                 ),
             )
             .map((ask) => <p key={ask.id}>{ask.text}</p>)}
-        {current.messages.map((message) => (
-          <PreviewMessage
-            key={message.id}
-            author={message.author}
-            at={message.at}
-          >
-            {message.text}
-          </PreviewMessage>
-        ))}
+        {linkFailure !== undefined && linkFailure === documentScope && (
+          <ActionFailure action="open link" />
+        )}
+        <Fragment key={documentScope}>
+          {current.messages.map((message) => (
+            <PreviewMessage
+              key={message.id}
+              author={message.author}
+              at={message.at}
+            >
+              {typeof message.resolvedMarkdown === 'string' ? (
+                <ReadOnlyMarkdown
+                  source={{
+                    kind: 'reader-projection',
+                    markdown: message.resolvedMarkdown,
+                  }}
+                  openExternal={activateLink}
+                />
+              ) : (
+                <PlainMessageBody>
+                  {message.resolvedMarkdown === undefined
+                    ? safeReferenceWording(message.text)
+                    : message.text === 'Message not shown in this preview.'
+                      ? message.text
+                      : messageUnavailable}
+                </PlainMessageBody>
+              )}
+            </PreviewMessage>
+          ))}
+        </Fragment>
       </>
     ) : previewFailed === stamp && selection ? (
       <ActionFailure

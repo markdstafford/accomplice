@@ -35,7 +35,11 @@ import {
   withdrawFromQueue,
   type TriageQueue,
 } from './triage-session.js';
-import type { Session, ViewPresentation } from './use-live-view.js';
+import type {
+  ReadPreviewAccess,
+  Session,
+  ViewPresentation,
+} from './use-live-view.js';
 
 const fixed = (
   id: 'dismiss' | 'activate' | 'nextItem' | 'previousItem',
@@ -61,6 +65,8 @@ export function TriageMode({
   commands,
   exit,
   openSource,
+  openMarkdownLink,
+  readPreviewAccess,
   attention,
   onCompletion,
 }: {
@@ -73,6 +79,8 @@ export function TriageMode({
   commands: RefObject<Commands>;
   exit: () => void;
   openSource: ((url: string) => Promise<void>) | undefined;
+  openMarkdownLink?: ((url: string) => Promise<void>) | undefined;
+  readPreviewAccess?: ReadPreviewAccess | undefined;
   attention: AttentionActions | undefined;
   onCompletion: (complete: boolean) => void;
 }) {
@@ -177,6 +185,8 @@ export function TriageMode({
     shown: ready,
     shortcuts,
     openSource,
+    openMarkdownLink,
+    readPreviewAccess,
     interaction,
     previousOrder: { current: [] },
     visibleSlots: empty,

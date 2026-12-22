@@ -66,3 +66,23 @@ placeholders as final output.
   sandbox. The direct TCP Browse probe also failed to bind IPv4 loopback.
   `packaging` is CI-only on this host. No hosted timings or group passes
   are claimed.
+
+## Read-only Markdown client (issue #154)
+
+The 240-message synthetic Mac unit case observed **240 / 0 / 1** parses for mount,
+an unrelated update, and one same-scope edit. One local macOS/jsdom run measured
+55.4 / 7.6 / 7.1 ms for each render through commit; React Profiler reported 53.2 /
+4.5 / 4.1 ms of render work. These are observations, not CI limits or browser
+layout measurements.
+
+Mac and Markdown unit tests passed, as did the production Mac web build and
+the 22 native app tests, including the real generated main-window IPC grant
+and denial from a second mock window. The lockfile has one resolution apiece
+for `remark-gfm@4.0.1` and `mdast-util-gfm-autolink-literal@2.1.0`.
+
+The sandbox blocked the frozen pnpm install at the store operation lock, so
+`pnpm verify` could not run its static, browser, service integration, or native
+groups. Packaging requires CI. The focused Chromium fixture built, but
+Chromium could not register its Mach rendezvous server; the UI lab browser
+fixture and two existing native transport cases could not bind loopback.
+Those checks are not reported as passes.

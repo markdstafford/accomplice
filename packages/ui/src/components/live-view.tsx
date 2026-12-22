@@ -141,13 +141,13 @@ export function PreviewMessage({
   const date = new Date(at);
   return (
     <div className="ac-ui-preview-message">
-      <div>
+      <div className="ac-ui-preview-message-byline">
         {author && <strong>{author}</strong>}
         {Number.isFinite(date.getTime()) && (
           <time dateTime={date.toISOString()}>{messageTime.format(date)}</time>
         )}
       </div>
-      <p>{children}</p>
+      <div className="ac-ui-preview-message-body">{children}</div>
     </div>
   );
 }

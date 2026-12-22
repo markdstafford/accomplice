@@ -40,7 +40,10 @@ import { ScratchList } from '../live/scratch-list.js';
 import { TriageMode, type TriageEntry } from '../live/triage-mode.js';
 import { captureQueue } from '../live/triage-session.js';
 import type { AttentionActions } from '../live/attention-actions.js';
-import type { ViewPresentation } from '../live/use-live-view.js';
+import type {
+  ReadPreviewAccess,
+  ViewPresentation,
+} from '../live/use-live-view.js';
 import {
   defaultPreviewWidth,
   shortcutAction,
@@ -65,6 +68,8 @@ export function MacShell({
   selectView,
   viewIdentity,
   openSource,
+  openMarkdownLink,
+  readPreviewAccess,
   motion,
   motionPreferenceKey,
   reduced,
@@ -94,6 +99,8 @@ export function MacShell({
   selectView?: (id: string) => void;
   viewIdentity?: string;
   openSource?: ((url: string) => Promise<void>) | undefined;
+  openMarkdownLink?: ((url: string) => Promise<void>) | undefined;
+  readPreviewAccess?: ReadPreviewAccess | undefined;
   motion: RowMotionPlayback;
   motionPreferenceKey: string;
   reduced: boolean;
@@ -724,6 +731,8 @@ export function MacShell({
               commands={triageCommands}
               exit={exitTriage}
               openSource={openSource}
+              openMarkdownLink={openMarkdownLink}
+              readPreviewAccess={readPreviewAccess}
               attention={attention}
               onCompletion={setTriageDone}
             />
@@ -764,6 +773,8 @@ export function MacShell({
             session={connection.session}
             previewShown={previewShown}
             openSource={openSource}
+            openMarkdownLink={openMarkdownLink}
+            readPreviewAccess={readPreviewAccess}
             actionCommands={itemCommands}
             attention={attention}
             view={view}

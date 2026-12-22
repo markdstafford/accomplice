@@ -1,6 +1,8 @@
 export { quoteMarkdownBodies } from './assembly.js';
 export {
   classifyDestination,
+  internalLinkFallback,
+  internalImageFallback,
   type DestinationClassification,
 } from './destinations.js';
 export { contentRemarkPlugins, parseMarkdown } from './dialect.js';
@@ -16,6 +18,7 @@ export {
   createTrustedReference,
   referenceNode,
   referenceAddress,
+  isInternalDestination,
   type DestinationContext,
   type MarkdownFailure,
   type MarkdownFailureKind,

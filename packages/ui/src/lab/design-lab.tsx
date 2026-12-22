@@ -14,7 +14,22 @@ import { pairings } from '../tokens/pairings.ts';
 import { accentNames, schemes, shippedTheme } from '../tokens/shipped.ts';
 import type { Accent, Scheme } from '../tokens/shipped.ts';
 import { themeVariables } from '../tokens/variables.ts';
-import { Button, MotionControls, OverlayScope } from '../index.ts';
+import {
+  Button,
+  MarkdownBlock,
+  MarkdownBody,
+  MarkdownEmoji,
+  MarkdownHeading,
+  MarkdownLink,
+  MarkdownMention,
+  MarkdownTaskItem,
+  MarkdownTaskState,
+  MarkdownTaskWording,
+  MotionControls,
+  OverlayScope,
+  PreviewMessage,
+  PreviewPane,
+} from '../index.ts';
 import type {
   RowMotionPlayback,
   RowMotionSpeed,
@@ -188,6 +203,7 @@ function Preview({
             showLiveToast={() => showToast('live-view')}
             scheme={scheme}
           />
+          <MarkdownSpecimen scheme={scheme} />
           <GroupedViewsSpecimen scheme={scheme} />
           <SettingsSpecimen scheme={scheme} accent={accent} density={density} />
           <FirstRunSpecimen
@@ -551,5 +567,77 @@ export function DesignLab({
         />
       ))}
     </main>
+  );
+}
+
+function MarkdownSpecimen({ scheme }: { scheme: Scheme }) {
+  return (
+    <PreviewPane aria-label={`Read-only Markdown specimen (${scheme})`}>
+      <h3>Release rehearsal</h3>
+      <PreviewMessage author="Mira" at={Date.UTC(2026, 11, 22, 15)}>
+        <MarkdownBody>
+          <MarkdownHeading level={2}>Before the rehearsal</MarkdownHeading>
+          <p>
+            Thanks, <MarkdownMention>@Avery</MarkdownMention>.{' '}
+            <MarkdownEmoji>🎉</MarkdownEmoji>{' '}
+            <MarkdownEmoji shortcode>:party_parrot:</MarkdownEmoji>
+          </p>
+          <blockquote>
+            Keep the <code>dry-run</code> flag enabled.
+            <br />
+            Post the result here.
+          </blockquote>
+          <ul role="list">
+            <MarkdownTaskItem>
+              <MarkdownTaskState checked label="Stage the test data" />
+              <MarkdownTaskWording>Stage the test data</MarkdownTaskWording>
+              <ul role="list">
+                <MarkdownTaskItem>
+                  <MarkdownTaskState checked={false} label="Check the retry" />
+                  Check the retry
+                </MarkdownTaskItem>
+              </ul>
+            </MarkdownTaskItem>
+          </ul>
+          <MarkdownBlock kind="code">
+            <pre>
+              <code>{'rehearse --dry-run\n  verify fixtures'}</code>
+            </pre>
+          </MarkdownBlock>
+        </MarkdownBody>
+      </PreviewMessage>
+      <PreviewMessage author="Avery" at={Date.UTC(2026, 11, 22, 16)}>
+        <MarkdownBody>
+          <p>
+            <MarkdownLink
+              destination="https://example.test/rehearsal"
+              label="Dry-run notes"
+              onOpen={() => {}}
+            >
+              <code>Dry-run</code> notes
+            </MarkdownLink>{' '}
+            and a <del>draft</del> sketch:
+          </p>
+          <p>Diagram of the rehearsal steps</p>
+          <MarkdownBlock kind="table">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Run</th>
+                  <th scope="col">Result</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>Dry run</td>
+                  <td>Ready</td>
+                </tr>
+              </tbody>
+            </table>
+          </MarkdownBlock>
+          <p>Message shortened.</p>
+        </MarkdownBody>
+      </PreviewMessage>
+    </PreviewPane>
   );
 }

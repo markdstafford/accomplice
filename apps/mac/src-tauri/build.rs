@@ -9,6 +9,7 @@ fn main() {
         "copy_start_command",
         "open_slack_setup",
         "open_source",
+        "open_markdown_link",
         "update_shortcut_hints",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(permissions))

@@ -9,15 +9,12 @@ use tauri::{
 };
 
 use super::*;
-use crate::connection::{self, NativeError};
+use crate::connection::NativeError;
 
 fn app() -> App<MockRuntime> {
     mock_builder()
         .plugin(tauri_plugin_http::init())
-        .invoke_handler(tauri::generate_handler![
-            connection::connection_info,
-            connection::start_service
-        ])
+        .invoke_handler(app_commands![])
         .build(crate::app_context())
         .unwrap()
 }
@@ -74,6 +71,28 @@ fn invoke_from(
 
 fn fetch(window: &WebviewWindow<MockRuntime>, url: &str) -> Result<InvokeResponseBody, Value> {
     invoke(window, "plugin:http|fetch", Some(url), json!([]))
+}
+
+#[test]
+fn markdown_opener_ipc_permission_is_main_only() {
+    let app = app();
+    open_main(
+        &app,
+        Connection::new(Ok("http://127.0.0.1:43129".into()), 0),
+        |capability| app.add_capability(capability),
+    )
+    .unwrap();
+    let main = app.get_webview_window("main").unwrap();
+    let other = WebviewWindowBuilder::new(&app, "secondary", Default::default())
+        .build()
+        .unwrap();
+    let body = json!({"url": "file:///tmp/synthetic"});
+    assert_eq!(
+        invoke(&main, "open_markdown_link", None, body.clone()).unwrap_err(),
+        json!("invalid-markdown-url")
+    );
+    let denied = invoke(&other, "open_markdown_link", None, body).unwrap_err();
+    assert!(denied.as_str().unwrap().contains("not allowed"), "{denied}");
 }
 
 #[test]

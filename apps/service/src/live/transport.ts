@@ -69,7 +69,6 @@ function sendHeaders(
 }
 
 const turnTargetMs = 12;
-const previewStepsPerTurn = 64;
 const previewOptionalMs = 1200;
 const maxPreparing = 16;
 const handoffWaitMs = 750;
@@ -134,14 +133,10 @@ const sameFence = (left: Fence, right: Fence) =>
   left.covered === right.covered &&
   left.importing === right.importing;
 
-export function advance<T>(
-  steps: Generator<void, T>,
-  elapsed: () => number,
-  limit = Infinity,
-) {
+export function advance<T>(steps: Generator<void, T>, elapsed: () => number) {
   let workMs = elapsed();
   if (workMs >= maxWorkMs) throw new WorkBudgetExceeded();
-  for (let count = 0; count < limit && workMs < turnTargetMs; count++) {
+  while (workMs < turnTargetMs) {
     const step = steps.next();
     workMs = elapsed();
     if (workMs >= maxWorkMs) throw new WorkBudgetExceeded();
@@ -319,7 +314,6 @@ export class LiveTransport {
         throw new PublicationUnavailable();
     };
     const started = this.elapsedNow();
-    const stepLimit = previewId === undefined ? Infinity : previewStepsPerTurn;
     const optionalExpired = () =>
       this.elapsedNow() >= started + previewOptionalMs;
     const route =
@@ -539,7 +533,7 @@ export class LiveTransport {
                 }
                 scope = db;
                 try {
-                  return advance(plan!.steps, elapsed, stepLimit).done;
+                  return advance(plan!.steps, elapsed).done;
                 } finally {
                   scope = undefined;
                 }
@@ -560,7 +554,7 @@ export class LiveTransport {
             checkOpen();
             checkRequestDeadline();
             const { elapsed, finish } = measure();
-            const step = advance(assembly, elapsed, stepLimit);
+            const step = advance(assembly, elapsed);
             if (finish() >= maxWorkMs) throw new WorkBudgetExceeded();
             if (step.done) {
               data = step.value;

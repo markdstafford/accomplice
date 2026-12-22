@@ -201,9 +201,9 @@ test('preview fence covers paired Markdown, emoji scope and exact-account permit
       'DELETE FROM source_emoji',
       "INSERT INTO participant_binding_access VALUES ('source', 1)",
       "UPDATE participant_binding_access SET visible = 0 WHERE source_id = 'source'",
-      "INSERT INTO material_source_gate (source_id, held, generation) VALUES ('source', 0, 1)",
+      "INSERT INTO material_source_gate (source_id, held, generation) VALUES ('source', 1, 1)",
       "UPDATE source_places SET reference_only = 1 WHERE id = 'place-id'",
-      "UPDATE material_source_gate SET held = 1 WHERE source_id = 'source'",
+      "UPDATE material_source_gate SET held = 0 WHERE source_id = 'source'",
     ]) {
       const before = writer.read(readViewReadFence);
       execute(command);

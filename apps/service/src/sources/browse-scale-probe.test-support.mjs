@@ -125,8 +125,8 @@ async function loopbackPort() {
   });
 }
 
-// The app retries a temporary 503. A slow runner can push one reader turn past
-// the service's CPU limit, so do the same, boundedly, and record each retry.
+// The view reads retry temporary refusals, as the app does. The cold preview
+// oracle below only retries partial content after a witnessed cutoff.
 const temporary = /_work_budget_exceeded$|^view_request_timeout$/;
 const maxReadRetries = 4;
 // A local-all snapshot that misses the 2 s request deadline answers 409
@@ -191,6 +191,7 @@ async function run(path, expected, kind) {
     );
     const refs = kind === 'before' ? expected.before : expected.refs;
     const readHttp = async (route, admitted = true, attempt = 0) => {
+      const isPreview = route.includes('/preview');
       const start = performance.now();
       const startLog = diagnostics.length;
       let response, raw;
@@ -226,6 +227,7 @@ async function run(path, expected, kind) {
         }),
       );
       if (
+        !isPreview &&
         attempt < maxReadRetries &&
         ((response.status === 503 &&
           stats.some(({ code }) => temporary.test(code))) ||
@@ -238,7 +240,7 @@ async function run(path, expected, kind) {
       assert.equal(response.status, 200, route + ': ' + raw.slice(0, 240));
       if (admitted) {
         assert.equal(response.headers.get('cache-control'), 'no-store');
-        const name = route.includes('/preview')
+        const name = isPreview
           ? 'preview'
           : route.endsWith('/snapshot')
             ? 'snapshot'
@@ -321,39 +323,30 @@ async function run(path, expected, kind) {
     else if (kind === 'small') await getSnapshot(small);
     else if (kind === 'preview-a' || kind === 'preview-b') {
       const { ref, members } = expected.original[kind === 'preview-a' ? 0 : 1];
-      const data = routes.getItemPreview.responses[200].schema.parse(
-        await readHttp('/v1/items/' + ref + '/preview?view=' + all),
-      );
-      assert.equal(data.itemRef.id, ref);
-      // Cold history proof can use the optional-work window before any
-      // body is read. Only a witnessed cutoff permits the exact placeholder
-      // in the oldest unfinished slots; a missing pair is never accepted.
+      const route = '/v1/items/' + ref + '/preview?view=' + all;
+      const placeholders = () =>
+        diagnostics.findLast(
+          ({ code }) =>
+            code === 'preview_admitted' ||
+            code === 'preview_submission_overrun',
+        ).placeholders;
+      let result = await readHttp(route);
       const budget = previewBudgets.at(-1);
       assert.equal(typeof budget?.expired, 'boolean');
-      const { placeholders } = diagnostics.findLast(
-        ({ code }) =>
-          code === 'preview_admitted' || code === 'preview_submission_overrun',
-      );
-      assert.ok(Number.isInteger(placeholders));
-      assert.ok(placeholders >= 0 && placeholders <= members.length);
-      if (budget.expiredAtTitle) assert.equal(placeholders, members.length);
-      if (!budget.expired) assert.equal(placeholders, 0);
+      // The first request is cold. If the proof really used up optional work,
+      // allow one warm retry, but never accept reduced content as the oracle.
+      if (budget.expired && (budget.expiredAtTitle || placeholders() > 0)) {
+        retries++;
+        result = await readHttp(route, true, 1);
+      }
+      const data = routes.getItemPreview.responses[200].schema.parse(result);
+      assert.equal(data.itemRef.id, ref);
+      assert.equal(placeholders(), 0);
       assert.deepEqual(
         data.messages,
-        members.map((entry, index) =>
-          index < placeholders
-            ? {
-                ...entry,
-                text: 'Message not shown in this preview.',
-                resolvedMarkdown: null,
-              }
-            : { ...entry, resolvedMarkdown: entry.text },
-        ),
+        members.map((entry) => ({ ...entry, resolvedMarkdown: entry.text })),
       );
-      assert.equal(
-        data.title,
-        budget.expiredAtTitle ? 'Conversation' : members[0].text,
-      );
+      assert.equal(data.title, members[0].text);
       const place = kind === 'preview-a' ? 'CA' : 'CB';
       assert.equal(data.place, 'Synthetic ' + place);
       assert.deepEqual(data.pins, [{ property: 'state', state: 'pending' }]);

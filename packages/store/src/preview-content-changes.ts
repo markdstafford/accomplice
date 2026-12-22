@@ -18,10 +18,6 @@ const definitions = [
   ['participant_binding_access', 'source_id visible'],
   ['source_emoji', 'id shortcode source_id workspace_id place_identifier'],
   [
-    'material_source_gate',
-    'source_id held valid_from_ms monotonic_from_ms valid_until_ms',
-  ],
-  [
     'property_values_personal',
     'item_kind item_id property_name state value_json value_version user_set_at',
     (row: string) =>
@@ -53,6 +49,42 @@ const definitions = [
   ],
   ['source_message_bodies', 'message_id markdown'],
 ] as const;
+
+// Keep in sync with 0042_preview_reference_fence.sql. Missing windows are
+// unbounded (Properties' gateOpen). A renewal is quiet only if it extends a
+// continuous window, checking both clocks at the incoming validation point.
+const hasWindow = (row: 'OLD' | 'NEW') =>
+  `(${row}.valid_from_ms IS NOT NULL AND ${row}.monotonic_from_ms IS NOT NULL
+    AND ${row}.valid_until_ms IS NOT NULL)`;
+const gateHasEffect = (row: 'OLD' | 'NEW') =>
+  `(${row}.held <> 0 OR ${hasWindow(row)})`;
+const wallNow = "round(unixepoch('subsec') * 1000)";
+const gateChanges = {
+  INSERT: gateHasEffect('NEW'),
+  DELETE: gateHasEffect('OLD'),
+  UPDATE: `
+    OLD.held IS NOT NEW.held
+    OR (OLD.source_id IS NOT NEW.source_id AND (${gateHasEffect('OLD')} OR ${gateHasEffect('NEW')}))
+    OR (NEW.held = 0 AND (
+      ${hasWindow('OLD')} IS NOT ${hasWindow('NEW')}
+      OR (${hasWindow('OLD')} AND ${hasWindow('NEW')}
+        AND (OLD.valid_from_ms IS NOT NEW.valid_from_ms
+          OR OLD.monotonic_from_ms IS NOT NEW.monotonic_from_ms
+          OR OLD.valid_until_ms IS NOT NEW.valid_until_ms)
+        AND (NEW.valid_from_ms NOT BETWEEN OLD.valid_from_ms AND OLD.valid_until_ms
+          OR NEW.monotonic_from_ms - OLD.monotonic_from_ms
+            NOT BETWEEN 0 AND OLD.valid_until_ms - OLD.valid_from_ms
+          OR abs((NEW.valid_from_ms - OLD.valid_from_ms)
+            - (NEW.monotonic_from_ms - OLD.monotonic_from_ms)) > 1000
+          OR NEW.valid_until_ms < OLD.valid_until_ms
+          OR NEW.monotonic_from_ms + (NEW.valid_until_ms - NEW.valid_from_ms)
+            < OLD.monotonic_from_ms + (OLD.valid_until_ms - OLD.valid_from_ms)
+          OR (${wallNow} BETWEEN NEW.valid_from_ms AND NEW.valid_until_ms
+            AND ${wallNow} > OLD.valid_until_ms)
+        )
+      )
+    ))`,
+} as const;
 
 export function trackPreviewContentChanges(
   database: ApplicationDatabase,
@@ -114,6 +146,16 @@ export function trackPreviewContentChanges(
         );
       }
     }
+    for (const operation of ['INSERT', 'DELETE', 'UPDATE'] as const)
+      db.run(
+        sql.raw(`
+        CREATE TEMP TRIGGER preview_content_material_source_gate_${operation.toLowerCase()}
+        AFTER ${operation} ON main.material_source_gate
+        WHEN ${gateChanges[operation]}
+        BEGIN
+          INSERT INTO preview_content_changed VALUES ('', NULL) ON CONFLICT DO NOTHING;
+        END;`),
+      );
   });
   database.finalizeChanges((tx, entries) => {
     const db = tx.db;
@@ -130,14 +172,15 @@ export function trackPreviewContentChanges(
           );
       notify = !!db.get(sql`
         SELECT 1 FROM temp.preview_content_changed AS changed
-        WHERE NOT EXISTS (
-          SELECT 1 FROM temp.preview_content_covered AS covered
-          WHERE covered.item_id = coalesce((
-            SELECT 'r-' || member.address FROM slack_connections AS binding
-            JOIN conversation_projected_members AS member ON member.viewer = binding.slack_user_id
-            WHERE member.message_id = changed.message_id
-            LIMIT 1
-          ), changed.former_item)
+        WHERE (changed.former_item IS NOT NULL AND NOT EXISTS (
+          SELECT 1 FROM temp.preview_content_covered WHERE item_id = changed.former_item
+        )) OR EXISTS (
+          SELECT 1 FROM slack_connections AS binding
+          JOIN conversation_projected_members AS member ON member.viewer = binding.slack_user_id
+          WHERE member.message_id = changed.message_id
+            AND NOT EXISTS (
+              SELECT 1 FROM temp.preview_content_covered WHERE item_id = 'r-' || member.address
+            )
         )
         LIMIT 1
       `);

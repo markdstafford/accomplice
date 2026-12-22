@@ -1,12 +1,17 @@
 import {
   previewContentChange,
+  readViewReadFence,
   trackPreviewContentChanges,
 } from '@accomplice/store';
 import { previewItemCoverage } from '../attention-live.js';
 import {
   addMessage,
+  address,
   itemId,
+  now,
   referenceFixture,
+  sourceId,
+  viewer,
 } from '../reference-resolution.test-support.js';
 import { routes, type StreamEvent } from '@accomplice/contract';
 import {
@@ -446,4 +451,78 @@ test('preview notices coalesce reference changes and suppress only item-covered 
       position: last,
     });
   });
+});
+
+test('source gate renewals are quiet unless the prior window no longer covers the checkpoint', () => {
+  const { records } = referenceFixture(db);
+  trackPreviewContentChanges(db, viewIds, previewItemCoverage);
+  const check = (write: (tx: DatabaseTransaction) => void, count: number) => {
+    const before = db.read(readViewReadFence);
+    db.transaction(write);
+    const after = db.read(readViewReadFence);
+    const notices = db.changeLog
+      .readAfter(before.head, 100)
+      .filter(({ kind }) => kind === previewContentChange);
+    expect(notices).toHaveLength(count);
+    expect(BigInt(after.revision) - BigInt(before.revision)).toBe(
+      BigInt(count),
+    );
+  };
+  const renew = (at: number, mono: number, count: number) =>
+    check((tx) => records.setSourceGate(tx, sourceId, false, at, mono), count);
+  const remove = ({ db }: DatabaseTransaction) => {
+    db.run(sql`DELETE FROM material_source_gate WHERE source_id = ${sourceId}`);
+  };
+  check((tx) => records.setSourceGate(tx, sourceId, false, null, null), 0);
+  check(remove, 0);
+  check((tx) => records.setSourceGate(tx, sourceId, true, null, null), 1);
+  check(remove, 1);
+
+  renew(now, 0, 1);
+  for (let i = 1; i <= 12; i++) renew(now + i * 5000, i * 5000, 0);
+  check((tx) => records.setSourceGate(tx, sourceId, true, null, null), 1);
+  renew(now + 65_000, 65_000, 1); // reopen after a hold
+  renew(now + 86_000, 86_000, 1); // both clocks passed the old deadline
+  renew(now + 105_500, 106_500, 1); // only the monotonic clock passed it
+  check(remove, 1);
+
+  const wall = Date.now();
+  renew(wall - 25_000, 0, 1);
+  renew(wall - 10_000, 15_000, 1); // sampled in time, written after wall expiry
+});
+
+test('paired bodies only notify for uncovered former or current conversation rows', () => {
+  referenceFixture(db);
+  const { key } = db.transaction((tx) => {
+    const message = addMessage(tx, 0, null);
+    tx.db.run(sql`DELETE FROM conversation_projected_members`);
+    return message;
+  });
+  trackPreviewContentChanges(db, viewIds, previewItemCoverage);
+  const after = db.changeLog.head();
+  const notices = () =>
+    db.changeLog
+      .readAfter(after, 100)
+      .filter(({ kind }) => kind === previewContentChange);
+  db.transaction(({ db }) => {
+    db.run(
+      sql`INSERT INTO source_message_bodies VALUES (${key}, 'unplaced', '{}')`,
+    );
+  });
+  expect(notices()).toHaveLength(0);
+  db.transaction(({ db }) => {
+    db.run(sql`UPDATE source_message_bodies SET markdown = 'joining'`);
+    db.run(sql`INSERT INTO conversation_projected_members
+      VALUES (${viewer}, ${key}, ${address}, 0, NULL)`);
+  });
+  expect(notices()).toHaveLength(1);
+  db.transaction(({ db }) => {
+    db.run(sql`UPDATE source_message_bodies SET markdown = 'leaving'`);
+    db.run(sql`DELETE FROM conversation_projected_members`);
+  });
+  expect(notices()).toHaveLength(2);
+  db.transaction(({ db }) => {
+    db.run(sql`DELETE FROM source_message_bodies`);
+  });
+  expect(notices()).toHaveLength(2);
 });

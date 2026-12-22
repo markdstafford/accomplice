@@ -489,7 +489,7 @@ function* encodePreview(
         author: null,
         text:
           bytes === null
-            ? 'Message unavailable until reimport.'
+            ? 'Message unavailable.'
             : bytes === 0
               ? ''
               : 'Message not shown in this preview.',

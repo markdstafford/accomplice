@@ -480,7 +480,7 @@ test('cutoff retains all slots, gives recent bodies priority, and preserves empt
       complete.messages.map(({ id, at }) => ({ id, at })),
     );
     expect(partial.messages[0]).toMatchObject({
-      text: 'Message unavailable until reimport.',
+      text: 'Message unavailable.',
       author: null,
       resolvedMarkdown: null,
     });

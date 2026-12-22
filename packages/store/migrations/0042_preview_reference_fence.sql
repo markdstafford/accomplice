@@ -90,23 +90,53 @@ BEGIN
   UPDATE view_read_fence SET revision = revision + 1 WHERE id = 1;
 END;
 --> statement-breakpoint
+-- Keep the effective-gate predicates in sync with preview-content-changes.ts.
+-- A missing or unbounded open gate is equivalent. The incoming validation
+-- point tests continuity on both clocks; also catch a checkpoint queued
+-- past the old wall deadline when the new window is still current.
 CREATE TRIGGER view_read_material_source_gate_i AFTER INSERT ON material_source_gate
+WHEN NEW.held <> 0 OR (NEW.valid_from_ms IS NOT NULL
+  AND NEW.monotonic_from_ms IS NOT NULL AND NEW.valid_until_ms IS NOT NULL)
 BEGIN
   UPDATE view_read_fence SET revision = revision + 1 WHERE id = 1;
 END;
 --> statement-breakpoint
 CREATE TRIGGER view_read_material_source_gate_d AFTER DELETE ON material_source_gate
+WHEN OLD.held <> 0 OR (OLD.valid_from_ms IS NOT NULL
+  AND OLD.monotonic_from_ms IS NOT NULL AND OLD.valid_until_ms IS NOT NULL)
 BEGIN
   UPDATE view_read_fence SET revision = revision + 1 WHERE id = 1;
 END;
 --> statement-breakpoint
 CREATE TRIGGER view_read_material_source_gate_u AFTER UPDATE ON material_source_gate
-WHEN OLD.source_id IS NOT NEW.source_id
-  OR OLD.held IS NOT NEW.held
-  OR OLD.generation IS NOT NEW.generation
-  OR OLD.valid_from_ms IS NOT NEW.valid_from_ms
-  OR OLD.monotonic_from_ms IS NOT NEW.monotonic_from_ms
-  OR OLD.valid_until_ms IS NOT NEW.valid_until_ms
+WHEN OLD.held IS NOT NEW.held
+  OR (OLD.source_id IS NOT NEW.source_id AND (
+    OLD.held <> 0 OR (OLD.valid_from_ms IS NOT NULL
+      AND OLD.monotonic_from_ms IS NOT NULL AND OLD.valid_until_ms IS NOT NULL)
+    OR NEW.held <> 0 OR (NEW.valid_from_ms IS NOT NULL
+      AND NEW.monotonic_from_ms IS NOT NULL AND NEW.valid_until_ms IS NOT NULL)
+  ))
+  OR (NEW.held = 0 AND (
+    (OLD.valid_from_ms IS NOT NULL AND OLD.monotonic_from_ms IS NOT NULL AND OLD.valid_until_ms IS NOT NULL)
+      IS NOT (NEW.valid_from_ms IS NOT NULL AND NEW.monotonic_from_ms IS NOT NULL AND NEW.valid_until_ms IS NOT NULL)
+    OR (OLD.valid_from_ms IS NOT NULL AND OLD.monotonic_from_ms IS NOT NULL AND OLD.valid_until_ms IS NOT NULL
+      AND NEW.valid_from_ms IS NOT NULL AND NEW.monotonic_from_ms IS NOT NULL AND NEW.valid_until_ms IS NOT NULL
+      AND (OLD.valid_from_ms IS NOT NEW.valid_from_ms
+        OR OLD.monotonic_from_ms IS NOT NEW.monotonic_from_ms
+        OR OLD.valid_until_ms IS NOT NEW.valid_until_ms)
+      AND (NEW.valid_from_ms NOT BETWEEN OLD.valid_from_ms AND OLD.valid_until_ms
+        OR NEW.monotonic_from_ms - OLD.monotonic_from_ms
+          NOT BETWEEN 0 AND OLD.valid_until_ms - OLD.valid_from_ms
+        OR abs((NEW.valid_from_ms - OLD.valid_from_ms)
+          - (NEW.monotonic_from_ms - OLD.monotonic_from_ms)) > 1000
+        OR NEW.valid_until_ms < OLD.valid_until_ms
+        OR NEW.monotonic_from_ms + (NEW.valid_until_ms - NEW.valid_from_ms)
+          < OLD.monotonic_from_ms + (OLD.valid_until_ms - OLD.valid_from_ms)
+        OR (round(unixepoch('subsec') * 1000) BETWEEN NEW.valid_from_ms AND NEW.valid_until_ms
+          AND round(unixepoch('subsec') * 1000) > OLD.valid_until_ms)
+      )
+    )
+  ))
 BEGIN
   UPDATE view_read_fence SET revision = revision + 1 WHERE id = 1;
 END;

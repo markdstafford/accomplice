@@ -956,27 +956,25 @@ test.each(['disconnect', 'shutdown'])(
   },
 );
 
-test('advance packs bounded preview steps and checks the hard guard even on completion', () => {
+test('advance packs cheap steps to the soft target and checks the hard guard even on completion', () => {
   let work = 0;
   let steps = 0;
   function* bodies() {
     for (;;) {
-      steps++;
+      work = ++steps / 100;
       yield;
     }
   }
-  const input = bodies();
-  expect(advance(input, () => 0, 64).done).toBe(false);
-  expect(steps).toBe(64);
-  expect(advance(input, () => work++, 64).done).toBe(false);
-  expect(steps).toBe(76);
+  expect(advance(bodies(), () => work).done).toBe(false);
+  expect(steps).toBe(1200);
+  expect(work).toBe(12);
   function* costly() {
     yield;
     work = 25;
     return 'cannot publish';
   }
   work = 0;
-  expect(() => advance(costly(), () => work, 64)).toThrow(WorkBudgetExceeded);
+  expect(() => advance(costly(), () => work)).toThrow(WorkBudgetExceeded);
 });
 
 test('preview optional work stops at 1.2 s but finishing uses the existing request deadline', async () => {
@@ -1022,6 +1020,12 @@ test('preview optional work stops at 1.2 s but finishing uses the existing reque
     expect(optionalSteps).toBe(120);
     expect(finishingSteps).toBe(50);
     expect(socket.bytes.map(String)).toEqual(['{"finished":true}']);
+    // With no reader CPU used on this clock, all 170 steps fit in one
+    // preparation turn; assembly and final admission each take one more.
+    expect(log.debug).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'preview_admitted', turns: 3 }),
+      expect.any(String),
+    );
   } finally {
     instance.closeStreams();
   }

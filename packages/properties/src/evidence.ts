@@ -39,6 +39,7 @@ export function modelRecipeFingerprint(
   version: number,
   route: ModelRecipeRoute,
   prompt: string,
+  referenceTargets?: readonly string[],
 ): string {
   return createHash('sha256')
     .update(
@@ -48,14 +49,38 @@ export function modelRecipeFingerprint(
         route.profileId,
         route.profileRevision,
         prompt,
+        ...(referenceTargets === undefined ? [] : [referenceTargets]),
       ]),
     )
     .digest('hex');
 }
 
+const coverage = z.strictObject({
+  excerpts: z
+    .array(
+      z.strictObject({
+        id: z.uuid(),
+        bodyRevision: z.strictObject({
+          kind: z.enum(['original', 'edited', 'deleted', 'inferred-deleted']),
+          observation: z.int().positive().optional(),
+          edited: z.string().optional(),
+          revision: z.string().optional(),
+        }),
+        sourceExtent: z.int().positive(),
+        partial: z.boolean(),
+      }),
+    )
+    .min(1),
+  missingNormalized: versionSchema,
+  unusable: versionSchema,
+  omitted: versionSchema,
+});
+export type ConversationCoverage = z.infer<typeof coverage>;
+
 export const conversationModelDetails = modelRoute.extend({
   promptVersion: z.int().positive(),
   inputFingerprint,
+  coverage: coverage.optional(),
   messagesRead: z
     .array(z.strictObject({ id: z.uuid(), version: versionSchema }))
     .min(1),

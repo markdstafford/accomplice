@@ -47,6 +47,7 @@ export type {
   ModelDetails,
   ModelRecipeRoute,
   ConversationModelDetails,
+  ConversationCoverage,
   OutcomeModelDetails,
   AsksModelDetails,
   UserDetails,

@@ -38,9 +38,15 @@ const titleInline = new Set<Nodes['type']>([
 
 export function validateGeneratedMarkdown(
   body: string,
+  options: GeneratedMarkdownOptions,
+): GeneratedMarkdownResult {
+  return validateGeneratedTree(parseMarkdown(body), options);
+}
+
+export function validateGeneratedTree(
+  tree: Root,
   { kind, allowedReferences }: GeneratedMarkdownOptions,
 ): GeneratedMarkdownResult {
-  const tree = parseMarkdown(body);
   const definitions = indexDefinitions(tree);
   const allowed = new Set([...allowedReferences].map(referenceAddress));
   const trusted = new Map<string, TrustedReference>();

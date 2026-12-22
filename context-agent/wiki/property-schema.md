@@ -10,6 +10,10 @@ here. See [property authoring](properties.md) for registration and ownership.
 
 ## Participants
 
+The private `source-account.personalReferenceLabel` is personal user-authored text on
+an exact account ID, not a participant view. Only the reference presentation boundary
+reads it; there are no view operations or FTS entries for it.
+
 All item references are authorized participant view IDs, not shared identity IDs.
 
 | Name | Kind | Origin | Scope | Correction |
@@ -55,9 +59,13 @@ readable.
 | `progress` | Text | `conversation-properties` | Yes; no progress identified |
 | `summary` | Text | `conversation-summary` | No |
 
-Only set text enters FTS. Pending and computed empty do not match. The batch writer
+Only set text enters FTS. For these five text fields, a validated Markdown value
+indexes plain wording and safe fallback labels, not destinations. Legacy values
+without private accepted coverage retain literal indexing. Pending, computed empty,
+and an empty Markdown projection do not match. The batch writer
 replaces slots, support, provenance, search projections, and invalidations together.
-Generated detail variants optionally store `inputFingerprint`; structured outcome
+Generated detail variants optionally store `inputFingerprint` and private normalized
+excerpt coverage; structured outcome
 evidence also stores an optional `witnessSelector` of at most eight typed IDs.
 Neither is public provenance. Old rows need no backfill. Revalidation retains
 the original compute time and dispatched manifest while replacing checked support.

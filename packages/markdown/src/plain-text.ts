@@ -36,7 +36,9 @@ export function projectPlainText(tree: Root): string {
       case 'imageReference': {
         const url = definitions.get(referenceKey(node.identifier))?.url;
         parts.push(
-          url && isInternalDestination(url) ? ':emoji:' : (node.alt ?? ''),
+          url && isInternalDestination(url)
+            ? internalImageFallback(url, node.alt ?? '')
+            : (node.alt ?? ''),
         );
         return;
       }

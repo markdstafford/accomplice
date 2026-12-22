@@ -575,6 +575,15 @@ export class Properties {
             : provenanceKind === 'asks'
               ? asksModelDetails.parse(provenance)
               : conversationModelDetails.parse(provenance);
+        if (
+          'coverage' in details &&
+          details.coverage &&
+          (details.coverage.excerpts.length !== details.messagesRead.length ||
+            details.coverage.excerpts.some(
+              ({ id }, i) => id !== details.messagesRead[i]?.id,
+            ))
+        )
+          throw new TypeError('Invalid covered excerpt manifest');
         const support = modelSupport(db, evidence, upstream, stale);
         const covered = new Map(
           support
@@ -1224,7 +1233,12 @@ export class Properties {
     const db = this.database.requireTransaction(tx);
     const version = propertyClock(db, addr.key).currentVersion!;
     const value = this.#read(db, addr, false, true);
-    this.#index.rebuild(tx, addr, version, value);
+    const provenance = value.provenance;
+    const validatedMarkdown =
+      provenance?.origin === 'model' &&
+      'coverage' in provenance.details &&
+      provenance.details.coverage !== undefined;
+    this.#index.rebuild(tx, addr, version, value, validatedMarkdown);
     return value;
   }
   #notify(tx: DatabaseTransaction, addr: Address, withdrawal: boolean): void {

@@ -58,7 +58,7 @@ export function bindingAllowed(db: ReadDatabase, binding: Binding): boolean {
 }
 export function canReadAccount(
   db: ReadDatabase,
-  account: Account,
+  account: Pick<Account, 'id' | 'sourceId'>,
   binding = readSlackSource(db),
 ) {
   const override = db

@@ -399,6 +399,9 @@ importers:
       '@accomplice/jobs':
         specifier: workspace:*
         version: link:../jobs
+      '@accomplice/markdown':
+        specifier: workspace:*
+        version: link:../markdown
       '@accomplice/properties':
         specifier: workspace:*
         version: link:../properties
@@ -522,6 +525,9 @@ importers:
       '@accomplice/jobs':
         specifier: workspace:*
         version: link:../jobs
+      '@accomplice/markdown':
+        specifier: workspace:*
+        version: link:../markdown
       '@accomplice/store':
         specifier: workspace:*
         version: link:../store

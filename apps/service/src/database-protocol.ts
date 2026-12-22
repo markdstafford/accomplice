@@ -160,7 +160,10 @@ export type ConversationFixture =
       access?: z.input<typeof placeAccessInput>[];
       accountAccess?: { id: string; visible: boolean; sequence: number }[];
       places?: z.input<typeof placeInput>[];
-      messages?: z.input<typeof messageInput>[];
+      messages?: (z.input<typeof messageInput> & {
+        /** Explicit synthetic normalization; absent means a legacy-only fixture. */
+        normalizedMarkdown?: string;
+      })[];
       workItems?: z.input<typeof workItemInput>[];
       activities?: z.input<typeof activityInput>[];
       evidence?: z.input<typeof evidenceInput>[];

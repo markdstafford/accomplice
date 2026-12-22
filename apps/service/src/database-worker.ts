@@ -421,6 +421,25 @@ async function start({
         priority: () => jobs.tuning.minBasePriority,
         modelConfigured: canSchedule,
         selectRoute,
+        referencePermission: (tx, sourceId, viewer, target) =>
+          target.kind === 'account'
+            ? participants.captureAccountReference(
+                tx,
+                sourceId,
+                viewer,
+                target.id,
+              )
+            : undefined,
+        onSkip: (task, counts) =>
+          send({
+            type: 'job_event',
+            event: {
+              event: 'worker',
+              type: task,
+              outcome: 'skipped-no-usable-normalized-excerpts',
+              counts,
+            },
+          }),
         async generate(job, task, prompt, schema, guards, payload) {
           const result = await calls.generateStructured(
             job,
@@ -1295,7 +1314,25 @@ async function start({
                 for (const place of command.places ?? [])
                   records.place(tx, place, now, viewer);
                 const ids = (command.messages ?? []).map(
-                  (row) => records.message(tx, row, now, viewer).id,
+                  ({ normalizedMarkdown, ...row }) =>
+                    records.message(
+                      tx,
+                      normalizedMarkdown === undefined
+                        ? row
+                        : {
+                            ...row,
+                            body: {
+                              original: {},
+                              normalize: () => ({
+                                markdown: normalizedMarkdown,
+                                translation: { occurrences: [] },
+                                context: {},
+                              }),
+                            },
+                          },
+                      now,
+                      viewer,
+                    ).id,
                 );
                 for (const item of command.workItems ?? [])
                   records.workItem(tx, item, now);

@@ -49,6 +49,9 @@ import {
 } from './definitions.js';
 import {
   captureRecipe,
+  coveredBodiesCurrent,
+  resolveOutput,
+  type ReferenceLookup,
   shortSchema,
   sourceMaterial,
   summarySchema,
@@ -82,6 +85,15 @@ const dispatchBlock = (db: ReadDatabase, sourceId: string) =>
   slackModelOpen(db, sourceId) ? undefined : heldReason(sourceId);
 
 export interface GeneratedOptions {
+  referencePermission?: ReferenceLookup;
+  onSkip?(
+    task: GeneratedTask,
+    counts: {
+      missingNormalized: number;
+      unusable: number;
+      omitted: number;
+    },
+  ): void;
   selectRoute?(
     db: ReadDatabase,
     job: JobContext['job'],
@@ -437,53 +449,74 @@ export class GeneratedJobs {
           row,
           sourceId,
           viewer,
+          this.options.referencePermission,
         );
-        if (recipe) {
-          const item = { itemKind: 'conversation', itemId };
-          const route = this.options.selectRoute?.(tx.db, job.job, task);
-          const fingerprint =
-            route &&
-            modelRecipeFingerprint(task, recipe.version, route, recipe.prompt);
-          const accepted = generatedNames[task].map((name) =>
-            this.properties.readValue(tx, item, name),
+        if (!recipe.messagesRead.length) {
+          const { missingNormalized, unusable, omitted } = recipe.coverage;
+          return {
+            kind: 'empty-input',
+            counts: { missingNormalized, unusable, omitted },
+          } as const;
+        }
+        const item = { itemKind: 'conversation', itemId };
+        const route = this.options.selectRoute?.(tx.db, job.job, task);
+        const fingerprint =
+          route &&
+          modelRecipeFingerprint(
+            task,
+            recipe.version,
+            route,
+            recipe.prompt,
+            recipe.referenceTargets,
           );
-          const hit =
-            fingerprint !== undefined &&
-            accepted.every((value) => {
-              const details = value.provenance?.details;
-              return (
-                value.state !== 'pending' &&
-                details &&
-                'inputFingerprint' in details &&
-                details.inputFingerprint === fingerprint
-              );
-            });
-          // Do not certify old manifests as digests. Preserve only the original
-          // skip for a current legacy batch.
-          const legacyHit = accepted.every((value) => {
+        const accepted = generatedNames[task].map((name) =>
+          this.properties.readValue(tx, item, name),
+        );
+        const hit =
+          fingerprint !== undefined &&
+          accepted.every((value) => {
             const details = value.provenance?.details;
             return (
               value.state !== 'pending' &&
-              !value.stale &&
+              details &&
+              'coverage' in details &&
+              details.coverage !== undefined &&
+              details.inputFingerprint === fingerprint
+            );
+          });
+        // A current v1 batch without a digest can still skip an unchanged
+        // obligation. This is a no-op, not proof that it was computed from v2.
+        const legacyHit =
+          recipe.referenceTargets.length === 0 &&
+          accepted.every(({ state, stale, provenance }) => {
+            const details = provenance?.details;
+            return (
+              state !== 'pending' &&
+              !stale &&
               details &&
               'messagesRead' in details &&
-              !('inputFingerprint' in details && details.inputFingerprint) &&
               'promptVersion' in details &&
-              details.promptVersion === recipe.version &&
+              details.promptVersion === 1 &&
+              'task' in details &&
+              details.task === task &&
+              !('coverage' in details && details.coverage) &&
+              !('inputFingerprint' in details && details.inputFingerprint) &&
+              (!route ||
+                (details.profileId === route.profileId &&
+                  details.profileRevision === route.profileRevision)) &&
               JSON.stringify(details.messagesRead) ===
                 JSON.stringify(recipe.messagesRead)
             );
           });
-          return {
-            kind: 'captured',
-            binding,
-            recipe,
-            route,
-            fingerprint,
-            hit,
-            legacyHit,
-          } as const;
-        }
+        return {
+          kind: 'captured',
+          binding,
+          recipe,
+          route,
+          fingerprint,
+          hit,
+          legacyHit,
+        } as const;
       });
     } catch (error) {
       if (!(error instanceof PropertyAccessError)) throw error;
@@ -496,8 +529,9 @@ export class GeneratedJobs {
       job.commitIfCurrent({ ...guards, accessIntact: () => false }, () => {});
       return;
     }
-    if (!capture) {
-      job.commitIfCurrent(guards, () => {});
+    if (capture.kind === 'empty-input') {
+      if (job.commitIfCurrent(guards, () => {}) === 'committed-current')
+        this.options.onSkip?.(task, capture.counts);
       return;
     }
     if (capture.kind === 'held') return blocked(capture.reason);
@@ -523,7 +557,8 @@ export class GeneratedJobs {
         return (
           selected?.profileId === route?.profileId &&
           selected?.profileRevision === route?.profileRevision &&
-          this.properties.materialSnapshotCurrent(db, recipe.support)
+          this.properties.materialSnapshotCurrent(db, recipe.support) &&
+          coveredBodiesCurrent(db, recipe.covered)
         );
       },
     };
@@ -535,7 +570,10 @@ export class GeneratedJobs {
       return;
     }
     const schema: z.ZodType<GeneratedOutput> =
-      task === shortTask ? shortSchema(recipe.participantIds) : summarySchema;
+      task === shortTask
+        ? shortSchema(recipe.participantIds, recipe.aliases)
+        : summarySchema(recipe.aliases);
+    job.protectPublication?.(fence.dispatchBlock);
     const result = await this.options.generate(
       job,
       task,
@@ -546,11 +584,21 @@ export class GeneratedJobs {
     );
     if (result.kind === 'finished') return;
     if (result.kind !== 'result') return result;
+    const output = resolveOutput(
+      task,
+      result.value,
+      recipe.participantIds,
+      recipe.aliases,
+    );
     job.commitIfCurrent(fence, (tx, { stale }) => {
+      // The queue retains/coalesces a successor for a stale turn. A replaced
+      // covered body is not an authorized stale completion, however.
+      if (!output || (stale && !coveredBodiesCurrent(tx.db, recipe.covered)))
+        return;
       writer.publish(
         tx,
         itemId,
-        values(result.value),
+        values(output),
         {
           ...result.provenance,
           task,
@@ -559,9 +607,11 @@ export class GeneratedJobs {
             recipe.version,
             result.provenance,
             recipe.prompt,
+            recipe.referenceTargets,
           ),
           promptVersion: recipe.version,
           messagesRead: recipe.messagesRead,
+          coverage: recipe.coverage,
         },
         recipe.support,
         seq,

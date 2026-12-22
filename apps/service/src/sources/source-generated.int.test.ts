@@ -394,7 +394,7 @@ test.each([false, true])(
         task: 'conversation-summary',
         profileId: 'stronger',
         profileRevision: 3,
-        promptVersion: 1,
+        promptVersion: 2,
         messagesRead: coverage,
       },
     });
@@ -415,7 +415,7 @@ test.each([false, true])(
     const synopsis = serialized.find(
       ({ model }) => model === 'claude-sonnet-4-6',
     )!;
-    expect(synopsis.prompt).toContain('prompt v1');
+    expect(synopsis.prompt).toContain('prompt v2');
     expect(synopsis.prompt).toContain(
       'what was asked, what was decided, and what remains open',
     );
@@ -735,12 +735,17 @@ test('unused place metadata and omitted directory resolution are independent zer
         (entry) => 'id' in entry && entry.id === members[omitted],
       ),
     ).toBe(false);
-    // The producer packs place and participant metadata in a shared 1900 byte prefix.
-    const bytes = [...turn.places, ...turn.participants].reduce(
-      (sum, item) => sum + Buffer.byteLength(JSON.stringify(item)) + 1,
-      0,
+    // The v2 prefix is derived from retained excerpts, not filled with
+    // participants from omitted messages.
+    const retainedAuthors = new Set(
+      turn.messages.flatMap((entry) =>
+        'author' in entry && entry.author ? [entry.author] : [],
+      ),
     );
-    expect(bytes).toBeGreaterThan(1840);
+    expect(retainedAuthors.size).toBeGreaterThan(0);
+    expect(new Set(turn.participants.map(({ id }) => id))).toEqual(
+      retainedAuthors,
+    );
     expect(turn.participants.every(({ id }) => beforeAuthor.includes(id))).toBe(
       true,
     );

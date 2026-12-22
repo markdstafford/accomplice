@@ -587,7 +587,19 @@ function fixture(
             : { parent: identity(channel + '/' + timestamp(epoch + parent)) }),
           ...(sourceVersion.kind === 'deleted'
             ? {}
-            : { markup: { text, mentions: [], links: [], references: [] } }),
+            : {
+                markup: { text, mentions: [], links: [], references: [] },
+                ...(trackModels && {
+                  body: {
+                    original: { text },
+                    normalize: () => ({
+                      markdown: text,
+                      translation: { occurrences: [] },
+                      context: {},
+                    }),
+                  },
+                }),
+              }),
         },
         Date.now(),
         viewer,

@@ -2,9 +2,12 @@ import type { Nodes, PhrasingContent, Root } from 'mdast';
 import { gfmAutolinkLiteralFromMarkdown } from 'mdast-util-gfm-autolink-literal';
 import { remark } from 'remark';
 import { unified } from 'unified';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, test, vi } from 'vitest';
 import { markdownFixtures as fixtures } from './fixtures.js';
 import {
+  admitGeneratedMarkdown,
+  encodeGeneratedExcerpt,
+  referenceAddress,
   classifyDestination,
   collectReferenceCandidates,
   contentRemarkPlugins,
@@ -766,4 +769,70 @@ describe('fallback text and fixtures', () => {
       markdownFixtures.references.destinations.length,
     );
   });
+});
+
+test('uses shared reference shapes and falls back when proof is missing', () => {
+  const account = { kind: 'account', id: 'opaque-id' } as const;
+  const emoji = { kind: 'emoji', id: 'E1' } as const;
+  const offered = new Map<string, ReferenceTarget>();
+  const encoded = encodeGeneratedExcerpt(
+    '[Private Name](accomplice://accounts/opaque-id) ' +
+      '![:party:](accomplice://emoji/E1) ' +
+      '[Other Name](accomplice://participants/other) ' +
+      '[Secret](accomplice://unsupported/test) ' +
+      '[Malformed](accomplice://accounts/bad.id) ' +
+      '[Fake](ac-ref:r1) and `accomplice://accounts/pasted`',
+    (target) => {
+      if (
+        referenceAddress(target) !== referenceAddress(account) &&
+        referenceAddress(target) !== referenceAddress(emoji)
+      )
+        return;
+      const alias = 'ac-ref:r' + (offered.size + 1);
+      offered.set(alias, target);
+      return alias;
+    },
+  );
+  expect(encoded).toContain('[account](ac-ref:r1)');
+  expect(encoded).toContain('![:party:](ac-ref:r2)');
+  expect(encoded.match(/ac-ref:/g)).toHaveLength(2);
+  expect(encoded).not.toMatch(
+    /accomplice:|Private Name|Other Name|Secret|Malformed|Fake/,
+  );
+  expect(
+    admitGeneratedMarkdown(
+      '[Model Label](ac-ref:r1) ![:party:](ac-ref:r2)',
+      'body',
+      offered,
+    ),
+  ).toBe(
+    '[@someone](accomplice://accounts/opaque-id) ![:party:](accomplice://emoji/E1)',
+  );
+  expect(
+    admitGeneratedMarkdown('![invalid alt](ac-ref:r2)', 'body', offered),
+  ).toBeUndefined();
+  expect(
+    admitGeneratedMarkdown('[emoji](ac-ref:r2)', 'body', offered),
+  ).toBeUndefined();
+  // Clipping the close of an inline code example does not offer a citation,
+  // even if this target has independent evidence elsewhere in the body.
+  const unexpected = vi.fn(() => 'ac-ref:r1');
+  expect(
+    encodeGeneratedExcerpt(
+      '`An example [account](accomplice://accounts/opaque-id)',
+      unexpected,
+      true,
+    ),
+  ).not.toContain('accomplice:');
+  expect(unexpected).not.toHaveBeenCalled();
+});
+
+test('falls back to shortcode text for unoffered emoji images', () => {
+  const body =
+    '![:shipit:](accomplice://emoji/E1) ![invalid alt](accomplice://emoji/E1) ' +
+    '![](accomplice://emoji/E1) ![:blocked:][emoji] ![invalid alt][emoji]\n\n' +
+    '[emoji]: accomplice://emoji/E1';
+  const fallback = ':shipit: :emoji: :emoji: :blocked: :emoji:';
+  expect(encodeGeneratedExcerpt(body, () => undefined)).toBe(fallback);
+  expect(extractPlainText(body)).toBe(fallback);
 });

@@ -9,32 +9,30 @@ specced_by: autocatalyst
 
 ## Parent feature
 
-[Live views, preview, and list actions](feature-live-views.md) lets a reader select a conversation and read its authorized messages without leaving the list. This enhancement changes how its preview reads messages and refreshes references, not how views select or order conversations.
+[Live views, preview, and list actions](feature-live-views.md) lets readers select a conversation and see its authorized messages. This enhancement changes how that preview reads names and destinations, not which messages it shows or how it orders them.
 
 ## What
 
-Show current names for message authors and references without waiting for Slack. Use readable fallbacks for missing names and remove a destination when the reader loses access. Keep message entries in the preview even when there is not enough time to resolve all their bodies.
+Show current author and reference labels throughout the selected conversation without waiting for Slack. Keep an unknown name readable and remove a destination when the reader loses access. A personal rename changes the label, not the account behind the mention.
 
 ## Why
 
-Messages can arrive before their names, and a reader can lose access to a channel mentioned in an otherwise readable message. Resolving locally at read time avoids waiting for profiles or copying names and permissions into stored messages. One path gives the preview and later reading surfaces the same rules.
+Messages often arrive before their names, and a reader can lose access to a channel mentioned in an otherwise readable message. Resolving locally at read time avoids waiting for profiles and keeps stored messages independent of personal names and current permissions.
 
 ## User stories
 
-- Priya can read a message before Accomplice knows the name behind every mention.
-- Priya can see her chosen name for Alex without changing which account a message names.
+- Priya can read a message before Accomplice knows every name in it.
+- Priya can see her chosen name for Alex without changing the account the message mentions.
 - Curtis can keep reading a permitted message after losing access to a channel it mentions, without seeing that channel's name or destination.
-- Curtis can leave a preview open and see an edit or newly available name without reselecting the conversation.
+- Curtis can leave a preview open and see a rename, enrichment, or edit without reselecting the conversation.
 
 ## Design changes
 
 *(Added by design specs stage — frame as delta on the parent feature's design spec)*
 
-The first consumer is the **message list in the selected built-in conversation preview**, served by `GET /v1/items/:id/preview?view=<built-in-view-id>`. It already proves access to the conversation and refreshes on live invalidation. Use the existing `PreviewMessage` author and plain-text slots. Do not add inline navigation, tooltips, a Markdown renderer, or a new layout.
+The first consumer is the **message list in the selected built-in conversation preview**, served by `GET /v1/items/:id/preview?view=<built-in-view-id>`. It already proves conversation access and refetches on live invalidation. Use the existing `PreviewMessage` plain-text and author slots. Keep every readable entry in the existing chronological order. Resolve recent bodies first internally so they have priority if optional work reaches the request cutoff. A long body shows a safe beginning followed by “Message shortened.” An unfinished entry keeps its place and timestamp with “Message not shown in this preview.”
 
-`Ask @Alex in #rollout :shipit:` can become `Ask @Alex Chen in #rollout :shipit:` after a personal rename. If only the referenced place is withdrawn, the next result reads `Ask @Alex Chen in #channel :shipit:` with no destination for `#channel`. Hide the old preview on invalidation, then use the existing loading or withdrawal state while rechecking access.
-
-Keep every readable entry in its existing chronological order for ordinary conversations. Resolve the newest eligible bodies first so recent replies do not always lose out to old messages. A body left unprocessed by the enrichment budget still has an entry and timestamp with “Message not shown in this preview.” Only the separate safety ceiling for exceptionally large conversations can omit entries: scan the newest 1,024 candidate placements, then show the admitted entries in chronological order with “Only part of this conversation is shown in the preview.” Do not show a count or imply that the unseen placements are readable. Keep the existing Open in Slack action when its destination is authorized; do not add a paging control here.
+If `Ask @Alex in #rollout :shipit:` loses only the referenced place grant, the message stays visible as `Ask @Alex in #channel :shipit:` and the new result has no destination for `#channel`. Hide the previous result when invalidated and use existing loading and withdrawal states. This slice does not add inline navigation, tooltips, a renderer, or layout changes.
 
 ## Technical changes
 
@@ -42,156 +40,115 @@ Keep every readable entry in its existing chronological order for ordinary conve
 
 *(Populated during tech specs stage — list files that will change and why)*
 
-- `apps/service/src/reference-resolution.ts` (new), `view-rest.ts`, `view-cohort.ts`, and `live/{providers,transport}.ts` — separate authorized entry enumeration from optional enrichment, run the shared batch, and admit the response under the existing fence.
-- `packages/markdown/src/{index,references,plain-text}.ts` and a read projection helper — reuse the dialect and destination policy to produce safe text and display Markdown.
-- `packages/participants/src/{projector,topology,index}.ts`, `packages/properties/src/`, and `packages/conversations/src/visibility/read-port.ts` — add bounded set reads with the existing account, personal label, and place rules, and a reverse-ordinal candidate page for unusually large previews. Read emoji through the existing Sources schema.
-- `packages/store/migrations/`, schema and migration metadata, `packages/store/src/{database,view-read-fence}.ts`, and `apps/service/src/database-worker.ts` — fence newly consumed inputs and record scoped invalidation notices without changing source writer admission or stored body content.
-- `apps/service/src/{attention-live.ts,live/replay.ts}`, `packages/contract/src/{views,live}.ts` and the generated API contract, and `apps/mac/src/live/{use-live-view.ts,reducer.ts,item-actions.tsx}` — deliver notices and consume additive preview fields without changing SDK marker semantics.
-- The test files below; `context-agent/wiki/code-map.md` and `context-agent/decisions/viewer-scoped-reference-resolution.md` — record the implemented entry points, enumeration and enrichment limits, fence, and preview-only metadata safety rule.
+- `apps/service/src/reference-resolution.ts` (new), `view-rest.ts`, `view-cohort.ts`, and `live/{providers,transport}.ts` — read normalized messages, resolve locally, and stage the full preview in bounded reader turns.
+- `packages/markdown/src/{index,references,plain-text}.ts` and a read projection helper — reuse the existing dialect, reference parser, and destination policy for safe display text and Markdown.
+- `packages/participants/src/{projector,topology,index}.ts`, `packages/properties/src/`, and `packages/conversations/src/visibility/read-port.ts` — provide set-based reads with the existing account, personal-label, and place permits. Use the existing Sources schema for emoji.
+- `packages/store/migrations/`, migration metadata, `packages/store/src/view-read-fence.ts`, and service writer composition in `apps/service/src/database-worker.ts` — extend the existing revision and register the coalesced preview notice. No changes to source body admission or writes.
+- `apps/service/src/live/replay.ts`, `packages/contract/src/{views,live}.ts` and the generated contract, and `apps/mac/src/live/{use-live-view.ts,reducer.ts,item-actions.tsx}` — transport the additive field and refresh the shown preview.
+- The tests below, `context-agent/wiki/code-map.md`, and `context-agent/decisions/viewer-scoped-reference-resolution.md` — document the implemented read, fence, and refresh rules.
 
 ### Changes
 
 *(Added by tech specs stage — frame as delta on the parent feature's tech spec)*
 
-#### Scope and prerequisites
+#### Scope and contract
 
-Follow [Content](../concepts/content.md), [Participants](../concepts/participants.md), [Sources](../concepts/sources.md), and ADRs [005](../adrs/adr-005-api-and-live-updates.md), [018](../adrs/adr-018-account-references.md), [020](../adrs/adr-020-normalization-at-ingestion.md), and [024](../adrs/adr-024-markdown-renderer.md). Build on merged #170, #147/#171, #191, and #152. #149 blocks #153, #154, #155, #157, and #158. It does not extend #150–#152 or run #172.
+Follow [Content](../concepts/content.md), [Participants](../concepts/participants.md), [Sources](../concepts/sources.md), and ADRs [018](../adrs/adr-018-account-references.md), [020](../adrs/adr-020-normalization-at-ingestion.md), and [024](../adrs/adr-024-markdown-renderer.md). Build on merged #170, #147/#171, #191, and #152. #149 blocks #153, #154, #155, #157, and #158. Do not implement list titles or snippets, Markdown rendering, name or photo editing, reading layout, emoji artwork fetching or storage, file serving, a directory, saved resolution, a reusable cache, legacy translation, backfill, source writer changes, or generation changes. Keep the 25 ms CPU guard, 2 s request deadline, retry count, and CI limits.
 
-Do not implement list titles or snippets, rendering, name or photo editing, reading-mode layout, emoji artwork fetching or storage, file serving, a profile directory, saved resolved copies, reusable caches, backfill, legacy translation, source writer changes, or generation changes. Keep the 25 ms turn guard, 2 s request deadline, retry policy, and CI limits. Stop for review if the patch cannot fit within those constraints.
+The shared resolver accepts ordered, authorized inputs `{ key, markdown, sourceAuthor?, containingPlace? }` under a trusted reader binding. The caller proves access and normalized provenance; neither legacy text nor an arbitrary pasted address establishes it. Return ordered `{ key, text, markdown: string | null, author: { label, target? } | null }` for a message, a page of inputs, or a conversation. #153 takes `text` for its proof-checked titles and snippets. #154 takes display `markdown` and `author`; it treats internal destinations as typed actions and rechecks access when opening them. #160 takes the ordered results with the original message keys and existing time/place envelope. Display output is not storage, quoting, or generation input.
 
-#### Resolver and preview contract
+Keep each preview entry's `id`, `at`, `text`, and `author`. Add optional `resolvedMarkdown: string | null`; the built-in endpoint sets it on every entry, and `author` is a label, not an ID. Keep the existing route, marker, `no-store`, validation, and errors. Update the strict schema and in-tree consumers together; do not add compatibility machinery.
 
-The resolver takes a trusted reader binding and ordered, proof-checked `{ key, markdown, sourceAuthor?, containingPlace? }` inputs. The caller establishes both normalized provenance and current visibility. Legacy text and pasted addresses do not establish provenance. One message, a page of values, and a selected conversation use the same resolver. It returns ordered `{ key, text, markdown: string | null, author: { label, target? } | null }`. The Markdown is a new display projection, not storage, quoting, or generation input.
+- For a readable message without a normalized pair, return its `id` and `at`, `text: "Message unavailable until reimport."`, `author: null`, and `resolvedMarkdown: null`. Never read legacy message text for that entry; it can contain raw Slack IDs. A stored empty body instead returns empty `text` and `resolvedMarkdown`, with the usual author policy when resolved.
+- At the request cutoff, unfinished nonempty entries return `text: "Message not shown in this preview."`, `resolvedMarkdown: null`, and a current author label if already resolved, otherwise `null`. Keep the missing-pair and empty-body states even at the cutoff.
+- Keep the existing omission or not-found behavior for deleted, inaccessible, and source-original-missing messages. An entry never exposes a denied message's ID or timestamp.
 
-Preserve `previewBody.messages[]` fields `id`, `at`, `text`, and `author`. Add optional `resolvedMarkdown: string | null` per entry and optional `messagesLimited: true` on the preview. The built-in route always supplies `resolvedMarkdown`; it sets `messagesLimited` only when the independent candidate scan has an unexamined tail, never merely because entries contain fallbacks. Update the strict contract and in-tree consumers together; no compatibility machinery or new endpoint or error code is required.
+Keep existing title and pin selection and property proofs. For generated Markdown already emitted in this preview's title or pins, strip internal destinations, reference metadata, and unsafe address spellings at serialization while retaining safe wording. Use the existing neutral title or unset pin if a field cannot be made safe within its bound. This is preview-wire safety only: do not run name resolution on these fields, change stored values, or touch the list title path. Record that boundary for #153 in the decision note.
 
-| Admitted message state | Response |
-| --- | --- |
-| Normalized body resolved | Existing `id` and `at`, safe `text`, safe `resolvedMarkdown`, and a safe author label or `null`. |
-| Stored empty normalized body | Existing `id` and `at`; empty `text` and `resolvedMarkdown`; ordinary author policy if resolved, otherwise `null`. Recognize this state even outside the enrichment window. |
-| No normalized pair | Existing `id` and `at`; `text: "Message unavailable until reimport."`, `author: null`, `resolvedMarkdown: null`. Never read legacy text for this entry. |
-| Individual body exceeds a measured input or output size limit | Existing `id` and `at`; `text: "Message too long to preview."`, `resolvedMarkdown: null`, and an already authorized author label or `null`. |
-| Body outside the enrichment budget or rejected by the complexity guard | Existing `id` and `at`; `text: "Message not shown in this preview."`, `resolvedMarkdown: null`, and an already authorized author label or `null`. Do not claim the body is too long. |
+#### Resolve references without changing identity
 
-Keep existing omission or not-found behavior for deleted, inaccessible, and source-original-missing messages. A normalized pair does not grant access. The preview never returns an ID or timestamp for a denied message. A readable entry lacking a normalized pair is not one of these omissions.
+1. Keep the existing exact Browse row/cohort proof and message enumeration. In each message read recheck the binding, deletion, original availability, and current containing-place access before returning any content. Join `source_message_bodies` by message ID and read its Markdown, not original evidence. A retained pair is not permission. Collect the exact source-author tuple, never a participant representative.
+2. Parse normalized Markdown with the shared remark dialect. Use `collectReferenceCandidates`, `parseReferenceAddress`, and the destination classifier. Collect only canonical occurrences, not code, literals, malformed internal addresses, or indirect internal links. Resolve native author tuples to their exact opaque account keys; deduplicate the account, place, and emoji keys across the attempt. Classify external file destinations locally without a file-record query.
+3. Use indexed, set-based queries. Share `accountReferenceLabel`'s exact-account permit: matching connected binding and reader, current binding/health, and neither a local nor native deny. Use the eligible `personalReferenceLabel` before the trimmed source name, with the current slot visibility, clock, and support checks. Share `currentConversationPlace`'s opaque-ID predicates: exact source and place, current reader access, nonremoved, and known type. Joins, splits, and withdrawal never substitute another account, its name, or its link.
+4. Rebuild the output from parsed nodes. Missing, denied, and unnamed mentions all become `@someone` or `#channel`; an unresolvable supplied author becomes `Unknown author`, and an absent author stays `null`. Emit `accomplice://accounts/...` or `accomplice://places/...` only for complete canonical occurrences with a current exact grant and name. Remove denied source labels, IDs, URLs, definitions, titles, and reason fields. Neutralize literal internal-address spellings in projected text, code, and labels so the wire cannot expose a denied address or turn it back into a link. Unsupported internal kinds use neutral wording; they do not gain a new permit here.
+5. For `![:shortcode:](accomplice://emoji/<id>)`, batch-read the exact `source_emoji` record and match the verified workspace or containing source/place scope and shortcode. Return `:shortcode:` from the valid alt when the record or permitted picture is absent, or `:emoji:` for invalid alt. Never return the emoji ID as a media URL or search by shortcode for a replacement. The read projection has no artwork today; a later permitted picture on the same record can appear on reread without rewriting the message. Test with an injected record projection.
+6. A stored file is wording alone, an ordinary external link (possibly to the containing message), or an image destination. Keep the original external target when allowed by the destination policy, plus safe wording. Otherwise keep wording alone. No file address, serving, proxying, credentials, or fetch. Preserving a source URL does not confer access to the remote file.
 
-Keep title selection, pins, source-link selection, and property proofs as they are; prioritizing recent message bodies does not change how preview metadata picks its source. For generated Markdown already emitted in **this preview's** title or pins, remove only unsafe destinations, definitions, titles, and address spellings at serialization, retaining safe visible wording. Use neutral reference wording if a stored label is itself unsafe. If bounded sanitization cannot finish, use the existing neutral title or unset pin. Do not resolve names there, generate snippets, change saved values, or touch the list path. Record this rule separately so #153 does not duplicate it.
+#### Work within the existing preview deadline
 
-#153 consumes `text` from a batch of proof-checked title/snippet inputs and owns presentation. #154 consumes `markdown` and `author`; it treats typed internal destinations as actions, not browser URLs, and rechecks access at navigation. #160 consumes resolver entries with original message keys and the time/place envelope; this preview is not its conversation-loading API. No later consumer is added here.
+Enumerate the full proved conversation as today. In the same bounded scan, stage the inexpensive fallback entry for each readable message using its key, time, and paired-body presence/empty classification. Do not copy Markdown in this scan. Work over those keys newest first, collecting candidates in rolling windows and looking up unseen keys in fixed chunks of up to 32 per namespace. Reuse decisions for repeated keys only within the same fenced attempt. Commit each finished projection to its entry slot; emit all slots in chronological order. There is no count limit on messages, bodies processed, candidate placements, total Markdown bytes, or references in a request.
 
-#### Collect, authorize, and project
+Use small generator steps under `LiveTransport.advance`: read one body of up to 8,000 UTF-8 bytes; parse and collect from one such body; merge or rewrite up to 32 occurrences; issue one lookup batch of up to 32 distinct keys; or stage one entry or copy one existing `RestBody` block. These are atomic limits, not per-phase turn quotas. Pack steps until the existing 12 ms soft target or a single preview safety ceiling of 64 generator steps in a turn, whichever comes first. The latter bounds a turn to at most 64 bodies, 512,000 input bytes, or 2,048 lookup keys even when steps are cheap; in practice the CPU target governs. Check the unchanged 25 ms guard after every step. Release the committed read scope and permit at each actual turn boundary, yield to the event loop, and reenter the FIFO. Keep no live statement across turns.
 
-1. Keep the exact Browse row/cohort proof. Enumerate bounded pages of placements before filtering, preserving the existing reader, source, containing-place, deletion, and original-availability checks. Read a message key, time, and body state (absent, empty, or present) for the cheap entry; do not copy the Markdown or original evidence in this scan. On the optional body read, reapply the containing-message checks, join the normalized pair by exact message ID, and collect the exact `source_messages.author` tuple.
-2. Parse each eligible body once with the shared remark dialect; reuse `collectReferenceCandidates`, `parseReferenceAddress`, the destination classifier, and body-local definition handling. Deduplicate the exact account, place, and emoji keys across the request; map native author tuples to their exact opaque account keys before batching labels. A literal, code example, malformed address, or indirect internal reference is not an admitted target.
-3. Batch indexed, parameterized keys, not calls to single-record helpers. Share `accountReferenceLabel`'s exact-account permit: connected matching source and native reader, current binding/health, and neither a local nor native deny. Apply the eligible `personalReferenceLabel` before the trimmed source name using existing slot visibility, version, and support checks. Share the opaque-ID form of `currentConversationPlace`: exact source and place, current reader access, nonremoved, known type. Never substitute a different account's name or destination after a join, split, or withdrawal.
-4. Replace missing, denied, and unnamed mentions with the same `@someone` or `#channel` text. An unresolved supplied author on an enriched entry reads `Unknown author`; an absent author is `null`. Do not return the stored label, target ID, URL, tooltip, or failure reason for a denied or unknown target. Rebuild the Markdown; permit raw `accomplice://accounts/...` and `accomplice://places/...` only for canonical occurrences with a current exact grant and name. Drop rejected links, definitions and titles, and neutralize internal address spellings in visible labels, text, and code so they do not leak denied IDs or turn back into links. Unsupported internal conversation and participant refs use neutral wording here.
-5. The stored emoji form is `![:shortcode:](accomplice://emoji/<id>)`. Batch-read `source_emoji` by exact ID. Match the verified workspace, or the readable containing source/place, and the expected shortcode. Return the valid `:shortcode:` alt on a miss, denial, or absent artwork, or `:emoji:` for invalid alt. Do not emit the emoji ID or internal image address. The read adapter currently supplies no picture; when a later catalog adds permitted artwork to that same record, a reread can emit the safe image and original alt. Test this with an injected record projection, not a fetch or schema expansion.
-6. A stored file is a filename or description, a regular external link (possibly to the containing message), or an image destination. Keep the original safe external target and readable wording; otherwise keep wording alone. Use existing destination rules and deduplicate exact external destinations for classification if useful. No file lookup, serving, credentials, or invented internal address is needed.
+For a body larger than 8,000 bytes, read only a bounded UTF-8 prefix from SQLite. Choose a complete Markdown boundary within it, allowing ordinary prose to end at a complete word. A bounded prefix scan must discard a trailing incomplete link, label, destination, definition, or other ambiguous construct as a unit; never let a clipped reference become raw prose. Apply the normal resolver and destination policy to the retained prefix and append “Message shortened.” in both display fields. If the opening construct has no safe wording within the prefix, return the shortened marker alone. Never include a partial address, promote a truncated destination to a link, parse the rest of the body, or use legacy text. Keep serialization bounded by folding reference expansions into the same shortened projection when necessary.
 
-#### Bound the message manifest separately from enrichment
+Use one optional-work cutoff at **1.2 s from request start**, leaving 800 ms of the current deadline for bounded final encoding, buffer assembly, FIFO wait, and admission. Once crossed, stop attempting unfinished projections and use their staged entries. Do not stop enumerating or truncate the result to meet that cutoff. Use existing chunked JSON staging and assembly, with the final fence check before sending any bytes. Exhausted optional work produces readable output; actual transport expiry, failed proof, or exhausted admission retries still use the existing error path.
 
-After the existing exact conversation proof, enumerate candidate placements in descending existing ordinal order using the indexed projection, or traverse the already proved reconstructed cohort from its end. Read at most 32 candidates per quantum and four quanta per reader turn, with the access and availability checks above. Keep every admitted entry through the entire scan, reverse the result into existing display order, and make no additional count query. For more than 1,024 candidates, use an indexed one-row lookahead to detect an unexamined tail and set `messagesLimited`; denied candidates consume scan work but never produce entries. At exactly 1,024 with no tail, omit the flag. A 240-message conversation therefore returns every entry even if none of its bodies can be resolved. Validate the chosen prefix of work against the exact conversation proof; do not replace that proof with a stored placement or make an unproved selection a successful preview.
+The operator measured parse plus candidate collection on main `593bbc7`: 24 ms for 240 × 200 B, 70 ms for 240 × 600 B with 12 references per body, and 3.0 ms for one 8,000 B body. At 3×, the 240-body workloads represent about 6–18 turns of 12 ms CPU for parsing and collection alone; the 8,000 B parse is about 9 ms. These are sizing inputs, not end-to-end predictions. Measure proof, SQL, encoding, and permit wait too. The ordinary 240-message fixture must finish with all bodies resolved under the normal path, not by leaning on the cutoff. Validate that behavior without a tight wall-clock assertion.
 
-Stage the cheap entry for every admitted message **before** optional enrichment. Keep absent and empty classifications in this stage so a cutoff does not turn an old message into the wrong fallback. Emit ordinary protocol-shaped entries, not a single substitute row. Bounded per-page fragments let final encoding choose a completed enriched entry instead of its staged fallback without reserializing the full conversation. Use the existing fixed-block `RestBody` assembly; do not stream partial JSON. Cap placeholder staging at 128 entries or 32 KiB of JSON per turn, whichever comes first, and assembly at two 64 KiB blocks per turn. Where an optional field cannot be proved or sanitized within its work allowance, use its existing neutral state.
+#### Use the existing fence and one refresh signal
 
-#### Bound enrichment and reserve finishing time
+Add insert, delete, and value-changing update triggers on the existing view-read revision for `source_message_bodies` membership/Markdown and for the `source_emoji` fields read. Cover newly consumed permit and label inputs not already fenced, including participant binding access and any required slot clock, gate, or support. Evidence-only or identical updates and rollback do not advance the revision for these inputs. Keep the existing fence checks at every resumed turn and final admission: a relevant same-head body, emoji, or permit change discards the attempt and restarts under the existing policy. Migration 0033 already invalidates previews for ordinary changes to `source_messages`; do not invent an exception for body traffic. No body witnesses, final byte-comparison protocol, private head watermark, or targeted body notices. Discard attempt decisions and output on restart; do not reuse labels or grants.
 
-The 12-body limit is an **enrichment** limit, not an entry limit. Consider the newest 12 nonempty normalized bodies among admitted entries, newest first, while keeping display order unchanged. Across this work allow at most 24 KiB of source Markdown, 96 reference occurrences, and 64 distinct resolver keys. Do not start another body that would exceed the aggregate budget; leave its staged entry in place. Bodies with no pair or an empty pair do not consume a parse slot. Oversized bodies in the enrichment window keep their individual fallback.
+Reuse existing item `preview-invalidated`, topology, and withdrawal events. Add one ID-free `preview-content-invalidated` notice on built-in streams for changes those events miss: account or place label/access changes (including references outside the conversation), personal reference-label or permit changes, emoji changes, or a changed Markdown pair with no covering item event. Coalesce at most one notice per successful transaction. At the existing writer transaction boundary, use narrow changed-input bookkeeping and the item invalidations already recorded to suppress a body-only notice when an item event covers that message. Any changed keys used for this comparison are transaction-local only, not new log payloads or a persisted index. A source-message write is not by itself proof an item event was emitted. Identical Markdown, evidence-only changes, unrelated property edits, and rollback emit no notice. A separate uncovered reference change in the same transaction still qualifies.
 
-| Phase | Atomic quantum | Per reader turn |
-| --- | --- | --- |
-| Load | One indexed query for up to four admitted bodies; classify size in SQLite before materializing bytes. | Four bodies of at most 2,048 UTF-8 bytes each, 8 KiB total. |
-| Parse and collect | Parse one complete body, or visit up to 32 occurrences separately. Apply a bounded structural preflight and cap each body's candidate occurrences at 32. | Two bodies, 4 KiB, and at most 32 newly collected distinct keys. |
-| Look up | One indexed batch in one namespace with a fixed statement count. | Up to 32 distinct keys. Cap fetched labels at 256 characters. |
-| Project and encode | Rewrite up to 32 occurrences or stage one completed entry with `encodeJson`. | Up to 32 rewrites and two enriched entries, at most 4 KiB of projected text plus Markdown per entry. |
+On a relevant notice, discard the shown preview and its destinations, abort the old request, and refetch only the current selection once live admission permits. Use the existing purge/holdback path so pending reconciliation or reconnect does not leave withdrawn content on screen. The notice carries a log position, no target details, and does not advance the checkpoint; `caught-up` still does. Compare the response marker with the latest relevant notice or withdrawal and reject late replies from old selections or sessions. Duplicate notices are idempotent. No reverse mention index or resolution cache is needed.
 
-Multiple atomic quanta may share a turn; stop at the phase ceiling or existing 12 ms soft CPU target. Check the fixed 25 ms guard after each quantum. Release the committed scope and permit before a real event-loop yield and FIFO reentry. Keep no live statement between turns. Stop optional enrichment after 28 enrichment turns or 1.2 s from request start, whichever comes first. If proof and cheap staging already consumed that window, skip enrichment. Use ledgered staged entries for all unfinished bodies and reserve the remaining 800 ms of the existing deadline for final staging, assembly, FIFO wait, and admission. Hitting a content limit returns a readable **200**; genuine proof failure, permit timeout, or inability to admit safely at the deadline still uses the current error path.
+#### Measurement, tests, and risk
 
-Planning estimate for an ordinary 240-placement conversation: two candidate scan turns and two cheap staging turns if a turn reaches its count ceiling, plus up to roughly 25 enrichment turns and several assembly/admission turns. At 12–18 ms of reader CPU per busy turn, 32 turns are roughly 384–576 ms of CPU, excluding the existing proof and FIFO wait. This is a sizing estimate, not a latency promise. At the safety ceiling, plan for eight scan turns and at least eight cheap staging turns, plus assembly and admission; do not assume there will be time for enrichment. Record the actual turn count, wall time and wait on hosted runners, including large and busy fixtures. ADR-024's 22.7 ms median for 240 remark extractions on a fast machine is evidence not to parse a page in one turn; hosted runners may be 2–3× slower. If measurements show too little headroom, trim optional enrichment first. Do not shrink ordinary entry enumeration to compensate for parser cost or loosen any deadline.
-
-#### Fence the inputs actually used
-
-Keep migrations 0033/0035 and the existing global checks for database identity, source access, properties, routing, and publication. Extend the revision for any newly consumed account/label inputs not already covered, including participant binding access and consumed slot clocks, gates, or support. Add insert/delete/value-changing update coverage for the `source_emoji` fields read. Rollback and identical updates do not invalidate.
-
-Do not add body writes to the global revision. Record only the body state used by each emitted entry: absent, empty, or nonempty for cheap entries; exact bytes or the over-limit class where the projection consumed those inputs. In final committed admission under the permit, verify state with a bounded indexed set comparison for at most 1,024 entry IDs; verify byte equality for at most 12 enriched bodies and at most 24 KiB. Compare by message key, never by unbounded body scans or lengths alone for content used. Test the lookup plan and reader CPU of this atomic check at the ceiling. A mismatch invalidates the attempt even at an unchanged log head; discard the prepared result and follow the existing retry path. A formatting-only edit to an unprocessed nonempty body cannot change that entry's fallback; an absent-to-present or empty-to-nonempty transition can. No response bytes go out before the last check.
-
-For this route only, a log head advance can pass without restart if the retained suffix since the private checked-head watermark contains only private targeted body notices, at most 32 rows and 32 affected message keys in total, and bounded indexed checks prove that none affects the exact selected conversation or reconstructed cohort. All other fence fields must still match. Advance the private watermark only; the response can retain its start marker because it crossed no notice for this selection. A missing/pruned range, oversized suffix, non-body event, selected-cohort notice, or uncertified mapping restarts normally. Keep these negative controls in `view-rest.test.ts`. Do not weaken directory or snapshot fences or treat ordinary ingestion that changes placement or access as unrelated body traffic.
-
-#### Refresh the result already on screen
-
-Keep existing item `preview-invalidated`, topology, and withdrawal handling. Normal message changes already use those paths when they cover the selected preview. They can miss a Markdown-only edit, a reference to a different place, a changed emoji record, or a rename of a mentioned account that never authored a message in the conversation.
-
-- **Body changes:** Collect changed body keys transactionally on insert, delete, and value-changing Markdown updates. Reuse a certified same-commit item invalidation or withdrawal when it covers the message. Otherwise record private targeted body notices, deduplicating and batching at most 32 IDs per record. Derive public item invalidation from current proved reader-visible placement, never from a source message ID on the wire. If mapping is unsafe, use existing holdback instead of guessing. No broad notice for a body write; identical or evidence-only changes do not produce a notice. The private changed keys are transaction bookkeeping, not a dependency index or resolved copy.
-- **Reference inputs:** Coalesce one replayable notice per relevant transaction using a private preview-input revision. Eligible inputs are account/place name, eligibility or access changes, the exact personal label and permit inputs, source authority, and emoji records. Do not include body updates, unrelated properties, identical updates, or rollbacks. An identity change may conservatively invalidate only the shown preview even when it is not mentioned in that preview; do not add a reverse mention index.
-
-Publish the broad notice as an ID-free `preview-content-invalidated` frame on built-in streams only. Keep targeted notices in the item invalidation path. Purge affected open content ahead of ordinary replay when reconciliation is pending; notices do not acknowledge a checkpoint. `caught-up` still advances it, and reconnect and unsafe replay use existing holdback. The client discards the old result and targets, aborts its fetch, and refetches only the shown affected selection when ready. Check session/selection and `itemReadIsCurrent` against the latest applicable item, broad, or withdrawal position. Duplicate notices are idempotent; a different item's notice does not change the selected preview stamp. Resolve every read locally without a reusable cache.
-
-#### Measurement and tests
-
-Compare one row with a 240-row synthetic batch repeating the same references through the shared resolver, separately from preview enrichment. Assert zero network and model calls and identical namespace statement counts for identical distinct keys, with growth only in fixed batches of distinct keys. Count membership, body, witness, and encoding work separately. Measure preview fixtures with 240 entries and at the 1,024-candidate ceiling, with unrelated body writes injected at barriers. Report aggregate CPU total and maximum per reader turn, elapsed time, FIFO wait, turns, retries, statement counts, and fallback counts; do not log names, IDs, URLs, or bodies. Use a controlled clock for guard assertions, not tight real-time CI assertions.
+Compare one row with 240 synthetic rows repeating the same references through the store-backed resolver and preview. Assert zero network/model calls and identical reference lookup counts for the same distinct keys; new distinct keys grow in fixed batches, not per mention. Report aggregate reader-thread CPU total and maximum per turn, turns, SQL counts, elapsed time, permit wait, retries, and placeholders. Keep body, membership, and fence SQL counts separate from reference lookups. Do not log content or IDs. Use controlled clocks and barriers to assert yields, cutoff, and restart behavior, and report hosted timings without a tight wall-clock assertion.
 
 | Test file | CI group | Proof |
 | --- | --- | --- |
-| `packages/markdown/src/markdown.test.ts` | `static-unit` | Safe display Markdown and text, denied/unknown equivalence, escaping and definitions, external file destinations, and emoji alt. |
-| `apps/service/src/reference-resolution.test.ts` (new) | `static-unit` | One row vs. 240 repeated rows; namespace batching; current permits; rename and join/split without account substitution; emoji scope and later eligible artwork. |
-| `packages/store/src/view-read-fence.test.ts` | `static-unit` | Relevant same-head body state, bytes, emoji and permit changes, plus identical updates and rollback; unrelated body writes leave the global revision alone. |
-| `apps/service/src/view-rest.test.ts` | `static-unit` | A 240-message preview preserves all readable IDs, timestamps and order with partial or zero enrichment; newest 12 eligible bodies are prioritized, and a newest reply can refresh. Check 1,024 vs. 1,025 candidates, authorized entries in the newest window, no hidden IDs/counts, and distinct empty, missing, over-limit and unprocessed wording. Repeated unrelated body writes and certified notice-only advances do not restart the read. Selected changes discard stale bytes; non-body, missing-range, oversized and uncertified head advances restart. |
-| `apps/service/src/live/transport.test.ts` | `static-unit` | Fake CPU and wall clocks cover multiple quanta per turn, the optional cutoff preserving every staged entry, reserved final work, the unchanged hard guard, and final admission. |
-| `apps/service/src/live/replay.test.ts` | `static-unit` | Body-only gaps use scoped notices; ordinary unrelated ingestion emits no broad notice; mention-only rename and access loss trigger a coalesced purge without checkpoint advancement. Evidence-only writes, unrelated properties, and rollbacks produce no broad notice. |
-| `apps/mac/src/live/use-live-view.test.ts` and `apps/mac/src/app.test.tsx` | `static-unit` | Refresh on enrichment, rename, recent edit and withdrawal, reject late replies, keep placeholders in order, and show the limit note only for an unexamined tail. Unrelated item notices do not refetch. |
+| `packages/markdown/src/markdown.test.ts` | `static-unit` | Denied/unknown equivalence in both display fields; safe shortening at UTF-8, link-label, definition, and destination boundaries; original allowed external URLs and emoji alt. |
+| `apps/service/src/reference-resolution.test.ts` (new) | `static-unit` | One row vs. 240 repeated rows, distinct-key counts, exact permit parity, rename and join/split behavior, emoji scope and later eligible artwork. |
+| `packages/store/src/view-read-fence.test.ts` | `static-unit` | Body insert/delete/Markdown edit, emoji and permit updates bump the revision; identical and evidence-only writes and rollback do not. |
+| `apps/service/src/view-rest.test.ts` | `static-unit` | All 240 ordinary entries resolve with no placeholders, in existing order. A forced cutoff favors recent bodies and preserves every ID, time, empty state and missing-pair fallback. Long bodies expose a safe beginning, not a clipped address. A between-turn same-head change restarts and cannot leak stale content; denied containing places stay omitted. |
+| `apps/service/src/live/transport.test.ts` | `static-unit` | Controlled clocks exercise multiple bounded steps per turn, cutoff and reserved finishing time, unchanged hard guard and retry count, and final fence admission. |
+| `apps/service/src/live/replay.test.ts` | `static-unit` | One coalesced notice covers mention-only rename/access loss, emoji, and Markdown-only changes missing an item event. Covered message changes, no-ops and unrelated properties do not emit a second notice. Rollback emits none. |
+| `apps/mac/src/live/use-live-view.test.ts` and `apps/mac/src/app.test.tsx` | `static-unit` | Visible enrichment, rename, edit, and target loss refresh the selection, purge the previous destinations, and reject stale responses without resetting the list. |
 
-Add no integration files and do not touch `source-reconciliation-deep.int.test.ts`, shard assignments, or timeouts. Make no live Slack or model calls. During implementation run `pnpm verify` and report which groups actually ran and why any could not run.
-
-#### Alternatives and risks
-
-An enrichment-only prefix would silently remove recent replies; staging cheap entries separately preserves the timeline without putting every body through remark. A global body revision or broad body notice makes unrelated ingestion compete with the selected read. Exact body witnesses and the narrow, fail-closed head exception avoid that without bypassing access checks. Profile the manifest and final witness query at the ceiling; neither proof nor independent entry enumeration is optional work that can be skipped to buy parsing time.
+No integration additions, shard or timeout changes, or live Slack/model calls. Leave `source-reconciliation-deep.int.test.ts` untouched. During implementation run `pnpm verify` and report any group that could not run and why. Per-occurrence lookup and stored resolution are rejected because they increase SQL work or create withdrawal races. The main implementation risks are malformed shortening and an unnecessary notice on ordinary writes; cover both before widening the patch. If an atomic step cannot fit on hosted runners, reduce that step's size or split its work, not the number of preview entries or the hard guard.
 
 ## Task list
 
 *(Added by task decomposition stage)*
 
-- [ ] **Story: Resolve a reader's batch locally**
-  - [ ] **Task: Add set-based reference checks**
-    - **Description**: Share current exact-account, personal-label and place permissions and read emoji by exact ID and occurrence scope.
+- [ ] **Story: Resolve one reader's references locally**
+  - [ ] **Task: Batch exact reference permits and labels**
+    - **Description**: Share the existing account, personal-label, and place checks and batch emoji by exact record and scope.
     - **Acceptance criteria**:
-      - [ ] Batch and single-record permits agree across reader/source mismatch, denial and withdrawn label slots.
-      - [ ] Renames and membership changes never substitute another account; matching shortcodes do not authorize a different emoji.
-    - **Dependencies**: #170, #171 and #191 (merged).
-  - [ ] **Task: Project safe text and Markdown**
-    - **Description**: Parse and collect normalized candidates once, deduplicate exact keys, and rebuild only safe display output.
+      - [ ] Batch permits match the existing single-key behavior; renames and joins/splits preserve the exact selected account.
+      - [ ] Repeated mentions add no network calls or per-occurrence SQL.
+    - **Dependencies**: #170, #171, and #191 (merged).
+  - [ ] **Task: Build safe display projections**
+    - **Description**: Reuse the Markdown dialect and reference grammar to project safe text, Markdown, and shortened prefixes.
     - **Acceptance criteria**:
-      - [ ] Missing and denied references serialize identically with no leaked label, ID, URL, tooltip, or reason.
-      - [ ] Permitted external file destinations are unchanged and emoji fallback or eligible artwork does not require a body rewrite.
-    - **Dependencies**: Task: Add set-based reference checks.
-- [ ] **Story: Retain readable entries within the existing read budget**
-  - [ ] **Task: Fence the inputs used by the preview**
-    - **Description**: Check the entry body states, selected enriched bytes, and existing authorization and publication proofs before submission. Certify only bounded unrelated notice suffixes.
+      - [ ] Denied and unknown targets have indistinguishable neutral output; clipping cannot expose an ID, old label, or partial URL.
+      - [ ] Eligible external file targets stay unchanged; later eligible emoji artwork requires no message rewrite.
+    - **Dependencies**: Task: Batch exact reference permits and labels.
+- [ ] **Story: Read the whole preview within the current budget**
+  - [ ] **Task: Fence the new read inputs**
+    - **Description**: Extend the existing revision triggers for paired Markdown, emoji, and uncovered lookup inputs.
     - **Acceptance criteria**:
-      - [ ] Relevant same-head updates discard stale results; repeated unrelated body writes do not restart the preview.
-      - [ ] Non-body changes, missing ranges, and uncertified or excessive suffixes use the original restart path.
-    - **Dependencies**: Task: Publish scoped preview notices.
-  - [ ] **Task: Stage all admitted entries before enriching bodies**
-    - **Description**: Enumerate and stage cheap entries separately from the newest-body enrichment budget. Use bounded quanta and stop optional work with time reserved for final admission.
-    - **Acceptance criteria**:
-      - [ ] An ordinary long preview preserves every admitted message in order even with no enrichment. Only the exceptional scan ceiling sets the limited flag, and its window and order are deterministic.
-      - [ ] Missing, empty, oversized, and unprocessed messages return their specified states without reading legacy text.
-      - [ ] Count and fake-clock tests prove fixed-batch work, readable fallback, and unchanged admission and CPU limits.
-    - **Dependencies**: Task: Fence the inputs used by the preview; Task: Project safe text and Markdown.
-- [ ] **Story: Keep the open preview current**
-  - [ ] **Task: Publish scoped preview notices**
-    - **Description**: Reuse current item events, close body-only gaps with private targeted notices, and coalesce reference-input notices separately.
-    - **Acceptance criteria**:
-      - [ ] Unrelated body changes, evidence-only writes, unrelated properties, and rollbacks do not broadcast a broad notice.
-      - [ ] A missed body edit invalidates the permitted affected conversation without exposing source message IDs. A mention-only rename or access loss invalidates open content without resetting the checkpoint.
+      - [ ] A relevant change between turns restarts the read without stale output; no-op and rolled-back changes do not.
     - **Dependencies**: None.
-  - [ ] **Task: Purge and refetch the shown result**
-    - **Description**: Reuse preview UI and marker checks to drop withdrawn content, show staged entries, and admit fresh responses for the current selection only.
+  - [ ] **Task: Integrate bounded resolution into the full preview**
+    - **Description**: Stage all authorized entries, enrich recent bodies first, and assemble them in existing order under the current turn and request limits.
     - **Acceptance criteria**:
-      - [ ] Renames, recent edits, and withdrawals refresh the active preview; unrelated notices do not refetch it and late responses cannot restore a withdrawn target.
-    - **Dependencies**: Task: Publish scoped preview notices; Task: Stage all admitted entries before enriching bodies.
-  - [ ] **Task: Record the read path and verify the patch**
-    - **Description**: Update `context-agent/wiki/code-map.md` and write `context-agent/decisions/viewer-scoped-reference-resolution.md` in the repository decision format. Record host measurements and verification results.
+      - [ ] The ordinary 240-message fixture resolves fully; a controlled cutoff preserves all entries and uses fallbacks only for unfinished bodies.
+      - [ ] Missing pairs never use legacy text, long bodies show safe shortened wording, and no deadline or budget changes.
+    - **Dependencies**: Task: Build safe display projections; Task: Fence the new read inputs.
+- [ ] **Story: Refresh the shown preview**
+  - [ ] **Task: Coalesce notices for gaps in existing invalidation**
+    - **Description**: Add one ID-free notice for uncovered reference or body changes and reuse covering item events.
     - **Acceptance criteria**:
-      - [ ] The docs explain enumeration versus enrichment, notice scoping, final checks, and the preview-only destination rule distinct from #153.
-      - [ ] Report measured hosted work and actual verification results without relaxing any deadline or CI limit.
-    - **Dependencies**: Task: Purge and refetch the shown result.
+      - [ ] Mention-only changes and uncovered Markdown edits purge the shown result; covered writes, identical updates, unrelated properties, and rollbacks do not broadcast.
+      - [ ] Late replies cannot restore withdrawn destinations, and the notice does not acknowledge a list checkpoint.
+    - **Dependencies**: Task: Fence the new read inputs; Task: Integrate bounded resolution into the full preview.
+  - [ ] **Task: Record and verify the patch**
+    - **Description**: Update `context-agent/wiki/code-map.md` and `context-agent/decisions/viewer-scoped-reference-resolution.md`. Record the measurement comparison and actual verification results.
+    - **Acceptance criteria**:
+      - [ ] The docs locate the batch path, existing fence and notice, and distinguish preview-wire destination safety from #153.
+      - [ ] Report measured work and actual verification status without changing CI groups, shards, or timeouts.
+    - **Dependencies**: Task: Coalesce notices for gaps in existing invalidation.

@@ -1230,8 +1230,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   fresh authenticated HTTP probes. The two integration files keep the cold
   join-heavy/recovery and large-closure cases separate. The large template
   writes normalized pairs; both preview probes require the exact title, text
-  and display Markdown with zero placeholders, allowing one retry only after
-  a witnessed optional-work cutoff. `tools/verify/parity.test.mjs`
+  and display Markdown with zero placeholders. They share the bounded retry
+  for temporary refusals and separately allow one retry for partial content
+  after a witnessed optional-work cutoff. `tools/verify/parity.test.mjs`
   checks their shard ownership. `browse-preparation.test.ts` models the shipped
   supervisor exit/load policy; native `installed.rs` tests the refusal path
   without starting a launch agent.

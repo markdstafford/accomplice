@@ -125,8 +125,8 @@ async function loopbackPort() {
   });
 }
 
-// The view reads retry temporary refusals, as the app does. The cold preview
-// oracle below only retries partial content after a witnessed cutoff.
+// All reads, including cold previews, retry temporary refusals within the
+// existing bound. The separate partial-content retry requires a witnessed cutoff.
 const temporary = /_work_budget_exceeded$|^view_request_timeout$/;
 const maxReadRetries = 4;
 // A local-all snapshot that misses the 2 s request deadline answers 409
@@ -227,7 +227,6 @@ async function run(path, expected, kind) {
         }),
       );
       if (
-        !isPreview &&
         attempt < maxReadRetries &&
         ((response.status === 503 &&
           stats.some(({ code }) => temporary.test(code))) ||

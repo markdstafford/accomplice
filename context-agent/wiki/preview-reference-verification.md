@@ -51,8 +51,10 @@ hosted CI timings.
 | preview-b | 295.07 / 12.87 | 300.81 / 0.62 | 27 | 26 | 0 / 3 | 4 | 0 (0) | 0 | 0 |
 
 Both probes returned the full expected text, display Markdown and title on
-the first try. The probe permits one retry only for a partial response with
-a witnessed optional-work cutoff; it never accepts placeholders as final output.
+the first try. Cold previews share the bounded retry for temporary refusals
+with the other reads. The probe separately permits one retry for a partial
+response only after a witnessed optional-work cutoff. It never accepts
+placeholders as final output.
 
 ## Verification status
 

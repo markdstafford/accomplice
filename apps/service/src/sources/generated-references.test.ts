@@ -162,3 +162,85 @@ test('account-only revocation withdraws the projected wording across regain', as
     await f.stop();
   }
 });
+
+test('an unenriched account keeps its exact ask link across a personal rename', async () => {
+  const calls = vi.fn();
+  const f = generatedReferenceFixture(
+    () => async () => {
+      throw new Error('Unexpected conversation model call');
+    },
+    async (_job, prompt, schema) => {
+      const { messages } = JSON.parse(prompt.split('\n').at(-1)!) as {
+        messages: { id: string; author: string; text: string }[];
+      };
+      calls(prompt);
+      const [{ id, author, text }] = messages as [(typeof messages)[number]];
+      expect(text).toContain('[account](ac-ref:r1)');
+      expect(text).not.toContain('accomplice://');
+      return {
+        kind: 'result',
+        value: schema.parse({
+          outstanding: [
+            {
+              kind: 'action',
+              askerId: author,
+              introducingMessageId: id,
+              supportingMessageIds: [id],
+              text: citation,
+              existingAskId: null,
+            },
+          ],
+          handled: [],
+        }),
+        provenance: {
+          task: 'asks',
+          provider: 'fake',
+          model: 'fake',
+          profileId: 'fast',
+          profileRevision: 1,
+        },
+      };
+    },
+  );
+  try {
+    const id = f.post(1);
+    const address = f.address(id);
+    f.jobs.start();
+    await vi.advanceTimersByTimeAsync(6_000);
+    const saved = f.asks(address);
+    expect(saved).toMatchObject({
+      state: 'set',
+      value: [
+        {
+          id: expect.any(String),
+          text: 'Ask [@someone](' + f.destination + ') about **rollout**.',
+        },
+      ],
+    });
+    const label = () =>
+      f.db.read((db) =>
+        f.participants.accountReferenceLabel(
+          db,
+          f.sourceId,
+          f.viewer,
+          f.account,
+        ),
+      );
+    expect(label()).toBe('@someone');
+    f.db.transaction((tx) =>
+      f.participants.setAccountReferenceLabel(
+        tx,
+        f.sourceId,
+        f.viewer,
+        f.account,
+        'Priya',
+      ),
+    );
+    expect(label()).toBe('Priya');
+    await vi.advanceTimersByTimeAsync(6_000);
+    expect(f.asks(address)).toEqual(saved);
+    expect(calls).toHaveBeenCalledOnce();
+  } finally {
+    await f.stop();
+  }
+});

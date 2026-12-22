@@ -1,3 +1,7 @@
+import {
+  attentionCoverage,
+  attentionMessagesRead,
+} from '@accomplice/properties';
 import type {
   AttentionImportance,
   AttentionValue,
@@ -56,6 +60,10 @@ export const inputManifest = z.strictObject({
   ),
   revisions: z.record(z.string(), revision.nullable()),
   semantic: hash,
+  coverage: attentionCoverage.optional(),
+  messagesRead: attentionMessagesRead.optional(),
+  normalizedInputsChanged: z.boolean().optional(),
+  witnessContinuity: z.record(z.string(), hash).optional(),
   askStamp: z
     .strictObject({ fingerprint: hash, checking: z.boolean() })
     .optional(),

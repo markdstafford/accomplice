@@ -575,15 +575,18 @@ export class Properties {
             : provenanceKind === 'asks'
               ? asksModelDetails.parse(provenance)
               : conversationModelDetails.parse(provenance);
-        if (
-          'coverage' in details &&
-          details.coverage &&
-          (details.coverage.excerpts.length !== details.messagesRead.length ||
+        if ('coverage' in details && details.coverage) {
+          const excerpts = details.messagesRead.filter(
+            (message) => !('tombstone' in message),
+          );
+          if (
+            details.coverage.excerpts.length !== excerpts.length ||
             details.coverage.excerpts.some(
-              ({ id }, i) => id !== details.messagesRead[i]?.id,
-            ))
-        )
-          throw new TypeError('Invalid covered excerpt manifest');
+              ({ id }, i) => id !== excerpts[i]?.id,
+            )
+          )
+            throw new TypeError('Invalid covered excerpt manifest');
+        }
         const support = modelSupport(db, evidence, upstream, stale);
         const covered = new Map(
           support
@@ -1237,6 +1240,7 @@ export class Properties {
     const validatedMarkdown =
       provenance?.origin === 'model' &&
       'coverage' in provenance.details &&
+      provenance.details.task !== 'asks' &&
       provenance.details.coverage !== undefined;
     this.#index.rebuild(tx, addr, version, value, validatedMarkdown);
     return value;

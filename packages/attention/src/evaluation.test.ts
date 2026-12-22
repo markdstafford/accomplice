@@ -47,7 +47,7 @@ test('normalizes answers and reports dimension counts and text-free disagreement
   expect(JSON.stringify(report)).not.toContain('PRIVATE SENTINEL');
   expect(
     evaluateDefaults(adaptReview(review, answers), new Map()).coverage,
-  ).toEqual({ eligible: 2, scored: 0 });
+  ).toEqual({ eligible: 1, scored: 0 });
 });
 
 test('cached decisions are validated and fenced by case inputs and route identity', async () => {
@@ -117,4 +117,104 @@ test('a failed rules call keeps validated inputs for a later run', async () => {
   expect(await evaluateCase(input.cases[0]!, broker, topics, cache)).toBeNull();
   expect(await evaluateCase(input.cases[0]!, broker, topics, cache)).toBeNull();
   expect(stages).toEqual(['asks', 'rules', 'rules']);
+});
+
+test('evaluation shares admission and rejects legacy text and invalid cached witnesses', async () => {
+  const input = adaptReview(
+    {
+      cases: [
+        {
+          id: 'normalized',
+          signals: {
+            messages: [
+              {
+                id: 'm',
+                actor: { id: 'a' },
+                text: 'OLD SENTINEL',
+                normalizedMarkdown: 'Choose a date',
+              },
+            ],
+          },
+        },
+        ...review.cases.filter(({ id }) => id === 'case-b'),
+      ],
+    },
+    {
+      normalized: { attention: 'watch', importance: 'medium' },
+      'case-b': answers['case-b'],
+    },
+  );
+  let generate = 0;
+  let rules = 0;
+  const broker: EvaluationCall = {
+    identity: () => 'fake',
+    async run(_task, text, schema, validate) {
+      const wire = JSON.parse(text.split('\n').at(-1)!);
+      expect(text).not.toContain('OLD SENTINEL');
+      expect(text).not.toContain('PRIVATE SENTINEL');
+      if (text.startsWith('Task asks')) {
+        generate++;
+        const message = wire.messages[0];
+        expect(message.text).toBe('Choose a date');
+        const value = schema.parse({
+          outstanding: [
+            {
+              kind: 'decision',
+              askerId: message.author,
+              introducingMessageId: message.id,
+              supportingMessageIds: [message.id],
+              text: '**Choose** a date',
+              existingAskId: null,
+            },
+          ],
+          handled: [],
+        });
+        expect(validate(value)).toBe(true);
+        return value;
+      }
+      rules++;
+      expect(wire.asks[0].need).toBe('**Choose** a date');
+      const value = schema.parse({
+        decisions: wire.rules.flatMap(
+          ({ id, askIds }: { id: string; askIds: (string | null)[] }) =>
+            askIds.map((askId) => ({
+              ruleId: id,
+              askId,
+              matched: false,
+              messageIds: ['m'],
+            })),
+        ),
+      });
+      expect(validate(value)).toBe(true);
+      return value;
+    },
+  };
+  const topics = async () => [];
+  const cache: Record<string, unknown> = {};
+  const [entry, legacy] = input.cases;
+  const scored = await evaluateCase(entry!, broker, topics, cache);
+  expect(await evaluateCase(legacy!, broker, topics, cache)).toBeNull();
+  const cached = Object.values(cache)[0] as {
+    decisions: NonNullable<typeof scored>['decisions'];
+  };
+  cached.decisions.decisions[0]!.messageIds = ['unknown'];
+  expect(await evaluateCase(entry!, broker, topics, cache)).toBeTruthy();
+  expect([generate, rules]).toEqual([1, 2]);
+  expect(evaluateDefaults(input, new Map([[entry!.id, scored]]))).toMatchObject(
+    {
+      coverage: { eligible: 1, scored: 1 },
+      skipped: { missingNormalized: 1, unscored: 0 },
+    },
+  );
+});
+
+test('reports normalized model coverage separately from legacy fixtures and failed calls', () => {
+  const input = adaptReview(review, answers);
+  expect(evaluateDefaults(input, new Map([['case-a', null]]))).toMatchObject({
+    coverage: { eligible: 1, scored: 0 },
+    skipped: { missingNormalized: 1, unscored: 1 },
+  });
+  expect(evaluateDefaults(input)).toMatchObject({
+    coverage: { eligible: 2, scored: 2 },
+  });
 });

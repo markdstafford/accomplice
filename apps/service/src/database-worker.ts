@@ -1,3 +1,4 @@
+import type { ReferenceLookup } from '@accomplice/conversations';
 import { teamSplitPending } from './ai-subscription.js';
 import { attachConversationViews } from './view-writer.js';
 import { readLogHead } from '@accomplice/store';
@@ -22,6 +23,7 @@ import {
   attentionRulesRecipe,
   modelConfigured,
   selectRevision,
+  snapshot as aiSnapshot,
 } from '@accomplice/ai';
 import { Topics, assignmentTuning } from '@accomplice/topics';
 import { topicRequest } from './topics-writer.js';
@@ -351,6 +353,15 @@ async function start({
         invalidateProfile(tx);
     });
     const participants = new Participants(db, properties, jobs, records);
+    const referencePermission: ReferenceLookup = (
+      tx,
+      sourceId,
+      viewer,
+      target,
+    ) =>
+      target.kind === 'account'
+        ? participants.captureAccountReference(tx, sourceId, viewer, target.id)
+        : undefined;
     const formation = (conversations = new Conversations(
       db,
       jobs,
@@ -421,15 +432,7 @@ async function start({
         priority: () => jobs.tuning.minBasePriority,
         modelConfigured: canSchedule,
         selectRoute,
-        referencePermission: (tx, sourceId, viewer, target) =>
-          target.kind === 'account'
-            ? participants.captureAccountReference(
-                tx,
-                sourceId,
-                viewer,
-                target.id,
-              )
-            : undefined,
+        referencePermission,
         onSkip: (task, counts) =>
           send({
             type: 'job_event',
@@ -551,6 +554,22 @@ async function start({
       },
     });
     const asks = (attention = new Attention(db, properties, jobs, {
+      referencePermission,
+      selectRoute(snapshot) {
+        const state = aiSnapshot(snapshot);
+        const selected = state.routes.find(
+          ({ task }) => task === asksRecipe.routingKey,
+        );
+        const revision = state.revisions.find(
+          ({ profileId }) => profileId === selected?.profileId,
+        );
+        return (
+          revision && {
+            profileId: revision.profileId,
+            profileRevision: revision.revisionNumber,
+          }
+        );
+      },
       now: fixtureClock?.clock.now ?? Date.now,
       modelConfigured: (tx) => canSchedule(tx, asksRecipe.routingKey),
       prepareProjection: (tx, viewer) =>
@@ -658,6 +677,7 @@ async function start({
       jobs,
       asks,
       {
+        referencePermission,
         now: fixtureClock?.clock.now ?? Date.now,
         onOutcome: (outcome, durationMs) =>
           send({

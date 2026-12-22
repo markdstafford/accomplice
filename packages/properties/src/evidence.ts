@@ -56,21 +56,19 @@ export function modelRecipeFingerprint(
 }
 
 const coverage = z.strictObject({
-  excerpts: z
-    .array(
-      z.strictObject({
-        id: z.uuid(),
-        bodyRevision: z.strictObject({
-          kind: z.enum(['original', 'edited', 'deleted', 'inferred-deleted']),
-          observation: z.int().positive().optional(),
-          edited: z.string().optional(),
-          revision: z.string().optional(),
-        }),
-        sourceExtent: z.int().positive(),
-        partial: z.boolean(),
+  excerpts: z.array(
+    z.strictObject({
+      id: z.uuid(),
+      bodyRevision: z.strictObject({
+        kind: z.enum(['original', 'edited', 'deleted', 'inferred-deleted']),
+        observation: z.int().positive().optional(),
+        edited: z.string().optional(),
+        revision: z.string().optional(),
       }),
-    )
-    .min(1),
+      sourceExtent: z.int().positive(),
+      partial: z.boolean(),
+    }),
+  ),
   missingNormalized: versionSchema,
   unusable: versionSchema,
   omitted: versionSchema,
@@ -80,7 +78,9 @@ export type ConversationCoverage = z.infer<typeof coverage>;
 export const conversationModelDetails = modelRoute.extend({
   promptVersion: z.int().positive(),
   inputFingerprint,
-  coverage: coverage.optional(),
+  coverage: coverage
+    .extend({ excerpts: coverage.shape.excerpts.min(1) })
+    .optional(),
   messagesRead: z
     .array(z.strictObject({ id: z.uuid(), version: versionSchema }))
     .min(1),
@@ -112,17 +112,38 @@ export const outcomeModelDetails = modelRoute.extend({
   outcomeVersion: versionSchema.optional(),
   outcomeExcerptLength: versionSchema.optional(),
 });
+export const attentionMessagesRead = z.array(
+  z.strictObject({
+    id: z.uuid(),
+    version: versionSchema,
+    tombstone: z.literal(true).optional(),
+  }),
+);
+export const attentionCoverage = coverage.extend({
+  priorDescriptions: z.array(
+    z.strictObject({
+      id: z.uuid(),
+      revision: versionSchema,
+      support: z.array(
+        z.strictObject({
+          materialRef: id,
+          observedVersion: versionSchema,
+          accessEpoch: versionSchema,
+          sourceGateGeneration: versionSchema.optional(),
+          visibilityEpoch: versionSchema.optional(),
+        }),
+      ),
+    }),
+  ),
+});
+export type AttentionCoverage = z.infer<typeof attentionCoverage>;
 export const asksModelDetails = modelRoute.extend({
   task: z.literal('asks'),
   routingKey: z.literal('attention'),
   promptVersion: z.int().positive(),
-  messagesRead: z.array(
-    z.strictObject({
-      id: z.uuid(),
-      version: versionSchema,
-      tombstone: z.literal(true).optional(),
-    }),
-  ),
+  inputFingerprint,
+  coverage: attentionCoverage.optional(),
+  messagesRead: attentionMessagesRead,
 });
 export type AsksModelDetails = z.infer<typeof asksModelDetails>;
 export const modelDetails = z.union([

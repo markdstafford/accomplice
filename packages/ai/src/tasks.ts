@@ -27,11 +27,11 @@ export const languageOutputNeeds = {
 export const asksRecipe = {
   task: 'asks',
   routingKey: 'attention',
-  promptVersion: { generate: 1, check: 2 },
+  promptVersion: { generate: 2, check: 3 },
 } as const;
 
 export const attentionRulesRecipe = {
   task: 'attention-rules',
   routingKey: 'attention',
-  promptVersion: 1,
+  promptVersion: 2,
 } as const;

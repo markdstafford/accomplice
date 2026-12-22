@@ -26,7 +26,15 @@ export function publishLedger(
     at: number;
   },
 ) {
-  const { stored, byId, input, witnesses, promptBasis } = current;
+  const {
+    stored,
+    byId,
+    input,
+    witnesses,
+    promptBasis,
+    model,
+    admittedDescriptions,
+  } = current;
   const old = new Map(stored.map((ask) => [ask.askId, ask]));
   const selected = new Map<string, StoredAsk>();
   const outstanding: string[] = [];
@@ -56,6 +64,7 @@ export function publishLedger(
         'status',
         'rank',
         'text',
+        'descriptionFormat',
         'asker',
         'kind',
         'restored',
@@ -67,36 +76,49 @@ export function publishLedger(
     )
       record(next);
   };
-  const currentSupport = (ask: StoredAsk, witness?: string[]) => {
+  const descriptionSupport = (ask: StoredAsk) => {
     const intro = byId.get(ask.introductionId);
-    const refs = new Set(witness?.map((id) => byId.get(id)?.materialRef));
-    const edges = promptBasis.map((edge) => ({
-      ...edge,
-      role: (edge.materialRef === intro?.materialRef
-        ? 'introducing'
-        : refs.has(edge.materialRef)
-          ? 'witness'
+    replaceSupport(
+      tx,
+      ask,
+      0,
+      promptBasis.map((edge) => ({
+        ...edge,
+        role: (edge.materialRef === intro?.materialRef
+          ? 'introducing'
           : edge.materialRef.startsWith('source-message:')
             ? 'supporting'
             : 'access') as Edge['role'],
-    }));
-    replaceSupport(tx, ask, 0, edges);
+      })),
+    );
   };
+  const literal = (ask: StoredAsk) =>
+    admittedDescriptions.has(ask.askId) ? ask.text : '';
   const keep = (entry: Candidate, index: number) => {
     const before = entry.existingAskId
       ? old.get(entry.existingAskId)!
       : undefined;
     const intro = byId.get(entry.introducingMessageId)!;
+    const retain =
+      before &&
+      ((!intro.deleted && !intro.input.text) ||
+        (admittedDescriptions.has(before.askId) &&
+          before.descriptionFormat === 'normalized-v1' &&
+          before.text === entry.text));
     const next: StoredAsk = {
       viewerId: owner.viewer,
       rowItemId: owner.rowItemId,
       conversationId: owner.address,
       askId: before?.askId ?? randomUUID(),
-      kind: entry.kind,
+      kind: retain && !intro.input.text ? before.kind : entry.kind,
       asker: entry.askerId,
       since: before?.since ?? intro.at,
       firstArrival: before?.firstArrival ?? intro.at,
-      text: entry.text,
+      text: retain ? literal(before) : entry.text,
+      descriptionFormat: retain ? before.descriptionFormat : 'normalized-v1',
+      descriptionRevision: retain
+        ? before.descriptionRevision
+        : (before?.descriptionRevision ?? 0) + 1,
       introductionKind: 'message',
       introductionId: intro.id,
       status: 'outstanding',
@@ -107,7 +129,7 @@ export function publishLedger(
       mergeOrigin: !!intro.origin || !!before?.mergeOrigin,
     };
     write(next);
-    currentSupport(next);
+    if (!retain) descriptionSupport(next);
     if (!before) {
       const ordinal = transition(
         tx,
@@ -159,14 +181,10 @@ export function publishLedger(
       rank: null,
       rowRevision: owner.revision,
       asker: intro.input.author ?? before.asker,
-      text:
-        prior.get(entry.askId)?.text ||
-        intro.input.text?.trim().slice(0, 300) ||
-        '',
+      text: literal(before),
     };
     write(next);
-    currentSupport(next, entry.witnessMessageIds);
-    const existing = handlingEvidence(tx.db, properties, before, witnesses);
+    const existing = handlingEvidence(tx.db, properties, before, model);
     if (
       before.status !== 'handled' ||
       existing?.reason !== entry.reason ||
@@ -187,7 +205,7 @@ export function publishLedger(
               ? {
                   ...edge,
                   role: 'witness' as const,
-                  semanticHash: witnesses.get(id)!,
+                  semanticHash: `normalized-v1:${witnesses.get(id)!}:${model.continuity.get(id)!}`,
                 }
               : { ...edge, role: 'access' as const },
           );
@@ -214,11 +232,11 @@ export function publishLedger(
       if (decision?.status === 'kept') {
         const next = {
           ...ask,
+          text: literal(ask),
           rank: outstanding.length,
           rowRevision: owner.revision,
         };
         write(next);
-        currentSupport(next);
         outstanding.push(next.askId);
       } else if (decision) handle(decision);
     }
@@ -228,7 +246,7 @@ export function publishLedger(
       !prior.has(ask.askId) ||
       selected.has(ask.askId) ||
       ask.status !== 'handled' ||
-      !handlingEvidence(tx.db, properties, ask, witnesses)
+      !handlingEvidence(tx.db, properties, ask, model)
     )
       continue;
     const intro = byId.get(ask.introductionId)!;
@@ -236,13 +254,9 @@ export function publishLedger(
       ...ask,
       rowRevision: owner.revision,
       asker: intro.input.author ?? ask.asker,
-      text:
-        prior.get(ask.askId)?.text ||
-        intro.input.text?.trim().slice(0, 300) ||
-        '',
+      text: literal(ask),
     };
     write(next);
-    currentSupport(next);
     if (next.text) handled.push(next.askId);
   }
   return { outstanding, handled };

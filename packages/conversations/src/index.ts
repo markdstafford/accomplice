@@ -89,3 +89,13 @@ export {
   finishBrowseRoutes,
   writeBrowseRouteBatch,
 } from './identity/routing.js';
+
+export {
+  captureNormalizedBodies,
+  coveredBodiesCurrent,
+  generatedReferencePermits,
+  normalizedBodyRevision,
+  occurrenceTargets,
+  type ReferenceLookup,
+  type BodyBasis,
+} from './generated/inputs.js';

@@ -1,9 +1,12 @@
+import { referenceAddress } from '@accomplice/markdown';
+import { digest } from '../policy/unstructured/recipe.js';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { asksRecipe } from '@accomplice/ai';
 import type { ConversationAsks, Ask } from '@accomplice/contract';
 import {
   captureConversationPermission,
+  captureNormalizedBodies,
   currentConversationBinding,
   currentConversationHistoryImport,
   currentConversationRow,
@@ -27,6 +30,8 @@ import {
 import {
   PropertyAccessError,
   type ModelDetails,
+  type ModelRecipeRoute,
+  type PropertyValue,
   type Properties,
 } from '@accomplice/properties';
 import type {
@@ -40,8 +45,11 @@ import {
   capture,
   gather,
   generationFingerprint,
+  attentionPermits,
+  captureModelMessages,
+  modelBodiesCurrent,
+  readableMemberIds,
   isOwn,
-  semanticWitnesses,
   unique,
   type AskProfile,
   type InputsPort,
@@ -50,7 +58,7 @@ import {
   asksPrompt,
   generationSchema,
   checkSchema,
-  validateResult,
+  admitResult,
 } from './recipe.js';
 import { publishLedger } from './reconcile.js';
 import {
@@ -62,6 +70,7 @@ import {
   asWire,
   askKey,
   eraseUnsupportedHistory,
+  evidenceOf,
   handlingEvidence,
   introducedIn,
   ref,
@@ -136,6 +145,7 @@ type Guards = DomainGuards & {
 export interface AttentionOptions extends InputsPort {
   now?: () => number;
   modelConfigured?(tx: DatabaseTransaction): boolean;
+  selectRoute?(db: ReadDatabase): ModelRecipeRoute | undefined;
   prepareProjection(tx: DatabaseTransaction, viewer: string): boolean;
   generate<T>(
     job: JobContext,
@@ -239,10 +249,10 @@ export class Attention {
             const same =
               value.state !== 'pending' &&
               value.stale &&
+              this.#routeMatches(value, this.options.selectRoute?.(tx.db)) &&
               owner.generationFingerprint &&
-              generationFingerprint(
-                this.#captureInput(tx, binding, address).input,
-              ) === owner.generationFingerprint;
+              this.#captureInput(tx, binding, address).fingerprint ===
+                owner.generationFingerprint;
             if (same) this.#model.setStale(tx, owner.rowItemId, false);
             else if (value.state === 'pending' || value.stale)
               this.#refresh(tx, address);
@@ -253,6 +263,18 @@ export class Attention {
       },
     });
     jobs.registerRecovery((tx) => this.seed(tx));
+  }
+
+  #routeMatches(value: PropertyValue, route: ModelRecipeRoute | undefined) {
+    if (!this.options.selectRoute) return true;
+    const details = value.provenance?.details;
+    return (
+      !!route &&
+      !!details &&
+      'profileId' in details &&
+      details.profileId === route.profileId &&
+      details.profileRevision === route.profileRevision
+    );
   }
 
   #ensureRow(
@@ -403,6 +425,7 @@ export class Attention {
       address,
       basis,
       checkInput,
+      attentionPermits(tx, this.properties, this.options, binding),
     );
   }
 
@@ -516,6 +539,7 @@ export class Attention {
     tx: DatabaseTransaction,
     {
       asksChanged,
+      bodyOnly,
       retired,
       reshaped,
       transfers,
@@ -591,8 +615,8 @@ export class Attention {
       }
       touched.add(address);
     }
-    // A topology reset never carries old wording (which may depend on sibling
-    // messages) into the next model input. Retain identity by introduction.
+    // Keep wording and status proof on a move only when its source messages
+    // remain within the exact destination and its access proof still holds.
     for (const address of reshaped) {
       const ids = new Set(
         currentConversationMessages(tx.db, binding, address).map(
@@ -603,11 +627,6 @@ export class Attention {
         if (!ids.has(ask.introductionId)) {
           tx.db.delete(asks).where(askKey(binding.viewer, ask.askId)).run();
         } else {
-          tx.db
-            .update(asks)
-            .set({ text: '' })
-            .where(askKey(binding.viewer, ask.askId))
-            .run();
           const edges = tx.db
             .select()
             .from(supports)
@@ -623,15 +642,29 @@ export class Attention {
               edges
                 .filter(
                   (edge) =>
-                    edge.ownerOrdinal === 0 ||
-                    (edge.materialRef.startsWith('source-message:') &&
-                      !ids.has(
-                        edge.materialRef.slice('source-message:'.length),
-                      )),
+                    edge.materialRef.startsWith('source-message:') &&
+                    !ids.has(edge.materialRef.slice('source-message:'.length)),
                 )
                 .map(({ ownerOrdinal }) => ownerOrdinal),
             ),
           ];
+          const description = edges
+            .filter(({ ownerOrdinal }) => ownerOrdinal === 0)
+            .map(evidenceOf);
+          if (
+            cut.includes(0) ||
+            !description.length ||
+            !this.properties.materialSnapshotAccessible(tx.db, description, {
+              lastKnown: true,
+            })
+          ) {
+            if (!cut.includes(0)) cut.push(0);
+            tx.db
+              .update(asks)
+              .set({ text: '' })
+              .where(askKey(binding.viewer, ask.askId))
+              .run();
+          }
           eraseUnsupportedHistory(tx, ask, cut);
           if (ask.handlingOrdinal !== null && cut.includes(ask.handlingOrdinal))
             tx.db
@@ -686,11 +719,22 @@ export class Attention {
     }
     for (const address of new Set([...touched, ...refreshTrigger])) {
       if (retired.has(address)) continue;
-      if (touched.has(address))
+      const missingBodyOnly =
+        bodyOnly?.has(address) &&
+        (() => {
+          const ids = readableMemberIds(
+            currentConversationMessages(tx.db, binding, address),
+          );
+          return captureNormalizedBodies(tx.db, ids).size < ids.length;
+        })();
+      if (touched.has(address) && !missingBodyOnly)
         this.#model.setStale(tx, rowItemId(address), true);
       if (deferRefresh && !reshaped.has(address)) continue;
       const owner = this.#ensureRow(tx, binding.viewer, address);
-      if (touched.has(address))
+      if (missingBodyOnly) this.#clear(tx, owner, true);
+      // Body-only notifications already have an independent exact fence.
+      // Do not supersede an in-flight attempt merely for a duplicate notice.
+      if (touched.has(address) && !bodyOnly?.has(address))
         tx.db
           .update(states)
           .set({ inputRevision: owner.inputRevision + 1 })
@@ -698,7 +742,7 @@ export class Attention {
           .run();
       const trigger = triggers.get(address);
       if (trigger) this.#startCheck(tx, owner, trigger, true);
-      else if (owner.triggerId) {
+      else if (!missingBodyOnly && owner.triggerId) {
         const current = currentConversationMessage(
           tx.db,
           binding,
@@ -727,7 +771,15 @@ export class Attention {
           }
         }
       }
-      if (touched.has(address)) this.#refresh(tx, address, true);
+      if (touched.has(address)) {
+        const key = work(generate, address).key;
+        if (
+          !bodyOnly?.has(address) ||
+          !this.jobs.hasObligation(tx, key) ||
+          this.jobs.hasObligation(tx, key, false)
+        )
+          this.#refresh(tx, address, true);
+      }
     }
   }
 
@@ -906,16 +958,17 @@ export class Attention {
     );
     const handled: Extract<Ask, { status: 'handled' }>[] = [];
     if (owner.handledIds.length) {
-      const witnesses = semanticWitnesses(
-        admitMessages(tx.db, this.options, binding, address).map(
-          ({ input }) => input,
-        ),
+      const model = captureModelMessages(
+        tx.db,
+        admitMessages(tx.db, this.options, binding, address),
+        undefined,
+        { tombstones: false },
       );
       for (const id of owner.handledIds) {
         const ask = records.get(id);
         const evidence =
           ask?.status === 'handled' &&
-          handlingEvidence(tx.db, this.properties, ask, witnesses);
+          handlingEvidence(tx.db, this.properties, ask, model);
         if (ask && evidence) {
           const item = asWire(ask, evidence.reason);
           if (item.status === 'handled') handled.push(item);
@@ -950,6 +1003,40 @@ export class Attention {
     };
   }
 
+  /** Fence the admitted rule input, not incidental property clock changes
+   * (stale flags and no-op generation writes do not change the ask basis). */
+  judgmentBasis(
+    db: ReadDatabase,
+    binding: ConversationBinding,
+    address: string,
+  ) {
+    const value = this.properties.readValue(db, ref(address), slot);
+    if (value.state !== 'set') return digest(value.state);
+    const ids = snapshotSchema.parse(value.value).ids;
+    const records = new Map(
+      rowAsks(db, binding.viewer, address).map((ask) => [ask.askId, ask]),
+    );
+    return digest(
+      ids.map((id) => {
+        const ask = records.get(id);
+        return (
+          ask && [
+            id,
+            ask.kind,
+            ask.asker,
+            ask.since,
+            ask.introductionKind,
+            ask.introductionId,
+            ask.status,
+            ask.text,
+            ask.descriptionFormat,
+            ask.descriptionRevision,
+          ]
+        );
+      }),
+    );
+  }
+
   /** Rank, introductions and proof from the same admitted projection snapshot. */
   judgmentInput(
     tx: DatabaseTransaction,
@@ -962,25 +1049,28 @@ export class Attention {
       admitted.state === 'set'
         ? new Set(admitted.value.map(({ id }) => id))
         : new Set<string>();
+    const descriptions = rowAsks(tx.db, binding.viewer, address).filter(
+      ({ askId }) => entries.has(askId),
+    );
     const introductions = new Map(
-      rowAsks(tx.db, binding.viewer, address)
-        .filter(({ askId }) => entries.has(askId))
-        .map(
-          (ask) =>
-            [
-              ask.askId,
-              {
-                kind: ask.introductionKind,
-                id: ask.introductionId,
-                firstArrival: ask.firstArrival,
-                restored: ask.restored,
-              },
-            ] as const,
-        ),
+      descriptions.map(
+        (ask) =>
+          [
+            ask.askId,
+            {
+              kind: ask.introductionKind,
+              id: ask.introductionId,
+              firstArrival: ask.firstArrival,
+              restored: ask.restored,
+            },
+          ] as const,
+      ),
     );
     return {
       admitted,
       introductions,
+      descriptions,
+      basis: this.judgmentBasis(tx.db, binding, address),
       material:
         provenance?.support
           .map(({ materialRef }) => materialRef)
@@ -1025,10 +1115,6 @@ export class Attention {
         row,
       );
       const dispatchBlock = dispatchFor(binding);
-      const hold = dispatchBlock(tx.db);
-      if (hold) return { hold };
-      if (mode === 'generate' && currentConversationHistoryImport(tx.db))
-        return { hold: heldImport };
       const item = ref(address);
       const prior = this.properties.readValue(tx, item, slot);
       if (mode === 'check' && (prior.state !== 'set' || !owner.triggerId)) {
@@ -1066,26 +1152,54 @@ export class Attention {
         address,
         rowBasis,
         checkInput,
+        attentionPermits(tx, this.properties, this.options, binding),
       );
+      if (input.model.coverage.missingNormalized) {
+        if (checkInput) this.#clear(tx, owner, false);
+        return;
+      }
+      if (mode === 'generate' && currentConversationHistoryImport(tx.db))
+        return { hold: heldImport };
+      const route = this.options.selectRoute?.(tx.db);
       if (
         mode === 'generate' &&
         prior.state !== 'pending' &&
-        owner.generationFingerprint === generationFingerprint(input.input)
+        this.#routeMatches(prior, route) &&
+        owner.generationFingerprint === input.fingerprint
       ) {
         this.#model.setStale(tx, item.itemId, false);
         return;
       }
       if (
         checkInput &&
-        (!input.witnesses.has(checkInput.trigger) ||
+        (!input.model.covered.has(checkInput.trigger) ||
           input.input.prior.filter(
-            (ask) => ask.status === 'outstanding' && !!ask.text,
+            (ask) =>
+              ask.status === 'outstanding' &&
+              input.admittedDescriptions.has(ask.id),
           ).length !== checkInput.outstanding.size)
       ) {
         this.#clear(tx, owner, true);
         this.#refresh(tx, address);
         return;
       }
+      if (
+        mode === 'generate' &&
+        prior.state !== 'pending' &&
+        !prior.stale &&
+        this.#routeMatches(prior, route) &&
+        owner.acceptedRevision > 0 &&
+        owner.generationFingerprint &&
+        prior.provenance?.origin === 'model' &&
+        'routingKey' in prior.provenance.details &&
+        !prior.provenance.details.coverage &&
+        this.properties.materialSnapshotAccessible(
+          tx.db,
+          prior.provenance.support,
+          { lastKnown: true },
+        )
+      )
+        return;
       const profile = this.properties.captureLastKnownMaterial(
         tx,
         profileClock(binding.viewer),
@@ -1097,6 +1211,7 @@ export class Attention {
       return {
         binding,
         owner,
+        route,
         input,
         checkInput,
         evidence: unique([...input.support, profile]),
@@ -1107,13 +1222,20 @@ export class Attention {
       return;
     }
     if ('hold' in attempt) return this.#park(attempt.hold);
-    const { binding, owner, input, checkInput, evidence } = attempt;
+    const { binding, owner, route, input, checkInput, evidence } = attempt;
     const item = ref(address);
     const seq = job.job.lastTriggerSeq;
-    const capturedFingerprint = generationFingerprint(input.input);
+    const capturedFingerprint = generationFingerprint(
+      input.input,
+      input.model.allocation.addresses(),
+      mode,
+    );
     const copyIsCurrent = (db: ReadDatabase) =>
       this.properties.materialSnapshotCurrent(db, evidence);
+    const bodiesUnchanged = (db: ReadDatabase) =>
+      modelBodiesCurrent(db, binding, address, input.model);
     const inputsUnchanged = (db: ReadDatabase) => {
+      if (!bodiesUnchanged(db)) return false;
       if (
         copyIsCurrent(db) &&
         this.options.profile(db, binding).manager === input.profileManager
@@ -1124,17 +1246,21 @@ export class Attention {
       if (!this.properties.materialSnapshotCurrent(db, input.rowBasis.slice(1)))
         return false;
       try {
+        const latest = gather(
+          db,
+          this.properties,
+          this.options,
+          binding,
+          address,
+          input.rowBasis,
+          checkInput,
+          (target) => input.model.referenceProof.get(referenceAddress(target)!),
+        );
         return (
           generationFingerprint(
-            gather(
-              db,
-              this.properties,
-              this.options,
-              binding,
-              address,
-              input.rowBasis,
-              checkInput,
-            ).input,
+            latest.input,
+            latest.model.allocation.addresses(),
+            mode,
           ) === capturedFingerprint
         );
       } catch (error) {
@@ -1158,7 +1284,10 @@ export class Attention {
       },
       notSuperseded: (db) => {
         const current = rowState(db, binding.viewer, address);
+        const selected = this.options.selectRoute?.(db);
         if (
+          selected?.profileId !== route?.profileId ||
+          selected?.profileRevision !== route?.profileRevision ||
           !current ||
           current.topology !== owner.topology ||
           current.inputRevision !== owner.inputRevision ||
@@ -1186,6 +1315,14 @@ export class Attention {
       // and the existing obligation (or a current successor) owns the retry.
       inputsUnchanged,
     };
+    const admit = (result: unknown) =>
+      admitResult(
+        mode,
+        input.input,
+        result,
+        input.model.allocation.aliases,
+        input.canonicalPrior,
+      );
     const prompt = asksPrompt(mode, input.input);
     const payload =
       generation === undefined ? { address } : { address, generation };
@@ -1197,7 +1334,7 @@ export class Attention {
             generationSchema,
             guards,
             payload,
-            (result) => validateResult(mode, input.input, result),
+            (result) => !!admit(result),
           )
         : await this.options.generate(
             job,
@@ -1205,17 +1342,13 @@ export class Attention {
             checkSchema,
             guards,
             payload,
-            (result) => validateResult(mode, input.input, result),
+            (result) => !!admit(result),
           );
     if (result.kind === 'blocked') return this.#park(result.reason);
     if (result.kind === 'deferred') return result;
     if (result.kind === 'result') {
-      const output =
-        mode === 'generate'
-          ? generationSchema.parse(result.value)
-          : checkSchema.parse(result.value);
-      if (!validateResult(mode, input.input, output))
-        throw new Error('Ask result rejected');
+      const output = admit(result.value);
+      if (!output) throw new Error('Ask result rejected');
       const publication = job.commitIfCurrent(guards, (tx) => {
         const revision = owner.acceptedRevision + 1;
         const sameVersions = copyIsCurrent(tx.db);
@@ -1263,13 +1396,9 @@ export class Attention {
             profileId: result.provenance.profileId,
             profileRevision: result.provenance.profileRevision,
             promptVersion: asksRecipe.promptVersion[mode],
-            messagesRead: input.input.messages.map(
-              ({ id, version, deleted }) => ({
-                id,
-                version,
-                ...(deleted ? { tombstone: true as const } : {}),
-              }),
-            ),
+            inputFingerprint: capturedFingerprint,
+            messagesRead: input.model.messagesRead,
+            coverage: input.model.coverage,
           },
           support,
           seq,
@@ -1286,9 +1415,8 @@ export class Attention {
             ...(mode === 'generate' && {
               // Fingerprint the newly accepted prior ledger, so the result
               // does not invalidate itself by allocating or handling IDs.
-              generationFingerprint: generationFingerprint(
-                this.#captureInput(tx, binding, address).input,
-              ),
+              generationFingerprint: this.#captureInput(tx, binding, address)
+                .fingerprint,
             }),
           })
           .where(stateKey(binding.viewer, address))
@@ -1314,8 +1442,21 @@ export class Attention {
         return;
       const current = rowState(tx.db, live.viewer, address);
       if (mode === 'check') {
-        if (current && current.pendingGeneration === generation)
-          this.#recoverCheck(tx, current);
+        if (
+          current &&
+          current.pendingGeneration === generation &&
+          current.triggerJobId === job.job.id
+        ) {
+          const latest = captureModelMessages(
+            tx.db,
+            admitMessages(tx.db, this.options, live, address),
+            undefined,
+            { tombstones: false },
+          );
+          if (latest.coverage.missingNormalized)
+            this.#clear(tx, current, false);
+          else this.#recoverCheck(tx, current);
+        }
       } else if (current && current.acceptedSequence < seq)
         this.#refresh(tx, address);
     });

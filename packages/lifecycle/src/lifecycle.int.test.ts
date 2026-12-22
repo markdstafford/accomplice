@@ -329,7 +329,7 @@ function fixture(
             ? {}
             : { parent: identity(channel + '/' + stamp(parent)) }),
           markup: { text, mentions: [], links: [], references: [] },
-          ...(options.short && { body: normalizedBody(text) }),
+          body: normalizedBody(text),
         },
         Date.now(),
         who,

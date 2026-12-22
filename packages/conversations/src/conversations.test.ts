@@ -198,17 +198,14 @@ function fixture(
     const body =
       normalized === null
         ? undefined
-        : (normalized ??
-          (generated
-            ? {
-                original: {},
-                normalize: (input: { text?: string }) => ({
-                  markdown: input.text ?? '',
-                  context: {},
-                  translation: { occurrences: [] },
-                }),
-              }
-            : undefined));
+        : (normalized ?? {
+            original: {},
+            normalize: (input: { text?: string }) => ({
+              markdown: input.text ?? '',
+              context: {},
+              translation: { occurrences: [] },
+            }),
+          });
     return records.message(
       tx,
       { ...row, ...(body && { body }) },

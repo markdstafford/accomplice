@@ -111,6 +111,7 @@ const messageFields = {
   at: sourceMessages.sourceTime,
   timestamp: sourceMessages.timestamp,
   version: sourceMessages.materialVersion,
+  sourceVersion: sourceMessages.sourceVersion,
   deleted: sourceMessages.deleted,
   missing: sourceMessages.originalMissing,
   text: sourceMessages.text,

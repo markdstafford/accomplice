@@ -312,11 +312,7 @@ test('setup loss removes just model effects; restoration admits no old decisions
             matched:
               (id === 'owned-decision' && !!rollout && askId !== null) ||
               (id === 'someone-else' && !!support),
-            messageIds: rollout
-              ? [rollout.id]
-              : support
-                ? [support.id, 'not-visible']
-                : [],
+            messageIds: rollout ? [rollout.id] : support ? [support.id] : [],
           })),
         ),
       };

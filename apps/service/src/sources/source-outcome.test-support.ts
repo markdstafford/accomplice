@@ -339,7 +339,9 @@ async function walkthrough(
       ...(options.author && { author: identity(options.author) }),
       ...(options.parent && { parent: identity(options.parent.identifier) }),
       sourceVersion: { kind: 'original', observation: 1 },
-      ...((lifecycleScript || generatedScript) && { normalizedMarkdown: text }),
+      ...((lifecycleScript || generatedScript || askScript || policyScript) && {
+        normalizedMarkdown: text,
+      }),
       markup: {
         text,
         mentions: [],

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { asksRecipe, attentionRulesRecipe, type Task } from '@accomplice/ai';
 import {
+  admitResult,
   asksPrompt,
   generationSchema,
   validateResult,
@@ -10,6 +11,7 @@ import {
 import { defaultPolicy } from './policy/default-policy.js';
 import {
   digest,
+  offlineExcerpt,
   prompt,
   recipeInput,
   validMatrix,
@@ -17,6 +19,7 @@ import {
 import { decisionsSchema } from './policy/unstructured/schema.js';
 import {
   evaluationCacheEntry,
+  hasNormalizedInputs,
   type EvaluatedCase,
   type ReviewCase,
 } from './evaluation.js';
@@ -55,6 +58,7 @@ export async function evaluateCase(
   topicsFor: EvaluationTopics,
   cache: EvaluationCache,
 ): Promise<EvaluatedCase | null> {
+  if (!hasNormalizedInputs(entry)) return null;
   const { id, signals } = entry;
   const route = broker.identity('attention');
   if (!route) return null;
@@ -104,19 +108,20 @@ export async function evaluateCase(
           at: i,
           own: msg.own ?? msg.actor?.own ?? false,
           deleted: false,
-          text: msg.text,
+          text: offlineExcerpt(msg.normalizedMarkdown),
           author: msg.actor ? convert(msg.actor.id) : null,
           participantKind: msg.actor?.kind ?? null,
         };
       }),
     };
-    const generated = await broker.run(
+    const wire = await broker.run(
       'attention',
       asksPrompt('generate', request),
       generationSchema,
       (value) => validateResult('generate', request, value),
     );
-    if (!generated) return null;
+    const generated = admitResult('generate', request, wire);
+    if (!generated || !('outstanding' in generated)) return null;
     current.asks = generated.outstanding.map((ask, index) => {
       const introduction = messageIds.get(ask.introducingMessageId)!;
       const requester = current.messages.find(
@@ -134,6 +139,7 @@ export async function evaluateCase(
           ({ id }) => id === ask.introducingMessageId,
         )!.at,
         need: ask.text,
+        normalizedMarkdown: ask.text,
         introduction: { kind: 'message', id: introduction },
       };
     });
@@ -154,14 +160,9 @@ export async function evaluateCase(
       : await broker.run('attention', prompt(input), decisionsSchema, (value) =>
           validMatrix(value, input),
         );
-  if (!model) return null;
-  const visible = new Set(input.messages.map(({ id }) => id));
-  const decisions = {
-    decisions: model.decisions.map((decision) => ({
-      ...decision,
-      messageIds: decision.messageIds.filter((id) => visible.has(id)),
-    })),
-  };
+  const validated = decisionsSchema.safeParse(model);
+  if (!validated.success || !validMatrix(validated.data, input)) return null;
+  const decisions = validated.data;
   cache[cacheKey] = { asks: current.asks, topics: current.topics, decisions };
   return { signals: current, decisions };
 }

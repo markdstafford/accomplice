@@ -589,16 +589,14 @@ function fixture(
             ? {}
             : {
                 markup: { text, mentions: [], links: [], references: [] },
-                ...(trackModels && {
-                  body: {
-                    original: { text },
-                    normalize: () => ({
-                      markdown: text,
-                      translation: { occurrences: [] },
-                      context: {},
-                    }),
-                  },
-                }),
+                body: {
+                  original: { text },
+                  normalize: () => ({
+                    markdown: text,
+                    translation: { occurrences: [] },
+                    context: {},
+                  }),
+                },
               }),
         },
         Date.now(),
@@ -2758,11 +2756,6 @@ test('held import restores exact Browse rows and previews when its only readable
     blocked_reason: 'conversations-history-import',
   });
 
-  // This fixture bypasses import. Supply normalized pairs for the preview.
-  w.db.transaction(({ db }) => {
-    db.run(sql`INSERT INTO source_message_bodies VALUES
-      (${a}, 'Public A', '{}'), (${b}, 'Public B', '{}'), (${witness}, 'Private bridge', '{}')`);
-  });
   // No foreground detail, writer replay, or prior Browse request resolves the
   // restored alias; both previews authorize the exact requested cohort.
   const pa = read(all, aRef);

@@ -479,6 +479,7 @@ test('authorized profile choices and rankings use committed history, retain remo
       sourceTime: time + offset,
       sourceVersion: { kind: 'original' as const },
       ...(parent === undefined ? {} : { parent: ref(parent) }),
+      normalizedMarkdown: text,
       markup: {
         text,
         mentions: mentions.map((identifier) => ({

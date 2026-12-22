@@ -33,7 +33,14 @@ export const msg = (
   place = channel as SignalMessage['place'],
   mentionedViewer = false,
   id = 'message',
-): SignalMessage => ({ id, actor, place, text: 'Synthetic', mentionedViewer });
+): SignalMessage => ({
+  id,
+  actor,
+  place,
+  text: 'Synthetic',
+  normalizedMarkdown: 'Synthetic',
+  mentionedViewer,
+});
 export const ask = (
   id: string,
   requester = peer as SignalAsk['requester'],
@@ -47,6 +54,7 @@ export const ask = (
   kind: 'decision',
   since: 0,
   need: 'Decision',
+  normalizedMarkdown: 'Decision',
   introduction,
 });
 export const signals = (overrides: Partial<ItemSignals> = {}): ItemSignals => ({

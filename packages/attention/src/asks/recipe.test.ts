@@ -1,5 +1,7 @@
 import { expect, test } from 'vitest';
 import {
+  admitResult,
+  asksPrompt,
   checkSchema,
   generationSchema,
   validateResult,
@@ -98,7 +100,7 @@ test('explicit accounting, multiple requests from one introduction, and stable i
   ).toBe(false);
 });
 
-test('check has one decision per outstanding identity and verifies witness authorship', () => {
+test('reply check requires one decision per outstanding ask', () => {
   const kept = { status: 'kept', askId: id(21) };
   expect(validateResult('check', base, checked(kept))).toBe(true);
   for (const [reason, witness] of [
@@ -143,6 +145,8 @@ test('a reminder with the same request cannot claim a second identity', () => {
           text: 'Choose  a date',
         },
       ]),
+      undefined,
+      new Map([[id(21), 'Choose a date']]),
     ),
   ).toBe(false);
   expect(
@@ -179,4 +183,129 @@ test('a handled ask with missing or edited witnesses must be reassessed by norma
       checked({ status: 'kept', askId: id(21) }),
     ),
   ).toBe(false);
+});
+
+const account = { kind: 'account', id: id(103) } as const;
+const offered = new Map([['ac-ref:r1', account]]);
+const resultWith = (text: string) => ({
+  outstanding: [{ ...candidate, text }],
+  handled: [],
+});
+test('generate sends normalized excerpts and admits only canonical inline asks', () => {
+  const input: RecipeInput = {
+    ...base,
+    messages: [{ ...base.messages[0]!, text: 'Ask [account](ac-ref:r1)' }],
+  };
+  expect(asksPrompt('generate', input)).toContain('Ask [account](ac-ref:r1)');
+  expect(
+    admitResult(
+      'generate',
+      input,
+      resultWith('Ask [not a trusted name](ac-ref:r1)'),
+      offered,
+    ),
+  ).toMatchObject({
+    outstanding: [
+      { text: 'Ask [@someone](accomplice://accounts/' + account.id + ')' },
+    ],
+  });
+});
+
+test('rejects invalid ask Markdown without clipping or partial publication', () => {
+  const link = '[x](ac-ref:r1)';
+  const bound = 'x'.repeat(300 - link.length - 1) + ' ' + link;
+  const admitted = admitResult('generate', base, resultWith(bound), offered);
+  expect(
+    admitted &&
+      'outstanding' in admitted &&
+      admitted.outstanding[0]!.text.length,
+  ).toBeGreaterThan(300);
+  for (const text of [
+    'Ask [x](ac-ref:r2)',
+    'Ask [x](accomplice://accounts/' + account.id + ')',
+    '- first\n- second',
+    '![emoji](ac-ref:r1)',
+    ' ',
+    bound + 'x',
+  ])
+    expect(
+      admitResult('generate', base, resultWith(text), offered),
+    ).toBeUndefined();
+  expect(admitResult('generate', base, resultWith(link))).toBeUndefined();
+});
+
+test('blank introductions cannot introduce an ask or serve as witnesses', () => {
+  const input = {
+    ...base,
+    messages: [{ ...base.messages[0]!, text: null }, ...base.messages.slice(1)],
+  };
+  expect(validateResult('generate', input, resultWith('Choose a date'))).toBe(
+    true,
+  );
+  expect(
+    validateResult(
+      'generate',
+      input,
+      ranked([{ ...candidate, existingAskId: null }]),
+    ),
+  ).toBe(false);
+  expect(validateResult('generate', input, ranked([]))).toBe(false);
+  expect(
+    validateResult('check', input, checked(decision('moot', [id(1)]))),
+  ).toBe(false);
+});
+
+test('keeps ask identity when aliases shift and never writes an introduction substring', () => {
+  const repeated = {
+    ...base,
+    messages: [...base.messages, message(5, 11, 'Reminder')],
+  };
+  const canonical = new Map([
+    [id(21), 'Ask [@someone](accomplice://accounts/' + account.id + ')'],
+  ]);
+  const other = { ...account, id: 'another-exact-account' };
+  const aliases = new Map([
+    ['ac-ref:r9', account],
+    ['ac-ref:r1', other],
+  ]);
+  const continuation = { ...candidate, text: 'Ask [renamed](ac-ref:r9)' };
+  const newAsk = {
+    ...candidate,
+    introducingMessageId: id(5),
+    existingAskId: null,
+  };
+  expect(
+    admitResult(
+      'generate',
+      repeated,
+      ranked([continuation]),
+      aliases,
+      canonical,
+    ),
+  ).toMatchObject({
+    outstanding: [{ existingAskId: id(21), introducingMessageId: id(1) }],
+  });
+  expect(
+    admitResult(
+      'generate',
+      repeated,
+      ranked([
+        continuation,
+        { ...newAsk, text: 'ASK [changed label](ac-ref:r9)' },
+      ]),
+      aliases,
+      canonical,
+    ),
+  ).toBeUndefined();
+  expect(
+    admitResult(
+      'generate',
+      repeated,
+      ranked([continuation, { ...newAsk, text: 'ASK [renamed](ac-ref:r1)' }]),
+      aliases,
+      canonical,
+    ),
+  ).toMatchObject({
+    outstanding: [{ existingAskId: id(21) }, { existingAskId: null }],
+  });
 });

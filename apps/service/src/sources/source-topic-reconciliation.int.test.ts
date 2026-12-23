@@ -134,6 +134,7 @@ test('ordinary source edits and unchanged topic scans do not enqueue row work or
     messages: [
       w.edit(original, {
         ...original,
+        normalizedMarkdown: 'Rollout decision',
         markup: { ...original.markup!, text: 'Rollout decision' },
       }),
     ],

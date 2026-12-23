@@ -375,27 +375,30 @@ export class Rebuilds {
     this.#save(tx, row);
     if (row.processed !== head || row.replay !== null) return true;
 
+    // Coverage (including empty entries) is independent of model readiness.
+    // Replacing the serving space still requires a usable vector route.
+    if (
+      !this.storage.vectorEnabled ||
+      !selectEmbeddingRevision(tx.db, space.id)
+    )
+      return false;
     if (this.#uncovered(tx.db, row)) {
       // Enumeration may have settled the empty inputs before the model
       // became usable. Resume the uncovered ledger without rebaselining.
-      if (
-        this.storage.vectorEnabled &&
-        selectEmbeddingRevision(tx.db, space.id)
-      )
-        for (const target of tx.db
-          .select()
-          .from(targets)
-          .where(
-            and(
-              eq(targets.spaceId, row.spaceId),
-              eq(targets.epoch, row.epoch),
-              eq(targets.covered, false),
-            ),
-          )
-          .orderBy(targets.kind, targets.id)
-          .limit(this.options.pageSize)
-          .all())
-          this.queue(tx, space.id, target, exceptRunningId);
+      for (const target of tx.db
+        .select()
+        .from(targets)
+        .where(
+          and(
+            eq(targets.spaceId, row.spaceId),
+            eq(targets.epoch, row.epoch),
+            eq(targets.covered, false),
+          ),
+        )
+        .orderBy(targets.kind, targets.id)
+        .limit(this.options.pageSize)
+        .all())
+        this.queue(tx, space.id, target, exceptRunningId);
       return false;
     }
     this.options.log?.('fence-check');

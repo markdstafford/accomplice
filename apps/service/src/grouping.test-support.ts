@@ -28,6 +28,7 @@ export function installGroupingRoute(
     VALUES ('fast:2', 1, 1, 'valid')`);
   if (dimensions) {
     const model = 'scripted-vectors';
+    const revisionId = 'local:scripted-vectors';
     const settings = {
       dimension: dimensions,
       unitRecipeId: 'unit:v2',
@@ -35,21 +36,23 @@ export function installGroupingRoute(
     };
     tx.db.run(sql`INSERT INTO ai_profile_revisions
       (id, profile_id, revision_number, name, created_at_ms, model, settings, target, endpoint_id)
-      VALUES ('local:3', 'local', 3, 'Scripted vectors', 1, ${model}, ${JSON.stringify(settings)}, ${JSON.stringify(target)}, ${target.endpointId})`);
+      VALUES (${revisionId}, 'local',
+        (SELECT max(revision_number) + 1 FROM ai_profile_revisions WHERE profile_id = 'local'),
+        'Scripted vectors', 1, ${model}, ${JSON.stringify(settings)}, ${JSON.stringify(target)}, ${target.endpointId})`);
     tx.db.run(
-      sql`UPDATE ai_profiles SET current_revision_id = 'local:3' WHERE id = 'local'`,
+      sql`UPDATE ai_profiles SET current_revision_id = ${revisionId} WHERE id = 'local'`,
     );
     tx.db
       .run(sql`INSERT INTO ai_target_checks (revision_id, endpoint_version, checked_at_ms, status)
-      VALUES ('local:3', 1, 1, 'valid')`);
+      VALUES (${revisionId}, 1, 1, 'valid')`);
     tx.db.run(
       sql`UPDATE embedding_spaces SET status = 'discarded' WHERE status IN ('serving', 'building')`,
     );
     tx.db
       .run(sql`INSERT INTO embedding_spaces (id, identity_key, defining_revision_id, created_at_ms, status)
-      VALUES ('space:scripted', ${identityKey({ model, settings, target })}, 'local:3', 1, 'serving')`);
+      VALUES ('space:scripted', ${identityKey({ model, settings, target })}, ${revisionId}, 1, 'serving')`);
     tx.db.run(sql`INSERT INTO ai_embedding_space_members (revision_id, space_id)
-      VALUES ('local:3', 'space:scripted')`);
+      VALUES (${revisionId}, 'space:scripted')`);
   }
 }
 
@@ -103,7 +106,6 @@ export type TopicTurn = {
     id: string;
     name: string;
     description?: string;
-    people: string[];
   }[];
   conversation: string;
   messageIds: string[];
@@ -187,7 +189,7 @@ export function groupingTransport(
             },
       );
     }
-    if (prompt.startsWith('Judge whether the conversation')) {
+    if (prompt.startsWith('topic-assignment:v2\n')) {
       const turn = JSON.parse(prompt.split('\n').at(-1)!) as TopicTurn;
       return reply(
         topics

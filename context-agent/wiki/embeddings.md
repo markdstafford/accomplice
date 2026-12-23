@@ -5,9 +5,12 @@
   reports ready before allowing extension loading and reconciliation to start.
   Until then, status is a readable pending snapshot and embedding claims park
   without touching vector tables. The startup reconciliation releases those claims.
-  Optional startup does not schedule a rebuild until its profile is usable
-  and sqlite-vec is loaded. A fresh build reports `enumerating` with no replay
-  position in the meantime. In `database-client.int.test.ts`, rejection of a
+  Optional startup can settle actual empty v2 inputs without the profile or
+  sqlite-vec. With no targets and an unavailable profile or storage, it does not
+  start a fresh ledger: status stays `enumerating` with no replay position.
+  Publishing a serving space still requires its profile and sqlite-vec to be
+  usable; an unavailable empty index must not advance live replay markers.
+  In `database-client.int.test.ts`, rejection of a
   tiny invalid model file proves optional startup ran without making the
   profile usable. See
   [optional embedding startup](../decisions/embedding-startup.md).

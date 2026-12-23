@@ -226,9 +226,15 @@ test('settles empty coverage before a model file or vector storage is available'
   const compute = vi.fn(() =>
     Promise.reject(new Error('Empty targets cannot dispatch')),
   );
+  const ddl = vi.spyOn(EntryStorage.prototype, 'ensure');
+  let vectorEnabled = false;
+  registerLocalTargetValidator({
+    version: 'fixture',
+    check: () => ({ status: 'valid', reason: null }),
+  });
   const embeddings = new Embeddings(db, jobs, {
     compute,
-    vectorEnabled: false,
+    vectorEnabled: () => vectorEnabled,
     checkSupport: () => true,
   });
   const ref = { kind: 'unit' as const, id: 'reference-only' };
@@ -263,11 +269,32 @@ test('settles empty coverage before a model file or vector storage is available'
         r.get(sql`SELECT input_version, has_vector FROM embedding_entries`),
       ),
     ).toEqual({ input_version: version, has_vector: 0 });
+    expect(db.readCommitted((r) => embeddings.status(r))).toMatchObject({
+      serving: null,
+      rebuild: { phase: 'catching-up', covered: 1, remaining: 0 },
+    });
+    expect(
+      db.readCommitted((r) =>
+        r.get(
+          sql`SELECT position FROM change_log WHERE kind = 'embedding-space.changed'`,
+        ),
+      ),
+    ).toBeUndefined();
+    vectorEnabled = true;
+    db.transaction(({ db }) => {
+      db.run(
+        sql`UPDATE ai_target_checks SET status = 'valid', reason = NULL, validator_version = 'fixture' WHERE revision_id = 'local:normalized-v2:local:2'`,
+      );
+    });
+    embeddings.wake();
+    await vi.advanceTimersByTimeAsync(500);
     expect(
       db.readCommitted((r) =>
         embeddings.compareServingUnits(r, ref.id, ref.id),
       ),
     ).toEqual({ status: 'none' });
+    expect(compute).not.toHaveBeenCalled();
+    expect(ddl).not.toHaveBeenCalled();
   } finally {
     embeddings.close();
     const stopped = jobs.stop();

@@ -44,7 +44,10 @@ import {
   Rebuilds,
   supportedEntries,
 } from './rebuild.js';
-import { embeddingTargets as targets } from './schema/embeddings.js';
+import {
+  embeddingKinds,
+  embeddingTargets as targets,
+} from './schema/embeddings.js';
 import { similar, type SimilarQuery } from './similarity.js';
 import { EntryStorage, materialKey, type CheckSupport } from './storage.js';
 import { checkDimension } from './vectors.js';
@@ -554,12 +557,24 @@ export class Embeddings {
         )
           continue;
         const row = this.#rebuilds.get(db, space.id);
+        const { head } = readLogHead(db);
+        // An unavailable profile can settle real empty inputs, but there
+        // is no coverage work to start when the providers have no targets.
         if (
-          recover ||
-          recovered ||
-          !row ||
-          row.processed < readLogHead(db).head
+          !ready &&
+          !row &&
+          !embeddingKinds.some((kind) => {
+            const page = this.inputs.forKind(kind)?.page(db, head, null, 1);
+            return (
+              page !== undefined &&
+              ('unavailable' in page ||
+                page.inputs.length > 0 ||
+                page.next !== null)
+            );
+          })
         )
+          continue;
+        if (recover || recovered || !row || row.processed < head)
           work.push(rebuildFor(space.id));
       }
       // Completing one cleanup wakes the next page of durable grace timers.

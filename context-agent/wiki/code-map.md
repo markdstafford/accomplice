@@ -1392,5 +1392,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
   no roster proof. Lifecycle's v2 outcome recipe rechecks selected excerpt and actor
   evidence separately from qualifying activity.
 - Migration 0046 replaces current v1 embedding revisions and retires their spaces.
+  `embeddings.ts` can start coverage with unavailable vectors if there are targets;
+  `rebuild.ts` still waits for vector readiness to publish a serving space.
+  The emitted outcome/topic fixture in `source-outcome.test-support.ts` supplies
+  paired Markdown explicitly. The shared broker fake accepts the v2 topic prompt
+  and allocates its scripted vector revision after the migrated history.
   Experiment 9's parser and recipe live under `packages/embeddings/src/archive/experiment9/`.
   The rehearsal's `compare-structure.mjs` compares ordered source membership, not local IDs.

@@ -1,5 +1,3 @@
-import { CoveredHttp } from '../covered-http.js';
-import { ProfileHttp } from '../profile-http.js';
 import type { ConversationReservation } from '../conversation-reservation.js';
 import type { ClaudeRuntime } from '../claude-runtime.js';
 import { createClient } from '@accomplice/sdk';
@@ -62,6 +60,12 @@ const { buildApp } = (await import(
 const { DatabaseWorker } = (await import(
   /* @vite-ignore */ dist('database-client.js')
 )) as typeof import('../database-client.js');
+const { CoveredHttp } = (await import(
+  /* @vite-ignore */ dist('covered-http.js')
+)) as typeof import('../covered-http.js');
+const { ProfileHttp } = (await import(
+  /* @vite-ignore */ dist('profile-http.js')
+)) as typeof import('../profile-http.js');
 const { PublicationPermit } = (await import(
   /* @vite-ignore */ dist('live/permit.js')
 )) as typeof import('../live/permit.js');
@@ -254,6 +258,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       input: import('../database-protocol.js').CoveredRequest,
       reservation: ConversationReservation,
       last: boolean,
+      offer: import('../database-protocol.js').CoveredOffer,
     ) => Promise<void>;
     groupingFetch?: AiFetch;
     generatedProvider?: typeof fetch;
@@ -389,7 +394,8 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
             return {
               ...result,
               offer: result.offer.then(async (offer) => {
-                if (offer) await afterCoveredOffer?.(input, reservation, last);
+                if (offer)
+                  await afterCoveredOffer?.(input, reservation, last, offer);
                 return offer;
               }),
             };
@@ -505,7 +511,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
           },
         })
       : undefined;
-    const request = async (
+    const requestRaw = async (
       url: string,
       method: 'POST' | 'GET' | 'PUT' | 'PATCH' | 'DELETE' = 'GET',
       payload?: object,
@@ -527,6 +533,10 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       });
       checkSafe(response.body);
       expect(response.headers['cache-control']).toBe('no-store');
+      return response;
+    };
+    const request = async (...args: Parameters<typeof requestRaw>) => {
+      const response = await requestRaw(...args);
       return {
         status: response.statusCode,
         body: response.body ? response.json<unknown>() : undefined,
@@ -550,6 +560,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       bearer: bearer.toString('base64url'),
       stop,
       request,
+      requestRaw,
       list,
     };
   }

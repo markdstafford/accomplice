@@ -735,6 +735,11 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   clocks and grants within a read. `packages/sources/src/records/access-read.ts` checks direct
   committed grants independently of the change log. The conversation proof port also batches
   off-row topology witnesses for topic details.
+- In the emitted service tests, `sources.test-support.ts` exposes the prepared offer to the
+  abandonment barrier and the unparsed HTTP body to the caller. Use the emitted
+  `CoveredHttp` with the emitted app so failures share the app's error classes. Attention
+  detail and To do, topic detail and mappings, and the profile picker check the bytes of
+  the fresh response after withdrawal rather than inspecting only the worker's reads.
 - See [verification and timings](covered-reply-admission.md) and
   [the decision](../decisions/covered-reply-admission.md).
 

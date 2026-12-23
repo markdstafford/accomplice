@@ -14,6 +14,7 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
   let stopBeforePublish = false;
   let admittedCheck = false;
   let policyCalls = 0;
+  let onPrepared: ((prepared: string) => Promise<void>) | undefined;
   const w = await outcomeWalkthrough(
     (turn) => (turn.kind === 'pair' ? pairAnswer(turn, 'neither') : undefined),
     undefined,
@@ -75,7 +76,16 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
       };
     },
     undefined,
-    async (_input, reservation) => {
+    async (_input, reservation, last, offer) => {
+      if (onPrepared) {
+        const withdraw = onPrepared;
+        onPrepared = undefined;
+        expect(last).toBe(false);
+        expect(offer.status).toBe(200);
+        reservation.cancel();
+        await withdraw(Buffer.from(offer.body!).toString('utf8'));
+        return;
+      }
       if (!stopBeforePublish) return;
       reservation.cancel();
       stopBeforePublish = false;
@@ -187,6 +197,55 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
     expect((await w.client.getAttentionTodo()).items).toMatchObject([
       { itemId, checking: false },
     ]);
+    const rawAccess = async (visible: boolean) => {
+      const heads = await w.database.conversationFixture({
+        kind: 'quiet-profile-access',
+        target: 'place',
+        id: 'DMANAGER',
+        visible,
+      });
+      expect(heads).toEqual([heads![0], heads![0]]);
+      expect(
+        w.rows(
+          "SELECT visible FROM source_place_access WHERE place='DMANAGER'",
+        ),
+      ).toEqual([{ visible: Number(visible) }]);
+    };
+    for (const [url, kind] of [
+      ['/v1/items/' + itemId + '/attention', 'legacy'],
+      [
+        '/v1/items/' + itemId + '/attention?includeChoiceState=true',
+        'extended',
+      ],
+      ['/v1/attention/todo', 'todo'],
+    ] as const) {
+      onPrepared = async (prepared) => {
+        expect(prepared).toContain(itemId);
+        expect(prepared).toContain('Decide the release date');
+        if (kind !== 'todo') {
+          expect(Object.hasOwn(JSON.parse(prepared), 'activeChoice')).toBe(
+            kind === 'extended',
+          );
+        }
+        await rawAccess(false);
+      };
+      const response = await w.requestRaw(url);
+      expect(onPrepared).toBeUndefined();
+      expect(response.statusCode).toBe(kind === 'todo' ? 200 : 404);
+      expect(response.json()).toEqual(
+        kind === 'todo'
+          ? { items: [] }
+          : { error: { code: 'not_found', message: 'Not found' } },
+      );
+      for (const secret of [
+        itemId,
+        message!,
+        'Decide the release date',
+        'UMANAGER',
+      ])
+        expect(response.body).not.toContain(secret);
+      await rawAccess(true);
+    }
     await w.advanceWork(5_200);
     await w.wait(
       'unstructured rules are held in flight',
@@ -230,7 +289,7 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
     expect(await w.client.getAttentionTodo()).toEqual({ items: [] });
     expect(policyCalls).toBe(1);
     stopBeforePublish = true;
-    const response = w.request('/v1/items/' + itemId + '/attention');
+    const response = w.requestRaw('/v1/items/' + itemId + '/attention');
     let responseCaptured = false;
     void captured.promise.then(() => {
       responseCaptured = true;
@@ -241,10 +300,13 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
     );
     await w.access('DMANAGER', false, 2);
     publish.resolve();
-    expect(await response).toMatchObject({
-      status: 404,
-      body: { error: { code: 'not_found' } },
+    const admitted = await response;
+    expect(admitted.statusCode).toBe(404);
+    expect(admitted.json()).toEqual({
+      error: { code: 'not_found', message: 'Not found' },
     });
+    expect(admitted.body).not.toContain(itemId);
+    expect(admitted.body).not.toContain(message!);
     expect(await w.client.getAttentionTodo()).toEqual({ items: [] });
     heldModel.resolve();
     await w.wait(
@@ -255,6 +317,54 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
         ).length || undefined,
     );
     expect(w.rows('SELECT 1 FROM attention_unstructured_results')).toEqual([]);
+
+    // Use distinct rows for service-mediated revocation, which can retire the
+    // judgment and ask rather than just flipping the current permission.
+    for (const kind of ['extended', 'todo'] as const) {
+      const place = 'DM_' + kind.toUpperCase();
+      await w.places([[place, 'dm']]);
+      const [id] = await w.send({
+        messages: [
+          w.post(place, 3000, 'Decide the release date', {
+            author: 'UMANAGER',
+          }),
+        ],
+      });
+      const item = 'r-' + (await w.address(id!));
+      await w.advanceWork(5_200);
+      await w.wait(
+        'the new manager ask is input',
+        () =>
+          w.rows(
+            "SELECT 1 FROM attention_effective WHERE item_id=? AND attention='input'",
+            item,
+          ).length || undefined,
+      );
+      onPrepared = async (prepared) => {
+        expect(prepared).toContain(item);
+        await w.access(place, false, 2);
+        expect(
+          w.rows(
+            'SELECT visible FROM source_place_access WHERE place=?',
+            place,
+          ),
+        ).toEqual([{ visible: 0 }]);
+      };
+      const response = await w.requestRaw(
+        kind === 'todo'
+          ? '/v1/attention/todo'
+          : '/v1/items/' + item + '/attention?includeChoiceState=true',
+      );
+      expect(onPrepared).toBeUndefined();
+      expect(response.statusCode).toBe(kind === 'todo' ? 200 : 404);
+      expect(response.json()).toEqual(
+        kind === 'todo'
+          ? { items: [] }
+          : { error: { code: 'not_found', message: 'Not found' } },
+      );
+      for (const secret of [item, id!, 'Decide the release date', 'UMANAGER'])
+        expect(response.body).not.toContain(secret);
+    }
   } finally {
     replyCheck.resolve();
     heldModel.resolve();

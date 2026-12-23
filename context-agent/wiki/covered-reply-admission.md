@@ -66,12 +66,24 @@ Profile's first request waited 2,656.58 ms *before* its 21.79 ms hold while
 earlier import work finished. Suggestions waited 1,697.85 ms before its
 18.09 ms hold. Those are request mailbox delays, not #208 save waits.
 
-An empty-list To do measurement is not an acceptance sample. The separate
-synthetic 150-ask setup did not reach 150 eligible inputs within the fixture
-readiness guard; no cold/settled To do hold or crossover is claimed. The
-same-machine full baseline comparison, nine independently recreated cold runs
-per condition, write-plus-read table and quantitative separate/mixed save-wait
-overlap matrix remain open.
+An empty-list To do measurement is not an acceptance sample. In round 2, a
+diagnostic with 100 people, 200 conversations, and one intended ask in 150 of
+them completed 200 synthetic ask-generation jobs. The input judgments had not
+settled to 150 within the 180-second fixture guard. The first standalone HTTP
+request returned zero items, so its latency was discarded. A second diagnostic
+reached 1,500 active participant views and 200 conversation rows. It committed
+150 outstanding asks on 150 distinct rows, but only 62 judgments had reached
+input at the 300-second readiness guard. The probe stopped before making a
+covered HTTP request. Neither diagnostic establishes that a valid hold is under
+or over 250 ms, and neither provides a crossover result.
+
+Performance acceptance remains blocked and the gap was brought to the owner.
+The next run needs an independently recreated import state that proves 150
+distinct eligible items with one outstanding ask each before the first covered
+HTTP request, and checks the 150-item response on both fixtures. The same-machine
+baseline, nine cold samples per condition, remaining read and write holds,
+1,000/1,125/1,250 To do sweep, and separate #208-only and mixed #201/#208 save-wait
+tables are still open. Do not accept #208 on the observations above.
 
 ## Behavioral verification
 
@@ -85,6 +97,13 @@ overlap matrix remain open.
   mapping page and action result are resolved afresh; a replay cannot attach
   the withdrawn target. A same-key action effect is not repeated. Current
   authorized bodyless Profile writes and existing single-item reads remain.
+- The round 2 barriers abandon populated replies and commit a raw, same-head
+  or service-mediated withdrawal before allowing the old callback to return.
+  The HTTP checks cover both attention detail shapes, standalone To do, topic
+  detail and mapping rows, and a populated profile picker page. The picker
+  signs no cursor from the discarded page and backfills from the still-visible
+  roster. Raw Profile and suggestions coverage checks the submitted body for
+  withdrawn names and identifiers.
 
 `pnpm verify` was attempted with pinned Node and pnpm 12.23.0. Dependency
 setup fails on `ERR_PNPM_STORE_DIR_OPEN_OPERATION_LOCK` (sandbox denies
@@ -94,7 +113,11 @@ was not selected. Focused TypeScript and Vitest runs used dependencies
 restored locally from the existing cache and rebuilt SQLite for Node 26,
 not a successful verification bootstrap.
 
-The final focused run passed 38 service tests across nine files, and the
+The round 2 focused run passed 11 emitted service tests (onboarding and the
+Attention, Topics, and action source suites) and 17 unit tests (covered HTTP,
+reservations, and participant membership). The service type check passed.
+
+The round 1 final focused run passed 38 service tests across nine files, and the
 emitted database-client suite passed eight additional tests. The Properties,
 Participants and Topics suites passed 37 focused cases. The touched packages
 and service passed TypeScript checks. An earlier barrier run alongside the

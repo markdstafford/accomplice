@@ -458,6 +458,65 @@ test('a discarded page and mapping receipt are re-sealed after a raw same-head w
   expect(await w.client.addTopicMapping(request)).toEqual(saved);
   expect(w.rows('select 1 from personal_topic_mappings')).toHaveLength(1);
 
+  await withdraw(true);
+  const [privateMessage] = await w.send({
+    messages: [w.post('CWITHDRAWN', 0, 'Withdrawn topic evidence')],
+  });
+  const address = await w.address(privateMessage!);
+  const detailPath = '/v1/topics/' + topic.id;
+  const mappingsPath = detailPath + '/mappings';
+  let sequence = 1;
+  for (const raw of [true, false]) {
+    for (const path of [detailPath, mappingsPath]) {
+      const before = await w.requestRaw(path);
+      expect(before.statusCode).toBe(200);
+      expect(before.body).toContain(
+        path === detailPath ? 'Withdrawn topic evidence' : 'CWITHDRAWN',
+      );
+      expect(before.body).toContain(path === detailPath ? address : target.id);
+      const changeAccess = async (visible: boolean) => {
+        if (raw) await withdraw(visible);
+        else await w.access('CWITHDRAWN', visible, ++sequence);
+        expect(
+          w.rows(
+            "SELECT visible FROM source_place_access WHERE place='CWITHDRAWN'",
+          ),
+        ).toEqual([{ visible: Number(visible) }]);
+      };
+      let withdrawal: Promise<void> | undefined;
+      abandon = async (last) => {
+        expect(last).toBe(false);
+        withdrawal = changeAccess(false);
+        await withdrawal;
+      };
+      const after = await w.requestRaw(path);
+      expect(abandon).toBeUndefined();
+      expect(withdrawal).toBeDefined();
+      await withdrawal;
+      expect(
+        after.statusCode,
+        `${raw ? 'raw' : 'service'} ${path}: ${after.body}`,
+      ).toBe(200);
+      for (const secret of [
+        address,
+        target.id,
+        'CWITHDRAWN',
+        'Withdrawn topic evidence',
+        privateMessage!,
+      ])
+        expect(after.body).not.toContain(secret);
+      expect(after.json()).toEqual(
+        path === detailPath
+          ? { ...before.json(), assignments: [], nextCursor: null }
+          : {
+              mappings: [{ id: saved.mapping.id, available: false }],
+              nextCursor: null,
+            },
+      );
+      await changeAccess(true);
+    }
+  }
+
   await w.places([
     ['CSEEK-A', 'channel'],
     ['CSEEK-B', 'private-channel'],

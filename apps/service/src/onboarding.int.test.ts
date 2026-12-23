@@ -23,6 +23,7 @@ import { SourceCoordinator } from './sources/coordinator.js';
 import { ProfileHttp } from './profile-http.js';
 import { TopicsHttp } from './topics-http.js';
 import { AttentionHttp } from './attention-http.js';
+import type { CoveredOffer } from './database-protocol.js';
 import {
   initialHealth,
   lockSourceIdentity,
@@ -105,7 +106,11 @@ function installation() {
       const settings = readSettings({});
       const ai = withAi && new AiHttp(worker, secrets, reader, profileModel);
       if (ai) worker.attachBroker(broker(worker, secrets, profileModel));
-      let afterProfileRead: (() => Promise<void>) | undefined;
+      type ProfileRead =
+        'getProfile' | 'getProfileSuggestions' | 'listParticipants';
+      let boundary:
+        | { route: ProfileRead; run: (offer: CoveredOffer) => Promise<void> }
+        | undefined;
       const covered = new CoveredHttp(
         permit,
         {
@@ -118,13 +123,12 @@ function installation() {
                 if (
                   offer &&
                   input.family === 'profile' &&
-                  input.request.route === 'getProfile' &&
-                  afterProfileRead
+                  boundary?.route === input.request.route
                 ) {
-                  const race = afterProfileRead;
-                  afterProfileRead = undefined;
+                  const { run } = boundary;
+                  boundary = undefined;
                   reservation.cancel();
-                  await race();
+                  await run(offer);
                 }
                 return offer;
               }),
@@ -197,9 +201,21 @@ function installation() {
         client,
         close,
         act,
-        afterProfileRead(work: () => Promise<void>) {
-          afterProfileRead = work;
+        withdrawAtOffer(
+          route: ProfileRead,
+          run: (offer: CoveredOffer) => Promise<void>,
+        ) {
+          expect(boundary).toBeUndefined();
+          boundary = { route, run };
         },
+        requestRaw: (url: string) =>
+          app.inject({
+            url,
+            headers: {
+              host,
+              authorization: 'Bearer ' + bearer.toString('base64url'),
+            },
+          }),
       };
     },
   };
@@ -733,25 +749,100 @@ test('authorized profile choices and rankings use committed history, retain remo
       expect(heads).toEqual([heads?.[0], heads?.[0]]);
     }
   };
-  env.afterProfileRead(() => rawAccess(false));
-  const withoutRawGrants = await client.getProfile();
-  expect(withoutRawGrants.manager).toBeNull();
-  expect(withoutRawGrants.importantChannels).toEqual([]);
-  expect(
-    (await client.getProfileSuggestions()).people.map(
-      ({ participantId }) => participantId,
-    ),
-  ).not.toContain(manager);
+  env.withdrawAtOffer('getProfile', () => rawAccess(false));
+  const withoutRawGrants = await env.requestRaw('/v1/profile');
+  expect(withoutRawGrants.statusCode).toBe(200);
+  expect(withoutRawGrants.json()).toMatchObject({
+    manager: null,
+    importantChannels: [],
+  });
+  for (const secret of [
+    manager,
+    managerAccount.id,
+    'Manager example',
+    shift.id,
+    'CSHIFT',
+  ])
+    expect(withoutRawGrants.body).not.toContain(secret);
+  await rawAccess(true);
+  env.withdrawAtOffer('getProfileSuggestions', async ({ body }) => {
+    expect(Buffer.from(body!).toString()).toContain(manager);
+    await rawAccess(false);
+  });
+  const suggestionsAfterWithdrawal = await env.requestRaw(
+    '/v1/profile/suggestions',
+  );
+  expect(suggestionsAfterWithdrawal.statusCode).toBe(200);
+  for (const secret of [
+    manager,
+    managerAccount.id,
+    'Manager example',
+    shift.id,
+    'CSHIFT',
+  ])
+    expect(suggestionsAfterWithdrawal.body).not.toContain(secret);
   await rawAccess(true);
 
   const ally = (await client.listParticipants()).participants.find(
     ({ id }) => id === vipRow.participantId,
   )!.accounts[0]!;
-  env.afterProfileRead(async () => {
+  await worker.conversationFixture({
+    kind: 'grouping-inputs',
+    accountAccess: [{ id: ally.id, visible: true, sequence: 2 }],
+  });
+  const { participants: candidates } = await client.listParticipants({
+    query: { picker: 'profile', limit: '50' },
+  });
+  expect(candidates).toHaveLength(2);
+  const [first, backfill] = candidates;
+  const hiddenAccount = first!.accounts[0]!.id;
+  const picker = '/v1/participants?picker=profile&limit=1';
+  for (const raw of [true, false]) {
+    const original = await env.requestRaw(picker);
+    expect(original.statusCode).toBe(200);
+    const { nextCursor } = original.json();
+    expect(typeof nextCursor).toBe('string');
+    expect(original.json().participants).toMatchObject([{ id: first!.id }]);
+    let withdrew = false;
+    const changeAccess = async (visible: boolean) => {
+      if (raw) {
+        const heads = await worker.conversationFixture({
+          kind: 'quiet-profile-access',
+          target: 'account',
+          id: hiddenAccount,
+          visible,
+        });
+        expect(heads).toEqual([heads![0], heads![0]]);
+      } else {
+        await worker.conversationFixture({
+          kind: 'grouping-inputs',
+          accountAccess: [
+            { id: hiddenAccount, visible, sequence: visible ? 4 : 3 },
+          ],
+        });
+      }
+    };
+    env.withdrawAtOffer('listParticipants', async ({ page }) => {
+      expect(page?.nextCursor).toBe(first!.id);
+      await changeAccess(false);
+      withdrew = true;
+    });
+    const admitted = await env.requestRaw(picker);
+    expect(withdrew).toBe(true);
+    expect(admitted.statusCode).toBe(200);
+    expect(admitted.json()).toMatchObject({
+      participants: [{ id: backfill!.id }],
+      nextCursor: null,
+    });
+    for (const secret of [nextCursor, first!.id, first!.name, hiddenAccount])
+      expect(admitted.body).not.toContain(secret);
+    await changeAccess(true);
+  }
+  env.withdrawAtOffer('getProfile', async () => {
     await worker.conversationFixture({
       kind: 'grouping-inputs',
       access: [access('CSHIFT', false, 3)],
-      accountAccess: [{ id: ally.id, visible: false, sequence: 4 }],
+      accountAccess: [{ id: ally.id, visible: false, sequence: 5 }],
     });
   });
   const hidden = await client.getProfile();
@@ -779,7 +870,7 @@ test('authorized profile choices and rankings use committed history, retain remo
   await worker.conversationFixture({
     kind: 'grouping-inputs',
     access: [access('CSHIFT', true, 4)],
-    accountAccess: [{ id: ally.id, visible: true, sequence: 5 }],
+    accountAccess: [{ id: ally.id, visible: true, sequence: 6 }],
   });
   expect((await client.getProfile()).importantChannels).toMatchObject([
     { placeId: shift.id, origin: 'user' },

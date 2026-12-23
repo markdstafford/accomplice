@@ -541,6 +541,7 @@ async function walkthrough(
     rows,
     wait,
     request,
+    requestRaw: client.requestRaw,
     startVectors: () => database.startEmbeddings(),
     advanceWork: (ms: number) => database.advanceConversationFixtureClock(ms),
     client: generatedFixtureSdk(client),

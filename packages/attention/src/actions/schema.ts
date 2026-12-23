@@ -30,6 +30,11 @@ export interface Snapshot {
   detail: ExtendedItemAttention;
   support: MaterialEvidence[];
 }
+export interface ReplySnapshot {
+  detail: ExtendedItemAttention;
+  rules: string[];
+  importanceRules: string[];
+}
 export const attentionActions = sqliteTable(
   'attention_actions',
   {
@@ -42,7 +47,10 @@ export const attentionActions = sqliteTable(
     occurredAt: integer('occurred_at').notNull(),
     recordedAt: integer('recorded_at').notNull(),
     sequence: integer().notNull(),
-    snapshots: text({ mode: 'json' }).$type<Snapshot[]>().notNull(),
+    snapshots: text({ mode: 'json' })
+      .$type<Snapshot[] | ReplySnapshot>()
+      .notNull(),
+    replyScopeSequence: integer('reply_scope_sequence'),
     target: text('target_action_id'),
     dwellMs: integer('dwell_ms'),
     sourceMessage: text('source_message_id'),
@@ -60,6 +68,9 @@ export const attentionActions = sqliteTable(
       t.sourceId,
       t.sourceMessage,
     ),
+    index('attention_compact_reply_time')
+      .on(t.viewerId, t.sourceId, t.itemId, t.occurredAt, t.replyScopeSequence)
+      .where(sql`${t.replyScopeSequence} IS NOT NULL`),
     check(
       'attention_action_method',
       sql`
@@ -75,6 +86,45 @@ export const attentionActions = sqliteTable(
       AND (${t.method} = 'dwell') = (${t.dwellMs} IS NOT NULL)
       AND (${t.dwellMs} IS NULL OR ${t.dwellMs} >= 0)`,
     ),
+  ],
+);
+
+/** Half-open intervals over reply batches for a viewer/source/item. */
+export const attentionReplySpans = sqliteTable(
+  'attention_reply_spans',
+  {
+    id: integer().primaryKey(),
+    viewerId: viewer(),
+    sourceId: source(),
+    itemId: item(),
+    kind: text()
+      .$type<
+        | 'member'
+        | 'support'
+        | 'match'
+        | 'importance'
+        | 'evidence'
+        | 'importance-evidence'
+      >()
+      .notNull(),
+    value: text().notNull(),
+    from: integer('from_sequence').notNull(),
+    until: integer('until_sequence'),
+  },
+  (t) => [
+    index('attention_reply_spans_item').on(
+      t.viewerId,
+      t.sourceId,
+      t.itemId,
+      t.from,
+    ),
+    index('attention_reply_spans_open')
+      .on(t.viewerId, t.sourceId, t.itemId, t.kind)
+      .where(sql`${t.until} IS NULL`),
+    index('attention_reply_spans_member')
+      .on(t.viewerId, t.sourceId, t.value, t.itemId, t.until, t.from)
+      .where(sql`${t.kind} = 'member'`),
+    check('attention_reply_span_nonempty', sql`${t.until} > ${t.from}`),
   ],
 );
 export const attentionActionMembers = sqliteTable(

@@ -51,6 +51,7 @@ import {
   visibleLinks,
   type LinkInput,
 } from './links/links.js';
+import { partId } from './grouping/inputs.js';
 import { OutcomeGrouping } from './grouping/writer.js';
 import type { GroupingJudge, GroupingVectors } from './grouping/ports.js';
 import { Maintenance } from './maintenance.js';
@@ -594,12 +595,13 @@ export class Conversations {
           .where(eq(sourceMessages.id, input.id))
           .get()!;
         const imported = this.records.isHistoryPage(tx);
-        this.#maintenance.place(
+        const simplePart = this.#maintenance.place(
           tx,
           message.sourceId,
           message.placeId,
           message.id,
           imported,
+          input.change === 'new',
         );
         maintainLinks(tx, message, this.now());
         this.grouping?.sourceMessageChanged(
@@ -607,6 +609,7 @@ export class Conversations {
           message.id,
           input.removedReferences,
           input.previousAuthor,
+          simplePart && partId(simplePart.unit, simplePart.anchor),
         );
         this.#projection.invalidate(tx, [messageRef(message.id)]);
         if (!imported) {

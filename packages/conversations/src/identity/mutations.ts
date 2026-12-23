@@ -123,14 +123,7 @@ export function merge(
     judgment,
   );
   openEdges(tx, operation, opened);
-  recordAssignments(
-    tx,
-    operation,
-    assignments,
-    before,
-    new Map(),
-    new Set(messages.keys()),
-  );
+  recordAssignments(tx, operation, assignments, before, new Map());
   return assignments[0]!.id;
 }
 
@@ -224,13 +217,6 @@ export function split(
       .where(inArray(conversationMergeEdges.id, closed))
       .run();
   openEdges(tx, operation, opened);
-  recordAssignments(
-    tx,
-    operation,
-    assignments,
-    before,
-    placement,
-    new Set(messages.keys()),
-  );
+  recordAssignments(tx, operation, assignments, before, placement);
   return assignments.map((a) => a.id);
 }

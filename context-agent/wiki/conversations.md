@@ -15,6 +15,37 @@ Both gap settings live under `conversations`. Reflow has a durable source/place
 cursor and a revision. A live write uses the latest revision for its place.
 The local seed gates conversation reads, not general service readiness.
 
+An accepted new top-level message strictly outside a run/segment endpoint
+can use the indexed extension path once the neighborhood is seeded at the
+current revision. It needs exactly one candidate, exact gap eligibility,
+no thread or key collision, and one active owner spanning only the uncut unit.
+It updates the unit and writes one membership and first-placement row using
+the existing operation writer. Both paths keep the exact canonical key, even
+when a prepend retains the unit UUID. A fallback rekey still affects the
+identities that the old unit replacement would have affected.
+
+For that closed extension, the existing place dependency covers every raw
+member-ID dependency (rule publication adds the two together, even for a
+tombstone). Potential hidden join proofs are indexed by place and namespaced
+material refs; intake still performs its direct material/reference wakes.
+Grouping's synchronous wake uses the real first message ID without reading
+`unitParts`. The dirty-unit worker still replaces any obsolete anchored part
+and vectors. This does not bound all work performed at live projection or later
+job settlement.
+
+Member history now records only first placements and shared conversation moves.
+Part-only and unit-only changes still update current membership. Use the
+ordered operation delta for replay and saved-address retirement, not member
+history. No migration rewrites earlier history. See
+[the decision](../decisions/conversation-member-history.md) and
+[isolated measurements](clean-reingestion.md#one-conversation-measurement-204).
+
+Attention reply history is separate from the conversation operation ledger.
+Migration 0045 records action-time coverage in spans scoped to the recorded
+viewer, source and item. The reply keeps coverage after moves or splits without
+using the current row address as a grant or covering messages that arrived
+later. See [the decision](../decisions/conversation-member-history.md#reply-action-history-204-part-c).
+
 ## Visibility and retention
 
 Shared membership, history, split constraints, merge evidence, and anchored

@@ -650,6 +650,12 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `packages/conversations/src/units/` owns exact Slack-time partitioning, gap-neighborhood
   lookup, cut inheritance and placement. `identity/` owns shared continuation, anchored
   evidence edges, and before/after history. `maintenance.ts` owns seed/reflow checkpoints.
+  `units/placement.ts` can extend a current, closed, uncut run/segment without
+  reading the cohort; `units/extension.ts` proves owner and unit closure with
+  migration 0044's covering-index seeks. `identity/storage.ts` records current
+  assignments separately from first-placement/move history. The grouping
+  writer uses the proved anchor for the synchronous source wake; dirty-unit
+  refresh still handles part replacement, vectors and other dependencies.
 - `visibility/replay.ts` owns ordered historical retirement, current structural replay, and
   the resumable prefix phases used only by background refresh. Migration 0033 adds private
   `conversation_replay.work_progress`; `visibility/projection.ts` prepares observer inputs
@@ -1121,11 +1127,17 @@ job and foreground replay reconcile generated work from that suffix. The separat
 ## Personal Attention choices and action record
 
 - `packages/attention/src/actions/commands.ts` validates the exact current viewer scope, records
-  explicit requests and deferred own source replies, and finishes snapshots in the writer.
+  explicit requests and deferred own source replies. Reconciliation and the transaction-end
+  fallback batch due replies by current scope and project once per batch.
   Undo resolves surviving parts through Conversations' `currentConversationScopeMember` port;
   authorized tombstones do not contribute parts, and inaccessible members still block undo.
   `record.ts` gates historical values and receipt publication on their evidence; `last-opened.ts`
   reads the maximum occurrence time over action-time membership, not over expanded choice coverage.
+  `reply-record.ts` persists and expands half-open spans for member IDs, support, rule matches
+  and citations (migration 0045). Old reply and explicit action snapshots remain as written;
+  both reply formats use the same historical access checks. The reply unit fixture compares
+  the two formats across reshaping, permission changes and restart, and counts storage and
+  batch work.
 - `choices/coverage.ts` persists per-message continuation and scoped predecessor transitions;
   `choices/merge.ts` resolves full versus partial coverage by writer order. `choices/new-asks.ts`
   checks admitted ask introductions against each active footprint's intake boundary, not
@@ -1139,6 +1151,11 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - `apps/service/src/attention-http.ts` admits projected and replayed values under the publication
   permit. The worker uses the installation receipt namespace with retained per-action identities;
   the SDK's unflagged attention method decodes the original strict shape.
+- The in-process writer fixture in `apps/service/src/conversation-asks.int.test.ts` checks
+  Done, Mute, Undo and the saved All pin after a run grows at both ends and then splits.
+  A stale neighborhood revision forces full placement without changing the messages or gaps;
+  the grouping wake's known part ID distinguishes indexed extensions. The old ask's source
+  time is ahead of the choice clock so the test exercises the first-placement boundary.
 
 ## Built-in live views
 
@@ -1268,7 +1285,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   uses one admission fence for directory, snapshot and exact preview.
 - `apps/service/src/browse-preparation.ts` owns the boot refusal, backup,
   resumable offline batches, certification and guarded restore. Preparation
-  and restore accept the explicit 0034 and 0035 source migrations; installed
+  and restore accept explicit prior migrations, including 0043 and 0044 for the
+  membership-index and reply-record upgrades; installed
   boot still requires the current migration and its certificate. Restore
   compares a verified scratch copy at the live migration index so newly recorded
   lifecycle gates and Team evidence cannot be lost. The bundled `prepare-browse-routing.ts` entry point is

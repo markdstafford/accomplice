@@ -158,7 +158,8 @@ export class Maintenance {
     neighborhood: string,
     changed?: string,
     imported = false,
-  ): void {
+    newArrival = false,
+  ) {
     const state = this.state(tx.db);
     const revision = state?.revision ?? 0;
     const tuning = readTuning(this.config, tx.db);
@@ -203,8 +204,12 @@ export class Maintenance {
       undefined,
       this.unitsChanged,
       imported,
+      newArrival ? { seeded: state?.seeded ?? false } : undefined,
     );
-    if (result) this.dirty(tx, result.topology, imported);
+    if (result) {
+      this.dirty(tx, result.topology, imported);
+      return result.simplePart;
+    }
   }
 
   #step(tx: DatabaseTransaction, revision: number): void {

@@ -17,15 +17,13 @@ const bases = ['importanceSet', 'importanceRaise'] as const;
 const av = attentionValue.options;
 const iv = attentionImportance.options;
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-function canonicalEvidence(evidence: readonly AttentionEvidence[]) {
-  const entries = new Map(
-    evidence.map((entry) => {
-      const key = JSON.stringify(
-        Object.entries(entry).sort(([a], [b]) => compare(a, b)),
-      );
-      return [key, entry];
-    }),
+export function evidenceKey(entry: AttentionEvidence) {
+  return JSON.stringify(
+    Object.entries(entry).sort(([a], [b]) => compare(a, b)),
   );
+}
+function canonicalEvidence(evidence: readonly AttentionEvidence[]) {
+  const entries = new Map(evidence.map((entry) => [evidenceKey(entry), entry]));
   return [...entries]
     .sort(([a], [b]) => compare(a, b))
     .map(([, entry]) => entry);

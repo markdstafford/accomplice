@@ -124,14 +124,7 @@ export function reviseEdge(
       .run();
   if (edge) openEdges(tx, op, [edge]);
   if (split || merged)
-    recordAssignments(
-      tx,
-      op,
-      next,
-      current.before,
-      new Map(),
-      new Set(current.before.keys()),
-    );
+    recordAssignments(tx, op, next, current.before, new Map());
   return edge?.id;
 }
 
@@ -314,7 +307,7 @@ export function applyModelCut(
     proof,
     judgment,
   );
-  recordAssignments(tx, op, assignments, current.before, placement, all);
+  recordAssignments(tx, op, assignments, current.before, placement);
   return id;
 }
 
@@ -395,13 +388,6 @@ export function withdrawModelCut(
   // recordAssignments must see the pre-change part labels.
   for (const { member } of state.rows)
     state.before.set(member.messageId, member);
-  recordAssignments(
-    tx,
-    op,
-    groups,
-    state.before,
-    placement,
-    new Set(state.messages.keys()),
-  );
+  recordAssignments(tx, op, groups, state.before, placement);
   return [...state.messages.keys()];
 }

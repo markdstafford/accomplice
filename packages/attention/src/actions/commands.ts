@@ -8,6 +8,7 @@ import type {
 import {
   conversationHistoryPosition,
   conversationMessageAuthor,
+  currentConversationAddress,
   currentConversationBinding,
   currentConversationMessage,
   currentConversationScopeMember,
@@ -15,7 +16,10 @@ import {
   type ConversationBinding,
 } from '@accomplice/conversations';
 import type { Properties } from '@accomplice/properties';
-import type { DatabaseTransaction } from '@accomplice/store';
+import type {
+  ApplicationDatabase,
+  DatabaseTransaction,
+} from '@accomplice/store';
 import {
   applyChoice,
   choiceById,
@@ -24,8 +28,14 @@ import {
   undoChoice,
 } from '../choices/coverage.js';
 import { alreadyReplied, beginAction, finishAction } from './record.js';
+import { lastOpenedAt } from './last-opened.js';
+import { recordReplyJudgment, recordReplyMembers } from './reply-record.js';
 import { captureScope, scopeVersion, type Scope } from './scopes.js';
-import { attentionPendingReplies as pending, type Snapshot } from './schema.js';
+import {
+  attentionActions as actions,
+  attentionPendingReplies as pending,
+  type Snapshot,
+} from './schema.js';
 
 export const openDwellThresholdMs = 500;
 export type AttentionCommand = {
@@ -57,7 +67,10 @@ const authoredBy = (
   author?.sourceId === binding.sourceId && author.identifier === binding.viewer;
 
 export class AttentionActions {
+  readonly #accepted = new WeakMap<DatabaseTransaction, Set<string>>();
+
   constructor(
+    private database: ApplicationDatabase,
     private properties: Properties,
     private port: {
       now(): number;
@@ -230,12 +243,44 @@ export class AttentionActions {
       })
       .onConflictDoNothing()
       .run();
-    const message = currentConversationMessage(tx.db, binding, id);
-    if (message)
+    let accepted = this.#accepted.get(tx);
+    if (!accepted) {
+      accepted = new Set();
+      this.#accepted.set(tx, accepted);
+      const ids = accepted;
+      this.database.beforeCommit(tx, () => this.#recordAccepted(tx, ids));
+    }
+    accepted.add(id);
+  }
+
+  #recordAccepted(tx: DatabaseTransaction, ids: ReadonlySet<string>) {
+    const binding = currentConversationBinding(tx.db);
+    if (!binding) return;
+    const addresses = new Set<string>();
+    for (const id of ids) {
+      // Projection reconciliation may already have drained the durable queue.
+      if (
+        !tx.db
+          .select({ id: pending.messageId })
+          .from(pending)
+          .where(
+            and(
+              eq(pending.viewerId, binding.viewer),
+              eq(pending.sourceId, binding.sourceId),
+              eq(pending.messageId, id),
+            ),
+          )
+          .get()
+      )
+        continue;
+      const address = currentConversationAddress(tx.db, binding, id);
+      if (address) addresses.add(address);
+    }
+    for (const address of addresses)
       this.recordReplies(
         tx,
         binding,
-        captureScope(tx, this.properties, binding, rowItemId(message.address)),
+        captureScope(tx, this.properties, binding, rowItemId(address)),
       );
   }
 
@@ -244,7 +289,7 @@ export class AttentionActions {
     binding: ConversationBinding,
     scope?: Scope,
   ) {
-    if (!scope) return;
+    if (!scope) return false;
     const due: { messageId: string }[] = [];
     for (let start = 0; start < scope.ids.length; start += 100) {
       due.push(
@@ -261,7 +306,7 @@ export class AttentionActions {
           .all(),
       );
     }
-    if (!due.length) return;
+    const replies: { id: string; at: number }[] = [];
     for (const { messageId } of due) {
       const message = currentConversationMessage(tx.db, binding, messageId);
       if (
@@ -286,29 +331,64 @@ export class AttentionActions {
         alreadyReplied(tx.db, binding, messageId)
       )
         continue;
-      const actionId = 'reply:' + messageId;
-      beginAction(
-        tx,
-        {
+      replies.push({ id: messageId, at: message.at });
+    }
+    if (!replies.length) return false;
+    // The live projection sees the whole batch. Its historical snapshots
+    // still keep the running opened time as each individual action was added.
+    let opened = lastOpenedAt(tx.db, binding, scope.ids);
+    let batch: number | undefined;
+    const recorded = replies.map(({ id, at }) => {
+      const sequence = this.port.changed(tx, scope.itemId);
+      const replyScopeSequence = (batch ??= sequence);
+      const actionId = 'reply:' + id;
+      opened = Math.max(opened ?? at, at);
+      tx.db
+        .insert(actions)
+        .values({
           viewerId: binding.viewer,
           sourceId: binding.sourceId,
           itemId: scope.itemId,
           actionId,
           kind: 'reply',
           method: 'source',
-          occurredAt: message.at,
+          occurredAt: at,
           recordedAt: this.port.now(),
-          sequence: this.port.changed(tx, scope.itemId),
-          target: null,
-          dwellMs: null,
-          sourceMessage: messageId,
-        },
-        [scope],
-      );
-      finishAction(tx, binding, actionId, [
-        this.port.project(tx, binding, scope),
-      ]);
+          sequence,
+          replyScopeSequence,
+          sourceMessage: id,
+          snapshots: [],
+        })
+        .run();
+      return { actionId, opened, replyScopeSequence };
+    });
+    const first = recorded[0]!.replyScopeSequence;
+    recordReplyMembers(tx, binding, scope.itemId, first, scope.ids);
+    const snapshot = recordReplyJudgment(
+      tx,
+      binding,
+      first,
+      this.port.project(tx, binding, scope),
+    );
+    for (const { actionId, opened } of recorded) {
+      tx.db
+        .update(actions)
+        .set({
+          snapshots: {
+            ...snapshot,
+            detail: { ...snapshot.detail, lastOpenedAt: opened },
+          },
+        })
+        .where(
+          and(
+            eq(actions.viewerId, binding.viewer),
+            eq(actions.sourceId, binding.sourceId),
+            eq(actions.actionId, actionId),
+          ),
+        )
+        .run();
       this.port.observed(tx, 'action-reply');
     }
+    return true;
   }
 }

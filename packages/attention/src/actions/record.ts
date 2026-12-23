@@ -9,6 +9,7 @@ import {
 import { materialSnapshotAccessible } from '@accomplice/properties';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import { PropertyAccessError } from '@accomplice/properties';
+import { expandReply } from './reply-record.js';
 import {
   attentionActions as actions,
   attentionActionMembers as memberships,
@@ -40,7 +41,7 @@ const key = (binding: ConversationBinding, actionId: string) =>
 
 export function beginAction(
   tx: DatabaseTransaction,
-  action: Omit<Action, 'snapshots'>,
+  action: Omit<Action, 'snapshots' | 'replyScopeSequence'>,
   scopes: { itemId: string; ids: string[] }[],
 ) {
   tx.db
@@ -96,9 +97,28 @@ function visibleSnapshots(
   binding: ConversationBinding,
   action: Action,
 ) {
+  const compact = action.replyScopeSequence;
+  const parts =
+    compact === null
+      ? action.snapshots
+      : [
+          expandReply(
+            db,
+            binding,
+            action.itemId,
+            compact,
+            z
+              .strictObject({
+                detail: extendedItemAttention,
+                rules: z.array(z.string()),
+                importanceRules: z.array(z.string()),
+              })
+              .parse(action.snapshots),
+          ),
+        ];
   return z
     .array(snapshot)
-    .parse(action.snapshots)
+    .parse(parts)
     .map((part) => {
       const members = part.members.filter((id) => {
         const message = currentConversationMessage(db, binding, id);

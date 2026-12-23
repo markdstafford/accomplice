@@ -103,7 +103,6 @@ export function recordAssignments(
   assignments: Assignment[],
   before: ReadonlyMap<string, Membership>,
   placement: ReadonlyMap<string, { unitId: string; part: string | null }>,
-  audit: ReadonlySet<string>,
 ): void {
   const insert = (identity: PartIdentity) => {
     tx.db
@@ -132,36 +131,48 @@ export function recordAssignments(
     for (const messageId of members) {
       const prior = before.get(messageId);
       const { unitId, part } = placement.get(messageId) ?? prior!;
-      const changed =
-        !prior ||
-        prior.unitId !== unitId ||
-        prior.part !== part ||
-        prior.conversationId !== id;
-      if (changed) {
-        const row = { messageId, unitId, conversationId: id, part };
-        tx.db
-          .insert(conversationMembership)
-          .values(row)
-          .onConflictDoUpdate({
-            target: conversationMembership.messageId,
-            set: row,
-          })
-          .run();
-      }
-      if (changed || audit.has(messageId))
-        tx.db
-          .insert(conversationHistoryMembers)
-          .values({
-            sequence: operation.sequence,
-            messageId,
-            beforeUnit: prior?.unitId ?? null,
-            beforeConversation: prior?.conversationId ?? null,
-            afterUnit: unitId,
-            afterConversation: id,
-          })
-          .run();
+      recordMembership(
+        tx,
+        operation,
+        { messageId, unitId, part, conversationId: id },
+        prior,
+      );
     }
   }
+}
+
+/** Current structural placement is independent of the durable arrival/move ledger. */
+export function recordMembership(
+  tx: DatabaseTransaction,
+  operation: Operation,
+  row: Membership,
+  prior?: Membership,
+): void {
+  if (!prior) {
+    tx.db.insert(conversationMembership).values(row).run();
+  } else if (
+    prior.unitId !== row.unitId ||
+    prior.part !== row.part ||
+    prior.conversationId !== row.conversationId
+  ) {
+    tx.db
+      .update(conversationMembership)
+      .set(row)
+      .where(eq(conversationMembership.messageId, row.messageId))
+      .run();
+  }
+  if (!prior || prior.conversationId !== row.conversationId)
+    tx.db
+      .insert(conversationHistoryMembers)
+      .values({
+        sequence: operation.sequence,
+        messageId: row.messageId,
+        beforeUnit: prior?.unitId ?? null,
+        beforeConversation: prior?.conversationId ?? null,
+        afterUnit: row.unitId,
+        afterConversation: row.conversationId,
+      })
+      .run();
 }
 
 export const proofBundles = (

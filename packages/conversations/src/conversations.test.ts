@@ -26,7 +26,7 @@ import {
   NamespaceRegistry,
 } from '@accomplice/store';
 import { eq, sql } from 'drizzle-orm';
-import { copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, expect, test, vi } from 'vitest';
@@ -51,11 +51,22 @@ import {
   conversationProjectionGeneration,
   conversationMembership,
   conversationUnits,
+  conversationHistoryMembers,
+  conversationNeighborhoods,
+  browseRoutingEntries,
+  conversations as sharedConversations,
+  conversationPropertyRows,
 } from './schema/conversations.js';
 import { grouped } from './units/partition.js';
+import * as partitioning from './units/partition.js';
+import * as extension from './units/extension.js';
+import * as groupingInputs from './grouping/inputs.js';
+import { groupingDirtyUnits } from './schema/grouping.js';
+import { conversationIntroductionPosition } from './visibility/read-port.js';
 import { conversationEvents } from './identity/storage.js';
 import { readTuning } from './tuning.js';
 import {
+  groupingSupport,
   groupingWork,
   groupingJudgments,
   groupingParts,
@@ -75,11 +86,12 @@ const identity = (identifier: string): RecordIdentity => ({
 const now = () => 1_000_000;
 const cleanup: (() => void)[] = [];
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const close of cleanup.splice(0).reverse()) close();
 });
 
 function fixture(
-  file = ':memory:',
+  file: string | { path: string; through: number } = ':memory:',
   bind = true,
   startFormation = true,
   clock = now,
@@ -92,8 +104,10 @@ function fixture(
     trace?: ConstructorParameters<typeof Conversations>[9];
   },
 ) {
-  const db = new ApplicationDatabase(file);
-  db.migrate();
+  const db = new ApplicationDatabase(
+    typeof file === 'string' ? file : file.path,
+  );
+  db.migrate(undefined, typeof file === 'string' ? undefined : file.through);
   registerSourceChanges(db);
   cleanup.push(() => db.close());
   const jobs = new Jobs(
@@ -337,6 +351,559 @@ function canonical(f: ReturnType<typeof fixture>) {
     };
   });
 }
+
+const longRunJudge: GroupingJudge = async () => {
+  throw new Error('The intake fixture must not dispatch models');
+};
+
+test.each(['newest', 'oldest'] as const)(
+  'bounded %s-first placement and grouping wake, with proportional checkpointed bytes',
+  (order) => {
+    const dir = mkdtempSync(join(tmpdir(), 'conversation-extension-'));
+    cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+    const partition = vi.spyOn(partitioning, 'partition');
+    const unitParts = vi.spyOn(groupingInputs, 'unitParts');
+    const owner = vi.spyOn(extension, 'closedUncutOwner');
+    const size = (count: number) => {
+      const path = join(dir, `${count}.sqlite`);
+      const f = fixture(path, true, true, now, longRunJudge);
+      f.channel('GROW');
+      partition.mockClear();
+      unitParts.mockClear();
+      owner.mockClear();
+      let unit: string | undefined;
+      for (let i = 0; i < count; i++) {
+        const offset = order === 'newest' ? count - i : i + 1;
+        const input = message('GROW', `${offset * 60}.000000`);
+        const id = f.db.transaction((tx) => {
+          f.records.markHistoryPage(tx);
+          return f.writeStored(tx, input);
+        }).id;
+        const member = f.db.read((db) =>
+          db
+            .select()
+            .from(conversationMembership)
+            .where(eq(conversationMembership.messageId, id))
+            .get()!,
+        );
+        unit ??= member.unitId;
+        expect(member.unitId).toBe(unit);
+      }
+      expect(partition).toHaveBeenCalledTimes(count ? 1 : 0);
+      expect(unitParts).toHaveBeenCalledTimes(count ? 1 : 0);
+      expect(owner).toHaveBeenCalledTimes(Math.max(0, count - 1));
+      expect(owner.mock.results.map(({ value }) => typeof value)).toEqual(
+        Array(Math.max(0, count - 1)).fill('string'),
+      );
+      f.db.read((db) => {
+        const history = db.select().from(conversationHistoryMembers).all();
+        expect(history).toHaveLength(count);
+        expect(
+          history.every(
+            (row) =>
+              row.beforeConversation === null &&
+              row.beforeUnit === null &&
+              row.afterUnit === unit,
+          ),
+        ).toBe(true);
+        expect(db.select().from(conversationUnits).all()).toHaveLength(
+          count ? 1 : 0,
+        );
+        expect(db.select().from(conversationMembership).all()).toHaveLength(
+          count,
+        );
+        expect(db.select().from(groupingDirtyUnits).all()).toEqual(
+          unit ? [{ unit }] : [],
+        );
+        if (!unit) return;
+        const probes = extension.extensionProbes(
+          unit,
+          history[0]!.afterConversation,
+        );
+        const ranges = [
+          'part>?',
+          'conversation_id<?',
+          'conversation_id>?',
+          'unit_id<?',
+          'unit_id>?',
+        ];
+        for (const [i, probe] of probes.entries()) {
+          const plan = db.all<{ detail: string }>(
+            sql`EXPLAIN QUERY PLAN ${probe}`,
+          );
+          expect(plan).toHaveLength(1);
+          expect(plan[0]!.detail).toContain(
+            'SEARCH conversation_membership USING COVERING INDEX',
+          );
+          expect(plan[0]!.detail).toContain(ranges[i]);
+        }
+      });
+      f.db.close(); // Checkpoint the last connection before measuring.
+      return statSync(path).size;
+    };
+    const empty = size(0);
+    const small = size(64) - empty;
+    const large = size(256) - empty;
+    expect(small).toBeGreaterThan(0);
+    expect(large).toBeGreaterThan(small);
+    expect(large).toBeLessThanOrEqual(4 * small + 64 * 4096);
+  },
+);
+
+function placementSnapshot(f: ReturnType<typeof fixture>) {
+  return f.db.read((db) => {
+    const ids = new Map(
+      db
+        .select()
+        .from(sourceMessages)
+        .all()
+        .map(({ id, identifier }) => [id, identifier]),
+    );
+    const owners = new Map(
+      db
+        .select()
+        .from(sharedConversations)
+        .all()
+        .map(({ id, creationOrder }) => [id, creationOrder]),
+    );
+    const units = db
+      .select()
+      .from(conversationUnits)
+      .orderBy(conversationUnits.key)
+      .all();
+    const keys = new Map(units.map(({ id, key }) => [id, key]));
+    return {
+      units: units.map(({ key, kind, start, end, startMs, endMs }) => ({
+        key,
+        kind,
+        start,
+        end,
+        startMs,
+        endMs,
+      })),
+      members: db
+        .select()
+        .from(conversationMembership)
+        .all()
+        .map((m) => [
+          ids.get(m.messageId),
+          keys.get(m.unitId),
+          owners.get(m.conversationId),
+          m.part,
+        ])
+        .sort(),
+      lineage: db
+        .select()
+        .from(sharedConversations)
+        .orderBy(sharedConversations.creationOrder)
+        .all()
+        .map((r) => [
+          r.creation,
+          r.retired,
+          owners.get(r.mergedInto ?? ''),
+          owners.get(r.splitFrom ?? ''),
+        ]),
+      history: db
+        .select()
+        .from(conversationHistoryMembers)
+        .all()
+        .map((r) => [
+          r.sequence,
+          ids.get(r.messageId),
+          owners.get(r.beforeConversation ?? ''),
+          owners.get(r.afterConversation),
+        ])
+        .sort(),
+      facts: db
+        .select()
+        .from(conversationHistory)
+        .orderBy(conversationHistory.sequence)
+        .all()
+        .map((op) => ({
+          kind: op.kind,
+          reason: op.reason,
+          affected: op.affected.map((id) => owners.get(id)).sort(),
+          delta: {
+            ...op.delta,
+            ...(op.delta.facts && {
+              facts: op.delta.facts.map(({ id, ...fact }) => ({
+                ...fact,
+                id: ids.get(id),
+              })),
+            }),
+          },
+        })),
+      dirty: db
+        .select()
+        .from(groupingDirtyUnits)
+        .all()
+        .flatMap(({ unit }) =>
+          keys.has(unit) ? [keys.get(unit)] : ['removed'],
+        )
+        .sort(),
+    };
+  });
+}
+
+test.each([17, 8128])(
+  'indexed placement agrees with full placement after each input (seed %i)',
+  (seed) => {
+    const fast = fixture(':memory:', true, true, now, longRunJudge);
+    const full = fixture(':memory:', true, true, now, longRunJudge);
+    const prove = extension.closedUncutOwner;
+    const probe = vi.spyOn(extension, 'closedUncutOwner');
+    const partition = vi.spyOn(partitioning, 'partition');
+    let state = seed;
+    let extensions = 0;
+    let fallbacks = 0;
+    for (const [place, kind, gap] of [
+      ['CHAN', 'channel', 2700],
+      ['DIRECT', 'dm', 14400],
+    ] as const) {
+      for (const f of [fast, full]) f.channel(place, kind);
+      const first = 10 * gap;
+      const tick = (value: number) => `${value}.000000`;
+      const make = (value: number) => message(place, tick(value));
+      const inputs = [
+        make(first),
+        make(first + gap),
+        make(first - gap),
+        make(first - gap + 1),
+        { ...make(first + gap), identifier: place + '/tie' },
+        message(place, `${first + 2 * gap}.000000000001`),
+        make(first + gap + 10), // bridges the just-over-gap unit
+        message(place, tick(first + 6 * gap + 1), tick(first + 6 * gap)),
+        make(first + 6 * gap),
+        message(place, tick(first + 2), tick(first + gap)),
+        {
+          ...make(first),
+          sourceVersion: { kind: 'original' as const, observation: 2 },
+          markup: { text: 'edited', mentions: [], links: [], references: [] },
+        },
+        {
+          ...make(first),
+          sourceVersion: { kind: 'deleted' as const },
+          markup: undefined,
+        },
+      ];
+      let low = first - 2 * gap;
+      let high = first + 7 * gap;
+      for (let i = 0; i < 12; i++) {
+        state = (Math.imul(1664525, state) + 1013904223) >>> 0;
+        inputs.push(make((state >>> 16) & 1 ? ++high : --low));
+      }
+      for (const [i, input] of inputs.entries()) {
+        probe.mockImplementation(prove);
+        partition.mockClear();
+        fast.write(input);
+        if (partition.mock.calls.length) fallbacks++;
+        else extensions++;
+        probe.mockReturnValue(undefined);
+        full.write(input);
+        expect(
+          placementSnapshot(fast),
+          `seed ${seed}, ${place}, input ${i}`,
+        ).toEqual(placementSnapshot(full));
+      }
+    }
+    expect(extensions).toBeGreaterThan(5);
+    expect(fallbacks).toBeGreaterThan(5);
+  },
+);
+
+test('place-only invalidation matches full placement, including hidden proof dependencies', () => {
+  for (const enabled of [true, false]) {
+    const f = fixture();
+    const proof = vi.spyOn(extension, 'closedUncutOwner');
+    if (!enabled) proof.mockReturnValue(undefined);
+    for (const place of ['GROW', 'UNRELATED', 'OTHER', 'HIDDEN'])
+      f.channel(place);
+    const placed = f.write(message('GROW', '100.000000'));
+    const unrelated = f.write(message('UNRELATED', '100.000000'));
+    const other = f.write(message('OTHER', '100.000000'));
+    const hidden = f.write(message('HIDDEN', '100.000000'));
+    // This separate joined row uses the extended place as a hidden proof
+    // input, not as a visible member. Both paths must invalidate it too.
+    f.conversations.merge(
+      [f.conversation(other), f.conversation(hidden)],
+      [
+        {
+          left: f.conversation(other),
+          right: f.conversation(hidden),
+          bundles: f.proof(placed),
+        },
+      ],
+    );
+    f.access('HIDDEN', false, 2);
+    const addresses = [placed, unrelated, other].map(f.address);
+    for (const address of addresses) expect(f.read(address).kind).toBe('row');
+    const dirty = () =>
+      f.db.read((db) =>
+        db
+          .select()
+          .from(conversationPropertyRows)
+          .all()
+          .filter((row) => row.dirty)
+          .map((row) => row.itemId)
+          .sort(),
+      );
+    // Other cached rows may be dirty from setup; compare these known rows.
+    const ids = addresses.map((address) => 'r-' + address);
+    expect(dirty().filter((id) => ids.includes(id))).toEqual([]);
+    f.write(message('GROW', '101.000000'));
+    expect(dirty().filter((id) => ids.includes(id))).toEqual(
+      [ids[0], ids[2]].sort(),
+    );
+    expect(f.read(addresses[0]!).kind).toBe('row');
+    f.access('GROW', false, 2);
+    expect(f.read(addresses[0]!).kind).toBe('not_found');
+    proof.mockRestore();
+  }
+});
+
+test('a retained unit wakes the old anchor on append and refresh retires it on prepend', () => {
+  const f = fixture(':memory:', true, true, now, longRunJudge);
+  f.channel('ANCHOR');
+  const anchor = f.write(message('ANCHOR', '100.000000'));
+  const unit = f.db.read((db) => db.select().from(conversationUnits).get()!.id);
+  const refresh = () =>
+    f.db.transaction((tx) =>
+      f.conversations.grouping!.unitsChanged(tx, [unit], false, false),
+    );
+  const part = () => f.db.read((db) => db.select().from(groupingParts).all());
+  refresh();
+  const original = groupingInputs.partId(unit, anchor);
+  expect(part()).toMatchObject([{ id: original, anchor, unit }]);
+  const operands = { kind: 'pair', parts: [original, 'peer-part'] } as const;
+  f.db.transaction((tx) => {
+    tx.db
+      .insert(groupingWork)
+      .values({
+        key: 'anchored-pair',
+        kind: 'pair',
+        operands: { ...operands, parts: [...operands.parts] },
+        generation: 0,
+        state: 'none',
+        raw: [],
+        admitted: [],
+        guards: [],
+      })
+      .run();
+    tx.db
+      .insert(groupingSupport)
+      .values({
+        key: 'anchored-pair',
+        role: 'input',
+        ref: groupingInputs.partRef(original),
+      })
+      .run();
+  });
+  const enqueue = vi.spyOn(f.jobs, 'enqueue');
+  f.write(message('ANCHOR', '101.000000'));
+  expect(
+    enqueue.mock.calls
+      .filter(([, job]) => job.type === 'conversations.grouping.judge')
+      .map(([, job]) => job.payload),
+  ).toEqual([operands]);
+  refresh();
+  expect(part()).toMatchObject([{ id: original, anchor, unit }]);
+  const earlier = f.write(message('ANCHOR', '99.000000'));
+  expect(part()).toMatchObject([{ id: original, anchor, unit }]);
+  refresh();
+  expect(part()).toMatchObject([
+    { id: groupingInputs.partId(unit, earlier), anchor: earlier, unit },
+  ]);
+});
+
+test('a matching retained thread key blocks a DM segment extension', () => {
+  const f = fixture();
+  f.channel('DIRECT', 'dm');
+  const anchor = f.write(message('DIRECT', '100.000000'));
+  // DM partitioning never creates threads. Seed the competing persisted key
+  // directly to exercise the guard independently of the tuning/reflow gate.
+  f.db.transaction((tx) => {
+    const segment = tx.db.select().from(conversationUnits).get()!;
+    tx.db
+      .insert(conversationUnits)
+      .values({
+        ...segment,
+        id: 'retained-thread',
+        kind: 'thread',
+        key: 'DIRECT/101.000000',
+      })
+      .run();
+  });
+  const partition = vi.spyOn(partitioning, 'partition');
+  const proof = vi.spyOn(extension, 'closedUncutOwner');
+  const reply = f.write(message('DIRECT', '101.000000'));
+  expect(partition).toHaveBeenCalledTimes(1);
+  expect(proof).not.toHaveBeenCalled();
+  expect(f.conversation(reply)).toBe(f.conversation(anchor));
+});
+
+test('cross-unit owners, explicit cuts and stale revisions take full placement', () => {
+  const f = fixture();
+  for (const place of ['LOCAL', 'EXTERNAL', 'CUT', 'STALE']) f.channel(place);
+  const local = f.write(message('LOCAL', '100.000000'));
+  const external = f.write(message('EXTERNAL', '101.000000'));
+  const first = f.write(message('CUT', '100.000000'));
+  const second = f.write(message('CUT', '101.000000'));
+  f.write(message('STALE', '100.000000'));
+  const left = f.conversation(local);
+  const right = f.conversation(external);
+  f.conversations.merge(
+    [left, right],
+    [{ left, right, bundles: f.proof(local) }],
+  );
+  f.conversations.split(f.conversation(first), [second], f.proof(first));
+  f.db.transaction((tx) =>
+    tx.db
+      .update(conversationNeighborhoods)
+      .set({ revision: 1 })
+      .where(eq(conversationNeighborhoods.placeId, 'STALE'))
+      .run(),
+  );
+  const proof = vi.spyOn(extension, 'closedUncutOwner');
+  const full = vi.spyOn(partitioning, 'partition');
+  for (const place of ['LOCAL', 'CUT', 'STALE']) {
+    full.mockClear();
+    proof.mockClear();
+    f.write(message(place, '102.000000'));
+    expect(full).toHaveBeenCalledTimes(1);
+    if (place === 'STALE') expect(proof).not.toHaveBeenCalled();
+    else {
+      expect(proof).toHaveBeenCalledTimes(1);
+      expect(proof.mock.results[0]?.value).toBeUndefined();
+    }
+  }
+});
+
+test('index-only upgrade retains mixed-format introduction, commit time and growth answers', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'conversation-history-upgrade-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'db');
+  const old = fixture({ path, through: 43 });
+  old.channel('OLD');
+  const proof = vi
+    .spyOn(extension, 'closedUncutOwner')
+    .mockReturnValue(undefined);
+  const first = old.write(message('OLD', '100.000000'));
+  const second = old.write(message('OLD', '101.000000'));
+  // Reproduce the old writer's redundant unchanged-member audit entry.
+  old.db.transaction((tx) => {
+    const [a, b] = tx.db
+      .select()
+      .from(conversationHistoryMembers)
+      .orderBy(conversationHistoryMembers.sequence)
+      .all();
+    tx.db
+      .insert(conversationHistoryMembers)
+      .values({
+        ...a!,
+        sequence: b!.sequence,
+        beforeUnit: a!.afterUnit,
+        beforeConversation: a!.afterConversation,
+      })
+      .run();
+  });
+  const oldAddress = old.address(first);
+  const kept = old.conversation(first);
+  old.conversations.split(kept, [second], old.proof(first));
+  expect(old.conversation(first)).toBe(kept);
+  expect(old.conversation(second)).not.toBe(kept);
+  const growth = vi.fn();
+  old.db.transaction((tx) => project(tx, viewer, growth));
+  expect(growth).toHaveBeenCalled();
+  expect(growth.mock.lastCall?.[5]).toEqual([]); // A split move is not growth.
+  const answers = (f: ReturnType<typeof fixture>) =>
+    f.db.read((db) => ({
+      introductions: [first, second].map((id) =>
+        conversationIntroductionPosition(db, id),
+      ),
+      commit: f.conversations.latestSourceCommit(db, [first, second]),
+      members: db.select().from(conversationHistoryMembers).all(),
+    }));
+  const expected = answers(old);
+  expect(expected.members).toHaveLength(4);
+  expect(
+    expected.members.filter(
+      (r) =>
+        r.beforeConversation !== null &&
+        r.beforeConversation !== r.afterConversation,
+    ),
+  ).toHaveLength(1);
+  old.db.close();
+
+  proof.mockRestore();
+  const upgraded = fixture(path, false);
+  expect(answers(upgraded)).toEqual(expected);
+  expect(upgraded.read(oldAddress).kind).toBe('row');
+  const newId = upgraded.write(message('OLD', '102.000000'));
+  const fresh = answers(upgraded);
+  expect(fresh.introductions).toEqual(expected.introductions);
+  expect(fresh.commit).toBe(expected.commit);
+  expect(fresh.members.slice(0, 4)).toEqual(expected.members);
+  const introduction = upgraded.db.read((db) =>
+    conversationIntroductionPosition(db, newId),
+  );
+  expect(introduction).toBeGreaterThan(
+    Math.max(...expected.introductions.map((i) => i!)),
+  );
+  growth.mockClear();
+  upgraded.db.transaction((tx) => project(tx, viewer, growth));
+  expect(growth.mock.lastCall?.[5]).toMatchObject([{ messageId: newId }]);
+});
+
+test('resume a committed history page, retry it, and roll back a proven prepend atomically', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'conversation-history-resume-'));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'db');
+  const page = (f: ReturnType<typeof fixture>, times: string[]) =>
+    f.db.transaction((tx) => {
+      f.records.markHistoryPage(tx);
+      return times.map((time) => f.writeStored(tx, message('IMPORT', time)).id);
+    });
+  const before = fixture(path, true, true, now, longRunJudge);
+  before.channel('IMPORT');
+  const [known] = page(before, ['240.000000', '180.000000']);
+  const address = before.address(known!);
+  const identityId = before.conversation(known!);
+  before.db.close();
+
+  const resumed = fixture(path, false, true, now, longRunJudge);
+  const snapshot = () => ({
+    placement: placementSnapshot(resumed),
+    durable: resumed.db.read((db) => ({
+      source: db.select().from(sourceMessages).all(),
+      routing: db.select().from(browseRoutingEntries).all(),
+      jobs: db.all(sql`SELECT * FROM jobs ORDER BY id`),
+    })),
+  });
+  const committed = snapshot();
+  expect(committed.durable.routing.length).toBeGreaterThan(0);
+  page(resumed, ['240.000000', '180.000000']);
+  expect(snapshot()).toEqual(committed);
+  expect(() =>
+    resumed.db.transaction((tx) => {
+      resumed.records.markHistoryPage(tx);
+      resumed.writeStored(tx, message('IMPORT', '120.000000'));
+      throw new Error('abort after placement');
+    }),
+  ).toThrow('abort after placement');
+  expect(snapshot()).toEqual(committed);
+
+  page(resumed, ['120.000000', '60.000000', '300.000000']);
+  const uninterrupted = fixture(':memory:', true, true, now, longRunJudge);
+  uninterrupted.channel('IMPORT');
+  page(uninterrupted, ['240.000000', '180.000000']);
+  page(uninterrupted, ['120.000000', '60.000000', '300.000000']);
+  expect(placementSnapshot(resumed)).toEqual(placementSnapshot(uninterrupted));
+  expect(resumed.conversation(known!)).toBe(identityId);
+  expect(resumed.read(address)).toMatchObject({
+    kind: 'row',
+    row: { properties: { messageCount: { value: 5 } } },
+  });
+});
 
 test('a reference-only place with access stays provisional until typed promotion', () => {
   const f = fixture();

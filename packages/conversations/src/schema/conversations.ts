@@ -94,6 +94,15 @@ export const conversationMembership = sqliteTable(
   (t) => [
     index('conversation_membership_unit').on(t.unitId),
     index('conversation_membership_conversation').on(t.conversationId),
+    index('conversation_membership_unit_part_conversation').on(
+      t.unitId,
+      t.part,
+      t.conversationId,
+    ),
+    index('conversation_membership_conversation_unit').on(
+      t.conversationId,
+      t.unitId,
+    ),
   ],
 );
 

@@ -713,6 +713,8 @@ Date and place labels are inside the following list item, not outline headings.
 The labeled place rule can sit right or center. Only the permitted name is a
 link; its icon and rule are inert. Unresolved places get no icon or inferred
 source. The participant inspector uses an anchored, read-only Radix popover.
+Its inline author button uses accent text on the timeline surface, not the
+browser's native button fill, and retains the shared focus outline.
 
 The outlined avatar uses an account's current initials, or a neutral mark. Its
 foreground is checked at 4.5:1 against the page, sunken, and deep surfaces, which

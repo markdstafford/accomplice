@@ -71,6 +71,10 @@
 }
 
 .ac-ui-timeline-person {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  font: inherit;
   color: var(--color-accent-text);
   text-align: start;
   cursor: pointer;

@@ -150,3 +150,24 @@ not request another preview.
   (`bootstrap_check_in`, 1100); the design lab could not bind `127.0.0.1`
   (`listen EPERM`). Width, reveal geometry, fake dispatch and axe are covered
   in those fixtures, but are not reported as passed.
+
+### Browser repair
+
+- The four theme/density lab audits flagged the dark specimen's new author
+  button. The lab shows both themes in each run. The button paired dark
+  accent text with the browser's native button fill, which is not one of the
+  contrast-checked surfaces. It now uses the timeline surface, like an inline
+  mention; the lab specimen and axe assertions are unchanged.
+- The Mac case `preserves authored selection and checks timeline geometry and
+  destinations` passed in 10.8 s at `729b48f` and hit the 30 s test guard at
+  `1987cda`. Main lacks the added timeline exercise. The full log identifies no
+  blocked operation, the passing run is on a different commit, and the case
+  exercises code added by this change. Its timeout is unresolved, not
+  established as unrelated. Leave the case required and capture the last
+  Playwright operation or phase timings on the next failing host run.
+- The 58 focused UI token and component tests, stylesheet policy and generated
+  theme checks passed. `pnpm verify` was blocked at the pnpm store operation
+  lock for static-unit, browser, integration, and native-mac; packaging is
+  CI-only. The focused browser runs stopped before the assertions: loopback
+  bind denied for the lab and Chromium Mach rendezvous registration denied
+  for the Mac fixture.

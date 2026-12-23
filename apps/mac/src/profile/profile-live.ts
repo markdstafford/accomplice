@@ -1,30 +1,47 @@
-import { useLayoutEffect, useMemo, useState } from 'react';
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import type { Session } from '../live/use-live-view.js';
+import { State } from '../connection/state.js';
 
-export function useProfileInvalidations(session: Session | undefined) {
+type ProfileNotice = { epoch: number; live: boolean; failed: boolean };
+export type ProfileAccess = {
+  epoch: number;
+  held: boolean;
+  read: () => ProfileNotice;
+  subscribe: (listener: () => void) => () => void;
+  retry: (() => void) | undefined;
+};
+
+export function useProfileInvalidations(
+  session: Session | undefined,
+): ProfileAccess {
   const [attempt, setAttempt] = useState(0);
-  const subscription = useMemo(
-    () => (session ? { session, attempt } : undefined),
+  const epoch = useRef(0);
+  const store = useMemo(
+    () =>
+      new State<ProfileNotice>({
+        epoch: epoch.current,
+        live: false,
+        failed: false,
+      }),
     [session, attempt],
   );
-  const [state, set] = useState<{
-    epoch: number;
-    subscription?: typeof subscription;
-    live: boolean;
-    failed?: boolean;
-  }>({ epoch: 0, live: false });
+  const state = useSyncExternalStore(store.subscribe, store.get);
   useLayoutEffect(() => {
-    if (!subscription) return;
-    const { session } = subscription;
+    if (!session) return;
     let active = true;
     const invalidate = (live?: boolean, failed = false) => {
       if (active)
-        set((value) => ({
-          epoch: value.epoch + 1,
-          subscription,
-          live: live ?? value.live,
+        store.set({
+          epoch: ++epoch.current,
+          live: live ?? store.get().live,
           failed,
-        }));
+        });
     };
     const stream = session.client.openViewStream({
       views: ['personal-profile'],
@@ -35,17 +52,16 @@ export function useProfileInvalidations(session: Session | undefined) {
     });
     void stream.completion.catch(() => invalidate(false, true));
     return () => {
+      invalidate(false);
       active = false;
       stream.close();
     };
-  }, [subscription]);
+  }, [session, store]);
   return {
     epoch: state.epoch,
-    held:
-      !!subscription && (state.subscription !== subscription || !state.live),
-    retry:
-      state.subscription === subscription && state.failed
-        ? () => setAttempt((n) => n + 1)
-        : undefined,
+    held: !!session && !state.live,
+    read: store.get,
+    subscribe: store.subscribe,
+    retry: state.failed ? () => setAttempt((n) => n + 1) : undefined,
   };
 }

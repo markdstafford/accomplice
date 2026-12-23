@@ -123,6 +123,18 @@ export type {
 } from './components/settings.tsx';
 export { ThemeScope, accentNames } from './tokens/theme-scope.tsx';
 export { Confirmation } from './components/overlays.tsx';
+export { AnchoredInspector } from './components/overlays.tsx';
+export {
+  ConversationTimeline,
+  TimelineAvatar,
+  timelineHue,
+  timelineFormat,
+  timelineRows,
+  nextTimelineDay,
+  type TimelinePreferences,
+  type TimelineMessage,
+  type TimelineAction,
+} from './components/conversation-timeline.tsx';
 
 export {
   ShortcutGroup,

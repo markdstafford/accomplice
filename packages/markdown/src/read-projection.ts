@@ -186,6 +186,7 @@ export function parseDisplayBody(prefix: string, clipped = false): DisplayBody {
 
 export interface DisplayReferences {
   label(target: ReferenceTarget): string | undefined;
+  discardProjectedLinks?(): void;
   picture(
     target: Extract<ReferenceTarget, { kind: 'emoji' }>,
     alt: string,
@@ -370,6 +371,7 @@ export function* projectDisplayBody(
         ? shortened
         : markdown;
   if (over || utf8.encode(display).length > displayBodyBytes) {
+    references?.discardProjectedLinks?.();
     // The transformed body can grow; retain only already resolved wording
     // within a conservative escape budget, never slice serialized syntax.
     const words = text

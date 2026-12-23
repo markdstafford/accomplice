@@ -4,6 +4,8 @@ import {
   itemId,
   repeatedBody,
   now as fixtureNow,
+  sourceId as fixtureSource,
+  viewer as fixtureViewer,
 } from './reference-resolution.test-support.js';
 import { prepareConversationRead } from './view-rest.js';
 import { RestBody } from './live/rest-body.js';
@@ -305,11 +307,12 @@ test('a high-fan-out row is proved and grouped across turns without truncating v
   }
 });
 
-test('preview resolves all 240 chronological slots within normal admission and retries a same-head pair edit', async () => {
+test('preview resolves 300 chronological slots with one containing-place query and retries a same-head edit', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'reference-preview-'));
   const path = join(folder, 'preview.sqlite');
   const writer = new ApplicationDatabase(path);
   let changeBeforeAdmission = false;
+  let revokeBeforeAdmission = false;
   const debug = vi.fn();
   const warn = vi.fn();
   const settings = readSettings({});
@@ -330,14 +333,25 @@ test('preview resolves all 240 chronological slots within normal admission and r
     {
       trace() {},
       afterPrepare: () => {
-        if (!changeBeforeAdmission) return;
-        changeBeforeAdmission = false;
-        writer.transaction(({ db }) => {
-          db.run(
-            sql`UPDATE source_message_bodies SET markdown = 'Edited ' || markdown WHERE message_id = 'message-239'`,
+        if (changeBeforeAdmission) {
+          changeBeforeAdmission = false;
+          writer.transaction(({ db }) => {
+            db.run(
+              sql`UPDATE source_message_bodies SET markdown = 'Edited ' || markdown WHERE message_id = 'message-299'`,
+            );
+          });
+          expect(writer.changeLog.head()).toBe(originalHead);
+        }
+        if (revokeBeforeAdmission) {
+          revokeBeforeAdmission = false;
+          writer.transaction(({ db }) =>
+            db.run(sql`
+            UPDATE source_place_access SET visible = 0
+            WHERE place IN ('CREFERENCE', 'CTHIRD') AND viewer = ${fixtureViewer}
+          `),
           );
-        });
-        expect(writer.changeLog.head()).toBe(originalHead);
+          expect(writer.changeLog.head()).toBe(originalHead);
+        }
       },
     },
   );
@@ -374,36 +388,56 @@ test('preview resolves all 240 chronological slots within normal admission and r
     expect(single.statusCode).toBe(200);
     expect(single.json().messages).toHaveLength(1);
     writer.transaction((tx) => {
-      for (let i = 1; i < 240; i++) addMessage(tx, i, repeatedBody);
-      addMessage(tx, 240, 'denied place', { place: 'CDENIED' });
-      addMessage(tx, 241, 'deleted', { deleted: true });
-      addMessage(tx, 242, 'source original missing', { missing: true });
+      for (let i = 1; i < 300; i++) {
+        const day = Math.floor(i / 100);
+        addMessage(tx, i, repeatedBody, {
+          day,
+          place: ['CROOM', 'CSECOND', 'CTHIRD'][day]!,
+          speaker: {
+            sourceId: fixtureSource,
+            identifier: i % 2 ? 'UOTHER' : 'UALEX',
+          },
+        });
+      }
+      addMessage(tx, 300, 'denied place', { place: 'CDENIED', day: 3 });
+      addMessage(tx, 301, 'deleted', { deleted: true, day: 3 });
+      addMessage(tx, 302, 'source original missing', { missing: true, day: 3 });
     });
     const normal = await request();
     expect(normal.statusCode).toBe(200);
-    expect(normal.json().messages).toHaveLength(240);
+    expect(normal.json().messages).toHaveLength(300);
     const [oneSample, fullSample] = debug.mock.calls.map(([sample]) => sample);
     expect(fullSample).toMatchObject({
       code: 'preview_admitted',
-      entries: 240,
+      entries: 300,
       placeholders: 0,
       referenceSql: oneSample.referenceSql,
       referenceBatches: oneSample.referenceBatches,
+      containingPlaceSql: 1,
     });
+    expect(oneSample.containingPlaceSql).toBe(0);
     changeBeforeAdmission = true;
     const response = await request();
     expect(response.statusCode, response.body).toBe(200);
     expect(response.headers['cache-control']).toBe('no-store');
-    const { messages } = routes.getItemPreview.responses[200].schema.parse(
-      response.json(),
+    const { messages, places } =
+      routes.getItemPreview.responses[200].schema.parse(response.json());
+    expect(messages).toHaveLength(300);
+    expect(new Set(places.map(({ key }) => key))).toEqual(
+      new Set(['place-room', 'place-second', 'place-third', 'place-reference']),
     );
-    expect(messages).toHaveLength(240);
     for (const [i, message] of messages.entries()) {
+      const day = Math.floor(i / 100);
+      const at = fixtureNow + i * 1000 + day * 86_400_000;
+      const place = ['CROOM', 'CSECOND', 'CTHIRD'][day]!;
       expect(message).toMatchObject({
         id: 'message-' + i,
-        at: fixtureNow + i * 1000,
-        text: (i === 239 ? 'Edited ' : '') + 'Ask @Alex in #rollout :shipit:',
-        author: 'Alex',
+        at,
+        text: (i === 299 ? 'Edited ' : '') + 'Ask @Alex in #rollout :shipit:',
+        author: i % 2 ? 'Other' : 'Alex',
+        authorKey: i % 2 ? 'account-other' : 'account-alex',
+        placeKey: ['place-room', 'place-second', 'place-third'][day],
+        originalUrl: `https://app.slack.com/archives/${place}/p${(at / 1000).toFixed(6).replace('.', '')}`,
         resolvedMarkdown: expect.stringContaining(
           'accomplice://places/place-reference',
         ),
@@ -420,6 +454,24 @@ test('preview resolves all 240 chronological slots within normal admission and r
         fullSample,
         retry: debug.mock.calls.at(-1)?.[0],
       });
+    writer.transaction(({ db }) =>
+      db.run(sql`
+      UPDATE source_message_bodies SET markdown = markdown ||
+        ' [second](accomplice://places/place-second) [third](accomplice://places/place-third)'
+      WHERE message_id = 'message-299'
+    `),
+    );
+    expect((await request()).statusCode).toBe(200);
+    expect(debug.mock.calls.at(-1)?.[0].containingPlaceSql).toBe(0);
+
+    revokeBeforeAdmission = true;
+    const revoked = await request();
+    expect(revoked.statusCode).toBe(200);
+    expect(revoked.json().messages).toHaveLength(200);
+    expect(revoked.body).not.toMatch(
+      /CREFERENCE|CTHIRD|place-reference|place-third|rollout/,
+    );
+    expect(debug.mock.calls.at(-1)?.[0].restarts).toBe(1);
   } finally {
     transport.closeStreams();
     await app.close();
@@ -428,6 +480,33 @@ test('preview resolves all 240 chronological slots within normal admission and r
     rmSync(folder, { recursive: true, force: true });
   }
 });
+
+const renderPreview = (writer: ApplicationDatabase, cutoff = Infinity) =>
+  writer.read((db) => {
+    const body = new RestBody();
+    let steps = 0;
+    const plan = prepareConversationRead(
+      () => db,
+      body,
+      'local-all',
+      encodeMarker('fixture', 0),
+      false,
+      itemId,
+      () => steps >= cutoff,
+    );
+    while (!plan.steps.next().done) steps++;
+    const assembly = body.assemble();
+    for (;;) {
+      const block = assembly.next();
+      if (block.done)
+        return {
+          body: routes.getItemPreview.responses[200].schema.parse(
+            JSON.parse(block.value.toString()),
+          ),
+          stats: plan.preview!,
+        };
+    }
+  });
 
 test('cutoff retains all slots, gives recent bodies priority, and preserves empty and missing pairs', () => {
   const writer = new ApplicationDatabase(':memory:');
@@ -445,37 +524,14 @@ test('cutoff retains all slots, gives recent bodies priority, and preserves empt
       for (let i = 2; i < 70; i++) addMessage(tx, i, repeatedBody);
       addMessage(tx, 70, long);
     });
-    const render = (cutoff: number) =>
-      writer.read((db) => {
-        const body = new RestBody();
-        let steps = 0;
-        const plan = prepareConversationRead(
-          () => db,
-          body,
-          'local-all',
-          encodeMarker('fixture', 0),
-          false,
-          itemId,
-          () => steps >= cutoff,
-        );
-        while (!plan.steps.next().done) steps++;
-        const assembly = body.assemble();
-        for (;;) {
-          const block = assembly.next();
-          if (block.done)
-            return routes.getItemPreview.responses[200].schema.parse(
-              JSON.parse(block.value.toString()),
-            );
-        }
-      });
-    const complete = render(Infinity);
+    const complete = renderPreview(writer).body;
     expect(complete.messages[70]!.text).toMatch(
       /^Hello π .*Message shortened\.$/,
     );
     expect(complete.messages[70]!.resolvedMarkdown).not.toMatch(
       /private label|accomplice:/,
     );
-    const partial = render(340);
+    const partial = renderPreview(writer, 340).body;
     expect(partial.messages.map(({ id, at }) => ({ id, at }))).toEqual(
       complete.messages.map(({ id, at }) => ({ id, at })),
     );
@@ -483,6 +539,9 @@ test('cutoff retains all slots, gives recent bodies priority, and preserves empt
       text: 'Message unavailable.',
       author: null,
       resolvedMarkdown: null,
+      authorKey: null,
+      placeKey: null,
+      originalUrl: null,
     });
     expect(partial.messages[1]).toMatchObject({
       text: '',
@@ -491,11 +550,89 @@ test('cutoff retains all slots, gives recent bodies priority, and preserves empt
     expect(partial.messages[2]).toMatchObject({
       text: 'Message not shown in this preview.',
       resolvedMarkdown: null,
+      authorKey: null,
+      placeKey: null,
+      originalUrl: null,
     });
     expect(partial.messages[70]?.resolvedMarkdown).toContain(
       'Message shortened.',
     );
     expect(partial.messages[69]?.text).toBe('Ask @Alex in #rollout :shipit:');
+  } finally {
+    writer.close();
+  }
+});
+
+test('containing places stay bounded and only named, used places can leave the read', () => {
+  const writer = new ApplicationDatabase(':memory:');
+  try {
+    writer.migrate();
+    referenceFixture(writer);
+    writer.transaction((tx) => {
+      tx.db.run(
+        sql`UPDATE source_places SET name = ${'R'.repeat(200)} WHERE id = 'place-reference'`,
+      );
+      for (let i = 0; i < 300; i++) {
+        const place = i === 1 ? 'not-canonical' : 'CBATCH' + i;
+        const name = i === 0 ? ' ' : 'Batch';
+        tx.db
+          .run(sql`INSERT INTO source_places (id, source_id, identifier, source_version, material_version, type, name)
+          VALUES (${'batch-' + i}, ${fixtureSource}, ${place}, '{}', 1, 'channel', ${name})`);
+        tx.db
+          .run(sql`INSERT INTO source_place_access (source_id, place, viewer, visible, source_version)
+          VALUES (${fixtureSource}, ${place}, ${fixtureViewer}, 1, '{}')`);
+        addMessage(
+          tx,
+          i,
+          i === 2
+            ? '\x60\x60\x60\n' + 'inside a long code block\n'.repeat(500)
+            : i === 3
+              ? '[x](accomplice://places/place-reference)\n\n' +
+                'a'.repeat(7900)
+              : '',
+          {
+            place,
+            ...(i === 4 && {
+              speaker: { sourceId: fixtureSource, identifier: 'UUNNAMED' },
+            }),
+          },
+        );
+      }
+    });
+    const { body, stats } = renderPreview(writer);
+    expect(stats.containingPlaceSql).toBe(10);
+    expect(body.messages).toHaveLength(300);
+    expect(body.messages[0]).toMatchObject({
+      authorKey: 'account-alex',
+      placeKey: null,
+      originalUrl: null,
+      resolvedMarkdown: '',
+    });
+    expect(body.messages[1]).toMatchObject({
+      placeKey: 'batch-1',
+      originalUrl: null,
+    });
+    expect(body.places.find(({ key }) => key === 'batch-1')).toMatchObject({
+      openable: false,
+      openUrl: null,
+    });
+    expect(body.messages[2]).toMatchObject({
+      text: 'Message shortened.',
+      authorKey: 'account-alex',
+      placeKey: 'batch-2',
+    });
+    expect(body.messages[3]?.resolvedMarkdown).not.toContain('accomplice://');
+    expect(body.messages[3]?.text).toContain('Message shortened.');
+    expect(body.messages[4]).toMatchObject({
+      author: 'Unknown author',
+      authorKey: null,
+      placeKey: 'batch-4',
+      originalUrl: expect.any(String),
+    });
+    expect(body.places).toHaveLength(299);
+    expect(body.places.some(({ key }) => key === 'place-reference')).toBe(
+      false,
+    );
   } finally {
     writer.close();
   }

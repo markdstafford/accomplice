@@ -37,6 +37,7 @@ import {
 import type { ConnectionState } from '../connection/controller.js';
 import { ViewSettings } from '../live/view-settings.js';
 import { ScratchList } from '../live/scratch-list.js';
+import type { TimelineEnvironment } from '../live/conversation-timeline.js';
 import { TriageMode, type TriageEntry } from '../live/triage-mode.js';
 import { captureQueue } from '../live/triage-session.js';
 import type { AttentionActions } from '../live/attention-actions.js';
@@ -69,6 +70,7 @@ export function MacShell({
   viewIdentity,
   openSource,
   openMarkdownLink,
+  timeline,
   readPreviewAccess,
   motion,
   motionPreferenceKey,
@@ -100,6 +102,7 @@ export function MacShell({
   viewIdentity?: string;
   openSource?: ((url: string) => Promise<void>) | undefined;
   openMarkdownLink?: ((url: string) => Promise<void>) | undefined;
+  timeline: TimelineEnvironment;
   readPreviewAccess?: ReadPreviewAccess | undefined;
   motion: RowMotionPlayback;
   motionPreferenceKey: string;
@@ -732,6 +735,7 @@ export function MacShell({
               exit={exitTriage}
               openSource={openSource}
               openMarkdownLink={openMarkdownLink}
+              timeline={timeline}
               readPreviewAccess={readPreviewAccess}
               attention={attention}
               onCompletion={setTriageDone}
@@ -774,6 +778,7 @@ export function MacShell({
             previewShown={previewShown}
             openSource={openSource}
             openMarkdownLink={openMarkdownLink}
+            timeline={timeline}
             readPreviewAccess={readPreviewAccess}
             actionCommands={itemCommands}
             attention={attention}
@@ -783,6 +788,7 @@ export function MacShell({
             shortcuts={shortcuts}
             selectFirstVersion={selectFirstVersion}
             suspended={settingsActive || !!triage}
+            retainPreview={settingsActive && !triage}
             motion={motion}
             motionPreferenceKey={motionPreferenceKey}
             motionLayout={`${contentWidth}:${!previewShown ? 'list-only' : stacked ? 'stacked' : previewWidth}`}

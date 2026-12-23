@@ -115,18 +115,32 @@ export const viewActionContext = extendedItemAttention.options[0]
   .extend({ checking: z.boolean() });
 export const previewParams = z.strictObject({ id: identifier });
 export const previewQuery = z.strictObject({ view: identifier });
+const sourceUrl = z.url({ protocol: /^https$/ });
+export const previewPlace = z
+  .strictObject({
+    key: identifier,
+    name: z.string().min(1),
+    sourceKind: identifier,
+    openable: z.boolean(),
+    openUrl: sourceUrl.nullable(),
+  })
+  .refine(({ openable, openUrl }) => openable === (openUrl !== null));
 export const previewBody = z.strictObject({
   itemRef: ref,
   marker: z.string().min(1).max(256).brand<'ViewMarker'>(),
   title: z.string(),
   place: z.string().nullable(),
   pins: z.array(viewProperty),
+  places: z.array(previewPlace),
   messages: z.array(
     z.strictObject({
       id: identifier,
       text: z.string(),
       at: z.number(),
       author: z.string().nullable(),
+      authorKey: identifier.nullable(),
+      placeKey: identifier.nullable(),
+      originalUrl: sourceUrl.nullable(),
       resolvedMarkdown: z.string().nullable().optional(),
     }),
   ),
@@ -143,3 +157,4 @@ export type ViewDirectory = z.infer<typeof viewDirectory>;
 export type ViewProperty = z.infer<typeof viewProperty>;
 export type ViewPreset = z.infer<typeof viewDirectoryEntry>;
 export type ItemPreview = z.infer<typeof previewBody>;
+export type PreviewPlace = z.infer<typeof previewPlace>;

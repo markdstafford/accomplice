@@ -1,5 +1,6 @@
 @import './shell.css';
 @import './components/settings.css';
+@import './components/conversation-timeline.css';
 
 .ac-ui-sr {
   position: absolute;

@@ -13,6 +13,7 @@ export const participantImportance = z.enum(['low', 'medium', 'high']);
 const id = z.uuid();
 const time = z.int();
 export const participantParams = z.strictObject({ participantId: id });
+export const accountParticipantParams = z.strictObject({ accountId: id });
 export const participantLabelParams = participantParams.extend({
   label: participantLabel,
 });
@@ -166,11 +167,17 @@ export const participantDetail = participant.extend({
     }),
   ),
 });
+export const participantIdentity = participantDetail.pick({
+  name: true,
+  kind: true,
+  accounts: true,
+});
 export const participantPage = z.strictObject({
   participants: z.array(participant),
   nextCursor: z.string().nullable(),
 });
 export type Participant = z.infer<typeof participant>;
 export type ParticipantDetail = z.infer<typeof participantDetail>;
+export type ParticipantIdentity = z.infer<typeof participantIdentity>;
 export type ParticipantRelationship = z.infer<typeof participantRelationship>;
 export type ParticipantImportanceValue = z.infer<typeof importanceValue>;

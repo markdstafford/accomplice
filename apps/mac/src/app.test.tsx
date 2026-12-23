@@ -236,6 +236,7 @@ test('a current built-in preview dwells only after settings arrive, lingers on o
       title,
       place: 'Release planning',
       pins: [],
+      places: [],
       messages: [],
       asks: null,
       attention: null,
@@ -373,6 +374,7 @@ test('Done advances once when the live leave beats its receipt, and Undo survive
         title: item.fields.title,
         place: null,
         pins: [],
+        places: [],
         messages: [],
         asks: null,
         attention: null,
@@ -4266,6 +4268,7 @@ test('sources_sync_now_shows_coverage_separately', async () => {
 test('list and triage distinguish every wire body state and preserve message metadata', async () => {
   const { native, fetch } = createSettingsFixture();
   const open = vi.fn<(url: string) => Promise<void>>(async () => {});
+  let previewReads = 0;
   const messages = [
     {
       id: 'one',
@@ -4313,7 +4316,16 @@ test('list and triage distinguish every wire body state and preserve message met
     const response = await fetch(input, init);
     if (!new URL(String(input)).pathname.endsWith('/preview') || !response.ok)
       return response;
-    return json({ ...(await response.json()), messages });
+    previewReads++;
+    return json({
+      ...(await response.json()),
+      messages: messages.map((message) => ({
+        ...message,
+        authorKey: null,
+        placeKey: null,
+        originalUrl: null,
+      })),
+    });
   };
   const opener = { ...native, openMarkdownLink: open };
   root = createRoot(host);
@@ -4324,12 +4336,10 @@ test('list and triage distinguish every wire body state and preserve message met
   act(() => list().focus());
   await tick();
   function assertMessages(container: Element) {
-    const slots = [...container.querySelectorAll('.ac-ui-preview-message')];
+    const slots = [...container.querySelectorAll('.ac-ui-timeline-message')];
     expect(
       slots.map(
-        (slot) =>
-          slot.querySelector('.ac-ui-preview-message-byline strong')
-            ?.textContent,
+        (slot) => slot.querySelector('.ac-ui-timeline-author')?.textContent,
       ),
     ).toEqual(['Alex', 'Bea', 'Cory', 'Dev', 'Eli', 'Fran']);
     expect(slots.map((slot) => slot.querySelector('time')?.dateTime)).toEqual(
@@ -4337,8 +4347,7 @@ test('list and triage distinguish every wire body state and preserve message met
     );
     expect(
       slots.map(
-        (slot) =>
-          slot.querySelector('.ac-ui-preview-message-body')?.textContent,
+        (slot) => slot.querySelector('.ac-ui-timeline-body')?.textContent,
       ),
     ).toEqual([
       'Resolved guide',
@@ -4351,11 +4360,24 @@ test('list and triage distinguish every wire body state and preserve message met
     expect(
       slots[0]?.querySelector('.ac-ui-markdown-body strong'),
     ).not.toBeNull();
-    expect(container.querySelectorAll('.ac-ui-preview-message a')).toHaveLength(
-      1,
-    );
+    expect(
+      container.querySelectorAll('.ac-ui-timeline-message a'),
+    ).toHaveLength(1);
   }
   assertMessages(preview()!);
+  const beforeSettings = previewReads;
+  const anchor = preview()!.querySelector('#message-one');
+  await chooseMore('App settings');
+  await click('Appearance');
+  await chooseOption('Time format', '24-hour');
+  expect(combo('Time format').textContent).toBe('24-hour');
+  await click('Back to app');
+  expect(previewReads).toBe(beforeSettings);
+  expect(preview()!.querySelector('#message-one')).toBe(anchor);
+  expect(anchor?.querySelector('.ac-ui-timeline-full')?.textContent).toMatch(
+    /^\d{2}:\d{2}$/,
+  );
+  act(() => list().focus());
   await press('t', document.activeElement as HTMLElement);
   await tick();
   const triage = host.querySelector('[aria-label="Triage item"]')!;
@@ -4371,6 +4393,12 @@ test('a content notice purges only the selected preview, waits for caught-up and
   const url = 'https://example.test/release';
   const open = vi.fn<(url: string) => Promise<void>>(() => nativeReply.promise);
   service.native.openMarkdownLink = open;
+  const openPlace = vi.fn<(url: string) => Promise<void>>(async () => {});
+  const openOriginal = vi.fn<(url: string) => Promise<void>>(async () => {});
+  const placeUrl = 'https://app.slack.com/archives/CPRIVATE';
+  const originalUrl = placeUrl + '/p1234567890123';
+  service.native.openSource = openOriginal;
+  service.native.openSourcePlace = openPlace;
   const viewId = 'local-all';
   const first = {
     ...row('r-' + 'a'.repeat(43), 0, 'Release conversation'),
@@ -4388,12 +4416,27 @@ test('a content notice purges only the selected preview, waits for caught-up and
       title: 'Current preview',
       place: null,
       pins: [],
+      places:
+        at === 1
+          ? [
+              {
+                key: 'private',
+                name: '#private',
+                sourceKind: 'slack',
+                openable: true,
+                openUrl: placeUrl,
+              },
+            ]
+          : [],
       messages: [
         {
           id: 'one',
           text: 'Plain backup',
           at: 1,
           author: 'Alex',
+          authorKey: null,
+          placeKey: at === 1 ? 'private' : null,
+          originalUrl: at === 1 ? originalUrl : null,
           resolvedMarkdown,
         },
       ],
@@ -4412,7 +4455,7 @@ test('a content notice purges only the selected preview, waits for caught-up and
       if (reads.length === 1)
         return data(
           1,
-          `Ask [@Private Mira](accomplice://accounts/private) about [Release handbook](${url}).`,
+          `Ask [@Private Mira](accomplice://accounts/private) about [Release handbook](${url}) in [#private](accomplice://places/private).`,
         );
       if (reads.length === 2) return pending.promise;
       return data(4, 'Ask @someone in #channel');
@@ -4430,10 +4473,30 @@ test('a content notice purges only the selected preview, waits for caught-up and
   expect(reads).toHaveLength(1);
   expect(parseMarkdownBody).toHaveBeenCalledTimes(1);
 
-  const link = preview()!.querySelector('a')!;
+  const link = preview()!.querySelector<HTMLAnchorElement>(
+    '[aria-label^="Release handbook"]',
+  )!;
+  const place = preview()!.querySelector<HTMLAnchorElement>(
+    '.ac-ui-timeline-place a',
+  )!;
+  const original = preview()!.querySelector<HTMLAnchorElement>(
+    '.ac-ui-timeline-clock a',
+  )!;
+  const placeMention = [
+    ...preview()!.querySelectorAll<HTMLButtonElement>(
+      'button.ac-ui-markdown-mention',
+    ),
+  ].find((mention) => mention.textContent === '#private')!;
   expect(link.ariaLabel).toBe(`Release handbook — ${url}`);
   await act(async () => link.click());
   expect(open).toHaveBeenCalledExactlyOnceWith(url);
+  await act(async () => {
+    place.click();
+    original.click();
+    placeMention.click();
+  });
+  expect(openPlace.mock.calls).toEqual([[placeUrl], [placeUrl]]);
+  expect(openOriginal).toHaveBeenCalledExactlyOnceWith(originalUrl);
   await act(async () => link.focus());
   expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(url);
 
@@ -4453,6 +4516,9 @@ test('a content notice purges only the selected preview, waits for caught-up and
         new MouseEvent('click', { bubbles: true, cancelable: true }),
       ),
     ).toBe(false);
+    place.click();
+    original.click();
+    placeMention.click();
   });
   try {
     await send(service, { type: 'preview-content-invalidated', position: 3 });
@@ -4461,6 +4527,8 @@ test('a content notice purges only the selected preview, waits for caught-up and
   }
   expect(raced).toBe(true);
   expect(open).toHaveBeenCalledTimes(1);
+  expect(openPlace).toHaveBeenCalledTimes(2);
+  expect(openOriginal).toHaveBeenCalledTimes(1);
   expect(link.isConnected).toBe(false);
   expect(
     document.querySelector(
@@ -4468,6 +4536,7 @@ test('a content notice purges only the selected preview, waits for caught-up and
     ),
   ).toBeNull();
   expect(host.innerHTML).not.toContain(url);
+  expect(host.innerHTML).not.toContain(placeUrl);
   expect(host.textContent).not.toMatch(/Release handbook|Private Mira/);
   expect(options()).toHaveLength(1);
   await act(async () =>

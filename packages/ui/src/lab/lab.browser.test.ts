@@ -159,6 +159,20 @@ test.each([
         await lightHeading.evaluate((e) => e.getBoundingClientRect().left),
       ).toBe(textEdge);
       for (const [index, preview] of (await panels.all()).entries()) {
+        const timeline = preview.locator('.ac-ui-timeline').first();
+        expect(
+          await timeline.getByRole('list', { name: 'Messages' }).count(),
+        ).toBe(1);
+        expect(
+          await timeline
+            .getByText('Place unavailable', { exact: true })
+            .count(),
+        ).toBe(1);
+        expect(
+          await timeline
+            .locator('[data-follow-up=true] time[tabindex="0"]')
+            .count(),
+        ).toBe(1);
         for (const label of [
           'compact · 13px · Item 123',
           `base · ${density === 'regular' ? '14px' : '13px'} · Item 123`,
@@ -189,16 +203,18 @@ test.each([
         expect([...new Set(swatchColors)]).toEqual([accent]);
       }
 
-      const firstPair = panels
+      const textPair = panels
         .first()
         .getByRole('table', { name: 'Contrast pairings', exact: true })
         .getByRole('row')
-        .nth(1);
-      expect(await firstPair.innerText()).toMatch(
+        .filter({
+          has: page.getByRole('cell', { name: 'text on bg', exact: true }),
+        });
+      expect(await textPair.innerText()).toMatch(
         /text on bg\s+\d+\.\d+:1\s+4\.5:1\s+Pass/,
       );
       expect(
-        await firstPair.locator('.ui-lab-swatch').evaluate((element) => {
+        await textPair.locator('.ui-lab-swatch').evaluate((element) => {
           const css = getComputedStyle(element);
           return [css.color, css.backgroundColor];
         }),

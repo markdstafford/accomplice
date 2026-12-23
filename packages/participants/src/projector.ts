@@ -13,6 +13,7 @@ import {
 import type {
   ParticipantDetail,
   ParticipantImportanceValue,
+  ParticipantIdentity,
   ParticipantRelationship,
 } from '@accomplice/contract';
 import type { Jobs } from '@accomplice/jobs';
@@ -1816,16 +1817,9 @@ export class Participants {
     return {
       id: view.id,
       membershipRevision: view.revision,
-      name: identity.displaySeed?.value ?? nameOf(identity.name, identity.kind),
-      kind: identity.kind,
+      ...this.#identityFields(identity, accounts),
       self: identity.self,
       inactive: identity.inactive,
-      accounts: accounts.map(({ id, sourceId, name, handle }) => ({
-        id,
-        sourceId,
-        name,
-        handle,
-      })),
       joins: identity.graph.proofs.map((proof) => ({
         accounts: proof.accounts,
         proof: proof.kind,
@@ -1859,6 +1853,55 @@ export class Participants {
       const view = visibleView(db, id);
       return view ? this.#entry(db, view, currentState(db)) : undefined;
     });
+  }
+  #identityFields(
+    identity: {
+      displaySeed: { value: string | null } | undefined;
+      name: ReturnType<typeof selectName>;
+      kind: ParticipantIdentity['kind'];
+    },
+    accounts: Account[],
+  ): ParticipantIdentity {
+    return {
+      name: identity.displaySeed?.value ?? nameOf(identity.name, identity.kind),
+      kind: identity.kind,
+      accounts: accounts.map(({ id, sourceId, name, handle }) => ({
+        id,
+        sourceId,
+        name,
+        handle,
+      })),
+    };
+  }
+  identityForAccount(
+    db: ReadDatabase,
+    sourceId: string,
+    viewer: string,
+    accountId: string,
+  ): ParticipantIdentity | undefined {
+    if (!participantAccountAllowed(db, sourceId, viewer, accountId)) return;
+    const link = this.#accountMembership(db, accountId);
+    const view = link && visibleView(db, link.viewId);
+    if (!view) return;
+    const binding = readSlackSource(db);
+    const members = viewAccounts(db, view);
+    const local = members.filter((account) => account.sourceId === sourceId);
+    const permitted = new Set(
+      referenceAccounts(
+        db,
+        sourceId,
+        viewer,
+        local.map(({ id }) => id),
+      ).map(({ id }) => id),
+    );
+    const accounts = members.filter((account) =>
+      account.sourceId === sourceId
+        ? permitted.has(account.id)
+        : canReadAccount(db, account, binding),
+    );
+    if (!accounts.some(({ id }) => id === accountId)) return;
+    const identity = this.#identity(db, view, accounts, binding);
+    return identity && this.#identityFields(identity, accounts);
   }
   list(after: string, limit: number) {
     return this.database.readCommitted((db) =>
@@ -1927,8 +1970,8 @@ export class Participants {
     }));
     return { participants, next: more ? participants.at(-1)!.id : null };
   }
-  lookupAuthor(db: ReadDatabase, accountId: string) {
-    const link = db
+  #accountMembership(db: ReadDatabase, accountId: string) {
+    return db
       .select()
       .from(participantViewAccounts)
       .where(
@@ -1938,6 +1981,9 @@ export class Participants {
         ),
       )
       .get();
+  }
+  lookupAuthor(db: ReadDatabase, accountId: string) {
+    const link = this.#accountMembership(db, accountId);
     if (!link) return;
     const view = visibleView(db, link.viewId),
       binding = readSlackSource(db);
@@ -1990,6 +2036,15 @@ export class Participants {
     this.#refresh(tx, [id]);
     return null;
   }
+}
+
+export function participantAccountAllowed(
+  db: ReadDatabase,
+  sourceId: string,
+  viewer: string,
+  id: string,
+) {
+  return referenceAccounts(db, sourceId, viewer, [id]).length === 1;
 }
 
 /** Labels are scoped to an exact account, not participant topology. */

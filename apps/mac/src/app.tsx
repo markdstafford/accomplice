@@ -39,7 +39,8 @@ import { AiSettings } from './ai/settings.js';
 import { appearanceKeys, type AppearanceValues } from '@accomplice/contract';
 import { createClientCache } from './live/cache.js';
 import { LiveView, useLiveView } from './live/use-live-view.js';
-import { Appearance } from './motion/appearance.js';
+import { Appearance, timelinePreferences } from './motion/appearance.js';
+import { TimelineHues } from './live/conversation-timeline.js';
 import { TimeZoneReporter } from './settings/time-zone.js';
 import { AppearancePreference } from './settings/preference.js';
 import { MotionPreference } from './motion/preference.js';
@@ -165,10 +166,15 @@ export function App({
   const profileAccess = useProfileInvalidations(
     (firstRun && setup.data?.selectedSource === 'slack') ||
       section === 'Profile' ||
-      section === 'Sources'
+      section === 'Sources' ||
+      (!firstRun && view.viewId !== 'scratch')
       ? onboardingSession
       : undefined,
   );
+  const hues = useMemo(() => new TimelineHues(), [state.session?.id]);
+  useLayoutEffect(() => {
+    for (const [key, at] of access) hues.retire(key, at);
+  }, [access, hues]);
   const accessEpoch = permission.current.epoch + profileAccess.epoch;
   const settingsGate = useRef<EditorGate>(undefined);
   const [portal, setPortal] = useState<HTMLDivElement | null>(null);
@@ -506,10 +512,37 @@ export function App({
             viewIdentity={view.viewId}
             openSource={native.openSource}
             openMarkdownLink={native.openMarkdownLink}
+            timeline={{
+              preferences: timelinePreferences(
+                appearance.getConversationPreferences(),
+                effectiveZone,
+              ),
+              hues,
+              profile: profileAccess,
+              subscribePreviewAccess: (listener) => {
+                const stops = [
+                  view.subscribeCache(listener),
+                  view.presentation.subscribe(listener),
+                  view.access.subscribe(listener),
+                  connection.state.subscribe(listener),
+                ];
+                return () => {
+                  for (const stop of stops) stop();
+                };
+              },
+              sources: {
+                slack: {
+                  original: native.openSource,
+                  place: native.openSourcePlace,
+                },
+              },
+            }}
             readPreviewAccess={(key) => {
               const now = connection.state.get();
-              if (now.phase === 'ready' && now.healthy)
-                return view.readPreviewAccess(key);
+              if (now.phase === 'ready' && now.healthy && !active.current) {
+                const admitted = view.readPreviewAccess(key);
+                if (admitted?.session === now.session?.id) return admitted;
+              }
             }}
             motion={effectiveMotion(value, reduced)}
             motionPreferenceKey={JSON.stringify([

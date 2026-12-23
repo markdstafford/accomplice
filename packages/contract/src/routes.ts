@@ -648,6 +648,14 @@ export const routes = {
     responses: { 200: json(participants.participantDetail) },
     errors: ['not_found'],
   }),
+  getAccountParticipant: endpoint({
+    operationId: 'getAccountParticipant',
+    method: 'GET',
+    path: '/v1/accounts/:accountId/participant',
+    params: participants.accountParticipantParams,
+    responses: { 200: json(participants.participantIdentity) },
+    errors: ['not_found'],
+  }),
   setParticipantLabel: endpoint({
     operationId: 'setParticipantLabel',
     method: 'PUT',

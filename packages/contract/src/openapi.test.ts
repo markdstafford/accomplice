@@ -4,6 +4,36 @@ import { routes, type RouteDefinition } from './routes.js';
 import { checkCompatibility } from './compatibility.js';
 import { projectOpenApi } from './openapi.js';
 
+test('the existing preview always includes timeline metadata and the exact account route is identity-only', () => {
+  const document = projectOpenApi('released');
+  const preview = document.components.schemas.getItemPreview_200!;
+  expect(preview.required).toContain('places');
+  expect(preview.properties!.messages!.items!.required).toEqual(
+    expect.arrayContaining(['authorKey', 'placeKey', 'originalUrl']),
+  );
+  expect(
+    document.paths['/v1/items/{id}/preview']!.get!.parameters.filter(
+      ({ in: where }) => where === 'query',
+    ).map(({ name }) => name),
+  ).toEqual(['view']);
+  const participant =
+    document.paths['/v1/accounts/{accountId}/participant']!.get!;
+  expect(participant.parameters).toContainEqual(
+    expect.objectContaining({
+      in: 'path',
+      name: 'accountId',
+      required: true,
+      schema: expect.objectContaining({ format: 'uuid' }),
+    }),
+  );
+  expect(
+    document.components.schemas.getAccountParticipant_200!.required,
+  ).toEqual(['name', 'kind', 'accounts']);
+  expect(
+    document.paths['/v1/participants/{participantId}']!.get!.operationId,
+  ).toBe('getParticipant');
+});
+
 test('released projection excludes all scratch features but keeps generic view shapes', () => {
   const baseline = projectOpenApi('released');
   expect(JSON.stringify(baseline)).not.toMatch(/scratch|Scratch/);

@@ -23,6 +23,7 @@ import { interactiveOverlay, type Commands } from '../keyboard/dispatch.js';
 import { controlHint, hintFor } from '../keyboard/hints.js';
 import { focusAvailable } from '../shell/focus.js';
 import { useItemActions } from './item-actions.js';
+import type { TimelineEnvironment } from './conversation-timeline.js';
 import type { AttentionActions } from './attention-actions.js';
 import { itemKey } from './reducer.js';
 import {
@@ -66,6 +67,7 @@ export function TriageMode({
   exit,
   openSource,
   openMarkdownLink,
+  timeline,
   readPreviewAccess,
   attention,
   onCompletion,
@@ -80,6 +82,7 @@ export function TriageMode({
   exit: () => void;
   openSource: ((url: string) => Promise<void>) | undefined;
   openMarkdownLink?: ((url: string) => Promise<void>) | undefined;
+  timeline: TimelineEnvironment;
   readPreviewAccess?: ReadPreviewAccess | undefined;
   attention: AttentionActions | undefined;
   onCompletion: (complete: boolean) => void;
@@ -186,8 +189,13 @@ export function TriageMode({
     shortcuts,
     openSource,
     openMarkdownLink,
+    timeline,
     readPreviewAccess,
+    onPreviewFocusFallback: () => {
+      focusAvailable(panel.current);
+    },
     interaction,
+    selectionRevision: interaction,
     previousOrder: { current: [] },
     visibleSlots: empty,
     onResult: ({ result, navigate }) => {

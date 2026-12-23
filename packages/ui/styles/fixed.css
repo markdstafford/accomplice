@@ -45,6 +45,9 @@
 
 :root {
   --ui-markdown-block-max: 16rem;
+  --ui-timeline-byline: 168px;
+  --ui-timeline-avatar-gutter: 48px;
+  --ui-timeline-clock-slot: 64px;
   --ui-code-typeface: 'Fira Code VF', 'Fira Code', ui-monospace, monospace;
   --ui-system-typeface: system-ui, sans-serif;
   --ui-column-size: 244px;

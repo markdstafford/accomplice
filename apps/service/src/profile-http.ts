@@ -4,7 +4,14 @@ import {
   type ContractReply,
   type ErrorCode,
 } from '@accomplice/contract';
-import { readLogHead, type CommittedReader } from '@accomplice/store';
+import {
+  readLogHead,
+  readViewReadFence,
+  type CommittedReader,
+} from '@accomplice/store';
+import { currentConversationBinding } from '@accomplice/conversations';
+import { participantAccountAllowed } from '@accomplice/participants';
+import { slackAccessOpen } from '@accomplice/sources';
 import type { FastifyReply } from 'fastify';
 import { actionIdentity, type InFlightActions } from './actions.js';
 import { StorageUnavailable } from './database-client.js';
@@ -12,10 +19,13 @@ import type { Input } from './http-contract.js';
 import type { PublicationPermit } from './live/permit.js';
 import type { ProfileRequest, ProfileResponse } from './profile-writer.js';
 
-type Route = Exclude<ProfileRequest['route'], 'listParticipants'>;
+type Route = Exclude<
+  ProfileRequest['route'],
+  'listParticipants' | 'getAccountParticipant'
+>;
 export class ProfileHttp {
   constructor(
-    private readonly reader: CommittedReader,
+    private readonly reader: Pick<CommittedReader, 'readCommitted'>,
     private readonly permit: PublicationPermit,
     private readonly worker: {
       profileRequest(input: ProfileRequest): Promise<ProfileResponse>;
@@ -28,7 +38,17 @@ export class ProfileHttp {
     map?: (body: unknown) => unknown,
   ): Promise<ContractReply> {
     for (let i = 0; i < 3; i++) {
+      if (
+        input.route === 'getAccountParticipant' &&
+        (reply.raw.destroyed || reply.raw.writableEnded)
+      )
+        return { status: 204 };
       const result = await this.worker.profileRequest(input);
+      if (
+        input.route === 'getAccountParticipant' &&
+        (reply.raw.destroyed || reply.raw.writableEnded)
+      )
+        return { status: 204 };
       const body = validateReply(routes[input.route], {
         ...result.reply,
         body:
@@ -40,11 +60,32 @@ export class ProfileHttp {
       const rendered = JSON.stringify(body);
       const admitted = await this.permit.run(() => {
         if (reply.raw.destroyed || reply.raw.writableEnded) return true;
-        if (
-          this.reader.readCommitted((db) => readLogHead(db).head) !==
-          result.head
-        )
-          return false;
+        const current = this.reader.readCommitted((db) => {
+          if (input.route !== 'getAccountParticipant')
+            return readLogHead(db).head === result.head;
+          const stamp = result.identityFence;
+          if (!stamp) return false;
+          const { databaseId, head, revision } = readViewReadFence(db);
+          if (
+            stamp.databaseId !== databaseId ||
+            stamp.head !== head ||
+            stamp.revision !== revision
+          )
+            return false;
+          const binding = currentConversationBinding(db);
+          return (
+            binding?.sourceId === stamp.sourceId &&
+            binding.viewer === stamp.viewer &&
+            slackAccessOpen(db, stamp.sourceId) &&
+            participantAccountAllowed(
+              db,
+              stamp.sourceId,
+              stamp.viewer,
+              input.accountId,
+            )
+          );
+        });
+        if (!current) return false;
         reply.hijack();
         reply.raw.writeHead(result.reply.status, {
           'Cache-Control': 'no-store',

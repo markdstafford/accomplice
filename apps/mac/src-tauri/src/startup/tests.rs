@@ -74,7 +74,7 @@ fn fetch(window: &WebviewWindow<MockRuntime>, url: &str) -> Result<InvokeRespons
 }
 
 #[test]
-fn markdown_opener_ipc_permission_is_main_only() {
+fn preview_opener_ipc_permissions_are_main_only() {
     let app = app();
     open_main(
         &app,
@@ -92,6 +92,24 @@ fn markdown_opener_ipc_permission_is_main_only() {
         json!("invalid-markdown-url")
     );
     let denied = invoke(&other, "open_markdown_link", None, body).unwrap_err();
+    assert!(denied.as_str().unwrap().contains("not allowed"), "{denied}");
+    assert_eq!(
+        invoke(
+            &main,
+            "open_source_place",
+            None,
+            json!({"url": "file:///tmp/synthetic"})
+        )
+        .unwrap_err(),
+        json!("invalid-source-url")
+    );
+    let denied = invoke(
+        &other,
+        "open_source_place",
+        None,
+        json!({"url": "https://app.slack.com/archives/C999"}),
+    )
+    .unwrap_err();
     assert!(denied.as_str().unwrap().contains("not allowed"), "{denied}");
 }
 

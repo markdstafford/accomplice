@@ -36,6 +36,7 @@ export interface PreviewReadSample {
   bodyReads: number;
   referenceBatches: number;
   referenceSql: number;
+  containingPlaceSql: number;
   entries: number;
   placeholders: number;
 }

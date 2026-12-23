@@ -11,6 +11,7 @@ macro_rules! app_commands {
             crate::connection::connection_info,
             crate::connection::start_service,
             crate::markdown_link::open_markdown_link,
+            crate::open_source_place,
             $($additional),*
         ]
     };
@@ -102,6 +103,30 @@ fn is_slack_permalink(url: &str) -> bool {
         && message.bytes().all(|b| b.is_ascii_digit())
 }
 
+fn is_slack_place(url: &str) -> bool {
+    url.strip_prefix("https://app.slack.com/archives/")
+        .is_some_and(|id| {
+            (1..=32).contains(&id.len())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+        })
+}
+
+#[tauri::command]
+async fn open_source_place<R: tauri::Runtime>(
+    window: tauri::Window<R>,
+    url: String,
+) -> Result<(), &'static str> {
+    if window.label() != "main" {
+        return Err("not-main-window");
+    }
+    if !is_slack_place(&url) {
+        return Err("invalid-source-url");
+    }
+    open_slack_url(url).await
+}
+
 #[tauri::command]
 async fn open_source(window: tauri::Window, url: String) -> Result<(), &'static str> {
     if window.label() != "main" {
@@ -110,6 +135,10 @@ async fn open_source(window: tauri::Window, url: String) -> Result<(), &'static 
     if !is_slack_permalink(&url) {
         return Err("invalid-source-url");
     }
+    open_slack_url(url).await
+}
+
+async fn open_slack_url(url: String) -> Result<(), &'static str> {
     tauri::async_runtime::spawn_blocking(move || {
         std::process::Command::new("/usr/bin/open")
             .arg(url)
@@ -121,6 +150,32 @@ async fn open_source(window: tauri::Window, url: String) -> Result<(), &'static 
     })
     .await
     .map_err(|_| "browser-unavailable")?
+}
+
+#[test]
+fn opens_only_canonical_slack_place_links() {
+    assert!(is_slack_place("https://app.slack.com/archives/C999"));
+    assert!(is_slack_place(&format!(
+        "https://app.slack.com/archives/{}",
+        "C".repeat(32)
+    )));
+    for invalid in [
+        "http://app.slack.com/archives/C999",
+        "https://app.slack.com.evil/archives/C999",
+        "https://user@app.slack.com/archives/C999",
+        "https://app.slack.com:443/archives/C999",
+        "https://app.slack.com/archives/",
+        "https://app.slack.com/archives/C999/",
+        "https://app.slack.com/archives/C999/p1234567",
+        "https://app.slack.com/archives/c999",
+        "https://app.slack.com/archives/%43999",
+        "https://app.slack.com/archives/C999?foo",
+        "https://app.slack.com/archives/C999#foo",
+        "https://app.slack.com/archives/C999\n",
+        "https://app.slack.com/archives/ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456",
+    ] {
+        assert!(!is_slack_place(invalid), "{invalid}");
+    }
 }
 
 #[cfg(test)]

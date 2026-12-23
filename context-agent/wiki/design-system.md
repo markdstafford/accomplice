@@ -21,7 +21,8 @@ The Mac scratch shell and Settings page use the shared shell, fields, and feedba
    Bars in neighboring panes share a center line. Measure before calling a screen done.
 5. Regions and rows are separated by space and tone, not lines. Use outlines for control edges;
    decorative lines are limited to table dividers, joined controls, menu separators, key caps,
-   and the one-pixel overlay edge in themes where overlays cannot be lighter than the page.
+   the one-pixel overlay edge in themes where overlays cannot be lighter than the page, and
+   a labeled place-change rule within the conversation timeline.
 6. Motion is for changes that happen to the user. Navigation the user chose (switching views, entering a
    mode) does not animate list rows.
 7. US English in all UI copy.
@@ -54,6 +55,7 @@ Produced from the palette by the derivation function.
 | `color-border`, `color-border-strong` | Decorative dividers (tables, joined controls, menu separators) and key caps. |
 | `color-border-control` | The edge of inputs, selects, and unchecked controls. Must reach 3:1. |
 | `color-ring` | Focus ring. |
+| `color-avatar-0` through `color-avatar-12` | Outlined timeline initials and their strokes. |
 | `overlay-bg`, `overlay-border`, `overlay-shadow` | The overlay treatment for the theme. |
 | `color-scrim` | Behind a dialog. |
 
@@ -675,9 +677,9 @@ outcome. Coverage polling is not a live announcement.
 
 ## Read-only Markdown
 
-The lab’s **Release rehearsal** conversation uses the same primitives as the Mac preview.
+The lab’s **Release rehearsal** conversation uses the same Markdown primitives as the Mac preview.
 The existing theme columns and density control cover all four combinations. Each body owns its
-own formatting below the unchanged byline. Plain fallbacks preserve line breaks.
+own formatting within its timeline item. Plain fallbacks preserve line breaks.
 
 - Visual Markdown headings use body-sized semibold text and spacing by level; they do not
   extend the pane’s outline. Each quote step is `--spacing-ui-3`; inline code uses the code
@@ -696,3 +698,35 @@ own formatting below the unchanged byline. Plain fallbacks preserve line breaks.
 - A disabled checkbox exposes task state without a Tab stop. Strike is visual on completed
   wording only, not on surrounding whitespace, the checkbox, or nested items. Authored
   strike remains semantic.
+
+## Conversation timeline
+
+The list preview, triage, and invented Settings sample share `ConversationTimeline`.
+The reading column is the query container. At 576 px its byline becomes a 168 px
+side column. Below 576 px, lead names and full clocks go above the text.
+Follow-up clocks share the message's first baseline: short in the side column
+or avatar gutter, full in the avatar-free trailing slot (64 px minimum plus 4 px).
+The 4 px follow-up and 12 px turn gaps are independent of hover and focus. Only
+opacity changes on reveal; even a plain time is in the Tab order.
+
+Date and place labels are inside the following list item, not outline headings.
+The labeled place rule can sit right or center. Only the permitted name is a
+link; its icon and rule are inert. Unresolved places get no icon or inferred
+source. The participant inspector uses an anchored, read-only Radix popover.
+
+Clickable names, clocks and places are quiet at rest: names use the text color and
+semibold weight, clocks and places the muted color, with no underline. Hover and
+`:focus-visible` add accent text and an underline. Only links inside message bodies
+are always underlined. A lead clock below 576 px sits 8 px after the name; the right
+edge belongs to place dividers. Names stay on one line and end in an ellipsis; the
+accessible name and the inspector keep the full name.
+
+The outlined avatar uses an account's current initials, or a neutral mark. Its
+foreground is checked at 4.5:1 against the page, sunken, and deep surfaces, which
+also exceeds the 3:1 stroke requirement. The thirteenth slot is assigned before
+cycling. `avatarHueOrder` keeps neighboring slots far apart, starting with blue and flamingo. A spare swatch replaces a slot that matches the accent without moving
+accounts between slots. No photo data is supplied to the avatar.
+
+The lab's Reading timeline specimen includes a permitted destination, an unavailable
+place, a plain follow-up time and all hue slots; the Settings specimen exercises
+the same layout and formatting without actions.

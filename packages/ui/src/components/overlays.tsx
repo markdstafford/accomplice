@@ -301,6 +301,63 @@ export function Popover({
   );
 }
 
+/** One read-only inspector, anchored to a control owned by the caller. */
+export function AnchoredInspector({
+  anchor,
+  label,
+  children,
+  onDismiss,
+  contentRef,
+}: {
+  anchor: HTMLElement;
+  label: string;
+  children: ReactNode;
+  onDismiss: () => void;
+  contentRef?: Ref<HTMLDivElement>;
+}) {
+  const target = useOverlayTarget();
+  useMenuSurface(true);
+  const anchorRef = useMemo(() => ({ current: anchor }), [anchor]);
+  return (
+    <PopoverPrimitive.Root
+      open
+      onOpenChange={(open) => {
+        if (!open) onDismiss();
+      }}
+    >
+      <PopoverPrimitive.Anchor virtualRef={anchorRef} />
+      {target && (
+        <PopoverPrimitive.Portal container={target}>
+          <PopoverPrimitive.Content
+            ref={contentRef}
+            className="ac-ui-overlay ac-ui-popover ac-ui-inspector"
+            aria-label={label}
+            align="start"
+            sideOffset={4}
+            collisionPadding={8}
+            onCloseAutoFocus={(event) => event.preventDefault()}
+            onInteractOutside={(event) => {
+              if (event.target instanceof Node && anchor.contains(event.target))
+                event.preventDefault();
+            }}
+          >
+            {children}
+            <PopoverPrimitive.Close asChild>
+              <button
+                type="button"
+                className="ac-ui-button"
+                data-variant="ghost"
+              >
+                Close
+              </button>
+            </PopoverPrimitive.Close>
+          </PopoverPrimitive.Content>
+        </PopoverPrimitive.Portal>
+      )}
+    </PopoverPrimitive.Root>
+  );
+}
+
 export function Tooltip({
   trigger,
   label,

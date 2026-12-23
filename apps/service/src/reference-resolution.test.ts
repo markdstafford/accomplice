@@ -39,7 +39,9 @@ test('one row and 240 repeated rows use the same store lookups, with no network'
           sourceAuthor: author,
           containingPlace: { sourceId, identifier: 'CROOM' },
         }));
-        const steps = resolver.project(inputs, (result) => rows.push(result));
+        const steps = resolver.project(inputs, (result) => {
+          rows.push(result);
+        });
         while (!steps.next().done) {
           // Advance inside the same committed scope.
         }

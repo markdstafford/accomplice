@@ -3,6 +3,7 @@ import {
   createContext,
   memo,
   useContext,
+  type MouseEvent,
   type ReactNode,
 } from 'react';
 import Markdown, { type ExtraProps, type Options } from 'react-markdown';
@@ -27,11 +28,13 @@ import {
 } from '@accomplice/ui';
 
 type Source = { kind: 'reader-projection' | 'display-text'; markdown: string };
-type Mention = { kind: 'account' | 'place'; id: string };
+export type Mention = { kind: 'account' | 'place'; id: string };
 type Block = { kind: 'table' | 'code' | 'image'; ordinal: number };
 type Controls = {
   openExternal?: ((destination: string) => void) | undefined;
-  openMention?: ((target: Mention) => void) | undefined;
+  openMention?:
+    ((target: Mention, anchor: HTMLButtonElement) => void) | undefined;
+  canOpenMention?: ((target: Mention) => boolean) | undefined;
   renderBlock?: ((block: Block, content: ReactNode) => ReactNode) | undefined;
 };
 type Layout = 'block' | 'inline';
@@ -492,15 +495,19 @@ function External({ node, children }: Part) {
 }
 
 function MentionText({ node, children }: Part) {
-  const { openMention } = useContext(ControlsContext);
+  const { openMention, canOpenMention } = useContext(ControlsContext);
   const { kind, id } = node?.properties ?? {};
+  const target =
+    (kind === 'account' || kind === 'place') && typeof id === 'string'
+      ? ({ kind, id } as const)
+      : undefined;
   return (
     <MarkdownMention
+      opensPerson={target?.kind === 'account'}
       onOpen={
-        openMention &&
-        (kind === 'account' || kind === 'place') &&
-        typeof id === 'string'
-          ? () => openMention({ kind, id })
+        openMention && target && (!canOpenMention || canOpenMention(target))
+          ? (event: MouseEvent<HTMLButtonElement>) =>
+              openMention(target, event.currentTarget)
           : undefined
       }
     >
@@ -600,6 +607,7 @@ export function ReadOnlyMarkdown({
   layout = 'block',
   openExternal,
   openMention,
+  canOpenMention,
   renderBlock,
 }: Controls & { source: Source; layout?: Layout }) {
   if (!source.markdown) return null;
@@ -609,7 +617,7 @@ export function ReadOnlyMarkdown({
         key={JSON.stringify([source.kind, layout, source.markdown])}
       >
         <ControlsContext.Provider
-          value={{ openExternal, openMention, renderBlock }}
+          value={{ openExternal, openMention, canOpenMention, renderBlock }}
         >
           <Parsed
             markdown={source.markdown}

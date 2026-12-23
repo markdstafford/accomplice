@@ -56,9 +56,13 @@ export function referenceFixture(writer: ApplicationDatabase) {
     }
     db.run(sql`INSERT INTO source_places (id, source_id, identifier, source_version, material_version, type, name)
       VALUES ('place-room', ${sourceId}, 'CROOM', '{}', 1, 'channel', 'room'),
+        ('place-second', ${sourceId}, 'CSECOND', '{}', 1, 'channel', 'second'),
+        ('place-third', ${sourceId}, 'CTHIRD', '{}', 1, 'channel', 'third'),
         ('place-reference', ${sourceId}, 'CREFERENCE', '{}', 1, 'private-channel', 'rollout')`);
     db.run(sql`INSERT INTO source_place_access (source_id, place, viewer, visible, source_version)
       VALUES (${sourceId}, 'CROOM', ${viewer}, 1, '{}'),
+        (${sourceId}, 'CSECOND', ${viewer}, 1, '{}'),
+        (${sourceId}, 'CTHIRD', ${viewer}, 1, '{}'),
         (${sourceId}, 'CREFERENCE', ${viewer}, 1, '{}')`);
     db.run(sql`INSERT INTO source_emoji (id, shortcode, workspace_id)
       VALUES ('emoji-id', 'shipit', ${workspace}), ('wrong-workspace', 'shipit', 'TOTHER')`);
@@ -83,16 +87,22 @@ export function addMessage(
   { db }: DatabaseTransaction,
   index: number,
   markdown: string | null,
-  { place = 'CROOM', missing = false, deleted = false } = {},
+  {
+    place = 'CROOM',
+    missing = false,
+    deleted = false,
+    day = 0,
+    speaker = author,
+  } = {},
 ) {
   const key = 'message-' + index;
-  const at = now + index * 1000;
+  const at = now + index * 1000 + day * 86_400_000;
   const ts = (at / 1000).toFixed(6);
   db.run(sql`INSERT INTO source_messages
     (id, source_id, identifier, source_version, material_version, place_id, author, timestamp,
       source_time_ms, text, mentions, links, reactions, attachment_names, deleted, original_missing)
     VALUES (${key}, ${sourceId}, ${place + '/' + ts}, '{}', 1, ${place},
-      ${JSON.stringify(author)}, ${ts}, ${at},
+      ${JSON.stringify(speaker)}, ${ts}, ${at},
       'Raw Slack text <@UALEX>', '[]', '[]', '[]', '[]', ${+deleted}, ${+missing})`);
   db.run(sql`INSERT INTO conversation_projected_members
     VALUES (${viewer}, ${key}, ${address}, ${index}, NULL)`);

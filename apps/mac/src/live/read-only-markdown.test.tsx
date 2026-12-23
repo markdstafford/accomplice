@@ -235,10 +235,13 @@ test('maps exact decoded destinations, safe images and both kinds of internal so
     [...host.querySelectorAll('.ac-ui-markdown-body')].at(-1)?.textContent,
   ).toBe('@someone #channel');
   act(() => host.querySelector('button')?.click());
-  expect(mention).toHaveBeenCalledExactlyOnceWith({
-    kind: 'account',
-    id: 'mira',
-  });
+  expect(mention).toHaveBeenCalledExactlyOnceWith(
+    {
+      kind: 'account',
+      id: 'mira',
+    },
+    host.querySelector('button'),
+  );
   render(
     <ReadOnlyMarkdown
       source={{ kind: 'display-text', markdown: projected }}

@@ -1,3 +1,6 @@
+import { avatarRoles } from '../timeline-slots.ts';
+export { avatarRoles } from '../timeline-slots.ts';
+
 const surfaces = [
   'bg',
   'bg-sunken',
@@ -21,7 +24,8 @@ export type DerivedForeground =
   | 'accent'
   | 'border-control'
   | 'ring';
-export type Foreground = DerivedForeground | 'accent-hover' | 'bg';
+export type Foreground =
+  DerivedForeground | 'accent-hover' | 'bg' | (typeof avatarRoles)[number];
 export type Pairing = Readonly<{
   foreground: Foreground;
   background: Surface | 'accent' | 'accent-hover' | 'text';
@@ -37,6 +41,9 @@ const against = (
   backgrounds.map((background) => ({ foreground, background, minimum }));
 
 export const pairings: readonly Pairing[] = [
+  ...avatarRoles.flatMap((role) =>
+    against(role, 4.5, ['bg', 'bg-sunken', 'bg-deep']),
+  ),
   ...against('text', 4.5, surfaces),
   ...against('bg', 4.5, ['text']),
   ...against('text-muted', 4.5, surfaces),

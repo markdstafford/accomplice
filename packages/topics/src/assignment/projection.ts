@@ -146,7 +146,10 @@ export class Membership {
         !this.p.materialSnapshotCurrent(db, b.support)
       )
         continue;
-      append(b.topicId, b.basis);
+      const provenance = { ...b.basis.provenance };
+      delete provenance.recipe;
+      delete provenance.inputFingerprint;
+      append(b.topicId, { ...b.basis, provenance });
     }
     const decisions = [...all.entries()]
       .sort(([a], [b]) => a.localeCompare(b))

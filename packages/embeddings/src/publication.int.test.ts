@@ -32,8 +32,8 @@ test('recovered embedding work parks until start and does not chase unrelated ed
   db.transaction((tx) =>
     jobs.enqueue(tx, {
       type: 'embed.rebuild',
-      key: 'embed.rebuild:space:default-f16',
-      payload: { spaceId: 'space:default-f16' },
+      key: 'embed.rebuild:space:normalized-v2:local',
+      payload: { spaceId: 'space:normalized-v2:local' },
     }),
   );
   jobs.start();
@@ -173,7 +173,7 @@ test('an in-flight version invalidated after dispatch writes no entry or coverag
     ).toEqual([]);
     db.transaction(({ db }) => {
       db.run(
-        sql`UPDATE ai_target_checks SET status = 'valid', reason = NULL, validator_version = 'fixture' WHERE revision_id = 'local:2'`,
+        sql`UPDATE ai_target_checks SET status = 'valid', reason = NULL, validator_version = 'fixture' WHERE revision_id = 'local:normalized-v2:local:2'`,
       );
     });
     embeddings.wake();
@@ -200,15 +200,78 @@ test('an in-flight version invalidated after dispatch writes no entry or coverag
       ),
     ).toEqual([{ input_version: 2, has_vector: 0 }]);
     expect(db.readCommitted((r) => embeddings.status(r))).toMatchObject({
-      serving: { spaceId: 'space:default-f16', available: true },
+      serving: { spaceId: 'space:normalized-v2:local', available: true },
       rebuild: null,
     });
-    expect(ddl).toHaveBeenCalledTimes(1);
+    expect(ddl).not.toHaveBeenCalled();
   } finally {
     embeddings.close();
     done(new Float32Array(1024));
     const stopped = jobs.stop();
     await vi.advanceTimersByTimeAsync(10);
+    await stopped;
+    db.close();
+  }
+});
+
+test('settles empty coverage before a model file or vector storage is available', async () => {
+  vi.useFakeTimers();
+  const db = new ApplicationDatabase(':memory:');
+  db.migrate();
+  db.changeLog.registerKind('embedding-space.changed', {
+    spaceId: 'id',
+    status: ['serving', 'retired'],
+  });
+  const jobs = new Jobs(db);
+  const compute = vi.fn(() =>
+    Promise.reject(new Error('Empty targets cannot dispatch')),
+  );
+  const embeddings = new Embeddings(db, jobs, {
+    compute,
+    vectorEnabled: false,
+    checkSupport: () => true,
+  });
+  const ref = { kind: 'unit' as const, id: 'reference-only' };
+  let version = 0;
+  embeddings.inputs.register({
+    kind: 'unit',
+    changes: { upsert: 'fixture.empty-upsert', remove: 'fixture.empty-remove' },
+    page: () => ({ inputs: [{ ...ref, version }], next: null }),
+    versionAt: () => version,
+    read: () => ({
+      status: 'permitted',
+      fields: {
+        kind: 'unit',
+        fidelity: 'full',
+        places: ['launch'],
+        messages: [],
+      },
+      support: [],
+      version,
+    }),
+  });
+  db.transaction((tx) => {
+    version = embeddings.changed(tx, ref, 'upsert');
+  });
+  embeddings.start();
+  jobs.start();
+  try {
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(compute).not.toHaveBeenCalled();
+    expect(
+      db.readCommitted((r) =>
+        r.get(sql`SELECT input_version, has_vector FROM embedding_entries`),
+      ),
+    ).toEqual({ input_version: version, has_vector: 0 });
+    expect(
+      db.readCommitted((r) =>
+        embeddings.compareServingUnits(r, ref.id, ref.id),
+      ),
+    ).toEqual({ status: 'none' });
+  } finally {
+    embeddings.close();
+    const stopped = jobs.stop();
+    await vi.advanceTimersByTimeAsync(1);
     await stopped;
     db.close();
   }

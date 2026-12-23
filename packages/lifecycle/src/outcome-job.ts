@@ -42,7 +42,12 @@ import {
 import type { FirstEvidenceGate } from './first-evidence-gate.js';
 import { sourceHold } from './fidelity/recovery.js';
 import { captureInputs, permitted } from './inputs.js';
-import { captureRecipe, outcomeExcerpt, recipeVersion } from './recipe.js';
+import {
+  captureRecipe,
+  outcomeExcerpt,
+  outcomeInputBasis,
+  recipeVersion,
+} from './recipe.js';
 import {
   evidenceSchema,
   validEvidence,
@@ -136,7 +141,7 @@ export function registerOutcomeJob(
         prior.state === 'set',
       );
       if (admission?.kind === 'held') return admission;
-      const { entries } = captureInputs(
+      const { entries, missing } = captureInputs(
         tx,
         properties,
         live,
@@ -147,13 +152,14 @@ export function registerOutcomeJob(
       const outcomeText = outcomeValue(outcome?.value);
       const text = outcomeExcerpt(outcomeText);
       const route = options.selectRoute?.(tx.db, job.job);
-      const fingerprintFor = (prompt: string) =>
+      const fingerprintFor = (recipe: ReturnType<typeof captureRecipe>) =>
         route &&
         modelRecipeFingerprint(
           outcomeEvidenceTask,
           recipeVersion,
           route,
-          prompt,
+          recipe.prompt,
+          outcomeInputBasis(missing, recipe.support),
         );
       const details = prior.provenance?.details;
       const accepted =
@@ -165,7 +171,7 @@ export function registerOutcomeJob(
       const savedHit =
         !!accepted?.inputFingerprint &&
         !!savedRecipe &&
-        fingerprintFor(savedRecipe.prompt) === accepted.inputFingerprint;
+        fingerprintFor(savedRecipe) === accepted.inputFingerprint;
       const selector = savedHit
         ? saved!
         : prior.state === 'set'
@@ -174,7 +180,7 @@ export function registerOutcomeJob(
       const recipe = savedHit
         ? savedRecipe!
         : captureRecipe(entries, selector, outcomeText);
-      const fingerprint = fingerprintFor(recipe.prompt);
+      const fingerprint = fingerprintFor(recipe);
       const hit =
         fingerprint !== undefined && accepted?.inputFingerprint === fingerprint;
       const outcomeVersion =
@@ -193,6 +199,7 @@ export function registerOutcomeJob(
         live,
         route,
         recipe,
+        missing,
         selector,
         fingerprint,
         hit,
@@ -214,6 +221,7 @@ export function registerOutcomeJob(
       live,
       route,
       recipe,
+      missing,
       selector,
       topology,
       support,
@@ -251,6 +259,16 @@ export function registerOutcomeJob(
         writer.notSuperseded(db, ref.itemId, seq),
       inputsUnchanged: (db: ReadDatabase) => {
         const selected = options.selectRoute?.(db, job.job);
+        const current = captureInputs(
+          db,
+          properties,
+          live,
+          address,
+          options.author,
+        );
+        const outcome = options.generatedOutcome
+          ? properties.readValue(db, ref, 'outcome')
+          : undefined;
         return (
           selected?.profileId === route?.profileId &&
           selected?.profileRevision === route?.profileRevision &&
@@ -263,10 +281,17 @@ export function registerOutcomeJob(
                   : undefined,
               ),
             ) &&
-          properties.materialSnapshotCurrent(db, support)
+          properties.materialSnapshotCurrent(db, support) &&
+          JSON.stringify(current.missing) === JSON.stringify(missing) &&
+          captureRecipe(current.entries, selector, outcomeValue(outcome))
+            .prompt === recipe.prompt
         );
       },
     };
+    if (!recipe.inputs.length) {
+      job.commitIfCurrent(guards, () => {});
+      return;
+    }
     if (hit || legacyHit) {
       job.commitIfCurrent(guards, (tx, { stale }) => {
         if (hit && fingerprint && !stale) {
@@ -300,7 +325,7 @@ export function registerOutcomeJob(
     const value = evidenceSchema.parse(result.value);
     if (!validate(value)) throw new Error('Outcome evidence rejected');
     const publication = job.commitIfCurrent(guards, (tx, { stale }) => {
-      if (!windowIntact(tx.db)) return; // A stale completion must not pass an invalidated window.
+      if (stale || !windowIntact(tx.db)) return; // A stale completion must not pass an invalidated window.
       const currentUpstream =
         !stale && text !== undefined ? captureOutcome(tx)!.support : upstream;
       writer.publish(
@@ -315,6 +340,7 @@ export function registerOutcomeJob(
             recipeVersion,
             result.provenance,
             recipe.prompt,
+            outcomeInputBasis(missing, recipe.support),
           ),
           witnessSelector: selector,
           promptVersion: recipeVersion,

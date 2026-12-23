@@ -31,7 +31,9 @@ test('local model rechecks do not conflict with an in-flight remote edit', () =>
       composeJobs(db, () => undefined),
       () => null,
     );
-    const local = db.readCommitted((read) => revisionById(read, 'local:2')!);
+    const local = db.readCommitted((read) =>
+      revisionById(read, 'local:normalized-v2:local:2')!,
+    );
     const localCheck = () =>
       db.readCommitted((read) =>
         snapshot(read).checks.find((check) => check.revisionId === local.id),
@@ -75,7 +77,7 @@ test('local model rechecks do not conflict with an in-flight remote edit', () =>
     // Simulate the registry update from a promotion while the probe is in flight.
     db.transaction((tx) =>
       tx.db.run(sql`UPDATE embedding_spaces SET status = 'serving'
-        WHERE id = 'space:default-f16'`),
+        WHERE id = 'space:normalized-v2:local'`),
     );
     expect(
       writer.commit({

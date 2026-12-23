@@ -1,5 +1,6 @@
 import { and, asc, desc, eq, isNull, or, sql } from 'drizzle-orm';
-import { sourceMessages } from '@accomplice/sources';
+import { modelExcerpt, projectModelBody } from '@accomplice/markdown';
+import { readModelBodies, sourceMessages } from '@accomplice/sources';
 import type { ReadDatabase } from '@accomplice/store';
 import { messageRef } from '../identity/proof.js';
 import { buildSplitPrompt, type PromptMessage } from '../judge/prompt.js';
@@ -28,17 +29,19 @@ function captureMessage(
   db: ReadDatabase,
   row: typeof sourceMessages.$inferSelect,
   viewer: string,
+  bodies: ReadonlyMap<string, string>,
   maxChars = Infinity,
 ) {
   const evidence = readable(db, row, viewer) && capture(db, messageRef(row.id));
   if (!evidence) return;
-  const text = row.text ?? '';
+  const markdown = row.originalMissing ? undefined : bodies.get(row.id);
   const message: PromptMessage = {
     id: row.id,
     time: row.sourceTime,
-    text: text.length > maxChars ? text.slice(0, maxChars) + '…' : text,
+    text: markdown === undefined ? '' : modelExcerpt(markdown, maxChars),
+    meaningful: markdown !== undefined && projectModelBody(markdown).meaningful,
   };
-  return { row, evidence, message };
+  return { row, evidence, message, missing: markdown === undefined };
 }
 
 function fullWindow(
@@ -49,8 +52,7 @@ function fullWindow(
 ) {
   const min = db.get<{ chars: number }>(sql`
     SELECT coalesce(sum(chars), 0) AS chars FROM (
-      SELECT ${minMessageChars} + length(${sourceMessages.id}) +
-        coalesce(length(${sourceMessages.text}), 0) AS chars
+      SELECT ${minMessageChars} + length(${sourceMessages.id}) AS chars
       FROM ${conversationMembership}
       JOIN ${sourceMessages} ON ${sourceMessages.id} = ${conversationMembership.messageId}
       WHERE ${conversationMembership.conversationId} = ${conversation} AND NOT ${sourceMessages.deleted}
@@ -88,12 +90,19 @@ function fullWindow(
     unchecked ? [row.id] : [],
   );
   if (!fresh.length) return;
-  const readSet = rows.map(({ row }) => captureMessage(db, row, viewer));
+  if (rows.some(({ row }) => !readable(db, row, viewer))) return;
+  const bodies = readModelBodies(
+    db,
+    rows.filter(({ row }) => !row.originalMissing).map(({ row }) => row.id),
+  );
+  const readSet = rows.map(({ row }) =>
+    captureMessage(db, row, viewer, bodies),
+  );
   if (readSet.some((item) => !item)) return;
   const reviewed = readSet.map((item) => item!.message);
   const context: PromptMessage[] = [];
   const prompt = buildSplitPrompt(reviewed, context, budget);
-  if (!prompt) return;
+  if (!prompt || !reviewed.some((m) => m.meaningful)) return;
   return {
     prompt,
     context,
@@ -104,6 +113,8 @@ function fullWindow(
     fresh,
     manifest: readSet.map((item) => item!.evidence),
     rows: rows.map(({ row }) => row),
+    missing: readSet.flatMap((item) => (item?.missing ? [item.row.id] : [])),
+    citeable: reviewed.filter((m) => m.meaningful).map(({ id }) => id),
   };
 }
 
@@ -168,10 +179,21 @@ export function splitWindow(
     .all()
     .map(({ message }) => message)
     .reverse();
+  const bodies = readModelBodies(
+    db,
+    [...preceding, ...pending.slice(0, maxWindowMessages)]
+      .filter((m) => !m.originalMissing && readable(db, m, viewer))
+      .map(({ id }) => id),
+  );
   const before = preceding.flatMap(
     (row) =>
-      captureMessage(db, row, viewer, Math.min(500, Math.floor(budget / 12))) ??
-      [],
+      captureMessage(
+        db,
+        row,
+        viewer,
+        bodies,
+        Math.min(500, Math.floor(budget / 12)),
+      ) ?? [],
   );
   const overlap = before.pop();
   const context = before.map(({ message }) => message);
@@ -183,6 +205,7 @@ export function splitWindow(
       db,
       row,
       viewer,
+      bodies,
       Math.min(1800, Math.floor(budget / 4)),
     );
     if (!item) break;
@@ -200,7 +223,7 @@ export function splitWindow(
     fresh.push(item);
     prompt = next;
   }
-  if (!prompt) return;
+  if (!prompt || !reviewed.some((m) => m.meaningful)) return;
   const readSet = [...before, ...(overlap ? [overlap] : []), ...fresh];
   const complete = pending.length === fresh.length;
   return {
@@ -213,5 +236,7 @@ export function splitWindow(
     fresh: fresh.map(({ message }) => message.id),
     manifest: readSet.map(({ evidence }) => evidence),
     rows: readSet.map(({ row }) => row),
+    missing: readSet.flatMap((item) => (item.missing ? [item.row.id] : [])),
+    citeable: reviewed.filter((m) => m.meaningful).map(({ id }) => id),
   };
 }

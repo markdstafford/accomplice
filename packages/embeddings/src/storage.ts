@@ -108,7 +108,7 @@ export class EntryStorage {
             (now) =>
               now.kind === edge.kind &&
               now.id === edge.id &&
-              now.version === edge.version &&
+              (now.kind === 'source-message' || now.version === edge.version) &&
               now.accessEpoch === edge.accessEpoch,
           ),
       )

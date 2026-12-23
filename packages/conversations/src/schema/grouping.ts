@@ -34,6 +34,7 @@ export const inputManifest = z.array(
     visibilityEpoch: z.int().nonnegative().optional(),
     sourceGateGeneration: z.int().nonnegative().optional(),
     promptOrdinal: z.int().nonnegative().optional(),
+    signals: z.array(observation.extend({ label: z.string() })).optional(),
   }),
 );
 export type GroupingOperands = z.infer<typeof operands>;

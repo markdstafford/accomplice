@@ -4,8 +4,8 @@ import { join } from 'node:path';
 import { z } from 'zod';
 import { readExperimentVectors } from './experiment9-npz.js';
 import { recipeText, type Names } from './recipes.js';
-import { fileIdentity, sha256File } from './runtime/download.js';
-import { LlamaRuntime } from './runtime/llama.js';
+import { fileIdentity, sha256File } from '../../runtime/download.js';
+import { LlamaRuntime } from '../../runtime/llama.js';
 
 const primary = [
   'units.json',

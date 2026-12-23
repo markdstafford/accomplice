@@ -3,13 +3,16 @@ import {
   captureLastKnownProof,
   conversationProjectedMembers as members,
   conversationProjectedRows as rows,
-  type AuthorLookup,
 } from '@accomplice/conversations';
+import { modelExcerpt, projectModelBody } from '@accomplice/markdown';
 import { recipeText } from '@accomplice/embeddings';
 import type { MaterialEvidence, Properties } from '@accomplice/properties';
-import { placeMaterial, sourceMessages } from '@accomplice/sources';
+import {
+  placeMaterial,
+  readModelBodies,
+  sourceMessages,
+} from '@accomplice/sources';
 import type { ReadDatabase } from '@accomplice/store';
-import type { PersonLookup } from '../catalog.js';
 import { personalTopicEvaluations as evaluations } from '../schema/topics.js';
 import {
   permit,
@@ -113,66 +116,59 @@ export function rowProof(
 export function captureConversation(
   db: ReadDatabase,
   p: Properties,
-  live: SourceBinding,
   topology: MaterialEvidence[],
   messages: readonly Message[],
-  author: AuthorLookup,
-  person: PersonLookup,
+  lane: 'vector' | 'judge',
 ) {
   const refs = new Map(topology.map((ref) => [ref.materialRef, ref]));
-  const rendered: { id: string; text: string; user?: string }[] = [];
-  const users = new Map<string, string>();
+  const admitted = messages.flatMap((message) => {
+    if (message.deleted || message.originalMissing) return [];
+    const support = permit(db, p, [
+      'source-message:' + message.id,
+      placeMaterial(placeOf(message)),
+    ]);
+    return support ? [{ id: message.id, support }] : [];
+  });
+  const bodies = readModelBodies(
+    db,
+    admitted.map(({ id }) => id),
+  );
+  const rendered: { id: string; text: string }[] = [];
+  let budget = 5500;
+  for (const { id, support } of admitted) {
+    if (rendered.length === 40) break;
+    const body = bodies.get(id);
+    if (body === undefined) continue;
+    const projected = projectModelBody(body);
+    const text = lane === 'vector' ? projected.plain : modelExcerpt(body, 600);
+    if (!text || (lane === 'judge' && !projected.meaningful)) continue;
+    const charge =
+      (lane === 'judge'
+        ? JSON.stringify(text).length
+        : Math.min(600, text.length)) + 180;
+    if (charge > budget) break;
+    budget -= charge;
+    rendered.push({ id, text });
+    for (const edge of support) refs.set(edge.materialRef, edge);
+  }
   const fields = {
     kind: 'unit' as const,
-    fidelity: messages.some((m) => m.originalMissing)
-      ? ('partial' as const)
-      : ('full' as const),
-    places: [] as string[],
+    fidelity: 'full' as const,
+    places: [],
     messages: rendered,
-    names: {
-      users,
-      channels: new Map<string, string>(),
-      groups: new Map<string, string>(),
-    },
   };
-  for (const message of messages) {
-    if (rendered.length === 40) break;
-    if (message.deleted || message.originalMissing || !message.text?.trim())
-      continue;
-    const place = placeOf(message);
-    const base = permit(db, p, [
-      'source-message:' + message.id,
-      placeMaterial(place),
-    ]);
-    if (!base) continue;
-    const actor = message.author && author(db, message.author, live.viewer);
-    const who = actor && person(db, actor.id);
-    const nameSupport =
-      who && permit(db, p, [...(actor ? actor.material : []), ...who.material]);
-    // Budget complete lines, not row membership. The shared recipe caps the
-    // whole output at 6,000; reserve room so IDs never name omitted messages.
-    if (
-      rendered.reduce((n, m) => n + Math.min(600, m.text.length) + 180, 0) +
-        Math.min(600, message.text.length) +
-        180 >
-      5_500
-    )
-      break;
-    if (who && nameSupport && message.author)
-      users.set(message.author.identifier, who.name.slice(0, 128));
-    rendered.push({
-      id: message.id,
-      text: message.text,
-      ...(nameSupport && message.author && { user: message.author.identifier }),
-    });
-    for (const edge of [...base, ...(nameSupport || [])])
-      refs.set(edge.materialRef, edge);
-  }
-  // Only authorized rendered lines can serve as citations.
   return {
     fields,
-    text: recipeText(fields, 'unit:v1'),
-    coverage: rendered.map((m) => m.id),
+    text:
+      lane === 'vector'
+        ? recipeText(fields, 'unit:v2')
+        : rendered.length
+          ? rendered.map(({ text }) => 'someone: ' + text).join('\n')
+          : null,
+    coverage: rendered.map(({ id }) => id),
+    missing: messages
+      .filter((m) => !m.deleted && !bodies.has(m.id))
+      .map(({ id }) => id),
     support: [...refs.values()],
   };
 }

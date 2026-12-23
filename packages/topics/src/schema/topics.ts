@@ -180,13 +180,20 @@ export const personalTopicChoiceMessages = sqliteTable(
     ),
   ],
 );
+type StoredTopicBasis = TopicBasis & {
+  provenance: TopicBasis['provenance'] & {
+    recipe?: string;
+    inputFingerprint?: string;
+  };
+};
+
 export const personalTopicBases = sqliteTable(
   'personal_topic_bases',
   {
     ...owner(),
     address: text().notNull(),
     originKey: text('origin_key').notNull(),
-    basis: text({ mode: 'json' }).$type<TopicBasis>().notNull(),
+    basis: text({ mode: 'json' }).$type<StoredTopicBasis>().notNull(),
     support: text({ mode: 'json' }).$type<MaterialEvidence[]>().notNull(),
     producerRevision: integer('producer_revision').notNull(),
     born: integer().notNull(),
@@ -218,6 +225,7 @@ export const topicEmbeddingVersions = sqliteTable(
     id: text().notNull(),
     position: integer().notNull(),
     removed: integer({ mode: 'boolean' }).notNull(),
+    fingerprint: text(),
     mode: text({
       enum: ['refresh', 'keep-assignments', 'reconsider'],
     }).notNull(),

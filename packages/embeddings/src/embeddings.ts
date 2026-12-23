@@ -5,6 +5,8 @@ import {
   embeddingSettings,
   embeddingSpaces,
   revisionById,
+  activeEmbeddingRevisions,
+  supportsEmbeddingSettings,
   selectEmbeddingRevision,
   selectRevision,
   spaceMembership,
@@ -160,7 +162,26 @@ export class Embeddings {
     );
     this.#rebuilds = new Rebuilds(
       this.#storage,
-      (tx, id, ref, except) => jobs.ensureDue(tx, jobFor(id, ref), except),
+      (tx, id, ref, except) => {
+        if (!this.#usable.has(id)) {
+          const input = this.inputs.read(tx.db, ref);
+          const revision = activeEmbeddingRevisions(tx.db, id).find((r) =>
+            supportsEmbeddingSettings(r.settings),
+          );
+          if (!revision || input.status !== 'permitted') return;
+          const settings = embeddingSettings.parse(revision.settings);
+          if (
+            recipeText(
+              input.fields,
+              ref.kind === 'unit'
+                ? settings.unitRecipeId
+                : settings.topicRecipeId,
+            ) !== null
+          )
+            return;
+        }
+        jobs.ensureDue(tx, jobFor(id, ref), except);
+      },
       {
         pageSize: this.#pageSize,
         replayBudget,
@@ -188,8 +209,10 @@ export class Embeddings {
         if (!this.#started) return blocked(starting);
         ctx.commitIfCurrent(maintenance, (tx) => {
           if (
-            !this.#storage.vectorEnabled ||
-            !selectEmbeddingRevision(tx.db, payload.spaceId)
+            (!this.inputs.forKind('unit') && !this.inputs.forKind('topic')) ||
+            !activeEmbeddingRevisions(tx.db, payload.spaceId).some((r) =>
+              supportsEmbeddingSettings(r.settings),
+            )
           )
             return;
           const before = activeSpaces(tx.db).find(
@@ -352,12 +375,7 @@ export class Embeddings {
 
   compareServingUnits(db: ReadDatabase, a: string, b: string) {
     const space = activeSpaces(db).find((s) => s.status === 'serving');
-    if (
-      !space ||
-      !this.#storage.vectorEnabled ||
-      !selectEmbeddingRevision(db, space.id)
-    )
-      return { status: 'pending' as const };
+    if (!space) return { status: 'pending' as const };
     const first = { kind: 'unit' as const, id: a },
       second = { kind: 'unit' as const, id: b };
     const left = this.#storage.get(db, space.id, first),
@@ -368,6 +386,8 @@ export class Embeddings {
     )
       return { status: 'none' as const };
     if (
+      !this.#storage.vectorEnabled ||
+      !selectEmbeddingRevision(db, space.id) ||
       !left ||
       !right ||
       !this.#storage.eligible(db, left) ||
@@ -446,6 +466,7 @@ export class Embeddings {
     const { dimension } = embeddingSettings.parse(revision.settings);
     const source = this.#storage.get(db, space.id, input);
     if (!source || !this.#storage.eligible(db, source)) return;
+    if (!source.hasVector) return;
     const vector = this.#storage.vector(db, source, dimension);
     if (!vector) return;
     const scores = new Map<string, number>();
@@ -527,7 +548,11 @@ export class Embeddings {
         if (ready) usable.add(space.id);
         const recovered = ready && !this.#usable.has(space.id);
         if (recovered) unblocks.push(blockedSpace(space.id));
-        if (space.status !== 'building' || !ready) continue;
+        if (
+          space.status !== 'building' ||
+          (!this.inputs.forKind('unit') && !this.inputs.forKind('topic'))
+        )
+          continue;
         const row = this.#rebuilds.get(db, space.id);
         if (
           recover ||
@@ -594,14 +619,41 @@ export class Embeddings {
       const space = activeSpaces(db).find(({ id }) => id === spaceId);
       if (!space) return;
       const input = this.inputs.read(db, payload);
-      const resolution = selectRevision(db, ctx.job, 'embedding', spaceId);
-      return { input, revision: resolution.revision };
+      const definition = activeEmbeddingRevisions(db, spaceId).find((r) =>
+        supportsEmbeddingSettings(r.settings),
+      );
+      let revision = definition;
+      if (definition && input.status === 'permitted') {
+        const settings = embeddingSettings.parse(definition.settings);
+        const text = recipeText(
+          input.fields,
+          payload.kind === 'unit'
+            ? settings.unitRecipeId
+            : settings.topicRecipeId,
+        );
+        if (text !== null)
+          revision = selectRevision(db, ctx.job, 'embedding', spaceId).revision;
+      }
+      return { input, revision, emptyRevision: definition };
     });
     if (!captured) {
       ctx.commitIfCurrent(maintenance, () => undefined);
       return;
     }
-    const { input, revision } = captured;
+    const { input } = captured;
+    const recipeRevision = captured.revision ?? captured.emptyRevision;
+    const recipe = (read: CurrentInput) => {
+      if (read.status !== 'permitted' || !recipeRevision) return null;
+      const settings = embeddingSettings.parse(recipeRevision.settings);
+      return recipeText(
+        read.fields,
+        payload.kind === 'unit'
+          ? settings.unitRecipeId
+          : settings.topicRecipeId,
+      );
+    };
+    const text = recipe(input);
+    const revision = text === null ? recipeRevision : captured.revision;
     const current = (db: ReadDatabase) => this.inputs.read(db, payload);
     const accessIntact = (db: ReadDatabase) =>
       input.status !== 'permitted' ||
@@ -623,6 +675,7 @@ export class Embeddings {
       },
       inputsUnchanged: (db) =>
         version(current(db)) === version(input) &&
+        recipe(current(db)) === text &&
         (input.status !== 'permitted' ||
           (this.#storage.get(db, spaceId, payload)?.version ?? 0) <=
             input.version),
@@ -646,7 +699,7 @@ export class Embeddings {
         this.#refreshReservation();
         return;
       }
-      if (!revision || !this.#storage.vectorEnabled) {
+      if (!revision) {
         this.options.log?.('profile-blocked');
         return blocked(blockedSpace(spaceId));
       }
@@ -656,13 +709,8 @@ export class Embeddings {
       }
       const settings = embeddingSettings.parse(revision.settings);
       dimension = checkDimension(settings.dimension);
-      const text = recipeText(
-        input.fields,
-        payload.kind === 'unit'
-          ? settings.unitRecipeId
-          : settings.topicRecipeId,
-      );
       if (text !== null) {
+        if (!this.#storage.vectorEnabled) return blocked(blockedSpace(spaceId));
         const value = await this.options
           .compute(ctx, revision, text, guards, payload)
           .catch((error: unknown) => {

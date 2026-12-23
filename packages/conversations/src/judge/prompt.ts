@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import type { Observation } from '../candidates/signals.js';
 
-export const pairPromptVersion = 'grouping-pair:v1';
-export const splitPromptVersion = 'grouping-split:v1';
+export const pairPromptVersion = 'grouping-pair:v2';
+export const splitPromptVersion = 'grouping-split:v2';
 export const pairDecision = z.strictObject({
   relation: z.enum(['same', 'related', 'neither']),
   confidence: z.enum(['high', 'low']),
@@ -32,6 +32,7 @@ export type PromptMessage = {
   id: string;
   text: string;
   participant?: string;
+  meaningful?: boolean;
   time?: number;
 };
 export interface PromptSide {
@@ -74,9 +75,41 @@ function witnessOffset(text: string, markers: string[]) {
   }
 }
 
-function shortest(text: string, width: number, markers: string[] = []): string {
+type Witness = { marker?: string; label: string };
+
+function shortest(
+  text: string,
+  width: number,
+  markers: Witness[] = [],
+): string {
   if (text.length <= width) return text;
-  const found = witnessOffset(text, markers);
+  const found = witnessOffset(
+    text,
+    markers.flatMap(({ marker }) => (marker ? [marker] : [])),
+  );
+  if (found) {
+    // Match the admitted marker first, then keep the surrounding serialized
+    // link whole when the side budget permits it.
+    const start = Math.max(
+      text.lastIndexOf('[', found.offset),
+      text.lastIndexOf('<', found.offset),
+    );
+    const end =
+      start < 0
+        ? -1
+        : text.indexOf(
+            text[start] === '<' ? '>' : ')',
+            found.offset + found.length,
+          );
+    if (end >= found.offset && end - start < width) {
+      const left = Math.max(0, Math.min(start, end + 1 - width));
+      return (
+        (left ? '…' : '') +
+        text.slice(left, left + width) +
+        (left + width < text.length ? '…' : '')
+      );
+    }
+  }
   const start = found
     ? Math.max(
         0,
@@ -92,7 +125,7 @@ function shortest(text: string, width: number, markers: string[] = []): string {
 
 function render(
   side: PromptSide,
-  mandatory: Map<string, string[]>,
+  mandatory: Map<string, Witness[]>,
   budget: number,
 ) {
   const { messages, places, participants, start, end } = side;
@@ -101,11 +134,19 @@ function render(
   if ([...mandatory.keys()].some((id) => !positions.has(id))) return;
   if (!mandatory.size) mandatory.set(messages[0]!.id, []);
   const selected = new Map<number, string>();
-  const line = (m: PromptMessage, text: string, markers: string[] = []) =>
+  const line = (
+    { id, time, participant }: PromptMessage,
+    text: string,
+    markers: Witness[] = [],
+  ) =>
     JSON.stringify({
-      ...m,
+      id,
       text,
-      ...(markers.length ? { witnesses: markers } : {}),
+      time,
+      participant,
+      ...(markers.length
+        ? { witnesses: markers.map(({ label }) => label) }
+        : {}),
     });
   const header = JSON.stringify({ places, participants, start, end });
   const serialize = () => {
@@ -132,6 +173,20 @@ function render(
     if (old === undefined) selected.delete(i);
     else selected.set(i, old);
   };
+  // Prefer a retained external link over optional neighboring prose.
+  for (const [id, markers] of mandatory) {
+    if (!markers.some(({ marker }) => marker)) continue;
+    const i = positions.get(id)!;
+    const m = messages[i]!;
+    put(
+      i,
+      line(
+        m,
+        shortest(m.text, Math.min(2000, Math.floor(budget / 2)), markers),
+        markers,
+      ),
+    );
+  }
   const anchors = [...selected.keys()];
   const distance = (i: number) =>
     Math.min(...anchors.map((j) => Math.abs(j - i)));
@@ -152,13 +207,25 @@ function render(
   for (const [id, markers] of mandatory) {
     const i = positions.get(id)!;
     const m = messages[i]!;
-    for (const width of [128, 512, 2000, m.text.length])
-      put(i, line(m, shortest(m.text, width, markers), markers));
+    for (const width of [128, 512, 2000, m.text.length]) {
+      const entry = line(m, shortest(m.text, width, markers), markers);
+      if (entry.length > selected.get(i)!.length) put(i, entry);
+    }
   }
   return {
     content: serialize(),
+    selected: [...selected.keys()]
+      .sort((a, b) => a - b)
+      .map((i) => messages[i]!.id),
     ids: new Set(
-      [...selected.keys()].sort((a, b) => a - b).map((i) => messages[i]!.id),
+      [...selected.keys()]
+        .sort((a, b) => a - b)
+        .filter(
+          (i) =>
+            messages[i]!.meaningful !== false ||
+            mandatory.get(messages[i]!.id)?.length,
+        )
+        .map((i) => messages[i]!.id),
     ),
   };
 }
@@ -169,14 +236,14 @@ export function buildPairPrompt(
   observations: Observation[],
   budget: number,
 ) {
-  const left = new Map<string, string[]>(),
-    right = new Map<string, string[]>();
+  const left = new Map<string, Witness[]>(),
+    right = new Map<string, Witness[]>();
   const indexes = (side: PromptSide) =>
     new Map(side.messages.map((m, i) => [m.id, i]));
   const li = indexes(a),
     ri = indexes(b);
   const chosen = new Set<string>();
-  const witnesses: Observation[] = [];
+  const witnesses: (Observation & { label: string })[] = [];
   for (const o of [...observations].sort(
     (x, y) =>
       (li.get(x.left) ?? Infinity) - (li.get(y.left) ?? Infinity) ||
@@ -185,13 +252,17 @@ export function buildPairPrompt(
   )) {
     if (o.code === 'similarity' || chosen.has(o.code)) continue;
     chosen.add(o.code);
-    witnesses.push(o);
+    const label = o.code + ':' + (witnesses.length + 1);
+    witnesses.push({ ...o, label });
     for (const [map, id] of [
       [left, o.left],
       [right, o.right],
     ] as const) {
       const markers = map.get(id) ?? [];
-      markers.push(o.marker ?? o.code);
+      markers.push({
+        ...(o.marker === undefined ? {} : { marker: o.marker }),
+        label,
+      });
       map.set(id, markers);
     }
   }
@@ -203,6 +274,7 @@ export function buildPairPrompt(
     left: x.ids,
     right: y.ids,
     witnesses,
+    selected: [...x.selected, ...y.selected],
   };
 }
 
@@ -239,7 +311,9 @@ export function buildSplitPrompt(
 export function validateSplit(
   value: SplitDecision,
   orderedIds: readonly string[],
+  citeable: readonly string[] = orderedIds,
 ) {
+  const citations = new Set(citeable);
   const positions = new Map(orderedIds.map((id, i) => [id, i]));
   const seen = new Set<string>();
   let first = -1;
@@ -263,7 +337,7 @@ export function validateSplit(
       ]);
       if (
         new Set(support).size !== support.length ||
-        support.some((id) => !allowed.has(id))
+        support.some((id) => !allowed.has(id) || !citations.has(id))
       )
         return false;
     }

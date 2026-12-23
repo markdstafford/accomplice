@@ -36,6 +36,7 @@ export type AuthorLookup = (
       id: string;
       kind: 'person' | 'bot' | 'agent' | 'unknown';
       material: string[];
+      accounts?: string[];
     }
   | undefined;
 

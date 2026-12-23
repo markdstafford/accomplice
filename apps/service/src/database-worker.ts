@@ -326,7 +326,8 @@ async function start({
         policyJudgments?.materialLost(tx, refs);
       },
       onMaterialChanged: (tx, ref) => {
-        personalTopics?.materialChanged(tx, ref);
+        if (!ref.startsWith('source-account:'))
+          personalTopics?.materialChanged(tx, ref);
         policyJudgments?.materialChanged(tx, ref);
         if (ref.startsWith('participant-view:'))
           conversations?.groupingMaterialChanged(tx, ref);
@@ -379,6 +380,8 @@ async function start({
       Date.now,
       {
         teamSplitPending,
+        identityAuthors: (snapshot, author, viewer) =>
+          participants.visibleIdentityAuthor(snapshot, author, viewer),
         judge: async (
           ctx,
           input,
@@ -498,7 +501,7 @@ async function start({
       now: fixtureClock?.clock.now ?? Date.now,
       priority: () => jobs.tuning.minBasePriority,
       author: (snapshot, author, viewer) =>
-        participants.visibleAuthor(snapshot, author, viewer),
+        participants.visibleIdentityAuthor(snapshot, author, viewer),
       generatedOutcome: true,
       propertiesOutstanding: (tx, address) =>
         formation.hasGeneratedPropertiesObligation(tx, address),
@@ -932,7 +935,6 @@ async function start({
             fidelity: 'full',
             places: input.side.places,
             messages: input.side.messages.map((m) => ({ text: m.text })),
-            names: { users: new Map(), channels: new Map(), groups: new Map() },
           },
         };
       },

@@ -97,13 +97,31 @@ export function metadataScope(
         : canReadPlace(db, place, viewer))
     )
       return { sourceId: source.id, placeId: place.identifier };
-  } else if (ref.startsWith('source-account:')) {
+  } else if (
+    ref.startsWith('source-account:') ||
+    ref.startsWith('participant-account-access:')
+  ) {
     const account = db
       .select()
       .from(sourceAccounts)
-      .where(eq(sourceAccounts.id, ref.slice(15)))
+      .where(eq(sourceAccounts.id, ref.slice(ref.indexOf(':') + 1)))
       .get();
     if (!account) return;
+    if (
+      ref.startsWith('participant-account-access:') &&
+      db
+        .select({ id: sourceAccountAccess.accountId })
+        .from(sourceAccountAccess)
+        .where(
+          and(
+            eq(sourceAccountAccess.accountId, account.id),
+            eq(sourceAccountAccess.viewer, viewer),
+            eq(sourceAccountAccess.visible, false),
+          ),
+        )
+        .get()
+    )
+      return;
     const access = db
       .select()
       .from(sourceAccountAccess)
@@ -212,7 +230,12 @@ function captureProofFrom(
   }
   try {
     const actual = capture(materialRef);
-    if (actual.observedVersion === observedVersion) return actual;
+    if (
+      actual.observedVersion === observedVersion &&
+      (!materialRef.startsWith('participant-account-access:') ||
+        actual.accessEpoch === input.accessEpoch)
+    )
+      return actual;
   } catch (error) {
     if (!(error instanceof PropertyAccessError)) throw error;
   }

@@ -13,8 +13,8 @@ import { similar } from './similarity.js';
 let db: ApplicationDatabase;
 let inputs: Inputs;
 let space: EntryStorage;
-const sid = 'space:default-f16',
-  revision = 'local:2',
+const sid = 'space:normalized-v2:local',
+  revision = 'local:normalized-v2:local:2',
   dim = 1024;
 const ref = (id: string) => ({ kind: 'topic' as const, id });
 const x = (first: number, second = 0) =>

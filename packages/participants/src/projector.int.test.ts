@@ -1049,3 +1049,61 @@ test('an unknown manager pointer cannot classify a participant or score them', a
     f.db.close();
   }
 });
+
+test('model identity has a display-independent proof and a different epoch after account restoration', () => {
+  const f = make(true, false);
+  try {
+    const account = f.account('UACTOR', 'Initial display');
+    seedAnchoredMessages(f, account);
+    const ref = 'participant-account-access:' + account.id;
+    const identity = { sourceId: f.sourceId, identifier: account.identifier };
+    const capture = () =>
+      f.db.readCommitted((db) => ({
+        author: f.projector.visibleIdentityAuthor(db, identity, 'USELF'),
+        evidence: readMaterialEvidence(db, ref, false, true),
+      }));
+    const original = capture();
+    expect(original.author).toMatchObject({
+      kind: 'person',
+      accounts: [account.id],
+    });
+    expect(original.author?.material).toContain(ref);
+    const authorsChanged = vi.fn();
+    f.projector.onVisibleAuthorsChanged(authorsChanged);
+    const rename = () =>
+      f.db.transaction((tx) => {
+        f.projector.setAccountReferenceLabel(
+          tx,
+          f.sourceId,
+          'USELF',
+          account.id,
+          'My personal label',
+        );
+        f.records.account(
+          tx,
+          {
+            ...identity,
+            kind: 'person',
+            name: 'New source display',
+            sourceVersion: version(2),
+          },
+          now,
+        );
+      });
+    rename();
+    expect(capture()).toEqual(original);
+    expect(authorsChanged).not.toHaveBeenCalled();
+    f.db.transaction((tx) =>
+      f.records.accountAccess(tx, account.id, 'USELF', false, version(1)),
+    );
+    expect(capture).toThrow();
+    f.db.transaction((tx) =>
+      f.records.accountAccess(tx, account.id, 'USELF', true, version(2)),
+    );
+    expect(capture().evidence.accessEpoch).toBeGreaterThan(
+      original.evidence.accessEpoch,
+    );
+  } finally {
+    f.db.close();
+  }
+});

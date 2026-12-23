@@ -63,8 +63,8 @@ export function supportsEmbeddingSettings(settings: unknown): boolean {
   return (
     parsed.success &&
     parsed.data.dimension <= 4096 &&
-    parsed.data.unitRecipeId === 'unit:v1' &&
-    parsed.data.topicRecipeId === 'topic:v1'
+    parsed.data.unitRecipeId === 'unit:v2' &&
+    parsed.data.topicRecipeId === 'topic:v2'
   );
 }
 const remoteInput = z.strictObject({

@@ -30,8 +30,8 @@ export function installGroupingRoute(
     const model = 'scripted-vectors';
     const settings = {
       dimension: dimensions,
-      unitRecipeId: 'unit:v1',
-      topicRecipeId: 'topic:v1',
+      unitRecipeId: 'unit:v2',
+      topicRecipeId: 'topic:v2',
     };
     tx.db.run(sql`INSERT INTO ai_profile_revisions
       (id, profile_id, revision_number, name, created_at_ms, model, settings, target, endpoint_id)
@@ -229,7 +229,7 @@ export function groupingTransport(
         progress: null,
       });
     let turn: ModelTurn;
-    if (prompt.startsWith('grouping-pair:v1')) {
+    if (prompt.startsWith('grouping-pair:v2')) {
       const messages = (lines: string) =>
         lines
           .split('\n')
@@ -237,7 +237,7 @@ export function groupingTransport(
           .map((line) => JSON.parse(line) as ShownMessage);
       const [left, right] = prompt.split('\nSIDE A\n')[1]!.split('\nSIDE B\n');
       turn = { kind: 'pair', left: messages(left!), right: messages(right!) };
-    } else if (prompt.startsWith('grouping-split:v1')) {
+    } else if (prompt.startsWith('grouping-split:v2')) {
       turn = {
         kind: 'split',
         messages: JSON.parse(

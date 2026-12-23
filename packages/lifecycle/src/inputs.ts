@@ -1,3 +1,4 @@
+import { modelExcerpt, projectModelBody } from '@accomplice/markdown';
 import { and, eq, sql } from 'drizzle-orm';
 import {
   conversationProjectedMembers as members,
@@ -13,6 +14,7 @@ import {
   evidenceMaterial,
   placeAccessEvidence,
   placeMaterial,
+  readModelBodies,
   sourceActivities,
   sourceEvidence,
   sourceMessages,
@@ -25,6 +27,7 @@ import {
 } from '@accomplice/sources';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import type { z } from 'zod';
+import { lifecycleDefaults } from './tuning.js';
 import type { Entry } from './recipe.js';
 
 export type Binding = { sourceId: string; viewer: string };
@@ -186,13 +189,28 @@ export function anchorRows(
   return [...result];
 }
 
+function activityFact(
+  result: (typeof sourceActivities.$inferSelect)['result'],
+) {
+  if (result.kind === 'membership')
+    return { kind: result.kind, joined: result.joined };
+  if (result.kind === 'rename') return { kind: result.kind };
+  if (result.kind === 'notice')
+    return {
+      kind: result.kind,
+      text: modelExcerpt(result.text, lifecycleDefaults.maxExcerpt),
+    };
+  return result;
+}
+
 export function captureInputs(
-  tx: DatabaseTransaction,
+  scope: DatabaseTransaction | ReadDatabase,
   properties: Properties,
   binding: Binding,
   address: string,
   author?: AuthorLookup,
 ) {
+  const db = 'db' in scope ? scope.db : scope;
   const entries: Entry[] = [];
   const activitySupport: MaterialEvidence[] = [];
   let activity: number | null = null;
@@ -206,16 +224,16 @@ export function captureInputs(
     }
   >();
   const actor = (identity: RecordIdentity | null) => {
-    const found = identity && author?.(tx.db, identity, binding.viewer);
+    const found = identity && author?.(db, identity, binding.viewer);
     if (!found) return;
-    const support = permitted(tx, properties, ...found.material);
-    if (support) return { name: found.id, support };
+    const support = permitted(db, properties, ...found.material);
+    if (support) return { name: found.id, kind: found.kind, support };
   };
-  const messages = visibleMessages(tx.db, binding, address);
-  for (const message of messages) {
-    if (message.deleted) continue;
+  const messages = visibleMessages(db, binding, address);
+  const admitted = messages.flatMap((message) => {
+    if (message.deleted) return [];
     const support = permitted(
-      tx,
+      db,
       properties,
       'source-message:' + message.id,
       placeMaterial({
@@ -223,9 +241,19 @@ export function captureInputs(
         identifier: message.placeId,
       }),
     );
-    if (!support) continue;
+    return support ? [{ message, support }] : [];
+  });
+  const bodies = author
+    ? readModelBodies(
+        db,
+        admitted.flatMap(({ message }) =>
+          message.originalMissing ? [] : [message.id],
+        ),
+      )
+    : new Map<string, string>();
+  for (const { message, support } of admitted) {
     const who = actor(message.author);
-    const reactions = tx.db
+    const reactions = db
       .select({ revision: sourceReactionOrder.revision })
       .from(sourceReactionOrder)
       .where(
@@ -247,21 +275,30 @@ export function captureInputs(
           : null,
     );
     if (changedAt !== null) activity = Math.max(activity ?? 0, changedAt);
-    if (!message.originalMissing)
+    const body = bodies.get(message.id);
+    if (
+      author &&
+      ((body !== undefined && projectModelBody(body).meaningful) ||
+        message.reactions.length)
+    )
       entries.push({
         kind: 'message',
         id: message.id,
         at: message.sourceTime,
         changedAt: changedAt ?? message.sourceTime,
-        text: message.text ?? '',
+        text:
+          body === undefined
+            ? ''
+            : modelExcerpt(body, lifecycleDefaults.maxExcerpt),
         edited: message.edited ?? undefined,
         reactions: message.reactions,
         actor: who?.name,
+        actorKind: who?.kind,
         support: [...support, ...(who?.support ?? [])],
       });
     activitySupport.push(...support);
-    for (const relation of associations(tx.db, binding, message)) {
-      const item = tx.db
+    for (const relation of associations(db, binding, message)) {
+      const item = db
         .select()
         .from(sourceWorkItems)
         .where(
@@ -273,21 +310,21 @@ export function captureInputs(
         .get();
       if (!item) continue;
       const about = recordSupport(
-        tx,
+        db,
         properties,
         binding,
         evidenceMaterial(relation.id),
         relation.visibility,
       );
       const subject = recordSupport(
-        tx,
+        db,
         properties,
         binding,
         'source-work-item:' + item.id,
         item.visibility,
       );
       if (!about || !subject) continue;
-      for (const event of tx.db
+      for (const event of db
         .select()
         .from(sourceActivities)
         .where(
@@ -299,7 +336,7 @@ export function captureInputs(
         )
         .all()) {
         const fact = recordSupport(
-          tx,
+          db,
           properties,
           binding,
           'source-activity:' + event.id,
@@ -314,8 +351,9 @@ export function captureInputs(
             id: event.id,
             at: event.sourceTime,
             changedAt: event.sourceTime,
-            text: JSON.stringify(event.result),
+            text: JSON.stringify(activityFact(event.result)),
             actor: who?.name,
+            actorKind: who?.kind,
             support: [...basis, ...(who?.support ?? [])],
           });
           activitySupport.push(...basis);
@@ -334,7 +372,7 @@ export function captureInputs(
   }
   for (const message of messages) {
     if (message.deleted) continue;
-    for (const event of tx.db
+    for (const event of db
       .select()
       .from(sourceActivities)
       .where(
@@ -346,7 +384,7 @@ export function captureInputs(
       )
       .all()) {
       const support = recordSupport(
-        tx,
+        db,
         properties,
         binding,
         'source-activity:' + event.id,
@@ -367,7 +405,16 @@ export function captureInputs(
   entries.push(...activityEntries.values());
   for (const entry of activityEntries.values())
     activity = Math.max(activity ?? 0, entry.changedAt);
-  return { messages, entries, activity, activitySupport, actors };
+  return {
+    messages,
+    entries,
+    activity,
+    activitySupport,
+    actors,
+    missing: messages
+      .filter((m) => !m.deleted && !bodies.has(m.id))
+      .map(({ id }) => id),
+  };
 }
 
 /** Qualifying post/edit/reaction time with the same source basis as captureInputs.

@@ -58,7 +58,7 @@ test('reserves a clipped middle witness and target with adjacent context in sour
           marker: 'very long'.repeat(200),
         },
       ],
-      850,
+      30,
     ),
   ).toBeUndefined();
 });
@@ -139,5 +139,11 @@ test('uses the native Slack permalink to clip the text around a normalized witne
     260,
   );
   expect(prompt?.input).toContain(url);
-  expect(prompt?.input).toContain(marker);
+  expect(prompt?.input).not.toContain(marker);
+  expect(prompt?.input).toContain('slack_link:1');
+  expect(prompt?.witnesses[0]).toMatchObject({
+    marker,
+    left: 'cite',
+    right: 'target',
+  });
 });

@@ -360,6 +360,7 @@ type MessageGroupingChange = {
   replyContentChanged?: boolean;
   messageInputChanged?: boolean;
   authorKindChanged?: RecordIdentity;
+  groupingPlaceChanged?: boolean;
   removedReferences?: readonly ReferenceTarget[];
   previousAuthor?: RecordIdentity;
   previousVisibility?: z.infer<typeof recordVisibility> | undefined;
@@ -368,6 +369,7 @@ type MessageGroupingChange = {
 
 export type RecordProjectionChange =
   | { kind: 'history-finished' }
+  | { kind: 'message-body'; id: string }
   | ({ kind: Kind; id: string; change: Change } & MessageGroupingChange)
   | { kind: 'reply-collection'; place: RecordIdentity }
   | { kind: 'reaction-clock'; message: RecordIdentity }
@@ -1038,6 +1040,7 @@ export class CommonRecords {
           (msg.sourceVersion.kind === 'edited' &&
             (prior.edited === null ||
               compareTime(msg.sourceVersion.edited, prior.edited) > 0)));
+      let pairChanged = false;
       if (body && admittedBody) {
         const previous = storedOriginal ?? {
           ...(prior?.text != null ? { text: prior.text } : {}),
@@ -1092,6 +1095,7 @@ export class CommonRecords {
               translation,
             },
           };
+          pairChanged = true;
           tx.db
             .insert(sourceMessageBodies)
             .values(pair)
@@ -1136,6 +1140,7 @@ export class CommonRecords {
               !prior ||
               (msg.sourceVersion.kind === 'edited' && prior.text !== row.text),
             messageInputChanged:
+              pairChanged ||
               !prior ||
               prior.text !== row.text ||
               prior.deleted !== row.deleted ||
@@ -1166,6 +1171,7 @@ export class CommonRecords {
         getPlaceAccess(tx.db, msg.place, viewer)?.visible === true
       )
         this.#provenance(tx, 'message', row, row.text, now, msg.place, true);
+      if (same && pairChanged) this.#project(tx, { kind: 'message-body', id });
       if (admittedBody && !row.originalMissing) onOriginalAdmitted?.(id);
       return decodeMessage(row)!;
     });
@@ -1819,6 +1825,16 @@ export class CommonRecords {
           now,
           next,
           getPlaceAccess(tx.db, next, viewer)?.visible === true,
+          false,
+          {
+            groupingPlaceChanged:
+              !before ||
+              before.type !== row.type ||
+              before.removed !== row.removed ||
+              (row.type !== 'dm' &&
+                row.type !== 'group-dm' &&
+                before.name !== row.name),
+          },
         );
       return row;
     });

@@ -1,3 +1,5 @@
+import { recipeText } from '@accomplice/embeddings';
+import { projectModelBody } from '@accomplice/markdown';
 import { createHash } from 'node:crypto';
 import { and, asc, eq, gt, inArray } from 'drizzle-orm';
 import {
@@ -5,6 +7,7 @@ import {
   readSlackSource,
   slackModelOpen,
   sourceMessages,
+  readModelBodies,
   sourcePlaces,
   knownPlaceTypeWhere,
   sourceReferences,
@@ -188,6 +191,13 @@ export function readSide(
     evidence.set(ref, proof);
     metadata.set(ref, scope);
   };
+  const bodies = readModelBodies(
+    db,
+    readableMessages.filter((m) => !m.originalMissing).map((m) => m.id),
+  );
+  const missing = readableMessages
+    .filter((m) => !bodies.has(m.id))
+    .map((m) => m.id);
   const promptMessages = readableMessages.map((m) => {
     evidence.set(messageRef(m.id), capture(db, messageRef(m.id))!);
     const key = placeKey(m);
@@ -205,13 +215,9 @@ export function readSide(
         .get();
       const ref = p && 'source-place:' + p.id;
       const support = ref && metadataEvidence(ref);
-      if (ref && support) addMetadata(ref, support);
-      places.set(
-        key,
-        p && support
-          ? (p.name ?? p.type)
-          : 'place-' + fingerprint(key).slice(0, 10),
-      );
+      if (ref && support && p.type !== 'dm' && p.type !== 'group-dm')
+        addMetadata(ref, support);
+      places.set(key, p && support ? placeLabel(p) : 'place');
     }
     const who = m.author && author(db, m.author, viewer);
     const authorEvidence = who?.material.map((ref) => ({
@@ -230,9 +236,13 @@ export function readSide(
       people.set(person.id, person.kind);
     }
     perMessage.set(m.id, person);
+    const markdown = bodies.get(m.id);
+    const body =
+      markdown === undefined ? undefined : projectModelBody(markdown);
     return {
       id: m.id,
-      text: m.text ?? '',
+      text: body?.excerpt ?? '',
+      meaningful: body?.meaningful ?? false,
       time: m.sourceTime,
       ...(person && { participant: person.id }),
     };
@@ -245,6 +255,7 @@ export function readSide(
   };
   return {
     prompt,
+    missing,
     rows: readableMessages,
     metadata,
     evidence,
@@ -257,3 +268,68 @@ export function readSide(
   };
 }
 export type Side = NonNullable<ReturnType<typeof readSide>>;
+
+function placeLabel(place: { name: string | null; type: string }) {
+  return place.type === 'dm' || place.type === 'group-dm'
+    ? place.type
+    : (place.name ?? place.type);
+}
+
+/** Vector coverage is independent of pair participants and reference witnesses. */
+export function readVectorSide(
+  db: ReadDatabase,
+  messages: StoredMessage[],
+  viewer: string,
+) {
+  const evidence = new Map<string, MaterialEvidence>();
+  const places = new Map<string, string>();
+  const rows = messages.filter((m) => {
+    const ref = messageRef(m.id);
+    const support = readable(db, m, viewer) && capture(db, ref);
+    if (!support) return false;
+    evidence.set(ref, support);
+    return true;
+  });
+  if (!rows.length) return;
+  const bodies = readModelBodies(
+    db,
+    rows.filter((m) => !m.originalMissing).map((m) => m.id),
+  );
+  const contents = rows.map((m) => {
+    const key = placeKey(m);
+    if (!places.has(key)) {
+      const p = db
+        .select()
+        .from(sourcePlaces)
+        .where(
+          and(
+            eq(sourcePlaces.sourceId, m.sourceId),
+            eq(sourcePlaces.identifier, m.placeId),
+            knownPlaceTypeWhere(),
+          ),
+        )
+        .get();
+      const ref = p && 'source-place:' + p.id;
+      const proof =
+        ref && metadataScope(db, ref, viewer, true) && capture(db, ref);
+      if (ref && proof && p.type !== 'dm' && p.type !== 'group-dm')
+        evidence.set(ref, proof);
+      places.set(key, p && proof ? placeLabel(p) : 'place');
+    }
+    const body = bodies.get(m.id);
+    return {
+      id: m.id,
+      text: body === undefined ? null : projectModelBody(body).plain,
+    };
+  });
+  const side = {
+    places: [...places.values()],
+    messages: contents.flatMap(({ text }) => (text ? [{ text }] : [])),
+  };
+  return {
+    side,
+    text: recipeText({ kind: 'unit', fidelity: 'full', ...side }, 'unit:v2'),
+    coverage: contents.map(({ id, text }) => [id, text !== null]),
+    evidence,
+  };
+}

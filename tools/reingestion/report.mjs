@@ -5,7 +5,7 @@ import { existsSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-const [folder] = process.argv.slice(2);
+const [folder, phase] = process.argv.slice(2);
 const file = folder && join(folder, 'accomplice.sqlite');
 if (!file || !existsSync(file)) {
   console.error(
@@ -102,6 +102,34 @@ line('Claude Team calls', calls);
 line('Paid model calls', paid);
 line('Asks written by a model', generated);
 line('Titles, summaries and other model values', written);
+if (phase) {
+  if (!['startup', 'rebuild', 'promotion', 'downstream'].includes(phase))
+    throw new Error('Expected startup, rebuild, promotion, or downstream');
+  const counts = (query) => db.prepare(query).all();
+  console.log('\nRECIPE SNAPSHOT ' + phase);
+  console.log(
+    JSON.stringify({
+      vectors: counts(`SELECT s.status, e.input_kind,
+      CASE e.input_kind WHEN 'unit' THEN r.settings ->> '$.unitRecipeId' ELSE r.settings ->> '$.topicRecipeId' END AS recipe,
+      count(*) AS covered, sum(e.has_vector) AS vectors
+      FROM embedding_entries e JOIN ai_profile_revisions r ON r.id = e.profile_revision_id
+      JOIN embedding_spaces s ON s.id = e.space_id GROUP BY s.status, e.input_kind, recipe`),
+      grouping: counts(
+        `SELECT prompt_version AS recipe, count(*) AS judgments FROM conversation_grouping_judgments GROUP BY prompt_version`,
+      ),
+      topic:
+        counts(`SELECT coalesce(basis ->> '$.provenance.recipe', 'historical') AS recipe, count(*) AS bases
+      FROM personal_topic_bases WHERE origin_key = 'model' GROUP BY recipe`),
+      properties:
+        counts(`SELECT details ->> '$.task' AS task, details ->> '$.promptVersion' AS recipe,
+      count(*) AS values_written FROM property_provenance WHERE origin = 'model' GROUP BY task, recipe`),
+      paid: counts(
+        `SELECT task, count(*) AS calls FROM ai_usage WHERE task != 'embedding' OR endpoint_id IS NOT NULL GROUP BY task`,
+      ),
+      subscriptionCalls: calls,
+    }),
+  );
+}
 console.log('\nSIZE');
 line('Database', mb(size(file)));
 line('Waiting to be folded in (-wal)', mb(size(file + '-wal')));

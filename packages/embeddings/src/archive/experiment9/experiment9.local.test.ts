@@ -1,8 +1,8 @@
 import { resolve } from 'node:path';
 import { describe, expect, test } from 'vitest';
 import { checkExperiment9, missingExperimentPrimary } from './experiment9.js';
-import { managedArtifact } from './runtime/default-artifact.js';
-import { sha256File } from './runtime/download.js';
+import { managedArtifact } from '../../runtime/default-artifact.js';
+import { sha256File } from '../../runtime/download.js';
 
 const digest = managedArtifact?.sha256 ?? '';
 const lab = resolve('../../data/lab');

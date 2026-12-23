@@ -1,3 +1,4 @@
+import { modelExcerpt, projectModelBody } from '@accomplice/markdown';
 import { randomUUID } from 'node:crypto';
 import { and, asc, desc, eq, gt, inArray, lte, sql } from 'drizzle-orm';
 import {
@@ -16,6 +17,7 @@ import {
   sourceAccounts,
   sourceEvidence,
   sourceMessages,
+  readModelBodies,
   sourcePlaces,
   type RecordIdentity,
 } from '@accomplice/sources';
@@ -50,7 +52,7 @@ import {
   withdrawModelCut,
 } from '../identity/grouping.js';
 import { messageIdOf, messageRef, metadataScope } from '../identity/proof.js';
-import { recordOperation, type StoredMessage } from '../identity/storage.js';
+import { recordOperation } from '../identity/storage.js';
 import {
   buildPairPrompt,
   buildSplitPrompt,
@@ -94,6 +96,7 @@ import {
   partRef,
   readable,
   readSide,
+  readVectorSide,
   references,
   targetRef,
   unitParts,
@@ -135,6 +138,7 @@ const scopePayload = z.strictObject({
   place: z.string().optional(),
   dependency: z.string().optional(),
   dirtyOnly: z.boolean().optional(),
+  skipSplit: z.boolean().optional(),
   after: z.string(),
 });
 type Scope = z.infer<typeof scopePayload>;
@@ -151,6 +155,15 @@ const semanticEvidence = (items: Iterable<MaterialEvidence>) =>
       accessEpoch,
       visibilityEpoch,
     ],
+  );
+// Content in this lane is fenced by vector text, not the source display revision.
+const vectorEvidence = (items: Iterable<MaterialEvidence>) =>
+  semanticEvidence(
+    Array.from(items, (edge) =>
+      edge.materialRef.startsWith('source-message:')
+        ? { ...edge, observedVersion: 0 }
+        : edge,
+    ),
   );
 const discoveryCursor = z.strictObject({
   revision: z.string(),
@@ -378,10 +391,19 @@ export class OutcomeGrouping {
         scope.author ?? '',
         scope.place ?? '',
         scope.dependency ?? '',
+        ...(scope.skipSplit ? ['no-split'] : []),
       ),
       payload: { ...scope, after: '' },
     });
   }
+  placeMetadataChanged(tx: DatabaseTransaction, place: RecordIdentity) {
+    this.#queueScope(tx, {
+      source: place.sourceId,
+      place: place.identifier,
+      skipSplit: true,
+    });
+  }
+
   authorsChanged(tx: DatabaseTransaction, refs: readonly RecordIdentity[]) {
     const viewer = viewerOf(tx.db);
     for (const ref of refs) {
@@ -448,6 +470,7 @@ export class OutcomeGrouping {
       false,
       true,
       true,
+      !scope.skipSplit && scope.author === undefined,
     );
     if (page.length === pageSize)
       return continueWith({ ...scope, after: page.at(-1)!.id });
@@ -669,7 +692,11 @@ export class OutcomeGrouping {
       // Historical judgments keep only their identity and content-free manifest after withdrawal.
       tx.db
         .update(groupingJudgments)
-        .set({ decision: null })
+        .set({
+          decision: null,
+          manifest: sql`(SELECT json_group_array(json_remove(value, '$.signals'))
+            FROM json_each(${groupingJudgments.manifest}))`,
+        })
         .where(
           sql`${groupingJudgments.decision} IS NOT NULL AND EXISTS (
         SELECT 1 FROM json_each(${groupingJudgments.manifest})
@@ -753,7 +780,11 @@ export class OutcomeGrouping {
       // Manifest references without source text are retained for lineage; only derived text is scrubbed.
       tx.db
         .update(groupingJudgments)
-        .set({ decision: null })
+        .set({
+          decision: null,
+          manifest: sql`(SELECT json_group_array(json_remove(value, '$.signals'))
+            FROM json_each(${groupingJudgments.manifest}))`,
+        })
         .where(
           sql`${groupingJudgments.decision} IS NOT NULL AND EXISTS (
         SELECT 1 FROM json_each(${groupingJudgments.manifest})
@@ -885,6 +916,7 @@ export class OutcomeGrouping {
     live = true,
     discover = true,
     scoped = false,
+    considerSplit = true,
   ) {
     const affectedStarts = new Set<string>();
     const viewer = viewerOf(tx.db);
@@ -920,17 +952,20 @@ export class OutcomeGrouping {
           .values(entry)
           .onConflictDoUpdate({ target: groupingParts.id, set: entry })
           .run();
-        const side = viewer && readSide(tx.db, members, viewer, this.authors);
+        const side = viewer && readVectorSide(tx.db, members, viewer);
         if (side)
           this.#embeddingRevision(
             tx,
             entry.id,
             'upsert',
-            fingerprint([
-              side.prompt,
-              semanticEvidence(side.evidence.values()),
-            ]),
+            'unit:v2:' +
+              fingerprint([
+                side.text,
+                side.coverage,
+                vectorEvidence(side.evidence.values()),
+              ]),
           );
+        else if (viewer) this.#embeddingRevision(tx, entry.id, 'remove', '');
         if (discover) {
           this.#enqueue(tx, { kind: 'similarity', part: entry.id }, live);
           if (!scoped) this.#wakePart(tx, entry.id, live);
@@ -939,7 +974,8 @@ export class OutcomeGrouping {
         if (conversation) conversations.add(conversation);
       }
       for (const conversation of conversations)
-        if (discover) this.#considerSplit(tx, conversation, live);
+        if (discover && considerSplit)
+          this.#considerSplit(tx, conversation, live);
     }
     if (viewer)
       for (const anchor of affectedStarts) {
@@ -1032,18 +1068,25 @@ export class OutcomeGrouping {
     if (!p) return { status: 'removed' as const };
     const version = this.embeddingVersionAt(db, id, Number.MAX_SAFE_INTEGER);
     const viewer = viewerOf(db);
-    const input = viewer && readSide(db, p.members, viewer, this.authors);
+    const input = viewer && readVectorSide(db, p.members, viewer);
+    const saved =
+      version === null ? undefined : this.#embeddingVersion(db, id, version);
     if (
       !input ||
       version === null ||
-      fingerprint([input.prompt, semanticEvidence(input.evidence.values())]) !==
-        this.#embeddingVersion(db, id, version)?.revision
+      'unit:v2:' +
+        fingerprint([
+          input.text,
+          input.coverage,
+          vectorEvidence(input.evidence.values()),
+        ]) !==
+        saved?.revision
     )
       return { status: 'denied' as const };
     return {
       status: 'permitted' as const,
       version,
-      side: input.prompt,
+      side: input.side,
       support: [...input.evidence.values()],
     };
   }
@@ -1241,9 +1284,11 @@ export class OutcomeGrouping {
 
     // The authorized participant view supplies its native accounts. Drive the
     // SQL from those accounts' indexed starts, not from every unit's anchor.
-    const refs = start.material.flatMap((ref) =>
-      ref.startsWith('source-account:') ? [ref.slice(15)] : [],
-    );
+    const refs =
+      start.accounts ??
+      start.material.flatMap((ref) =>
+        ref.startsWith('source-account:') ? [ref.slice(15)] : [],
+      );
     const accounts = refs.length
       ? db
           .select({
@@ -1256,58 +1301,84 @@ export class OutcomeGrouping {
       : m.author
         ? [m.author]
         : [];
+    const markdown = !m.originalMissing
+      ? readModelBodies(db, [m.id]).get(m.id)
+      : undefined;
+    const plain =
+      markdown === undefined ? '' : projectModelBody(markdown).plain;
+    if (!plain) return { recurring: false, proof };
     const key = fingerprint([
       viewer,
       m.id,
-      m.materialVersion,
-      start.material,
+      plain,
+      start.material.map((ref) => {
+        const proof = capture(db, ref);
+        return [ref, proof?.accessEpoch, proof?.visibilityEpoch];
+      }),
       tuning.recurrenceCount,
       tuning.recurrenceCosine,
     ]);
-    const actorMemo = this.#recurrence.get(start.id) ?? new Map();
+    const actorMemo =
+      this.#recurrence.get(start.id) ??
+      new Map<string, { recurring: boolean; proof: MaterialEvidence[] }>();
     const cached = actorMemo.get(key);
-    if (cached) return cached;
+    if (
+      cached &&
+      cached.proof.every((edge) => {
+        const now = capture(db, edge.materialRef);
+        return (
+          now !== undefined &&
+          now.observedVersion === edge.observedVersion &&
+          now.accessEpoch === edge.accessEpoch &&
+          now.visibilityEpoch === edge.visibilityEpoch
+        );
+      })
+    )
+      return cached;
 
     const matched = new Set<string>();
-    const include = (candidate: Pick<StoredMessage, 'id' | 'text'>) => {
+    const include = (id: string, text: string) => {
       if (
-        matched.has(candidate.id) ||
-        trigramCosine(m.text ?? '', candidate.text ?? '') <
-          tuning.recurrenceCosine
+        matched.has(id) ||
+        !text ||
+        trigramCosine(plain, text) < tuning.recurrenceCosine
       )
         return;
-      const item = capture(db, messageRef(candidate.id));
+      const item = capture(db, messageRef(id));
       if (!item) return;
-      matched.add(candidate.id);
+      matched.add(id);
       proof.push(item);
     };
-    include(m);
+    include(m.id, plain);
     for (const account of accounts) {
       let after: { time: number; id: string } = { time: -1, id: '' };
       while (matched.size < tuning.recurrenceCount) {
         const rows = db.all<{
           time: number;
           id: string;
-          text: string | null;
           sourceId: string;
           placeId: string;
         }>(sql`
-          SELECT s.id, s.text, s.source_time_ms AS time, s.source_id AS sourceId, s.place_id AS placeId
+          SELECT s.id, s.source_time_ms AS time, s.source_id AS sourceId, s.place_id AS placeId
           FROM source_messages s INDEXED BY source_messages_author_time
           WHERE s.source_id = ${account.sourceId} AND json_extract(s.author,'$.identifier') = ${account.identifier}
-            AND (s.source_time_ms, s.id) > (${after.time}, ${after.id}) AND NOT s.deleted
+            AND (s.source_time_ms, s.id) > (${after.time}, ${after.id}) AND NOT s.deleted AND NOT s.original_missing
             AND EXISTS (SELECT 1 FROM conversation_grouping_parts p WHERE p.anchor_id = s.id)
           ORDER BY s.source_time_ms, s.id LIMIT ${pageSize}`);
-        for (const candidate of rows) {
-          if (
-            !canReadCommittedPlace(
-              db,
-              { sourceId: candidate.sourceId, identifier: candidate.placeId },
-              viewer,
-            )
-          )
-            continue;
-          include(candidate);
+        const admitted = rows.filter((candidate) =>
+          canReadCommittedPlace(
+            db,
+            { sourceId: candidate.sourceId, identifier: candidate.placeId },
+            viewer,
+          ),
+        );
+        const bodies = readModelBodies(
+          db,
+          admitted.map(({ id }) => id),
+        );
+        for (const { id } of admitted) {
+          const body = bodies.get(id);
+          if (body !== undefined) include(id, projectModelBody(body).plain);
           if (matched.size >= tuning.recurrenceCount) break;
         }
         if (rows.length < pageSize) break;
@@ -1449,6 +1520,17 @@ export class OutcomeGrouping {
       codes,
       vector,
       pairPromptVersion,
+      prompt?.input,
+      l.missing,
+      r.missing,
+      [l, r].map((side) =>
+        [...side.perMessage].map(([id, who]) => [
+          id,
+          who?.id,
+          who?.kind,
+          who?.accounts,
+        ]),
+      ),
     ]);
     return {
       kind: 'prepared' as const,
@@ -1463,6 +1545,11 @@ export class OutcomeGrouping {
       metadata,
       revision,
       recurrence,
+      accountKeys: [l, r].flatMap((s) =>
+        [...s.perMessage.values()].flatMap((who) =>
+          (who?.accounts ?? []).map((id) => 'source-account:' + id),
+        ),
+      ),
       pending: vector?.status === 'pending',
     };
   }
@@ -1521,6 +1608,7 @@ export class OutcomeGrouping {
     const refs = [
       ...o.parts.map(partRef),
       ...snapshot.recurrence,
+      ...snapshot.accountKeys,
       ...[...snapshot.explicit.markers].map(targetRef),
     ];
     const ground = new Set(
@@ -1624,7 +1712,8 @@ export class OutcomeGrouping {
         pairPromptVersion,
         value,
         snapshot.materials,
-        [...prompt.left, ...prompt.right],
+        prompt.selected,
+        prompt.witnesses,
       );
       this.#publishMetadata(
         tx,
@@ -1825,6 +1914,9 @@ export class OutcomeGrouping {
     value: z.infer<typeof decision>,
     manifest: MaterialEvidence[],
     promptIds: readonly string[],
+    witnesses: NonNullable<
+      ReturnType<typeof buildPairPrompt>
+    >['witnesses'] = [],
   ) {
     const id = randomUUID();
     const ordinal = new Map(
@@ -1845,10 +1937,15 @@ export class OutcomeGrouping {
         kind: work.kind === 'split' ? 'split' : 'pair',
         decision: decision.parse(value),
         manifest: inputManifest.parse(
-          manifest.map((entry) => ({
-            ...entry,
-            promptOrdinal: ordinal.get(entry.materialRef),
-          })),
+          manifest.map((entry) => {
+            const id = messageIdOf(entry.materialRef);
+            const signals = witnesses.filter((w) => w.left === id);
+            return {
+              ...entry,
+              promptOrdinal: ordinal.get(entry.materialRef),
+              ...(signals.length ? { signals } : {}),
+            };
+          }),
         ),
       })
       .run();
@@ -1870,6 +1967,9 @@ export class OutcomeGrouping {
               ref: m.materialRef,
               viewer,
               version: m.observedVersion,
+              ...(m.materialRef.startsWith('participant-account-access:') && {
+                accessEpoch: m.accessEpoch,
+              }),
               deletion: 'none' as const,
             },
           ]
@@ -1993,7 +2093,9 @@ export class OutcomeGrouping {
       viewer,
       o.conversation,
       ids,
-      manifest,
+      input.prompt,
+      input.missing,
+      semanticEvidence(manifest),
       promptSideChars,
       splitPromptVersion,
       input.full,
@@ -2010,11 +2112,19 @@ export class OutcomeGrouping {
       (db) =>
         readGroupingTuning(this.config, db).promptSideChars ===
           promptSideChars &&
-        manifest.every(
-          ({ materialRef, observedVersion }) =>
-            componentOf(db, messageIdOf(materialRef)!) === o.conversation &&
-            capture(db, materialRef)?.observedVersion === observedVersion,
-        ),
+        (() => {
+          const current = splitWindow(
+            db,
+            o.conversation,
+            viewer,
+            promptSideChars * 2,
+            work.cursor !== null && work.state !== 'dirty',
+          );
+          return (
+            current?.prompt === input.prompt &&
+            fingerprint(current.missing) === fingerprint(input.missing)
+          );
+        })(),
       (db) => this.#work(db, key)?.generation === work.generation,
     );
     const result = await this.call(
@@ -2023,13 +2133,13 @@ export class OutcomeGrouping {
       splitDecision,
       { ...guards, inputFingerprint: revision },
       o,
-      (value) => validateSplit(value, ids),
+      (value) => validateSplit(value, ids, input.citeable),
       'grouping-split',
       (tx) => this.#depend(tx, key, [], manifest),
     );
     if (result.kind !== 'result')
       return result.kind === 'finished' ? undefined : result;
-    if (!validateSplit(result.value, ids))
+    if (!validateSplit(result.value, ids, input.citeable))
       throw new Error('Invalid split decision');
     ctx.commitIfCurrent(guards, (tx, { stale }) => {
       if (stale) return;
@@ -2262,28 +2372,52 @@ export class OutcomeGrouping {
       )
     )
       return;
-    const side = readSide(db, rows, viewer, this.authors);
-    const manifest =
-      side?.rows.map((m) => side.evidence.get(messageRef(m.id))!) ?? [];
+    const admitted = rows.filter((m) => readable(db, m, viewer));
+    const bodies = readModelBodies(
+      db,
+      admitted.filter((m) => !m.originalMissing).map(({ id }) => id),
+    );
+    const manifest = admitted.flatMap(
+      (m) => capture(db, messageRef(m.id)) ?? [],
+    );
+    const reviewed = admitted.map((m) => {
+      const body = bodies.get(m.id);
+      return {
+        id: m.id,
+        time: m.sourceTime,
+        text: body === undefined ? '' : modelExcerpt(body, 1800),
+        meaningful: body !== undefined && projectModelBody(body).meaningful,
+      };
+    });
+    const side = admitted.length
+      ? {
+          rows: admitted,
+          references: references(
+            db,
+            admitted.map(({ id }) => id),
+          ),
+        }
+      : undefined;
     const tuning = readGroupingTuning(this.config, db);
     const revision = fingerprint([
       viewer,
-      rows.map((m) => [m.id, m.materialVersion, m.deleted]),
-      manifest,
+      rows.map((m) => [m.id, m.deleted, bodies.has(m.id)]),
+      reviewed,
+      semanticEvidence(manifest),
       tuning.promptSideChars,
       splitPromptVersion,
     ]);
     const prompt =
-      side &&
-      buildSplitPrompt(
-        side.prompt.messages.map((m) => ({
-          ...m,
-          text: m.text.slice(0, 1800),
-        })),
-        [],
-        tuning.promptSideChars * 2,
-      );
-    return { cut, viewer, side, manifest, revision, prompt };
+      side && buildSplitPrompt(reviewed, [], tuning.promptSideChars * 2);
+    return {
+      cut,
+      viewer,
+      side,
+      manifest,
+      revision,
+      prompt,
+      citeable: reviewed.filter((m) => m.meaningful).map(({ id }) => id),
+    };
   }
 
   async #recheck(
@@ -2337,7 +2471,7 @@ export class OutcomeGrouping {
     }
     const reviewed = side.rows.map((m) => m.id);
     const exact = (value: z.infer<typeof splitDecision>) =>
-      validateSplit(value, reviewed);
+      validateSplit(value, reviewed, input.citeable);
     const result = await this.call(
       ctx,
       prompt,

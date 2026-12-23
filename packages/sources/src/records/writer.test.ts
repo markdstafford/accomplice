@@ -1211,3 +1211,41 @@ test('display profiles fill name and photo independently without ordering or cla
     db.close();
   }
 });
+
+test('notifies only committed changes to normalized Markdown on an unchanged source row', () => {
+  const { db, records, write } = database();
+  const changes: string[] = [];
+  records.onProjectionChange((tx, change) => {
+    if (change.kind === 'message-body')
+      db.afterCommit(tx, () => {
+        changes.push(change.id);
+      });
+  });
+  const input = (observation: number, markdown: string) => ({
+    ...base,
+    sourceVersion: { kind: 'original', observation } as const,
+    body: {
+      original: { blocks: [{ type: markdown }] },
+      normalize: () => ({ markdown, context: {}, translation: {} }),
+    },
+  });
+  try {
+    write(input(1, 'first'));
+    expect(changes).toEqual([]);
+    write(input(2, '**first**'));
+    const id = storedBodies(db).row!.id;
+    expect(changes).toEqual([id]);
+    write(input(3, '**first**'));
+    expect(changes).toEqual([id]);
+    expect(() =>
+      db.transaction((tx) => {
+        records.message(tx, input(4, '*first*'), 1000, user);
+        throw new Error('rollback');
+      }),
+    ).toThrow('rollback');
+    expect(storedBodies(db).pair?.markdown).toBe('**first**');
+    expect(changes).toEqual([id]);
+  } finally {
+    db.close();
+  }
+});

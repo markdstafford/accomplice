@@ -10,6 +10,7 @@
     }
   },
   "dependencies": {
+    "@accomplice/embeddings": "workspace:*",
     "@accomplice/jobs": "workspace:*",
     "@accomplice/markdown": "workspace:*",
     "@accomplice/properties": "workspace:*",

@@ -2448,7 +2448,7 @@ test('the fifth distinct arrival schedules an active check without another unit'
   });
   const f = groupingFixture(
     scripted(async (prompt, ids) => {
-      expect(prompt).toMatch(/^grouping-split:v1/u);
+      expect(prompt).toMatch(/^grouping-split:v2/u);
       if (++calls === 1) throw new Error('Synthetic failed split attempt');
       await retryBarrier;
       return { segments: [{ messageIds: ids, outcome: 'one outcome' }] };
@@ -5188,4 +5188,148 @@ test('installation detail is assembled after beforeCommit and synchronous post-c
       messages: [{ id, text: 'Settled on the writer stack' }],
     },
   });
+});
+
+test('grouping keeps reference-only replies structurally but versions only normalized vector inputs', () => {
+  let position = 0;
+  const f = fixture(
+    ':memory:',
+    true,
+    true,
+    now,
+    () => {
+      throw new Error('Grouping model must stay off');
+    },
+    {
+      changed: () => ++position,
+      compare: () => ({ status: 'pending' }),
+    },
+  );
+  const body = (markdown: string) => ({
+    original: { blocks: [{ type: markdown }] },
+    normalize: () => ({ markdown, context: {}, translation: {} }),
+  });
+  f.channel('launch');
+  f.channel('Direct display', 'dm');
+  const root = f.write(
+    message('launch', '1.000001'),
+    body('The **checkout-service** fails ✅'),
+  );
+  const reply = f.write(
+    message('launch', '2.000001', '1.000001'),
+    body('[Opaque](accomplice://accounts/Ufixture)'),
+  );
+  const dm = f.write(
+    message('Direct display', '2.000002'),
+    body('<https://example.test/item>'),
+  );
+  expect(f.conversation(reply)).toBe(f.conversation(root));
+  const refresh = (id: string) =>
+    f.db.transaction((tx) => {
+      const member = tx.db
+        .select()
+        .from(conversationMembership)
+        .where(eq(conversationMembership.messageId, id))
+        .get()!;
+      f.conversations.grouping!.unitsChanged(tx, [member.unitId], false, false);
+      const part = tx.db
+        .select()
+        .from(groupingParts)
+        .where(eq(groupingParts.anchor, id))
+        .get()!;
+      return f.conversations.grouping!.embeddingInput(tx.db, part.id);
+    });
+  expect(refresh(root)).toMatchObject({
+    status: 'permitted',
+    side: {
+      places: ['launch'],
+      messages: [{ text: 'The checkout-service fails ✅' }],
+    },
+  });
+  const before = refresh(dm);
+  expect(before).toMatchObject({
+    status: 'permitted',
+    side: { places: ['dm'], messages: [] },
+  });
+  f.db.transaction((tx) =>
+    f.records.place(
+      tx,
+      {
+        ...identity('Direct display'),
+        type: 'dm',
+        name: 'New display',
+        sourceVersion: version(2),
+      },
+      now(),
+      viewer,
+    ),
+  );
+  expect(refresh(dm)).toEqual(before);
+  const previous = refresh(root);
+  f.db.transaction((tx) =>
+    f.records.place(
+      tx,
+      {
+        ...identity('launch'),
+        type: 'channel',
+        name: 'new-launch',
+        sourceVersion: version(2),
+      },
+      now(),
+      viewer,
+    ),
+  );
+  const after = refresh(root);
+  expect(after).toMatchObject({
+    status: 'permitted',
+    side: { places: ['new-launch'] },
+  });
+  expect(after).not.toEqual(previous);
+});
+
+test('a production body-only write refreshes generated excerpts and asks without a live reply', async () => {
+  const calls = vi.fn<(task: string, prompt: string) => unknown>((task) =>
+    task === summaryTask ? { summary: 'Rollout synopsis' } : shortOutput,
+  );
+  const f = modelFixture(model(calls));
+  const row = message('C1', '1.000001');
+  const write = (observation: number, markdown: string) =>
+    f.write(
+      { ...row, sourceVersion: { kind: 'original', observation } },
+      {
+        original: { blocks: [{ type: markdown }] },
+        normalize: () => ({ markdown, context: {}, translation: {} }),
+      },
+    );
+  try {
+    const id = write(1, '**First**');
+    const address = f.address(id);
+    await modelTurn();
+    expect(calls).toHaveBeenCalledTimes(2);
+    calls.mockClear();
+    const observed = vi.fn();
+    f.conversations.observeProjection({
+      admitNewMessages() {},
+      seed() {},
+      project: () => ({}),
+      wakeSource() {},
+      reconcile(_tx, changes) {
+        if (changes.bodyOnly?.has(address))
+          observed(changes.asksChanged?.has(address), changes.acceptedMessages);
+      },
+    });
+    expect(write(2, '**Second**')).toBe(id);
+    expect(observed).toHaveBeenCalledExactlyOnceWith(true, []);
+    await modelTurn();
+    expect(calls).toHaveBeenCalledTimes(2);
+    for (const [, prompt] of calls.mock.calls)
+      expect(prompt).toContain('**Second**');
+    calls.mockClear();
+    write(3, '**Second**');
+    await modelTurn();
+    expect(calls).not.toHaveBeenCalled();
+    expect(observed).toHaveBeenCalledTimes(1);
+  } finally {
+    await stopModel(f);
+  }
 });

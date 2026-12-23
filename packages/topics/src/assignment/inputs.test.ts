@@ -31,6 +31,7 @@ import {
   topicEmbeddingVersions,
 } from '../schema/topics.js';
 import { Topics } from '../topics.js';
+import { captureConversation } from './rows.js';
 import { saveBasis } from './storage.js';
 
 const viewer = 'UOWNER';
@@ -103,6 +104,7 @@ function post(
   channel: string,
   id: string,
   linkTo?: RecordIdentity,
+  markdown?: string,
 ) {
   const place = { sourceId, identifier: channel };
   const sourceVersion = { kind: 'snapshot', sequence: 1 } as const;
@@ -130,6 +132,14 @@ function post(
         timestamp: '1.00',
         sourceTime: 1_000,
         sourceVersion: { kind: 'original' },
+        ...(markdown === undefined
+          ? {}
+          : {
+              body: {
+                original: {},
+                normalize: () => ({ markdown, context: {}, translation: {} }),
+              },
+            }),
         markup: {
           text: id,
           mentions: [],
@@ -186,7 +196,7 @@ test('a reference to a message in a mapped channel does not carry the mapping to
   }
 });
 
-test('ranking requires complete same-space scores and independently rechecks topic input access', () => {
+test('ranking requires complete same-space scores but does not depend on roster access', () => {
   const f = fixture();
   try {
     const { message } = post(f, 'CLAUNCH', 'Rollout');
@@ -226,16 +236,9 @@ test('ranking requires complete same-space scores and independently rechecks top
     expect(rank()?.scores).toEqual(new Map());
     const ranked = new Map([[candidate.topicId, 0.75]]);
     scores.mockReturnValue(ranked);
-    expect(rank()).toMatchObject({
-      scores: ranked,
-      support: expect.arrayContaining([
-        expect.objectContaining({ materialRef: sam.material[0] }),
-      ]),
-    });
+    expect(rank()).toMatchObject({ scores: ranked, support: [] });
     f.db.transaction((tx) => f.p.materialAccessLost(tx, sam.material));
-    // Even if the embedding cache has a numerical result, a denied input
-    // cannot contribute its vector or its provenance to the assignment.
-    expect(rank()).toBeUndefined();
+    expect(rank()).toMatchObject({ scores: ranked, support: [] });
   } finally {
     f.db.close();
   }
@@ -300,8 +303,8 @@ test('rename updates the blank-description recipe but only semantics edits inval
       const ref = { kind: 'topic' as const, id: renamed.topicId };
       const input = f.embeddings.inputs.read(tx.db, ref);
       expect(
-        input.status === 'permitted' && recipeText(input.fields, 'topic:v1'),
-      ).toBe('Launch plan\nSam');
+        input.status === 'permitted' && recipeText(input.fields, 'topic:v2'),
+      ).toBe('Launch plan');
       expect(renamed).toMatchObject({
         semanticsRevision: 1,
         embeddingRevision: 2,
@@ -380,6 +383,58 @@ test('a reference-only place is not a channel option or mapping target even with
     );
     expect(options).toEqual([{ target, label: 'Discovered' }]);
     expect(admitted?.native).toMatchObject(place);
+  } finally {
+    f.db.close();
+  }
+});
+
+test('a bare external link covers the topic judge but not the vector, and placeholders cover neither', () => {
+  const f = fixture();
+  try {
+    const link = post(
+      f,
+      'C1',
+      'quoted',
+      undefined,
+      '<https://example.test/pull/42>',
+    ).message;
+    const mention = post(
+      f,
+      'C2',
+      'mention',
+      undefined,
+      '[private](accomplice://accounts/opaque)',
+    ).message;
+    const work = post(
+      f,
+      'C3',
+      'work',
+      undefined,
+      '[Fix checkout timeout](https://example.test/42)',
+    ).message;
+    f.db.readCommitted((db) => {
+      const judge = captureConversation(
+        db,
+        f.p,
+        [],
+        [link, mention, work],
+        'judge',
+      );
+      expect(judge.coverage).toEqual([link.id, work.id]);
+      expect(judge.text).toContain('<https://example.test/pull/42>');
+      expect(judge.text).not.toContain('private');
+      const vector = captureConversation(
+        db,
+        f.p,
+        [],
+        [link, mention, work],
+        'vector',
+      );
+      expect(vector.coverage).toEqual([work.id]);
+      expect(vector.text).toBe(
+        'Conversation in : \nsomeone: Fix checkout timeout',
+      );
+    });
   } finally {
     f.db.close();
   }

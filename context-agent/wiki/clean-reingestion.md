@@ -478,3 +478,49 @@ anything but a rehearsal.
 | `check-made-up.mjs` | Checks the messages, and compares two profiles. |
 | `show-app.mjs`, `app/` | Shows the real interface for a rehearsal. The Mac app itself can't be used, because it always follows the account's launch agent. |
 | `made-up-slack.mjs` | The made-up workspace and the Slack replies. |
+
+## Recipe v2 is not another import
+
+A clean paired-body profile needs no second Slack import for #151. The v2 space
+rebuilds from local normalized Markdown. Pre-paired history still needs the clean
+import procedure above. Keep language AI off during upgrade rehearsal. Before
+enabling paid routes, review ordinary admission costs per 1,000 messages: roughly
+50–200 newly admitted pair calls, 0–100 initial split windows plus dirty cuts,
+0–100 topic judgments and 0–100 outcomes under the example in the approved spec.
+These are not caps or billing measurements. Rebuild and promotion use local work
+for the default profile; count downstream title, property, summary, ask and attention
+calls separately from those estimates. Report startup, rebuild, promotion and
+downstream counts separately. Use the corresponding phase name as the optional
+second argument to `report.mjs` to capture counts by recipe without printing source text.
+
+Run both builds in fresh synthetic roots with `--messages 1500 --places 4 --one-conversation`.
+After work settles, compare the two profiles with `check-made-up.mjs`, then compare
+service user-plus-system CPU. Do not roll out on a structural difference, unexplained
+paid call, or repeatable slowdown.
+
+### #151 verification on the build worker
+
+- Jobs-off synthetic measurements were 750 and 1,500 messages in one unit,
+  with exact placement history counts of 750 and 1,500. Projection read 750
+  rows in 6 batches and 1,500 rows in 12 batches per pass. Cold parses were
+  750 and 1,500; warm parses were zero at both sizes. Projection CPU was
+  0.210/0.003 seconds cold/warm at 750 and 0.338/0.007 seconds at 1,500.
+  Those runs had no model work or paid requests; they are not service CPU
+  comparisons or measurements of rebuild/promotion work.
+- The service rehearsal could not bind IPv4 loopback (`listen EPERM`). The
+  two-build AI-off partition comparison, settled service CPU comparison, and
+  phase-specific usage counts still need a rehearsal-capable host. Do not
+  treat the in-process measurements as rollout approval.
+- `pnpm verify` could not run static-unit, browser, integration or native-mac:
+  the sandbox prevented pnpm from opening its store operation lock.
+  Packaging was independently unavailable because the host packaging
+  preconditions were not proven. Use the normal verification entry point
+  again in an eligible environment; no verification budget was increased.
+
+- Supplementary checks with pinned tools and local dependencies passed: build,
+  lint and typecheck for the nine affected TypeScript projects; conversation
+  unit tests, source-writer tests, Markdown and topic unit tests, embedding
+  unit and in-process integration tests, lifecycle outcome and in-process
+  integration tests, participant projection integration tests, the service
+  AI writer unit test and the rehearsal comparator fixture. These are not
+  replacements for the blocked verification groups or the owner rehearsal.

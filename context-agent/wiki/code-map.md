@@ -1376,3 +1376,21 @@ job and foreground replay reconcile generated work from that suffix. The separat
   through `claude-events.test-support.mjs` and `claude-team.test-support.ts`. The broker race
   fixtures and staged migration tests cover the wider admission and storage boundaries.
   See [Team integration notes](ai.md#claude-team-104).
+
+### Normalized formation inputs (#151)
+
+- `packages/markdown/src/model-body.ts` shares one parse between alias-free excerpt
+  encoding and vector prose. Its bounded cache contains only pure Markdown projections.
+  `packages/sources/src/records/model-bodies.ts` selects admitted Markdown by message ID
+  without loading translation evidence. CommonRecords emits `message-body` only when
+  the accepted pair write would not otherwise announce a source row change.
+- Grouping has separate prompt and vector captures in `grouping/inputs.ts`; indexed
+  recurrence uses plain text. Split scans reject by structural size first. Pair judgment
+  manifests reserve private signal records, which are stripped on proof withdrawal.
+- Topics captures different row inputs for vector and judge. Evaluation fingerprints and
+  private model provenance carry `topic-assignment:v2`. Topic definition vectors have
+  no roster proof. Lifecycle's v2 outcome recipe rechecks selected excerpt and actor
+  evidence separately from qualifying activity.
+- Migration 0046 replaces current v1 embedding revisions and retires their spaces.
+  Experiment 9's parser and recipe live under `packages/embeddings/src/archive/experiment9/`.
+  The rehearsal's `compare-structure.mjs` compares ordered source membership, not local IDs.

@@ -6,6 +6,7 @@ import {
   evidenceMaterial,
   sourceEvidence,
   sourceMessages,
+  sourceAccounts,
   sourcePlaces,
   type CommonRecords,
   type RecordIdentity,
@@ -146,6 +147,7 @@ export interface ConversationProjectionObserver {
       permissions: ReadonlySet<string>;
       /** Rows touched only because the source place record was edited. */
       placeMetadataOnly?: ReadonlySet<string>;
+      identityOnly?: ReadonlySet<string>;
       deferRefresh?: boolean;
       transfers?: readonly VisibleRowTransfer[];
       acceptedMessages?: readonly AcceptedConversationMessage[];
@@ -213,6 +215,7 @@ export class Conversations {
     private now = Date.now,
     grouping?: {
       judge: GroupingJudge;
+      identityAuthors?: AuthorLookup;
       vectors?: GroupingVectors;
       teamSplitPending?(db: ReadDatabase, key: string): boolean;
     },
@@ -231,7 +234,7 @@ export class Conversations {
         jobs,
         properties,
         config,
-        authors,
+        grouping.identityAuthors ?? authors,
         grouping.judge,
         now,
         (tx, ids) => {
@@ -458,6 +461,7 @@ export class Conversations {
       const asksChanged = new Set<string>();
       const bodyOnly = new Set<string>();
       const placeMetadataOnly = new Set<string>();
+      const identityOnly = new Set<string>();
       const retired = new Set<string>();
       const reshaped = new Set<string>();
       const transfers: VisibleRowTransfer[] = [];
@@ -534,6 +538,7 @@ export class Conversations {
           asksChanged.add(id);
         for (const ref of authors.values())
           for (const id of generated.forAuthor(tx.db, viewer, ref)) {
+            if (!changed.has(id)) identityOnly.add(id);
             changed.add(id);
             asksChanged.add(id);
           }
@@ -548,6 +553,7 @@ export class Conversations {
           [...state.bodyMessages],
         )) {
           if (!asksChanged.has(address)) bodyOnly.add(address);
+          identityOnly.delete(address);
           changed.add(address);
           asksChanged.add(address);
         }
@@ -565,6 +571,7 @@ export class Conversations {
           reshaped,
           permissions,
           placeMetadataOnly,
+          identityOnly,
           transfers,
           growth,
           acceptedMessages: [...state.acceptedMessages.values()],
@@ -588,6 +595,9 @@ export class Conversations {
 
   #change(tx: DatabaseTransaction, input: RecordProjectionChange): void {
     switch (input.kind) {
+      case 'message-body':
+        this.messageBodyChanged(tx, input.id);
+        break;
       case 'message': {
         const message = tx.db
           .select()
@@ -644,12 +654,15 @@ export class Conversations {
       }
       case 'place': {
         if (input.change === 'access-changed') break;
-        this.groupingMaterialChanged(tx, 'source-place:' + input.id);
         const place = tx.db
           .select()
           .from(sourcePlaces)
           .where(eq(sourcePlaces.id, input.id))
           .get()!;
+        if (input.groupingPlaceChanged) {
+          this.groupingMaterialChanged(tx, 'source-place:' + input.id);
+          this.grouping?.placeMetadataChanged(tx, place);
+        }
         this.#maintenance.place(tx, place.sourceId, place.identifier);
         this.#collect(tx)?.places.set(
           placeKey({ sourceId: place.sourceId, placeId: place.identifier }),
@@ -661,10 +674,31 @@ export class Conversations {
         break;
       }
       case 'account':
-      case 'account-access':
+      case 'account-access': {
         if (input.kind === 'account' && input.authorKindChanged) {
-          const ref = input.authorKindChanged;
-          this.#collect(tx)?.authors.set(authorKey(ref), ref);
+          this.authorsChanged(tx, [input.authorKindChanged]);
+          this.groupingMaterialChanged(
+            tx,
+            'participant-account-access:' + input.id,
+          );
+        }
+        if (input.kind === 'account' && !input.authorKindChanged) break;
+        const account = tx.db
+          .select({
+            sourceId: sourceAccounts.sourceId,
+            identifier: sourceAccounts.identifier,
+          })
+          .from(sourceAccounts)
+          .where(eq(sourceAccounts.id, input.id))
+          .get();
+        if (account && input.kind === 'account-access') {
+          this.#collect(tx)?.authors.set(authorKey(account), account);
+          this.grouping?.authorsChanged(tx, [account]);
+          this.groupingMaterialChanged(
+            tx,
+            'participant-account-access:' + input.id,
+            !input.visible,
+          );
         }
         this.groupingMaterialChanged(
           tx,
@@ -672,6 +706,7 @@ export class Conversations {
           input.kind === 'account-access' && !input.visible,
         );
         break;
+      }
       case 'evidence': {
         const proof = groupingFact({ id: input.id, ...input.fact });
         const before = input.previous
@@ -745,7 +780,7 @@ export class Conversations {
     denied = false,
   ): void {
     if (!this.grouping?.hasDependencies(tx.db, ref)) return;
-    this.grouping.invalidate(tx, ref, { withdrawText: true, denied });
+    this.grouping.invalidate(tx, ref, { denied });
     recordOperation(
       tx,
       'visibility',
@@ -852,9 +887,14 @@ export class Conversations {
   /** Notify after changing a paired body in the writer transaction. This is
    * model input only: never synthesize a live reply or a topology change. */
   messageBodyChanged(tx: DatabaseTransaction, messageId: string) {
-    const changes = this.#collect(tx);
-    if (!changes) return;
-    changes.bodyMessages.add(messageId);
+    this.grouping?.sourceMessageChanged(tx, messageId);
+    const unit = tx.db
+      .select({ id: conversationMembership.unitId })
+      .from(conversationMembership)
+      .where(eq(conversationMembership.messageId, messageId))
+      .get();
+    if (unit) this.grouping?.unitsDirty(tx, [unit.id]);
+    this.#collect(tx)?.bodyMessages.add(messageId);
   }
 
   #projectionObserver(

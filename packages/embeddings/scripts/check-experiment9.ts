@@ -1,5 +1,5 @@
 import { join } from 'node:path';
-import { checkExperiment9 } from '../dist/experiment9.js';
+import { checkExperiment9 } from '../dist/archive/experiment9/experiment9.js';
 import { managedArtifact } from '../dist/runtime/default-artifact.js';
 
 const digest = managedArtifact?.sha256 ?? '';

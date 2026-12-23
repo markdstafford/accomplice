@@ -1,17 +1,13 @@
+import { createHash } from 'node:crypto';
 import { and, desc, eq, lte, sql } from 'drizzle-orm';
 import type {
   CurrentInput,
   EmbeddingInputProvider,
   Embeddings,
 } from '@accomplice/embeddings';
-import type { AuthorLookup } from '@accomplice/conversations';
 import type { MaterialEvidence, Properties } from '@accomplice/properties';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
-import {
-  embeddingMaterial,
-  type PersonLookup,
-  type TopicCatalog,
-} from '../catalog.js';
+import { embeddingMaterial, type TopicCatalog } from '../catalog.js';
 import { binding, permit } from '../mappings.js';
 import { topicEmbeddingVersions as versions } from '../schema/topics.js';
 import { captureConversation, rowProof } from './rows.js';
@@ -51,8 +47,6 @@ export class TopicVectors {
     private properties: Properties,
     private viewer: string,
     private catalog: TopicCatalog,
-    private author: AuthorLookup,
-    private person: PersonLookup,
   ) {}
 
   #saved(
@@ -99,11 +93,7 @@ export class TopicVectors {
     if (kind === 'topic') {
       const topic = this.catalog.find(db, this.viewer, id);
       if (!topic || topic.mergedInto) return { status: 'removed' };
-      const people = this.catalog.people(db, topic);
-      const support = permit(db, this.properties, [
-        embeddingMaterial(id),
-        ...people.flatMap((p) => p.material),
-      ]);
+      const support = permit(db, this.properties, [embeddingMaterial(id)]);
       if (!support) return { status: 'denied' };
       return {
         status: 'permitted',
@@ -113,30 +103,63 @@ export class TopicVectors {
           kind: 'topic',
           name: topic.name,
           description: topic.description,
-          people: people.map(({ name }) => name),
         },
       };
     }
     const address = addressOf(id);
-    const live = binding(db);
-    const proof =
-      live && address && rowProof(db, this.properties, live, address);
-    if (!proof || !live) return { status: 'denied' };
-    const capture = captureConversation(
-      db,
-      this.properties,
-      live,
-      proof.topology,
-      proof.messages,
-      this.author,
-      this.person,
-    );
+    const capture = address && this.#rowInput(db, address);
+    if (
+      !capture ||
+      (saved.fingerprint !== null && capture.fingerprint !== saved.fingerprint)
+    )
+      return { status: 'denied' };
     return {
       status: 'permitted',
       version: saved.position,
       support: evidence(capture.support),
       fields: capture.fields,
     };
+  }
+
+  #rowInput(db: ReadDatabase, address: string) {
+    const live = binding(db);
+    const proof = live && rowProof(db, this.properties, live, address);
+    if (!proof) return;
+    const captured = captureConversation(
+      db,
+      this.properties,
+      proof.topology,
+      proof.messages,
+      'vector',
+    );
+    const fingerprint = createHash('sha256')
+      .update(
+        JSON.stringify([
+          'unit:v2',
+          proof.row.born,
+          proof.messages.map(({ id }) => id),
+          captured.text,
+          captured.coverage,
+          captured.missing,
+          captured.support.map(
+            ({
+              materialRef,
+              observedVersion,
+              accessEpoch,
+              visibilityEpoch,
+            }) => [
+              materialRef,
+              materialRef.startsWith('source-message:')
+                ? null
+                : observedVersion,
+              accessEpoch,
+              visibilityEpoch,
+            ],
+          ),
+        ]),
+      )
+      .digest('hex');
+    return { ...captured, fingerprint };
   }
 
   register(unit: EmbeddingInputProvider) {
@@ -184,6 +207,7 @@ export class TopicVectors {
     kind: Kind,
     id: string,
     mode: Mode | 'remove',
+    fingerprint: string | null = null,
   ) {
     const removed = mode === 'remove';
     const position = this.embeddings.changed(
@@ -194,7 +218,14 @@ export class TopicVectors {
     );
     tx.db
       .insert(versions)
-      .values({ kind, id, position, removed, mode: removed ? 'refresh' : mode })
+      .values({
+        kind,
+        id,
+        position,
+        removed,
+        fingerprint,
+        mode: removed ? 'refresh' : mode,
+      })
       .run();
   }
 
@@ -210,9 +241,20 @@ export class TopicVectors {
   ) {
     const { id } = ref(address);
     const current = this.#saved(tx.db, 'unit', id);
-    if (seed && current && !current.removed) return;
+    if (seed && current && !current.removed && current.fingerprint !== null)
+      return;
     if (removed && (!current || current.removed)) return;
-    this.#write(tx, 'unit', id, removed ? 'remove' : 'reconsider');
+    const fingerprint = removed
+      ? null
+      : (this.#rowInput(tx.db, address)?.fingerprint ?? null);
+    if (
+      current &&
+      !current.removed &&
+      !removed &&
+      current.fingerprint === fingerprint
+    )
+      return;
+    this.#write(tx, 'unit', id, removed ? 'remove' : 'reconsider', fingerprint);
   }
 
   reconsiderOnPublication(db: ReadDatabase, input: { kind: Kind; id: string }) {

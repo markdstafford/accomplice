@@ -41,3 +41,4 @@ export {
   safeReferenceWording,
   type DisplayBody,
 } from './read-projection.js';
+export { projectModelBody, modelExcerpt } from './model-body.js';

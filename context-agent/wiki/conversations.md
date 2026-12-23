@@ -572,3 +572,12 @@ native-mac groups: pnpm's store operation lock was denied by the sandbox
 during dependency preparation. Packaging was not selected. The targeted
 checks used prepared, lockfile-matched dependencies and do not substitute
 for those groups.
+
+## Normalized grouping evidence
+
+Pair and split use v2 alias-free Markdown excerpts; recurrence and unit vectors use
+plain projections. A citeable explicit witness can have no semantic text, and a bare
+quoted external link can be evidence without making a vector. An accepted body-only
+change rechecks existing indexed work; do not add it to live reply or placement inputs.
+Grouping keeps channel context in pair and vector lanes only, with type-only direct
+places. Author relationships use existing permission and view evidence, not names.

@@ -6,15 +6,12 @@ import { viewOwner, viewSettled } from '@accomplice/views';
 import {
   Attention,
   AttentionJudgments,
-  attentionActionReadable,
   asksTiming,
   contributorKind,
-  defaultPolicy,
   judgmentTiming,
   listImportantPlaceIds,
 } from '@accomplice/attention';
 import {
-  attentionActionResult,
   conversationResponseFor,
   routes,
   validateReply,
@@ -27,7 +24,8 @@ import {
   snapshot as aiSnapshot,
 } from '@accomplice/ai';
 import { Topics, assignmentTuning } from '@accomplice/topics';
-import { topicRequest } from './topics-writer.js';
+import { CoveredWriter } from './covered-writer.js';
+import { encodeCoveredReply } from './covered-reply.js';
 import {
   Lifecycle,
   activityRowsForActor,
@@ -135,11 +133,15 @@ async function start({
   try {
     const registry = composeNamespaces(composition);
     stage = 'database';
+    let coveredPermitWait: number | undefined;
     const acquire =
       publicationGate &&
       writerPermit(
         publicationGate,
-        (ms) => send({ type: 'writer_wait', ms }),
+        (ms) => {
+          if (coveredPermitWait !== undefined) coveredPermitWait += ms;
+          send({ type: 'writer_wait', ms });
+        },
         () => send({ type: 'gate_timeout' }),
       );
     const traceRebuild =
@@ -193,11 +195,11 @@ async function start({
           };
         }
       : acquire;
-    const db = (database = new ApplicationDatabase(
-      filename,
-      Date.now,
-      beforeWrite ? { beforeWrite } : {},
-    ));
+    const db = (database = new ApplicationDatabase(filename, Date.now, {
+      ...(beforeWrite && { beforeWrite }),
+      ...(composition === 'development' &&
+        conversationFixture && { fixtureRawWrite: true }),
+    }));
     stage = 'migration';
     db.migrate();
     const coverage = db.readCommitted(browseCoverage);
@@ -1309,6 +1311,84 @@ async function start({
       send({ type: 'result', id, value: null });
     }
 
+    const covered = new CoveredWriter(
+      db,
+      formation,
+      judgments,
+      topics,
+      profile,
+      metadata.installationReceipts,
+    );
+    function readCovered(
+      id: number,
+      operation: Extract<Operation, { op: 'covered_read' }>,
+    ) {
+      const { postedAt, input } = operation;
+      // A preceding writer turn cannot be held by this read. Start when this
+      // message actually takes the writer, as for conversation details.
+      const start = conversationNow();
+      const reservation = new ConversationReservation(operation.reservation);
+      let action = operation.action;
+      let settled = start;
+      let sealed: number | undefined;
+      let encoded: number | undefined;
+      let offered: number | undefined;
+      let failed = false;
+      let fatal: WriterGateTimeout | undefined;
+      coveredPermitWait = 0;
+      try {
+        if (!publicationGate) {
+          failed = true;
+        } else if (!closing && reservation.preparing) {
+          const outcome = action
+            ? covered.resume(input, action)
+            : covered.perform(input);
+          if (!action && outcome) action = covered.outcomeRef(input, outcome);
+          const preparationError = covered.prepare(input, outcome);
+          settled = conversationNow();
+          if (reservation.preparing) {
+            const result = covered.seal(input, outcome, preparationError);
+            sealed = conversationNow();
+            const read = encodeCoveredReply(input, result.reply, result.gate);
+            encoded = conversationNow();
+            const handoffStart = reservation.offer(start, operation.last);
+            if (handoffStart !== undefined) {
+              offered = handoffStart;
+              const message: Response = { type: 'covered_offer', id, read };
+              port!.postMessage(message, read.body ? [read.body.buffer] : []);
+              reservation.wait();
+            }
+          }
+        }
+      } catch (error) {
+        if (error instanceof WriterGateTimeout) fatal = error;
+        failed = !(error instanceof ConversationUnavailable);
+      } finally {
+        reservation.cancel();
+      }
+      const permitMs = coveredPermitWait;
+      coveredPermitWait = undefined;
+      send({
+        type: 'result',
+        id,
+        value: {
+          ...(action && { action }),
+          ...(failed && { failed: true }),
+          timings: {
+            start,
+            postedAt,
+            permitMs,
+            settled,
+            sealed: sealed ?? settled,
+            encoded: encoded ?? sealed ?? settled,
+            offered: offered ?? encoded ?? sealed ?? settled,
+            released: conversationNow(),
+          },
+        },
+      });
+      if (fatal) throw fatal;
+    }
+
     port!.on('message', (request: Request) => {
       if ('callResult' in request) {
         aiPort.resolve(request.callId, request.callResult);
@@ -1338,6 +1418,10 @@ async function start({
       }
 
       const { id, operation } = request;
+      if (operation.op === 'covered_read') {
+        readCovered(id, operation);
+        return;
+      }
       if (operation.op === 'conversation_read') {
         // Yield to normal dispatch (including already-ready saves and jobs)
         // rather than draining a read-only queue on the writer.
@@ -1432,6 +1516,22 @@ async function start({
                   throw new Error(
                     'Expected accessible synthetic author material',
                   );
+              });
+              value = [String(before), String(db.changeLog.head())];
+            } else if (command.kind === 'quiet-profile-access') {
+              const before = db.changeLog.head();
+              db.fixtureWrite((snapshot) => {
+                const source = readSlackSource(snapshot);
+                if (!source)
+                  throw new Error('Access fixture needs a bound source');
+                const change =
+                  command.target === 'place'
+                    ? snapshot.run(sql`UPDATE source_place_access SET visible=${command.visible ? 1 : 0}
+                    WHERE source_id=${source.id} AND viewer=${source.identity.slackUserId} AND place=${command.id}`)
+                    : snapshot.run(sql`UPDATE source_account_access SET visible=${command.visible ? 1 : 0}
+                    WHERE viewer='local' AND account_id=${command.id}`);
+                if (change.changes !== 1)
+                  throw new Error('Expected one synthetic access row');
               });
               value = [String(before), String(db.changeLog.head())];
             } else if (command.kind === 'rebuild-reconcile') {
@@ -1619,78 +1719,6 @@ async function start({
             fixtureClock.advance(operation.ms, operation.reconciliationOnly);
             value = null;
             break;
-          case 'attention_read': {
-            if (operation.kind === 'action') {
-              const route = routes[operation.command.route];
-              const response =
-                executeAction(
-                  db,
-                  operation.identity,
-                  Date.now,
-                  (tx) => {
-                    const applied = judgments.actions.execute(
-                      tx,
-                      operation.command,
-                    );
-                    return applied.ok
-                      ? { status: 200, body: applied.value }
-                      : errorReply(applied.code);
-                  },
-                  (reply) => validateReply(route, reply),
-                  metadata.installationReceipts,
-                  true,
-                ) ?? errorReply('idempotency_key_reused');
-              const reply =
-                response.status === 200 &&
-                !db.read((snapshot) =>
-                  attentionActionReadable(
-                    snapshot,
-                    attentionActionResult.parse(response.body).actionId,
-                  ),
-                )
-                  ? errorReply('not_found')
-                  : response;
-              value = { reply, head: db.changeLog.head(), sourceId: null };
-              break;
-            }
-            const result = db.transaction((tx) => {
-              const source = readSlackSource(tx.db);
-              if (operation.kind === 'policy')
-                return {
-                  reply: { status: 200, body: defaultPolicy },
-                  sourceId: null,
-                };
-              if (source?.status === 'connected' && !source.health.accessIssue)
-                formation.prepareProjection(tx, source.identity.slackUserId);
-              const body =
-                operation.kind === 'todo'
-                  ? judgments.todo(tx)
-                  : judgments.read(tx, operation.itemId, operation.extended);
-              return body
-                ? {
-                    reply: { status: 200, body },
-                    sourceId:
-                      source?.status === 'connected' &&
-                      !source.health.accessIssue
-                        ? source.id
-                        : null,
-                  }
-                : { reply: errorReply('not_found'), sourceId: null };
-            });
-            value = { ...result, head: db.changeLog.head() };
-            break;
-          }
-          case 'topic_request': {
-            const reply = topicRequest(
-              db,
-              topics,
-              operation.request,
-              operation.at,
-              metadata.installationReceipts,
-            );
-            value = { reply, head: db.changeLog.head() };
-            break;
-          }
           case 'participant_list':
             value = {
               status: 200,
@@ -1743,9 +1771,6 @@ async function start({
           case 'ai_observe_credential':
             ai.observeCredential(operation.observation);
             value = true;
-            break;
-          case 'profile_request':
-            value = profile.handle(operation.request);
             break;
           case 'setup_request':
             value = setup.perform(operation.request);

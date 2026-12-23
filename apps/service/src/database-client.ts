@@ -1,13 +1,16 @@
 import type { ViewPatch } from '@accomplice/contract';
-import type { TopicResponse } from './topics-http.js';
-import type { TopicRequest } from './topics-writer.js';
-import type { ConversationReservation } from './conversation-reservation.js';
+import {
+  conversationNow,
+  type ConversationReservation,
+} from './conversation-reservation.js';
 import type { ConversationSelector } from '@accomplice/contract';
 import type {
   ConversationFixture,
   ConversationRead,
-  AttentionRead,
-  AttentionReadRequest,
+  CoveredAction,
+  CoveredOffer,
+  CoveredRelease,
+  CoveredRequest,
 } from './database-protocol.js';
 import type { ParticipantDatabase } from './participant-http.js';
 import type {
@@ -61,12 +64,16 @@ import type {
   SourceDatabase,
 } from './database-protocol.js';
 
-import type { ProfileRequest, ProfileResponse } from './profile-writer.js';
 import type { SetupRequest } from './onboarding.js';
 
 type Result = Extract<Response, { type: 'result' }>['value'];
 
 export class StorageUnavailable extends Error {}
+
+type ReservedSlot<T> = {
+  queue: (() => void)[];
+  offer?: { id: number; receive(read: T): void } | undefined;
+};
 
 export class DatabaseWorker
   implements
@@ -85,10 +92,9 @@ export class DatabaseWorker
     number,
     (response?: Result, internal?: boolean) => void
   >();
-  readonly #conversationQueue: (() => void)[] = [];
-  readonly #conversationStop = new AbortController();
-  #conversationOffer:
-    { id: number; receive(read: ConversationRead): void } | undefined;
+  readonly #conversationSlot: ReservedSlot<ConversationRead> = { queue: [] };
+  readonly #coveredSlot: ReservedSlot<CoveredOffer> = { queue: [] };
+  readonly #reservationStop = new AbortController();
   #closing = false;
   #failed = false;
   #nextId = 0;
@@ -170,8 +176,12 @@ export class DatabaseWorker
             resolve(response.stage);
             break;
           case 'conversation_offer':
-            if (this.#conversationOffer?.id === response.id)
-              this.#conversationOffer.receive(response.read);
+            if (this.#conversationSlot.offer?.id === response.id)
+              this.#conversationSlot.offer.receive(response.read);
+            break;
+          case 'covered_offer':
+            if (this.#coveredSlot.offer?.id === response.id)
+              this.#coveredSlot.offer.receive(response.read);
             break;
           case 'result':
           case 'internal_error':
@@ -189,7 +199,7 @@ export class DatabaseWorker
       this.#thread.once('exit', (code) => {
         const expected = this.#closing || this.#failed;
         this.#failed = true;
-        this.#conversationStop.abort();
+        this.#reservationStop.abort();
         channel?.port1.close();
         this.#brokerSettle();
         for (const call of this.#calls.values()) call.abort();
@@ -245,12 +255,6 @@ export class DatabaseWorker
       this.#calls.delete(request.id);
       if (!this.#failed) this.#post({ callId: request.id, callResult: result });
     })().catch(() => {});
-  }
-  async profileRequest(request: ProfileRequest) {
-    return (await this.#call({
-      op: 'profile_request',
-      request,
-    })) as ProfileResponse;
   }
   async setupRequest(request: SetupRequest) {
     return (await this.#call({
@@ -388,52 +392,93 @@ export class DatabaseWorker
     last: boolean,
     requestSignal: AbortSignal,
   ): Promise<ConversationRead | null> {
+    return this.#reserved(
+      this.#conversationSlot,
+      reservation,
+      requestSignal,
+      () => ({
+        op: 'conversation_read',
+        address,
+        selector,
+        reservation: reservation.buffer,
+        last,
+      }),
+    );
+  }
+
+  covered(
+    input: CoveredRequest,
+    reservation: ConversationReservation,
+    last: boolean,
+    signal: AbortSignal,
+    previous?: CoveredAction,
+  ) {
+    const release = Promise.withResolvers<CoveredRelease | undefined>();
+    const offer = this.#reserved(
+      this.#coveredSlot,
+      reservation,
+      signal,
+      () => ({
+        op: 'covered_read',
+        input,
+        postedAt: conversationNow(),
+        reservation: reservation.buffer,
+        last,
+        ...(previous && { action: previous }),
+      }),
+      (result) => release.resolve(result as CoveredRelease | undefined),
+    );
+    return { offer, released: release.promise };
+  }
+
+  async #reserved<T>(
+    slot: ReservedSlot<T>,
+    reservation: ConversationReservation,
+    requestSignal: AbortSignal,
+    operation: () => Operation,
+    released?: (result?: Result) => void,
+  ): Promise<T | null> {
     const signal = AbortSignal.any([
       requestSignal,
-      this.#conversationStop.signal,
+      this.#reservationStop.signal,
     ]);
     if (this.#closing || this.#failed || signal.aborted) {
       reservation.cancel();
+      released?.();
       throw new StorageUnavailable();
     }
     return new Promise((resolve, reject) => {
       const abort = () => {
         reservation.cancel();
-        const index = this.#conversationQueue.indexOf(dispatch);
-        if (index !== -1) this.#conversationQueue.splice(index, 1);
+        const index = slot.queue.indexOf(dispatch);
+        if (index !== -1) {
+          slot.queue.splice(index, 1);
+          released?.();
+        }
         reject(new StorageUnavailable());
       };
       const dispatch = () => {
         const id = ++this.#nextId;
         // Do not dispatch another turn until the writer acknowledges release,
         // even if HTTP has cancelled or already received this attempt's offer.
-        this.#conversationOffer = {
+        slot.offer = {
           id,
           receive(read) {
             if (!signal.aborted) resolve(read);
           },
         };
         const finish = (response?: Result, internal?: boolean) => {
-          this.#conversationOffer = undefined;
+          slot.offer = undefined;
           signal.removeEventListener('abort', abort);
+          released?.(response);
           if (internal) reject(new Error('Invalid worker result'));
           else if (response === undefined) reject(new StorageUnavailable());
           else resolve(null);
-          if (!this.#closing && !this.#failed)
-            this.#conversationQueue.shift()?.();
+          if (!this.#closing && !this.#failed) slot.queue.shift()?.();
         };
         this.#pending.set(id, finish);
         try {
-          this.#post({
-            id,
-            operation: {
-              op: 'conversation_read',
-              address,
-              selector,
-              reservation: reservation.buffer,
-              last,
-            },
-          });
+          this.#post({ id, operation: operation() });
         } catch {
           reservation.cancel();
           this.#pending.delete(id);
@@ -441,24 +486,9 @@ export class DatabaseWorker
         }
       };
       signal.addEventListener('abort', abort, { once: true });
-      if (this.#conversationOffer) this.#conversationQueue.push(dispatch);
+      if (slot.offer) slot.queue.push(dispatch);
       else dispatch();
     });
-  }
-
-  async attention(request: AttentionReadRequest): Promise<AttentionRead> {
-    return (await this.#call({
-      op: 'attention_read',
-      ...request,
-    })) as AttentionRead;
-  }
-
-  async topicRequest(request: TopicRequest, at: number) {
-    return (await this.#call({
-      op: 'topic_request',
-      request,
-      at,
-    })) as TopicResponse;
   }
 
   async participantRequest(
@@ -479,7 +509,7 @@ export class DatabaseWorker
   async close(): Promise<void> {
     if (!this.#closing && !this.#failed) {
       this.#closing = true;
-      this.#conversationStop.abort();
+      this.#reservationStop.abort();
       this.#brokerSettle();
       for (const call of this.#calls.values()) call.abort();
       this.#post({ close: true });

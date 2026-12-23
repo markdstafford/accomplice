@@ -1,7 +1,6 @@
 import type { SubscriptionMutation } from './ai-subscription.js';
 import type { ViewPatch } from '@accomplice/contract';
 import type { AttentionCommand } from '@accomplice/attention';
-import type { TopicResponse } from './topics-http.js';
 import type { TopicRequest } from './topics-writer.js';
 import type { ConversationSelector } from '@accomplice/contract';
 import type {
@@ -54,7 +53,7 @@ import type {
 } from '@accomplice/store';
 import type { Composition } from './namespaces.js';
 
-import type { ProfileRequest, ProfileResponse } from './profile-writer.js';
+import type { ProfileRequest } from './profile-writer.js';
 import type { SetupRequest } from './onboarding.js';
 
 export interface DatabaseFacade {
@@ -69,11 +68,40 @@ export type AttentionReadRequest =
   | { kind: 'todo' }
   | { kind: 'detail'; itemId: string; extended?: boolean }
   | { kind: 'action'; identity: ActionIdentity; command: AttentionCommand };
-export interface AttentionRead {
-  reply: ContractReply;
-  head: number;
-  sourceId: string | null;
-}
+export type CoveredRequest =
+  | { family: 'attention'; request: AttentionReadRequest }
+  | { family: 'topics'; request: TopicRequest; at: number }
+  | { family: 'profile'; request: ProfileRequest };
+
+export type CoveredOffer = {
+  status: number;
+  gate?: Pick<
+    typeof import('@accomplice/sources').slackLiveState.$inferSelect,
+    'held' | 'opening' | 'confirmed' | 'confirmedMono'
+  >;
+} & (
+  | { body?: Uint8Array<ArrayBuffer>; page?: never }
+  | { body?: never; page: Record<string, unknown> & { nextCursor: string } }
+);
+
+/** Successful attention bodies stay on the writer, even after their offer expires. */
+export type CoveredAction =
+  { kind: 'receipt' } | { kind: 'outcome'; reply: ContractReply };
+
+export type CoveredRelease = {
+  failed?: true;
+  action?: CoveredAction;
+  timings: {
+    start: number;
+    postedAt?: number;
+    permitMs?: number;
+    settled: number;
+    sealed: number;
+    encoded: number;
+    offered: number;
+    released: number;
+  };
+};
 
 export interface ConversationRead {
   status: 200 | 404;
@@ -154,6 +182,12 @@ export interface DatabaseStartup {
 export type ConversationFixture =
   | { kind: 'address'; messageId: string }
   | { kind: 'quiet-author-withdrawal'; accountId: string }
+  | {
+      kind: 'quiet-profile-access';
+      target: 'place' | 'account';
+      id: string;
+      visible: boolean;
+    }
   | { kind: 'rebuild-reconcile'; held: boolean }
   | { kind: 'topic-gate'; held: boolean }
   | { kind: 'topic-binding'; viewer: string }
@@ -196,7 +230,14 @@ export type SlackTestFault =
   'intake-commit' | 'gap-disposition' | 'locale-receipt' | 'locale-pending';
 
 export type Operation =
-  | { op: 'profile_request'; request: ProfileRequest }
+  | {
+      op: 'covered_read';
+      reservation: SharedArrayBuffer;
+      last: boolean;
+      postedAt: number;
+      input: CoveredRequest;
+      action?: CoveredAction;
+    }
   | { op: 'setup_request'; request: SetupRequest }
   | { op: 'slack_live'; command: LiveCommand }
   | { op: 'slack_test_fault'; fault: SlackTestFault; enabled: boolean }
@@ -209,8 +250,6 @@ export type Operation =
       selector?: ConversationSelector;
     }
   | { op: 'conversation_fixture'; command: ConversationFixture }
-  | ({ op: 'attention_read' } & AttentionReadRequest)
-  | { op: 'topic_request'; request: TopicRequest; at: number }
   | { op: 'participant_list'; after: string; limit: number }
   | { op: 'participant_detail'; id: string }
   | {
@@ -270,6 +309,7 @@ export type RebuildTrace =
 export type Response =
   | { type: 'ready' }
   | { type: 'conversation_offer'; id: number; read: ConversationRead }
+  | { type: 'covered_offer'; id: number; read: CoveredOffer }
   | { type: 'ai_call'; request: CallRequest }
   | { type: 'ai_cancel'; callId: string }
   | { type: 'head' }
@@ -292,9 +332,7 @@ export type Response =
         | boolean
         | ConfigResult<ConfigRecord[]>
         | ContractReply
-        | AttentionRead
-        | TopicResponse
-        | ProfileResponse
+        | CoveredRelease
         | string[]
         | SecretLocation
         | SourceState

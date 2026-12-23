@@ -1,3 +1,5 @@
+import { CoveredHttp } from '../covered-http.js';
+import { ProfileHttp } from '../profile-http.js';
 import type { ConversationReservation } from '../conversation-reservation.js';
 import type { ClaudeRuntime } from '../claude-runtime.js';
 import { createClient } from '@accomplice/sdk';
@@ -227,6 +229,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     pauseConversationSeed = false,
     afterConversationRead,
     afterConversationOffer,
+    afterCoveredOffer,
     groupingFetch,
     generatedProvider,
     teamRuntime,
@@ -244,6 +247,11 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     pauseConversationSeed?: boolean;
     afterConversationRead?: () => Promise<void>;
     afterConversationOffer?: (
+      reservation: ConversationReservation,
+      last: boolean,
+    ) => Promise<void>;
+    afterCoveredOffer?: (
+      input: import('../database-protocol.js').CoveredRequest,
       reservation: ConversationReservation,
       last: boolean,
     ) => Promise<void>;
@@ -370,6 +378,32 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       reader &&
       new AiHttp(database, secrets, reader, generatedProvider, permit, claude);
     if (teamAi) await teamAi.recoverSubscription(bearer);
+    const covered =
+      permit &&
+      new CoveredHttp(
+        permit,
+        {
+          covered(...args) {
+            const result = database.covered(...args);
+            const [input, reservation, last] = args;
+            return {
+              ...result,
+              offer: result.offer.then(async (offer) => {
+                if (offer) await afterCoveredOffer?.(input, reservation, last);
+                return offer;
+              }),
+            };
+          },
+        },
+        {
+          debug(fields) {
+            if (logLevel === 'debug') logs.push(JSON.stringify(fields));
+          },
+          warn(fields) {
+            logs.push(JSON.stringify(fields));
+          },
+        },
+      );
     const app = buildApp({
       ...(teamAi
         ? { ai: teamAi }
@@ -378,14 +412,9 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
           : {}),
       ...(reader && permit
         ? {
-            topics: new TopicsHttp(reader, permit, database, bearer),
-            attention: new AttentionHttp(reader, permit, {
-              async attention(request) {
-                const result = await database.attention(request);
-                await afterConversationRead?.();
-                return result;
-              },
-            }),
+            topics: new TopicsHttp(covered!, bearer),
+            attention: new AttentionHttp(covered!),
+            profile: new ProfileHttp(covered!),
             conversations: new ConversationHttp(
               permit,
               {
@@ -427,6 +456,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     const stop = async () => {
       if (closed) return;
       closed = true;
+      covered?.beginDrain();
       sources.beginDrain();
       secrets.beginDrain();
       liveTransport?.closeStreams();

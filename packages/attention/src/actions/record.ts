@@ -1,3 +1,4 @@
+import { sourceMaterialPermissions } from '@accomplice/sources';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { extendedItemAttention } from '@accomplice/contract';
@@ -96,6 +97,7 @@ function visibleSnapshots(
   db: ReadDatabase,
   binding: ConversationBinding,
   action: Action,
+  publication = false,
 ) {
   const compact = action.replyScopeSequence;
   const parts =
@@ -116,24 +118,33 @@ function visibleSnapshots(
               .parse(action.snapshots),
           ),
         ];
-  return z
-    .array(snapshot)
-    .parse(parts)
-    .map((part) => {
-      const members = part.members.filter((id) => {
-        const message = currentConversationMessage(db, binding, id);
-        return message && !message.deleted;
-      });
-      return {
-        itemId: part.itemId,
-        members,
-        detail:
-          members.length === part.members.length &&
-          materialSnapshotAccessible(db, part.support, { lastKnown: true })
-            ? part.detail
-            : null,
-      };
+  const parsed = z.array(snapshot).parse(parts);
+  const permits =
+    publication &&
+    sourceMaterialPermissions(
+      db,
+      binding,
+      parsed.flatMap(({ support }) =>
+        support.map(({ materialRef }) => materialRef),
+      ),
+    );
+  return parsed.map((part) => {
+    const members = part.members.filter((id) => {
+      const message = currentConversationMessage(db, binding, id);
+      return message && !message.deleted;
     });
+    return {
+      itemId: part.itemId,
+      members,
+      detail:
+        members.length === part.members.length &&
+        (!permits ||
+          part.support.every(({ materialRef }) => permits(materialRef))) &&
+        materialSnapshotAccessible(db, part.support, { lastKnown: true })
+          ? part.detail
+          : null,
+    };
+  });
 }
 
 /** Internal history; never returns the raw historical support or hidden message IDs. */
@@ -178,14 +189,14 @@ export function readAttentionHistory(db: ReadDatabase, itemId: string) {
     });
 }
 
-/** Used both after a receipt lookup and under the HTTP publication permit. */
+/** Check the saved action proof against current committed authorization. */
 export function attentionActionReadable(db: ReadDatabase, actionId: string) {
   const binding = currentConversationBinding(db);
   if (!binding) return false;
   const action = db.select().from(actions).where(key(binding, actionId)).get();
   if (!action) return false;
   try {
-    const parts = visibleSnapshots(db, binding, action);
+    const parts = visibleSnapshots(db, binding, action, true);
     return !!parts.length && parts.every(({ detail }) => detail !== null);
   } catch (error) {
     if (error instanceof PropertyAccessError) return false;

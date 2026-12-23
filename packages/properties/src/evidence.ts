@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ReadDatabase, WriteDatabase } from '@accomplice/store';
-import { eq, placeholder } from 'drizzle-orm';
+import { eq, inArray, placeholder } from 'drizzle-orm';
 import { z } from 'zod';
 import { externalRef, externalRefSchema } from './definitions.js';
 import { materialRows, materialSourceGates } from './schema/properties.js';
@@ -286,18 +286,72 @@ export const gateOpen = (
 function visibility(db: ReadDatabase, row: Material) {
   return row.visibilityRef ? getMaterial(db, row.visibilityRef) : undefined;
 }
+/** Material inputs scoped to one synchronous read, including known-missing keys. */
+export function readMaterials(db: ReadDatabase, refs: Iterable<string>) {
+  const material = new Map<string, Material>();
+  const load = (keys: string[]) => {
+    for (let i = 0; i < keys.length; i += 512)
+      for (const row of db
+        .select()
+        .from(materialRows)
+        .where(inArray(materialRows.materialRef, keys.slice(i, i + 512)))
+        .all())
+        material.set(row.materialRef, row);
+  };
+  const keys = new Set(refs);
+  load([...keys]);
+  const parents = new Set(
+    [...material.values()].flatMap(({ visibilityRef }) =>
+      visibilityRef && !keys.has(visibilityRef) ? [visibilityRef] : [],
+    ),
+  );
+  load([...parents]);
+  const gates = new Map<string, NonNullable<ReturnType<typeof materialGate>>>();
+  const sources = [
+    ...new Set(
+      [...material.values()].flatMap(({ sourceId }) =>
+        sourceId ? [sourceId] : [],
+      ),
+    ),
+  ];
+  for (let i = 0; i < sources.length; i += 512)
+    for (const gate of db
+      .select()
+      .from(materialSourceGates)
+      .where(inArray(materialSourceGates.sourceId, sources.slice(i, i + 512)))
+      .all())
+      gates.set(gate.sourceId, gate);
+  return {
+    material: (ref: string) => material.get(ref),
+    gate: (sourceId: string | null) =>
+      sourceId === null ? undefined : gates.get(sourceId),
+  };
+}
+
+type MaterialRead = ReturnType<typeof readMaterials>;
+
 export function captureExternal(
   db: ReadDatabase,
   ref: string,
   trustedWrite = false,
   lastKnown = false,
+  batch?: MaterialRead,
 ): MaterialEvidence {
-  const row = getMaterial(db, externalRef(ref));
+  const key = externalRef(ref);
+  const row = batch ? batch.material(key) : getMaterial(db, key);
   if (!row?.accessible || row.deleted || row.currentVersion === null)
     throw new PropertyAccessError();
   const gate =
-    trustedWrite || lastKnown ? undefined : materialGate(db, row.sourceId);
-  const parent = visibility(db, row);
+    trustedWrite || lastKnown
+      ? undefined
+      : batch
+        ? batch.gate(row.sourceId)
+        : materialGate(db, row.sourceId);
+  const parent = batch
+    ? row.visibilityRef
+      ? batch.material(row.visibilityRef)
+      : undefined
+    : visibility(db, row);
   if (
     (row.visibilityRef && (!parent?.accessible || parent.deleted)) ||
     (!trustedWrite && !lastKnown && !gateOpen(gate))
@@ -331,16 +385,27 @@ export function isAccessible(
   entry: MaterialEvidence,
   epochs = true,
   trustedWrite = false,
+  batch?: MaterialRead,
 ): boolean {
-  const row = getMaterial(db, entry.materialRef);
+  const row = batch
+    ? batch.material(entry.materialRef)
+    : getMaterial(db, entry.materialRef);
   if (!row)
     return (
       entry.materialRef.startsWith('property:') &&
       entry.observedVersion === 0 &&
       entry.accessEpoch === 0
     );
-  const gate = trustedWrite ? undefined : materialGate(db, row.sourceId);
-  const parent = visibility(db, row);
+  const gate = trustedWrite
+    ? undefined
+    : batch
+      ? batch.gate(row.sourceId)
+      : materialGate(db, row.sourceId);
+  const parent = batch
+    ? row.visibilityRef
+      ? batch.material(row.visibilityRef)
+      : undefined
+    : visibility(db, row);
   return (
     (trustedWrite ||
       (gateOpen(gate) &&

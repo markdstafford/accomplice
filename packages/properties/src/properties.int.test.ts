@@ -282,6 +282,14 @@ test('effective values, computed explanations, and search share a read-only snap
       value: 'original',
       provenance: { origin: 'source' },
     });
+    expect(
+      h.p
+        .readValues(read, 'test', [item.itemId, 'not-found'], 'title', true)
+        .get(item.itemId),
+    ).toEqual({
+      computed: h.p.readComputedValue(read, item, 'title'),
+      effective: h.p.readValue(read, item, 'title'),
+    });
     expect(h.p.searchText(read, 'correction', { itemKind: 'test' })).toEqual([
       item,
     ]);
@@ -292,6 +300,11 @@ test('effective values, computed explanations, and search share a read-only snap
   h.db.read((read) => {
     expect(h.p.readValue(read, item, 'title')).toEqual(hidden);
     expect(h.p.readComputedValue(read, item, 'title')).toEqual(hidden);
+    expect(
+      h.p
+        .readValues(read, 'test', [item.itemId], 'title', true)
+        .get(item.itemId),
+    ).toEqual({ computed: hidden, effective: hidden });
     expect(h.p.searchText(read, 'correction', { itemKind: 'test' })).toEqual(
       [],
     );

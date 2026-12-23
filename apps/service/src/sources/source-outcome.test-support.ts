@@ -74,6 +74,9 @@ async function walkthrough(
   afterConversationRead?: () => Promise<void>,
   policyScript?: (turn: PolicyTurn) => unknown | Promise<unknown>,
   generatedScript?: (turn: GeneratedTurn) => unknown | Promise<unknown>,
+  afterCoveredOffer?: NonNullable<
+    Parameters<Awaited<ReturnType<typeof fixture>>['restart']>[0]
+  >['afterCoveredOffer'],
 ) {
   const f = await fixture(true);
   const now = f.now();
@@ -275,6 +278,7 @@ async function walkthrough(
       collect: false,
       conversations: true,
       ...(afterConversationRead ? { afterConversationRead } : {}),
+      ...(afterCoveredOffer ? { afterCoveredOffer } : {}),
       ...(lifecycleScript || askScript || generatedScript
         ? { generatedProvider: provider }
         : { groupingFetch: provider }),
@@ -504,6 +508,7 @@ async function walkthrough(
     }
   };
   return {
+    database,
     calls,
     send,
     post,

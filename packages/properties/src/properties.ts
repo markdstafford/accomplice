@@ -23,6 +23,7 @@ import {
 } from './definitions.js';
 import {
   captureExternal,
+  readMaterials,
   conversationModelDetails,
   outcomeModelDetails,
   asksModelDetails,
@@ -58,6 +59,7 @@ import {
   assertAcyclic,
   effectiveIdentity,
   load,
+  loadMany,
   loadViewSlot,
   canReadSlotMaterial,
   slotHeader,
@@ -803,6 +805,25 @@ export class Properties {
     return captureExternal(db, materialRef, false, true);
   }
 
+  /** Access and exact clocks for preselected proof references in one read. */
+  lastKnownMaterials(db: ReadDatabase, refs: Iterable<string>) {
+    const batch = readMaterials(db, refs);
+    return {
+      capture: (ref: string) => captureExternal(db, ref, false, true, batch),
+      current: (entry: MaterialEvidence) => {
+        const row = batch.material(entry.materialRef);
+        return (
+          !!row &&
+          row.accessible &&
+          !row.deleted &&
+          row.accessEpoch === entry.accessEpoch &&
+          row.currentVersion === entry.observedVersion &&
+          isAccessible(db, entry, true, true, batch)
+        );
+      },
+    };
+  }
+
   readValue(
     scope: PropertyReadScope,
     item: ItemRef,
@@ -817,6 +838,62 @@ export class Properties {
   ): PropertyValue {
     return this.#read(this.#readDatabase(scope), this.#addr(item, name), true);
   }
+  /** Batch persisted slots of one kind/name in a single read scope. */
+  readValues(
+    db: ReadDatabase,
+    itemKind: string,
+    ids: readonly string[],
+    name: string,
+    includeComputed = false,
+  ) {
+    const addresses = [...new Set(ids)].map((itemId) =>
+      this.#addr({ itemKind, itemId }, name),
+    );
+    if (this.#ownedReads.has(propertyJobType(itemKind, name)))
+      return new Map(
+        addresses.map(({ item }) => {
+          const value = this.readValue(db, item, name);
+          return [item.itemId, { effective: value, computed: value }];
+        }),
+      );
+    const slots = loadMany(db, addresses);
+    const refs = new Set<string>();
+    const visibility = (item: ItemRef) => this.#visibility(item);
+    for (const addr of addresses) {
+      refs.add(addr.key);
+      refs.add(visibility(addr.item));
+      const record = slots.edges.get(addr.key);
+      for (const edges of [record?.base, record?.correction])
+        for (const edge of edges ?? []) refs.add(edge.materialRef);
+    }
+    const material = readMaterials(db, refs);
+    const ignoreSourceGate = this.#lastKnownKinds.has(itemKind);
+    return new Map(
+      addresses.map((addr) => {
+        const effective = readSlotValue(
+          db,
+          addr,
+          visibility,
+          false,
+          ignoreSourceGate,
+          { slots, material },
+        );
+        return [
+          addr.item.itemId,
+          {
+            effective,
+            computed: includeComputed
+              ? readSlotValue(db, addr, visibility, true, ignoreSourceGate, {
+                  slots,
+                  material,
+                })
+              : effective,
+          },
+        ];
+      }),
+    );
+  }
+
   searchText(
     scope: PropertyReadScope,
     query: string,
@@ -1447,6 +1524,7 @@ function slotAccessible(
   visibility: (item: ItemRef) => string,
   ignoreSuppression = false,
   ignoreSourceGate = false,
+  batch?: ReturnType<typeof readMaterials>,
 ): boolean {
   if (
     (slot.suppressed && !ignoreSuppression) ||
@@ -1472,7 +1550,7 @@ function slotAccessible(
     slot.support.every(
       (edge) =>
         edge.role !== 'withdrawn-hint' &&
-        isAccessible(db, edge, !authored, ignoreSourceGate),
+        isAccessible(db, edge, !authored, ignoreSourceGate, batch),
     )
   );
 }
@@ -1483,14 +1561,31 @@ function readSlotValue(
   visibility: (item: ItemRef) => string,
   baseOnly: boolean,
   ignoreSourceGate: boolean,
+  batch?: {
+    slots: ReturnType<typeof loadMany>;
+    material: ReturnType<typeof readMaterials>;
+  },
 ): PropertyValue {
   try {
-    captureExternal(db, visibility(addr.item), ignoreSourceGate);
+    captureExternal(
+      db,
+      visibility(addr.item),
+      ignoreSourceGate,
+      false,
+      batch?.material,
+    );
   } catch (error) {
     if (error instanceof PropertyAccessError) return withdrawn();
     throw error;
   }
-  const name = canReadSlotMaterial(db, addr, baseOnly, ignoreSourceGate);
+  const loaded = batch?.slots.values.get(addr.key);
+  const name = batch
+    ? loaded
+      ? !baseOnly && loaded.correction
+        ? 'correction'
+        : 'base'
+      : 'missing'
+    : canReadSlotMaterial(db, addr, baseOnly, ignoreSourceGate);
   if (!name) return withdrawn();
   if (name === 'missing')
     return {
@@ -1499,13 +1594,43 @@ function readSlotValue(
       stale: false,
       provenance: null,
     };
-  const snapshot = load(db, addr, name);
+  if (
+    batch &&
+    !batch.slots.edges
+      .get(addr.key)
+      ?.[name].every(
+        (edge) =>
+          edge.role === 'withdrawn-hint' ||
+          isAccessible(
+            db,
+            edge,
+            name === 'base' && addr.def.origin !== 'user',
+            ignoreSourceGate,
+            batch.material,
+          ),
+      )
+  )
+    return withdrawn();
+  const snapshot = loaded ?? load(db, addr, name);
   const slot = snapshot[name]!;
+  const clock = batch
+    ? batch.material.material(addr.key)
+    : propertyClock(db, addr.key);
+  const version = clock ? clock.currentVersion : 0;
   if (slot.state.state === 'pending')
     return { ...slot.state, stale: false, provenance: null };
   if (
-    propertyClock(db, addr.key).currentVersion !== snapshot.version ||
-    !slotAccessible(db, addr, slot, name, visibility, false, ignoreSourceGate)
+    version !== snapshot.version ||
+    !slotAccessible(
+      db,
+      addr,
+      slot,
+      name,
+      visibility,
+      false,
+      ignoreSourceGate,
+      batch?.material,
+    )
   )
     return withdrawn();
   return {

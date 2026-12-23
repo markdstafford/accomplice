@@ -72,8 +72,12 @@ test('attention SDK replays its choice, surfaces only new asks, and withholds a 
         handled: [],
       };
     },
-    async () => {
+    undefined,
+    undefined,
+    undefined,
+    async (_input, reservation) => {
       if (!intercept) return;
+      reservation.cancel();
       intercept = false;
       captured.resolve();
       await publish.promise;
@@ -294,9 +298,16 @@ test('attention SDK replays its choice, surfaces only new asks, and withholds a 
         undefined,
     );
     await captured.promise;
-    await w.access(place, false, 2);
+    const heads = await w.database.conversationFixture({
+      kind: 'quiet-profile-access',
+      target: 'place',
+      id: place,
+      visible: false,
+    });
+    expect(heads).toEqual([heads![0], heads![0]]);
     publish.resolve();
     expect(await result).toMatchObject({ status: 404, code: 'not_found' });
+    await w.access(place, false, 2);
     await expect(w.client.openItem(open)).rejects.toMatchObject({
       status: 404,
       code: 'not_found',

@@ -1,3 +1,4 @@
+import { CoveredHttp } from './covered-http.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -105,6 +106,33 @@ function installation() {
       const ai = withAi && new AiHttp(worker, secrets, reader, profileModel);
       if (ai) worker.attachBroker(broker(worker, secrets, profileModel));
       let afterProfileRead: (() => Promise<void>) | undefined;
+      const covered = new CoveredHttp(
+        permit,
+        {
+          covered(...args) {
+            const result = worker.covered(...args);
+            const [input, reservation] = args;
+            return {
+              ...result,
+              offer: result.offer.then(async (offer) => {
+                if (
+                  offer &&
+                  input.family === 'profile' &&
+                  input.request.route === 'getProfile' &&
+                  afterProfileRead
+                ) {
+                  const race = afterProfileRead;
+                  afterProfileRead = undefined;
+                  reservation.cancel();
+                  await race();
+                }
+                return offer;
+              }),
+            };
+          },
+        },
+        { debug() {}, warn() {} },
+      );
       const app = buildApp({
         settings,
         accessSecret: bearer,
@@ -112,19 +140,9 @@ function installation() {
         secrets,
         sources,
         ...(ai && { ai }),
-        topics: new TopicsHttp(reader, permit, worker, bearer),
-        profile: new ProfileHttp(reader, permit, {
-          async profileRequest(input) {
-            const result = await worker.profileRequest(input);
-            if (input.route === 'getProfile' && afterProfileRead) {
-              const race = afterProfileRead;
-              afterProfileRead = undefined;
-              await race();
-            }
-            return result;
-          },
-        }),
-        attention: new AttentionHttp(reader, permit, worker),
+        topics: new TopicsHttp(covered, bearer),
+        profile: new ProfileHttp(covered),
+        attention: new AttentionHttp(covered),
         now: Date.now,
         version: 'fixture',
         lifecycle: { status: 'ready' },
@@ -694,6 +712,37 @@ test('authorized profile choices and rankings use committed history, retain remo
   expect((await client.getProfile()).vips).toMatchObject([
     { participantId: vipRow.participantId, origin: 'user', state: 'removed' },
   ]);
+
+  const managerAccount = (await client.listParticipants()).participants.find(
+    ({ id }) => id === manager,
+  )!.accounts[0]!;
+  await worker.conversationFixture({
+    kind: 'grouping-inputs',
+    accountAccess: [{ id: managerAccount.id, visible: true, sequence: 2 }],
+  });
+  const rawAccess = async (visible: boolean) => {
+    for (const target of [
+      { target: 'account', id: managerAccount.id },
+      { target: 'place', id: 'CSHIFT' },
+    ] as const) {
+      const heads = await worker.conversationFixture({
+        kind: 'quiet-profile-access',
+        ...target,
+        visible,
+      });
+      expect(heads).toEqual([heads?.[0], heads?.[0]]);
+    }
+  };
+  env.afterProfileRead(() => rawAccess(false));
+  const withoutRawGrants = await client.getProfile();
+  expect(withoutRawGrants.manager).toBeNull();
+  expect(withoutRawGrants.importantChannels).toEqual([]);
+  expect(
+    (await client.getProfileSuggestions()).people.map(
+      ({ participantId }) => participantId,
+    ),
+  ).not.toContain(manager);
+  await rawAccess(true);
 
   const ally = (await client.listParticipants()).participants.find(
     ({ id }) => id === vipRow.participantId,

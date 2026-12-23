@@ -59,12 +59,7 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
         handled: [],
       };
     },
-    async () => {
-      if (!stopBeforePublish) return;
-      stopBeforePublish = false;
-      captured.resolve();
-      await publish.promise;
-    },
+    undefined,
     async (turn) => {
       policyCalls++;
       await heldModel.promise;
@@ -78,6 +73,14 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
           })),
         ),
       };
+    },
+    undefined,
+    async (_input, reservation) => {
+      if (!stopBeforePublish) return;
+      reservation.cancel();
+      stopBeforePublish = false;
+      captured.resolve();
+      await publish.promise;
     },
   );
   try {

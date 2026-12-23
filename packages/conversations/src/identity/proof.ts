@@ -66,6 +66,8 @@ export function currentGroupingFact(
   return item?.current ? groupingFact(item) : undefined;
 }
 
+const accountPermit = 'participant-account-access:';
+
 /** Scope metadata to its own authority, not to whichever message happened to
  * introduce it in the prompt. Shared account/participant facts have no place. */
 export function metadataScope(
@@ -101,7 +103,7 @@ export function metadataScope(
       return { sourceId: source.id, placeId: place.identifier };
   } else if (
     ref.startsWith('source-account:') ||
-    ref.startsWith('participant-account-access:')
+    ref.startsWith(accountPermit)
   ) {
     const account = db
       .select()
@@ -110,7 +112,7 @@ export function metadataScope(
       .get();
     if (!account) return;
     if (
-      ref.startsWith('participant-account-access:') &&
+      ref.startsWith(accountPermit) &&
       db
         .select({ id: sourceAccountAccess.accountId })
         .from(sourceAccountAccess)
@@ -234,7 +236,7 @@ function captureProofFrom(
     const actual = capture(materialRef);
     if (
       actual.observedVersion === observedVersion &&
-      (!materialRef.startsWith('participant-account-access:') ||
+      (!materialRef.startsWith(accountPermit) ||
         actual.accessEpoch === input.accessEpoch)
     )
       return actual;
@@ -346,32 +348,54 @@ export function lastKnownProofs(
           scopes.set('source-place:' + row.id, { place: row, viewer });
       },
     );
+    // A permit also honors the viewer's own denial, as metadataScope does.
+    const denied = new Set<string>();
     read(
-      'source-account:',
+      accountPermit,
       (ids) =>
         db
-          .select({
-            id: sourceAccounts.id,
-            sourceId: sourceAccounts.sourceId,
-            allowed: sourceAccountAccess.visible,
-          })
-          .from(sourceAccounts)
-          .leftJoin(
-            sourceAccountAccess,
+          .select({ id: sourceAccountAccess.accountId })
+          .from(sourceAccountAccess)
+          .where(
             and(
-              eq(sourceAccountAccess.accountId, sourceAccounts.id),
-              eq(sourceAccountAccess.viewer, 'local'),
+              inArray(sourceAccountAccess.accountId, ids),
+              eq(sourceAccountAccess.viewer, viewer),
+              eq(sourceAccountAccess.visible, false),
             ),
           )
-          .where(inArray(sourceAccounts.id, ids))
           .all(),
-      (row) => {
-        if (
-          row.sourceId === bound ? row.allowed !== false : row.allowed === true
-        )
-          scopes.set('source-account:' + row.id, null);
-      },
+      (row) => denied.add(accountPermit + row.id),
     );
+    for (const prefix of ['source-account:', accountPermit])
+      read(
+        prefix,
+        (ids) =>
+          db
+            .select({
+              id: sourceAccounts.id,
+              sourceId: sourceAccounts.sourceId,
+              allowed: sourceAccountAccess.visible,
+            })
+            .from(sourceAccounts)
+            .leftJoin(
+              sourceAccountAccess,
+              and(
+                eq(sourceAccountAccess.accountId, sourceAccounts.id),
+                eq(sourceAccountAccess.viewer, 'local'),
+              ),
+            )
+            .where(inArray(sourceAccounts.id, ids))
+            .all(),
+        (row) => {
+          if (
+            !denied.has(prefix + row.id) &&
+            (row.sourceId === bound
+              ? row.allowed !== false
+              : row.allowed === true)
+          )
+            scopes.set(prefix + row.id, null);
+        },
+      );
     for (const key of keys)
       if (key.startsWith('participant-view:')) scopes.set(key, null);
   }
@@ -390,7 +414,9 @@ export function lastKnownProofs(
   }
   return (input: MaterialEvidence) => {
     const actual = admitted.get(input.materialRef);
-    return actual?.observedVersion === input.observedVersion
+    return actual?.observedVersion === input.observedVersion &&
+      (!input.materialRef.startsWith(accountPermit) ||
+        actual.accessEpoch === input.accessEpoch)
       ? actual
       : undefined;
   };

@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
+import { topicDecision } from '@accomplice/contract';
 import {
   conversationProjectedMembers,
   conversationProjectedRows,
@@ -531,3 +532,149 @@ test('sparse topic paging matches single-row decisions and skips an inaccessible
     f.db.close();
   }
 });
+
+/** One row that a topic holds by mapping or by model judgment. `permit` puts an
+ * account permit in the row's proof, or in the judgment's support. */
+function heldRow(
+  f: ReturnType<typeof fixture>,
+  by: 'mapping' | 'model',
+  permit?: 'proof' | 'support',
+) {
+  const held = post(f, 'CHELD', 'held content');
+  return f.db.transaction((tx) => {
+    const topic = f.topics.create(tx, { name: 'Held' }, edit(100));
+    if (by === 'mapping') putMapping(tx, topic, held.target);
+    const account = f.records.account(
+      tx,
+      {
+        sourceId,
+        identifier: 'UPEER',
+        kind: 'person',
+        name: 'Peer',
+        sourceVersion: { kind: 'snapshot', sequence: 1 },
+      },
+      100,
+    );
+    const ref = 'participant-account-access:' + account.id;
+    f.p.bindSourceMaterial(tx, ref, sourceId);
+    f.p.materialChanged(tx, ref, 1);
+    f.p.materialAccessGained(tx, [ref]);
+    const evidence = f.p.captureLastKnownMaterial(tx, ref);
+    tx.db
+      .insert(conversationProjectedRows)
+      .values({
+        address: 'held',
+        viewer,
+        born: 1,
+        explanations: permit === 'proof' ? [[evidence]] : [],
+      })
+      .run();
+    tx.db
+      .insert(conversationProjectedMembers)
+      .values({
+        address: 'held',
+        viewer,
+        messageId: held.message.id,
+        ordinal: 0,
+      })
+      .run();
+    if (by === 'model')
+      saveBasis(tx, {
+        viewer: 'local',
+        topicId: topic.topicId,
+        address: 'held',
+        originKey: 'model',
+        born: 1,
+        producerRevision: 1,
+        support: permit === 'support' ? [evidence] : [],
+        basis: {
+          kind: 'model',
+          positive: true,
+          stale: false,
+          originalTopicId: topic.topicId,
+          coveredMessageIds: [held.message.id],
+          citedMessageIds: [held.message.id],
+          reason: 'About it',
+          provenance: {
+            origin: 'model',
+            task: 'topic-assignment',
+            provider: 'fixture',
+            profileId: 'fast',
+            model: 'fast',
+            profileRevision: 1,
+            at: 101,
+            recipe: 'topic-assignment:v2',
+            inputFingerprint: 'fixture-fingerprint',
+          },
+        },
+      });
+    const read = () =>
+      f.db.readCommitted((db) => {
+        const live = binding(db)!;
+        const { membership } = f.topics;
+        return {
+          single: membership.decisions(db, 'local', 'held', live),
+          page: membership
+            .assigned(db, 'local', topic, live, '', 5)
+            .map(({ decision }) => decision),
+        };
+      });
+    return { accountId: account.id, ref, read };
+  });
+}
+
+test('a topic page returns model decisions the public contract accepts', () => {
+  const f = fixture();
+  try {
+    const { single, page } = heldRow(f, 'model').read();
+    expect(page).toHaveLength(1);
+    expect(page).toEqual(single);
+    expect(topicDecision.parse(page[0])).toEqual(page[0]);
+  } finally {
+    f.db.close();
+  }
+});
+
+test('a topic page admits a row proved by a current account permit only', () => {
+  const f = fixture();
+  try {
+    const { ref, read } = heldRow(f, 'mapping', 'proof');
+    const before = read();
+    expect(before.page).toHaveLength(1);
+    expect(before.page).toEqual(before.single);
+    f.db.transaction((tx) => f.p.materialAccessLost(tx, [ref]));
+    expect(read()).toEqual({ single: [], page: [] });
+    // Regained access has a new epoch, so the old proof stays invalid.
+    f.db.transaction((tx) => f.p.materialAccessGained(tx, [ref]));
+    expect(read()).toEqual({ single: [], page: [] });
+  } finally {
+    f.db.close();
+  }
+});
+
+// The page also checks raw grants for model support. The single read relies on
+// the material clock, which the projector moves with the denial.
+test.each(['local', viewer])(
+  'a topic page drops an account permit denied for %s before its clock moves',
+  (denied) => {
+    for (const [by, permit] of [
+      ['mapping', 'proof'],
+      ['model', 'support'],
+    ] as const) {
+      const f = fixture();
+      try {
+        const { accountId, read } = heldRow(f, by, permit);
+        expect(read().page).toHaveLength(1);
+        f.db.transaction((tx) =>
+          f.records.accountAccess(tx, accountId, denied, false, {
+            kind: 'snapshot',
+            sequence: 1,
+          }),
+        );
+        expect(read().page).toEqual([]);
+      } finally {
+        f.db.close();
+      }
+    }
+  },
+);

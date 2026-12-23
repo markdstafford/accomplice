@@ -1,4 +1,5 @@
 import { retryContentRead } from '../connection/async.js';
+import { aiReadiness } from './readiness.js';
 import { useQuery, type QueryClient } from '@tanstack/react-query';
 import {
   Button,
@@ -309,15 +310,7 @@ export function AiSettings({
     triggers.current[next]?.focus();
   }
   const data = healthy && !query.isError ? query.data : undefined;
-  const languageReady =
-    !!data &&
-    aiTasks
-      .filter((task) => task !== 'embedding')
-      .every((task) =>
-        data.routes.some(
-          (route) => route.task === task && route.status === 'ready',
-        ),
-      );
+  const languageReady = !!data && aiReadiness(data.routes) === 'ready';
   useEffect(() => {
     reportReady?.(languageReady);
   }, [languageReady, reportReady]);

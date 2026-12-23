@@ -18,6 +18,14 @@ const native = {
   updateShortcutHints: async () => {},
   listen: async () => () => {},
 };
+// A browser gives an empty reply a body stream, and the Mac transport gives
+// none. The client reads a stream as a broken reply and reports a failed save.
+async function request(...args) {
+  const reply = await globalThis.fetch(...args);
+  return reply.status === 204
+    ? new Response(null, { status: 204, headers: reply.headers })
+    : reply;
+}
 createRoot(document.getElementById('root')).render(
-  createElement(App, { fetch: globalThis.fetch.bind(globalThis), native }),
+  createElement(App, { fetch: request, native }),
 );

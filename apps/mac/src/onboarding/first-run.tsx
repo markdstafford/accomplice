@@ -509,7 +509,7 @@ export function FirstRun({
           </Button>
         </div>
       )}
-      <SettingsActions>
+      <SettingsActions pinned>
         {showPrimary && (
           <Button
             variant="primary"

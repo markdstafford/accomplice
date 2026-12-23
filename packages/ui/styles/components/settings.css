@@ -102,12 +102,34 @@
   gap: var(--spacing-ui-2);
   margin-block: var(--spacing-ui-4);
 }
+/* Tabbing to a field must not leave it behind the held row. */
+.ac-ui-settings-scroll:has(.ac-ui-settings-actions[data-pinned]) {
+  scroll-padding-block-end: calc(
+    var(--ui-control-size) + 2 * var(--spacing-ui-4)
+  );
+}
+/* Hold the page's way forward at the bottom edge while the step scrolls. */
+.ac-ui-settings-actions[data-pinned] {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 1;
+  margin-block-end: calc(-1 * var(--spacing-ui-4));
+  padding-block: var(--spacing-ui-3);
+  background: var(--color-bg);
+}
 .ac-ui-settings-input > div:has(> .ac-ui-tag) {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
+  align-items: start;
   gap: var(--spacing-ui-2);
   margin-block-end: var(--spacing-ui-2);
+}
+/* Keep what follows a wrapped name whole, and level with its first line. */
+.ac-ui-settings-input > div > .ac-ui-choice ~ * {
+  flex: none;
+  min-block-size: var(--leading-ui-body);
+  margin-block-start: calc(
+    (var(--ui-control-size) - var(--leading-ui-body)) / 2
+  );
 }
 .ac-ui-settings-content :is(fieldset, .ac-ui-checklist) {
   padding: 0;

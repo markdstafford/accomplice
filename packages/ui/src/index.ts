@@ -151,6 +151,8 @@ export {
   PreviewMessage,
   PreviewProperties,
   ViewChips,
+  ViewSwitcher,
+  fittingChips,
   ViewSettingsPanel,
   ViewSettingLink,
   ViewSettingRow,

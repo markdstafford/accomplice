@@ -8,6 +8,7 @@ import {
 } from '@accomplice/ui';
 import type { ConnectionState } from '../connection/controller.js';
 import type { ViewPresentation } from '../live/use-live-view.js';
+import type { AiReadiness } from '../ai/readiness.js';
 import {
   approvalMessage,
   pausedTitle,
@@ -31,7 +32,69 @@ const messages = {
   'setup-pending': 'Background service setup incomplete',
 };
 
-export function contentState(state: ConnectionState, view: ViewPresentation) {
+/** What the app knows about why a view has nothing in it. */
+export type EmptyContext = {
+  /** The view's directory key and name, if it is in the directory. */
+  key?: string | undefined;
+  name?: string | undefined;
+  /** Undefined while the first read is out, null if it could not be read. */
+  importing: boolean | null | undefined;
+  ai: AiReadiness | null | undefined;
+  /** The view had items earlier in this session. */
+  cleared: boolean;
+};
+
+const nothingYet = {
+  kind: 'empty',
+  title: 'No items yet',
+  detail: 'New items will appear here when they’re available.',
+} as const;
+
+/** To do comes from asks, which only AI finds, so it stays empty without it. */
+export function emptyState(context: EmptyContext) {
+  const todo = context.key === 'todo';
+  // Saying "nothing yet" and correcting it a moment later reads as a glitch.
+  if (context.importing === undefined || (todo && context.ai === undefined))
+    return { ...nothingYet, pending: true } as const;
+  const needsAi = todo && context.ai !== 'ready' && context.ai !== null;
+  const aiProblem =
+    context.ai === 'unavailable'
+      ? 'isn’t working right now'
+      : 'isn’t set up yet';
+  if (context.importing)
+    return {
+      kind: 'empty',
+      waiting: true,
+      title: 'Still importing from Slack',
+      detail: needsAi
+        ? `Conversations imported so far are in All. To do also needs AI, which ${aiProblem}.`
+        : todo
+          ? 'Items that need you will appear here. Conversations imported so far are in All.'
+          : 'Conversations will appear here as they arrive.',
+      ...(todo && { showAll: true }),
+    } as const;
+  if (needsAi)
+    return {
+      kind: 'empty',
+      waiting: true,
+      title: 'To do needs AI',
+      detail: `AI ${aiProblem}. ${context.ai === 'unavailable' ? 'Check it' : 'Set it up'} in Settings › AI. Until then, your conversations are in All.`,
+      showAll: true,
+    } as const;
+  if (context.cleared && context.name)
+    return {
+      kind: 'empty',
+      title: `${context.name} is clear`,
+      detail: 'New items will appear here when they arrive.',
+    } as const;
+  return nothingYet;
+}
+
+export function contentState(
+  state: ConnectionState,
+  view: ViewPresentation,
+  empty?: EmptyContext,
+) {
   if (state.phase === 'approval-required')
     return {
       kind: 'notice',
@@ -93,11 +156,7 @@ export function contentState(state: ConnectionState, view: ViewPresentation) {
           : 'No scratch view is available from the service.',
     } as const;
   if (view.status === 'live' && view.projection.items.length === 0)
-    return {
-      kind: 'empty',
-      title: 'No items yet',
-      detail: 'New items will appear here when they’re available.',
-    } as const;
+    return empty ? emptyState(empty) : nothingYet;
   return { kind: 'live', message: messages.ready } as const;
 }
 
@@ -109,6 +168,7 @@ export function ContentFallback({
   retry,
   openBackground,
   openLoginItems,
+  showAll,
 }: {
   state: ReturnType<typeof contentState>;
   stacked: boolean;
@@ -117,6 +177,7 @@ export function ContentFallback({
   retry: MouseEventHandler<HTMLButtonElement>;
   openBackground?: () => void;
   openLoginItems?: () => void;
+  showAll?: () => void;
 }) {
   // This fallback stays outside the session-keyed list. Only ending the
   // loading interval unmounts the timer.
@@ -128,7 +189,8 @@ export function ContentFallback({
         previewHidden={previewHidden}
       />
     );
-  if (state.kind === 'live') return null;
+  if (state.kind === 'live' || ('pending' in state && state.pending))
+    return null;
   const backgroundAction = openBackground && {
     label: 'Open Background Service Settings',
     onClick: openBackground,
@@ -140,7 +202,9 @@ export function ContentFallback({
         ? { label: 'Open Login Items', onClick: openLoginItems }
         : state.kind === 'notice'
           ? backgroundAction
-          : undefined;
+          : 'showAll' in state && showAll
+            ? { label: 'Show all conversations', onClick: showAll }
+            : undefined;
   const secondaryAction =
     (state.kind === 'error' && state.serviceDown) ||
     (state.kind === 'notice' && state.action === 'approval' && openLoginItems)
@@ -149,7 +213,13 @@ export function ContentFallback({
   return (
     <CenterPane>
       <StatePane
-        kind={state.kind === 'notice' ? 'empty' : state.kind}
+        kind={
+          'waiting' in state
+            ? 'waiting'
+            : state.kind === 'notice'
+              ? 'empty'
+              : state.kind
+        }
         title={state.title}
         detail={state.detail}
         {...(action && { action })}

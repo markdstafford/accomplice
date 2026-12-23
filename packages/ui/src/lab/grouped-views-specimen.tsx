@@ -1,3 +1,4 @@
+import { useState, type ReactNode } from 'react';
 import {
   Button,
   IconButton,
@@ -5,11 +6,13 @@ import {
   viewIcons,
   Keys,
   ListOption,
+  OverlayScope,
   NavItem,
   PreviewProperties,
   RowGroup,
   RowList,
   SectionLabel,
+  ToastStack,
   TriageActions,
   TriageCompletion,
   TriagePanel,
@@ -20,6 +23,31 @@ const entries = Array.from({ length: 15 }, (_, i) => ({
   title: 'Sample conversation ' + (i + 1),
   outcome: i < 3 ? ('done' as const) : i === 3 ? ('mute' as const) : undefined,
 }));
+
+/** Its own scope, so the notice uses this specimen's place and no other's. */
+function NoticeSpecimen({ children }: { children: ReactNode }) {
+  const [target, setTarget] = useState<HTMLDivElement | null>(null);
+  const [open, setOpen] = useState(false);
+  return (
+    <OverlayScope target={target}>
+      {children}
+      <Button onClick={() => setOpen(true)}>Show notice in place</Button>
+      {open && (
+        <ToastStack
+          notices={[
+            {
+              id: 'sample',
+              message: 'Muted: Sample conversation 7',
+              action: { label: 'Undo', run: () => setOpen(false) },
+              onDismiss: () => setOpen(false),
+            },
+          ]}
+        />
+      )}
+      <div ref={setTarget} />
+    </OverlayScope>
+  );
+}
 
 export function GroupedViewsSpecimen({ scheme }: { scheme: 'light' | 'dark' }) {
   return (
@@ -58,58 +86,64 @@ export function GroupedViewsSpecimen({ scheme }: { scheme: 'light' | 'dark' }) {
         <NavItem>All conversations</NavItem>
       </nav>
       <div className="ui-lab-triage-narrow">
-        <TriagePanel
-          place="#release"
-          label={`Triage item (${scheme})`}
-          messagesLabel={`Conversation messages (${scheme})`}
-          entries={entries}
-          cursor={7}
-          playback={{ style: 'calm' }}
-          actions={
-            <TriageActions>
-              <Button variant="primary" aria-pressed={true}>
-                <Icon icon={viewIcons.done} />
-                Done <Keys hint={{ kind: 'key', keys: ['E'] }} />
-              </Button>
-              <Button aria-pressed={false}>
-                <Icon icon={viewIcons.mute} />
-                Mute <Keys hint={{ kind: 'key', keys: ['M'] }} />
-              </Button>
-            </TriageActions>
-          }
-        >
-          <div className="ac-ui-triage-title">
-            <h4>Review the release notes</h4>
-            <IconButton
-              label="Open in source"
-              variant="ghost"
-              icon={viewIcons.openInSource}
-              hint={{ kind: 'key', keys: ['V'] }}
+        <NoticeSpecimen>
+          <TriagePanel
+            place="#release"
+            label={`Triage item (${scheme})`}
+            messagesLabel={`Conversation messages (${scheme})`}
+            entries={entries}
+            cursor={7}
+            playback={{ style: 'calm' }}
+            actions={
+              <TriageActions>
+                <Button variant="primary" aria-pressed={true}>
+                  <Icon icon={viewIcons.done} />
+                  Done <Keys hint={{ kind: 'key', keys: ['E'] }} />
+                </Button>
+                <Button aria-pressed={false}>
+                  <Icon icon={viewIcons.mute} />
+                  Mute <Keys hint={{ kind: 'key', keys: ['M'] }} />
+                </Button>
+              </TriageActions>
+            }
+          >
+            <div className="ac-ui-triage-title">
+              <h4>Review the release notes</h4>
+              <IconButton
+                label="Open in source"
+                variant="ghost"
+                icon={viewIcons.openInSource}
+                hint={{ kind: 'key', keys: ['V'] }}
+              />
+            </div>
+            <PreviewProperties
+              pins={[{ label: 'State', value: 'Ready for review' }]}
             />
-          </div>
-          <PreviewProperties
-            pins={[{ label: 'State', value: 'Ready for review' }]}
-          />
-        </TriagePanel>
+          </TriagePanel>
+        </NoticeSpecimen>
       </div>
-      <TriageCompletion
-        label={`Triage tally: clear (${scheme})`}
-        headingAs="h4"
-        name="To do"
-        done={4}
-        muted={1}
-        undecided={0}
-        back={() => {}}
-      />
-      <TriageCompletion
-        label={`Triage tally: undecided (${scheme})`}
-        headingAs="h4"
-        name="To do"
-        done={4}
-        muted={1}
-        undecided={2}
-        back={() => {}}
-      />
+      <NoticeSpecimen>
+        <TriageCompletion
+          label={`Triage tally: clear (${scheme})`}
+          headingAs="h4"
+          name="To do"
+          done={4}
+          muted={1}
+          undecided={0}
+          back={() => {}}
+        />
+      </NoticeSpecimen>
+      <NoticeSpecimen>
+        <TriageCompletion
+          label={`Triage tally: undecided (${scheme})`}
+          headingAs="h4"
+          name="To do"
+          done={4}
+          muted={1}
+          undecided={2}
+          back={() => {}}
+        />
+      </NoticeSpecimen>
     </section>
   );
 }

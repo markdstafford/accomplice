@@ -620,6 +620,14 @@ function Feedback({ showToast }: { showToast: () => void }) {
           detail="This collection is empty."
         />
       </Specimen>
+      <Specimen id="state-waiting" label="Empty state that is not good news">
+        <StatePane
+          kind="waiting"
+          title="Samples need a tray"
+          detail="No tray is set up yet. Until then, your samples are in All."
+          action={{ label: 'Show all samples', onClick: () => showToast() }}
+        />
+      </Specimen>
       <Specimen id="state-error" label="Error state">
         <StatePane
           kind="error"

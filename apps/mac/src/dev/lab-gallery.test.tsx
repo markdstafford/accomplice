@@ -65,7 +65,9 @@ test('gallery layers dismiss inner-first inside the Mac host', async () => {
   );
   expect(labels).toEqual([
     'Conversation views, light specimen',
+    'Title with a view menu, light specimen',
     'Conversation views, dark specimen',
+    'Title with a view menu, dark specimen',
   ]);
   const specimen = document.querySelector('[data-preview="light"] ' + live)!;
   const settings = [...specimen.querySelectorAll('button')].find(

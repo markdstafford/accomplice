@@ -774,6 +774,7 @@ export function useItemActions({
     kind: 'action',
     id: 'undo',
     label: shortcutAction('undo').label,
+    icon: icons.undo,
     disabled: busy || !eligible.length,
     ...(shortcuts
       ? via === 'preview'

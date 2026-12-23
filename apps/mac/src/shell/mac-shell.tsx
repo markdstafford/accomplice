@@ -8,10 +8,7 @@ import {
 import {
   ActionFailure,
   Button,
-  Chip,
-  KeyCap,
   Menu,
-  ViewChips,
   clampWidth,
   Icon,
   IconButton,
@@ -26,12 +23,14 @@ import {
   ShellIndicator,
   ShellStatus,
   ShellToolbar,
+  Toast,
   shellGeometry,
   shellIcons,
   Splitter,
   TriageViewTag,
   viewIcons,
   useShellWidth,
+  ViewSwitcher,
   type RowMotionPlayback,
 } from '@accomplice/ui';
 import type { ConnectionState } from '../connection/controller.js';
@@ -52,6 +51,8 @@ import {
   type ViewPatch,
   type ViewDirectory,
 } from '@accomplice/contract';
+import { useQuery } from '@tanstack/react-query';
+import { aiReadiness } from '../ai/readiness.js';
 import type { Commands } from '../keyboard/dispatch.js';
 import { controlHint } from '../keyboard/hints.js';
 import { shellActions } from './actions.js';
@@ -78,6 +79,7 @@ export function MacShell({
   previewShare,
   onPreviewShare,
   warning,
+  importing,
   settingsActive,
   heading,
   list,
@@ -110,6 +112,7 @@ export function MacShell({
   previewShare: number;
   onPreviewShare: (share: number) => void;
   warning: string | undefined;
+  importing: boolean | null | undefined;
   settingsActive: boolean;
   heading: RefObject<HTMLHeadingElement | null>;
   list: RefObject<HTMLDivElement | null>;
@@ -136,7 +139,6 @@ export function MacShell({
   );
   const width = useShellWidth();
   const stacked = width <= geometry.stackAt;
-  const state = contentState(connection, view);
   const directory =
     view.status === 'live' ? view.projection.directory?.views : heldDirectory;
   const livePreset =
@@ -162,6 +164,39 @@ export function MacShell({
       ? kept.preset
       : undefined);
   const viewToken = preset?.definition.id;
+  const empty = view.status === 'live' && view.projection.items.length === 0;
+  // Views that had items in this session, so an empty one can say it is clear.
+  const filled = useRef(new Set<string>());
+  const filledKey = `${sessionId}:${viewIdentity}`;
+  useLayoutEffect(() => {
+    if (view.status === 'live' && !empty) filled.current.add(filledKey);
+  });
+  const ai = useQuery({
+    queryKey: ['ai', sessionId, 'readiness'],
+    enabled:
+      empty &&
+      preset?.key === 'todo' &&
+      connection.healthy &&
+      !!connection.session &&
+      !settingsActive,
+    queryFn: async ({ signal }) =>
+      aiReadiness(
+        (await connection.session!.client.listAiRoutes({ signal })).items,
+      ),
+    refetchInterval: 30_000,
+    retry: false,
+  });
+  const state = contentState(
+    connection,
+    view,
+    directory && {
+      key: preset?.key,
+      name: preset?.definition.name,
+      importing,
+      ai: ai.isError ? null : ai.data,
+      cleared: filled.current.has(filledKey),
+    },
+  );
   const [triageEntry, setTriageEntry] = useState<TriageEntry>();
   const triage =
     triageEntry &&
@@ -262,6 +297,8 @@ export function MacShell({
     void save();
   }
   const itemCommands = useRef<Commands>({});
+  const [later, setLater] = useState<{ id: number; message: string }>();
+  const laterId = useRef(0);
   const serviceDown =
     state.kind === 'notice' || (state.kind === 'error' && state.serviceDown);
   const showWarning = !triage && !settingsActive && !serviceDown && !!warning;
@@ -326,6 +363,18 @@ export function MacShell({
     }
   });
 
+  function openView(id: string) {
+    const entry = directory?.find(({ definition }) => definition.id === id);
+    // To do and pinned views have their own entries in the left column.
+    setBrowse(!!entry && entry.key !== 'todo' && !entry.definition.pinned);
+    navigateView(id);
+  }
+  function showAll() {
+    const all = directory?.find((entry) => entry.key === 'all');
+    if (!all) return;
+    setBrowse(true);
+    navigateView(all.definition.id);
+  }
   const views = useViewsColumn({
     width,
     focusContent,
@@ -346,16 +395,9 @@ export function MacShell({
   });
   const inPlace = !triage && views.mode === 'in-place';
   const contentWidth = width - (inPlace ? views.columnWidth : 0);
-  const chipLimit =
-    contentWidth > 900 ? (directory?.length ?? 0) : contentWidth > 680 ? 1 : 0;
-  // Keep the current view visible when the remaining chips move into the menu.
-  const visibleChips = directory?.slice(0, chipLimit) ?? [];
-  if (
-    chipLimit &&
-    preset &&
-    !visibleChips.some((entry) => entry.key === preset.key)
-  )
-    visibleChips.splice(0, 1, preset);
+  // The open column already leads everywhere, so a single view needs only its
+  // name. Without the column, that name opens the list of views.
+  const switcher = !triage && !!preset && !!directory && (browse || !inPlace);
   const usable = contentWidth - geometry.paneGap - geometry.previewMargin;
   const previewMax = Math.max(geometry.paneMin, usable - geometry.paneMin);
   const previewWidth = clampWidth(
@@ -382,8 +424,28 @@ export function MacShell({
       shellAvailable &&
       movement.current !== null &&
       list.current === document.activeElement;
+    const comingLater = (label: string, available: () => boolean) => ({
+      available: () => shellAvailable && available(),
+      run: () =>
+        setLater({
+          id: ++laterId.current,
+          message: `${label} is coming later.`,
+        }),
+    });
+    const planned = {
+      askAboutThis: comingLater(
+        'Asking about a conversation',
+        () =>
+          !!triage ||
+          list.current === document.activeElement ||
+          !!preview?.contains(document.activeElement),
+      ),
+      chat: comingLater('Chat', () => true),
+      searchOrAsk: comingLater('Search', () => true),
+    };
     commands.current = triage
       ? {
+          ...planned,
           ...Object.fromEntries(
             (
               [
@@ -411,6 +473,7 @@ export function MacShell({
           },
         }
       : {
+          ...planned,
           triage: {
             available: () => shellAvailable && !!preset,
             run: toggleTriage,
@@ -520,7 +583,7 @@ export function MacShell({
                   onPressedChange={views.toggle}
                 />
                 <IconButton
-                  label="Chat"
+                  label="Chat is coming later"
                   icon={shellIcons.chat}
                   variant="ghost"
                   disabled
@@ -542,49 +605,17 @@ export function MacShell({
                       : 'Accomplice'}
               </h1>
               {triage && <TriageViewTag>{triage.name}</TriageViewTag>}
-              {!triage && browse && directory && (
-                <ViewChips>
-                  {visibleChips.map((entry) => (
-                    <Chip
-                      key={entry.key}
-                      active={preset?.key === entry.key}
-                      onActivate={() => navigateView(entry.definition.id)}
-                    >
-                      {entry.definition.name}
-                      {entry.counts.unread > 0 && (
-                        <KeyCap>{String(entry.counts.unread)}</KeyCap>
-                      )}
-                    </Chip>
-                  ))}
-                  {chipLimit < directory.length && (
-                    <Menu
-                      label="All views"
-                      selectionMark="current"
-                      trigger={
-                        <Button variant="ghost">
-                          {chipLimit
-                            ? `${directory.length - chipLimit} more…`
-                            : `${preset?.definition.name ?? 'Views'} ▾`}
-                        </Button>
-                      }
-                      options={directory.map((entry) => ({
-                        value: entry.definition.id,
-                        label: entry.definition.name,
-                      }))}
-                      value={viewToken ?? ''}
-                      onValueChange={(id) => {
-                        menuView.current = id;
-                      }}
-                      onCloseAutoFocus={(event) => {
-                        const id = menuView.current;
-                        menuView.current = null;
-                        if (!id) return;
-                        event.preventDefault();
-                        navigateView(id);
-                      }}
-                    />
-                  )}
-                </ViewChips>
+              {switcher && (
+                <ViewSwitcher
+                  chips={browse}
+                  views={directory.map(({ definition, counts }) => ({
+                    id: definition.id,
+                    name: definition.name,
+                    unread: counts.unread,
+                  }))}
+                  current={viewToken}
+                  onSelect={browse ? navigateView : openView}
+                />
               )}
               {!triage && !browse && preset && !stacked && (
                 <ShellCount
@@ -665,10 +696,15 @@ export function MacShell({
                     trigger={moreTrigger}
                     boundary={previewShown && preview ? listPane : null}
                     returnFocus={() => {
+                      if (activeModal()) return;
+                      // With a conversation selected, its shortcuts should
+                      // work at once, however the panel was opened.
                       if (
-                        !activeModal() &&
-                        !focusAvailable(settingsButton.current)
+                        list.current?.hasAttribute('aria-activedescendant') &&
+                        focusAvailable(list.current)
                       )
+                        return;
+                      if (!focusAvailable(settingsButton.current))
                         focusContent();
                     }}
                   />
@@ -743,7 +779,11 @@ export function MacShell({
           )}
           {!triage && (
             <ShellStatus loading={state.kind === 'loading'}>
-              {'message' in state ? state.message : state.title}
+              {'message' in state
+                ? state.message
+                : 'pending' in state
+                  ? null
+                  : state.title}
             </ShellStatus>
           )}
           {!triage && (view.status !== 'live' || state.kind !== 'empty') && (
@@ -816,6 +856,7 @@ export function MacShell({
                         previewWidth={previewWidth}
                         previewHidden={!previewShown}
                         retry={retry}
+                        showAll={showAll}
                       />
                     ) : undefined
                   }
@@ -872,6 +913,14 @@ export function MacShell({
             }
           />
         </ShellContent>
+        {later && shellAvailable && (
+          <Toast
+            key={later.id}
+            message={later.message}
+            duration={5000}
+            onDismiss={() => setLater(undefined)}
+          />
+        )}
         <div ref={setPortal} />
       </OverlayScope>
     </ShellFrame>

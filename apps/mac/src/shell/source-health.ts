@@ -39,6 +39,12 @@ export function sourceWarning(
     };
 }
 
+/** Disconnected or refused, an unfinished import is stopped, not running. */
+export const sourceImporting = (source: Source | undefined) =>
+  source?.status === 'connected' &&
+  !source.health.accessIssue &&
+  source.health.history.status === 'loading';
+
 const pollMs = 30_000;
 const timeoutMs = 5_000;
 
@@ -54,8 +60,21 @@ export function useSourceHealth(
     warning: SourceWarning;
   }>();
   const warning = report?.epoch === epoch ? report.warning : undefined;
+  // Unlike a warning, this is not about the view on screen. Keep it through
+  // view changes, so an empty view does not lose its reason while rechecking.
+  const [history, setHistory] = useState<{
+    session: Session;
+    importing: boolean | null;
+  }>();
+  const importing =
+    history && history.session === session ? history.importing : undefined;
   const record = useCallback(
-    (source: Source | undefined) => {
+    (source: Source | undefined, failed = false) => {
+      if (session)
+        setHistory({
+          session,
+          importing: failed ? null : sourceImporting(source),
+        });
       const warning = session && sourceWarning(source, Date.now());
       setReport(warning ? { epoch, warning } : undefined);
     },
@@ -95,7 +114,7 @@ export function useSourceHealth(
           );
           if (!lifetime.signal.aborted) record(result.sources[0]);
         } catch {
-          if (!lifetime.signal.aborted) record(undefined);
+          if (!lifetime.signal.aborted) record(undefined, true);
         } finally {
           reading = false;
         }
@@ -127,5 +146,5 @@ export function useSourceHealth(
     return () => clearTimeout(timer);
   }, [warning]);
 
-  return { warning, record };
+  return { warning, importing, record };
 }

@@ -190,6 +190,8 @@ test.each([1280, 900, 680, 360])(
             .fill('platform');
           await keyboardClick(button(page, 'Skip'));
           await checkLayout('Set up AI');
+          const skip = (await button(page, 'Skip').boundingBox())!;
+          expect(skip.y + skip.height).toBeLessThanOrEqual(800);
           expect(await page.getByRole('tab', { name: 'Usage' }).count()).toBe(
             0,
           );
@@ -2038,6 +2040,75 @@ test('All keeps its list, selection, preview and scroll until coverage is held',
   }
 });
 
+test.each([1280, 1024, 760, 390])(
+  'every view is reachable with the left column hidden at %s px',
+  async (width) => {
+    const page = await browser.newPage({
+      viewport: { width, height: 800 },
+      reducedMotion: 'reduce',
+    });
+    page.setDefaultTimeout(5000);
+    try {
+      await open(page, 'light', 'regular', 'inter');
+      const column = page.locator('.ac-ui-shell-views');
+      const box = async (target: Locator) => (await target.boundingBox())!;
+      if (width > 900) {
+        await page.mouse.move(100, 300);
+        await page.keyboard.press('[');
+        await column.waitFor({ state: 'detached' });
+        // The first approach to the edge counts, though the column closed
+        // under the pointer.
+        await page.mouse.move(400, 300);
+        await page.mouse.move(4, 300);
+        await column.waitFor();
+        await page.mouse.move(600, 300);
+        await column.waitFor({ state: 'detached' });
+      }
+      const title = button(page, 'To do, switch view');
+      await title.press('Enter');
+      const menu = page.getByRole('menu', { name: 'All views' });
+      await menu.getByRole('menuitemradio', { name: 'All' }).press('Enter');
+      await page
+        .getByRole('heading', { name: 'Conversations', exact: true })
+        .waitFor({ state: 'attached' });
+      const chips = page.getByRole('navigation', {
+        name: 'Conversation views',
+      });
+      await chips
+        .getByRole('button', { name: /^All/, pressed: true })
+        .waitFor();
+      if (width >= 760)
+        await chips.getByRole('button', { name: /^Catch up/ }).waitFor();
+      else await button(page, '2 more…').waitFor();
+      const last = await box(chips);
+      const actions = await box(page.locator('.ac-ui-shell-actions'));
+      expect(last.x + last.width).toBeLessThanOrEqual(actions.x);
+      const search = page.getByRole('searchbox');
+      if (await search.isVisible())
+        expect(last.x + last.width).toBeLessThanOrEqual((await box(search)).x);
+
+      // Notices never sit on the buttons they are about.
+      await button(page, 'Triage').click();
+      await button(page, 'Mute').click();
+      const notice = page.locator('.ac-ui-toast');
+      await notice.waitFor();
+      for (const name of ['Done', 'Mute'])
+        await button(page, name).click({ trial: true });
+      const [mute, placed] = [
+        await box(button(page, 'Mute')),
+        await box(notice),
+      ];
+      expect(
+        placed.x >= mute.x + mute.width || placed.y + placed.height <= mute.y,
+      ).toBe(true);
+      expect(placed.x + placed.width).toBeLessThanOrEqual(width);
+    } finally {
+      await page.close();
+    }
+  },
+  20_000,
+);
+
 test.each(['compact', 'regular'])(
   'Browse keeps the active view, search center and distinct focus at %s density',
   async (density) => {
@@ -2074,12 +2145,9 @@ test.each(['compact', 'regular'])(
       await page.getByRole('menuitem', { name: /View settings/ }).click();
       await page.getByRole('dialog', { name: 'View settings' }).waitFor();
       await page.keyboard.press('Escape');
+      // A conversation is selected, so its shortcuts work at once.
       await expect
-        .poll(() =>
-          button(page, 'More').evaluate(
-            (node) => node === document.activeElement,
-          ),
-        )
+        .poll(() => list.evaluate((node) => node === document.activeElement))
         .toBe(true);
       expect(await page.getByRole('tooltip').count()).toBe(0);
       await button(page, 'More').click();

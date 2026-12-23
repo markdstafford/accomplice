@@ -1,7 +1,7 @@
 import * as Primitive from '@radix-ui/react-toast';
 import { createPortal } from 'react-dom';
 import type { Ref } from 'react';
-import { useOverlayTarget } from './overlays.tsx';
+import { useNoticeArea, useOverlayTarget } from './overlays.tsx';
 import { Button } from './buttons.tsx';
 import { Keys, type KeyHint } from './keys.tsx';
 
@@ -21,11 +21,15 @@ export function ToastStack({
   notices: readonly (Notice & { id: string })[];
   viewportRef?: Ref<HTMLOListElement> | undefined;
 }) {
-  const target = useOverlayTarget();
+  const scope = useOverlayTarget();
+  const area = useNoticeArea();
+  const target = area ?? scope;
   if (!target || !notices.length) return null;
+  // A kept place holds one line, so it shows only the newest notice.
+  const shown = area ? notices.slice(0, 1) : notices;
   return createPortal(
     <Primitive.Provider announcerContainer={target}>
-      {notices.map(({ id, message, onDismiss, duration, toastRef, action }) => (
+      {shown.map(({ id, message, onDismiss, duration, toastRef, action }) => (
         <Primitive.Root
           key={id}
           open

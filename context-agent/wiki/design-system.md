@@ -109,7 +109,7 @@ Density is one global user setting with two steps (ADR-013). It is a block of to
 
 ```
 ┌ toolbar ───────────────────────────────────────────────────────────────┐
-│ ● ● ●  [views][chat] │ Title · 3 unread | 7 total   [ Search or ask ⌘K ]   [triage][view][app] │
+│ ● ● ●  [views][chat] │ Title · 3 unread | 7 total   [ Search is coming later ]   [triage][view][app] │
 ├ left column ─────────┬ content ─────────────────────────────────────────┤
 │ To do            7   │ list                     ║ preview              │
 │ PINNED               │                          ║                      │
@@ -128,7 +128,13 @@ Density is one global user setting with two steps (ADR-013). It is a block of to
 - **Chips.** Shown when browsing a collection. Each chip carries the view's unread count as a key cap,
   and no number when it is zero. Use 4px horizontal padding, 12px gaps and a stable label weight. Chips never wrap: the search field moves right to make room, and the
   last chip is "N more…", which opens a menu of every view (search, drag to reorder, pin, New view). The
-  menu shows no counts and no check mark; the current view is highlighted.
+  menu shows no counts and no check mark; the current view is highlighted. How many chips show depends on
+  their measured widths and the room left, never on a window size, and the current view keeps its chip longest.
+- **Title with a view menu.** To do and pinned views keep a plain title, never chips. When the left column is
+  not in place, that title is a menu button (name, then a down arrow) listing every view, so no view is a dead end.
+- **Not built yet.** Search and Chat look unavailable and say "coming later" in place, in a tooltip and to a
+  screen reader. Search is a real read-only field, so typing in it is typing and never a shortcut. Their shortcuts,
+  and Ask, show a short "… is coming later." notice. Remove each of these when the feature ships.
 - **No footer.**
 - **Left column.** Sunken. Views: To do with its count, a Pinned section, an entry to browse all
   conversations. Draggable right edge, 200 to 420px, double-click resets. When hidden, a 10px zone at the
@@ -148,7 +154,7 @@ overlay on macOS, the inset (16, 22) places button centers 20pt below the window
 Reserve 92px before the first toolbar control or Triage title. The 60pt group has
 16pt of clearance on either side. The inset is not top padding. After runtime upgrades, check a native window in both densities
 because browser fixtures omit these buttons. Only the empty WebView drag layer opts into Tauri dragging. The scratch view omits triage, view chips and view settings.
-Directory-backed views have all three. Chat and Search or ask remain disabled without active hints.
+Directory-backed views have all three. Chat and the search field stay unavailable, without key caps.
 The toolbar title and count come from the committed view, not the list length
 or the native window title. Settings reuses the toolbar with just its section title.
 
@@ -172,10 +178,13 @@ or the native window title. Settings reuses the toolbar with just its section ti
 - `ShellStatus` announces a wait separately from any skeletons. `Skeleton decorative`
   contributes no live region or controls. Use “Catching up…” for view holdback after
   authenticated health succeeds; reserve “Reconnecting…” for the transport itself. `CenterPane` centers the shared empty and
-  error states. `StatePane` lays out the primary action and optional ghost secondary
+  error states. `StatePane` uses the green check only for good news (`empty`); `waiting` is an empty view
+  that is missing something, with a neutral mark. It lays out the primary action and optional ghost secondary
   action, in that keyboard order, using the same spacing as its title and detail.
   The red service indicator and the amber source-warning popover share
   the toolbar message slot. The popover mounts outside the list and preview scrollers.
+- `SettingsActions pinned` holds a step's Continue or Skip at the bottom edge while the step scrolls.
+  First run uses it. Checkbox and radio marks, and a tag after the label, stay level with a long label's first line.
 
 ### Alignment reference
 
@@ -199,8 +208,8 @@ At 1280×800, compact:
 - `RowGroup` places a muted title and distinct count at the 16px text edge, with space
   between groups. That text labels the ARIA group without adding a heading to the
   listbox's accessible children. Rows keep their shared presentation and selection/focus styling.
-- The production shell shows To do in title mode and uses `ViewChips` when
-  browsing conversations. An unread count is a key cap only when nonzero.
+- The production shell shows To do in title mode and uses `ViewSwitcher` (chips, then a menu for the rest)
+  when browsing conversations; `chips={false}` makes it the title's view menu. An unread count is a key cap only when nonzero.
   The overflow menu has every view, marks the current one, and omits counts.
   Prioritize the active chip when space runs out. With no room for chips, the menu trigger
   names the active view. The disabled search placeholder yields to actions on small screens.
@@ -370,13 +379,17 @@ lab in every state listed.
   undoes the most recent action, and its key cap is shown only on the marker it applies to next. Several
   rows acted on together get one marker. Fill a vacated slot, or reserve a `FeedbackSlot` just
   after a retained row so its action menu stays usable. Slots aren't options and don't count as items.
+- **Notices beside controls.** A page whose controls sit at the bottom keeps a `NoticeSlot` beside them;
+  `TriageActions` and `TriageCompletion` have one. Notices in that overlay scope then show there, newest
+  only, on one line, and on a line above the controls when narrow. They never cover a control.
 - **Toast.** Only when there is nowhere to put a marker: the item is not in the current list, the thing
   is not a row, or the row is out of sight. `ToastStack` uses one bottom viewport for concurrent
   notices; each notice keeps its own identity, dismissal, and expiry.
 - **Choice controls.** Done and Mute use the shared pressed button treatment (accent tint and
   inset selection ring). The treatment applies to `Button` and `IconButton`, not `Chip`, which
   also exposes `aria-pressed` but keeps its tint-only selection. A checked action in a menu uses
-  a Radix checkbox item and the shared check indicator. Keep the label and key hint the same in
+  a Radix checkbox item and the shared check indicator. A menu reserves the check and icon columns for
+  every item when any item uses them, so labels share an edge. Keep the label and key hint the same in
   both states.
 - **Failure.** The row returns in place with "Could not …" and Retry.
 
@@ -536,6 +549,8 @@ implemented navigation rows. Stack them without gaps and retain the density’s 
 - Main: a name field; rows for Layout, Properties, Filter, Sort, Group, each showing its current value
   and a chevron; then Pin to sidebar (switch), Duplicate view, Delete view.
 - Each row opens a panel in the same menu with a back arrow.
+- Escape returns focus to the list when a conversation is selected, so J and Done work at once; otherwise to
+  More. Changing panel starts the new one at its top (`ViewSettingsPanel page`), with focus on its first control.
 - Properties: a search field; "Shown on rows" (drag handle, name, eye) above "Hidden"; Hide all and Show
   all; the title is always shown; a last row leads to the properties pinned in the preview.
 - Filter: "match All or Any of these", then rules of property, comparison, value, each removable.

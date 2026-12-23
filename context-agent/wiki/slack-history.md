@@ -11,6 +11,14 @@
   records, Properties material and provenance, changes, active successors, and coverage. The
   reconciliation job checks only pending obligations with assigned jobs. It accounts for a dead
   job with a gap, not a cursor advance. Directory and bot work do not hold the history barrier.
+- Pages wait on `historyAccess(sourceId)` (`live/state.ts`) while Slack access is closed, and the
+  sweep skips waiting pages, so a missed wake stops the import until a restart. Two things reopen
+  access and both must wake it: a released hold (`source-gate`, in `backfill.ts`), and a
+  confirmation after a lapse of more than 20 seconds, which records no hold and changes no gate
+  (`sessionReady` in `catch-up/recovery.ts`). Not covered: a wall clock that steps back by under a
+  second just after a confirmation closes access until it catches up, and nothing wakes a page that
+  parked meanwhile until the next lapse, hold release or restart. `apps/service/src/sources/history-access.test.ts`
+  covers the lapse, a response in flight at the lapse, a real loss, and a restart while waiting.
 - History windows are UTC 24-hour intervals anchored at the run's fixed high-water mark. A window
   closes only after all its place history pages and newly discovered threads are accounted for.
   An explicit tombstone returned by replies counts as a seen root; its content stays deleted.

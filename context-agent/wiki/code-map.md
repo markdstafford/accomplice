@@ -557,6 +557,7 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   boundary with the newest opening. `catch-up/reconciliation.ts` admits scheduled
   history after gap history and thread seeding finish, reserving replies for
   the gap until recovery completes. See [gap continuation](../decisions/slack-gap-continuation.md).
+  Its `sessionReady` also wakes import pages parked by a lapse (see [history](slack-history.md)).
 - `live/event.ts` derives the live account projection from `read.ts` without
   directory-only custom fields. Directory snapshots retain their own validation.
 - `live/event.ts` extracts the root address from matching unedited message copies.
@@ -627,7 +628,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - See [the decision](../decisions/slack-reconciliation.md) and the emitted
   `apps/service/src/sources/source-reconciliation.int.test.ts` fixture. Its admission
   test counts seed writes by the durable seek key and holds the first successor read to
-  inspect the original committed frontier. Wait for the 101-place first import separately
+  inspect the original committed frontier. It confirms 101 places (one more than a seed turn)
+  but imports three: a trigger records the others' pages as read, with proof. Without the proof,
+  every place is reread from the start. Wait for the first import separately
   from the first frozen read; the two have different workloads. The 120-place daily
   fixture steps the clock between reconciliation Jobs claims using committed SQLite
   state and reads Sources once the cycle settles. Polling Sources on every step queues

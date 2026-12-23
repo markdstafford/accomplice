@@ -1145,6 +1145,11 @@ job and foreground replay reconcile generated work from that suffix. The separat
 - `apps/service/src/attention-http.ts` admits projected and replayed values under the publication
   permit. The worker uses the installation receipt namespace with retained per-action identities;
   the SDK's unflagged attention method decodes the original strict shape.
+- The in-process writer fixture in `apps/service/src/conversation-asks.int.test.ts` checks
+  Done, Mute, Undo and the saved All pin after a run grows at both ends and then splits.
+  A stale neighborhood revision forces full placement without changing the messages or gaps;
+  the grouping wake's known part ID distinguishes indexed extensions. The old ask's source
+  time is ahead of the choice clock so the test exercises the first-placement boundary.
 
 ## Built-in live views
 

@@ -37,6 +37,7 @@ import {
 import {
   Conversations,
   componentOf,
+  conversationIntroductionPosition,
   currentConversationBinding,
   currentConversationPublication,
   currentConversationPlace,
@@ -165,6 +166,7 @@ function fixture(
   trackModels = false,
   withJudgments: boolean | 'scripted' = false,
   liveViews = false,
+  withGrouping = false,
 ) {
   if (!vi.isFakeTimers()) {
     vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
@@ -226,7 +228,7 @@ function fixture(
     config,
     author,
     Date.now,
-    undefined,
+    withGrouping ? { judge: noGroups } : undefined,
     {
       generate: trackModels
         ? async (_job, task, _prompt, schema) => {
@@ -684,6 +686,7 @@ function fixture(
     );
   return {
     db,
+    grouping: formation.grouping,
     viewWriter,
     calls,
     sharedCalls,
@@ -1550,14 +1553,17 @@ test('merge and split transfer identities by introduction; first discovery after
   expect(merged.value).toContainEqual(first);
   expect(release).toMatchObject({ since: epoch + 1_500, mergeOrigin: true });
 
+  const beforeSplit = w.calls.length;
   w.split(root, second);
   await timers();
   expect(w.address(root)).not.toBe(w.address(second));
   expect(w.read(w.address(root))).toMatchObject({ value: [first] });
   expect(w.read(w.address(second))).toMatchObject({ value: [release] });
-  expect(JSON.stringify(w.calls.at(-1)?.messages)).not.toContain(
-    'Pick the rollout size',
-  );
+  // Each prompt must stay on one side of the split; either side can run last.
+  const afterSplit = w.calls.slice(beforeSplit);
+  expect(afterSplit.length).toBeGreaterThan(0);
+  for (const { messages } of afterSplit)
+    expect([[root], [second]]).toContainEqual(messages.map(({ id }) => id));
 });
 
 test('formal manager DM leaves To do only after admitted clearance; no policy model is configured', async () => {
@@ -2545,6 +2551,187 @@ test('choice boundary accepts ordinary growth, ignores delayed detection and reo
   ]);
   expect(w.history(address).at(-1)?.parts[0]?.detail).toEqual(undo.items[0]);
 });
+
+test.each(['indexed', 'full'] as const)(
+  'choices and the pinned view survive both ends of a run on %s placement',
+  async (path) => {
+    const w = fixture(':memory:', undefined, false, true, true, true);
+    const wake = vi.spyOn(w.grouping!, 'sourceMessageChanged');
+    const place = 'LONG';
+    const minute = 60_000;
+    w.place(place);
+    const survivor = w.post(place, -24 * minute, 'Routine update');
+    for (let i = -23; i < 0; i++) w.post(place, i * minute, 'Routine update');
+    // Keep the source clock ahead of the choice clock so that it is the
+    // introduction position, not source time alone, that excludes this ask.
+    const intro = w.post(place, minute, 'Request: Old decision', 'UBOSS');
+    const address = w.address(intro);
+    const itemId = rowItemId(address);
+    const introduction = () =>
+      w.db.read((db) => conversationIntroductionPosition(db, intro));
+    const initialPosition = introduction();
+    expect(initialPosition).toEqual(expect.any(Number));
+    await timers();
+    const oldAsk = w.extended(address).topAsk!;
+    expect(oldAsk.text).toBe('Old decision');
+
+    const all = 'local-all';
+    expect(
+      w.db.transaction((tx) => w.viewWriter!.patch(tx, all, { pinned: true }))
+        .kind,
+    ).toBe('saved');
+    const providers = new LiveProviders([attentionLive]);
+    const settlePin = async (...items: string[]) => {
+      await timers();
+      w.db.read((db) => {
+        const entry = providers
+          .directory(db, () => {})
+          ?.views.find(({ definition }) => definition.id === all);
+        expect(entry).toMatchObject({
+          definition: { pinned: true },
+          counts: { total: items.length },
+        });
+        expect(
+          viewMembers(db, all)
+            .map(({ itemId }) => itemId)
+            .sort(),
+        ).toEqual(items.sort());
+      });
+    };
+    const mark = (route: 'markItemDone' | 'muteItem') => {
+      const scopeVersion = w.extended(address).scopeVersion;
+      const result = w.action({
+        route,
+        params: { id: itemId },
+        body: { scopeVersion },
+      });
+      expect(result?.status).toBe(200);
+      const choice = attentionActionResult.parse(result?.body);
+      expect(choice.items[0]!.lastOpenedAt!).toBeLessThan(epoch + minute);
+      return choice.actionId;
+    };
+    const undo = (actionId: string) =>
+      w.action({
+        route: 'undoAttentionChoice',
+        params: { actionId },
+        body: {},
+      });
+    const grow = (offset: number, text = 'Routine update') => {
+      if (path === 'full') {
+        // A stale neighborhood takes normal placement without changing gaps
+        // or the source facts. Full placement refreshes its revision.
+        w.db.transaction(({ db }) =>
+          db.run(sql`
+            UPDATE conversation_neighborhoods SET revision = revision + 1
+            WHERE source_id = ${sourceId} AND place_id = ${place}
+          `),
+        );
+      }
+      wake.mockClear();
+      const id = w.post(place, offset, text, 'UBOSS');
+      expect(w.address(id)).toBe(address);
+      expect(wake).toHaveBeenCalledTimes(1);
+      const knownPart = wake.mock.calls[0]![4];
+      if (path === 'indexed') expect(knownPart).toEqual(expect.any(String));
+      else expect(knownPart).toBeUndefined();
+    };
+    const suppressedAfterGrowth = async (
+      actionId: string,
+      ...ends: number[]
+    ) => {
+      for (const offset of ends) {
+        grow(offset);
+        await settlePin();
+        expect(w.extended(address)).toMatchObject({
+          activeChoice: { actionId },
+          suppressed: true,
+          breakthrough: null,
+          topAsk: { id: oldAsk.id },
+        });
+        expect(introduction()).toBe(initialPosition);
+      }
+    };
+
+    await settlePin(itemId);
+    const done = mark('markItemDone');
+    await suppressedAfterGrowth(done, -25 * minute, 2 * minute);
+    grow(3 * minute, 'Request: Reopen Done');
+    await settlePin(itemId);
+    expect(w.extended(address)).toMatchObject({
+      suppressed: false,
+      activeChoice: null,
+      attention: 'input',
+    });
+    expect(w.read(address)).toMatchObject({
+      state: 'set',
+      value: expect.arrayContaining([
+        expect.objectContaining({ text: 'Reopen Done' }),
+      ]),
+    });
+    const mute = mark('muteItem');
+    await suppressedAfterGrowth(mute, -26 * minute, 4 * minute);
+    grow(5 * minute, 'Request: Break through Mute');
+    await settlePin(itemId);
+    expect(w.extended(address)).toMatchObject({
+      activeChoice: { actionId: mute },
+      suppressed: false,
+      breakthrough: 'muted · asked you',
+      attention: 'input',
+      topAsk: { text: 'Break through Mute' },
+    });
+
+    w.split(survivor, intro);
+    const moved = w.address(intro);
+    expect(moved).not.toBe(address);
+    await settlePin(itemId);
+    expect(w.address(survivor)).toBe(address);
+    expect(introduction()).toBe(initialPosition);
+    expect(w.extended(moved)).toMatchObject({
+      activeChoice: { actionId: mute },
+      suppressed: true,
+      breakthrough: null,
+      topAsk: { id: oldAsk.id, text: 'Old decision' },
+    });
+    expect(w.extended(address)).toMatchObject({
+      activeChoice: { actionId: mute },
+      breakthrough: 'muted · asked you',
+      topAsk: { text: 'Break through Mute' },
+    });
+    const afterSplit = w.head();
+    expect(undo(done)).toMatchObject({
+      status: 409,
+      body: { error: { code: 'attention_undo_conflict' } },
+    });
+    expect(w.head()).toBe(afterSplit);
+
+    w.access(place, false, 2);
+    await settlePin();
+    expect(w.address(intro)).toBeUndefined();
+    expect(w.address(survivor)).toBeUndefined();
+    const withdrawn = w.head();
+    expect(undo(mute)).toMatchObject({
+      status: 404,
+      body: { error: { code: 'not_found' } },
+    });
+    expect(w.head()).toBe(withdrawn);
+    w.access(place, true, 3);
+    await settlePin(itemId);
+    const result = undo(mute);
+    expect(result?.status).toBe(200);
+    expect(
+      attentionActionResult.parse(result?.body).items.map((item) => ({
+        id: item.itemId,
+        choice: item.activeChoice,
+        suppressed: item.suppressed,
+      })),
+    ).toEqual(
+      [itemId, rowItemId(moved)]
+        .sort()
+        .map((id) => ({ id, choice: null, suppressed: false })),
+    );
+    await settlePin(itemId, rowItemId(moved));
+  },
+);
 
 test('coverage selects the newest complete choice, leaves partial rows unsuppressed and follows a split', async () => {
   const w = fixture(':memory:', undefined, false, true);

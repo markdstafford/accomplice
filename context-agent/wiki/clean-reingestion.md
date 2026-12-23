@@ -419,12 +419,14 @@ before starting a service. Neither service settlement order is measured. No actu
 Slack or provider was contacted.
 
 The same two pinned-main partition and address tests passed on the archived baseline
-and on the candidate. Candidate Conversations, Attention, Views, Browse preparation
-and conversation HTTP/reservation suites passed; the migration drift check found no
-additional SQL. `pnpm verify` could not run static-unit, browser, integration or
-native-mac: the sandbox refused pnpm's store operation lock. Packaging was not
-selected. The emitted #201 and other loopback integration cases remain unverified
-here; the unit HTTP checks do not replace them.
+and on the candidate. The new choice and saved-view pin regression passed with
+indexed and forced full placement, and its full-placement assertions passed on
+archived main `53672ef`. The two unchanged emitted #201 cases in
+`source-formation.int.test.ts` also passed in the focused round-two run.
+Candidate Conversations, Attention, Views, Browse preparation and conversation
+HTTP/reservation suites passed; the migration drift check found no additional SQL.
+`pnpm verify` could not run static-unit, browser, integration or native-mac: the
+sandbox refused pnpm's store operation lock. Packaging was not selected.
 
 ## Known limits
 

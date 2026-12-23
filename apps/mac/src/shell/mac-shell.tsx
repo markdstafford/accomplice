@@ -23,7 +23,6 @@ import {
   ShellIndicator,
   ShellStatus,
   ShellToolbar,
-  Toast,
   shellGeometry,
   shellIcons,
   Splitter,
@@ -31,6 +30,7 @@ import {
   viewIcons,
   useShellWidth,
   ViewSwitcher,
+  type Notice,
   type RowMotionPlayback,
 } from '@accomplice/ui';
 import type { ConnectionState } from '../connection/controller.js';
@@ -52,6 +52,7 @@ import {
   type ViewDirectory,
 } from '@accomplice/contract';
 import { useQuery } from '@tanstack/react-query';
+import type { ImportState } from './source-health.js';
 import { aiReadiness } from '../ai/readiness.js';
 import type { Commands } from '../keyboard/dispatch.js';
 import { controlHint } from '../keyboard/hints.js';
@@ -112,7 +113,7 @@ export function MacShell({
   previewShare: number;
   onPreviewShare: (share: number) => void;
   warning: string | undefined;
-  importing: boolean | null | undefined;
+  importing: ImportState | null | undefined;
   settingsActive: boolean;
   heading: RefObject<HTMLHeadingElement | null>;
   list: RefObject<HTMLDivElement | null>;
@@ -193,7 +194,7 @@ export function MacShell({
       key: preset?.key,
       name: preset?.definition.name,
       importing,
-      ai: ai.isError ? null : ai.data,
+      ai: ai.data ?? (ai.isError ? null : undefined),
       cleared: filled.current.has(filledKey),
     },
   );
@@ -206,7 +207,6 @@ export function MacShell({
       : undefined;
   const [triageDone, setTriageDone] = useState(false);
   const pendingViewFocus = useRef<string | null>(null);
-  const menuView = useRef<string | null>(null);
   const triageCommands = useRef<Commands>({});
   const [selectFirstVersion, resetSelection] = useState(0);
   const returningFromTriage = useRef(false);
@@ -302,8 +302,17 @@ export function MacShell({
   const serviceDown =
     state.kind === 'notice' || (state.kind === 'error' && state.serviceDown);
   const showWarning = !triage && !settingsActive && !serviceDown && !!warning;
+  const notice: Notice | undefined = later && {
+    id: `later-${later.id}`,
+    message: later.message,
+    duration: 5000,
+    onDismiss: () => setLater(undefined),
+  };
   const [warningOpen, setWarningOpen] = useState(false);
   const shellAvailable = !settingsActive && !(showWarning && warningOpen);
+  useLayoutEffect(() => {
+    if (!shellAvailable) setLater(undefined);
+  }, [shellAvailable]);
   const [portal, setPortal] = useState<HTMLDivElement | null>(null);
 
   const previewId = useId();
@@ -397,7 +406,7 @@ export function MacShell({
   const contentWidth = width - (inPlace ? views.columnWidth : 0);
   // The open column already leads everywhere, so a single view needs only its
   // name. Without the column, that name opens the list of views.
-  const switcher = !triage && !!preset && !!directory && (browse || !inPlace);
+  const switcher = !triage && !!directory && (browse || !inPlace);
   const usable = contentWidth - geometry.paneGap - geometry.previewMargin;
   const previewMax = Math.max(geometry.paneMin, usable - geometry.paneMin);
   const previewWidth = clampWidth(
@@ -613,7 +622,7 @@ export function MacShell({
                     name: definition.name,
                     unread: counts.unread,
                   }))}
-                  current={viewToken}
+                  current={viewToken ?? viewIdentity}
                   onSelect={browse ? navigateView : openView}
                 />
               )}
@@ -762,6 +771,7 @@ export function MacShell({
           {triage && connection.session && (
             <TriageMode
               entry={triage}
+              notice={notice}
               session={connection.session}
               view={view}
               access={access}
@@ -828,6 +838,7 @@ export function MacShell({
             shortcuts={shortcuts}
             selectFirstVersion={selectFirstVersion}
             suspended={settingsActive || !!triage}
+            notice={triage ? undefined : notice}
             retainPreview={settingsActive && !triage}
             motion={motion}
             motionPreferenceKey={motionPreferenceKey}
@@ -913,14 +924,6 @@ export function MacShell({
             }
           />
         </ShellContent>
-        {later && shellAvailable && (
-          <Toast
-            key={later.id}
-            message={later.message}
-            duration={5000}
-            onDismiss={() => setLater(undefined)}
-          />
-        )}
         <div ref={setPortal} />
       </OverlayScope>
     </ShellFrame>

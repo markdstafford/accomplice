@@ -427,7 +427,7 @@ test.each(
       await open(page, scheme, density, 'inter');
       await page.addScriptTag({ path: axe });
       if (width === 360 && scheme === 'light' && density === 'compact') {
-        const chat = button(page, 'Chat');
+        const chat = button(page, 'Chat is coming later');
         for (const size of [439, 440, 441, width]) {
           await resizeViewport(page, size, 800);
           await chat.waitFor({ state: size > 440 ? 'visible' : 'hidden' });
@@ -1016,7 +1016,7 @@ async function exerciseNarrowPreview(
     .getByRole('dialog', { name: 'Properties' })
     .waitFor({ state: 'hidden' });
   await expect
-    .poll(() => more.evaluate((node) => node === document.activeElement))
+    .poll(() => list.evaluate((node) => node === document.activeElement))
     .toBe(true);
   expect(await page.getByRole('tooltip').count()).toBe(0);
   await list.press('.');
@@ -1371,7 +1371,10 @@ test.each(
         timeZone: 'America/Los_Angeles',
       });
       const appOffset = await toolbarTitleOffset(
-        page.getByRole('heading', { name: 'To do', exact: true }),
+        // Without the left column, the title is the button that lists views.
+        width > 900
+          ? page.getByRole('heading', { name: 'To do', exact: true })
+          : button(page, 'To do, switch view'),
       );
       const invoker = button(page, 'More');
       await invoker.focus();
@@ -2149,6 +2152,11 @@ test.each(['compact', 'regular'])(
       await expect
         .poll(() => list.evaluate((node) => node === document.activeElement))
         .toBe(true);
+      await page.keyboard.press('j');
+      expect(
+        await list.getByRole('option').nth(1).getAttribute('aria-selected'),
+      ).toBe('true');
+      await page.keyboard.press('k');
       expect(await page.getByRole('tooltip').count()).toBe(0);
       await button(page, 'More').click();
       await page.getByRole('menuitem', { name: /View settings/ }).click();
@@ -2192,10 +2200,10 @@ test.each(['compact', 'regular'])(
       ).toBe('2026-12-02T19:00:00.000Z');
       for (const width of [880, 680, 360]) {
         await page.setViewportSize({ width, height: 700 });
-        const active =
-          width > 680
-            ? chips.getByRole('button', { name: /^All/, pressed: true })
-            : chips.getByRole('button', { name: 'All ▾', exact: true });
+        const active = chips.getByRole('button', {
+          name: /^All/,
+          pressed: true,
+        });
         await active.waitFor();
         const bounds = (await active.boundingBox())!;
         expect(bounds.width).toBeGreaterThan(0);

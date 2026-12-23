@@ -5,7 +5,7 @@ import { useNoticeArea, useOverlayTarget } from './overlays.tsx';
 import { Button } from './buttons.tsx';
 import { Keys, type KeyHint } from './keys.tsx';
 
-type Notice = {
+type NoticeContent = {
   message: string;
   onDismiss: () => void;
   duration?: number | undefined;
@@ -14,11 +14,13 @@ type Notice = {
     { label: string; run: () => void; hint?: KeyHint | undefined } | undefined;
 };
 
+export type Notice = NoticeContent & { id: string };
+
 export function ToastStack({
   notices,
   viewportRef,
 }: {
-  notices: readonly (Notice & { id: string })[];
+  notices: readonly Notice[];
   viewportRef?: Ref<HTMLOListElement> | undefined;
 }) {
   const scope = useOverlayTarget();
@@ -66,7 +68,7 @@ export function ToastStack({
 export function Toast({
   viewportRef,
   ...notice
-}: Notice & {
+}: NoticeContent & {
   viewportRef?: Ref<HTMLOListElement> | undefined;
 }) {
   return (

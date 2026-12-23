@@ -150,6 +150,13 @@ export function ViewSwitcher({
       if (element) observer.observe(element);
     return () => observer.disconnect();
   }, [chips, content, currentIndex]);
+  useLayoutEffect(() => {
+    // A focused chip that no longer fits hands focus to the menu that lists it.
+    const node = nav.current;
+    const menu = node?.querySelector<HTMLElement>(':scope > button');
+    if (menu && node?.querySelector('[data-overflow] :focus'))
+      restoreFocusWithoutTooltip(menu);
+  }, [shown]);
   const count = chips ? views.filter((_, index) => shown.has(index)).length : 0;
   const name = views[currentIndex]?.name ?? 'Views';
   return (

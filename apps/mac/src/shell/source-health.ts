@@ -39,11 +39,17 @@ export function sourceWarning(
     };
 }
 
-/** Disconnected or refused, an unfinished import is stopped, not running. */
-export const sourceImporting = (source: Source | undefined) =>
-  source?.status === 'connected' &&
-  !source.health.accessIssue &&
-  source.health.history.status === 'loading';
+/** `stopped` is an unfinished import that cannot go on without the user. */
+export type ImportState = 'running' | 'stopped' | 'idle';
+
+export function importState(source: Source | undefined): ImportState {
+  const history = source?.health.history.status;
+  if (!source || (history !== 'loading' && history !== 'not-started'))
+    return 'idle';
+  return source.status === 'connected' && !source.health.accessIssue
+    ? 'running'
+    : 'stopped';
+}
 
 const pollMs = 30_000;
 const timeoutMs = 5_000;
@@ -64,17 +70,21 @@ export function useSourceHealth(
   // view changes, so an empty view does not lose its reason while rechecking.
   const [history, setHistory] = useState<{
     session: Session;
-    importing: boolean | null;
+    importing: ImportState | null;
   }>();
   const importing =
     history && history.session === session ? history.importing : undefined;
   const record = useCallback(
     (source: Source | undefined, failed = false) => {
       if (session)
-        setHistory({
-          session,
-          importing: failed ? null : sourceImporting(source),
-        });
+        // One failed read does not make the last answer wrong.
+        setHistory((last) =>
+          failed
+            ? last?.session === session
+              ? last
+              : { session, importing: null }
+            : { session, importing: importState(source) },
+        );
       const warning = session && sourceWarning(source, Date.now());
       setReport(warning ? { epoch, warning } : undefined);
     },

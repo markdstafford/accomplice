@@ -3545,6 +3545,30 @@ test('an empty To do says what it is waiting for and leads to All', async () => 
   expect(options().length).toBeGreaterThan(0);
 });
 
+test('a view the user emptied says it is clear', async () => {
+  const { native, fetch } = createSettingsFixture();
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick();
+  await click('All conversations');
+  await tick(100);
+  await act(async () =>
+    [...host.querySelectorAll<HTMLButtonElement>('.ac-ui-chip')]
+      .find((chip) => chip.textContent?.startsWith('Catch up'))!
+      .click(),
+  );
+  await tick(100);
+  expect(options().length).toBeGreaterThan(0);
+  for (let left = 8; left && options().length; left--) {
+    act(() => list().focus());
+    await press('e');
+    await tick(100);
+  }
+  await tick(6000);
+  expect(host.textContent).toContain('Catch up is clear');
+  expect(host.textContent).not.toContain('No items yet');
+});
+
 test('unbuilt shortcuts say so and typing in search never reaches a conversation', async () => {
   const { native, fetch } = createSettingsFixture();
   const writes: string[] = [];

@@ -44,7 +44,7 @@ test('not-installed stays a service error with its existing guidance', () => {
 const todo = {
   key: 'todo',
   name: 'To do',
-  importing: false,
+  importing: 'idle',
   ai: 'ready',
   cleared: false,
 } as const;
@@ -53,11 +53,23 @@ test.each([
   ['nothing to do', {}, 'No items yet', false],
   [
     'importing, no AI',
-    { importing: true, ai: 'setup' },
+    { importing: 'running', ai: 'setup' },
     'Still importing from Slack',
     true,
   ],
-  ['importing', { importing: true }, 'Still importing from Slack', true],
+  ['importing', { importing: 'running' }, 'Still importing from Slack', true],
+  [
+    'import stopped',
+    { importing: 'stopped' },
+    'The Slack import isn’t finished',
+    true,
+  ],
+  [
+    'All emptied',
+    { key: 'all', name: 'All', cleared: true },
+    'No items yet',
+    false,
+  ],
   ['AI not set up', { ai: 'setup' }, 'To do needs AI', true],
   ['AI broken', { ai: 'unavailable' }, 'To do needs AI', true],
   ['AI unknown', { ai: null }, 'No items yet', false],
@@ -77,7 +89,7 @@ test.each([
   ],
   [
     'another view while importing',
-    { key: 'all', name: 'All', importing: true },
+    { key: 'all', name: 'All', importing: 'running' },
     'Still importing from Slack',
     false,
   ],

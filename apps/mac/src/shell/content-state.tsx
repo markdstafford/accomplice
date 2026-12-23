@@ -9,6 +9,7 @@ import {
 import type { ConnectionState } from '../connection/controller.js';
 import type { ViewPresentation } from '../live/use-live-view.js';
 import type { AiReadiness } from '../ai/readiness.js';
+import type { ImportState } from './source-health.js';
 import {
   approvalMessage,
   pausedTitle,
@@ -38,7 +39,7 @@ export type EmptyContext = {
   key?: string | undefined;
   name?: string | undefined;
   /** Undefined while the first read is out, null if it could not be read. */
-  importing: boolean | null | undefined;
+  importing: ImportState | null | undefined;
   ai: AiReadiness | null | undefined;
   /** The view had items earlier in this session. */
   cleared: boolean;
@@ -61,7 +62,17 @@ export function emptyState(context: EmptyContext) {
     context.ai === 'unavailable'
       ? 'isn’t working right now'
       : 'isn’t set up yet';
-  if (context.importing)
+  if (context.importing === 'stopped')
+    return {
+      kind: 'empty',
+      waiting: true,
+      title: 'The Slack import isn’t finished',
+      detail:
+        'It stopped because Accomplice can’t reach Slack. Check it in Settings › Sources.' +
+        (needsAi ? ` To do also needs AI, which ${aiProblem}.` : ''),
+      ...(todo && { showAll: true }),
+    } as const;
+  if (context.importing === 'running')
     return {
       kind: 'empty',
       waiting: true,
@@ -81,7 +92,8 @@ export function emptyState(context: EmptyContext) {
       detail: `AI ${aiProblem}. ${context.ai === 'unavailable' ? 'Check it' : 'Set it up'} in Settings › AI. Until then, your conversations are in All.`,
       showAll: true,
     } as const;
-  if (context.cleared && context.name)
+  // All empties only when conversations go away, which nobody cleared.
+  if (context.cleared && context.name && context.key !== 'all')
     return {
       kind: 'empty',
       title: `${context.name} is clear`,

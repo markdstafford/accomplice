@@ -124,7 +124,7 @@
   margin-block-end: var(--spacing-ui-2);
 }
 /* Keep what follows a wrapped name whole, and level with its first line. */
-.ac-ui-settings-input > div > .ac-ui-choice ~ * {
+.ac-ui-settings-input > div > .ac-ui-checkbox ~ * {
   flex: none;
   min-block-size: var(--leading-ui-body);
   margin-block-start: calc(

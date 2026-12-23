@@ -502,7 +502,7 @@
   align-items: center;
   /* A narrow page puts the notice on its own line above, so buttons stay put. */
   flex-wrap: wrap-reverse;
-  gap: var(--spacing-ui-2);
+  gap: var(--spacing-ui-3) var(--spacing-ui-2);
 }
 .ac-ui-triage-actions > .ac-ui-button {
   flex: none;
@@ -511,6 +511,9 @@
 .ac-ui-notice-slot {
   flex: 1 1 240px;
   display: flex;
+  /* A notice is taller than the row. Center it there without moving the row. */
+  align-items: center;
+  block-size: var(--ui-control-size);
   justify-content: end;
   gap: var(--spacing-ui-2);
   min-inline-size: 0;
@@ -522,7 +525,7 @@
   flex: none;
   justify-content: center;
   max-inline-size: 100%;
-  min-block-size: calc(var(--ui-control-size) + 2 * var(--spacing-ui-2));
+  block-size: calc(var(--ui-control-size) + 2 * var(--spacing-ui-2));
 }
 /* The toast primitive wraps its viewport, so match at any depth. */
 .ac-ui-notice-slot > div {
@@ -603,6 +606,12 @@
   min-width: 0;
   pointer-events: auto;
   white-space: nowrap;
+}
+/* Names can be long. The menu shows the rest. */
+.ac-ui-view-chips > .ac-ui-button span {
+  max-inline-size: min(240px, 35vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .ac-ui-view-chips > [data-view-chip] {
   display: flex;

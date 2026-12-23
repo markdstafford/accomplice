@@ -18,6 +18,7 @@ import {
   TriageCompletion,
   TriagePanel,
   type RowMotionPlayback,
+  type Notice,
 } from '@accomplice/ui';
 import { interactiveOverlay, type Commands } from '../keyboard/dispatch.js';
 import { controlHint, hintFor } from '../keyboard/hints.js';
@@ -58,6 +59,7 @@ export type TriageEntry = {
 };
 export function TriageMode({
   entry,
+  notice,
   view,
   session,
   access,
@@ -73,6 +75,7 @@ export function TriageMode({
   onCompletion,
 }: {
   entry: TriageEntry;
+  notice?: Notice | undefined;
   view: ViewPresentation;
   session: Session;
   access: ReadonlyMap<string, number>;
@@ -185,6 +188,7 @@ export function TriageMode({
     session,
     controller: attention,
     row,
+    notice,
     shown: ready,
     shortcuts,
     openSource,

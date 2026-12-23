@@ -162,10 +162,16 @@ not request another preview.
   destinations` passed in 10.8 s at `729b48f` and hit the 30 s test guard at
   `1987cda`. The earlier Markdown-only case also hit the guard at `2f46364`,
   but the feature changes fixture bundling and shared rendering and adds a
-  timeline phase. The timeout log identifies no blocked operation, so it
-  establishes neither an unrelated failure nor a scroll-dismissed tooltip.
-  Leave the case required and capture the last Playwright operation or phase
-  timings on the next failing host run.
+  timeline phase. The stalled step is
+  the Markdown phase's `tooltip.waitFor()` after `link.focus()`, before the
+  timeline phase starts. A `DEBUG=pw:api` run at `dc0a123` shows
+  `locator.focus succeeded` at 06:14:50.893, then `locator.waitFor started`
+  and nothing more until the 30 s guard. An earlier event trace shows why:
+  `focusin` at 1 ms, then a document `scroll` at 22 ms from the preceding
+  click, which closes the tooltip. Moving the pointer to the corner before
+  the focus gives that scroll time to arrive. At `dc0a123` the case failed
+  4 of 4 host runs without that line and passed 6 of 6 with it. Main at
+  `53672ef`, which has no timeline phase, timed out in 5 of 6. Keep the line.
 - The 58 focused UI token and component tests, stylesheet policy and generated
   theme checks passed. `pnpm verify` was blocked at the pnpm store operation
   lock for static-unit, browser, integration, and native-mac; packaging is

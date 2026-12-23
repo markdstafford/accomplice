@@ -195,6 +195,9 @@ test('preserves authored selection and checks timeline geometry and destinations
         await page.evaluate(() =>
           (document.activeElement as HTMLElement).blur(),
         );
+        // The click's own scroll can arrive after the focus and close its tooltip.
+        // Moving the pointer first gives that scroll time to arrive.
+        await page.mouse.move(0, 0);
         await link.focus();
         const tooltip = page.getByRole('tooltip');
         await tooltip.waitFor();

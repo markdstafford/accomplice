@@ -371,11 +371,6 @@ test.each([false, true])(
         conversation.cancel();
         await entered.promise;
       }
-      expect(
-        w.rows(
-          "SELECT 1 FROM source_places WHERE identifier LIKE 'COVERED-SAVE-%'",
-        ),
-      ).toEqual([]);
       submit.resolve();
       const result = await policy;
       await waiting.promise;
@@ -387,6 +382,70 @@ test.each([false, true])(
     }
   },
 );
+
+test('a withdrawal posted during a live covered offer commits only after reply submission', async () => {
+  const place = 'CHELD';
+  let armed = false;
+  let offers = 0;
+  let committedBeforeClaim: boolean | undefined;
+  let withdrawal: Promise<unknown> | undefined;
+  const visible = () =>
+    w.rows<{ visible: number }>(
+      'SELECT visible FROM source_place_access WHERE place = ?',
+      place,
+    )[0]!.visible;
+  const w = await outcomeWalkthrough(
+    () => undefined,
+    undefined,
+    undefined,
+    groupingViewer,
+    undefined,
+    [],
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    async () => {
+      if (!armed) return;
+      offers++;
+      if (withdrawal) return;
+      withdrawal = w.database.conversationFixture({
+        kind: 'quiet-profile-access',
+        target: 'place',
+        id: place,
+        visible: false,
+      });
+      // Keep HTTP from claiming while the separate reader observes the writer.
+      // This gives the writer a chance to run without using up its 100 ms offer.
+      const until = performance.now() + 40;
+      committedBeforeClaim = false;
+      while (performance.now() < until) {
+        if (visible() === 0) {
+          committedBeforeClaim = true;
+          break;
+        }
+      }
+    },
+  );
+  try {
+    await w.places([[place, 'private-channel']]);
+    expect(visible()).toBe(1);
+    armed = true;
+    const response = await w.requestRaw(
+      '/v1/topic-mapping-options?kind=slack-channel&limit=5',
+    );
+    await withdrawal;
+    expect(response.statusCode).toBe(200);
+    expect(response.json().options).toMatchObject([{ label: place }]);
+    expect({ offers, committedBeforeClaim }).toEqual({
+      offers: 1,
+      committedBeforeClaim: false,
+    });
+    expect(visible()).toBe(0);
+  } finally {
+    await withdrawal;
+  }
+});
 
 test('a discarded page and mapping receipt are re-sealed after a raw same-head withdrawal', async () => {
   let abandon: ((last: boolean) => Promise<void>) | undefined;

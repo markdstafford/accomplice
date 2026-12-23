@@ -372,6 +372,149 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
   }
 }, 30_000);
 
+test('attention detail and To do drop a judgment when its off-row manager evidence is withdrawn', async () => {
+  const dm = 'DMANAGER';
+  const directory = 'CMANAGERPROOF';
+  const ask = 'Choose the launch date';
+  let withdrawAtOffer: ((prepared: string) => Promise<void>) | undefined;
+  const w = await outcomeWalkthrough(
+    () => undefined,
+    undefined,
+    undefined,
+    groupingViewer,
+    undefined,
+    [],
+    (turn) => {
+      const intro = turn.messages.find(({ text }) => text === ask);
+      return {
+        outstanding: intro?.author
+          ? [
+              {
+                kind: 'decision',
+                askerId: intro.author,
+                introducingMessageId: intro.id,
+                supportingMessageIds: [intro.id],
+                text: ask,
+                existingAskId:
+                  turn.prior.find(
+                    ({ introducingMessageId }) =>
+                      introducingMessageId === intro.id,
+                  )?.id ?? null,
+              },
+            ]
+          : [],
+        handled: [],
+      };
+    },
+    undefined,
+    undefined,
+    undefined,
+    async (_input, reservation, last, offer) => {
+      const withdraw = withdrawAtOffer;
+      if (!withdraw) return;
+      withdrawAtOffer = undefined;
+      expect(last).toBe(false);
+      expect(offer.status).toBe(200);
+      reservation.cancel();
+      await withdraw(Buffer.from(offer.body!).toString('utf8'));
+    },
+  );
+  await w.places([
+    [dm, 'dm'],
+    [directory, 'private-channel'],
+  ]);
+  const manager = 'UMANAGER';
+  const identity = (identifier: string) => ({
+    sourceId: groupingSource,
+    identifier,
+  });
+  await w.send({
+    accounts: [w.account(groupingViewer), w.account(manager)],
+    evidence: [
+      {
+        sourceId: groupingSource,
+        subject: identity(groupingViewer),
+        subjectKind: 'account',
+        factKey: 'participant-manager-field',
+        visibility: { viewer: groupingViewer },
+        sourceVersion: { kind: 'snapshot', sequence: 1 },
+        assertion: {
+          state: 'asserted',
+          value: { kind: 'slack-manager-field', field: 'MANAGER', at: 1 },
+        },
+      },
+      {
+        sourceId: groupingSource,
+        subject: identity(groupingViewer),
+        subjectKind: 'account',
+        factKey: 'participant-manager',
+        visibility: { viewer: groupingViewer, place: identity(directory) },
+        sourceVersion: { kind: 'snapshot', sequence: 1 },
+        assertion: {
+          state: 'asserted',
+          value: { kind: 'slack-manager', field: 'MANAGER', manager, at: 1 },
+        },
+      },
+    ],
+  });
+  const [message] = await w.send({
+    messages: [w.post(dm, 1_000, ask, { author: manager })],
+  });
+  const itemId = 'r-' + (await w.address(message!));
+  const detailUrl =
+    '/v1/items/' + itemId + '/attention?includeChoiceState=true';
+  const todoUrl = '/v1/attention/todo';
+  await w.advanceWork(5_100);
+  await w.wait('manager evidence produces an input judgment', async () => {
+    const detail = await w.client.getItemAttention({ params: { id: itemId } });
+    return detail.state !== 'pending' && detail.headline === 'Manager asks you'
+      ? detail
+      : undefined;
+  });
+  const setDirectoryAccess = async (visible: boolean) => {
+    const heads = await w.database.conversationFixture({
+      kind: 'quiet-profile-access',
+      target: 'place',
+      id: directory,
+      visible,
+    });
+    expect(heads).toEqual([heads?.[0], heads?.[0]]);
+    expect(
+      w.rows(
+        'SELECT place, visible FROM source_place_access WHERE place IN (?, ?) ORDER BY place',
+        directory,
+        dm,
+      ),
+    ).toEqual([
+      { place: directory, visible: Number(visible) },
+      { place: dm, visible: 1 },
+    ]);
+  };
+  const responses = [];
+  for (const url of [detailUrl, todoUrl]) {
+    withdrawAtOffer = async (prepared) => {
+      expect(prepared).toContain(itemId);
+      expect(prepared).toContain(ask);
+      // The DM and every member stay readable; only the directory fact's
+      // raw grant changes, leaving the projected material clocks untouched.
+      await setDirectoryAccess(false);
+    };
+    const response = await w.requestRaw(url);
+    expect(withdrawAtOffer).toBeUndefined();
+    responses.push({ status: response.statusCode, body: response.body });
+    await setDirectoryAccess(true);
+  }
+  expect(responses).toEqual([
+    {
+      status: 404,
+      body: JSON.stringify({
+        error: { code: 'not_found', message: 'Not found' },
+      }),
+    },
+    { status: 200, body: JSON.stringify({ items: [] }) },
+  ]);
+});
+
 test('setup loss removes just model effects; restoration admits no old decisions', async () => {
   const replacement = Promise.withResolvers<void>();
   let holdReplacement = false;

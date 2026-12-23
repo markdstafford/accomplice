@@ -740,6 +740,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `CoveredHttp` with the emitted app so failures share the app's error classes. Attention
   detail and To do, topic detail and mappings, and the profile picker check the bytes of
   the fresh response after withdrawal rather than inspecting only the worker's reads.
+  `source-attention.int.test.ts` withdraws the place behind a manager fact without touching
+  the conversation's own place, exercising the raw support check in both attention seals.
+  `source-topic-attention.int.test.ts` checks committed state on a separate reader while HTTP
+  is still inside a live offer, before letting the reply claim it.
 - See [verification and timings](covered-reply-admission.md) and
   [the decision](../decisions/covered-reply-admission.md).
 

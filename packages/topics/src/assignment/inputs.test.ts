@@ -456,9 +456,9 @@ test('sparse topic paging matches single-row decisions and skips an inaccessible
           after,
           2,
         );
-        expect(actual.map(({ label: _label, ...entry }) => entry)).toEqual(
-          expected.slice(0, 2),
-        );
+        expect(
+          actual.map(({ address, decision }) => ({ address, decision })),
+        ).toEqual(expected.slice(0, 2));
         return actual.map(({ address, label }) => [address, label]);
       });
     expect(compare('')).toEqual([

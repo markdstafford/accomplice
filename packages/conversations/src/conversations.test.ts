@@ -2129,6 +2129,39 @@ test('removing the citation that exceeded fan-out discovers a previously unadmit
   }
 });
 
+test('older history pages leave no dependency rows for the parts they replace', async () => {
+  let position = 0;
+  const f = groupingFixture(
+    scripted((_prompt, ids) => same(ids)),
+    { changed: () => ++position, compare: () => ({ status: 'pending' }) },
+  );
+  f.channel('LONG');
+  f.jobs.start();
+  try {
+    for (const time of [103, 102, 101, 100]) {
+      f.write(message('LONG', time + '.000000'));
+      f.db.transaction((tx) => {
+        const { id } = tx.db.select().from(conversationUnits).get()!;
+        f.conversations.grouping!.unitsChanged(tx, [id]);
+      });
+      await groupingIdle(f);
+    }
+    const { live, owners, copies } = f.db.read((db) => {
+      const support = db.select().from(groupingSupport).all();
+      return {
+        live: db.select().from(groupingParts).all(),
+        owners: new Set(support.map(({ key }) => key)),
+        copies: support.filter(({ ref }) => ref.startsWith('source-message:')),
+      };
+    });
+    expect(live).toHaveLength(1);
+    expect(owners.size).toBe(1);
+    expect(copies).toHaveLength(4);
+  } finally {
+    await f.jobs.stop();
+  }
+});
+
 test('vector publication resumes the 72-hour, 0.65 similarity obligation without another message', async () => {
   let ready = false,
     position = 0,

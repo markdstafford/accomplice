@@ -1101,6 +1101,11 @@ export class OutcomeGrouping {
     if (!side) {
       if (!p) {
         this.#retire(tx, key, viewer);
+        // Each older history page replaces the part. Keep none of its message
+        // rows, or a long conversation stores one full copy per page. A part
+        // that comes back is captured again.
+        for (const role of ['input', 'proof'] as const)
+          this.#depend(tx, key, [], [], role);
         tx.db
           .update(groupingWork)
           .set({ state: 'none', revision: null, cursor: null })

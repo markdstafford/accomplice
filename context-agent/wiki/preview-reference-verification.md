@@ -160,11 +160,12 @@ not request another preview.
   mention; the lab specimen and axe assertions are unchanged.
 - The Mac case `preserves authored selection and checks timeline geometry and
   destinations` passed in 10.8 s at `729b48f` and hit the 30 s test guard at
-  `1987cda`. Main lacks the added timeline exercise. The full log identifies no
-  blocked operation, the passing run is on a different commit, and the case
-  exercises code added by this change. Its timeout is unresolved, not
-  established as unrelated. Leave the case required and capture the last
-  Playwright operation or phase timings on the next failing host run.
+  `1987cda`. The earlier Markdown-only case also hit the guard at `2f46364`,
+  but the feature changes fixture bundling and shared rendering and adds a
+  timeline phase. The timeout log identifies no blocked operation, so it
+  establishes neither an unrelated failure nor a scroll-dismissed tooltip.
+  Leave the case required and capture the last Playwright operation or phase
+  timings on the next failing host run.
 - The 58 focused UI token and component tests, stylesheet policy and generated
   theme checks passed. `pnpm verify` was blocked at the pnpm store operation
   lock for static-unit, browser, integration, and native-mac; packaging is

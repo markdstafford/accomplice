@@ -388,18 +388,28 @@ supports bounded structural intake, not proportional service CPU through settlem
 Grouping jobs still materialize parts; normal live intake can synchronously project and
 reconcile the changed row.
 
-**Wired service, jobs on:** The host's 1,500-message synthetic Slack import on
-main used 687 MB and 171 processor seconds after restarting partway. The Parts
-A+B build used 219 MB and 163 seconds. It wrote 1,500 conversation history
-member rows, but 374 reply actions still wrote 283,587 action-member rows. A
-6,000-message Parts A+B run was stopped at 587 replies, 557 MB and 850 processor
-seconds. Part C removes the repeated reply payloads; the operator will measure
-the finished build with jobs on.
+**Wired service, jobs on:** measured on the finished build with `rehearse.mjs --one-conversation`,
+newest first, until replies stopped growing. CPU is the whole process.
 
-Live delivery cost about 175 processor seconds for 300 back-to-back messages
-on both main and the Parts A+B build. Grouping, attention and lifecycle jobs
-reread the conversation after each message. The owner scoped that cost out of
-#204; this change does not address those live rereads.
+| Build | Messages | Member-history rows | Reply records | Database (decimal MB) | CPU (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Main `53672ef` | 1,500 | 1,110,823 | 374 | 687 | about 286 (one restart) |
+| #204 | 1,500 | 1,500 | 374 | 23.6 | 181 |
+| #204 | 3,000 | 3,000 | 749 | 45.8 | 409 |
+| #204 | 6,000 | 6,000 | 1,499 | 107.1 | 3,221 |
+
+Size grows in proportion. **Service CPU does not:** each `attention.judge.background`,
+`conversations.refresh` and grouping pass rereads the whole conversation, and long imports run
+about one pass for every few messages. In a 3,000-message profile, judging was 58% of CPU.
+Main runs the same jobs. The owner scoped that cost out of #204. Live delivery has the same
+cause: about 175 processor seconds for 300 back-to-back messages on both main and #204.
+Grouping work also saves its input list (57,088 `conversation_grouping_support` rows, about
+31 MB of the 107 MB), so that table will dominate well past 6,000 messages.
+
+**Same result after interruption or upgrade:** with fixed made-up messages, these runs ended
+with identical conversations, units and unit boundaries, and passed SQLite's integrity check:
+main; #204; #204 killed (`kill -9`) at 402 and 906 of 1,500 messages; and a main database killed
+at 706 and finished by #204. A one-conversation import killed at 510 and 1,105 also matched.
 
 **Repeat on the trial host before reimport:**
 
@@ -427,8 +437,8 @@ reread the conversation after each message. The owner scoped that cost out of
    delete its dedicated profiles.
 
 The made-up Slack check was attempted here but failed to bind loopback (`listen EPERM`)
-before starting a service. Neither service settlement order is measured. No actual
-Slack or provider was contacted.
+before starting a service, so the service figures above come from the host. Oldest-first
+service settlement is not measured. No actual Slack or provider was contacted.
 
 The same two pinned-main partition and address tests passed on the archived baseline
 and on the candidate. The new choice and saved-view pin regression passed with

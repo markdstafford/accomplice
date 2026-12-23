@@ -3,12 +3,14 @@ import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import {
   Badge,
+  AnchoredInspector,
   Banner,
   Button,
   Card,
   Checkbox,
   Chip,
   ContextMenu,
+  ConversationTimeline,
   Dialog,
   FieldNote,
   IconButton,
@@ -31,6 +33,7 @@ import {
   Switch,
   Tag,
   TextField,
+  TimelineAvatar,
   Tooltip,
   UndoMarker,
 } from '../index.ts';
@@ -657,6 +660,93 @@ function Feedback({ showToast }: { showToast: () => void }) {
   );
 }
 
+function TimelineSpecimen({ scheme }: { scheme: 'light' | 'dark' }) {
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  const noop = () => {};
+  const place = {
+    key: 'demo',
+    name: '#planning',
+    sourceKind: 'slack',
+    action: {
+      url: 'https://example.test/planning',
+      open: noop,
+    },
+  };
+  const at = Date.UTC(2026, 11, 22, 9);
+  return (
+    <>
+      <ConversationTimeline
+        sampleNow={at}
+        places={new Map([[place.key, place]])}
+        preferences={{
+          locale: 'en-US',
+          timeZone: 'UTC',
+          showAvatar: true,
+          hourCycle: 'h12',
+          showRelativeDate: true,
+          showCalendarDate: true,
+          centerPlace: true,
+          alwaysShowFollowUpTime: false,
+        }}
+        messages={[
+          {
+            id: scheme + '-lead',
+            at,
+            shown: true,
+            author: 'Ari Sample',
+            authorKey: 'one',
+            placeKey: place.key,
+            slot: 0,
+            body: 'The rehearsal is ready.',
+            onPerson: (event) => setAnchor(event.currentTarget),
+            original: { url: 'https://example.test/planning/1', open: noop },
+          },
+          {
+            id: scheme + '-follow',
+            at: at + 60_000,
+            shown: true,
+            author: 'Ari Sample',
+            authorKey: 'one',
+            placeKey: place.key,
+            body: 'The checklist is here, too.',
+          },
+          {
+            id: scheme + '-unknown',
+            at: at + 120_000,
+            shown: false,
+            author: null,
+            authorKey: null,
+            placeKey: null,
+            body: 'Message unavailable.',
+          },
+        ]}
+      />
+      <div
+        className="ui-lab-action-grid"
+        role="group"
+        aria-label="Timeline hue slots"
+      >
+        {Array.from({ length: 13 }, (_, slot) => (
+          <TimelineAvatar key={slot} name="Ari Sample" slot={slot} />
+        ))}
+      </div>
+      {anchor && (
+        <AnchoredInspector
+          anchor={anchor}
+          label="Participant"
+          onDismiss={() => {
+            setAnchor(null);
+            anchor.focus();
+          }}
+        >
+          <strong>Ari Sample</strong>
+          <p>Person · Planning workspace</p>
+        </AnchoredInspector>
+      )}
+    </>
+  );
+}
+
 export function ComponentGallery({
   showToast,
   showLiveToast,
@@ -673,6 +763,9 @@ export function ComponentGallery({
       <ChoiceDemos />
       <OverlayDemos />
       <Displays />
+      <Specimen id="reading-timeline" label="Reading timeline">
+        <TimelineSpecimen scheme={scheme} />
+      </Specimen>
       <Feedback showToast={showToast} />
       <SectionLabel>Key hints</SectionLabel>
       <div className="ui-lab-action-grid">

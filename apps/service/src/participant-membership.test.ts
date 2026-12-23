@@ -17,6 +17,7 @@ import {
   ApplicationDatabase,
   ConfigurationStore,
   NamespaceRegistry,
+  type ReadDatabase,
 } from '@accomplice/store';
 import { sql } from 'drizzle-orm';
 import { expect, onTestFinished, test, vi } from 'vitest';
@@ -24,6 +25,9 @@ import { errorReply } from './actions.js';
 import { buildApp, unavailableDuringBoot } from './app.js';
 import { performParticipantAction } from './participant-http.js';
 import { readSettings } from './settings.js';
+import { ProfileHttp } from './profile-http.js';
+import { ProfileWriter } from './profile-writer.js';
+import { PublicationPermit } from './live/permit.js';
 
 const now = () => 2_000_000_000_000;
 const version = { kind: 'snapshot', sequence: 1 } as const;
@@ -71,12 +75,86 @@ function installation(viewer: string, canReadProof: boolean) {
 
   const settings = readSettings({});
   const accessSecret = randomBytes(32);
+  const unrelated = () => {
+    throw new Error('Account identity must not read profile settings');
+  };
+  const profile = new ProfileWriter(
+    db,
+    { record: 'installation', active: ['installation'] },
+    participants,
+    { profileTopics: unrelated },
+    { importantPlaceChanged: unrelated },
+    unrelated,
+    unrelated,
+    unrelated,
+  );
+  const directory = vi.spyOn(participants, 'listVisible');
+  const detailRead = vi.spyOn(participants, 'detail');
+  const readCommitted = db.readCommitted.bind(db);
+  let identityRequests = 0;
+  let workerSql = 0;
+  let publicationSql = 0;
+  let snapshots = 0;
+  let countWorker = false;
+  // Every builder in these two read paths is executed once.
+  const countSql = (db: ReadDatabase, count: () => void): ReadDatabase =>
+    new Proxy(db, {
+      get(target, key, receiver) {
+        if (key === 'get' || key === 'select' || key === 'all') {
+          return (...args: unknown[]) => {
+            count();
+            return Reflect.apply(target[key], target, args);
+          };
+        }
+        return Reflect.get(target, key, receiver);
+      },
+    });
+  vi.spyOn(db, 'readCommitted').mockImplementation((read) =>
+    readCommitted((db) => {
+      if (!countWorker) return read(db);
+      snapshots++;
+      return read(countSql(db, () => workerSql++));
+    }),
+  );
+  let afterSnapshot: (() => void) | undefined;
+  const attempt = vi.fn();
+  const permit = new PublicationPermit();
+  const outcomes: boolean[] = [];
+  const run = permit.run.bind(permit);
+  vi.spyOn(permit, 'run').mockImplementation((enter, signal) =>
+    run(() => {
+      const result = enter();
+      outcomes.push(result === true);
+      return result;
+    }, signal),
+  );
   const app = buildApp({
     settings,
     accessSecret,
     now,
     lifecycle: { status: 'ready' },
     version: 'test',
+    profile: new ProfileHttp(
+      {
+        readCommitted: (read) =>
+          readCommitted((db) => read(countSql(db, () => publicationSql++))),
+      },
+      permit,
+      {
+        async profileRequest(input) {
+          attempt(input.route);
+          countWorker = true;
+          try {
+            return profile.handle(input);
+          } finally {
+            countWorker = false;
+            const after = afterSnapshot;
+            afterSnapshot = undefined;
+            after?.();
+          }
+        },
+      },
+    ),
     database: {
       ...unavailableDuringBoot,
       // Only the worker transport is replaced; use the real request handlers,
@@ -206,7 +284,8 @@ function installation(viewer: string, canReadProof: boolean) {
     return ids[0]!;
   });
   invalidate.mockClear();
-  const request = async (url: string, payload?: object) => {
+  const request = async (url: string, payload?: object, noStore = false) => {
+    if (url.startsWith('/v1/accounts/')) identityRequests++;
     const result = await app.inject({
       url,
       method: payload ? 'PUT' : 'GET',
@@ -218,6 +297,7 @@ function installation(viewer: string, canReadProof: boolean) {
       },
       ...(payload && { payload }),
     });
+    if (noStore) expect(result.headers['cache-control']).toBe('no-store');
     return {
       status: result.statusCode,
       body: result.body ? (JSON.parse(result.body) as unknown) : undefined,
@@ -237,6 +317,40 @@ function installation(viewer: string, canReadProof: boolean) {
     invalidate,
     list,
     detail: (id: string) => request(`/v1/participants/${id}`),
+    account: (id: string) =>
+      request(`/v1/accounts/${id}/participant`, undefined, true),
+    measure: () => ({
+      identityRequests,
+      attempts: attempt.mock.calls.length,
+      snapshots,
+      workerSql,
+      publicationSql,
+      outcomes: [...outcomes],
+      directory: directory.mock.calls.length,
+      detail: detailRead.mock.calls.length,
+    }),
+    revokeBeforeIdentityPublication(id: string) {
+      afterSnapshot = () => {
+        const head = db.changeLog.head();
+        db.transaction(({ db }) =>
+          db.run(sql`INSERT INTO source_account_access
+          (account_id, viewer, visible, source_version)
+          VALUES (${id}, ${viewer}, 0, '{}')
+          ON CONFLICT(account_id, viewer) DO UPDATE SET visible = 0`),
+        );
+        expect(db.changeLog.head()).toBe(head);
+      };
+    },
+    moveStampBeforeEveryIdentityPublication() {
+      afterSnapshot = function moveStamp() {
+        db.transaction(({ db }) =>
+          db.run(
+            sql`UPDATE view_read_fence SET revision = revision + 1 WHERE id = 1`,
+          ),
+        );
+        afterSnapshot = moveStamp;
+      };
+    },
     edit: (id: string, membershipRevision: string) =>
       request(`/v1/participants/${id}/importance`, {
         membershipRevision,
@@ -412,4 +526,94 @@ test('shows a join to the allowed reader and no trace to the denied reader', asy
   denied.hideAccount(first!.accounts[0]!.id);
   expect(await denied.detail(first!.id)).toEqual(missingDetail);
   expect(await denied.edit(first!.id, stale)).toEqual(missingEdit);
+});
+
+test('account identity follows current membership and refuses a same-head revoke before publication', async () => {
+  const fixture = installation('UFIXTURE', true);
+  const { participants: people } = await fixture.list();
+  const [left, right] = people as [
+    (typeof people)[number],
+    (typeof people)[number],
+  ];
+  const account = left.accounts[0]!.id;
+  const other = right.accounts[0]!.id;
+  expect(await fixture.account(account)).toEqual({
+    status: 200,
+    body: { name: left.name, kind: left.kind, accounts: left.accounts },
+  });
+  const single = fixture.measure();
+  expect(single).toMatchObject({
+    identityRequests: 1,
+    attempts: 1,
+    snapshots: 1,
+    outcomes: [true],
+    detail: 0,
+    directory: 1,
+  });
+  fixture.admitProof();
+  const joined = await fixture.account(account);
+  expect(joined).toMatchObject({
+    status: 200,
+    body: {
+      accounts: expect.arrayContaining([...left.accounts, ...right.accounts]),
+    },
+  });
+  expect(Object.keys(joined.body as object).sort()).toEqual([
+    'accounts',
+    'kind',
+    'name',
+  ]);
+  const second = fixture.measure();
+  expect(second).toMatchObject({
+    identityRequests: 2,
+    attempts: 2,
+    snapshots: 2,
+    outcomes: [true, true],
+    detail: 0,
+    directory: 1,
+  });
+  if (process.env['ACCOMPLICE_MEASURE_PREVIEW'])
+    console.log({
+      singletonWorkerSql: single.workerSql,
+      joinedWorkerSql: second.workerSql - single.workerSql,
+      singletonPublicationSql: single.publicationSql,
+      joinedPublicationSql: second.publicationSql - single.publicationSql,
+    });
+  fixture.revokeBeforeIdentityPublication(account);
+  const denied = await fixture.account(account);
+  expect(denied).toEqual({
+    status: 404,
+    body: { error: { code: 'not_found', message: 'Not found' } },
+  });
+  expect(fixture.measure()).toMatchObject({
+    identityRequests: 3,
+    attempts: 4,
+    snapshots: 4,
+    outcomes: [true, true, false],
+  });
+  expect(await fixture.account(randomUUID())).toEqual(denied);
+  expect(await fixture.account('native-user-id')).toMatchObject({
+    status: 400,
+  });
+
+  const split = installation('USPLIT', true);
+  const before = (await split.list()).participants;
+  const lost = before[0]!.accounts[0]!.id;
+  const retained = before[1]!.accounts[0]!.id;
+  split.admitProof();
+  expect((await split.account(retained)).status).toBe(200);
+  split.hideAccount(lost);
+  expect(await split.account(lost)).toEqual(denied);
+  expect(await split.account(retained)).toMatchObject({
+    status: 200,
+    body: { accounts: before[1]!.accounts },
+  });
+  expect(other).not.toBe(account);
+
+  split.moveStampBeforeEveryIdentityPublication();
+  expect(await split.account(retained)).toMatchObject({
+    status: 503,
+    body: { error: { code: 'storage_unavailable' } },
+  });
+  expect(split.measure().outcomes.slice(-3)).toEqual([false, false, false]);
 });

@@ -13,10 +13,12 @@ import {
   type AttentionJudgments,
 } from '@accomplice/attention';
 import type { Participants } from '@accomplice/participants';
+import { slackAccessOpen } from '@accomplice/sources';
 import type { Topics } from '@accomplice/topics';
 import {
   executeAction,
   readLogHead,
+  readViewReadFence,
   type ActionIdentity,
   type ApplicationDatabase,
   type DatabaseTransaction,
@@ -36,6 +38,7 @@ export type ProfileRequest =
       search?: string | undefined;
     }
   | { route: 'getProfile' | 'getProfileSuggestions' }
+  | { route: 'getAccountParticipant'; accountId: string }
   | {
       route: PersonEdit;
       participantId: string;
@@ -43,15 +46,25 @@ export type ProfileRequest =
       at: number;
     }
   | { route: PlaceEdit; placeId: string; action: ActionIdentity; at: number };
-export type ProfileResponse = { reply: ContractReply; head: number };
+export type ProfileResponse = {
+  reply: ContractReply;
+  head: number;
+  identityFence?: ReturnType<typeof readViewReadFence> & {
+    sourceId: string;
+    viewer: string;
+  };
+};
 
 export class ProfileWriter {
   constructor(
     private readonly db: ApplicationDatabase,
     private readonly receipts: ReceiptScopes,
     private readonly people: Participants,
-    private readonly topics: Topics,
-    private readonly judgments: AttentionJudgments,
+    private readonly topics: Pick<Topics, 'profileTopics'>,
+    private readonly judgments: Pick<
+      AttentionJudgments,
+      'importantPlaceChanged'
+    >,
     private readonly invalidate: (tx: DatabaseTransaction) => void,
     private readonly managerChanged: (
       tx: DatabaseTransaction,
@@ -66,6 +79,27 @@ export class ProfileWriter {
   ) {}
 
   handle(request: ProfileRequest): ProfileResponse {
+    if (request.route === 'getAccountParticipant')
+      return this.db.readCommitted((db) => {
+        const stamp = readViewReadFence(db);
+        const binding = currentConversationBinding(db);
+        if (binding && slackAccessOpen(db, binding.sourceId)) {
+          const { sourceId, viewer } = binding;
+          const body = this.people.identityForAccount(
+            db,
+            sourceId,
+            viewer,
+            request.accountId,
+          );
+          if (body)
+            return {
+              reply: { status: 200, body },
+              head: stamp.head,
+              identityFence: { ...stamp, sourceId, viewer },
+            };
+        }
+        return { reply: errorReply('not_found'), head: stamp.head };
+      });
     if (request.route === 'listParticipants')
       return this.db.readCommitted((db) => {
         const { participants, next } = currentConversationBinding(db)

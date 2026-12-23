@@ -8,7 +8,7 @@ import {
   ratio,
 } from './contrast.ts';
 import type { Color } from './contrast.ts';
-import { pairings } from './pairings.ts';
+import { avatarRoles, pairings } from './pairings.ts';
 import type { ColorRole, DerivedForeground, Surface } from './pairings.ts';
 
 const sourceRoles = [
@@ -29,6 +29,7 @@ export type Palette = Record<(typeof sourceRoles)[number], string> & {
   /** Ordered from least to most prominent, before the baseline muted tone. */
   mutedTones?: readonly string[];
   overlayTones?: readonly string[];
+  avatarHues?: readonly string[];
 };
 
 export type Theme = Readonly<{
@@ -54,6 +55,8 @@ function readPalette(palette: Palette) {
     ...colors,
     mutedTones: tones('mutedTones'),
     overlayTones: tones('overlayTones'),
+    avatarHues:
+      palette.avatarHues?.map((color) => parseColor(color, 'avatarHues')) ?? [],
   };
 }
 
@@ -110,6 +113,19 @@ export function deriveTheme(input: Palette): Theme {
           : undefined) ?? nearestPassing(sources[foreground], passes);
       if (!chosen) return undefined;
       colors[foreground] = chosen;
+    }
+    const avatarSurfaces = matcher(
+      [surfaces.bg, surfaces['bg-sunken'], surfaces['bg-deep']],
+      4.5,
+    );
+    const spare = p.avatarHues[avatarRoles.length];
+    for (const [index, role] of avatarRoles.entries()) {
+      const hue = p.avatarHues[index];
+      const source =
+        hue === p.accent || hue === undefined ? (spare ?? p.text) : hue;
+      const chosen = nearestPassing(source, avatarSurfaces);
+      if (!chosen) return undefined;
+      colors[role] = chosen;
     }
 
     // Step away from the page tone first. Resolve one label for both states:

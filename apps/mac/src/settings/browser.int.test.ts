@@ -1177,9 +1177,11 @@ async function narrowAppearance(page: Page) {
 const conversationSample = (page: Page) =>
   page.getByRole('region', { name: 'Sample conversation', exact: true });
 const followUpGroup = (page: Page) =>
-  conversationSample(page).getByRole('group', {
-    name: 'The room is booked, too.',
-  });
+  conversationSample(page).locator(
+    '[data-follow-up=true] .ac-ui-timeline-message',
+  );
+const visibleClock = (clock: Locator) =>
+  clock.locator('.ac-ui-timeline-full:visible, .ac-ui-timeline-short:visible');
 const conversationFields = [
   ['Avatars', 'Show'],
   ['Dates', 'Relative and calendar'],
@@ -1201,25 +1203,28 @@ async function sweepConversationPreferences(
 ) {
   const sample = conversationSample(page);
   const group = page.getByRole('group', { name: 'Conversations', exact: true });
-  const avatar = sample.getByText('ME', { exact: true });
+  const avatar = sample.getByText('ME', { exact: true }).first();
   const followUp = followUpGroup(page);
-  const mainTime = sample.getByRole('time').first();
-  const followUpTime = followUp.getByRole('time');
-  const place = sample.getByText('Slack · #planning', { exact: true });
+  const mainTime = sample.locator('.ac-ui-timeline-clock').first();
+  const followUpTime = followUp.locator('.ac-ui-timeline-clock');
+  const clockControl = followUpTime.locator('time');
+  const place = sample.locator('.ac-ui-timeline-place').first();
+  const date = sample.locator('.ac-ui-timeline-date time').first();
   const before = await sample.ariaSnapshot();
   for (const [name, value] of conversationFields)
     expect(await field(page, name).innerText()).toBe(value);
   expect(await group.getByText('Saved', { exact: true }).count()).toBe(0);
   expect(await avatar.isVisible()).toBe(true);
-  expect(await sample.getByText('yesterday · Dec 17, 2026').isVisible()).toBe(
-    true,
-  );
-  expect(await mainTime.innerText()).toMatch(/^4:15\sPM$/);
-  expect(await getAlignment()).toBe('end');
+  expect(await date.innerText()).toBe('Yesterday · Dec 17');
+  expect(await date.getAttribute('datetime')).toBe('2026-12-17');
+  expect(await visibleClock(mainTime).innerText()).toMatch(/^4:15(?:\sPM)?$/);
+  expect(await isCentered()).toBe(false);
   expect(await rendered(followUpTime)).toBe(false);
 
-  async function getAlignment() {
-    return place.evaluate((node) => getComputedStyle(node).textAlign);
+  function isCentered() {
+    return place.evaluate(
+      (node) => getComputedStyle(node, '::after').content !== 'none',
+    );
   }
   const feedback = (name: string) =>
     group.locator('.ac-ui-settings-control', { has: field(page, name) });
@@ -1251,62 +1256,43 @@ async function sweepConversationPreferences(
   await confirm('Avatars', 'Hide');
   expect(await avatar.count()).toBe(0);
   expect(
-    await sample.getByText('Morgan Example', { exact: true }).isVisible(),
+    await sample
+      .getByText('Morgan Example', { exact: true })
+      .first()
+      .isVisible(),
   ).toBe(true);
 
-  const accessibility = await page.context().newCDPSession(page);
-  const { root } = await accessibility.send('DOM.getDocument');
-  const { nodeId } = await accessibility.send('DOM.querySelector', {
-    nodeId: root.nodeId,
-    selector: '.ac-ui-conversation-sample-follow-up',
-  });
   const assertTimestamps = async () => {
     expect(await rendered(mainTime)).toBe(true);
-    expect(
-      await mainTime.evaluate((node) => (node as HTMLElement).tabIndex),
-    ).toBe(-1);
     const tree = await sample.ariaSnapshot();
-    const main = tree.search(/4:15\sPM/);
-    expect(main).toBeGreaterThan(tree.indexOf('Dec 17, 2026'));
-    expect(main).toBeLessThan(tree.indexOf('I added the agenda for Friday.'));
-    const { nodes } = await accessibility.send(
-      'Accessibility.getPartialAXTree',
-      {
-        nodeId,
-        fetchRelatives: false,
-      },
-    );
-    expect(nodes[0]).toMatchObject({
-      ignored: false,
-      name: { value: 'The room is booked, too.' },
-      description: { value: expect.stringMatching(/^4:35\sPM$/) },
-    });
-    expect(await followUp.ariaSnapshot()).toMatch(/4:35\sPM/);
+    expect(tree).toMatch(/4:15\sPM/);
+    expect(tree).toMatch(/Morgan Example, 4:35\sPM/);
   };
   const tabToFollowUp = async () => {
     await field(page, 'Follow-up times').focus();
+    await page.keyboard.press('Tab'); // Lead time is also keyboard reachable.
     await page.keyboard.press('Tab');
   };
   await page.mouse.move(0, 0);
   expect(await rendered(followUpTime)).toBe(false);
   await assertTimestamps();
-  const reserved = await followUpTime.evaluate(
-    (node) => node.getBoundingClientRect().width,
-  );
+  const geometry = () =>
+    followUpTime.evaluate((node) => {
+      const { width, height, x, y } = node.getBoundingClientRect();
+      return { width, height, x, y };
+    });
+  const reserved = await geometry();
   await tabToFollowUp();
   expect(
-    await followUp.evaluate((node) => node === document.activeElement),
+    await clockControl.evaluate((node) => node === document.activeElement),
   ).toBe(true);
   expect(
-    await followUp.evaluate((node) => getComputedStyle(node).outlineStyle),
+    await clockControl.evaluate((node) => getComputedStyle(node).outlineStyle),
   ).toBe('solid');
   expect(await rendered(followUpTime)).toBe(true);
-  expect(
-    await followUpTime.evaluate((node) => node.getBoundingClientRect().width),
-  ).toBe(reserved);
+  expect(await geometry()).toEqual(reserved);
   await page.keyboard.press('Tab');
   expect(await rendered(followUpTime)).toBe(false);
-  await assertTimestamps();
   await followUp.hover();
   expect(await rendered(followUpTime)).toBe(true);
   await page.mouse.move(0, 0);
@@ -1316,38 +1302,35 @@ async function sweepConversationPreferences(
   await page.mouse.move(0, 0);
   expect(await rendered(followUpTime)).toBe(true);
   await assertTimestamps();
-  expect(await followUp.getAttribute('tabindex')).toBeNull();
   await tabToFollowUp();
   expect(
-    await followUp.evaluate((node) => node === document.activeElement),
-  ).toBe(false);
+    await clockControl.evaluate((node) => node === document.activeElement),
+  ).toBe(true);
   await save('Follow-up times', 'Hover or keyboard focus');
   await page.mouse.move(0, 0);
   expect(await rendered(followUpTime)).toBe(false);
   await save('Avatars', 'Show');
   expect(await avatar.isVisible()).toBe(true);
 
-  const date = sample.getByText(/^(yesterday|Dec 17)/);
   await save('Dates', 'Relative only');
-  expect(await date.innerText()).toBe('yesterday');
+  expect(await date.innerText()).toBe('Yesterday');
   await save('Dates', 'Calendar only');
-  expect(await date.innerText()).toBe('Dec 17, 2026');
+  expect(await date.innerText()).toBe('Thu, Dec 17');
   await save('Dates', 'Relative and calendar');
-  expect(await date.innerText()).toBe('yesterday · Dec 17, 2026');
+  expect(await date.innerText()).toBe('Yesterday · Dec 17');
 
   await save('Time format', '24-hour');
-  expect(await mainTime.innerText()).toBe('16:15');
-  expect(await followUpTime.innerText()).toBe('16:35');
+  expect(await visibleClock(mainTime).innerText()).toBe('16:15');
+  expect(await visibleClock(followUpTime).innerText()).toBe('16:35');
   await save('Time format', '12-hour');
   await assertTimestamps();
   await save('Time format', 'System (locale default)');
   await assertTimestamps();
 
-  await accessibility.detach();
   await save('Place divider alignment', 'Center');
-  expect(await getAlignment()).toBe('center');
+  expect(await isCentered()).toBe(true);
   await save('Place divider alignment', 'Right');
-  expect(await getAlignment()).toBe('end');
+  expect(await isCentered()).toBe(false);
 }
 
 test.each(
@@ -1580,21 +1563,25 @@ test.each(
 
       if (scheme === 'light' && density === 'compact' && width === 1280)
         await sweepConversationPreferences(page, release);
-      const mainTime = conversationSample(page).getByRole('time').first();
+      const mainTime = conversationSample(page)
+        .locator('.ac-ui-timeline-clock')
+        .first();
       expect(await rendered(mainTime)).toBe(true);
-      expect(await mainTime.innerText()).toMatch(
-        locale === 'en-GB' ? /^16:15$/ : /^4:15\sPM$/,
+      expect(await visibleClock(mainTime).innerText()).toMatch(
+        locale === 'en-GB' ? /^16:15$/ : /^4:15(?:\sPM)?$/,
       );
-      const followUp = followUpGroup(page);
+      const followUp = followUpGroup(page).locator('.ac-ui-timeline-clock');
+      const control = followUp.locator('time');
       await field(page, 'Follow-up times').focus();
       await page.keyboard.press('Tab');
+      await page.keyboard.press('Tab');
       expect(
-        await followUp.evaluate((node) => node === document.activeElement),
+        await control.evaluate((node) => node === document.activeElement),
       ).toBe(true);
       expect(
-        await followUp.evaluate((node) => getComputedStyle(node).outlineStyle),
+        await control.evaluate((node) => getComputedStyle(node).outlineStyle),
       ).toBe('solid');
-      expect(await rendered(followUp.getByRole('time'))).toBe(true);
+      expect(await rendered(followUp)).toBe(true);
 
       const scope = page.locator('.ac-ui-theme-scope');
       expect(await scope.getAttribute('data-ui-theme')).toBe(scheme);

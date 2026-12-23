@@ -9,6 +9,7 @@ fn main() {
         "copy_start_command",
         "open_slack_setup",
         "open_source",
+        "open_source_place",
         "open_markdown_link",
         "update_shortcut_hints",
     ]);

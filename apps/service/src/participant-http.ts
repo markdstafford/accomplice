@@ -193,6 +193,18 @@ export function participantHandlers(
         id: params.participantId,
       });
     },
+    async getAccountParticipant(
+      { params }: { params: RouteInput<'getAccountParticipant', 'params'> },
+      reply: FastifyReply,
+    ) {
+      const result = await profile().publish(
+        { route: 'getAccountParticipant', accountId: params.accountId },
+        reply,
+      );
+      return reply.sent || reply.raw.destroyed || reply.raw.writableEnded
+        ? undefined
+        : result;
+    },
     setParticipantLabel({
       identity,
       ...input

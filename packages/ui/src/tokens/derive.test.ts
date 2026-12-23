@@ -4,7 +4,7 @@ import { renderThemeCss } from '../../scripts/generate-theme.ts';
 import { applyPalette } from '../index.ts';
 import { deriveTheme } from './derive.ts';
 import type { Palette, Theme } from './derive.ts';
-import { pairings } from './pairings.ts';
+import { avatarRoles, pairings } from './pairings.ts';
 import { accentNames, schemes, shippedTheme } from './shipped.ts';
 import { themeVariables } from './variables.ts';
 
@@ -64,18 +64,23 @@ const required = {
   ring: backgrounds,
 } as const;
 
-const expectedPairs = Object.entries(required).flatMap(
-  ([foreground, surfaces]) =>
-    surfaces.map((background) => ({
-      foreground: foreground as keyof typeof required,
-      background,
-      minimum: ['accent', 'accent-hover', 'ring', 'border-control'].includes(
-        foreground,
-      )
-        ? 3
-        : 4.5,
-    })),
+const expectedPairs: (typeof pairings)[number][] = Object.entries(
+  required,
+).flatMap(([foreground, surfaces]) =>
+  surfaces.map((background) => ({
+    foreground: foreground as keyof typeof required,
+    background,
+    minimum: ['accent', 'accent-hover', 'ring', 'border-control'].includes(
+      foreground,
+    )
+      ? 3
+      : 4.5,
+  })),
 );
+for (const foreground of avatarRoles) {
+  for (const background of ['bg', 'bg-sunken', 'bg-deep'] as const)
+    expectedPairs.push({ foreground, background, minimum: 4.5 });
+}
 
 for (const foreground of [
   'accent-text',
@@ -112,6 +117,10 @@ test.each(
 )('%s / %s meets all emitted contrast targets', (scheme, accent) => {
   const theme = shippedTheme(scheme, accent);
   check(`${scheme === 'light' ? 'Latte' : 'Macchiato'} / ${accent}`, theme);
+  const avatar = avatarRoles.map((role) => theme.colors[role]);
+  expect(new Set(avatar).size).toBe(avatarRoles.length);
+  expect(avatar).not.toContain(theme.colors.accent);
+  expect(avatar).not.toContain(theme.colors['accent-text']);
   expect(
     contrast(theme.colors.accent, theme.colors['accent-hover']),
   ).toBeGreaterThanOrEqual(1.12);

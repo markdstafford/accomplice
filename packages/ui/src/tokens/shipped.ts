@@ -87,7 +87,11 @@ const palettes: Record<Scheme, Omit<Palette, 'accent'>> = {
 
 export function shippedTheme(scheme: Scheme, accent: Accent = 'mauve') {
   try {
-    return deriveTheme({ ...palettes[scheme], accent: hues[scheme][accent] });
+    return deriveTheme({
+      ...palettes[scheme],
+      accent: hues[scheme][accent],
+      avatarHues: accentNames.map((name) => hues[scheme][name]),
+    });
   } catch (cause) {
     throw new Error(
       `Invalid ${scheme === 'light' ? 'Latte' : 'Macchiato'} theme (${accent})`,

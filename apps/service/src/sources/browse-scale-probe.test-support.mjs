@@ -342,7 +342,9 @@ async function run(path, expected, kind) {
       assert.equal(data.itemRef.id, ref);
       assert.equal(placeholders(), 0);
       assert.deepEqual(
-        data.messages,
+        data.messages.map(
+          ({ authorKey, placeKey, originalUrl, ...entry }) => entry,
+        ),
         members.map((entry) => ({ ...entry, resolvedMarkdown: entry.text })),
       );
       assert.equal(data.title, members[0].text);

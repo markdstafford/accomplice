@@ -3,6 +3,7 @@ import {
   appearanceSchemas,
   conversationPreferenceKeys,
   type AppearanceKey,
+  type ConversationPreferences,
   type ConversationPreferenceKey,
 } from '@accomplice/contract';
 import {
@@ -11,6 +12,7 @@ import {
   ConversationSample,
   MotionControls,
   type FieldFeedback,
+  type TimelinePreferences,
 } from '@accomplice/ui';
 import { useId, useSyncExternalStore } from 'react';
 import type { AppearancePreference } from '../settings/preference.js';
@@ -228,27 +230,29 @@ export function Appearance({
           const field = conversationFields[key];
           return renderField(key, field.label, field.options);
         })}
-        <ConversationSample
-          locale={navigator.language}
-          timeZone={timeZone}
-          showAvatar={conversation.conversationAvatars}
-          showRelativeDate={conversation.conversationDates !== 'calendar'}
-          showCalendarDate={conversation.conversationDates !== 'relative'}
-          hourCycle={
-            conversation.conversationTimeFormat === 'system'
-              ? undefined
-              : conversation.conversationTimeFormat === '12-hour'
-                ? 'h12'
-                : 'h23'
-          }
-          centerPlace={
-            conversation.conversationPlaceDividerAlignment === 'center'
-          }
-          alwaysShowFollowUpTime={
-            conversation.conversationFollowUpTimes === 'always'
-          }
-        />
+        <ConversationSample {...timelinePreferences(conversation, timeZone)} />
       </div>
     </section>
   );
+}
+
+export function timelinePreferences(
+  values: ConversationPreferences,
+  timeZone: string,
+): TimelinePreferences {
+  return {
+    locale: navigator.language,
+    timeZone,
+    showAvatar: values.conversationAvatars,
+    showRelativeDate: values.conversationDates !== 'calendar',
+    showCalendarDate: values.conversationDates !== 'relative',
+    hourCycle:
+      values.conversationTimeFormat === 'system'
+        ? undefined
+        : values.conversationTimeFormat === '12-hour'
+          ? 'h12'
+          : 'h23',
+    centerPlace: values.conversationPlaceDividerAlignment === 'center',
+    alwaysShowFollowUpTime: values.conversationFollowUpTimes === 'always',
+  };
 }

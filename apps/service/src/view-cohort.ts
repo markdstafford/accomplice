@@ -87,11 +87,12 @@ export function previewMessageInput(
     clipped: 0 | 1;
     author: string | null;
     place: string;
+    timestamp: string;
   }>(sql`
     SELECT CASE WHEN body.markdown = '' THEN NULL
       ELSE substr(CAST(body.markdown AS BLOB), 1, ${displayBodyBytes}) END AS prefix,
       length(CAST(body.markdown AS BLOB)) > ${displayBodyBytes} AS clipped,
-      message.author, message.place_id AS place
+      message.author, message.place_id AS place, message.timestamp
     ${pairedMessage(binding, id)} AND body.message_id IS NOT NULL
   `);
   if (!row) return;
@@ -108,6 +109,7 @@ export function previewMessageInput(
       sourceAuthor: JSON.parse(row.author) as RecordIdentity,
     }),
     containingPlace: { sourceId: binding.sourceId, identifier: row.place },
+    timestamp: row.timestamp,
   };
 }
 
@@ -123,10 +125,8 @@ export function* readCohortValues(
   let opened: number | null = null;
   let hasUncoveredMember = false;
   let firstText: string | undefined;
-  const places = new Map<
-    string,
-    { itemKind: 'source-place'; itemId: string } | null
-  >();
+  const places = new Map<string, ReturnType<typeof currentConversationPlace>>();
+  const locationRefs: { itemKind: 'source-place'; itemId: string }[] = [];
   for (const id of members) {
     const message = cohortMessage(db(), binding, id);
     yield;
@@ -134,10 +134,9 @@ export function* readCohortValues(
     if (!message.missing) firstText ??= id;
     if (!places.has(message.placeId)) {
       const place = currentConversationPlace(db(), binding, message.placeId);
-      places.set(
-        message.placeId,
-        place ? { itemKind: 'source-place', itemId: place.id } : null,
-      );
+      places.set(message.placeId, place);
+      if (place)
+        locationRefs.push({ itemKind: 'source-place', itemId: place.id });
       yield;
     }
     started ??= message.at;
@@ -160,7 +159,6 @@ export function* readCohortValues(
       `);
     yield;
   }
-  const locationRefs = [...places.values()].filter((place) => place !== null);
   const last = activityPending ? pending() : known(qualifying);
   const unread = hasActivitySinceOpened(last, known(opened));
   const values: ReadonlyMap<string, ViewValue> = new Map([
@@ -177,6 +175,7 @@ export function* readCohortValues(
     // not proof of unsuppression. An uncovered member proves partial/no coverage.
     unsuppressed: hasUncoveredMember,
     firstText,
+    places,
     value: (name: string) => values.get(name) ?? pending(),
     unread: unread.state === 'set' && unread.value === true,
   };

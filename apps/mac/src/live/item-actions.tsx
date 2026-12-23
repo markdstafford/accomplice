@@ -1,5 +1,4 @@
 import {
-  Fragment,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -14,15 +13,12 @@ import {
   type ViewRow,
   type ViewPreset,
 } from '@accomplice/contract';
-import { safeReferenceWording } from '@accomplice/markdown';
 import { ApiError, itemReadIsCurrent } from '@accomplice/sdk';
 import {
   ActionFailure,
   Badge,
   IconButton,
-  PlainMessageBody,
   PreviewHeader,
-  PreviewMessage,
   PreviewProperties,
   SelectValue,
   Tag,
@@ -37,7 +33,10 @@ import type {
   Session,
   ViewPresentation,
 } from './use-live-view.js';
-import { messageUnavailable, ReadOnlyMarkdown } from './read-only-markdown.js';
+import {
+  LiveConversationTimeline,
+  type TimelineEnvironment,
+} from './conversation-timeline.js';
 import { occurrenceKey, type Occurrence } from './occurrences.js';
 import { itemKey } from './reducer.js';
 import {
@@ -66,7 +65,11 @@ type Failure = {
   fence: AccessFence;
   retry?: (() => void) | undefined;
 };
-type PreviewValue = { stamp: string; preview: ItemPreview };
+type PreviewValue = {
+  stamp: string;
+  preview: ItemPreview;
+  profileEpoch: number | undefined;
+};
 type Affordance = {
   value: Action;
   rowChoice: string | undefined;
@@ -175,14 +178,17 @@ export function useItemActions({
   row,
   shown,
   active = true,
+  retainPreview = false,
   lingering = false,
   shortcuts,
   openSource,
   openMarkdownLink,
+  timeline,
   readPreviewAccess,
   onResult,
   visibleSlots,
   interaction,
+  selectionRevision,
   previousOrder,
   triage,
   onPreviewFocusFallback,
@@ -193,13 +199,16 @@ export function useItemActions({
   row: ViewRow | undefined;
   shown: boolean;
   active?: boolean;
+  retainPreview?: boolean;
   lingering?: boolean;
   shortcuts: ShortcutOverrides | undefined;
   openSource: ((url: string) => Promise<void>) | undefined;
   openMarkdownLink: ((url: string) => Promise<void>) | undefined;
+  timeline: TimelineEnvironment | undefined;
   readPreviewAccess: ReadPreviewAccess | undefined;
   onResult: (result: SurfaceResult) => void;
   interaction: { current: number };
+  selectionRevision: { current: number };
   previousOrder: { current: readonly Occurrence[] };
   triage?: { unavailable: (ref: ItemRef) => void };
   onPreviewFocusFallback?: () => void;
@@ -222,7 +231,10 @@ export function useItemActions({
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const opened = useRef<string | undefined>(undefined);
   const binding =
-    active && live && session && live.viewId !== 'scratch'
+    (active || (retainPreview && preview)) &&
+    live &&
+    session &&
+    live.viewId !== 'scratch'
       ? `${session.id}:${live.viewId}:${live.generation}`
       : '';
   const key = row && itemKey(row.itemRef);
@@ -235,6 +247,7 @@ export function useItemActions({
       !live.projection.items.some((r) => itemKey(r.itemRef) === key)
     );
   const selection = key && binding && !withdrawn ? binding + ':' + key : '';
+  const selectionInteraction = selectionRevision.current;
   const preset = live?.projection.directory?.views.find(
     (v) => v.definition.id === live.viewId,
   );
@@ -254,6 +267,8 @@ export function useItemActions({
     preview?.stamp === stamp && selection && shown && live && !live.previewHeld
       ? preview.preview
       : undefined;
+  const profileEpoch =
+    timeline?.profile.held === false ? timeline.profile.epoch : undefined;
   useLayoutEffect(() => {
     setPreview((value) =>
       value?.stamp === stamp && !live?.previewHeld ? value : undefined,
@@ -269,6 +284,7 @@ export function useItemActions({
     stamp,
     live,
     shown,
+    active,
     current,
     onResult,
     readPreviewAccess,
@@ -295,6 +311,7 @@ export function useItemActions({
       stamp,
       live,
       shown,
+      active,
       current,
       onResult,
       readPreviewAccess,
@@ -358,6 +375,8 @@ export function useItemActions({
     if (!selection || !live || live.previewHeld || !session || !row || !shown)
       return;
     const controller = new AbortController();
+    const profile = timeline?.profile.read();
+    const admittedEpoch = profile?.live ? profile.epoch : undefined;
     const { id } = row.itemRef;
     void session.client
       .getItemPreview({
@@ -386,7 +405,7 @@ export function useItemActions({
             barrier < 0 ? undefined : barrier,
           )
         ) {
-          setPreview({ stamp, preview: detail });
+          setPreview({ stamp, preview: detail, profileEpoch: admittedEpoch });
           setPreviewFailed(undefined);
         }
       })
@@ -408,6 +427,7 @@ export function useItemActions({
     live?.previewHeld,
     row?.itemRef.id,
     choiceRead,
+    profileEpoch,
   ]); // Inputs that identify the read, not unrelated list changes.
 
   useLayoutEffect(() => {
@@ -422,6 +442,8 @@ export function useItemActions({
     const k = itemKey(target.itemRef);
     const token = binding + ':' + k + ':' + scopeVersion;
     if (
+      !active ||
+      !latest.current.active ||
       !binding ||
       !session ||
       !live ||
@@ -477,6 +499,7 @@ export function useItemActions({
       return;
     }
     if (
+      !active ||
       !selection ||
       !row ||
       !scope ||
@@ -493,6 +516,7 @@ export function useItemActions({
     );
     return () => clearTimeout(timer);
   }, [
+    active,
     selection,
     scope,
     shown,
@@ -504,7 +528,12 @@ export function useItemActions({
 
   const safe = (target: string, prior = live?.withdrawnAt.get(target)) => {
     const latestView = latest.current.live;
-    if (latest.current.binding !== binding || !latestView) return false;
+    if (
+      !latest.current.active ||
+      latest.current.binding !== binding ||
+      !latestView
+    )
+      return false;
     const barrier = latestView.withdrawnAt.get(target);
     return (
       barrier === prior &&
@@ -685,7 +714,8 @@ export function useItemActions({
     );
   }
   function undo(id: string | undefined, via: Via) {
-    if (id && binding) controller?.undo(id, via, surface(undefined, 'undo'));
+    if (id && binding && latest.current.active)
+      controller?.undo(id, via, surface(undefined, 'undo'));
   }
   const matchingFailure =
     failure && (!triage || !failure.key || (failure.key === key && shown))
@@ -819,11 +849,13 @@ export function useItemActions({
       !session ||
       !key ||
       !binding ||
+      selectionRevision.current !== selectionInteraction ||
+      !displayed.active ||
       displayed.binding !== binding ||
       displayed.key !== key ||
       displayed.stamp !== stamp ||
       !displayed.shown ||
-      displayed.current?.marker !== current.marker
+      displayed.current !== current
     )
       return false;
     const now = displayed.readPreviewAccess?.(key);
@@ -955,33 +987,22 @@ export function useItemActions({
         {linkFailure !== undefined && linkFailure === documentScope && (
           <ActionFailure action="open link" />
         )}
-        <Fragment key={documentScope}>
-          {current.messages.map((message) => (
-            <PreviewMessage
-              key={message.id}
-              author={message.author}
-              at={message.at}
-            >
-              {typeof message.resolvedMarkdown === 'string' ? (
-                <ReadOnlyMarkdown
-                  source={{
-                    kind: 'reader-projection',
-                    markdown: message.resolvedMarkdown,
-                  }}
-                  openExternal={activateLink}
-                />
-              ) : (
-                <PlainMessageBody>
-                  {message.resolvedMarkdown === undefined
-                    ? safeReferenceWording(message.text)
-                    : message.text === 'Message not shown in this preview.'
-                      ? message.text
-                      : messageUnavailable}
-                </PlainMessageBody>
-              )}
-            </PreviewMessage>
-          ))}
-        </Fragment>
+        {timeline && session && key && (
+          <LiveConversationTimeline
+            key={selection}
+            preview={current}
+            timeline={timeline}
+            session={session}
+            conversationKey={key}
+            withdrawnAt={live?.withdrawnAt.get(key)}
+            admittedProfileEpoch={preview?.profileEpoch}
+            interactive={active}
+            isCurrent={linkIsCurrent}
+            openExternal={activateLink}
+            failed={() => setLinkFailure(documentScope)}
+            focusFallback={onPreviewFocusFallback}
+          />
+        )}
       </>
     ) : previewFailed === stamp && selection ? (
       <ActionFailure

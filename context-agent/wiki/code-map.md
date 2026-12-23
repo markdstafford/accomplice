@@ -12,7 +12,7 @@
   its accessible name can start with `Unread:` and change after it is opened.
   It centers the option before clicking to establish a nonzero list offset even if the row
   is already fully visible.
-- `packages/ui/src/components/live-view.tsx` owns the preview message display. The service
+- `packages/ui/src/components/conversation-timeline.tsx` owns the preview message display. The service
   supplies viewer-scoped author labels in `apps/service/src/view-rest.ts`.
   `components/settings.tsx` exports `SettingsActions` for source and setup button groups.
 
@@ -153,10 +153,13 @@ by private workspace manifests. This is inferred package metadata, not a configu
   Its prose pass recognizes standalone shortcodes without treating times or
   colon-delimited identifiers as emoji. Task wrapping keeps edge whitespace
   outside the strike without removing it from the DOM.
-  `item-actions.tsx` picks the four wire states and shares the list/triage preview.
-  It checks the committed preview stamp and read marker and synchronous
-  `LiveView.readPreviewAccess` before invoking the opener. Holding content unmounts
-  the body and its portal; no preview-wide or cross-preview parse cache.
+  `item-actions.tsx` shares the list/triage preview and hands the admitted scope to
+  `live/conversation-timeline.tsx`. Timeline dispatch checks the exact displayed
+  read, selection, and synchronous `LiveView.readPreviewAccess`. The body controls
+  travel in context. Holding content unmounts the body and its portal; no
+  preview-wide or cross-preview parse cache.
+  Settings can cover a still-admitted list preview without enabling its controls
+  or discarding it solely for an appearance change.
 - `packages/ui/src/components/markdown-body.tsx` owns presentation and overflow
   affordances, shared with the lab's Release rehearsal specimen. It does not parse
   or fetch. Its emoji slot distinguishes size-token glyphs from inherited-size
@@ -179,13 +182,35 @@ by private workspace manifests. This is inferred package metadata, not a configu
 - `write.ts` handles safe serialization for draft and stored-normalized inputs. `assembly.ts`
   quotes each isolated body, with local definition uses expanded; join the results with an
   unquoted blank line. `plain-text.ts` projects one fallback line with neutral internal labels.
-  Slack ingestion uses the draft path. There is no service or client reader for the stored tuple yet.
+  Slack ingestion uses the draft path. The reader-scoped preview projects the stored normalized pair.
   `generated-references.ts` encodes permitted request-local links and rejects
   invented, misplaced, or pasted destinations before canonical output validation. It is
   reusable by #173; consumers supply occurrence and access proof. No view read is wired yet.
   Emoji targets carry only the record ID; image nodes carry the shortcode alt.
   Generated text never cites emoji; the helper refuses them even when offered. Excerpts and the plain-text
   extractor keep valid shortcode alts as text rather than exposing emoji destinations.
+
+## Reading timeline (#160)
+
+- `view-rest.ts` retains the paired-body proof and membership order. The
+  `view-cohort.ts` input supplies the original timestamp; `reference-resolution.ts`
+  retains proved mention places, then resolves distinct containing places in
+  batches of 32 before bounded encoding. The attempt owns all proof and bytes.
+  The contract is `previewBody` and `previewPlace` in `packages/contract/src/views.ts`.
+- `GET /v1/accounts/:accountId/participant` in `participant-http.ts` uses
+  `profile-writer.ts` and `profile-http.ts` for a single targeted identity snapshot
+  and fenced publication. `Participants.identityForAccount` shares the detail
+  identity projection, not its directory or judgment reads.
+- The Mac `live/conversation-timeline.tsx` owns activation, the conversation-scoped
+  hue registry, and the single abortable participant inspector. `profile/profile-live.ts`
+  records feed epochs synchronously; the same subscription serves Settings.
+  The native Slack place command is `open_source_place` in `src-tauri/src/main.rs`
+  with a separate main-only capability. No production GitHub opener exists.
+- The UI timeline owns the flat list, civil-day and clock formatting, turn
+  boundaries and inline slots. Each list item has a `message-<encoded message id>`
+  anchor for #163; no open-position or scroll restoration behavior is implemented.
+  Settings and the design lab reuse the presentation. See
+  [timeline verification](preview-reference-verification.md#reading-timeline-issue-160).
 
 ## Workspace wiring
 

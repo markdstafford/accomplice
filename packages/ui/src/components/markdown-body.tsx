@@ -1,4 +1,10 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactNode,
+} from 'react';
 import { Tooltip } from './overlays.tsx';
 
 export function MarkdownBody({
@@ -53,12 +59,19 @@ export function MarkdownEmoji({
 export function MarkdownMention({
   children,
   onOpen,
+  opensPerson,
 }: {
   children: ReactNode;
-  onOpen?: (() => void) | undefined;
+  onOpen?: ((event: MouseEvent<HTMLButtonElement>) => void) | undefined;
+  opensPerson?: boolean;
 }) {
   return onOpen ? (
-    <button className="ac-ui-markdown-mention" type="button" onClick={onOpen}>
+    <button
+      className="ac-ui-markdown-mention"
+      type="button"
+      aria-haspopup={opensPerson ? 'dialog' : undefined}
+      onClick={onOpen}
+    >
       {children}
     </button>
   ) : (
@@ -66,23 +79,22 @@ export function MarkdownMention({
   );
 }
 
-export function MarkdownLink({
+function guardedAnchor({
   destination,
   label,
   children,
   onOpen,
 }: {
   destination: string;
-  label: string;
+  label?: string | undefined;
   children: ReactNode;
   onOpen: (destination: string) => void;
 }) {
-  const disclose = label !== destination;
-  const link = (
+  return (
     <a
       className="ac-ui-markdown-link"
       href={destination}
-      aria-label={disclose ? `${label} — ${destination}` : undefined}
+      aria-label={label}
       onClick={(event) => {
         event.preventDefault();
         if (
@@ -101,6 +113,30 @@ export function MarkdownLink({
       {children}
     </a>
   );
+}
+
+export function GuardedLink(props: Parameters<typeof guardedAnchor>[0]) {
+  return guardedAnchor(props);
+}
+
+export function MarkdownLink({
+  destination,
+  label,
+  children,
+  onOpen,
+}: {
+  destination: string;
+  label: string;
+  children: ReactNode;
+  onOpen: (destination: string) => void;
+}) {
+  const disclose = label !== destination;
+  const link = guardedAnchor({
+    destination,
+    label: disclose ? `${label} — ${destination}` : undefined,
+    onOpen,
+    children,
+  });
   return disclose ? (
     <Tooltip kind="destination" trigger={link} label={destination} />
   ) : (

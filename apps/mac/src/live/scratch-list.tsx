@@ -55,6 +55,7 @@ import {
   type AccessFence,
 } from './attention-actions.js';
 import { useRowMotion } from '../motion/row-motion.js';
+import type { TimelineEnvironment } from './conversation-timeline.js';
 
 export function resolveSelection(
   selected: string | undefined,
@@ -79,6 +80,7 @@ export function ScratchList({
   motionPreferenceKey,
   motionLayout,
   suspended,
+  retainPreview,
   selectFirstVersion = 0,
   list,
   onEmptyFocus,
@@ -89,6 +91,7 @@ export function ScratchList({
   previewShown,
   openSource,
   openMarkdownLink,
+  timeline,
   readPreviewAccess,
   actionCommands,
   attention,
@@ -98,6 +101,7 @@ export function ScratchList({
   motionPreferenceKey: string;
   motionLayout: string;
   suspended?: boolean;
+  retainPreview?: boolean;
   selectFirstVersion?: number;
   list: RefObject<HTMLDivElement | null>;
   onEmptyFocus: () => void;
@@ -107,6 +111,7 @@ export function ScratchList({
   previewShown?: boolean;
   openSource?: ((url: string) => Promise<void>) | undefined;
   openMarkdownLink?: ((url: string) => Promise<void>) | undefined;
+  timeline?: TimelineEnvironment | undefined;
   readPreviewAccess?: ReadPreviewAccess | undefined;
   actionCommands?: RefObject<Commands>;
   attention?: AttentionActions | undefined;
@@ -263,10 +268,12 @@ export function ScratchList({
         ? occurrences[0]?.key
         : undefined));
   const selectedRow = rows?.find((row) => keyFor(row) === active);
+  const selectionRevision = useRef(0);
   const preset = live?.projection.directory?.views.find(
     (v) => v.definition.id === live.viewId,
   );
   const choose = (key: string | undefined) => {
+    if (key !== active) selectionRevision.current++;
     interaction.current++;
     setSelectionIntent(undefined);
     setSelected(key);
@@ -366,10 +373,11 @@ export function ScratchList({
     session,
     controller: attention,
     active: !suspended,
+    retainPreview: !!retainPreview,
     lingering: !!heldRow,
     row: selectedRow,
     shortcuts,
-    shown: !!previewShown && !suspended,
+    shown: !!previewShown && (!suspended || !!retainPreview),
     onPreviewFocusFallback: () => {
       if (suspended || interactiveOverlay()) return;
       if (list.current) restoreFocusWithoutTooltip(list.current);
@@ -377,8 +385,10 @@ export function ScratchList({
     },
     openSource,
     openMarkdownLink,
+    timeline,
     readPreviewAccess,
     interaction,
+    selectionRevision,
     previousOrder: previous,
     onResult: accept,
     visibleSlots: () => {

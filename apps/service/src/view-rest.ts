@@ -9,6 +9,7 @@ import {
   itemRef,
   marker as markerSchema,
   previewBody,
+  previewPlace,
   viewDirectoryEntry,
   viewGroup,
   viewIdParams,
@@ -16,6 +17,7 @@ import {
   viewRow,
   type ItemRef as WireRef,
   type ViewDefinition,
+  type PreviewPlace,
 } from '@accomplice/contract';
 import type { ReadDatabase } from '@accomplice/store';
 import {
@@ -76,7 +78,10 @@ import {
   previewMessageSlot,
   readCohortValues,
 } from './view-cohort.js';
-import { referenceResolution } from './reference-resolution.js';
+import {
+  referenceResolution,
+  slackOriginalUrl,
+} from './reference-resolution.js';
 
 const catalog = capabilities(liveCatalog);
 const unsafe = (): never => {
@@ -475,6 +480,11 @@ function* encodePreview(
     text: string;
     author: string | null;
     resolvedMarkdown: string | null;
+    authorKey: string | null;
+    placeKey: string | null;
+    originalUrl: string | null;
+    containingPlace?: string;
+    timestamp?: string;
   };
   const entries: Entry[] = [];
   const byId = new Map<string, Entry>();
@@ -483,10 +493,13 @@ function* encodePreview(
     const slot = previewMessageSlot(db(), binding, id);
     if (slot) {
       const { bytes, at } = slot;
-      const entry = {
+      const entry: Entry = {
         id,
         at,
         author: null,
+        authorKey: null,
+        placeKey: null,
+        originalUrl: null,
         text:
           bytes === null
             ? 'Message unavailable.'
@@ -533,7 +546,11 @@ function* encodePreview(
   const row = ports.row(ref);
   const firstId = values ? values.firstText : entries[0]?.id;
   const first = firstId ? cohortMessage(db(), binding, firstId) : undefined;
-  const place = first && currentConversationPlace(db(), binding, first.placeId);
+  const place =
+    first &&
+    (values && values.places.has(first.placeId)
+      ? values.places.get(first.placeId)
+      : currentConversationPlace(db(), binding, first.placeId));
   const savedTitle = values ? undefined : yield* row.value('title');
   let title = 'Conversation';
   if (savedTitle?.state === 'set' && typeof savedTitle.value === 'string') {
@@ -543,21 +560,18 @@ function* encodePreview(
     title = yield* previewFallbackTitle(db(), binding, firstId);
   }
   const link =
-    first &&
-    place &&
-    /^[A-Z0-9]{1,32}$/.test(place.identifier) &&
-    /^\d{1,18}\.\d{6}$/.test(first.timestamp)
-      ? `https://app.slack.com/archives/${place.identifier}/p${first.timestamp.replace('.', '')}`
-      : null;
-  const meta = previewBody.omit({ messages: true, pins: true }).parse({
-    itemRef: wire(ref),
-    title,
-    marker,
-    place: place?.name ? safeReferenceWording(place.name) : null,
-    asks: values ? null : yield* readPreviewAsks(db, binding, address),
-    attention: values ? null : ((yield* row.detail()) ?? null),
-    links: link ? [{ label: 'Open in Slack', url: link }] : [],
-  });
+    first && place ? slackOriginalUrl(place.identifier, first.timestamp) : null;
+  const meta = previewBody
+    .omit({ messages: true, pins: true, places: true })
+    .parse({
+      itemRef: wire(ref),
+      title,
+      marker,
+      place: place?.name ? safeReferenceWording(place.name) : null,
+      asks: values ? null : yield* readPreviewAsks(db, binding, address),
+      attention: values ? null : ((yield* row.detail()) ?? null),
+      links: link ? [{ label: 'Open in Slack', url: link }] : [],
+    });
   body.append('{');
   for (const [i, [key, value]] of Object.entries(meta).entries()) {
     if (i) body.append(',');
@@ -602,7 +616,16 @@ function* encodePreview(
   const resolver = referenceResolution(db, binding, workspace, {
     lookup: () => stats.referenceBatches++,
     queried: () => stats.referenceSql++,
+    preview: {
+      containing: values
+        ? values.places
+        : new Map(first ? [[first.placeId, place]] : []),
+      queried: () => stats.containingPlaceSql++,
+    },
   });
+  yield* resolver.seedPlaces();
+  const places = new Map<string, PreviewPlace>();
+  const needed = new Set<string>();
   function* newest() {
     for (let i = entries.length - 1; i >= 0; i--) {
       const { id } = entries[i]!;
@@ -615,21 +638,53 @@ function* encodePreview(
   }
   yield* resolver.project(
     newest(),
-    (value) => {
+    function* (value, metadata) {
       const entry = byId.get(value.key)!;
       if (entry.resolvedMarkdown === null) stats.placeholders--;
       entry.text = value.text;
       entry.resolvedMarkdown = value.markdown;
       entry.author = value.author?.label ?? null;
+      entry.authorKey = value.author?.target?.id ?? null;
+      if (metadata.containingPlace !== undefined) {
+        entry.containingPlace = metadata.containingPlace;
+        needed.add(metadata.containingPlace);
+      }
+      if (metadata.timestamp !== undefined)
+        entry.timestamp = metadata.timestamp;
+      for (const [id, row] of metadata.mentionedPlaces) {
+        places.set(id, row);
+        yield;
+      }
     },
     optionalExpired,
     (key, author) => {
       byId.get(key)!.author = author?.label ?? null;
     },
   );
+  yield* resolver.loadContaining(needed, optionalExpired);
   for (const [index, entry] of entries.entries()) {
     if (index) body.append(',');
-    yield* encodeJson(body, previewBody.shape.messages.element.parse(entry));
+    const { containingPlace, timestamp, ...message } = entry;
+    const place =
+      containingPlace === undefined
+        ? undefined
+        : resolver.containing.get(containingPlace);
+    if (place && containingPlace !== undefined) {
+      places.set(place.key, place);
+      message.placeKey = place.key;
+      message.originalUrl =
+        timestamp === undefined
+          ? null
+          : slackOriginalUrl(containingPlace, timestamp);
+    }
+    yield* encodeJson(body, previewBody.shape.messages.element.parse(message));
+  }
+  body.append('],"places":[');
+  let comma = false;
+  for (const place of places.values()) {
+    if (comma) body.append(',');
+    yield* encodeJson(body, previewPlace.parse(place));
+    comma = true;
   }
   body.append(']}');
   return 200;
@@ -656,6 +711,7 @@ export function prepareConversationRead(
           bodyReads: 0,
           referenceBatches: 0,
           referenceSql: 0,
+          containingPlaceSql: 0,
           entries: 0,
           placeholders: 0,
         };

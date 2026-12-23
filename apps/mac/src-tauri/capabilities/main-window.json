@@ -12,6 +12,7 @@
     "allow-copy-start-command",
     "allow-open-slack-setup",
     "allow-open-source",
+    "allow-open-source-place",
     "allow-open-markdown-link",
     "allow-update-shortcut-hints",
     "core:event:allow-listen",

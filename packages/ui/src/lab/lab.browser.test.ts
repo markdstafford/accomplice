@@ -159,6 +159,20 @@ test.each([
         await lightHeading.evaluate((e) => e.getBoundingClientRect().left),
       ).toBe(textEdge);
       for (const [index, preview] of (await panels.all()).entries()) {
+        const timeline = preview.locator('.ac-ui-timeline').first();
+        expect(
+          await timeline.getByRole('list', { name: 'Messages' }).count(),
+        ).toBe(1);
+        expect(
+          await timeline
+            .getByText('Place unavailable', { exact: true })
+            .count(),
+        ).toBe(1);
+        expect(
+          await timeline
+            .locator('[data-follow-up=true] time[tabindex="0"]')
+            .count(),
+        ).toBe(1);
         for (const label of [
           'compact · 13px · Item 123',
           `base · ${density === 'regular' ? '14px' : '13px'} · Item 123`,

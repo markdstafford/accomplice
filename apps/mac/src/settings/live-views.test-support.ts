@@ -466,6 +466,7 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
             prop('state', String(row.fields.state ?? 'Ready for review')),
             row.properties!.find(({ property }) => property === 'priority')!,
           ],
+          places: [],
           messages: [
             {
               id: 'fixture-message',
@@ -474,6 +475,9 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
                 : 'The draft is ready for review.',
               at,
               author: 'Jamie',
+              authorKey: null,
+              placeKey: null,
+              originalUrl: null,
             },
           ],
           asks: null,

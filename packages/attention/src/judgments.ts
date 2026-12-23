@@ -291,7 +291,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     private readonly options: JudgmentOptions,
   ) {
     database.changeLog.registerKind(event, {});
-    this.actions = new AttentionActions(properties, {
+    this.actions = new AttentionActions(database, properties, {
       now: options.now,
       prepare: options.prepareAction ?? options.prepare,
       changed: (tx, itemId) => this.#change(tx, itemId),
@@ -1365,8 +1365,8 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         changes.reshaped.has(address),
       );
       if (scope) {
-        this.actions.recordReplies(tx, binding, scope);
-        this.#sync(tx, binding, scope);
+        if (!this.actions.recordReplies(tx, binding, scope))
+          this.#sync(tx, binding, scope);
       } else {
         tx.db
           .delete(projections)

@@ -40,6 +40,12 @@ history. No migration rewrites earlier history. See
 [the decision](../decisions/conversation-member-history.md) and
 [isolated measurements](clean-reingestion.md#one-conversation-measurement-204).
 
+Attention reply history is separate from the conversation operation ledger.
+Migration 0045 records action-time coverage in spans scoped to the recorded
+viewer, source and item. The reply keeps coverage after moves or splits without
+using the current row address as a grant or covering messages that arrived
+later. See [the decision](../decisions/conversation-member-history.md#reply-action-history-204-part-c).
+
 ## Visibility and retention
 
 Shared membership, history, split constraints, merge evidence, and anchored

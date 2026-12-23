@@ -1127,11 +1127,17 @@ job and foreground replay reconcile generated work from that suffix. The separat
 ## Personal Attention choices and action record
 
 - `packages/attention/src/actions/commands.ts` validates the exact current viewer scope, records
-  explicit requests and deferred own source replies, and finishes snapshots in the writer.
+  explicit requests and deferred own source replies. Reconciliation and the transaction-end
+  fallback batch due replies by current scope and project once per batch.
   Undo resolves surviving parts through Conversations' `currentConversationScopeMember` port;
   authorized tombstones do not contribute parts, and inaccessible members still block undo.
   `record.ts` gates historical values and receipt publication on their evidence; `last-opened.ts`
   reads the maximum occurrence time over action-time membership, not over expanded choice coverage.
+  `reply-record.ts` persists and expands half-open spans for member IDs, support, rule matches
+  and citations (migration 0045). Old reply and explicit action snapshots remain as written;
+  both reply formats use the same historical access checks. The reply unit fixture compares
+  the two formats across reshaping, permission changes and restart, and counts storage and
+  batch work.
 - `choices/coverage.ts` persists per-message continuation and scoped predecessor transitions;
   `choices/merge.ts` resolves full versus partial coverage by writer order. `choices/new-asks.ts`
   checks admitted ask introductions against each active footprint's intake boundary, not
@@ -1279,8 +1285,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   uses one admission fence for directory, snapshot and exact preview.
 - `apps/service/src/browse-preparation.ts` owns the boot refusal, backup,
   resumable offline batches, certification and guarded restore. Preparation
-  and restore accept explicit prior migrations, including 0043 for the
-  0044 membership-index upgrade; installed
+  and restore accept explicit prior migrations, including 0043 and 0044 for the
+  membership-index and reply-record upgrades; installed
   boot still requires the current migration and its certificate. Restore
   compares a verified scratch copy at the live migration index so newly recorded
   lifecycle gates and Team evidence cannot be lost. The bundled `prepare-browse-routing.ts` entry point is

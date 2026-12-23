@@ -349,7 +349,7 @@ messages are longer or shorter, and real channels are busier or quieter.
 - **Long unbroken conversations:** the 484 MB rehearsal predates #204. A channel run
   continues when the next gap is equal to or less than 45 minutes by default. On #204,
   jobs-off measurements show roughly proportional size and writer CPU for one run.
-  Grouping refresh and normal live publication still need separate measurement. Old
+  The service import and live delivery measurements below use jobs on. Old
   rows remain on upgrade; check the report during the first trial hour.
 
 ### One-conversation measurement (#204)
@@ -386,8 +386,20 @@ installing 0044 does not reclaim it.
 **Processor time:** 4× the input used 4.10× / 3.81× the controlled intake CPU. This
 supports bounded structural intake, not proportional service CPU through settlement.
 Grouping jobs still materialize parts; normal live intake can synchronously project and
-reconcile the changed row. Keep #204 open pending a wired service measurement in both
-orders.
+reconcile the changed row.
+
+**Wired service, jobs on:** The host's 1,500-message synthetic Slack import on
+main used 687 MB and 171 processor seconds after restarting partway. The Parts
+A+B build used 219 MB and 163 seconds. It wrote 1,500 conversation history
+member rows, but 374 reply actions still wrote 283,587 action-member rows. A
+6,000-message Parts A+B run was stopped at 587 replies, 557 MB and 850 processor
+seconds. Part C removes the repeated reply payloads; the operator will measure
+the finished build with jobs on.
+
+Live delivery cost about 175 processor seconds for 300 back-to-back messages
+on both main and the Parts A+B build. Grouping, attention and lifecycle jobs
+reread the conversation after each message. The owner scoped that cost out of
+#204; this change does not address those live rereads.
 
 **Repeat on the trial host before reimport:**
 

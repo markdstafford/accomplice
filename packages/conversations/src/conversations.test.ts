@@ -66,6 +66,7 @@ import { conversationIntroductionPosition } from './visibility/read-port.js';
 import { conversationEvents } from './identity/storage.js';
 import { readTuning } from './tuning.js';
 import {
+  groupingSupport,
   groupingWork,
   groupingJudgments,
   groupingParts,
@@ -673,7 +674,37 @@ test('a retained unit wakes the old anchor on append and refresh retires it on p
   refresh();
   const original = groupingInputs.partId(unit, anchor);
   expect(part()).toMatchObject([{ id: original, anchor, unit }]);
+  const operands = { kind: 'pair', parts: [original, 'peer-part'] } as const;
+  f.db.transaction((tx) => {
+    tx.db
+      .insert(groupingWork)
+      .values({
+        key: 'anchored-pair',
+        kind: 'pair',
+        operands: { ...operands, parts: [...operands.parts] },
+        generation: 0,
+        state: 'none',
+        raw: [],
+        admitted: [],
+        guards: [],
+      })
+      .run();
+    tx.db
+      .insert(groupingSupport)
+      .values({
+        key: 'anchored-pair',
+        role: 'input',
+        ref: groupingInputs.partRef(original),
+      })
+      .run();
+  });
+  const enqueue = vi.spyOn(f.jobs, 'enqueue');
   f.write(message('ANCHOR', '101.000000'));
+  expect(
+    enqueue.mock.calls
+      .filter(([, job]) => job.type === 'conversations.grouping.judge')
+      .map(([, job]) => job.payload),
+  ).toEqual([operands]);
   refresh();
   expect(part()).toMatchObject([{ id: original, anchor, unit }]);
   const earlier = f.write(message('ANCHOR', '99.000000'));
@@ -682,6 +713,32 @@ test('a retained unit wakes the old anchor on append and refresh retires it on p
   expect(part()).toMatchObject([
     { id: groupingInputs.partId(unit, earlier), anchor: earlier, unit },
   ]);
+});
+
+test('a matching retained thread key blocks a DM segment extension', () => {
+  const f = fixture();
+  f.channel('DIRECT', 'dm');
+  const anchor = f.write(message('DIRECT', '100.000000'));
+  // DM partitioning never creates threads. Seed the competing persisted key
+  // directly to exercise the guard independently of the tuning/reflow gate.
+  f.db.transaction((tx) => {
+    const segment = tx.db.select().from(conversationUnits).get()!;
+    tx.db
+      .insert(conversationUnits)
+      .values({
+        ...segment,
+        id: 'retained-thread',
+        kind: 'thread',
+        key: 'DIRECT/101.000000',
+      })
+      .run();
+  });
+  const partition = vi.spyOn(partitioning, 'partition');
+  const proof = vi.spyOn(extension, 'closedUncutOwner');
+  const reply = f.write(message('DIRECT', '101.000000'));
+  expect(partition).toHaveBeenCalledTimes(1);
+  expect(proof).not.toHaveBeenCalled();
+  expect(f.conversation(reply)).toBe(f.conversation(anchor));
 });
 
 test('cross-unit owners, explicit cuts and stale revisions take full placement', () => {

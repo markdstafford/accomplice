@@ -48,9 +48,9 @@ import { canonicalDirectory, readSettings } from './settings.js';
 const blocker = 'browse-preparation.json';
 const fixedStatus = '{"version":1,"code":"preparation_required"}\n';
 const reserveBytes = 64 * 1024 * 1024;
-// The legacy activation schemas and the pre-0044 index schema are recognized
+// Legacy activation and the last two additive upgrade baselines are recognized
 // by offline maintenance only. Installed boot still checks the current hash.
-const priorBrowseSchemas = [34, 35, 36, 43] as const;
+const priorBrowseSchemas = [34, 35, 36, 43, 44] as const;
 const evidenceGateSchema = 36;
 
 function exists(filename: string) {

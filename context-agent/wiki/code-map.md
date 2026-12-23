@@ -12,6 +12,9 @@
   its accessible name can start with `Unread:` and change after it is opened.
   It centers the option before clicking to establish a nonzero list offset even if the row
   is already fully visible.
+  Browse checks the message clock's `datetime` inside the Messages list, not the timeline's
+  civil date. The Appearance sample compares clock geometry in Settings content coordinates:
+  Tab can scroll the clock into view without moving it in the layout.
 - `packages/ui/src/components/conversation-timeline.tsx` owns the preview message display. The service
   supplies viewer-scoped author labels in `apps/service/src/view-rest.ts`.
   `components/settings.tsx` exports `SettingsActions` for source and setup button groups.
@@ -912,7 +915,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   scrollport; CSS reserves the outline clearance for vertical focus scrolling.
   The read-only Markdown specimen has a scheme-qualified region name because both
   specimens share a page. The contrast check locates the named Contrast pairings
-  table before selecting its first data row; the Markdown specimen also contains a table.
+  table and selects the `text on bg` row by name: the Markdown specimen also contains a table,
+  and avatar contrast pairings can precede the text pair.
   `src/lab/lab.browser.test.ts` checks an
   independent inventory, live keyboard states, open overlays, axe, and clipped toast placement
   across both theme columns. It scopes the Settings and first-run disclosures by their independent

@@ -1279,7 +1279,15 @@ async function sweepConversationPreferences(
   const geometry = () =>
     followUpTime.evaluate((node) => {
       const { width, height, x, y } = node.getBoundingClientRect();
-      return { width, height, x, y };
+      const scroller = node.closest('.ac-ui-settings-scroll')!;
+      const { left, top } = scroller.getBoundingClientRect();
+      // Tab can scroll Settings to reveal the clock without moving it in the layout.
+      return {
+        width,
+        height,
+        x: x - left + scroller.scrollLeft,
+        y: y - top + scroller.scrollTop,
+      };
     });
   const reserved = await geometry();
   await tabToFollowUp();
@@ -2110,7 +2118,8 @@ test.each(['compact', 'regular'])(
       ).toBe('none');
       expect(
         await page
-          .locator('.ac-ui-preview-message time')
+          .getByRole('list', { name: 'Messages', exact: true })
+          .locator('.ac-ui-timeline-clock time')
           .getAttribute('datetime'),
       ).toBe('2026-12-02T19:00:00.000Z');
       for (const width of [880, 680, 360]) {

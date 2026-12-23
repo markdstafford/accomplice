@@ -203,16 +203,18 @@ test.each([
         expect([...new Set(swatchColors)]).toEqual([accent]);
       }
 
-      const firstPair = panels
+      const textPair = panels
         .first()
         .getByRole('table', { name: 'Contrast pairings', exact: true })
         .getByRole('row')
-        .nth(1);
-      expect(await firstPair.innerText()).toMatch(
+        .filter({
+          has: page.getByRole('cell', { name: 'text on bg', exact: true }),
+        });
+      expect(await textPair.innerText()).toMatch(
         /text on bg\s+\d+\.\d+:1\s+4\.5:1\s+Pass/,
       );
       expect(
-        await firstPair.locator('.ui-lab-swatch').evaluate((element) => {
+        await textPair.locator('.ui-lab-swatch').evaluate((element) => {
           const css = getComputedStyle(element);
           return [css.color, css.backgroundColor];
         }),

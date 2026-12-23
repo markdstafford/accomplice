@@ -99,6 +99,7 @@ export const requiredSpecimens = [
   'settings',
   'first-run',
   'live-view',
+  'reading-timeline',
   'shell-in-place',
   'shell-overlay',
   'shell-peek',

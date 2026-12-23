@@ -1,19 +1,21 @@
 -- Replace current v1 revisions; historical revisions and existing model artifacts stay intact.
+-- Backup restore migrates a copy again and compares every row with the live
+-- store, so derive each value from stored rows, never from the clock or random().
 CREATE TEMP TABLE embedding_recipe_cutover AS
 SELECT p.id AS profile_id, r.id AS prior_id,
   (SELECT max(history.revision_number) + 1 FROM ai_profile_revisions history
    WHERE history.profile_id = p.id) AS next_revision,
   CASE WHEN p.id = 'local' AND r.id = 'local:2' THEN 'local:normalized-v2:local:2'
-    ELSE lower(hex(randomblob(16))) END AS next_id,
+    ELSE 'normalized-v2:' || r.id END AS next_id,
   CASE WHEN p.id = 'local' AND r.id = 'local:2' THEN 'space:normalized-v2:local'
-    ELSE 'space:normalized-v2:' || lower(hex(randomblob(16))) END AS space_id
+    ELSE 'space:normalized-v2:' || r.id END AS space_id
 FROM ai_profiles p JOIN ai_profile_revisions r ON r.id = p.current_revision_id
 WHERE p.kind = 'embedding' AND r.settings ->> '$.unitRecipeId' = 'unit:v1'
   AND r.settings ->> '$.topicRecipeId' = 'topic:v1';
 --> statement-breakpoint
 INSERT INTO ai_profile_revisions
   (id, profile_id, revision_number, name, created_at_ms, model, settings, target, endpoint_id)
-SELECT c.next_id, c.profile_id, c.next_revision, r.name, CAST(unixepoch() AS INTEGER) * 1000, r.model,
+SELECT c.next_id, c.profile_id, c.next_revision, r.name, r.created_at_ms, r.model,
   json_set(r.settings, '$.unitRecipeId', 'unit:v2', '$.topicRecipeId', 'topic:v2'),
   r.target, r.endpoint_id
 FROM embedding_recipe_cutover c JOIN ai_profile_revisions r ON r.id = c.prior_id;
@@ -32,9 +34,10 @@ UPDATE ai_profiles SET current_revision_id = (
   SELECT next_id FROM embedding_recipe_cutover WHERE profile_id = ai_profiles.id
 ) WHERE id IN (SELECT profile_id FROM embedding_recipe_cutover);
 --> statement-breakpoint
+-- A v1 space can never serve again, so its cleanup is due at once.
 UPDATE embedding_spaces SET
   status = CASE status WHEN 'serving' THEN 'retired' ELSE 'discarded' END,
-  cleanup_after_ms = CAST(unixepoch() AS INTEGER) * 1000 + 86400000
+  cleanup_after_ms = created_at_ms
 WHERE status IN ('serving', 'building')
   AND defining_revision_id IN (
     SELECT id FROM ai_profile_revisions

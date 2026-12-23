@@ -2205,11 +2205,19 @@ test.each(['compact', 'regular'])(
           pressed: true,
         });
         await active.waitFor();
-        const bounds = (await active.boundingBox())!;
-        expect(bounds.width).toBeGreaterThan(0);
-        expect(bounds.x + bounds.width).toBeLessThanOrEqual(
-          (await button(page, 'Triage').boundingBox())!.x,
-        );
+        // The chips collapse on a resize observation after the viewport changes.
+        // Read both boxes in one frame and wait for the settled layout.
+        const triage = await button(page, 'Triage').elementHandle();
+        await expect
+          .poll(() =>
+            active.evaluate((el, other) => {
+              const chip = el.getBoundingClientRect();
+              return chip.width > 0
+                ? other!.getBoundingClientRect().left - chip.right
+                : Number.NEGATIVE_INFINITY;
+            }, triage),
+          )
+          .toBeGreaterThanOrEqual(0);
         expect((await button(page, 'More').boundingBox())!.x).toBeLessThan(
           width,
         );

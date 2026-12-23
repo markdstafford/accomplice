@@ -21,6 +21,24 @@ export const accentNames = [
 ] as const;
 export type Accent = (typeof accentNames)[number];
 
+/** Timeline hue order: neighbors are far apart, and the last is the spare. */
+export const avatarHueOrder = [
+  'blue',
+  'flamingo',
+  'teal',
+  'peach',
+  'lavender',
+  'green',
+  'pink',
+  'sky',
+  'yellow',
+  'mauve',
+  'maroon',
+  'sapphire',
+  'rosewater',
+  'red',
+] as const satisfies readonly Accent[];
+
 const hues: Record<Scheme, Record<Accent, string>> = {
   light: {
     rosewater: '#dc8a78',
@@ -90,7 +108,7 @@ export function shippedTheme(scheme: Scheme, accent: Accent = 'mauve') {
     return deriveTheme({
       ...palettes[scheme],
       accent: hues[scheme][accent],
-      avatarHues: accentNames.map((name) => hues[scheme][name]),
+      avatarHues: avatarHueOrder.map((name) => hues[scheme][name]),
     });
   } catch (cause) {
     throw new Error(

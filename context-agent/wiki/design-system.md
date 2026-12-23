@@ -713,13 +713,18 @@ Date and place labels are inside the following list item, not outline headings.
 The labeled place rule can sit right or center. Only the permitted name is a
 link; its icon and rule are inert. Unresolved places get no icon or inferred
 source. The participant inspector uses an anchored, read-only Radix popover.
-Its inline author button uses accent text on the timeline surface, not the
-browser's native button fill, and retains the shared focus outline.
+
+Clickable names, clocks and places are quiet at rest: names use the text color and
+semibold weight, clocks and places the muted color, with no underline. Hover and
+`:focus-visible` add accent text and an underline. Only links inside message bodies
+are always underlined. A lead clock below 576 px sits 8 px after the name; the right
+edge belongs to place dividers. Names stay on one line and end in an ellipsis; the
+accessible name and the inspector keep the full name.
 
 The outlined avatar uses an account's current initials, or a neutral mark. Its
 foreground is checked at 4.5:1 against the page, sunken, and deep surfaces, which
 also exceeds the 3:1 stroke requirement. The thirteenth slot is assigned before
-cycling. A spare swatch replaces a slot that matches the accent without moving
+cycling. `avatarHueOrder` keeps neighboring slots far apart, starting with blue and flamingo. A spare swatch replaces a slot that matches the accent without moving
 accounts between slots. No photo data is supplied to the avatar.
 
 The lab's Reading timeline specimen includes a permitted destination, an unavailable

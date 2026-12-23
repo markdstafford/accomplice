@@ -195,6 +195,8 @@ test('preserves authored selection and checks timeline geometry and destinations
         await page.evaluate(() =>
           (document.activeElement as HTMLElement).blur(),
         );
+        // The click's own scroll can still arrive and close a focus tooltip.
+        await page.mouse.move(0, 0);
         await link.focus();
         const tooltip = page.getByRole('tooltip');
         await tooltip.waitFor();
@@ -308,6 +310,47 @@ test('preserves authored selection and checks timeline geometry and destinations
         );
         const before = await measure();
         expect(before.gaps).toEqual([4, 12]);
+        const quiet = await pane.evaluate((root) => {
+          const lead = (n: number) => root.querySelector('#message-case-' + n)!;
+          const part = (item: Element, name: string) =>
+            item.querySelector('.ac-ui-timeline-' + name)!;
+          const long = lead(5);
+          const named = getComputedStyle(part(long, 'person'));
+          const plain = getComputedStyle(part(lead(6), 'author'));
+          const box = (item: Element, name: string) =>
+            part(item, name).getBoundingClientRect();
+          const text = document.createRange();
+          text.selectNodeContents(part(long, 'body').querySelector('p')!);
+          return {
+            chrome: [
+              named.borderTopWidth,
+              named.backgroundColor,
+              named.paddingLeft,
+            ],
+            sameFont: named.font === plain.font && named.color === plain.color,
+            underlines: [
+              ...root.querySelectorAll(
+                '.ac-ui-timeline-clock a, .ac-ui-timeline-place a',
+              ),
+            ].filter((a) => getComputedStyle(a).textDecorationLine !== 'none')
+              .length,
+            clear: box(long, 'person').right <= box(long, 'clock').x,
+            nameLines:
+              box(long, 'person').height / box(lead(0), 'person').height,
+            textDrop: text.getBoundingClientRect().y - box(long, 'person').y,
+            leadGap: box(lead(0), 'clock').x - box(lead(0), 'person').right,
+          };
+        });
+        expect(quiet).toMatchObject({
+          chrome: ['0px', 'rgba(0, 0, 0, 0)', '0px'],
+          sameFont: true,
+          underlines: 0,
+          nameLines: 1,
+        });
+        expect(quiet.clear).toBe(true);
+        if (width === 576) {
+          expect(Math.abs(quiet.textDrop)).toBeLessThan(4);
+        } else expect(quiet.leadGap).toBeCloseTo(8, 0);
         expect(await opacity()).toBe('0');
         expect(await clock.locator('.ac-ui-timeline-full').isVisible()).toBe(
           !avatars,

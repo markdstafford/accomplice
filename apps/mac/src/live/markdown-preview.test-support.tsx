@@ -54,6 +54,7 @@ function Fixture() {
   );
 }
 
+const longName = 'Alexandria Featherstonehaugh-Montgomery';
 const slack = 'https://app.slack.com/archives/CREHEARSAL';
 const github = 'https://example.test/rehearsal';
 const places = [
@@ -94,18 +95,20 @@ const timeline: ItemPreview = {
     ['slack', 'slack-jo', 'Jo', 'Checking now.', slack + '/p1234567891'],
     ['github', 'github-ari', 'Ari', 'Approved.', github + '/comments/1'],
     ['slack', 'slack-ari', 'Ari', 'Thanks.', slack + '/p1234567892'],
+    ['slack', 'slack-long', longName, 'Welcome.', slack + '/p1234567893'],
+    ['slack', null, null, 'Hello.', slack + '/p1234567894'],
   ].map(([placeKey, authorKey, author, text, originalUrl], index) => ({
     id: 'case-' + index,
     at: Date.UTC(2026, 11, 22, 9, 2 + index),
-    author: author!,
-    authorKey: authorKey!,
+    author: author ?? null,
+    authorKey: authorKey ?? null,
     placeKey: placeKey!,
     originalUrl: originalUrl ?? null,
     text: text!,
     resolvedMarkdown: text!,
   })),
 };
-const noProfile = { epoch: 0, live: false, failed: false };
+const profile = { epoch: 1, live: true, failed: false };
 const hues = new TimelineHues();
 const session = {
   id: 1,
@@ -133,15 +136,15 @@ function TimelineFixture() {
             session={session}
             conversationKey="rehearsal"
             withdrawnAt={undefined}
-            admittedProfileEpoch={undefined}
+            admittedProfileEpoch={1}
             isCurrent={() => true}
             failed={() => {}}
             timeline={{
               hues,
               profile: {
-                ...noProfile,
-                held: true,
-                read: () => noProfile,
+                ...profile,
+                held: false,
+                read: () => profile,
                 subscribe: () => () => {},
                 retry: undefined,
               },

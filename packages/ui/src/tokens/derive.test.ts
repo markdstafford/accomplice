@@ -5,7 +5,12 @@ import { applyPalette } from '../index.ts';
 import { deriveTheme } from './derive.ts';
 import type { Palette, Theme } from './derive.ts';
 import { avatarRoles, pairings } from './pairings.ts';
-import { accentNames, schemes, shippedTheme } from './shipped.ts';
+import {
+  accentNames,
+  avatarHueOrder,
+  schemes,
+  shippedTheme,
+} from './shipped.ts';
 import { themeVariables } from './variables.ts';
 
 function relativeLuminance(hex: string) {
@@ -121,6 +126,8 @@ test.each(
   expect(new Set(avatar).size).toBe(avatarRoles.length);
   expect(avatar).not.toContain(theme.colors.accent);
   expect(avatar).not.toContain(theme.colors['accent-text']);
+  expect(new Set(avatarHueOrder)).toEqual(new Set(accentNames));
+  expect(avatarHueOrder.slice(0, 2)).toEqual(['blue', 'flamingo']);
   expect(
     contrast(theme.colors.accent, theme.colors['accent-hover']),
   ).toBeGreaterThanOrEqual(1.12);

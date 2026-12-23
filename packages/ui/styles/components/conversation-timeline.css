@@ -67,7 +67,16 @@
 
 .ac-ui-timeline-author {
   font-weight: var(--font-weight-ui-semibold);
-  overflow-wrap: anywhere;
+  min-inline-size: 0;
+}
+
+/* The wrapper of a clickable name must not clip its focus outline. */
+.ac-ui-timeline-author:not(:has(.ac-ui-timeline-person)),
+.ac-ui-timeline-person {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ac-ui-timeline-person {
@@ -75,9 +84,26 @@
   background: transparent;
   padding: 0;
   font: inherit;
-  color: var(--color-accent-text);
+  color: inherit;
   text-align: start;
   cursor: pointer;
+  max-inline-size: 100%;
+}
+
+/* Names, clocks and places stay quiet; only message links are always marked. */
+.ac-ui-timeline :is(.ac-ui-timeline-clock, .ac-ui-timeline-place) a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.ac-ui-timeline
+  :is(
+    .ac-ui-timeline-person,
+    .ac-ui-timeline-clock a,
+    .ac-ui-timeline-place a
+  ):is(:hover, :focus-visible) {
+  color: var(--color-accent-text);
+  text-decoration: underline;
 }
 
 .ac-ui-timeline-avatar {
@@ -178,9 +204,18 @@
     .ac-ui-timeline-byline {
     grid-column: 1 / -1;
     grid-template-columns:
-      var(--ui-timeline-avatar-gutter) minmax(0, 1fr)
+      var(--ui-timeline-avatar-gutter) minmax(0, max-content)
       max-content;
     column-gap: 0;
+  }
+  .ac-ui-timeline-list[data-avatars='false']
+    [data-follow-up='false']
+    .ac-ui-timeline-byline {
+    grid-template-columns: minmax(0, max-content) max-content;
+    column-gap: 0;
+  }
+  [data-follow-up='false'] .ac-ui-timeline-clock {
+    margin-inline-start: var(--spacing-ui-2);
   }
   .ac-ui-timeline-list[data-avatars='true'] .ac-ui-timeline-body {
     grid-column: 2;
@@ -237,4 +272,12 @@
   .ac-ui-timeline-full {
     display: none;
   }
+}
+
+.ac-ui-inspector ul {
+  display: grid;
+  gap: var(--spacing-ui-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }

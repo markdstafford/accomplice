@@ -22,6 +22,12 @@ import {
 } from './read-only-markdown.js';
 import type { Session } from './use-live-view.js';
 
+const kindLabels: Record<ParticipantIdentity['kind'], string> = {
+  person: 'Person',
+  bot: 'Bot',
+  agent: 'Agent',
+  unknown: 'Unknown kind',
+};
 type Opener = (url: string) => Promise<void>;
 export class TimelineHues {
   readonly #conversations = new Map<string, Map<string, number>>();
@@ -304,11 +310,7 @@ export function LiveConversationTimeline({
           {person.details ? (
             <>
               <strong>{person.details.name}</strong>
-              <p>
-                {person.details.kind === 'unknown'
-                  ? 'Unknown kind'
-                  : person.details.kind}
-              </p>
+              <p>{kindLabels[person.details.kind]}</p>
               <ul role="list" aria-label="Permitted accounts">
                 {person.details.accounts.map(({ id, name, handle }) => (
                   <li key={id}>

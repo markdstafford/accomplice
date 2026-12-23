@@ -330,7 +330,7 @@ export function AnchoredInspector({
         <PopoverPrimitive.Portal container={target}>
           <PopoverPrimitive.Content
             ref={contentRef}
-            className="ac-ui-overlay ac-ui-popover"
+            className="ac-ui-overlay ac-ui-popover ac-ui-inspector"
             aria-label={label}
             align="start"
             sideOffset={4}

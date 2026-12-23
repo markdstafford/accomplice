@@ -59,7 +59,7 @@ Example in 24-hour time: `Today · Dec 22` → `Slack #release` → `Ari 09:00 R
 1. **Preview metadata — confirmed.** The existing preview read always returns the added place table, author key, place key, and original link. The app and service update together.
 2. **Authors and person mentions — confirmed.** Open a small shared, read-only popover anchored to the name. Use the approved `GET /v1/accounts/:accountId/participant` read to show only the permitted name, kind, and accounts. Fetch once per opening; close and discard the result on loss of access. On ordinary dismissal restore focus to the invoking name, or to a surviving timeline control or the pane if the name is gone. The new route accepts an account ID rather than changing the meaning of the existing participant path parameter. No new screen, editing, or account actions.
 3. **Hue identity — confirmed.** Assign a stable hue slot per permitted speaking account. This satisfies the issue's participant-hue requirement with one connected source. In the synthetic example, Ari's Slack messages keep one slot; the GitHub account uses a different slot. One hue per person across accounts is follow-up work. Do not infer identity from names or look up membership to color the timeline. Turn grouping uses the exact account key.
-4. **Photos — open.** Default to initials only. Leave the shared avatar component ready to accept a photo later, but send no photo URL, load no remote image, and make no CSP, proxy, or cache change.
+4. **Photos — confirmed.** Initials only in this issue; photos are separate follow-up work. Leave the shared avatar component ready to accept a photo later, but send no photo URL, load no remote image, and make no CSP, proxy, or cache change.
 
 ### Scope and dependencies
 

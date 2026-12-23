@@ -11,6 +11,9 @@ export const retention = 30 * 86_400_000;
 export const checkpointInterval = 5_000;
 export const lapse = 20_000;
 export const skew = 1_000;
+/** Initial-import pages wait here while Slack access is closed. */
+export const historyAccess = (sourceId: string) =>
+  'slack-history-access:' + sourceId;
 export const getLive = (db: ReadDatabase, sourceId: string) =>
   db
     .select()

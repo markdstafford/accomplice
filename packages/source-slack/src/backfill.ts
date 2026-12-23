@@ -31,7 +31,7 @@ import {
 import { anchorMappedObservation } from './map/identities.js';
 import { refreshDelay, registerPacing } from './pacing.js';
 import type { SlackPage, SlackReadRequest } from './read.js';
-import { getLive, placeOrder } from './live/state.js';
+import { getLive, historyAccess, placeOrder } from './live/state.js';
 import { SlackSession } from './session.js';
 import {
   slackCursorHistory,
@@ -45,7 +45,6 @@ import {
 const day = 86_400_000;
 const pageType = 'slack.history-page';
 const sweepType = 'slack.history-reconcile';
-const historyAccess = (id: string) => 'slack-history-access:' + id;
 const repair = 'slack.history-access';
 // Keep Slack page handlers below the shared admission budget even while a
 // single method is slow. Unadmitted descriptors remain durable in SQLite.

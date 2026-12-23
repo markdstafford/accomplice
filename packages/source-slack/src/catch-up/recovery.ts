@@ -38,7 +38,7 @@ import {
   type SlackBinding,
   type SlackSession,
 } from '../session.js';
-import { getLive, limits, recordLimit } from '../live/state.js';
+import { getLive, historyAccess, limits, recordLimit } from '../live/state.js';
 
 const day = 86_400_000;
 const batch = 100;
@@ -99,8 +99,12 @@ export class SlackRecovery {
       getLive(tx.db, sourceId)?.opening != null &&
       this.session.binding(tx.db)?.record.id === sourceId &&
       slackAccessOpen(tx.db, sourceId, this.session.now())
-    )
+    ) {
       this.jobs.unblock(tx, sessionHold(sourceId));
+      // A lapse records no hold, so reopening after one changes no source gate.
+      // Import pages must be woken here too.
+      this.jobs.unblock(tx, historyAccess(sourceId));
+    }
   }
 
   #needsDrain(db: ReadDatabase, sourceId: string, runId: string) {

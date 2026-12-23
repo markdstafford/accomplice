@@ -240,7 +240,7 @@ test('maintenance refuses without a hold or lock and certifies without starting 
   expect(installedBrowseAllowed(account, path)).toBe(false);
 });
 
-test.each([35, 36])(
+test.each([35, 36, 43])(
   'preparation and restore accept a store at migration %s',
   async (migration) => {
     const { home, account, path, hold } = legacyStore(migration);

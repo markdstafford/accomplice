@@ -650,6 +650,12 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `packages/conversations/src/units/` owns exact Slack-time partitioning, gap-neighborhood
   lookup, cut inheritance and placement. `identity/` owns shared continuation, anchored
   evidence edges, and before/after history. `maintenance.ts` owns seed/reflow checkpoints.
+  `units/placement.ts` can extend a current, closed, uncut run/segment without
+  reading the cohort; `units/extension.ts` proves owner and unit closure with
+  migration 0044's covering-index seeks. `identity/storage.ts` records current
+  assignments separately from first-placement/move history. The grouping
+  writer uses the proved anchor for the synchronous source wake; dirty-unit
+  refresh still handles part replacement, vectors and other dependencies.
 - `visibility/replay.ts` owns ordered historical retirement, current structural replay, and
   the resumable prefix phases used only by background refresh. Migration 0033 adds private
   `conversation_replay.work_progress`; `visibility/projection.ts` prepares observer inputs
@@ -1268,7 +1274,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   uses one admission fence for directory, snapshot and exact preview.
 - `apps/service/src/browse-preparation.ts` owns the boot refusal, backup,
   resumable offline batches, certification and guarded restore. Preparation
-  and restore accept the explicit 0034 and 0035 source migrations; installed
+  and restore accept explicit prior migrations, including 0043 for the
+  0044 membership-index upgrade; installed
   boot still requires the current migration and its certificate. Restore
   compares a verified scratch copy at the live migration index so newly recorded
   lifecycle gates and Team evidence cannot be lost. The bundled `prepare-browse-routing.ts` entry point is

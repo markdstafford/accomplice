@@ -309,6 +309,13 @@
       "when": 1797950466669,
       "tag": "0043_attention_ask_descriptions",
       "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "6",
+      "when": 1797994702639,
+      "tag": "0044_conversation_membership_extension_indexes",
+      "breakpoints": true
     }
   ]
 }

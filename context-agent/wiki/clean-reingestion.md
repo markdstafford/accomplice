@@ -346,11 +346,85 @@ messages are longer or shorter, and real channels are busier or quieter.
   and each channel or direct message needs at least one read for each day. So the minutes are
   about **places × days ÷ 40**. For 200 places, 30 days is about 2.5 hours and 90 days is about
   7.5 hours. Busy days and threads add more reads.
-- **Long unbroken conversations cost far more.** A conversation continues while gaps stay
-  under 45 minutes. In a channel that posts all day and night, such as build alerts, space and
-  work grow with the square of its length: 1,500 messages took 484 MB, and 3,000 would take
-  about 2 GB. Check the size in the report during the first
-  hour. The result is still correct.
+- **Long unbroken conversations:** the 484 MB rehearsal predates #204. A channel run
+  continues when the next gap is equal to or less than 45 minutes by default. On #204,
+  jobs-off measurements show roughly proportional size and writer CPU for one run.
+  Grouping refresh and normal live publication still need separate measurement. Old
+  rows remain on upgrade; check the report during the first trial hour.
+
+### One-conversation measurement (#204)
+
+Apple silicon macOS, Node 26.13.1. One channel, fixed clock, one synthetic text message
+per minute, one CommonRecords transaction per message, production conversation and
+grouping intake hooks. Newest-first uses the initial-history marker; oldest-first uses
+ordinary intake with no marker. Jobs were enqueued but not started; no service, providers,
+extra Slack records or model work. CPU is process user + system during intake (not setup,
+count queries or connection close). The file was measured after closing the last
+connection and checkpointing its WAL. Candidate sizes include both 0044 indexes.
+
+| Writer | Delivery | Messages | Member-history rows | Database (decimal MB) | Intake CPU (s) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Main `53672ef` | Newest first | 1,500 | 1,125,750 | 484.04 | 189.31 |
+| Main `53672ef` | Oldest first | 1,500 | 1,125,750 | 484.21 | 87.37 |
+| Main `53672ef` | Newest first | 6,000 | 18,003,000 (extrapolated) | 7,741 (extrapolated) | 2,494 (extrapolated) |
+| Main `53672ef` | Oldest first | 6,000 | 18,003,000 (extrapolated) | 7,744 (extrapolated) | 1,398 (extrapolated) |
+| #204 | Newest first | 1,500 | 1,500 | 9.56 | 12.94 |
+| #204 | Newest first | 6,000 | 6,000 | 31.26 | 53.02 |
+| #204 | Oldest first | 1,500 | 1,500 | 9.39 | 15.06 |
+| #204 | Oldest first | 6,000 | 6,000 | 30.49 | 57.39 |
+
+The 6,000-message baseline was not run. Rows follow `n(n+1)/2`; the
+byte estimate scales the measured 1,500-byte count by the ratio of those row counts
+(the old audit rows dominated size). For CPU, repeat the operator's measured baseline
+500→1,000 doubling factor twice: `49.0/13.5` newest first and `34.0/8.5` oldest first.
+These are order-of-magnitude extrapolations, not service limits.
+
+**Size:** 4× the input produced 4× the member-history rows and 3.27× / 3.25× the
+candidate file bytes (newest / oldest). A fresh reimport avoids old redundant history;
+installing 0044 does not reclaim it.
+
+**Processor time:** 4× the input used 4.10× / 3.81× the controlled intake CPU. This
+supports bounded structural intake, not proportional service CPU through settlement.
+Grouping jobs still materialize parts; normal live intake can synchronously project and
+reconcile the changed row. Keep #204 open pending a wired service measurement in both
+orders.
+
+**Repeat on the trial host before reimport:**
+
+1. Build with `pnpm nx run @accomplice/conversations:build`. For each matrix
+   row, pass a nonexistent folder under a dedicated synthetic scratch root to
+   `node tools/reingestion/measure-formation.mjs "$scratch/newest-1500" --order newest --messages 1500`.
+   Repeat for `oldest` and 6,000 on the candidate. Copy the same driver into an
+   archive of `53672ef`, install/build there, and run **only** 1,500 for both orders.
+   Use the same toolchain and remove the dedicated folders afterward.
+2. Build the service. Follow [Rehearse it](#rehearse-it), adding
+   `--one-conversation --messages 1500` to the fresh-directory launch.
+   For 6,000 use at least six places to satisfy the generator's size check.
+   The fake workspace also has ten named records (including its thread and
+   references), fake people and extra places; these are not in the controlled
+   matrix. Leave the normal job worker enabled and fake Slack, AI and vectors
+   isolated as in the rehearsal. Wait for import and derived jobs to settle,
+   then stop and record the rehearsal CPU and file size.
+3. For oldest-first settlement, use the made-up socket from
+   `apps/service/src/sources/source-live.int.test.ts`: seed a typed empty channel,
+   finish fixture history, and deliver one top-level synthetic message per minute
+   in ascending source-time order via the live socket, not reversed history pages
+   or direct inserts. Record CPU up to the last committed intake, after grouping,
+   projection and Views reconcile settle, and the final checkpointed size. Report
+   blocked model lanes separately; do not use real providers. Stop the fixture and
+   delete its dedicated profiles.
+
+The made-up Slack check was attempted here but failed to bind loopback (`listen EPERM`)
+before starting a service. Neither service settlement order is measured. No actual
+Slack or provider was contacted.
+
+The same two pinned-main partition and address tests passed on the archived baseline
+and on the candidate. Candidate Conversations, Attention, Views, Browse preparation
+and conversation HTTP/reservation suites passed; the migration drift check found no
+additional SQL. `pnpm verify` could not run static-unit, browser, integration or
+native-mac: the sandbox refused pnpm's store operation lock. Packaging was not
+selected. The emitted #201 and other loopback integration cases remain unverified
+here; the unit HTTP checks do not replace them.
 
 ## Known limits
 
@@ -375,6 +449,7 @@ anything but a rehearsal.
 | `report.mjs` | Counts messages, clean versions, AI use and size. Read-only. |
 | `set-depth.mjs` | Sets the import depth, and refuses once the import has started. |
 | `rehearse.mjs` | Runs the built service on made-up Slack. `--stop` stops it. |
+| `measure-formation.mjs` | Runs a synthetic, jobs-off CommonRecords stream into a new folder. |
 | `connect-made-up-slack.mjs` | Connects the made-up workspace. |
 | `check-made-up.mjs` | Checks the messages, and compares two profiles. |
 | `show-app.mjs`, `app/` | Shows the real interface for a rehearsal. The Mac app itself can't be used, because it always follows the account's launch agent. |

@@ -24,6 +24,7 @@ import {
   fact,
   nextCreationOrder,
   recordAssignments,
+  recordMembership,
   recordOperation,
   type Membership,
   type StoredMessage,
@@ -41,6 +42,7 @@ import { connectEdge } from '../identity/grouping.js';
 import { closestMember, structuralParts } from './boundaries.js';
 import { messageRef } from '../identity/proof.js';
 import type { MessageFact } from '../visibility/facts.js';
+import { closedUncutOwner } from './extension.js';
 
 function selectPart(
   unit: Unit<StoredMessage>,
@@ -143,6 +145,106 @@ function affectedUnits(
   return [...selected.values()];
 }
 
+function unitOfKey(
+  db: DatabaseTransaction['db'],
+  message: StoredMessage,
+  kind: Units['kind'],
+  key: string,
+) {
+  return db
+    .select({ id: conversationUnits.id })
+    .from(conversationUnits)
+    .where(
+      and(
+        unitPlace(message.sourceId, message.placeId),
+        eq(conversationUnits.kind, kind),
+        eq(conversationUnits.key, key),
+      ),
+    )
+    .get();
+}
+
+function updateUnit(
+  db: DatabaseTransaction['db'],
+  unit: Units,
+  key: string,
+  start: string,
+  end: string,
+) {
+  db.update(conversationUnits)
+    .set({ key, start, end, startMs: millis(start), endMs: millis(end) })
+    .where(eq(conversationUnits.id, unit.id))
+    .run();
+}
+
+function proveExtension(
+  db: DatabaseTransaction['db'],
+  message: StoredMessage,
+  tuning: Neighborhood,
+  candidates: Units[],
+) {
+  if (!tuning.kind || message.deleted || message.parentId !== null) return;
+  if (candidates.length !== 1) return;
+  const unit = candidates[0]!;
+  const dm = tuning.kind === 'dm' || tuning.kind === 'group-dm';
+  if (unit.kind !== (dm ? 'segment' : 'run')) return;
+  if (dm && unitOfKey(db, message, 'thread', message.identifier)) return;
+  if (
+    db
+      .select({ id: conversationMembership.messageId })
+      .from(conversationMembership)
+      .where(eq(conversationMembership.messageId, message.id))
+      .get()
+  )
+    return;
+
+  const time = ticks(message.timestamp);
+  const start = ticks(unit.start);
+  const end = ticks(unit.end);
+  const prepend = time < start;
+  if (!prepend && time <= end) return;
+  const distance = prepend ? start - time : time - end;
+  if (
+    distance >
+    BigInt(dm ? tuning.dmSegmentGapMs : tuning.runGapMs) * 1_000_000_000n
+  )
+    return;
+  if (prepend && unitOfKey(db, message, unit.kind, message.identifier)) return;
+
+  const owner = closedUncutOwner(db, unit.id);
+  if (!owner) return;
+  // The key is the exact earliest source identifier, not the indexed start
+  // millisecond. An append must wake its existing anchored grouping part.
+  const anchor = prepend
+    ? message.id
+    : db
+        .select({ id: sourceMessages.id })
+        .from(sourceMessages)
+        .innerJoin(
+          conversationMembership,
+          eq(conversationMembership.messageId, sourceMessages.id),
+        )
+        .where(
+          and(
+            eq(sourceMessages.sourceId, unit.sourceId),
+            eq(sourceMessages.placeId, unit.placeId),
+            eq(sourceMessages.identifier, unit.key),
+            eq(sourceMessages.timestamp, unit.start),
+            eq(conversationMembership.unitId, unit.id),
+          ),
+        )
+        .get()?.id;
+  if (!anchor) return;
+  return { unit, owner, anchor, prepend };
+}
+
+export type PlacementResult =
+  | false
+  | {
+      topology: boolean;
+      simplePart?: { unit: string; anchor: string };
+    };
+
 export function place(
   tx: DatabaseTransaction,
   sourceId: string,
@@ -155,7 +257,8 @@ export function place(
   exclude?: string,
   unitsChanged?: (tx: DatabaseTransaction, ids: string[]) => void,
   imported = false,
-): false | { topology: boolean } {
+  arrival?: { seeded: boolean },
+): PlacementResult {
   const db = tx.db;
   const key = and(
     eq(conversationNeighborhoods.sourceId, sourceId),
@@ -199,6 +302,48 @@ export function place(
           .from(conversationUnits)
           .where(unitPlace(sourceId, placeId))
           .all();
+  if (
+    arrival?.seeded &&
+    changedMessage &&
+    !tuningChanged &&
+    previousTuning?.revision === revision
+  ) {
+    const extension = proveExtension(db, changedMessage, tuning, oldUnits);
+    if (extension) {
+      const { unit, owner, anchor, prepend } = extension;
+      updateUnit(
+        db,
+        unit,
+        prepend ? changedMessage.identifier : unit.key,
+        prepend ? changedMessage.timestamp : unit.start,
+        prepend ? unit.end : changedMessage.timestamp,
+      );
+      const operation = recordOperation(
+        tx,
+        'placement',
+        'structural',
+        now,
+        [owner],
+        {
+          facts: [fact(changedMessage, null)],
+          ...(imported ? { imported: true } : {}),
+        },
+      );
+      // Every raw member-ID dependency recorded by rule publication comes
+      // with its place key (including tombstones). Other/hidden proof inputs
+      // use namespaced material refs, not raw member IDs. Thus the place
+      // lookup dirties the same rows as place + all prior cohort members.
+      invalidate(tx, [placeKey(changedMessage)]);
+      recordMembership(tx, operation, {
+        messageId: changedMessage.id,
+        unitId: unit.id,
+        conversationId: owner,
+        part: null,
+      });
+      unitsChanged?.(tx, [unit.id]);
+      return { topology: true, simplePart: { unit: unit.id, anchor } };
+    }
+  }
   const selection = {
     row: sourceMessages,
     membership: conversationMembership,
@@ -297,10 +442,35 @@ export function place(
   const graph = new Components();
   const placement = new Map<string, { unitId: string; part: string | null }>();
   const facts: MessageFact[] = [];
-  for (const unit of partition(local, tuning)) {
+  const units = partition(local, tuning);
+  // The general path may still retain the UUID (for example, a prepend
+  // into a unit with a model cut). Prove the one-to-one partition first.
+  const only = units.length === 1 ? units[0] : undefined;
+  const previous = oldUnits.length === 1 ? oldUnits[0] : undefined;
+  const retained =
+    arrival &&
+    changedMessage &&
+    !changedMessage.deleted &&
+    !tuningChanged &&
+    only &&
+    previous &&
+    (only.kind === 'run' || only.kind === 'segment') &&
+    only.kind === previous.kind &&
+    prior.get(changedMessage.id) === undefined &&
+    only.members.length > 1 &&
+    only.members.every(
+      (m) =>
+        m.id === changedMessage.id || prior.get(m.id)?.unitId === previous.id,
+    ) &&
+    only.key !== previous.key &&
+    !unitOfKey(db, changedMessage, only.kind, only.key)
+      ? previous
+      : undefined;
+  for (const unit of units) {
     const first = unit.members[0]!;
     const last = unit.members.at(-1)!;
-    const existing = byKey.get(JSON.stringify([unit.kind, unit.key]));
+    const existing =
+      byKey.get(JSON.stringify([unit.kind, unit.key])) ?? retained;
     const row = {
       id: existing?.id ?? randomUUID(),
       sourceId,
@@ -313,17 +483,13 @@ export function place(
       endMs: millis(last.timestamp),
     };
     if (existing) {
-      if (row.start !== existing.start || row.end !== existing.end)
-        db.update(conversationUnits)
-          .set({
-            start: row.start,
-            end: row.end,
-            startMs: row.startMs,
-            endMs: row.endMs,
-          })
-          .where(eq(conversationUnits.id, row.id))
-          .run();
-      byKey.delete(JSON.stringify([unit.kind, unit.key]));
+      if (
+        row.start !== existing.start ||
+        row.end !== existing.end ||
+        row.key !== existing.key
+      )
+        updateUnit(db, existing, row.key, row.start, row.end);
+      byKey.delete(JSON.stringify([existing.kind, existing.key]));
     } else db.insert(conversationUnits).values(row).run();
 
     for (const m of unit.members) {
@@ -385,12 +551,15 @@ export function place(
     order ??= nextCreationOrder(db);
     return { id: randomUUID(), born: order++ };
   });
+  // A retained rekey still affects every identity the old unit replacement
+  // would have touched, even when no existing membership needs a write.
   const changedGroups = assignments.filter((a) =>
     a.members.some(
       (id) =>
         prior.get(id)?.conversationId !== a.id ||
         (placement.has(id) &&
-          prior.get(id)?.unitId !== placement.get(id)!.unitId),
+          (prior.get(id)?.unitId !== placement.get(id)!.unitId ||
+            placement.get(id)!.unitId === retained?.id)),
     ),
   );
   const revised = changedGroups.length > 0 || tuningChanged || facts.length > 0;
@@ -402,7 +571,7 @@ export function place(
         ...a.members.flatMap((id) => prior.get(id)?.conversationId ?? []),
       ]),
     );
-    const audit = new Set(
+    const affectedMembers = new Set(
       [...prior]
         .filter(([, member]) => affected.has(member.conversationId))
         .map(([id]) => id),
@@ -423,17 +592,17 @@ export function place(
       },
     );
     if (changedGroups.length || tuningChanged)
-      invalidate(tx, [placeKey({ sourceId, placeId }), ...audit]);
+      invalidate(tx, [placeKey({ sourceId, placeId }), ...affectedMembers]);
     recordAssignments(
       tx,
       operation,
       assignments.filter(
         (a) =>
-          a.members.some((id) => audit.has(id)) || changedGroups.includes(a),
+          a.members.some((id) => affectedMembers.has(id)) ||
+          changedGroups.includes(a),
       ),
       prior,
       placement,
-      audit,
     );
   }
   for (const unit of byKey.values())

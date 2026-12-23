@@ -801,14 +801,23 @@ export class OutcomeGrouping {
     id: string,
     removed: readonly z.infer<typeof target>[] = [],
     previousAuthor?: RecordIdentity,
+    knownPartId?: string,
   ) {
-    const member = tx.db
-      .select()
-      .from(conversationMembership)
-      .where(eq(conversationMembership.messageId, id))
-      .get();
-    if (member)
-      this.#wakePart(tx, partIdForMember(tx.db, member.unitId, id) ?? '', true);
+    if (knownPartId !== undefined) {
+      this.#wakePart(tx, knownPartId, true);
+    } else {
+      const member = tx.db
+        .select()
+        .from(conversationMembership)
+        .where(eq(conversationMembership.messageId, id))
+        .get();
+      if (member)
+        this.#wakePart(
+          tx,
+          partIdForMember(tx.db, member.unitId, id) ?? '',
+          true,
+        );
+    }
     const row = tx.db
       .select()
       .from(sourceMessages)

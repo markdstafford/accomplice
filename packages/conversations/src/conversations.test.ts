@@ -4577,3 +4577,48 @@ test.each([
     }
   },
 );
+
+test('installation detail is assembled after beforeCommit and synchronous post-commit writes', () => {
+  const f = fixture();
+  f.channel('CSETTLED');
+  const id = f.write(message('CSETTLED', '10.000000'));
+  const address = f.address(id);
+  const putText = (tx: DatabaseTransaction, text: string) =>
+    tx.db
+      .update(sourceMessages)
+      .set({ text })
+      .where(eq(sourceMessages.id, id))
+      .run();
+
+  const prepared = f.db.transaction((tx) => {
+    const prepared = f.conversations.prepareInstallationRead(tx, address);
+    f.db.beforeCommit(tx, () => {
+      putText(tx, 'Derived by the before-commit hook');
+    });
+    f.db.afterCommit(tx, () => {
+      f.db.transaction((tx) => {
+        const stored = tx.db
+          .select()
+          .from(sourceMessages)
+          .where(eq(sourceMessages.id, id))
+          .get();
+        expect(stored?.text).toBe('Derived by the before-commit hook');
+        putText(tx, 'Settled on the writer stack');
+      });
+    });
+    return prepared;
+  });
+
+  expect(
+    f.db.readCommitted((db) =>
+      f.conversations.sealInstallationRead(db, address, prepared),
+    ),
+  ).toMatchObject({
+    kind: 'row',
+    row: {
+      visibleMessageIds: [id],
+      properties: { messageCount: { state: 'set', value: 1 } },
+      messages: [{ id, text: 'Settled on the writer stack' }],
+    },
+  });
+});

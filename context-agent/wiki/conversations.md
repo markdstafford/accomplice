@@ -385,3 +385,159 @@ let final receipts and Originals reads settle. Generation startup seeding parks
 for the same reason. A foreground read that catches up first applies the same reconciliation. This is
 separate from `conversations.grouping.refresh`, which drains dirty grouping units.
 Explicit permission loss still withdraws reverse-supported results synchronously.
+## Detail admission (#201)
+
+The normal detail route uses one save-free writer turn, with one fresh attempt
+on refusal. The worker keeps the existing replay, retirement and rule writes in
+`BEGIN IMMEDIATE`, then uses `readCommitted` on the same stack after synchronous
+notifications. The read-only seal checks the settled serving generation,
+resolves the current address and verifies the rule counts and times against the
+disclosed members. Proof and selector values come from that scope. The validated
+response is transferred as UTF-8; no SQLite handle crosses the handoff. One
+request-local atomic reservation races expiry, cancellation and claim. The
+worker has no open transaction, permit, or writer wait bit while it waits.
+The HTTP callback claims under the existing FIFO and submits once. A later
+save cannot recall queued bytes. A transport exception destroys the response.
+
+### Same-machine timing sample
+
+Mac arm64, macOS 27.2.1 (26B131), Node 26.13.1, pnpm 12.23.0, better-sqlite3
+12.10.0. Compare the emitted main worker at `78380ef` and the emitted build
+candidate. File-backed SQLite, offline synthetic source, 1,400-character
+messages in a thread; small = 10 messages, padded = 10 plus 1,500 unrelated
+one-message conversations, long = 1,000 messages. The probe used authenticated
+Fastify injection (not a kernel TCP socket) and real worker IPC. A ready save
+writes an unrelated message on the sole writer and is queued on receipt of
+the writer's turn-start marker. Busy adds three injected 1,000-message-equivalent
+HTTP reads and decodes their bodies around each offer. No real providers or
+workspace data. These are not CI timing assertions.
+
+Settled figures in milliseconds, median/max. Each row is **6 requests per
+revision**. Main hold sums its separate write and synchronous publication
+turns, including repeats; CPU preparation and time between main's turns do not
+block the writer and are not added to that sum. Candidate hold runs from worker
+dispatch (before permit acquisition) through response submission. Save wait
+runs from posting to entry into the save handler; save completion also includes
+its own permit wait, write, and reply.
+
+| Fixture | Selector | HTTP | Main hold | Main save wait | Candidate hold | Candidate save wait | Candidate save completion |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| small | default | idle | 5.8/6.0 | 2.7/2.9 | 5.6/14.2 | 9.4/17.4 | 30.6/37.3 |
+| small | default | busy | 5.7/6.0 | 2.6/2.9 | 11.4/15.2 | 15.9/27.3 | 38.4/45.6 |
+| small | generated | idle | 5.7/6.5 | 2.7/3.4 | 7.9/10.0 | 13.7/34.2 | 44.6/64.0 |
+| small | generated | busy | 5.8/6.0 | 2.7/2.7 | 12.4/14.7 | 16.4/28.7 | 48.1/58.4 |
+| padded | default | idle | 11.9/12.0 | 5.8/5.9 | 18.4/30.8 | 53.4/78.6 | 114.4/144.8 |
+| padded | default | busy | 11.5/12.0 | 5.6/5.6 | 30.5/39.6 | 68.2/93.8 | 141.3/166.3 |
+| padded | generated | idle | 12.2/12.7 | 5.9/6.2 | 19.2/27.0 | 51.3/59.7 | 101.6/112.9 |
+| padded | generated | busy | 11.6/13.1 | 5.6/6.0 | 24.8/30.2 | 55.1/62.3 | 112.6/127.4 |
+| long | default | idle | 188.7/203.9 | 95.2/98.7 | 166.5/176.8 | 179.0/223.9 | 216.0/246.0 |
+| long | default | busy | 187.3/192.1 | 94.9/97.8 | 171.4/182.7 | 182.5/597.8 | 211.9/627.3 |
+| long | generated | idle | 209.5/222.5 | 106.6/109.7 | 151.0/162.4 | 161.2/445.9 | 184.5/467.2 |
+| long | generated | busy | 206.0/216.1 | 103.9/109.0 | 154.7/165.1 | 162.2/199.2 | 185.8/219.2 |
+
+Phase detail for the same settled requests, also median/max in milliseconds.
+Main transactions are summed across repeats; its encoding and publication are
+separate HTTP work. Candidate transaction includes permit, projection and hooks;
+the seal is a second, synchronous SQLite read after commit.
+
+| Fixture | Selector | HTTP | Main transaction | Main encode | Main publication | Main repeat requests | Candidate transaction | Candidate mutable projection | Candidate seal | Candidate encode | Candidate submit |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| small | default | idle | 5.3/5.4 | 0.2/0.4 | 0.6/0.6 | 6/6 | 2.8/10.2 | 2.7/10.1 | 2.3/3.6 | 0.1/0.2 | 0.1/0.1 |
+| small | default | busy | 5.2/5.5 | 0.2/0.3 | 0.5/0.6 | 6/6 | 3.0/3.9 | 2.9/3.8 | 2.2/2.8 | 0.1/0.2 | 0.1/0.2 |
+| small | generated | idle | 5.3/6.0 | 0.2/0.2 | 0.4/0.5 | 6/6 | 4.4/6.4 | 4.4/6.3 | 3.1/3.5 | 0.2/0.2 | 0.1/0.1 |
+| small | generated | busy | 5.3/5.4 | 0.2/0.3 | 0.5/0.6 | 6/6 | 4.0/4.6 | 3.9/4.5 | 2.9/3.4 | 0.2/0.3 | 0.1/0.2 |
+| padded | default | idle | 11.4/11.5 | 0.2/0.2 | 0.4/0.5 | 6/6 | 9.9/15.4 | 9.9/15.2 | 8.0/14.5 | 0.2/0.4 | 0.1/0.2 |
+| padded | default | busy | 11.1/11.5 | 0.2/0.2 | 0.5/0.5 | 6/6 | 11.4/14.9 | 11.3/14.7 | 10.3/14.2 | 0.2/0.3 | 0.1/0.1 |
+| padded | generated | idle | 11.7/12.1 | 0.2/0.2 | 0.5/0.6 | 6/6 | 9.8/11.1 | 9.7/11.1 | 8.9/15.5 | 0.2/0.3 | 0.1/0.1 |
+| padded | generated | busy | 11.1/12.6 | 0.2/0.3 | 0.5/0.5 | 6/6 | 9.2/10.0 | 9.1/9.9 | 8.4/10.7 | 0.2/0.3 | 0.1/0.1 |
+| long | default | idle | 187.7/202.9 | 7.1/7.3 | 1.0/1.1 | 6/6 | 110.9/117.6 | 110.8/117.5 | 50.7/54.0 | 4.2/4.5 | 0.4/0.7 |
+| long | default | busy | 186.3/191.2 | 7.5/10.8 | 0.9/1.2 | 6/6 | 111.5/118.0 | 111.4/117.9 | 50.5/54.2 | 4.1/4.8 | 0.3/0.6 |
+| long | generated | idle | 208.5/221.1 | 7.7/7.9 | 1.0/1.4 | 6/6 | 100.4/109.8 | 100.4/109.7 | 46.2/47.9 | 4.0/4.4 | 0.4/0.7 |
+| long | generated | busy | 204.9/215.2 | 7.9/8.8 | 1.1/1.6 | 6/6 | 100.4/103.7 | 100.3/103.6 | 45.9/52.4 | 4.0/4.4 | 0.4/1.0 |
+
+First read after synthetic import: **one request per row per revision**
+(milliseconds). Main's two transaction and publication entries are in attempt
+order. Candidate submit is included in its full hold.
+
+| Fixture | Selector / HTTP | Main tx turns | Main encode turns | Main publication turns | Main save wait / status | Candidate tx / seal / encode / handoff | Candidate hold | Candidate save wait / status |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| small | default / idle | 17.7, 2.8 | 1.0, 0.2 | 0.2, 1.6 | 17.8 / 200 | 18.6 / 2.3 / 0.8 / 0.3 | 23.1 | 30.1 / 200 |
+| small | generated / busy | 16.6, 2.8 | 0.4, 0.2 | 0.1, 0.1 | 16.7 / 503 | 23.0 / 3.1 / 1.5 / 6.2 | 33.9 | 51.7 / 200 |
+| padded | default / idle | 21.4, 5.9 | 0.1, 0.1 | 0.1, 0.4 | 21.5 / 200 | 42.0 / 7.2 / 1.1 / 0.2 | 50.6 | 70.9 / 200 |
+| padded | generated / busy | 21.8, 6.0 | 0.1, 0.1 | 0.1, 0.4 | 21.9 / 200 | 35.2 / 11.2 / 1.5 / 8.3 | 56.3 | 87.9 / 200 |
+| long | default / idle | 908.4, 94.3 | 3.9, 7.0 | 0.1, 0.1 | 909.9 / 503 | 1126.0 / 56.8 / 6.3 / 0.2 | 1190.0 | 1252.6 / 200 |
+| long | generated / busy | 1028.1, 145.4 | 4.0, 10.9 | 0.1, 0.4 | 1029.8 / 503 | 982.7 / 48.5 / 5.7 / 5.5 | 1043.0 | 1098.2 / 200 |
+
+Candidate handoff, milliseconds (median/p95/max; nearest-rank p95). The
+natural sample has **0/78** first expiries, **0/78** final turns, **0/78**
+requests exhausting both offers due to transport delay, and **0/78** storage
+errors. Each settled row above has **0/6** for those counts; each first read
+above has **0/1**. These are observed counts, not availability guarantees.
+
+| Fixture | Selector | HTTP | Offers | Handoff |
+| --- | --- | --- | ---: | ---: |
+| small | default | idle | 6 | 0.1/0.2/0.2 |
+| small | default | busy | 6 | 6.2/9.3/9.3 |
+| small | generated | idle | 6 | 0.1/0.2/0.2 |
+| small | generated | busy | 6 | 5.5/6.8/6.8 |
+| padded | default | idle | 6 | 0.1/0.3/0.3 |
+| padded | default | busy | 6 | 8.3/10.1/10.1 |
+| padded | generated | idle | 6 | 0.2/0.2/0.2 |
+| padded | generated | busy | 6 | 6.8/9.2/9.2 |
+| long | default | idle | 6 | 0.1/0.1/0.1 |
+| long | default | busy | 6 | 5.0/5.5/5.5 |
+| long | generated | idle | 6 | 0.1/0.2/0.2 |
+| long | generated | busy | 6 | 4.4/6.1/6.1 |
+| long | default | forced first expiry, then final claim | 2 + 2 | 100.0/100.0/100.0 deadline; 0.1/0.1/0.1 claim |
+| long | generated | forced first expiry, then final claim | 2 + 2 | 100.0/100.0/100.0 deadline; 0.1/0.2/0.2 claim |
+
+The forced probe spent 115 ms processing synthetic large responses at the first
+offer: **4/4** first offers expired at their configured 100 ms deadlines, **4/4**
+used a final attempt, **0/4** final offers expired, **0/4** exhausted both, and
+**0/4** returned a storage error. The recorded deadline is not a separate
+measurement of the worker's wake latency. The save entered after
+301.0/310.9 ms (median/max), between the attempts. The final attempt got
+the 100 ms floor when its pre-offer phases already took more than 150 ms.
+
+Main returned 3/78 503s under this save
+overlap; its transactions released before validation and its later, separate
+publication turns. The candidate avoided those refusals at the cost of
+longer uninterrupted writer occupancy. In the long settled case, one
+candidate turn was shorter than main's two turns combined, but the ready
+save still waited longer because it could no longer run between them. **Review timing before rollout**: long first reads
+on both revisions exceed the 250 ms target and the candidate adds a material
+settled-read cost in its read-only seal (not in the handoff or socket enqueue).
+The candidate's first-long holds were about 1.04–1.19 s; active projection and
+handoff do not enter the 1,000 ms permit-acquisition latch. The measurements
+do not justify raising either limit.
+
+### Build verification
+
+The post-projection barriers in `source-formation.int.test.ts` queue saves
+behind a live offer, abandon offers before committing withdrawals, force an
+independent last-offer expiry, and keep several detail reads pending alongside
+a save and a due job. The same-head material case checks that the writer
+really de-authorized previously disclosed author evidence without moving the
+public log. Other cases exercise place and off-row proof withdrawal, edits
+and tombstones, retired choices, negative-to-visible and visible-to-negative
+addresses, account permission, credential withdrawal, and binding change.
+The Conversations unit suite steps past heartbeat expiry without a
+stored withdrawal and checks last-known generated content. A separate
+sealing test checks that before-commit and synchronous post-commit writes
+are visible. The reservation and HTTP tests cover the clock math, late
+claim, cancellation, sanitized refusal, and a throwing transport.
+
+Local: the reservation/HTTP/permit tests (14), Conversations (62),
+formation/asks/lifecycle integration (49), and the emitted Team summary
+fixture passed. Nx lint and typecheck for Service, Conversations, Lifecycle,
+and Attention passed. The generated file passed all five cases without the
+temporary retry, in the service tests using the hosted `5/6` sharder locally.
+That shard did not pass as a whole: the prefix rebuild, Browse scale and
+Claude diagnostics boot cases could not bind IPv4 loopback (`listen EPERM`).
+No hosted CI was launched here.
+
+`pnpm verify` could not run the static-unit, browser, integration, or
+native-mac groups: pnpm's store operation lock was denied by the sandbox
+during dependency preparation. Packaging was not selected. The targeted
+checks used prepared, lockfile-matched dependencies and do not substitute
+for those groups.

@@ -1,6 +1,7 @@
 import type { ViewPatch } from '@accomplice/contract';
 import type { TopicResponse } from './topics-http.js';
 import type { TopicRequest } from './topics-writer.js';
+import type { ConversationReservation } from './conversation-reservation.js';
 import type { ConversationSelector } from '@accomplice/contract';
 import type {
   ConversationFixture,
@@ -84,6 +85,10 @@ export class DatabaseWorker
     number,
     (response?: Result, internal?: boolean) => void
   >();
+  readonly #conversationQueue: (() => void)[] = [];
+  readonly #conversationStop = new AbortController();
+  #conversationOffer:
+    { id: number; receive(read: ConversationRead): void } | undefined;
   #closing = false;
   #failed = false;
   #nextId = 0;
@@ -164,6 +169,10 @@ export class DatabaseWorker
             this.#failed = true;
             resolve(response.stage);
             break;
+          case 'conversation_offer':
+            if (this.#conversationOffer?.id === response.id)
+              this.#conversationOffer.receive(response.read);
+            break;
           case 'result':
           case 'internal_error':
           case 'storage_unavailable':
@@ -180,6 +189,7 @@ export class DatabaseWorker
       this.#thread.once('exit', (code) => {
         const expected = this.#closing || this.#failed;
         this.#failed = true;
+        this.#conversationStop.abort();
         channel?.port1.close();
         this.#brokerSettle();
         for (const call of this.#calls.values()) call.abort();
@@ -373,13 +383,67 @@ export class DatabaseWorker
 
   async conversation(
     address: string,
-    selector?: ConversationSelector | boolean,
-  ): Promise<ConversationRead> {
-    return (await this.#call({
-      op: 'conversation_read',
-      address,
-      selector: selector === true ? 'generated' : selector || undefined,
-    })) as ConversationRead;
+    selector: ConversationSelector,
+    reservation: ConversationReservation,
+    last: boolean,
+    requestSignal: AbortSignal,
+  ): Promise<ConversationRead | null> {
+    const signal = AbortSignal.any([
+      requestSignal,
+      this.#conversationStop.signal,
+    ]);
+    if (this.#closing || this.#failed || signal.aborted) {
+      reservation.cancel();
+      throw new StorageUnavailable();
+    }
+    return new Promise((resolve, reject) => {
+      const abort = () => {
+        reservation.cancel();
+        const index = this.#conversationQueue.indexOf(dispatch);
+        if (index !== -1) this.#conversationQueue.splice(index, 1);
+        reject(new StorageUnavailable());
+      };
+      const dispatch = () => {
+        const id = ++this.#nextId;
+        // Do not dispatch another turn until the writer acknowledges release,
+        // even if HTTP has cancelled or already received this attempt's offer.
+        this.#conversationOffer = {
+          id,
+          receive(read) {
+            if (!signal.aborted) resolve(read);
+          },
+        };
+        const finish = (response?: Result, internal?: boolean) => {
+          this.#conversationOffer = undefined;
+          signal.removeEventListener('abort', abort);
+          if (internal) reject(new Error('Invalid worker result'));
+          else if (response === undefined) reject(new StorageUnavailable());
+          else resolve(null);
+          if (!this.#closing && !this.#failed)
+            this.#conversationQueue.shift()?.();
+        };
+        this.#pending.set(id, finish);
+        try {
+          this.#post({
+            id,
+            operation: {
+              op: 'conversation_read',
+              address,
+              selector,
+              reservation: reservation.buffer,
+              last,
+            },
+          });
+        } catch {
+          reservation.cancel();
+          this.#pending.delete(id);
+          finish();
+        }
+      };
+      signal.addEventListener('abort', abort, { once: true });
+      if (this.#conversationOffer) this.#conversationQueue.push(dispatch);
+      else dispatch();
+    });
   }
 
   async attention(request: AttentionReadRequest): Promise<AttentionRead> {
@@ -415,6 +479,7 @@ export class DatabaseWorker
   async close(): Promise<void> {
     if (!this.#closing && !this.#failed) {
       this.#closing = true;
+      this.#conversationStop.abort();
       this.#brokerSettle();
       for (const call of this.#calls.values()) call.abort();
       this.#post({ close: true });

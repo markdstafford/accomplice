@@ -720,9 +720,7 @@ test('unused place metadata and omitted directory resolution are independent zer
   await settleRecipes(w, address, [0, 0, 0]);
   expect(recipeCounts(generated, evidence)).toEqual([1, 1, 1]);
   const participantIds = async () => {
-    // Background attention work is still saving here. Remove the retries with
-    // https://github.com/markdstafford/accomplice/issues/201.
-    const result = await w.detail(address, 5);
+    const result = await w.detail(address);
     if (result.kind !== 'row') throw new Error('Missing readable row');
     const { participants } = result.row.properties;
     return participants.state === 'set'

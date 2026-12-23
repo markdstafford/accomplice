@@ -669,7 +669,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     if (!currentConversationRow(tx.db, binding, address)) return;
     const itemId = rowItemId(address);
     const row = getJudgment(tx.db, binding.viewer, itemId);
-    const value = this.asks.project(tx, address).asks;
+    const value = this.asks.project(tx.db, address).asks;
     const current = askStamp(value);
     const prior = row?.manifest?.askStamp;
     if (

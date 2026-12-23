@@ -443,7 +443,7 @@ export function modelFixture(
     slot: (address: string) =>
       db.read((db) => properties.readValue(db, item(address), 'asks')),
     ledger: (address: string) =>
-      db.transaction((tx) => attention.project(tx, address).asks),
+      db.transaction((tx) => attention.project(tx.db, address).asks),
     matrix: () =>
       db.read((db) => db.select().from(attentionUnstructuredResults).get()),
     judged: () => db.read((db) => db.select().from(attentionJudgments).get()),

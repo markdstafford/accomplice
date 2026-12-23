@@ -62,23 +62,25 @@ export function visibleMessages(
 }
 
 export function permitted(
-  tx: DatabaseTransaction,
+  scope: DatabaseTransaction | ReadDatabase,
   properties: Properties,
   ...refs: string[]
 ): MaterialEvidence[] | undefined {
+  const db = 'db' in scope ? scope.db : scope;
   try {
-    return refs.map((ref) => properties.captureLastKnownMaterial(tx, ref));
+    return refs.map((ref) => properties.captureLastKnownEvidence(db, ref));
   } catch (error) {
     if (!(error instanceof PropertyAccessError)) throw error;
   }
 }
 
 export function placeSupport(
-  tx: DatabaseTransaction,
+  scope: DatabaseTransaction | ReadDatabase,
   properties: Properties,
   place: RecordIdentity,
 ) {
-  const row = tx.db
+  const db = 'db' in scope ? scope.db : scope;
+  const row = db
     .select({ id: sourcePlaces.id })
     .from(sourcePlaces)
     .where(
@@ -89,22 +91,22 @@ export function placeSupport(
       ),
     )
     .get();
-  return row ? permitted(tx, properties, placeMaterial(place)) : undefined;
+  return row ? permitted(db, properties, placeMaterial(place)) : undefined;
 }
 
 export function recordSupport(
-  tx: DatabaseTransaction,
+  scope: DatabaseTransaction | ReadDatabase,
   properties: Properties,
   binding: Binding,
   ref: string,
   visibility: z.infer<typeof recordVisibility> | null,
 ) {
   if (visibility?.viewer !== binding.viewer) return;
+  const db = 'db' in scope ? scope.db : scope;
   const place = visibility.place;
-  if (place && !placeAccessEvidence(tx.db, place, binding.viewer)?.visible)
-    return;
+  if (place && !placeAccessEvidence(db, place, binding.viewer)?.visible) return;
   return permitted(
-    tx,
+    db,
     properties,
     ref,
     ...(place ? [placeMaterial(place)] : []),

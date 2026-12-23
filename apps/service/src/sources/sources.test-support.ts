@@ -1,3 +1,4 @@
+import type { ConversationReservation } from '../conversation-reservation.js';
 import type { ClaudeRuntime } from '../claude-runtime.js';
 import { createClient } from '@accomplice/sdk';
 import { randomUUID } from 'node:crypto';
@@ -225,6 +226,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     views = false,
     pauseConversationSeed = false,
     afterConversationRead,
+    afterConversationOffer,
     groupingFetch,
     generatedProvider,
     teamRuntime,
@@ -241,6 +243,10 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     views?: boolean;
     pauseConversationSeed?: boolean;
     afterConversationRead?: () => Promise<void>;
+    afterConversationOffer?: (
+      reservation: ConversationReservation,
+      last: boolean,
+    ) => Promise<void>;
     groupingFetch?: AiFetch;
     generatedProvider?: typeof fetch;
     teamRuntime?: ClaudeRuntime;
@@ -381,19 +387,18 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
               },
             }),
             conversations: new ConversationHttp(
-              reader,
               permit,
               {
-                conversation: async (address, generated) => {
-                  const result = await database.conversation(
-                    address,
-                    generated,
-                  );
-                  await afterConversationRead?.();
+                async conversation(...args) {
+                  const result = await database.conversation(...args);
+                  if (result) {
+                    await afterConversationOffer?.(args[2], args[3]);
+                    await afterConversationRead?.();
+                  }
                   return result;
                 },
               },
-              { debug: () => {} },
+              { debug: () => {}, warn: () => {} },
             ),
           }
         : {}),

@@ -1,95 +1,179 @@
 import type { FastifyReply } from 'fastify';
+import type { ConversationSelector } from '@accomplice/contract';
+import { StorageUnavailable, type DatabaseWorker } from './database-client.js';
 import {
-  conversationResponseFor,
-  type ConversationSelector,
-  routes,
-  validateReply,
-} from '@accomplice/contract';
-import { readLogHead, type CommittedReader } from '@accomplice/store';
-import { readSlackSource } from '@accomplice/sources';
-import type { ConversationRead } from './database-protocol.js';
-import { StorageUnavailable } from './database-client.js';
-import type { PublicationPermit } from './live/permit.js';
+  PublicationUnavailable,
+  type PublicationPermit,
+} from './live/permit.js';
+import {
+  ConversationReservation,
+  conversationNow,
+} from './conversation-reservation.js';
+
+const headers = {
+  'Cache-Control': 'no-store',
+  'Content-Type': 'application/json; charset=utf-8',
+};
 
 export class ConversationHttp {
+  readonly #draining = new AbortController();
+
   constructor(
-    private reader: CommittedReader,
     private permit: PublicationPermit,
-    private worker: {
-      conversation(
-        address: string,
-        selector?: ConversationSelector,
-      ): Promise<ConversationRead>;
+    private worker: Pick<DatabaseWorker, 'conversation'>,
+    private log: {
+      debug(fields: object, message: string): void;
+      warn(fields: object, message: string): void;
     },
-    private log: { debug(fields: object, message: string): void },
   ) {}
+
+  beginDrain(): void {
+    this.#draining.abort();
+  }
 
   async read(
     address: string,
     reply: FastifyReply,
     selector?: ConversationSelector,
   ): Promise<void> {
-    const started = performance.now();
-    for (let attempt = 0; attempt < 2; attempt++) {
-      const result = await this.worker.conversation(address, selector);
-      const body = JSON.stringify(
-        result.reply.status === 200
-          ? conversationResponseFor(selector).parse(result.reply.body)
-          : validateReply(routes.getConversation, result.reply),
-      );
-      const admitted = await this.permit.run(() => {
-        if (reply.raw.destroyed || reply.raw.writableEnded)
-          return 'closed' as const;
-        const current = this.reader.readCommitted((db) => {
-          if (readLogHead(db).head !== result.head) return false;
-          if (result.sourceId === null) return true;
-          const source = readSlackSource(db);
-          return (
-            source?.id === result.sourceId &&
-            source.status === 'connected' &&
-            !source.health.accessIssue
+    const started = conversationNow();
+    const disconnected = new AbortController();
+    const signal = AbortSignal.any([
+      disconnected.signal,
+      this.#draining.signal,
+    ]);
+    const close = () => disconnected.abort();
+    const open = () =>
+      !reply.raw.destroyed &&
+      !reply.raw.writableEnded &&
+      !reply.raw.socket?.destroyed;
+    reply.raw.once('close', close);
+    let reason = 'projection_unavailable';
+    let phases = {};
+    let attempts = 0;
+    try {
+      for (; attempts < 2 && open() && !signal.aborted;) {
+        attempts++;
+        const reservation = new ConversationReservation();
+        try {
+          const result = await this.worker.conversation(
+            address,
+            selector,
+            reservation,
+            attempts === 2,
+            signal,
           );
-        });
-        if (!current) return false;
-        reply.hijack();
-        reply.raw.writeHead(result.reply.status, {
-          'Cache-Control': 'no-store',
-          'Content-Type': 'application/json; charset=utf-8',
-        });
-        reply.raw.end(body);
-        return true;
-      });
-      if (admitted === 'closed') return;
-      if (admitted) {
-        this.log.debug(
-          {
-            code: 'conversation_admitted',
-            workMs: performance.now() - started,
-            projectionMs: result.timings.projectionMs,
-            seedMs: result.timings.seedMs,
-            replayBacklogMs: result.timings.replayBacklogMs,
-            ...(result.timings.checkingStoredAt != null
-              ? {
+          if (!open() || signal.aborted) break;
+          if (!result) {
+            reason = 'projection_unavailable';
+            continue;
+          }
+
+          const {
+            start,
+            handoffStart,
+            sourceCommitAt,
+            checkingStoredAt,
+            ...durations
+          } = result.timings;
+          let claimedAt: number | undefined;
+          let submittedAt: number | undefined;
+          const expiry = new AbortController();
+          const timer = setTimeout(
+            () => expiry.abort(),
+            Math.ceil(reservation.remaining()),
+          );
+          let outcome: 'submitted' | 'lost' | 'closed';
+          try {
+            outcome = await this.permit.run(
+              () => {
+                if (!open() || signal.aborted) return 'closed' as const;
+                if (!reservation.claim()) return 'lost' as const;
+                claimedAt = conversationNow();
+                try {
+                  reply.hijack();
+                  reply.raw.writeHead(result.status, headers);
+                  reply.raw.end(result.body);
+                  submittedAt = conversationNow();
+                } catch {
+                  // Never append an error or repeat bytes once submission starts.
+                  reply.raw.destroy();
+                  return 'closed' as const;
+                }
+                return 'submitted' as const;
+              },
+              AbortSignal.any([signal, expiry.signal]),
+            );
+            reason = 'handoff_expired';
+          } catch (error) {
+            if (!(error instanceof PublicationUnavailable)) throw error;
+            reason =
+              reservation.remaining() > 0
+                ? 'permit_unavailable'
+                : 'handoff_expired';
+            outcome = 'lost';
+          } finally {
+            clearTimeout(timer);
+          }
+          const finished = conversationNow();
+          phases = {
+            ...durations,
+            handoffMs: (claimedAt ?? finished) - handoffStart,
+            ...(submittedAt !== undefined && {
+              holdMs: submittedAt - start,
+              submissionMs: submittedAt - claimedAt!,
+            }),
+          };
+          if (outcome === 'closed') return;
+          if (outcome === 'submitted') {
+            this.log.debug(
+              {
+                code: 'conversation_admitted',
+                attempts,
+                workMs: finished - started,
+                ...phases,
+                ...(checkingStoredAt !== undefined && {
                   checkingStoreToReadMs: Math.max(
                     0,
-                    Date.now() - result.timings.checkingStoredAt,
+                    Date.now() - checkingStoredAt,
                   ),
-                }
-              : {}),
-            ...(result.timings.sourceCommitAt !== null
-              ? {
+                }),
+                ...(sourceCommitAt !== null && {
                   sourceCommitToReadMs: Math.max(
                     0,
-                    Date.now() - result.timings.sourceCommitAt,
+                    Date.now() - sourceCommitAt,
                   ),
-                }
-              : {}),
-          },
-          'conversation read',
-        );
-        return;
+                }),
+              },
+              'conversation read',
+            );
+            return;
+          }
+        } catch (error) {
+          if (!(error instanceof StorageUnavailable)) throw error;
+          reason = 'worker_unavailable';
+          break;
+        } finally {
+          reservation.cancel();
+        }
       }
+      if (!open() || disconnected.signal.aborted) return;
+      if (this.#draining.signal.aborted) {
+        reason = 'worker_unavailable';
+        reply.header('Connection', 'close');
+      }
+      this.log.warn(
+        {
+          code: reason,
+          attempts,
+          workMs: conversationNow() - started,
+          ...phases,
+        },
+        'conversation read unavailable',
+      );
+      throw new StorageUnavailable();
+    } finally {
+      reply.raw.removeListener('close', close);
     }
-    throw new StorageUnavailable();
   }
 }

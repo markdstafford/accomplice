@@ -533,6 +533,9 @@ export function buildApp(deps: AppDependencies) {
     },
     deps.scratch ?? false,
   );
-  app.addHook('preClose', async () => deps.live?.closeStreams());
+  app.addHook('preClose', async () => {
+    deps.conversations?.beginDrain();
+    deps.live?.closeStreams();
+  });
   return app;
 }

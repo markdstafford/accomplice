@@ -20,6 +20,7 @@ import type {
   ApplicationDatabase,
   ConfigurationStore,
   DatabaseTransaction,
+  ReadDatabase,
 } from '@accomplice/store';
 import {
   addressSchema,
@@ -597,7 +598,7 @@ export class Lifecycle implements ConversationProjectionObserver {
     else this.jobs.retireUnclaimed(tx, obligation.key);
   }
 
-  project(tx: DatabaseTransaction, address: string): Record<string, unknown> {
-    return projectLifecycle(tx, this.properties, this.#recovery, address);
+  project(db: ReadDatabase, address: string): Record<string, unknown> {
+    return projectLifecycle(db, this.properties, this.#recovery, address);
   }
 }

@@ -1038,6 +1038,42 @@ function readGeneration(db: ReadDatabase, viewer: string): Generation | null {
   );
 }
 
+function replayPosition(db: ReadDatabase, viewer: string) {
+  return (
+    db
+      .select({ position: conversationReplay.position })
+      .from(conversationReplay)
+      .where(eq(conversationReplay.viewer, viewer))
+      .get()?.position ?? 0
+  );
+}
+
+function servingRows(
+  db: ReadDatabase,
+  viewer: string,
+  head: number,
+  position: number,
+  { permission, sourceId }: ReturnType<typeof storedAccess>,
+  generation: Generation | null,
+) {
+  if (position !== head) return;
+  if (!sourceId) return [];
+  if (generation?.position === head && generation.permission === permission)
+    return projectionCache(db, viewer);
+}
+
+/** Only admit the published serving generation for the current inputs. */
+export function settledProjection(db: ReadDatabase, viewer: string) {
+  return servingRows(
+    db,
+    viewer,
+    projectionLedgerHead(db),
+    replayPosition(db, viewer),
+    storedAccess(db, viewer),
+    readGeneration(db, viewer),
+  );
+}
+
 export function prepareProject(
   db: ReadDatabase,
   viewer: string,
@@ -1050,19 +1086,9 @@ export function prepareProject(
   const { permission, sourceId } = access;
   const generation = readGeneration(db, viewer);
   const checkpointKey = eq(conversationReplay.viewer, viewer);
-  const position =
-    db
-      .select({ position: conversationReplay.position })
-      .from(conversationReplay)
-      .where(checkpointKey)
-      .get()?.position ?? 0;
-  if (position === head && !sourceId) return { kind: 'cached', rows: [] };
-  if (
-    position === head &&
-    generation?.position === head &&
-    generation.permission === permission
-  )
-    return { kind: 'cached', rows: projectionCache(db, viewer) };
+  const position = replayPosition(db, viewer);
+  const cached = servingRows(db, viewer, head, position, access, generation);
+  if (cached) return { kind: 'cached', rows: cached };
 
   const checkpoint = db
     .select({ basis: conversationReplay.basis, rows: conversationReplay.rows })

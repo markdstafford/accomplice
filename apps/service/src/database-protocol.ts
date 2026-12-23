@@ -69,16 +69,22 @@ export type AttentionReadRequest =
   | { kind: 'todo' }
   | { kind: 'detail'; itemId: string; extended?: boolean }
   | { kind: 'action'; identity: ActionIdentity; command: AttentionCommand };
-export type AttentionRead = Pick<
-  ConversationRead,
-  'reply' | 'head' | 'sourceId'
->;
-export interface ConversationRead {
+export interface AttentionRead {
   reply: ContractReply;
   head: number;
   sourceId: string | null;
+}
+
+export interface ConversationRead {
+  status: 200 | 404;
+  body: Uint8Array<ArrayBuffer>;
   timings: {
+    start: number;
+    transactionMs: number;
     projectionMs: number;
+    sealMs: number;
+    encodingMs: number;
+    handoffStart: number;
     seedMs: number;
     replayBacklogMs: number;
     sourceCommitAt: number | null;
@@ -147,6 +153,7 @@ export interface DatabaseStartup {
 
 export type ConversationFixture =
   | { kind: 'address'; messageId: string }
+  | { kind: 'quiet-author-withdrawal'; accountId: string }
   | { kind: 'rebuild-reconcile'; held: boolean }
   | { kind: 'topic-gate'; held: boolean }
   | { kind: 'topic-binding'; viewer: string }
@@ -196,6 +203,8 @@ export type Operation =
   | { op: 'conversation_clock'; ms: number; reconciliationOnly?: boolean }
   | {
       op: 'conversation_read';
+      reservation: SharedArrayBuffer;
+      last: boolean;
       address: string;
       selector?: ConversationSelector;
     }
@@ -260,6 +269,7 @@ export type RebuildTrace =
 
 export type Response =
   | { type: 'ready' }
+  | { type: 'conversation_offer'; id: number; read: ConversationRead }
   | { type: 'ai_call'; request: CallRequest }
   | { type: 'ai_cancel'; callId: string }
   | { type: 'head' }
@@ -282,7 +292,6 @@ export type Response =
         | boolean
         | ConfigResult<ConfigRecord[]>
         | ContractReply
-        | ConversationRead
         | AttentionRead
         | TopicResponse
         | ProfileResponse

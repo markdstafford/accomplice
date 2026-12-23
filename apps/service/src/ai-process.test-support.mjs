@@ -7,6 +7,8 @@ import { Worker } from 'node:worker_threads';
 import { sql } from 'drizzle-orm';
 import { openCommittedReader, MemorySecretStore } from '@accomplice/store';
 import { buildApp } from '../dist/app.js';
+import { ConversationHttp } from '../dist/conversation-http.js';
+import { PublicationPermit } from '../dist/live/permit.js';
 import { DatabaseWorker } from '../dist/database-client.js';
 import { AiHttp } from '../dist/ai-http.js';
 import { ClaudeHandoff } from '../dist/claude-runtime.js';
@@ -38,11 +40,13 @@ process.once('message', async (init) => {
     }
     return post.call(this, message, ...rest);
   };
+  const permit = new PublicationPermit();
   const filename = join(directory, 'db.sqlite');
   const worker = new DatabaseWorker(
     {
       filename,
       composition: 'development',
+      publicationGate: permit.buffer,
       ...(transfer && { downloadLocalModel: true }),
       ...(fixture && { jobFixture: fixture }),
       ...(team && {
@@ -446,6 +450,10 @@ process.once('message', async (init) => {
     settings,
     accessSecret: Buffer.from(bearer, 'base64url'),
     database: worker,
+    conversations: new ConversationHttp(permit, worker, {
+      debug() {},
+      warn() {},
+    }),
     secrets,
     ai,
     lifecycle: { status: 'ready' },
@@ -479,11 +487,22 @@ process.once('message', async (init) => {
           result: await worker.conversationFixture(command.command),
         });
       } else if (command.op === 'conversation-read') {
-        process.send({
-          id: command.id,
-          result: (await worker.conversation(command.address, 'generated'))
-            .reply.body,
+        const response = await app.inject({
+          url:
+            '/v1/conversations/' +
+            encodeURIComponent(command.address) +
+            '?properties=generated',
+          remoteAddress: '127.0.0.1',
+          headers: {
+            authorization: 'Bearer ' + bearer,
+            host: '127.0.0.1:' + settings.port,
+          },
         });
+        if (![200, 404].includes(response.statusCode))
+          throw new Error(
+            'Conversation fixture read refused: ' + response.statusCode,
+          );
+        process.send({ id: command.id, result: response.json() });
       } else if (command.op === 'state') {
         if (command.mode) mode = command.mode;
         if (command.releaseTeam) releaseTeam?.();

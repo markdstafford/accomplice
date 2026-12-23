@@ -3,7 +3,7 @@ import {
   type Properties,
   type PropertyValue,
 } from '@accomplice/properties';
-import type { DatabaseTransaction } from '@accomplice/store';
+import type { ReadDatabase } from '@accomplice/store';
 import { binding, item, names } from './context.js';
 import type { Recovery } from './fidelity/recovery.js';
 import { evidenceSchema } from './status.js';
@@ -11,16 +11,16 @@ import { evidenceSchema } from './status.js';
 const pending = { state: 'pending', stale: false } as const;
 
 export function projectLifecycle(
-  tx: DatabaseTransaction,
+  db: ReadDatabase,
   properties: Properties,
   recovery: Recovery,
   address: string,
 ): Record<string, unknown> {
   const ref = item(address);
-  const read = (name: string) => properties.readValue(tx, ref, name);
+  const read = (name: string) => properties.readValue(db, ref, name);
   const evidence = read(names.evidence);
   const status = read(names.status);
-  const live = binding(tx.db);
+  const live = binding(db);
   const fidelity = read(names.fidelity);
   const statusSupported =
     status.state === 'set' &&
@@ -32,7 +32,7 @@ export function projectLifecycle(
     );
   const missing =
     fidelity.state === 'set' && fidelity.value === 'partial' && live
-      ? recovery.inventory(tx, live, address)
+      ? recovery.inventory(db, live, address)
       : undefined;
   return {
     [names.status]:

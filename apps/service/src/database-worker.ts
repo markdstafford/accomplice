@@ -15,6 +15,7 @@ import {
 } from '@accomplice/attention';
 import {
   attentionActionResult,
+  conversationResponseFor,
   routes,
   validateReply,
 } from '@accomplice/contract';
@@ -78,6 +79,10 @@ import { SetupWriter } from './onboarding.js';
 import { activateSecret, performAction } from './actions.js';
 import { registerScratch } from './dev/scratch/actions.js';
 import { WriterGateTimeout, writerPermit } from './live/permit.js';
+import {
+  ConversationReservation,
+  conversationNow,
+} from './conversation-reservation.js';
 import { conversationFixtureClock } from './conversation-clock.js';
 import { composeJobs } from './jobs.js';
 import { parentPort, workerData } from 'node:worker_threads';
@@ -92,6 +97,7 @@ import {
 import { Properties } from '@accomplice/properties';
 import type {
   DatabaseStartup,
+  Operation,
   Request,
   Response,
 } from './database-protocol.js';
@@ -1198,6 +1204,111 @@ async function start({
       });
     jobs.start();
     let closing = false;
+    function readConversation(
+      id: number,
+      operation: Extract<Operation, { op: 'conversation_read' }>,
+    ) {
+      const start = conversationNow();
+      const reservation = new ConversationReservation(operation.reservation);
+      try {
+        if (!publicationGate) {
+          send({ type: 'storage_unavailable', id });
+          return;
+        }
+        if (!closing && reservation.preparing) {
+          let projectionMs = 0;
+          const prepared = db.transaction((tx) => {
+            const began = conversationNow();
+            const prepared = formation.prepareInstallationRead(
+              tx,
+              operation.address,
+            );
+            projectionMs = conversationNow() - began;
+            return prepared;
+          });
+          const committed = conversationNow();
+          if (reservation.preparing) {
+            const selectors = operation.selector?.split(',') ?? [];
+            const result = db.readCommitted((reader) => {
+              const body = formation.sealInstallationRead(
+                reader,
+                operation.address,
+                prepared,
+                selectors.includes('generated'),
+                selectors.includes('lifecycle'),
+                selectors.includes('asks'),
+              );
+              const row = body.kind === 'row' ? body.row : undefined;
+              return {
+                body,
+                ...formation.readMeasurements(reader, prepared?.viewer),
+                checkingStoredAt:
+                  row && selectors.includes('asks')
+                    ? asks.checkingStoredAt(reader, row.address)
+                    : undefined,
+                sourceCommitAt: row
+                  ? formation.latestSourceCommit(reader, row.visibleMessageIds)
+                  : null,
+              };
+            });
+            const sealed = conversationNow();
+            const status = result.body.kind === 'not_found' ? 404 : 200;
+            const validated =
+              status === 200
+                ? conversationResponseFor(operation.selector).parse(result.body)
+                : validateReply(routes.getConversation, {
+                    status,
+                    body: result.body,
+                  });
+            const body = new TextEncoder().encode(JSON.stringify(validated));
+            const encoded = conversationNow();
+            const handoffStart = reservation.offer(start, operation.last);
+            if (handoffStart !== undefined) {
+              const offer: Response = {
+                type: 'conversation_offer',
+                id,
+                read: {
+                  status,
+                  body,
+                  timings: {
+                    start,
+                    transactionMs: committed - start,
+                    projectionMs,
+                    sealMs: sealed - committed,
+                    encodingMs: encoded - sealed,
+                    handoffStart,
+                    seedMs: result.seedMs,
+                    replayBacklogMs: result.replayBacklogMs,
+                    ...(result.checkingStoredAt !== undefined && {
+                      checkingStoredAt: result.checkingStoredAt,
+                    }),
+                    sourceCommitAt: result.sourceCommitAt,
+                  },
+                },
+              };
+              port!.postMessage(offer, [body.buffer]);
+              reservation.wait();
+            }
+          }
+        }
+      } catch (error) {
+        if (error instanceof WriterGateTimeout) throw error;
+        if (!(error instanceof ConversationUnavailable)) {
+          send({
+            type: isSqliteFailure(error)
+              ? 'storage_unavailable'
+              : 'internal_error',
+            id,
+          });
+          return;
+        }
+        // Unsettled projection: no offer; HTTP may request one fresh turn.
+      } finally {
+        reservation.cancel();
+      }
+      send({ type: 'result', id, value: null });
+    }
+
     port!.on('message', (request: Request) => {
       if ('callResult' in request) {
         aiPort.resolve(request.callId, request.callResult);
@@ -1227,6 +1338,12 @@ async function start({
       }
 
       const { id, operation } = request;
+      if (operation.op === 'conversation_read') {
+        // Yield to normal dispatch (including already-ready saves and jobs)
+        // rather than draining a read-only queue on the writer.
+        setImmediate(() => readConversation(id, operation));
+        return;
+      }
       try {
         let value: Extract<Response, { type: 'result' }>['value'];
         switch (operation.op) {
@@ -1300,6 +1417,23 @@ async function start({
                     source.identity.slackUserId,
                   ) ?? null)
                 : null;
+            } else if (command.kind === 'quiet-author-withdrawal') {
+              // Synthetic private transition without observers or a public
+              // change. The next read must consult the real serving inputs.
+              const before = db.changeLog.head();
+              db.transaction((tx) => {
+                const material = 'source-account:' + command.accountId;
+                if (
+                  tx.db.run(sql`UPDATE material_state
+                  SET accessible=0, access_epoch=access_epoch+1
+                  WHERE material_ref=${material} AND accessible=1`).changes !==
+                  1
+                )
+                  throw new Error(
+                    'Expected accessible synthetic author material',
+                  );
+              });
+              value = [String(before), String(db.changeLog.head())];
             } else if (command.kind === 'rebuild-reconcile') {
               if (!traceRebuild)
                 throw new Error('Rebuild reconcile fixture unavailable');
@@ -1485,48 +1619,6 @@ async function start({
             fixtureClock.advance(operation.ms, operation.reconciliationOnly);
             value = null;
             break;
-          case 'conversation_read': {
-            const started = performance.now();
-            const result = db.transaction((tx) => {
-              const source = readSlackSource(tx.db);
-              const measurements = formation.readMeasurements(
-                tx.db,
-                source?.identity.slackUserId,
-              );
-              const selectors = operation.selector?.split(',') ?? [];
-              const body = formation.readInstallation(
-                tx,
-                operation.address,
-                selectors.includes('generated'),
-                selectors.includes('lifecycle'),
-                selectors.includes('asks'),
-              );
-              return {
-                reply: { status: body.kind === 'not_found' ? 404 : 200, body },
-                sourceId:
-                  body.kind === 'not_found' ? null : (source?.id ?? null),
-                timings: {
-                  ...measurements,
-                  projectionMs: performance.now() - started,
-                  checkingStoredAt:
-                    body.kind === 'row' && selectors.includes('asks')
-                      ? asks.checkingStoredAt(tx, body.row.address)
-                      : undefined,
-                  sourceCommitAt:
-                    body.kind === 'row'
-                      ? formation.latestSourceCommit(
-                          tx.db,
-                          body.row.visibleMessageIds,
-                        )
-                      : null,
-                },
-              };
-            });
-            // Property publication reserves positions; the actual head
-            // advances with their commit, not inside its callback.
-            value = { ...result, head: db.changeLog.head() };
-            break;
-          }
           case 'attention_read': {
             if (operation.kind === 'action') {
               const route = routes[operation.command.route];

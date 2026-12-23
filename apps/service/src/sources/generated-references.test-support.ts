@@ -230,7 +230,7 @@ export function generatedReferenceFixture(
     destination,
     post,
     asks: (address: string) =>
-      db.transaction((tx) => attention?.project(tx, address).asks),
+      db.transaction((tx) => attention?.project(tx.db, address).asks),
     address: (id: string) => conversations.addressOf(id, viewer)!,
     read: (address: string) =>
       db.read((db) => properties.readValue(db, item(address), 'summary')),

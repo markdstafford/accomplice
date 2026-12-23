@@ -3,14 +3,12 @@ import {
   ActionFailure,
   Badge,
   Button,
-  Chip,
-  KeyCap,
   Menu,
   PreviewHeader,
   PreviewMessage,
   PreviewProperties,
   restoreFocusWithoutTooltip,
-  ViewChips,
+  ViewSwitcher,
   ViewSettingsPanel,
   ViewSettingLink,
   ViewSettingRow,
@@ -162,13 +160,7 @@ export function ShellSpecimen({
               {live && !stacked && <ShellCount total={sampleTitles.length} />}
             </>
           }
-          search={
-            <SearchPlaceholder
-              {...(!stacked && {
-                hint: { kind: 'combination', keys: ['⌘', 'K'] },
-              })}
-            />
-          }
+          search={<SearchPlaceholder />}
           actions={
             <>
               {mode === 'error' ? (
@@ -526,6 +518,12 @@ function SamplePreviewHeader({ title }: { title: string }) {
   );
 }
 
+const sampleViews = [
+  { id: 'todo', name: 'To do', unread: 1 },
+  { id: 'catch-up', name: 'Catch up', unread: 2 },
+  { id: 'all', name: 'All' },
+];
+
 export function LiveViewSpecimen({
   scheme,
   showToast,
@@ -533,7 +531,7 @@ export function LiveViewSpecimen({
   scheme: 'light' | 'dark';
   showToast: () => void;
 }) {
-  const [current, setCurrent] = useState('To do');
+  const [current, setCurrent] = useState('todo');
   const [marked, setMarked] = useState(true);
   const [failed, setFailed] = useState(true);
   const [choice, setChoice] = useState<'done' | 'mute'>();
@@ -546,18 +544,19 @@ export function LiveViewSpecimen({
     setChoice(choice === next ? undefined : next);
   return (
     <div>
-      <ViewChips label={`Conversation views, ${scheme} specimen`}>
-        {['To do', 'Catch up', 'All'].map((name, index) => (
-          <Chip
-            key={name}
-            active={current === name}
-            onActivate={() => setCurrent(name)}
-          >
-            {name}
-            {index < 2 && <KeyCap>{String(index + 1)}</KeyCap>}
-          </Chip>
-        ))}
-      </ViewChips>
+      <ViewSwitcher
+        label={`Conversation views, ${scheme} specimen`}
+        views={sampleViews}
+        current={current}
+        onSelect={setCurrent}
+      />
+      <ViewSwitcher
+        label={`Title with a view menu, ${scheme} specimen`}
+        chips={false}
+        views={sampleViews}
+        current={current}
+        onSelect={setCurrent}
+      />
       <FeedbackSurface
         visibleSlots={[retainedSlot, slot, failureSlot]}
         feedback={[

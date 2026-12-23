@@ -118,7 +118,7 @@ export function ViewSettings({
         }
       }}
     >
-      <ViewSettingsPanel busy={saving}>
+      <ViewSettingsPanel busy={saving} page={panel}>
         {panel !== 'main' && (
           <Button
             variant="ghost"

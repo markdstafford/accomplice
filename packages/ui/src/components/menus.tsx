@@ -154,6 +154,11 @@ function MenuContents({
   selectionMark = 'check',
 }: MenuContentsProps &
   SelectionMark & { primitive: typeof Dropdown | typeof Context }) {
+  // Reserve the check and icon columns for the whole menu if any item uses
+  // them, so every label starts on the same edge.
+  const actions = items?.filter((item) => item.kind === 'action');
+  const checks = !!actions?.some((item) => item.checked !== undefined);
+  const icons = !!actions?.some((item) => item.icon);
   return (
     <>
       {items?.map((item) => {
@@ -166,7 +171,11 @@ function MenuContents({
           );
         const content = (
           <>
-            {item.icon && <Icon icon={item.icon} />}
+            {item.icon ? (
+              <Icon icon={item.icon} />
+            ) : (
+              icons && <span className="ac-ui-option-mark" />
+            )}
             <span>{item.label}</span>
             {item.hint && <Keys hint={item.hint} />}
           </>
@@ -179,6 +188,7 @@ function MenuContents({
         };
         return item.checked === undefined ? (
           <Primitive.Item key={item.id} {...props}>
+            {checks && <span className="ac-ui-option-mark" />}
             {content}
           </Primitive.Item>
         ) : (

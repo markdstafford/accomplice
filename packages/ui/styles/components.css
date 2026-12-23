@@ -199,6 +199,7 @@
 
 .ac-ui-choice {
   padding: 0;
+  text-align: start;
   border: 0;
   background: transparent;
 }
@@ -217,6 +218,14 @@
   border: 1px solid var(--color-border-control);
   border-radius: var(--radius-ui-control);
   background: var(--color-bg);
+}
+/* A long label wraps beside its box, which stays with the first line. */
+:is(.ac-ui-checkbox, .ac-ui-radio) {
+  align-items: start;
+  padding-block: calc((var(--ui-control-size) - var(--leading-ui-body)) / 2);
+}
+:is(.ac-ui-checkbox-mark, .ac-ui-radio-mark) {
+  margin-block-start: calc((var(--leading-ui-body) - var(--spacing-ui-4)) / 2);
 }
 .ac-ui-switch-track {
   inline-size: var(--spacing-ui-6);

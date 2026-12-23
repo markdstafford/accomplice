@@ -389,7 +389,11 @@ by private workspace manifests. This is inferred package metadata, not a configu
   captures focus before removing a surface. `content-state.tsx` maps safe status copy and owns the
   cancellable 200ms skeleton timer, mounted beside the session-keyed list so credentials do not
   restart a continuous wait. `source-health.ts` owns the bounded session- and view-generation
-  scoped source read and warning classification, not connection recovery. `App` owns the key-by-view
+  scoped source read, warning classification and the `importing` answer, not connection recovery.
+  `content-state.tsx` `emptyState` picks an empty view's message from `importing`, `ai/readiness.ts`
+  (from `GET /v1/ai/routes`, read only while To do is empty) and whether the view had items this session.
+  Unknown stays blank; a failed read keeps the last answer, or the ordinary message if there was none.
+  The shell's own "coming later" notice goes through `useItemActions({ notice })` so one stack draws both. `App` owns the key-by-view
   preview share, the live engine and cache, and the Settings handoff.
 - `eslint.config.mjs` owns the import policy. The Mac imports contract-scope libraries and the shared UI only.
   The service app can compose service and contract libraries. Platform code can import other
@@ -558,6 +562,7 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   boundary with the newest opening. `catch-up/reconciliation.ts` admits scheduled
   history after gap history and thread seeding finish, reserving replies for
   the gap until recovery completes. See [gap continuation](../decisions/slack-gap-continuation.md).
+  Its `sessionReady` also wakes import pages parked by a lapse (see [history](slack-history.md)).
 - `live/event.ts` derives the live account projection from `read.ts` without
   directory-only custom fields. Directory snapshots retain their own validation.
 - `live/event.ts` extracts the root address from matching unedited message copies.
@@ -628,7 +633,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - See [the decision](../decisions/slack-reconciliation.md) and the emitted
   `apps/service/src/sources/source-reconciliation.int.test.ts` fixture. Its admission
   test counts seed writes by the durable seek key and holds the first successor read to
-  inspect the original committed frontier. Wait for the 101-place first import separately
+  inspect the original committed frontier. It confirms 101 places (one more than a seed turn)
+  but imports three: a trigger records the others' pages as read, with proof. Without the proof,
+  every place is reread from the start. Wait for the first import separately
   from the first frozen read; the two have different workloads. The 120-place daily
   fixture steps the clock between reconciliation Jobs claims using committed SQLite
   state and reads Sources once the cycle settles. Polling Sources on every step queues

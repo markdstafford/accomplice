@@ -35,10 +35,24 @@ test('sync_now_burst_keeps_one_successor', async () => {
   const now = Date.now() + 600_000;
   const target = now - 120_000;
   const hour = 3_600_000;
-  // Record seed admissions by the persisted seek key, since polling could
-  // miss entire writer turns. These places are all confirmed by first import.
   const sqlite = new Sqlite(f.filename);
   try {
+    // A second seed turn needs 101 confirmed places, not 101 imported
+    // histories (3,030 daily reads). Import a few places and record the rest
+    // as already read, with the proof reconciliation continues from.
+    sqlite.exec(`CREATE TRIGGER test_import_few AFTER INSERT ON slack_history_page
+      WHEN NEW.phase='history' AND NEW.place_id NOT IN ('C0','C1','C2') BEGIN
+        UPDATE slack_history_page SET state='covered', history_proof=(
+          SELECT json_object('binding', l.binding, 'epoch', a.epoch,
+            'from', r.window_ms, 'to', r.window_to_ms, 'admitted', NEW.created_at_ms)
+          FROM slack_history_run r
+          JOIN slack_live_state l ON l.source_id=r.source_id
+          JOIN source_place_access a ON a.source_id=r.source_id AND a.place=NEW.place_id
+          WHERE r.id=NEW.run_id
+        ) WHERE id=NEW.id;
+      END;`);
+    // Record seed admissions by the persisted seek key, since polling could
+    // miss entire writer turns. First import confirms every place.
     sqlite.exec(`CREATE TABLE test_seed_turns (
       cycle INTEGER, seek TEXT, n INTEGER, PRIMARY KEY (cycle, seek)
     );`);
@@ -100,8 +114,8 @@ test('sync_now_burst_keeps_one_successor', async () => {
   ).toMatchObject({ status: 401 });
   const source = connected((await client.request(tokens, 'POST', pair)).body);
   await hello(client);
-  // Reconciliation is gated on first import. Give its 101 places × 30
-  // daily windows a separate guard from the first reconciliation dispatch.
+  // Reconciliation is gated on first import. Give that a separate guard from
+  // the first reconciliation dispatch.
   await waitFor(
     () =>
       query<{ phase: string }>(
@@ -111,7 +125,7 @@ test('sync_now_burst_keeps_one_successor', async () => {
         ? true
         : undefined,
     {
-      description: 'the 101-place first import to finish',
+      description: 'the first import to finish',
       deadlineMs: 120_000,
       intervalMs: 100,
     },

@@ -280,7 +280,7 @@ export function FirstRunSpecimen({
           )}
           {!sectionMode && (
             <>
-              <SettingsActions>
+              <SettingsActions pinned>
                 {(step !== 'Set up AI' || validated) && (
                   <Button
                     variant="primary"

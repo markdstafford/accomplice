@@ -23,6 +23,7 @@ import {
   SelectValue,
   Tag,
   ToastStack,
+  type Notice,
   UndoMarker,
   viewIcons,
   type MenuItem,
@@ -192,6 +193,7 @@ export function useItemActions({
   previousOrder,
   triage,
   onPreviewFocusFallback,
+  notice,
 }: {
   live: Live | undefined;
   session: Session | undefined;
@@ -212,6 +214,8 @@ export function useItemActions({
   previousOrder: { current: readonly Occurrence[] };
   triage?: { unavailable: (ref: ItemRef) => void };
   onPreviewFocusFallback?: () => void;
+  /** The shell's own notice, stacked with these so neither covers the other. */
+  notice?: Notice | undefined;
   visibleSlots: () => readonly Slot[];
 }) {
   const [preview, setPreview] = useState<PreviewValue>();
@@ -774,6 +778,7 @@ export function useItemActions({
     kind: 'action',
     id: 'undo',
     label: shortcutAction('undo').label,
+    icon: icons.undo,
     disabled: busy || !eligible.length,
     ...(shortcuts
       ? via === 'preview'
@@ -1028,28 +1033,32 @@ export function useItemActions({
             ),
           }
         : undefined,
-    toast: offscreen.length ? (
-      <ToastStack
-        notices={offscreen.map((entry) => ({
-          id: entry.actionId,
-          message:
-            (entry.action === 'done' ? 'Done: ' : 'Muted: ') + entry.title,
-          duration: Infinity,
-          action: canUndoEntry(entry)
-            ? {
-                label: 'Undo',
-                run: () => undo(entry.actionId, 'row_menu'),
-                hint: nextHint(entry),
-              }
-            : undefined,
-          onDismiss: () => {
-            clearTimeout(timers.current.get(entry.actionId));
-            timers.current.delete(entry.actionId);
-            setMarkers((items) => items.filter((item) => item !== entry));
-          },
-        }))}
-      />
-    ) : undefined,
+    toast:
+      offscreen.length || notice ? (
+        <ToastStack
+          notices={[
+            ...(notice ? [notice] : []),
+            ...offscreen.map((entry): Notice => ({
+              id: entry.actionId,
+              message:
+                (entry.action === 'done' ? 'Done: ' : 'Muted: ') + entry.title,
+              duration: Infinity,
+              action: canUndoEntry(entry)
+                ? {
+                    label: 'Undo',
+                    run: () => undo(entry.actionId, 'row_menu'),
+                    hint: nextHint(entry),
+                  }
+                : undefined,
+              onDismiss: () => {
+                clearTimeout(timers.current.get(entry.actionId));
+                timers.current.delete(entry.actionId);
+                setMarkers((items) => items.filter((item) => item !== entry));
+              },
+            })),
+          ]}
+        />
+      ) : undefined,
     open: () => {
       if (row && scope && !action?.checking) writeOpen(row, scope, 'opened');
     },

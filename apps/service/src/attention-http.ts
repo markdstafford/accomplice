@@ -1,36 +1,13 @@
 import type { FastifyReply } from 'fastify';
-import {
-  attentionActionResult,
-  attentionTodo,
-  routes,
-  validateReply,
-  type ContractReply,
-  type ErrorCode,
-} from '@accomplice/contract';
-import {
-  attentionActionReadable,
-  attentionProjectionReadable,
-  type AttentionCommand,
-} from '@accomplice/attention';
-import { readLogHead, type CommittedReader } from '@accomplice/store';
-import { readSlackSource } from '@accomplice/sources';
-import type {
-  AttentionRead,
-  AttentionReadRequest,
-} from './database-protocol.js';
-import { StorageUnavailable } from './database-client.js';
-import type { PublicationPermit } from './live/permit.js';
+import type { ContractReply, ErrorCode } from '@accomplice/contract';
+import type { AttentionCommand } from '@accomplice/attention';
+import type { AttentionReadRequest } from './database-protocol.js';
+import type { CoveredHttp } from './covered-http.js';
 import type { Input } from './http-contract.js';
-import { actionIdentity, errorReply, type InFlightActions } from './actions.js';
+import { actionIdentity, type InFlightActions } from './actions.js';
 
 export class AttentionHttp {
-  constructor(
-    private reader: CommittedReader,
-    private permit: PublicationPermit,
-    private worker: {
-      attention(request: AttentionReadRequest): Promise<AttentionRead>;
-    },
-  ) {}
+  constructor(private readonly covered: CoveredHttp) {}
 
   async action(
     command: AttentionCommand,
@@ -57,66 +34,7 @@ export class AttentionHttp {
     request: AttentionReadRequest,
     reply: FastifyReply,
   ): Promise<ContractReply> {
-    const route =
-      request.kind === 'action'
-        ? routes[request.command.route]
-        : request.kind === 'detail'
-          ? routes.getItemAttention
-          : request.kind === 'policy'
-            ? routes.getAttentionPolicy
-            : routes.getAttentionTodo;
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const result = await this.worker.attention(request);
-      const body = validateReply(
-        route,
-        result.reply,
-        request.kind === 'detail' && request.extended
-          ? { includeChoiceState: 'true' }
-          : undefined,
-      );
-      const actionId =
-        request.kind === 'action' && result.reply.status === 200
-          ? attentionActionResult.parse(body).actionId
-          : undefined;
-      const items =
-        result.reply.status !== 200
-          ? []
-          : request.kind === 'detail'
-            ? [request.itemId]
-            : request.kind === 'todo'
-              ? attentionTodo.parse(body).items.map(({ itemId }) => itemId)
-              : [];
-      const rendered = JSON.stringify(body);
-      const admitted = await this.permit.run(() => {
-        if (reply.raw.destroyed || reply.raw.writableEnded) return true;
-        const publication = this.reader.readCommitted((db) => {
-          if (readLogHead(db).head !== result.head) return 'retry';
-          if (actionId && !attentionActionReadable(db, actionId))
-            return 'denied';
-          if (items.length && !attentionProjectionReadable(db, items))
-            return 'retry';
-          if (result.sourceId === null) return 'admit';
-          const source = readSlackSource(db);
-          return source?.status === 'connected' &&
-            !source.health.accessIssue &&
-            source.id === result.sourceId
-            ? 'admit'
-            : 'retry';
-        });
-        if (publication === 'retry') return false;
-        const denied =
-          publication === 'denied' ? errorReply('not_found') : undefined;
-        reply.hijack();
-        reply.raw.writeHead(denied?.status ?? result.reply.status, {
-          'Cache-Control': 'no-store',
-          'Content-Type': 'application/json; charset=utf-8',
-        });
-        reply.raw.end(denied ? JSON.stringify(denied.body) : rendered);
-        return true;
-      });
-      if (admitted) return result.reply;
-    }
-    throw new StorageUnavailable();
+    return this.covered.publish({ family: 'attention', request }, reply);
   }
 }
 

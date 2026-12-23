@@ -22,7 +22,8 @@ import {
   SlidersHorizontal,
   TriangleAlert,
 } from 'lucide-react';
-import { Icon, Keys, type KeyHint } from './keys.tsx';
+import { Icon } from './keys.tsx';
+import { Tooltip } from './overlays.tsx';
 
 export const shellIcons = {
   views: PanelLeft,
@@ -135,22 +136,26 @@ export function ShellCount({
   );
 }
 
-export function SearchPlaceholder({ hint }: { hint?: KeyHint }) {
+/**
+ * Stands in until search exists. It is a real, read-only field so that focus
+ * lands on it and typing there counts as typing, never as a shortcut.
+ */
+export function SearchPlaceholder() {
   return (
-    <div
-      className="ac-ui-shell-search"
-      role="searchbox"
-      aria-label="Search or ask"
-      aria-disabled="true"
-      aria-readonly="true"
-    >
+    <div className="ac-ui-shell-search">
       <Icon icon={Search} />
-      <span>Search or ask</span>
-      {hint && (
-        <span aria-hidden="true">
-          <Keys hint={hint} />
-        </span>
-      )}
+      <Tooltip
+        label="Search is coming later"
+        trigger={
+          <input
+            type="search"
+            readOnly
+            aria-disabled="true"
+            aria-label="Search or ask, coming later"
+            placeholder="Search is coming later"
+          />
+        }
+      />
     </div>
   );
 }

@@ -1,11 +1,9 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import {
   routes,
-  validateReply,
   type ContractReply,
   type ErrorCode,
 } from '@accomplice/contract';
-import { readLogHead, type CommittedReader } from '@accomplice/store';
 import type { FastifyReply } from 'fastify';
 import {
   actionIdentity,
@@ -13,22 +11,15 @@ import {
   errorReply,
   type InFlightActions,
 } from './actions.js';
-import { StorageUnavailable } from './database-client.js';
+import type { CoveredHttp } from './covered-http.js';
 import type { Input } from './http-contract.js';
-import type { PublicationPermit } from './live/permit.js';
 import type { TopicRequest } from './topics-writer.js';
 
-export type TopicResponse = { reply: ContractReply; head: number };
-type Worker = {
-  topicRequest(request: TopicRequest, at: number): Promise<TopicResponse>;
-};
 type Operation = TopicRequest['route'];
 
 export class TopicsHttp {
   constructor(
-    private reader: CommittedReader,
-    private permit: PublicationPermit,
-    private worker: Worker,
+    private covered: CoveredHttp,
     private secret: Buffer,
   ) {}
 
@@ -84,53 +75,20 @@ export class TopicsHttp {
             search: query?.search,
           }
     ) as TopicRequest;
-    // Never serialize a decision or a receipt's projection after a later
-    // permission-changing commit. Retry through the durable identity.
-    const run = async (): Promise<ContractReply> => {
-      for (let attempt = 0; attempt < 3; attempt++) {
-        const result = await this.worker.topicRequest(request, now());
-        const body = validateReply(definition, result.reply);
-        if (result.reply.status >= 400) return result.reply;
-        let outgoing = body;
-        if (
-          body &&
-          typeof body === 'object' &&
-          'nextCursor' in body &&
-          typeof body.nextCursor === 'string'
-        ) {
-          const targetScope =
-            action && 'id' in body
-              ? canonical(['getTopic', { topicId: body.id }])
-              : scope;
-          outgoing = {
-            ...body,
-            nextCursor: this.#cursor(targetScope, body.nextCursor),
-          };
-        }
-        const rendered =
-          outgoing === undefined ? undefined : JSON.stringify(outgoing);
-        const ok = await this.permit.run(() => {
-          if (reply.raw.destroyed || reply.raw.writableEnded) return true;
-          if (
-            this.reader.readCommitted((db) => readLogHead(db).head) !==
-            result.head
-          )
-            return false;
-          reply.hijack();
-          reply.raw.writeHead(result.reply.status, {
-            'Cache-Control': 'no-store',
-            ...(rendered && {
-              'Content-Type': 'application/json; charset=utf-8',
-            }),
-          });
-          reply.raw.end(rendered);
-          return true;
-        });
-        // InFlightActions uses a reply return, but success is already admitted.
-        if (ok) return result.reply;
-      }
-      throw new StorageUnavailable();
-    };
+    const run = (): Promise<ContractReply> =>
+      this.covered.publish(
+        { family: 'topics', request, at: now() },
+        reply,
+        (page) => ({
+          ...page,
+          nextCursor: this.#cursor(
+            action && 'id' in page
+              ? canonical(['getTopic', { topicId: page.id }])
+              : scope,
+            page.nextCursor,
+          ),
+        }),
+      );
     const result = action
       ? await actions.run(action, run, conflict)
       : await run();

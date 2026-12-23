@@ -35,34 +35,45 @@ export function loadChoices(
     )
     .orderBy(participantChoices.order)
     .all();
-  return rows.map((row) => {
-    const assignment = db
-      .select()
-      .from(participantAssignments)
-      .where(
+  const anchorsByChoice = new Map<string, string[]>();
+  for (let i = 0; i < rows.length; i += 512) {
+    const selected = rows.slice(i, i + 512).map(({ id }) => id);
+    const accountId = sql<string>`coalesce(${participantAssignmentAccounts.accountId}, ${participantChoiceAccounts.accountId})`;
+    for (const { id, account } of db
+      .select({ id: participantChoices.id, account: accountId })
+      .from(participantChoices)
+      .leftJoin(
+        participantAssignments,
         and(
-          eq(participantAssignments.choiceId, row.id),
+          eq(participantAssignments.choiceId, participantChoices.id),
           eq(participantAssignments.current, true),
         ),
       )
-      .get();
-    const anchors = (
-      assignment
-        ? db
-            .select({ id: participantAssignmentAccounts.accountId })
-            .from(participantAssignmentAccounts)
-            .where(
-              eq(participantAssignmentAccounts.assignmentId, assignment.id),
-            )
-            .orderBy(participantAssignmentAccounts.accountId)
-            .all()
-        : db
-            .select({ id: participantChoiceAccounts.accountId })
-            .from(participantChoiceAccounts)
-            .where(eq(participantChoiceAccounts.choiceId, row.id))
-            .orderBy(participantChoiceAccounts.accountId)
-            .all()
-    ).map((anchor) => anchor.id);
+      .leftJoin(
+        participantAssignmentAccounts,
+        eq(
+          participantAssignmentAccounts.assignmentId,
+          participantAssignments.id,
+        ),
+      )
+      .leftJoin(
+        participantChoiceAccounts,
+        and(
+          eq(participantChoiceAccounts.choiceId, participantChoices.id),
+          sql`${participantAssignments.id} IS NULL`,
+        ),
+      )
+      .where(inArray(participantChoices.id, selected))
+      .orderBy(accountId)
+      .all()) {
+      if (account === null) continue;
+      const anchors = anchorsByChoice.get(id) ?? [];
+      anchors.push(account);
+      anchorsByChoice.set(id, anchors);
+    }
+  }
+  return rows.map((row) => {
+    const anchors = anchorsByChoice.get(row.id) ?? [];
     const common = { id: row.id, at: row.at, order: row.order, anchors };
     switch (row.operation) {
       case 'label-add':

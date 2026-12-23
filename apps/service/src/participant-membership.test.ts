@@ -1,3 +1,7 @@
+import Sqlite from 'better-sqlite3';
+import { CoveredHttp } from './covered-http.js';
+import { encodeCoveredReply } from './covered-reply.js';
+import { conversationNow } from './conversation-reservation.js';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   Conversations,
@@ -93,7 +97,6 @@ function installation(viewer: string, canReadProof: boolean) {
   const readCommitted = db.readCommitted.bind(db);
   let identityRequests = 0;
   let workerSql = 0;
-  let publicationSql = 0;
   let snapshots = 0;
   let countWorker = false;
   // Every builder in these two read paths is executed once.
@@ -116,7 +119,11 @@ function installation(viewer: string, canReadProof: boolean) {
       return read(countSql(db, () => workerSql++));
     }),
   );
-  let afterSnapshot: (() => void) | undefined;
+  let afterSnapshot:
+    | ((
+        reservation: import('./conversation-reservation.js').ConversationReservation,
+      ) => void)
+    | undefined;
   const attempt = vi.fn();
   const permit = new PublicationPermit();
   const outcomes: boolean[] = [];
@@ -124,7 +131,7 @@ function installation(viewer: string, canReadProof: boolean) {
   vi.spyOn(permit, 'run').mockImplementation((enter, signal) =>
     run(() => {
       const result = enter();
-      outcomes.push(result === true);
+      outcomes.push(result === 'submitted');
       return result;
     }, signal),
   );
@@ -135,25 +142,46 @@ function installation(viewer: string, canReadProof: boolean) {
     lifecycle: { status: 'ready' },
     version: 'test',
     profile: new ProfileHttp(
-      {
-        readCommitted: (read) =>
-          readCommitted((db) => read(countSql(db, () => publicationSql++))),
-      },
-      permit,
-      {
-        async profileRequest(input) {
-          attempt(input.route);
-          countWorker = true;
-          try {
-            return profile.handle(input);
-          } finally {
-            countWorker = false;
+      new CoveredHttp(
+        permit,
+        {
+          covered(input, reservation, last) {
+            if (input.family !== 'profile')
+              throw new Error('Unexpected coverage fixture');
+            const start = conversationNow();
+            attempt(input.request.route);
+            countWorker = true;
+            let sealed: ReturnType<ProfileWriter['seal']>;
+            try {
+              const request = input.request;
+              sealed = db.readCommitted((snapshot) =>
+                profile.seal(snapshot, request),
+              );
+            } finally {
+              countWorker = false;
+            }
+            const offer = encodeCoveredReply(input, sealed.reply, sealed.gate);
+            const offered = reservation.offer(start, last)!;
             const after = afterSnapshot;
             afterSnapshot = undefined;
-            after?.();
-          }
+            after?.(reservation);
+            return {
+              offer: Promise.resolve(offer),
+              released: Promise.resolve({
+                timings: {
+                  start,
+                  settled: start,
+                  sealed: offered,
+                  encoded: offered,
+                  offered,
+                  released: offered,
+                },
+              }),
+            };
+          },
         },
-      },
+        { debug() {}, warn() {} },
+      ),
     ),
     database: {
       ...unavailableDuringBoot,
@@ -314,6 +342,27 @@ function installation(viewer: string, canReadProof: boolean) {
   const address = conversations.addressOf(rootId, viewer);
   expect(address).toBeDefined();
   return {
+    seedPeople(count: number) {
+      db.transaction((tx) => {
+        for (let i = 0; i < count; i++)
+          records.account(
+            tx,
+            {
+              ...identity('UPICK' + i),
+              name: 'Fixture person ' + i,
+              kind: 'person',
+              link: null,
+              sourceVersion: version,
+            },
+            now(),
+          );
+      });
+    },
+    absentPicker() {
+      return db.readCommitted((snapshot) =>
+        participants.listProfilePeople(snapshot, '', 50, 'no such fixture'),
+      );
+    },
     invalidate,
     list,
     detail: (id: string) => request(`/v1/participants/${id}`),
@@ -324,13 +373,13 @@ function installation(viewer: string, canReadProof: boolean) {
       attempts: attempt.mock.calls.length,
       snapshots,
       workerSql,
-      publicationSql,
       outcomes: [...outcomes],
       directory: directory.mock.calls.length,
       detail: detailRead.mock.calls.length,
     }),
     revokeBeforeIdentityPublication(id: string) {
-      afterSnapshot = () => {
+      afterSnapshot = (reservation) => {
+        reservation.cancel();
         const head = db.changeLog.head();
         db.transaction(({ db }) =>
           db.run(sql`INSERT INTO source_account_access
@@ -576,8 +625,6 @@ test('account identity follows current membership and refuses a same-head revoke
     console.log({
       singletonWorkerSql: single.workerSql,
       joinedWorkerSql: second.workerSql - single.workerSql,
-      singletonPublicationSql: single.publicationSql,
-      joinedPublicationSql: second.publicationSql - single.publicationSql,
     });
   fixture.revokeBeforeIdentityPublication(account);
   const denied = await fixture.account(account);
@@ -589,7 +636,7 @@ test('account identity follows current membership and refuses a same-head revoke
     identityRequests: 3,
     attempts: 4,
     snapshots: 4,
-    outcomes: [true, true, false],
+    outcomes: [true, true, false, true],
   });
   expect(await fixture.account(randomUUID())).toEqual(denied);
   expect(await fixture.account('native-user-id')).toMatchObject({
@@ -611,9 +658,53 @@ test('account identity follows current membership and refuses a same-head revoke
   expect(other).not.toBe(account);
 
   split.moveStampBeforeEveryIdentityPublication();
-  expect(await split.account(retained)).toMatchObject({
-    status: 503,
-    body: { error: { code: 'storage_unavailable' } },
-  });
-  expect(split.measure().outcomes.slice(-3)).toEqual([false, false, false]);
+  expect(await split.account(retained)).toMatchObject({ status: 200 });
+  expect(split.measure().outcomes.at(-1)).toBe(true);
+});
+
+test('a no-match profile search does fixed SQL work, not a property read per candidate', () => {
+  const measure = (people: number) => {
+    const f = installation('UMATCH', false);
+    f.seedPeople(people);
+    const count = { prepares: 0, executions: 0, material: 0, visited: 0 };
+    const prepare = Sqlite.prototype.prepare;
+    const observe = vi
+      .spyOn(Sqlite.prototype, 'prepare')
+      .mockImplementation(function (this: Sqlite.Database, query) {
+        count.prepares++;
+        const statement = prepare.call(this, query);
+        const all = statement.all.bind(statement);
+        const get = statement.get.bind(statement);
+        const material = query.includes('material_state');
+        statement.get = (...args: unknown[]) => {
+          count.executions++;
+          count.material += +material;
+          const row: unknown = Reflect.apply(get, statement, args);
+          count.visited += +(row !== undefined);
+          return row;
+        };
+        statement.all = (...args: unknown[]) => {
+          count.executions++;
+          count.material += +material;
+          const rows = Reflect.apply(all, statement, args) as unknown[];
+          count.visited += rows.length;
+          return rows;
+        };
+        return statement;
+      });
+    try {
+      expect(f.absentPicker()).toEqual({ participants: [], next: null });
+      return count;
+    } finally {
+      observe.mockRestore();
+    }
+  };
+  const smaller = measure(30);
+  const larger = measure(90);
+  expect(larger.prepares).toBe(smaller.prepares);
+  expect(larger.executions).toBe(smaller.executions);
+  expect([smaller.material, larger.material]).toEqual([0, 0]);
+  expect(larger.visited - smaller.visited).toBe(120); // account and view rows
+  if (process.env['ACCOMPLICE_MEASURE_PREVIEW'])
+    console.log({ smaller, larger });
 });

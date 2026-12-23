@@ -35,8 +35,19 @@ export function SettingsHeading({
   );
 }
 
-export function SettingsActions({ children }: { children: ReactNode }) {
-  return <div className="ac-ui-settings-actions">{children}</div>;
+export function SettingsActions({
+  children,
+  pinned = false,
+}: {
+  children: ReactNode;
+  /** Keep the page's way forward in sight while its content scrolls. */
+  pinned?: boolean;
+}) {
+  return (
+    <div className="ac-ui-settings-actions" data-pinned={pinned || undefined}>
+      {children}
+    </div>
+  );
 }
 
 export function SettingsPage({

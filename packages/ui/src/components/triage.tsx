@@ -10,7 +10,7 @@ import {
 import { Button } from './buttons.tsx';
 import { Tag } from './display.tsx';
 import { Icon } from './keys.tsx';
-import { Tooltip } from './overlays.tsx';
+import { NoticeSlot, Tooltip } from './overlays.tsx';
 import type { RowMotionPlayback } from './motion-controls.tsx';
 import { rowMotionEasing, rowMotionTracks } from './row-motion.ts';
 
@@ -255,7 +255,12 @@ export function TriagePanel({
 }
 
 export function TriageActions({ children }: { children: ReactNode }) {
-  return <div className="ac-ui-triage-actions">{children}</div>;
+  return (
+    <div className="ac-ui-triage-actions">
+      {children}
+      <NoticeSlot />
+    </div>
+  );
 }
 
 export function TriageCompletion({
@@ -298,6 +303,7 @@ export function TriageCompletion({
       >
         Back to {name}
       </Button>
+      <NoticeSlot />
     </section>
   );
 }

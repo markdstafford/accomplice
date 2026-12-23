@@ -5,3 +5,8 @@ export * from './references.js';
 export * from './writer.js';
 export * from './identities.js';
 export { readModelBodies } from './model-bodies.js';
+
+export {
+  lastKnownPlaceAccess,
+  sourceMaterialPermissions,
+} from './access-read.js';

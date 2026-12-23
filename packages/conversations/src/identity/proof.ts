@@ -1,4 +1,4 @@
-import { and, eq } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import {
   canReadPlace,
   evidenceMaterial,
@@ -9,6 +9,8 @@ import {
   sourceAccounts,
   sourceAccountAccess,
   sourcePlaces,
+  lastKnownPlaceAccess,
+  type RecordIdentity,
   knownPlaceType,
   readSlackSource,
 } from '@accomplice/sources';
@@ -239,6 +241,159 @@ function captureProofFrom(
   } catch (error) {
     if (!(error instanceof PropertyAccessError)) throw error;
   }
+}
+
+export function lastKnownProofs(
+  db: ReadDatabase,
+  viewer: string,
+  refs: readonly MaterialEvidence[],
+  material: ReturnType<Properties['lastKnownMaterials']>,
+) {
+  const keys = [...new Set(refs.map(({ materialRef }) => materialRef))];
+  const source = readSlackSource(db);
+  const bound =
+    source?.identity.slackUserId === viewer &&
+    source.status === 'connected' &&
+    !source.health.accessIssue
+      ? source.id
+      : undefined;
+  const scopes = new Map<
+    string,
+    { place: RecordIdentity; viewer: string } | null
+  >();
+  const read = <T>(
+    prefix: string,
+    fetch: (ids: string[]) => T[],
+    add: (row: T) => void,
+  ) => {
+    const ids = keys.flatMap((key) =>
+      key.startsWith(prefix) ? [key.slice(prefix.length)] : [],
+    );
+    for (let i = 0; i < ids.length; i += 512)
+      for (const row of fetch(ids.slice(i, i + 512))) add(row);
+  };
+  read(
+    'source-message:',
+    (ids) =>
+      db
+        .select({
+          id: sourceMessages.id,
+          sourceId: sourceMessages.sourceId,
+          identifier: sourceMessages.placeId,
+          deleted: sourceMessages.deleted,
+        })
+        .from(sourceMessages)
+        .where(inArray(sourceMessages.id, ids))
+        .all(),
+    (row) => {
+      if (!row.deleted) scopes.set(messageRef(row.id), { place: row, viewer });
+    },
+  );
+  read(
+    'source-evidence:',
+    (ids) =>
+      db
+        .select()
+        .from(sourceEvidence)
+        .where(
+          and(
+            inArray(sourceEvidence.id, ids),
+            eq(sourceEvidence.current, true),
+          ),
+        )
+        .all(),
+    (row) => {
+      const fact = groupingFact(row);
+      if (fact) {
+        if (fact.viewer === viewer)
+          scopes.set(
+            fact.ref,
+            fact.placeId === null
+              ? null
+              : {
+                  place: { sourceId: fact.sourceId, identifier: fact.placeId },
+                  viewer,
+                },
+          );
+        return;
+      }
+      const scope = row.visibility;
+      if (
+        bound &&
+        row.assertion.state === 'asserted' &&
+        (scope.viewer === viewer ||
+          (scope.viewer === 'local' &&
+            row.assertion.value.kind !== 'grouping')) &&
+        (!scope.place || scope.place.sourceId === bound)
+      )
+        scopes.set(
+          evidenceMaterial(row.id),
+          scope.place ? { place: scope.place, viewer: scope.viewer } : null,
+        );
+    },
+  );
+  if (bound) {
+    read(
+      'source-place:',
+      (ids) =>
+        db
+          .select()
+          .from(sourcePlaces)
+          .where(inArray(sourcePlaces.id, ids))
+          .all(),
+      (row) => {
+        if (row.sourceId === bound && !row.removed && knownPlaceType(row))
+          scopes.set('source-place:' + row.id, { place: row, viewer });
+      },
+    );
+    read(
+      'source-account:',
+      (ids) =>
+        db
+          .select({
+            id: sourceAccounts.id,
+            sourceId: sourceAccounts.sourceId,
+            allowed: sourceAccountAccess.visible,
+          })
+          .from(sourceAccounts)
+          .leftJoin(
+            sourceAccountAccess,
+            and(
+              eq(sourceAccountAccess.accountId, sourceAccounts.id),
+              eq(sourceAccountAccess.viewer, 'local'),
+            ),
+          )
+          .where(inArray(sourceAccounts.id, ids))
+          .all(),
+      (row) => {
+        if (
+          row.sourceId === bound ? row.allowed !== false : row.allowed === true
+        )
+          scopes.set('source-account:' + row.id, null);
+      },
+    );
+    for (const key of keys)
+      if (key.startsWith('participant-view:')) scopes.set(key, null);
+  }
+  const visible = lastKnownPlaceAccess(
+    db,
+    [...scopes.values()].flatMap((scope) => scope ?? []),
+  );
+  const admitted = new Map<string, MaterialEvidence>();
+  for (const [ref, scope] of scopes) {
+    if (scope && !visible(scope.place, scope.viewer)) continue;
+    try {
+      admitted.set(ref, material.capture(ref));
+    } catch (error) {
+      if (!(error instanceof PropertyAccessError)) throw error;
+    }
+  }
+  return (input: MaterialEvidence) => {
+    const actual = admitted.get(input.materialRef);
+    return actual?.observedVersion === input.observedVersion
+      ? actual
+      : undefined;
+  };
 }
 
 /** Only source messages and current CommonRecords grouping facts can carry

@@ -22,7 +22,7 @@ import {
 import { PropertyAccessError, type Properties } from '@accomplice/properties';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import { sourceMaterial } from '../generated/recipe.js';
-import { captureProof, messageRef } from '../identity/proof.js';
+import { captureLastKnownProof, messageRef } from '../identity/proof.js';
 import {
   conversationAddressMembers as retiredMembers,
   conversationAddresses as retired,
@@ -118,7 +118,9 @@ const messageFields = {
   placeId: sourceMessages.placeId,
   mentions: sourceMessages.mentions,
 };
-function placePermission(binding: ConversationBinding) {
+function placePermission(
+  binding: Pick<ConversationBinding, 'viewer' | 'sourceId'>,
+) {
   return and(
     eq(sourcePlaceAccess.sourceId, binding.sourceId),
     eq(sourcePlaceAccess.place, sourceMessages.placeId),
@@ -132,7 +134,7 @@ function placePermission(binding: ConversationBinding) {
  * follow a saved redirect. Recheck source permission before exposing IDs. */
 export function projectedConversationScope(
   db: ReadDatabase,
-  binding: ConversationBinding,
+  binding: Pick<ConversationBinding, 'viewer' | 'sourceId'>,
   address: string,
 ) {
   const visible = and(
@@ -431,17 +433,26 @@ export function captureConversationPermission(
   binding: ConversationBinding,
   row: NonNullable<ReturnType<typeof currentConversationRow>>,
 ) {
+  return readConversationPermission(tx.db, properties, binding, row);
+}
+
+export function readConversationPermission(
+  db: ReadDatabase,
+  properties: Properties,
+  binding: ConversationBinding,
+  row: NonNullable<ReturnType<typeof currentConversationRow>>,
+) {
   const itemId = rowItemId(row.address);
-  const capture = (ref: string) => properties.captureLastKnownMaterial(tx, ref);
+  const capture = (ref: string) => properties.captureLastKnownEvidence(db, ref);
   const edges = [
     capture(rowMaterial(itemId)),
     capture(sourceMaterial(binding.sourceId)),
   ];
   for (const input of row.explanations.flat()) {
-    const proof = captureProof(tx, properties, binding.viewer, input, true);
+    const proof = captureLastKnownProof(db, properties, binding.viewer, input);
     if (!proof) throw new PropertyAccessError();
     edges.push(proof);
-    const parent = properties.materialVisibility(tx.db, proof.materialRef);
+    const parent = properties.materialVisibility(db, proof.materialRef);
     if (parent) edges.push(capture(parent));
   }
   return edges;

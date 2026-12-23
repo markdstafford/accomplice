@@ -115,28 +115,43 @@
 .ac-ui-shell-search {
   pointer-events: auto;
 }
+/* The field fills the box, so pointing or clicking anywhere in it reaches it. */
 .ac-ui-shell-search {
-  display: flex;
-  align-items: center;
-  gap: var(--spacing-ui-2);
+  position: relative;
   min-inline-size: 0;
-  min-block-size: var(--ui-control-size);
-  padding-inline: var(--spacing-ui-2);
-  overflow: hidden;
-  border: 1px solid var(--color-border-control);
-  border-radius: var(--radius-ui-control);
-  background: var(--color-bg);
   color: var(--color-text-muted);
-  white-space: nowrap;
 }
-.ac-ui-shell-search > svg,
-.ac-ui-shell-search > [aria-hidden='true'] {
-  flex: none;
+.ac-ui-shell-search > svg {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: var(--spacing-ui-2);
+  margin-block: auto;
+  pointer-events: none;
 }
-.ac-ui-shell-search > span:not([aria-hidden]) {
-  flex: 1;
-  overflow: hidden;
+.ac-ui-shell-search > input {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-block-size: var(--ui-control-size);
+  padding-block: 0;
+  padding-inline: calc(var(--ui-glyph-size) + 2 * var(--spacing-ui-2))
+    var(--spacing-ui-2);
+  appearance: none;
+  font: inherit;
+  color: inherit;
   text-overflow: ellipsis;
+  /* A quiet edge: the field is not available yet. */
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-ui-control);
+  background: transparent;
+  cursor: default;
+}
+.ac-ui-shell-search > input::placeholder {
+  color: inherit;
+  opacity: 1;
+}
+.ac-ui-shell-search > input:focus-visible {
+  outline: var(--ui-focus-width) solid var(--color-ring);
+  outline-offset: calc(-1 * var(--ui-focus-width));
 }
 .ac-ui-shell-indicator {
   display: inline-grid;
@@ -153,7 +168,8 @@
   position: absolute;
   inset-block: var(--ui-toolbar-size) 0;
   inset-inline-start: 0;
-  z-index: 1;
+  /* Above an empty view's message, which covers the whole content area. */
+  z-index: 2;
   pointer-events: none;
 }
 .ac-ui-shell-views {
@@ -198,7 +214,10 @@
 .ac-ui-shell-nav {
   overflow: auto;
   min-block-size: 0;
-  padding: var(--spacing-ui-2) 0 var(--spacing-ui-2) var(--spacing-ui-2);
+  /* Room for a focus outline, without moving the 8px fill edge. */
+  margin-inline-end: calc(-1 * var(--spacing-ui-1));
+  padding: var(--spacing-ui-2) var(--spacing-ui-1) var(--spacing-ui-2)
+    var(--spacing-ui-2);
 }
 .ac-ui-shell-nav .ac-ui-section-label {
   margin: var(--spacing-ui-3) var(--spacing-ui-2) var(--spacing-ui-1);
@@ -480,8 +499,56 @@
 }
 .ac-ui-triage-actions {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
+  /* A narrow page puts the notice on its own line above, so buttons stay put. */
+  flex-wrap: wrap-reverse;
+  gap: var(--spacing-ui-3) var(--spacing-ui-2);
+}
+.ac-ui-triage-actions > .ac-ui-button {
+  flex: none;
+}
+/* Notices sit beside the page's controls, newest only, and never over them. */
+.ac-ui-notice-slot {
+  flex: 1 1 240px;
+  display: flex;
+  /* A notice is taller than the row. Center it there without moving the row. */
+  align-items: center;
+  block-size: var(--ui-control-size);
+  justify-content: end;
   gap: var(--spacing-ui-2);
+  min-inline-size: 0;
+}
+.ac-ui-triage-actions > .ac-ui-notice-slot:empty {
+  display: none;
+}
+.ac-ui-triage-completion > .ac-ui-notice-slot {
+  flex: none;
+  justify-content: center;
+  max-inline-size: 100%;
+  block-size: calc(var(--ui-control-size) + 2 * var(--spacing-ui-2));
+}
+/* The toast primitive wraps its viewport, so match at any depth. */
+.ac-ui-notice-slot > div {
+  min-inline-size: 0;
+}
+.ac-ui-notice-slot .ac-ui-toast-viewport {
+  position: static;
+  grid-template-columns: minmax(0, auto);
+}
+.ac-ui-notice-slot .ac-ui-toast {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-ui-2);
+  min-inline-size: 0;
+}
+.ac-ui-notice-slot .ac-ui-toast > div {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ac-ui-notice-slot .ac-ui-toast > .ac-ui-button {
+  flex: none;
 }
 .ac-ui-triage-title {
   display: flex;
@@ -534,10 +601,25 @@
 }
 .ac-ui-view-chips {
   gap: var(--spacing-ui-3);
+  position: relative;
   flex: none;
   min-width: 0;
   pointer-events: auto;
   white-space: nowrap;
+}
+/* Names can be long. The menu shows the rest. */
+.ac-ui-view-chips > .ac-ui-button span {
+  max-inline-size: min(240px, 35vw);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ac-ui-view-chips > [data-view-chip] {
+  display: flex;
+  flex: none;
+}
+.ac-ui-view-chips > [data-overflow] {
+  position: absolute;
+  visibility: hidden;
 }
 
 .ac-ui-shell .ac-ui-shell-toolbar-content:has(.ac-ui-view-chips) {
@@ -569,10 +651,6 @@
   box-shadow: none;
   color: var(--color-accent-text);
 }
-.ac-ui-shell .ac-ui-shell-search {
-  box-sizing: border-box;
-}
-
 .ac-ui-shell:where([data-compact-toolbar='true'])
   .ac-ui-shell-toolbar-content:not(:has(.ac-ui-triage-tag)) {
   grid-template-columns: minmax(0, 1fr) max-content;

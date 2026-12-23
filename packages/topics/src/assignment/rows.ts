@@ -1,4 +1,4 @@
-import { and, eq, gt, notExists } from 'drizzle-orm';
+import { and, eq, gt, inArray, notExists } from 'drizzle-orm';
 import {
   captureLastKnownProof,
   conversationProjectedMembers as members,
@@ -11,6 +11,7 @@ import {
   placeMaterial,
   readModelBodies,
   sourceMessages,
+  sourcePlaceAccess,
 } from '@accomplice/sources';
 import type { ReadDatabase } from '@accomplice/store';
 import { personalTopicEvaluations as evaluations } from '../schema/topics.js';
@@ -171,4 +172,40 @@ export function captureConversation(
       .map(({ id }) => id),
     support: [...refs.values()],
   };
+}
+
+/** Member order is part of the detail contract, including the first usable label. */
+export function rowPageMembers(
+  db: ReadDatabase,
+  live: SourceBinding,
+  addresses: readonly string[],
+) {
+  const result = new Map<string, Message[]>();
+  for (const { address, message } of db
+    .select({ address: members.address, message: sourceMessages })
+    .from(members)
+    .innerJoin(sourceMessages, eq(members.messageId, sourceMessages.id))
+    .innerJoin(
+      sourcePlaceAccess,
+      and(
+        eq(sourcePlaceAccess.sourceId, sourceMessages.sourceId),
+        eq(sourcePlaceAccess.place, sourceMessages.placeId),
+        eq(sourcePlaceAccess.viewer, live.viewer),
+        eq(sourcePlaceAccess.visible, true),
+      ),
+    )
+    .where(
+      and(
+        eq(members.viewer, live.viewer),
+        inArray(members.address, addresses),
+        eq(sourceMessages.sourceId, live.sourceId),
+      ),
+    )
+    .orderBy(members.address, members.ordinal)
+    .all()) {
+    const group = result.get(address) ?? [];
+    group.push(message);
+    result.set(address, group);
+  }
+  return result;
 }

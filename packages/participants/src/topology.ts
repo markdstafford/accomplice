@@ -5,6 +5,9 @@ import {
   placeAccessEvidence,
   compareTime,
   readSlackSource,
+  slackAccessAt,
+  slackLiveState,
+  lastKnownPlaceAccess,
   sourceAccountAccess,
   sourceAccounts,
   sourceEvidence,
@@ -125,6 +128,80 @@ export function canReadAccount(
     ? override?.visible !== false && bindingAllowed(db, binding)
     : override?.visible === true;
 }
+/** Batch current join proof links. The fact reducer remains the ordinary view graph. */
+export function viewFacts(db: ReadDatabase, ids: readonly string[]) {
+  const byView = new Map<string, Fact[]>();
+  for (let i = 0; i < ids.length; i += 512) {
+    for (const { id, fact } of db
+      .select({
+        id: participantViewProofs.viewId,
+        fact: sourceEvidence,
+      })
+      .from(participantViewProofs)
+      .innerJoin(
+        sourceEvidence,
+        eq(sourceEvidence.id, participantViewProofs.evidenceId),
+      )
+      .where(
+        and(
+          inArray(participantViewProofs.viewId, ids.slice(i, i + 512)),
+          eq(sourceEvidence.current, true),
+        ),
+      )
+      .orderBy(sourceEvidence.id)
+      .all()) {
+      const facts = byView.get(id) ?? [];
+      facts.push(fact);
+      byView.set(id, facts);
+    }
+  }
+  return byView;
+}
+
+export function factAccess(
+  db: ReadDatabase,
+  binding: Binding,
+  facts: Iterable<Fact>,
+  lastKnown = false,
+) {
+  const refs = [...facts].flatMap(({ visibility }) =>
+    visibility.place
+      ? [{ place: visibility.place, viewer: visibility.viewer }]
+      : [],
+  );
+  const allowed = lastKnownPlaceAccess(db, refs);
+  const gates = new Map<string, typeof slackLiveState.$inferSelect>();
+  if (!lastKnown) {
+    const sources = [...new Set(refs.map(({ place }) => place.sourceId))];
+    for (let i = 0; i < sources.length; i += 512)
+      for (const row of db
+        .select()
+        .from(slackLiveState)
+        .where(inArray(slackLiveState.sourceId, sources.slice(i, i + 512)))
+        .all())
+        gates.set(row.sourceId, row);
+  }
+  const bound = bindingAllowed(db, binding);
+  const wall = Date.now();
+  const mono = Number(process.hrtime.bigint() / 1_000_000n);
+  return (fact: Fact) =>
+    (fact.visibility.viewer === localViewer ||
+      fact.visibility.viewer === binding?.identity.slackUserId) &&
+    (fact.sourceId !== binding?.id || bound) &&
+    (!fact.visibility.place ||
+      ((lastKnown ||
+        slackAccessAt(gates.get(fact.visibility.place.sourceId), wall, mono)) &&
+        allowed(fact.visibility.place, fact.visibility.viewer)));
+}
+
+export function graphFromFacts(
+  accounts: Account[],
+  facts: Fact[],
+  trust: Trust,
+) {
+  return { ...graph(accounts, facts, trust), facts };
+}
+
 export function canReadFact(
   db: ReadDatabase,
   fact: Fact,
@@ -927,5 +1004,5 @@ export function viewGraph(
         .all()
         .filter((fact) => canReadFact(db, fact, binding, lastKnown))
     : [];
-  return { ...graph(accounts, facts, trust), facts };
+  return graphFromFacts(accounts, facts, trust);
 }

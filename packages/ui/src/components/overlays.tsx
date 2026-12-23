@@ -17,6 +17,10 @@ import type { KeyHint } from './keys.tsx';
 const PortalTarget = createContext<HTMLElement | null | undefined>(undefined);
 type TooltipGate = { openSurfaces: number };
 const ScopedTooltipGate = createContext<TooltipGate | null>(null);
+const NoticeArea = createContext<
+  | readonly [HTMLElement | null, (element: HTMLElement | null) => void]
+  | undefined
+>(undefined);
 // Returning focus after dismissal is not a request to describe the trigger.
 const restoringFocus = new WeakSet<HTMLElement>();
 // Radix restores focus synchronously after its close callback. Leave its
@@ -44,13 +48,25 @@ export function OverlayScope({
   children: ReactNode;
 }) {
   const [gate] = useState<TooltipGate>(() => ({ openSurfaces: 0 }));
+  const notices = useState<HTMLElement | null>(null);
   return (
     <PortalTarget.Provider value={target}>
       <ScopedTooltipGate.Provider value={gate}>
-        {children}
+        <NoticeArea.Provider value={notices}>{children}</NoticeArea.Provider>
       </ScopedTooltipGate.Provider>
     </PortalTarget.Provider>
   );
+}
+
+/** Where notices go while a page keeps a place for them beside its controls. */
+export function useNoticeArea() {
+  return useContext(NoticeArea)?.[0] ?? null;
+}
+
+/** Keeps notices off the page's own controls. The nearest scope uses it. */
+export function NoticeSlot() {
+  const set = useContext(NoticeArea)?.[1];
+  return <div className="ac-ui-notice-slot" ref={set} />;
 }
 
 export function useOverlayTarget() {

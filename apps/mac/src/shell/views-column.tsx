@@ -79,6 +79,8 @@ export function useViewsColumn({
       restore.current = !!inside(document.activeElement);
       if (wide) setWideOpen(false);
       else setOverlayOpen(false);
+      // The column leaves from under the pointer without a leave event.
+      nearEdge.current = false;
     } else {
       if (wide) setWideOpen(true);
       else {

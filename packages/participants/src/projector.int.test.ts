@@ -1107,3 +1107,42 @@ test('model identity has a display-independent proof and a different epoch after
     f.db.close();
   }
 });
+
+test('batched profile pages match the per-item reducer across joins, choices and hidden anchors', () => {
+  const f = make(true, false);
+  try {
+    f.account('USELF', 'Self');
+    const l = f.account('ULEFT', 'Left');
+    const r = f.account('URIGHT', 'Right');
+    f.account('UTHIRD', 'Left alternate', 'person', 'TEXTERNAL');
+    f.account('UBOT', 'Left bot', 'bot');
+    const left = f.byAccount(l.id);
+    f.choose(left.id, left.membershipRevision, {
+      operation: 'importance-set',
+      value: 'high',
+    });
+    const compare = (after: string, search: string, limit = 1) =>
+      f.db.readCommitted((db) => {
+        const expected = f.projector.listVisible(db, after, limit, { search });
+        expect(f.projector.listProfilePeople(db, after, limit, search)).toEqual(
+          expected,
+        );
+        return expected.next;
+      });
+    const anchor = compare('', 'left');
+    expect(anchor).not.toBeNull();
+    compare(anchor!, 'left');
+    compare('', 'no match');
+    f.setAccess(true, 1);
+    f.proof('asserted', 1);
+    compare('', '', 50);
+    expect(f.byAccount(l.id).accounts.map(({ id }) => id)).toEqual(
+      expect.arrayContaining([l.id, r.id]),
+    );
+    f.setAccess(false, 2);
+    compare(anchor!, '', 50);
+    compare('', 'right');
+  } finally {
+    f.db.close();
+  }
+});

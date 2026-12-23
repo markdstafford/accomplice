@@ -28,6 +28,7 @@ import {
   replyCollectionMaterial,
   sourceAccounts,
   sourceAccountAccess,
+  sourceMaterialPermissions,
   sourceEvidence,
   sourcePlaces,
   sourcePlaceAccess,
@@ -94,6 +95,9 @@ import {
   selectName,
   viewAccounts,
   viewGraph,
+  viewFacts,
+  factAccess,
+  graphFromFacts,
   viewMaterial,
   visibleView,
   type Account,
@@ -155,6 +159,7 @@ const currentState = (
   db: ReadDatabase,
   only?: readonly string[],
   directory = false,
+  profile = false,
 ) => {
   const binding = readSlackSource(db);
   const access = bindingAllowed(db, binding);
@@ -179,6 +184,13 @@ const currentState = (
     .where(
       and(
         eq(participantViewAccounts.viewer, localViewer),
+        profile && binding
+          ? sql`NOT EXISTS (
+          SELECT 1 FROM source_account_access AS denied
+          WHERE denied.account_id = ${sourceAccounts.id} AND denied.viewer = ${binding.identity.slackUserId}
+            AND denied.visible = 0
+        )`
+          : undefined,
         only
           ? or(
               inArray(participantViewAccounts.viewId, only),
@@ -214,16 +226,59 @@ const currentState = (
   }
   const choices = loadChoices(db, only ? [...map.keys()] : undefined);
   const eligible = new Map<string, Choice[]>();
+  const ambiguous = new Map<
+    string,
+    NonNullable<ParticipantDetail['judgments']>['needsAssignment']
+  >();
   for (const choice of choices) {
     const destinations = destination(choice, map);
-    if (destinations?.length !== 1) continue;
+    if (!destinations) continue;
+    if (destinations.length !== 1) {
+      const value = {
+        id: choice.id,
+        at: choice.at,
+        choice: operationOnly(choice),
+        destinations,
+      };
+      for (const id of destinations) {
+        const list = ambiguous.get(id) ?? [];
+        list.push(value);
+        ambiguous.set(id, list);
+      }
+      continue;
+    }
     const id = destinations[0]!;
     const list = eligible.get(id) ?? [];
     list.push(choice);
     eligible.set(id, list);
   }
-  return { binding, map, accounts, byView, eligible, choices };
+  return { binding, map, accounts, byView, eligible, choices, ambiguous };
 };
+
+function identityForView(
+  view: View,
+  accounts: Account[],
+  binding: Binding,
+  graph: ReturnType<typeof viewGraph>,
+) {
+  if (graph.components.length !== 1) return;
+  const kind = graph.kinds.get(accounts[0]!.id)!;
+  const seed = accounts.find(({ id }) => id === view.seedAccount);
+  // A default belongs to its original view and is usable only while its
+  // creating account remains admitted and the corresponding fact is present.
+  const displaySeed = seed?.nameSeed?.value ? seed.nameSeed : undefined;
+  const photoSeed = seed?.photoSeed?.value ? seed.photoSeed : undefined;
+  return {
+    displaySeed,
+    photoSeed,
+    seedAccount: displaySeed || photoSeed ? seed : undefined,
+    kind,
+    graph,
+    self: accounts.some((account) => selfAccount(account, binding)),
+    inactive: accounts.every((account) => account.deactivated === true),
+    name: selectName(accounts, view.nameAccount),
+  };
+}
 
 function replyAuthors(db: ReadDatabase, binding: Binding) {
   const cache = new Map<
@@ -927,43 +982,268 @@ export class Participants {
       .sort()
       .map((ref) => this.properties.captureMaterial(tx, ref));
   }
-  /** Current Slack-backed candidates; include ledger removals only for admitted anchors. */
-  profilePeople(db: ReadDatabase) {
-    const state = currentState(db);
-    const binding = state.binding;
-    if (!bindingAllowed(db, binding) || !binding) return [];
-    const observed = directoryObservations(db, binding, [
+  /** Current Slack-backed candidates, without loading importance judgements. */
+  profilePeople(db: ReadDatabase, labels = true) {
+    const { state, candidates } = this.#profileRoster(db);
+    const observed = directoryObservations(db, state.binding, [
       ...state.accounts.values(),
     ]);
-    return [...state.byView].flatMap(([id, accounts]) => {
+    const relationships = labels
+      ? this.#profileLabels(db, candidates, state.binding)
+      : undefined;
+    return candidates.map(({ view, accounts, identity }) => {
       const slackAccounts = accounts.filter(
-        ({ sourceId }) => sourceId === binding.id,
+        ({ sourceId }) => sourceId === state.binding?.id,
       );
-      if (!slackAccounts.length) return [];
-      const view = visibleView(db, id);
-      const entry = view && this.#entry(db, view, state);
-      if (!entry) return [];
-      const choices = resolveChoices(state.eligible.get(id) ?? []).labels;
-      return [
-        {
-          id,
-          name: entry.name,
-          kind: entry.kind,
-          self: entry.self,
-          aliases: slackAccounts.map(({ identifier }) => identifier),
-          labels: entry.judgments?.labels ?? [],
-          managerChosen: choices.get('manager')?.operation === 'label-add',
-          vipRemoved: choices.get('vip')?.operation === 'label-remove',
-          importedVip: slackAccounts.some(({ id }) =>
-            observed.get(id)?.some(({ label }) => label === 'vip'),
-          ),
-        },
-      ];
+      const choices = resolveChoices(state.eligible.get(view.id) ?? []);
+      return {
+        id: view.id,
+        name:
+          identity.displaySeed?.value ?? nameOf(identity.name, identity.kind),
+        kind: identity.kind,
+        self: identity.self,
+        aliases: slackAccounts.map(({ identifier }) => identifier),
+        labels: relationships?.(view, choices) ?? [],
+        managerChosen: choices.labels.get('manager')?.operation === 'label-add',
+        vipRemoved: choices.labels.get('vip')?.operation === 'label-remove',
+        importedVip: slackAccounts.some(({ id }) =>
+          observed.get(id)?.some(({ label }) => label === 'vip'),
+        ),
+      };
     });
   }
 
+  #profileRoster(
+    db: ReadDatabase,
+    after?: string,
+    limit?: number,
+    search?: string,
+  ) {
+    const state = currentState(db, undefined, false, true);
+    const binding = state.binding;
+    const candidates: {
+      view: View;
+      accounts: Account[];
+      identity: NonNullable<ReturnType<typeof identityForView>>;
+    }[] = [];
+    if (!bindingAllowed(db, binding) || !binding) return { state, candidates };
+    const term = search?.toLocaleLowerCase() ?? '';
+    const views =
+      after === undefined
+        ? rows(db).all()
+        : db
+            .select()
+            .from(participantViews)
+            .where(
+              and(
+                eq(participantViews.viewer, localViewer),
+                isNull(participantViews.retiredAt),
+                gt(participantViews.id, after),
+              ),
+            )
+            .orderBy(participantViews.id)
+            .all();
+    const byId = new Map(views.map((view) => [view.id, view]));
+    // Profile preserves existing source/account appearance order; the picker seeks by view ID.
+    const ordered =
+      after === undefined
+        ? [...state.byView.keys()].flatMap((id) => byId.get(id) ?? [])
+        : views;
+    const facts = viewFacts(
+      db,
+      ordered.map(({ id }) => id),
+    );
+    const allowed = factAccess(db, binding, [...facts.values()].flat());
+    for (const view of ordered) {
+      const accounts = state.byView.get(view.id) ?? [];
+      if (!accounts.some(({ sourceId }) => sourceId === binding.id)) continue;
+      const identity = this.#identity(db, view, accounts, binding, false, () =>
+        graphFromFacts(
+          accounts,
+          (facts.get(view.id) ?? []).filter(allowed),
+          this.trust,
+        ),
+      );
+      if (!identity) continue;
+      if (after !== undefined) {
+        if (identity.kind !== 'person' || identity.self) continue;
+        if (
+          term &&
+          ![
+            identity.displaySeed?.value ?? nameOf(identity.name, identity.kind),
+            ...accounts.flatMap(({ name, handle }) => [name, handle]),
+          ].some((text) => text?.toLocaleLowerCase().includes(term))
+        )
+          continue;
+      }
+      candidates.push({ view, accounts, identity });
+      if (limit !== undefined && candidates.length === limit) break;
+    }
+    return { state, candidates };
+  }
+
+  #profileLabels(
+    db: ReadDatabase,
+    candidates: readonly { view: View }[],
+    binding: Binding,
+  ) {
+    const ids = candidates.map(({ view }) => view.id);
+    const properties = this.properties.readValues(
+      db,
+      'participant',
+      ids,
+      'relationship',
+    );
+    const allowed =
+      binding &&
+      sourceMaterialPermissions(
+        db,
+        {
+          sourceId: binding.id,
+          viewer: binding.identity.slackUserId,
+        },
+        [...properties.values()].flatMap(
+          ({ effective }) =>
+            effective.provenance?.support.map(
+              ({ materialRef }) => materialRef,
+            ) ?? [],
+        ),
+      );
+
+    const labels = new Map<
+      string,
+      (typeof participantLabelValues.$inferSelect)[]
+    >();
+    for (let i = 0; i < ids.length; i += 512)
+      for (const row of db
+        .select()
+        .from(participantLabelValues)
+        .where(inArray(participantLabelValues.viewId, ids.slice(i, i + 512)))
+        .orderBy(
+          participantLabelValues.viewer,
+          participantLabelValues.label,
+          participantLabelValues.origin,
+          participantLabelValues.supportKey,
+        )
+        .all()) {
+        const group = labels.get(row.viewId) ?? [];
+        group.push(row);
+        labels.set(row.viewId, group);
+      }
+    return (view: View, choices: ReturnType<typeof resolveChoices>) => {
+      const property = properties.get(view.id)?.effective;
+      if (
+        !property ||
+        property.state === 'pending' ||
+        (allowed &&
+          !property.provenance?.support.every(({ materialRef }) =>
+            allowed(materialRef),
+          ))
+      )
+        return [];
+
+      return this.#labels(
+        (labels.get(view.id) ?? [])
+          .filter(
+            (row) => row.slotRevision === property.provenance?.valueVersion,
+          )
+          .map((row) => row.support as Observation),
+        choices.labels,
+      );
+    };
+  }
+
+  listProfilePeople(
+    db: ReadDatabase,
+    after: string,
+    limit: number,
+    search?: string,
+  ) {
+    const { state, candidates } = this.#profileRoster(
+      db,
+      after,
+      limit + 1,
+      search,
+    );
+    const page = candidates.slice(0, limit);
+    const ids = page.map(({ view }) => view.id);
+    if (!ids.length) return { participants: [], next: null };
+    const labels = this.#profileLabels(db, page, state.binding);
+    const importance = this.properties.readValues(
+      db,
+      'participant',
+      ids,
+      'importance',
+      true,
+    );
+    const allowed =
+      state.binding &&
+      sourceMaterialPermissions(
+        db,
+        {
+          sourceId: state.binding.id,
+          viewer: state.binding.identity.slackUserId,
+        },
+        [...importance.values()].flatMap(({ effective, computed }) =>
+          [effective, computed].flatMap(
+            (property) =>
+              property.provenance?.support.map(
+                ({ materialRef }) => materialRef,
+              ) ?? [],
+          ),
+        ),
+      );
+    const admitted = (property: ReturnType<Properties['readValue']>) =>
+      allowed &&
+      property.provenance?.support.some(
+        ({ materialRef }) => !allowed(materialRef),
+      )
+        ? {
+            state: 'pending' as const,
+            pendingReason: 'withdrawn' as const,
+            stale: false,
+            provenance: null,
+          }
+        : property;
+
+    const records = new Map(
+      db
+        .select()
+        .from(participantImportance)
+        .where(inArray(participantImportance.viewId, ids))
+        .all()
+        .map((row) => [row.viewId, row]),
+    );
+    const participants = page.map(({ view, accounts, identity }) => {
+      const choices = resolveChoices(state.eligible.get(view.id) ?? []);
+      const { computed, effective } = importance.get(view.id)!;
+      return {
+        id: view.id,
+        membershipRevision: view.revision,
+        ...this.#identityFields(identity, accounts),
+        self: identity.self,
+        inactive: identity.inactive,
+        judgments: {
+          labels: labels(view, choices),
+          importance: this.#readImportance(
+            identity.kind,
+            choices,
+            records.get(view.id),
+            admitted(computed),
+            admitted(effective),
+          ),
+          needsAssignment: state.ambiguous.get(view.id) ?? [],
+        },
+      };
+    });
+    return {
+      participants,
+      next: candidates.length > limit ? participants.at(-1)!.id : null,
+    };
+  }
+
   profilePersonError(db: ReadDatabase, id: string) {
-    const state = currentState(db, [id]);
+    const state = currentState(db, [id], false, true);
     const view = visibleView(db, id);
     const accounts = state.byView.get(id) ?? [];
     if (
@@ -1403,30 +1683,14 @@ export class Participants {
     accounts: Account[],
     binding: Binding,
     lastKnown = false,
+    graph = () => viewGraph(db, view, accounts, binding, this.trust, lastKnown),
   ) {
     if (
       !accounts.length ||
       accountSet(accounts.map((account) => account.id)) !== view.accountSet
     )
       return;
-    const graph = viewGraph(db, view, accounts, binding, this.trust, lastKnown);
-    if (graph.components.length !== 1) return;
-    const kind = graph.kinds.get(accounts[0]!.id)!;
-    const seed = accounts.find(({ id }) => id === view.seedAccount);
-    // A default belongs to its original view and is usable only while its
-    // creating account remains admitted and the corresponding fact is present.
-    const displaySeed = seed?.nameSeed?.value ? seed.nameSeed : undefined;
-    const photoSeed = seed?.photoSeed?.value ? seed.photoSeed : undefined;
-    return {
-      displaySeed,
-      photoSeed,
-      seedAccount: displaySeed || photoSeed ? seed : undefined,
-      kind,
-      graph,
-      self: accounts.some((account) => selfAccount(account, binding)),
-      inactive: accounts.every((account) => account.deactivated === true),
-      name: selectName(accounts, view.nameAccount),
-    };
+    return identityForView(view, accounts, binding, graph());
   }
   #refresh(tx: DatabaseTransaction, only?: readonly string[]) {
     if (only?.length === 0) return;
@@ -1824,6 +2088,35 @@ export class Participants {
     }
   }
 
+  #readImportance(
+    kind: ParticipantIdentity['kind'],
+    choices: ReturnType<typeof resolveChoices>,
+    record: typeof participantImportance.$inferSelect | undefined,
+    base: ReturnType<Properties['readComputedValue']>,
+    effective: ReturnType<Properties['readValue']>,
+  ) {
+    const why = this.#settingWhy(choices);
+    let computed: ParticipantImportanceValue = pending;
+    if (
+      kind !== 'unknown' &&
+      base.state === 'set' &&
+      record?.slotRevision === base.provenance?.valueVersion &&
+      base.value === record?.value &&
+      record
+    ) {
+      computed = { ...set(record.value), why: record.reason };
+    }
+    return {
+      computed,
+      effective:
+        effective.state === 'set' &&
+        effective.provenance?.origin === 'user' &&
+        why &&
+        effective.value === why.winner.value
+          ? { ...set(why.winner.value), why }
+          : computed,
+    };
+  }
   #entry(
     db: ReadDatabase,
     view: View,
@@ -1833,21 +2126,7 @@ export class Participants {
     const identity = this.#identity(db, view, accounts, state.binding);
     if (!identity) return;
     const choices = resolveChoices(state.eligible.get(view.id) ?? []);
-    const needsAssignment = state.choices.flatMap((choice) => {
-      const destinations = destination(choice, state.map);
-      return destinations &&
-        destinations.length > 1 &&
-        destinations.includes(view.id)
-        ? [
-            {
-              id: choice.id,
-              at: choice.at,
-              choice: operationOnly(choice),
-              destinations,
-            },
-          ]
-        : [];
-    });
+    const needsAssignment = state.ambiguous.get(view.id) ?? [];
     const target = item(view.id);
     const record = db
       .select()
@@ -1856,17 +2135,6 @@ export class Participants {
       .get();
     const base = this.properties.readComputedValue(db, target, 'importance');
     const effective = this.properties.readValue(db, target, 'importance');
-    const why = this.#settingWhy(choices);
-    let computed: ParticipantImportanceValue = pending;
-    if (
-      identity.kind !== 'unknown' &&
-      base.state === 'set' &&
-      record?.slotRevision === base.provenance?.valueVersion &&
-      base.value === record?.value &&
-      record
-    ) {
-      computed = { ...set(record.value), why: record.reason };
-    }
     const labelProperty = this.properties.readValue(db, target, 'relationship');
     return {
       id: view.id,
@@ -1888,16 +2156,13 @@ export class Participants {
                 choices,
                 labelProperty.provenance?.valueVersion,
               ),
-        importance: {
-          computed,
-          effective:
-            effective.state === 'set' &&
-            effective.provenance?.origin === 'user' &&
-            why &&
-            effective.value === why.winner.value
-              ? { ...set(why.winner.value), why }
-              : computed,
-        },
+        importance: this.#readImportance(
+          identity.kind,
+          choices,
+          record,
+          base,
+          effective,
+        ),
         needsAssignment,
       },
     };

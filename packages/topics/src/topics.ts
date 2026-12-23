@@ -1,7 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, eq, isNull, inArray } from 'drizzle-orm';
 import { z } from 'zod';
-import { conversationProjectionHold } from '@accomplice/conversations';
+import {
+  conversationProjectionHold,
+  projectedConversationScope,
+} from '@accomplice/conversations';
 import type {
   AuthorLookup,
   ConversationScope,
@@ -696,6 +699,29 @@ export class Topics implements ConversationProjectionObserver {
     return this.membership.decisions(tx.db, this.viewer, scope.address, live);
   }
 
+  prepareConversationRead(tx: DatabaseTransaction, address: string) {
+    // Preserve the existing scope preparation path without rendering a reply.
+    this.getScope(tx, address, 'read');
+  }
+
+  readConversationTopics(db: ReadDatabase, address: string) {
+    const live = binding(db);
+    if (!live) throw new TopicError('not_found');
+    const reached = projectedConversationScope(db, live, address);
+    if (reached.kind === 'ambiguous') throw new TopicError('topic_conflict');
+    if (
+      reached.kind !== 'row' ||
+      !rowProof(db, this.properties, live, reached.scope.address)
+    )
+      throw new TopicError('not_found');
+    return this.membership.decisions(
+      db,
+      this.viewer,
+      reached.scope.address,
+      live,
+    );
+  }
+
   topicsFor(tx: DatabaseTransaction, address: string, viewer: string) {
     if (viewer !== this.viewer) return [];
     const live = binding(tx.db);
@@ -811,25 +837,39 @@ export class Topics implements ConversationProjectionObserver {
   }
 
   list(tx: DatabaseTransaction, after: string, limit: number) {
+    return this.readList(tx.db, after, limit);
+  }
+
+  readList(db: ReadDatabase, after: string, limit: number) {
     return this.catalog
-      .list(tx.db, this.viewer, after, limit)
-      .map((row) => this.catalog.summary(tx.db, row));
+      .list(db, this.viewer, after, limit)
+      .map((row) => this.catalog.summary(db, row));
+  }
+
+  prepareDetail(tx: DatabaseTransaction, id: string) {
+    if (!this.catalog.resolve(tx.db, this.viewer, id)) return;
+    const live = binding(tx.db);
+    if (live) this.options.prepare(tx, live.viewer);
   }
 
   detail(tx: DatabaseTransaction, id: string, after: string, limit: number) {
-    const row = this.catalog.resolve(tx.db, this.viewer, id);
+    this.prepareDetail(tx, id);
+    return this.readDetail(tx.db, id, after, limit);
+  }
+
+  readDetail(db: ReadDatabase, id: string, after: string, limit: number) {
+    const row = this.catalog.resolve(db, this.viewer, id);
     if (!row) throw new TopicError('not_found');
-    const live = binding(tx.db);
-    if (live) this.options.prepare(tx, live.viewer);
+    const live = binding(db);
     return {
-      ...this.catalog.summary(tx.db, row),
+      ...this.catalog.summary(db, row),
       description: row.description,
       people: this.catalog
-        .people(tx.db, row)
+        .people(db, row)
         .map(({ id, name }) => ({ id, name })),
       ...(row.topicId !== id && { aliasOf: id }),
       assignments: live
-        ? this.membership.assigned(tx, this.viewer, row, live, after, limit)
+        ? this.membership.assigned(db, this.viewer, row, live, after, limit)
         : [],
     };
   }

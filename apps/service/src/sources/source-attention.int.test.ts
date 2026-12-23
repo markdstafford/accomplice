@@ -14,6 +14,7 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
   let stopBeforePublish = false;
   let admittedCheck = false;
   let policyCalls = 0;
+  let onPrepared: ((prepared: string) => Promise<void>) | undefined;
   const w = await outcomeWalkthrough(
     (turn) => (turn.kind === 'pair' ? pairAnswer(turn, 'neither') : undefined),
     undefined,
@@ -59,12 +60,7 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
         handled: [],
       };
     },
-    async () => {
-      if (!stopBeforePublish) return;
-      stopBeforePublish = false;
-      captured.resolve();
-      await publish.promise;
-    },
+    undefined,
     async (turn) => {
       policyCalls++;
       await heldModel.promise;
@@ -78,6 +74,23 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
           })),
         ),
       };
+    },
+    undefined,
+    async (_input, reservation, last, offer) => {
+      if (onPrepared) {
+        const withdraw = onPrepared;
+        onPrepared = undefined;
+        expect(last).toBe(false);
+        expect(offer.status).toBe(200);
+        reservation.cancel();
+        await withdraw(Buffer.from(offer.body!).toString('utf8'));
+        return;
+      }
+      if (!stopBeforePublish) return;
+      reservation.cancel();
+      stopBeforePublish = false;
+      captured.resolve();
+      await publish.promise;
     },
   );
   try {
@@ -184,6 +197,55 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
     expect((await w.client.getAttentionTodo()).items).toMatchObject([
       { itemId, checking: false },
     ]);
+    const rawAccess = async (visible: boolean) => {
+      const heads = await w.database.conversationFixture({
+        kind: 'quiet-profile-access',
+        target: 'place',
+        id: 'DMANAGER',
+        visible,
+      });
+      expect(heads).toEqual([heads![0], heads![0]]);
+      expect(
+        w.rows(
+          "SELECT visible FROM source_place_access WHERE place='DMANAGER'",
+        ),
+      ).toEqual([{ visible: Number(visible) }]);
+    };
+    for (const [url, kind] of [
+      ['/v1/items/' + itemId + '/attention', 'legacy'],
+      [
+        '/v1/items/' + itemId + '/attention?includeChoiceState=true',
+        'extended',
+      ],
+      ['/v1/attention/todo', 'todo'],
+    ] as const) {
+      onPrepared = async (prepared) => {
+        expect(prepared).toContain(itemId);
+        expect(prepared).toContain('Decide the release date');
+        if (kind !== 'todo') {
+          expect(Object.hasOwn(JSON.parse(prepared), 'activeChoice')).toBe(
+            kind === 'extended',
+          );
+        }
+        await rawAccess(false);
+      };
+      const response = await w.requestRaw(url);
+      expect(onPrepared).toBeUndefined();
+      expect(response.statusCode).toBe(kind === 'todo' ? 200 : 404);
+      expect(response.json()).toEqual(
+        kind === 'todo'
+          ? { items: [] }
+          : { error: { code: 'not_found', message: 'Not found' } },
+      );
+      for (const secret of [
+        itemId,
+        message!,
+        'Decide the release date',
+        'UMANAGER',
+      ])
+        expect(response.body).not.toContain(secret);
+      await rawAccess(true);
+    }
     await w.advanceWork(5_200);
     await w.wait(
       'unstructured rules are held in flight',
@@ -227,7 +289,7 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
     expect(await w.client.getAttentionTodo()).toEqual({ items: [] });
     expect(policyCalls).toBe(1);
     stopBeforePublish = true;
-    const response = w.request('/v1/items/' + itemId + '/attention');
+    const response = w.requestRaw('/v1/items/' + itemId + '/attention');
     let responseCaptured = false;
     void captured.promise.then(() => {
       responseCaptured = true;
@@ -238,10 +300,13 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
     );
     await w.access('DMANAGER', false, 2);
     publish.resolve();
-    expect(await response).toMatchObject({
-      status: 404,
-      body: { error: { code: 'not_found' } },
+    const admitted = await response;
+    expect(admitted.statusCode).toBe(404);
+    expect(admitted.json()).toEqual({
+      error: { code: 'not_found', message: 'Not found' },
     });
+    expect(admitted.body).not.toContain(itemId);
+    expect(admitted.body).not.toContain(message!);
     expect(await w.client.getAttentionTodo()).toEqual({ items: [] });
     heldModel.resolve();
     await w.wait(
@@ -252,12 +317,203 @@ test('emitted attention REST holds a manager ask during checking and fences a pr
         ).length || undefined,
     );
     expect(w.rows('SELECT 1 FROM attention_unstructured_results')).toEqual([]);
+
+    // Use distinct rows for service-mediated revocation, which can retire the
+    // judgment and ask rather than just flipping the current permission.
+    for (const kind of ['extended', 'todo'] as const) {
+      const place = 'DM_' + kind.toUpperCase();
+      await w.places([[place, 'dm']]);
+      const [id] = await w.send({
+        messages: [
+          w.post(place, 3000, 'Decide the release date', {
+            author: 'UMANAGER',
+          }),
+        ],
+      });
+      const item = 'r-' + (await w.address(id!));
+      await w.advanceWork(5_200);
+      await w.wait(
+        'the new manager ask is input',
+        () =>
+          w.rows(
+            "SELECT 1 FROM attention_effective WHERE item_id=? AND attention='input'",
+            item,
+          ).length || undefined,
+      );
+      onPrepared = async (prepared) => {
+        expect(prepared).toContain(item);
+        await w.access(place, false, 2);
+        expect(
+          w.rows(
+            'SELECT visible FROM source_place_access WHERE place=?',
+            place,
+          ),
+        ).toEqual([{ visible: 0 }]);
+      };
+      const response = await w.requestRaw(
+        kind === 'todo'
+          ? '/v1/attention/todo'
+          : '/v1/items/' + item + '/attention?includeChoiceState=true',
+      );
+      expect(onPrepared).toBeUndefined();
+      expect(response.statusCode).toBe(kind === 'todo' ? 200 : 404);
+      expect(response.json()).toEqual(
+        kind === 'todo'
+          ? { items: [] }
+          : { error: { code: 'not_found', message: 'Not found' } },
+      );
+      for (const secret of [item, id!, 'Decide the release date', 'UMANAGER'])
+        expect(response.body).not.toContain(secret);
+    }
   } finally {
     replyCheck.resolve();
     heldModel.resolve();
     publish.resolve();
   }
 }, 30_000);
+
+test('attention detail and To do drop a judgment when its off-row manager evidence is withdrawn', async () => {
+  const dm = 'DMANAGER';
+  const directory = 'CMANAGERPROOF';
+  const ask = 'Choose the launch date';
+  let withdrawAtOffer: ((prepared: string) => Promise<void>) | undefined;
+  const w = await outcomeWalkthrough(
+    () => undefined,
+    undefined,
+    undefined,
+    groupingViewer,
+    undefined,
+    [],
+    (turn) => {
+      const intro = turn.messages.find(({ text }) => text === ask);
+      return {
+        outstanding: intro?.author
+          ? [
+              {
+                kind: 'decision',
+                askerId: intro.author,
+                introducingMessageId: intro.id,
+                supportingMessageIds: [intro.id],
+                text: ask,
+                existingAskId:
+                  turn.prior.find(
+                    ({ introducingMessageId }) =>
+                      introducingMessageId === intro.id,
+                  )?.id ?? null,
+              },
+            ]
+          : [],
+        handled: [],
+      };
+    },
+    undefined,
+    undefined,
+    undefined,
+    async (_input, reservation, last, offer) => {
+      const withdraw = withdrawAtOffer;
+      if (!withdraw) return;
+      withdrawAtOffer = undefined;
+      expect(last).toBe(false);
+      expect(offer.status).toBe(200);
+      reservation.cancel();
+      await withdraw(Buffer.from(offer.body!).toString('utf8'));
+    },
+  );
+  await w.places([
+    [dm, 'dm'],
+    [directory, 'private-channel'],
+  ]);
+  const manager = 'UMANAGER';
+  const identity = (identifier: string) => ({
+    sourceId: groupingSource,
+    identifier,
+  });
+  await w.send({
+    accounts: [w.account(groupingViewer), w.account(manager)],
+    evidence: [
+      {
+        sourceId: groupingSource,
+        subject: identity(groupingViewer),
+        subjectKind: 'account',
+        factKey: 'participant-manager-field',
+        visibility: { viewer: groupingViewer },
+        sourceVersion: { kind: 'snapshot', sequence: 1 },
+        assertion: {
+          state: 'asserted',
+          value: { kind: 'slack-manager-field', field: 'MANAGER', at: 1 },
+        },
+      },
+      {
+        sourceId: groupingSource,
+        subject: identity(groupingViewer),
+        subjectKind: 'account',
+        factKey: 'participant-manager',
+        visibility: { viewer: groupingViewer, place: identity(directory) },
+        sourceVersion: { kind: 'snapshot', sequence: 1 },
+        assertion: {
+          state: 'asserted',
+          value: { kind: 'slack-manager', field: 'MANAGER', manager, at: 1 },
+        },
+      },
+    ],
+  });
+  const [message] = await w.send({
+    messages: [w.post(dm, 1_000, ask, { author: manager })],
+  });
+  const itemId = 'r-' + (await w.address(message!));
+  const detailUrl =
+    '/v1/items/' + itemId + '/attention?includeChoiceState=true';
+  const todoUrl = '/v1/attention/todo';
+  await w.advanceWork(5_100);
+  await w.wait('manager evidence produces an input judgment', async () => {
+    const detail = await w.client.getItemAttention({ params: { id: itemId } });
+    return detail.state !== 'pending' && detail.headline === 'Manager asks you'
+      ? detail
+      : undefined;
+  });
+  const setDirectoryAccess = async (visible: boolean) => {
+    const heads = await w.database.conversationFixture({
+      kind: 'quiet-profile-access',
+      target: 'place',
+      id: directory,
+      visible,
+    });
+    expect(heads).toEqual([heads?.[0], heads?.[0]]);
+    expect(
+      w.rows(
+        'SELECT place, visible FROM source_place_access WHERE place IN (?, ?) ORDER BY place',
+        directory,
+        dm,
+      ),
+    ).toEqual([
+      { place: directory, visible: Number(visible) },
+      { place: dm, visible: 1 },
+    ]);
+  };
+  const responses = [];
+  for (const url of [detailUrl, todoUrl]) {
+    withdrawAtOffer = async (prepared) => {
+      expect(prepared).toContain(itemId);
+      expect(prepared).toContain(ask);
+      // The DM and every member stay readable; only the directory fact's
+      // raw grant changes, leaving the projected material clocks untouched.
+      await setDirectoryAccess(false);
+    };
+    const response = await w.requestRaw(url);
+    expect(withdrawAtOffer).toBeUndefined();
+    responses.push({ status: response.statusCode, body: response.body });
+    await setDirectoryAccess(true);
+  }
+  expect(responses).toEqual([
+    {
+      status: 404,
+      body: JSON.stringify({
+        error: { code: 'not_found', message: 'Not found' },
+      }),
+    },
+    { status: 200, body: JSON.stringify({ items: [] }) },
+  ]);
+});
 
 test('setup loss removes just model effects; restoration admits no old decisions', async () => {
   const replacement = Promise.withResolvers<void>();

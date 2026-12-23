@@ -138,8 +138,9 @@ by private workspace manifests. This is inferred package metadata, not a configu
   the checklist in `sources/writer.ts` only on successful Forget.
 - `packages/contract/src/{onboarding,profile}.ts` and the REST catalog define both wire
   surfaces. `apps/service/src/profile-writer.ts` composes Participants, Topics, and important
-  places; `profile-suggestions.ts` ranks the permitted backfill window; `profile-http.ts`
-  fences profile and people-picker publications. `profile-live.ts` sends only invalidations.
+  places; `profile-suggestions.ts` ranks the full permitted backfill window in seek batches
+  and defers metadata-free DM scores until the peer is unambiguous. `profile-http.ts` uses
+  [covered reply admission](covered-reply-admission.md). `profile-live.ts` sends only invalidations.
 - Attention's `storage/schema.ts` and `judgments.ts` own durable profile scope discovery,
   backlog priority and bounded refresh; `packages/lifecycle/src/profile-rows.ts` looks up
   the activity-actor path. Participants' `projector.ts` resolves user Managers and dormant VIP
@@ -388,7 +389,11 @@ by private workspace manifests. This is inferred package metadata, not a configu
   captures focus before removing a surface. `content-state.tsx` maps safe status copy and owns the
   cancellable 200ms skeleton timer, mounted beside the session-keyed list so credentials do not
   restart a continuous wait. `source-health.ts` owns the bounded session- and view-generation
-  scoped source read and warning classification, not connection recovery. `App` owns the key-by-view
+  scoped source read, warning classification and the `importing` answer, not connection recovery.
+  `content-state.tsx` `emptyState` picks an empty view's message from `importing`, `ai/readiness.ts`
+  (from `GET /v1/ai/routes`, read only while To do is empty) and whether the view had items this session.
+  Unknown stays blank; a failed read keeps the last answer, or the ordinary message if there was none.
+  The shell's own "coming later" notice goes through `useItemActions({ notice })` so one stack draws both. `App` owns the key-by-view
   preview share, the live engine and cache, and the Settings handoff.
 - `eslint.config.mjs` owns the import policy. The Mac imports contract-scope libraries and the shared UI only.
   The service app can compose service and contract libraries. Platform code can import other
@@ -641,7 +646,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 
 - `packages/participants/src/projector.ts` composes Properties and jobs, seeds existing
   accounts, and owns authorized query/action projections. Source writes coalesce their
-  durable follow-ups with `ApplicationDatabase.beforeCommit`. `topology.ts` owns scoped
+  durable follow-ups with `ApplicationDatabase.beforeCommit`. The profile roster batches
+  visible views, proof links, directory observations, and choice anchors. The picker applies
+  search before loading Properties slots for its returned page. `topology.ts` owns scoped
   split/join ID allocation and keeps shared history separate from visible memberships.
   Public ranking reads candidate actors through the activity index and checks the activity
   scope as well as affected-place access. The visible before/after membership delta drives
@@ -721,6 +728,31 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   before draining HTTP. The contract/SDK wire forms are unchanged.
   See [admission evidence](conversations.md#detail-admission-201) and the
   [admission decision](../decisions/conversation-read-admission.md).
+
+### Attention, Topics, and Profile reply admission
+
+- `apps/service/src/covered-writer.ts` separates action, projection preparation and committed
+  sealing. `covered-reply.ts` validates legacy/extended attention and encodes non-page bodies;
+  `covered-http.ts` signs pages, checks the sealed account gate and handles lost offers.
+- `database-client.ts` shares the queue implementation across independent #201 and #208 slots.
+  `conversation-reservation.ts` and `reserved-publication.ts` share handoff allowances and
+  synchronous FIFO submission. `database-worker.ts` acknowledges actual release, including
+  on abandonment. The action's request-local outcome travels with that acknowledgment.
+- `packages/properties/src/{storage,evidence,properties}.ts` batch persisted slots, material
+  clocks and grants within a read. `packages/sources/src/records/access-read.ts` checks direct
+  committed grants independently of the change log. The conversation proof port also batches
+  off-row topology witnesses for topic details.
+- In the emitted service tests, `sources.test-support.ts` exposes the prepared offer to the
+  abandonment barrier and the unparsed HTTP body to the caller. Use the emitted
+  `CoveredHttp` with the emitted app so failures share the app's error classes. Attention
+  detail and To do, topic detail and mappings, and the profile picker check the bytes of
+  the fresh response after withdrawal rather than inspecting only the worker's reads.
+  `source-attention.int.test.ts` withdraws the place behind a manager fact without touching
+  the conversation's own place, exercising the raw support check in both attention seals.
+  `source-topic-attention.int.test.ts` checks committed state on a separate reader while HTTP
+  is still inside a live offer, before letting the reply claim it.
+- See [verification and timings](covered-reply-admission.md) and
+  [the decision](../decisions/covered-reply-admission.md).
 
 ### Grouping by outcome
 
@@ -1096,8 +1128,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
   inputs before job recovery and optional vector startup. `topics-row:` embedding IDs are
   never passed to grouping.
 - `apps/service/src/topics-{writer,http,live}.ts` compose idempotent actions, signed cursors,
-  publication and a content-free `personal-topics` subscription. Responses and receipt replays
-  are rebuilt from current permission, then admitted at the committed log head under the permit.
+  publication and a content-free `personal-topics` subscription. Detail pages use
+  `assignment/projection.ts` and `mappings.ts` to batch member, choice, mapping and model
+  evidence instead of querying it per row. The single-row and publication paths keep the
+  same basis reducer. Responses and receipt replays seal against current committed permission.
   `live/replay.ts` skips source-health records for a Topics-only subscription, so a Slack
   gate-only reset for another view does not blank permitted assignment explanations in Settings.
   `packages/contract/src/topics.ts` owns the strict wire data; SDK methods are catalog-derived.
@@ -1145,8 +1179,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   results, their reverse support, and a durable route/version sweep cursor. The judgment row backs
   rule-origin personal Properties reads. `effective.ts` is the future correction/suppression seam;
   `todo.ts` selects effective input and uses the admitted ask rank/oldest date.
-- The service worker supplies the upstream ports and broker. `attention-http.ts` checks the
-  writer's log head and source under the publication permit. `attention-live.ts` projects
+- The service worker supplies the upstream ports and broker. `attention-http.ts` uses the
+  covered turn. `judgments.ts` separates preparation and committed sealing. `attention-live.ts` projects
   identifier-only detail invalidations, with no additional subscribed view. Contract and SDK own
   the three read routes; there is no policy/profile write endpoint.
 - `evaluation.ts` normalizes labels and summarizes disagreement; `evaluation-model.ts` validates
@@ -1181,7 +1215,8 @@ job and foreground replay reconcile generated work from that suffix. The separat
   `effective.ts` applies choices after the normal judgment. Properties, detail and To do use
   this projection. Migration 0025 leaves prior computed judgments intact and adds no actions on upgrade.
 - `apps/service/src/attention-http.ts` admits projected and replayed values under the publication
-  permit. The worker uses the installation receipt namespace with retained per-action identities;
+  permit. The worker rechecks the action proof, using the existing installation receipt
+  namespace with retained per-action identities;
   the SDK's unflagged attention method decodes the original strict shape.
 - The in-process writer fixture in `apps/service/src/conversation-asks.int.test.ts` checks
   Done, Mute, Undo and the saved All pin after a run grows at both ends and then splits.

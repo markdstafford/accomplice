@@ -8,6 +8,7 @@ import {
 } from '@accomplice/properties';
 import {
   evidenceMaterial,
+  lastKnownPlaceAccess,
   placeAccessEvidence,
   placeMaterial,
   readSlackSource,
@@ -15,6 +16,7 @@ import {
   sourceMessages,
   sourcePlaces,
   knownPlaceTypeWhere,
+  knownPlaceType,
   sourceReferences,
   sources,
   sourceWorkItems,
@@ -379,6 +381,12 @@ export function dropMapping(tx: DatabaseTransaction, topic: Topic, id: string) {
     .run();
 }
 
+type MappingInput = {
+  key: string;
+  basis: TopicBasis;
+  refs: string[];
+};
+
 type MappingProof = {
   key: string;
   basis: TopicBasis;
@@ -391,97 +399,120 @@ export function mappingProofs(
   messages: readonly Message[],
   live: SourceBinding,
 ) {
-  const result: MappingProof[] = [];
   const eligible = messages.filter((m) => !m.deleted && !m.originalMissing);
-  if (!eligible.length) return result;
+  if (!eligible.length) return [];
   const workMappings = mappings.some((m) => m.kind !== 'place');
   const paths = workMappings ? workItemPaths(db, eligible, live) : [];
-  for (const m of mappings) {
+  return mappings.flatMap((m) => {
     const target = readTarget(db, targetOf(m), live);
-    if (!target) continue;
-    const add = (
-      path: string,
-      message: Message,
-      refs: string[],
-      reason: string,
-    ) => {
-      const support = permit(db, properties, [
+    if (!target) return [];
+    return mappingInputs(
+      m,
+      target,
+      eligible,
+      paths,
+      (native) => itemFacts(db, native, live),
+      (native) => itemByNative(db, live, native),
+    ).flatMap(({ refs, ...input }): MappingProof[] => {
+      const support = permit(db, properties, refs);
+      return support ? [{ ...input, support }] : [];
+    });
+  });
+}
+
+function mappingInputs(
+  m: Mapping,
+  target: VisibleTarget,
+  eligible: readonly Message[],
+  paths: ReturnType<typeof workItemPaths>,
+  facts: (
+    native: RecordIdentity,
+    kind: TopicTarget['kind'],
+    target: RecordIdentity,
+  ) => readonly Fact[],
+  item: (native: RecordIdentity) => ReturnType<typeof itemByNative>,
+) {
+  const result: MappingInput[] = [];
+  const add = (
+    path: string,
+    message: Message,
+    refs: string[],
+    reason: string,
+  ) => {
+    result.push({
+      key: m.id + ':' + path + ':' + message.id,
+      refs: [
         'source-message:' + message.id,
         placeMaterial(placeOf(message)),
         ...target.refs,
         ...refs,
-      ]);
-      if (!support) return;
-      result.push({
-        key: m.id + ':' + path + ':' + message.id,
-        support,
-        basis: {
-          kind: 'mapping',
-          positive: true,
-          stale: false,
-          reason,
-          originalTopicId: m.originalTopicId,
-          coveredMessageIds: [message.id],
-          citedMessageIds: [message.id],
-          provenance: { origin: 'rule', version: 1 },
-        },
-      });
-    };
-    if (m.kind === 'place') {
-      for (const message of eligible)
-        if (same(placeOf(message), target.native))
-          add('place', message, [], 'Mapped Slack channel');
-      continue;
-    }
-    for (const path of paths) {
-      if (m.kind === 'work_item' && same(path.native, target.native))
-        add(path.fact.id, path.message, path.refs, 'Mapped work item');
-      for (const link of itemFacts(db, path.native, live)) {
-        if (
-          link.assertion.state !== 'asserted' ||
-          link.assertion.value.kind !== 'work-item-topic-link'
-        )
-          continue;
-        const rule = link.assertion.value;
-        if (rule.targetKind !== m.kind || !same(rule.target, target.native))
-          continue;
-        const ticket =
-          rule.throughTicket && itemByNative(db, live, rule.throughTicket);
-        if (rule.throughTicket) {
-          if (m.kind !== 'grouping' || !ticket) continue;
-          // Follow exactly the ticket/account proof asserted by the source;
-          // neither a generic reference nor a chain of unrelated facts qualifies.
-          for (const ticketLink of itemFacts(db, ticket, live)) {
-            if (ticketLink.assertion.state !== 'asserted') continue;
-            const t = ticketLink.assertion.value;
-            if (
-              t.kind !== 'work-item-topic-link' ||
-              t.targetKind !== 'grouping' ||
-              t.throughTicket ||
-              !same(t.target, target.native)
-            )
-              continue;
-            add(
-              path.fact.id + ':' + link.id + ':' + ticketLink.id,
-              path.message,
-              [
-                ...path.refs,
-                ...factRefs(link),
-                ...factRefs(ticketLink),
-                'source-work-item:' + ticket.id,
-                ...visibilityRefs(ticket.visibility),
-              ],
-              'Confirmed ticket and account relationship',
-            );
-          }
-        } else
+      ],
+      basis: {
+        kind: 'mapping',
+        positive: true,
+        stale: false,
+        reason,
+        originalTopicId: m.originalTopicId,
+        coveredMessageIds: [message.id],
+        citedMessageIds: [message.id],
+        provenance: { origin: 'rule', version: 1 },
+      },
+    });
+  };
+  if (m.kind === 'place') {
+    for (const message of eligible)
+      if (same(placeOf(message), target.native))
+        add('place', message, [], 'Mapped Slack channel');
+    return result;
+  }
+  for (const path of paths) {
+    if (m.kind === 'work_item' && same(path.native, target.native))
+      add(path.fact.id, path.message, path.refs, 'Mapped work item');
+    const links: readonly Fact[] = facts(path.native, m.kind, target.native);
+    for (const link of links) {
+      if (
+        link.assertion.state !== 'asserted' ||
+        link.assertion.value.kind !== 'work-item-topic-link'
+      )
+        continue;
+      const rule = link.assertion.value;
+      if (rule.targetKind !== m.kind || !same(rule.target, target.native))
+        continue;
+      const ticket = rule.throughTicket && item(rule.throughTicket);
+      if (rule.throughTicket) {
+        if (m.kind !== 'grouping' || !ticket) continue;
+        // Follow exactly the ticket/account proof asserted by the source;
+        // neither a generic reference nor a chain of unrelated facts qualifies.
+        for (const ticketLink of facts(ticket, m.kind, target.native)) {
+          if (ticketLink.assertion.state !== 'asserted') continue;
+          const t = ticketLink.assertion.value;
+          if (
+            t.kind !== 'work-item-topic-link' ||
+            t.targetKind !== 'grouping' ||
+            t.throughTicket ||
+            !same(t.target, target.native)
+          )
+            continue;
           add(
-            path.fact.id + ':' + link.id,
+            path.fact.id + ':' + link.id + ':' + ticketLink.id,
             path.message,
-            [...path.refs, ...factRefs(link)],
-            'Confirmed source relationship',
+            [
+              ...path.refs,
+              ...factRefs(link),
+              ...factRefs(ticketLink),
+              'source-work-item:' + ticket.id,
+              ...visibilityRefs(ticket.visibility),
+            ],
+            'Confirmed ticket and account relationship',
           );
-      }
+        }
+      } else
+        add(
+          path.fact.id + ':' + link.id,
+          path.message,
+          [...path.refs, ...factRefs(link)],
+          'Confirmed source relationship',
+        );
     }
   }
   return result;
@@ -513,6 +544,53 @@ function workItemPaths(
   messages: readonly Message[],
   live: SourceBinding,
 ) {
+  return pathsFromInputs(
+    messages,
+    (message) => {
+      return db
+        .select()
+        .from(sourceEvidence)
+        .where(
+          and(
+            eq(sourceEvidence.subjectKind, 'work-item'),
+            eq(sourceEvidence.current, true),
+            sql`(
+        (json_extract(${sourceEvidence.assertion}, '$.value.message.sourceId') = ${message.sourceId}
+          AND json_extract(${sourceEvidence.assertion}, '$.value.message.identifier') = ${message.identifier})
+        OR (json_extract(${sourceEvidence.assertion}, '$.value.place.sourceId') = ${message.sourceId}
+          AND json_extract(${sourceEvidence.assertion}, '$.value.place.identifier') = ${message.placeId})
+      )`,
+          ),
+        )
+        .orderBy(sourceEvidence.id)
+        .all();
+    },
+    (fact) => allowedFact(db, fact, live),
+    (native) => itemByNative(db, live, native),
+    (message, position) =>
+      db
+        .select()
+        .from(sourceReferences)
+        .where(
+          and(
+            eq(sourceReferences.messageId, message.id),
+            eq(sourceReferences.position, position),
+          ),
+        )
+        .get(),
+  );
+}
+
+function pathsFromInputs(
+  messages: readonly Message[],
+  lookup: (message: Message) => readonly Fact[],
+  allowed: (fact: Fact) => boolean,
+  workItem: (native: RecordIdentity) => ReturnType<typeof itemByNative>,
+  referenceAt: (
+    message: Message,
+    position: number,
+  ) => typeof sourceReferences.$inferSelect | undefined,
+) {
   const paths: {
     native: RecordIdentity;
     message: Message;
@@ -520,39 +598,12 @@ function workItemPaths(
     refs: string[];
   }[] = [];
   for (const message of messages) {
-    const facts = db
-      .select()
-      .from(sourceEvidence)
-      .where(
-        and(
-          eq(sourceEvidence.subjectKind, 'work-item'),
-          eq(sourceEvidence.current, true),
-          sql`(
-        (json_extract(${sourceEvidence.assertion}, '$.value.message.sourceId') = ${message.sourceId}
-          AND json_extract(${sourceEvidence.assertion}, '$.value.message.identifier') = ${message.identifier})
-        OR (json_extract(${sourceEvidence.assertion}, '$.value.place.sourceId') = ${message.sourceId}
-          AND json_extract(${sourceEvidence.assertion}, '$.value.place.identifier') = ${message.placeId})
-      )`,
-        ),
-      )
-      .orderBy(sourceEvidence.id)
-      .all();
-    for (const fact of facts) {
-      if (!allowedFact(db, fact, live) || fact.assertion.state !== 'asserted')
-        continue;
+    for (const fact of lookup(message)) {
+      if (!allowed(fact) || fact.assertion.state !== 'asserted') continue;
       const value = fact.assertion.value;
       if (value.kind === 'resolved-work-item-reference') {
         if (!same(value.message, message)) continue;
-        const reference = db
-          .select()
-          .from(sourceReferences)
-          .where(
-            and(
-              eq(sourceReferences.messageId, message.id),
-              eq(sourceReferences.position, value.position),
-            ),
-          )
-          .get();
+        const reference = referenceAt(message, value.position);
         if (
           !reference ||
           reference.identifier !== value.reference.identifier ||
@@ -563,7 +614,7 @@ function workItemPaths(
         if (!same(value.place, placeOf(message))) continue;
       } else continue;
       const native = refOf(fact);
-      const item = itemByNative(db, live, native);
+      const item = workItem(native);
       if (!item) continue;
       paths.push({
         native,
@@ -578,4 +629,283 @@ function workItemPaths(
     }
   }
   return paths;
+}
+
+const nativeKey = ({ sourceId, identifier }: RecordIdentity) =>
+  JSON.stringify([sourceId, identifier]);
+const typedKey = (kind: TopicTarget['kind'], native: RecordIdentity) =>
+  JSON.stringify([kind, native.sourceId, native.identifier]);
+
+function append<K, V>(map: Map<K, V[]>, key: K, value: V) {
+  const group = map.get(key) ?? [];
+  group.push(value);
+  map.set(key, group);
+}
+
+/** Build the target and typed-proof indexes once for the selected topic. */
+export function mappingReader(
+  db: ReadDatabase,
+  topic: Topic,
+  live: SourceBinding,
+) {
+  const mapped = mappingRows(db, topic);
+  const targets = new Map<
+    string,
+    { mapping: Mapping; target: VisibleTarget }[]
+  >();
+  const ids = (kind: Mapping['kind']) =>
+    mapped.filter((m) => m.kind === kind).map((m) => m.targetId);
+  const chunks = <T>(keys: string[], load: (part: string[]) => T[]): T[] => {
+    const result: T[] = [];
+    for (let i = 0; i < keys.length; i += 512)
+      result.push(...load(keys.slice(i, i + 512)));
+    return result;
+  };
+  const places = new Map(
+    chunks(ids('place'), (keys) =>
+      db
+        .select()
+        .from(sourcePlaces)
+        .where(
+          and(
+            inArray(sourcePlaces.id, keys),
+            eq(sourcePlaces.removed, false),
+            knownPlaceTypeWhere(),
+          ),
+        )
+        .all(),
+    ).map((row) => [row.id, row]),
+  );
+  const hasWork = mapped.some((m) => m.kind !== 'place');
+  const work = hasWork ? db.select().from(sourceWorkItems).all() : [];
+  const workById = new Map(work.map((row) => [row.id, row]));
+  const workByNative = new Map(work.map((row) => [nativeKey(row), row]));
+  const groupingSeeds = new Map(
+    chunks(ids('grouping'), (keys) =>
+      db
+        .select()
+        .from(sourceEvidence)
+        .where(
+          and(
+            eq(sourceEvidence.subjectKind, 'grouping'),
+            inArray(sourceEvidence.id, keys),
+          ),
+        )
+        .all(),
+    ).map((row) => [row.id, row]),
+  );
+  const facts = hasWork
+    ? db
+        .select()
+        .from(sourceEvidence)
+        .where(
+          and(
+            eq(sourceEvidence.current, true),
+            inArray(
+              sourceEvidence.subjectKind,
+              groupingSeeds.size ? ['work-item', 'grouping'] : ['work-item'],
+            ),
+          ),
+        )
+        .orderBy(sourceEvidence.id)
+        .all()
+    : [];
+  const factKey = (row: Fact) =>
+    JSON.stringify([
+      row.sourceId,
+      row.subjectSourceId,
+      row.subjectIdentifier,
+      row.factKey,
+    ]);
+  const factByKey = new Map(
+    facts
+      .filter((row) => row.subjectKind === 'grouping')
+      .map((row) => [factKey(row), row]),
+  );
+  const sourcesRead = new Set([live.sourceId]);
+  const sourcesNeeded = new Set(
+    [
+      ...mapped.map((row) => row.sourceId),
+      ...work.flatMap((row) => [row.sourceId, row.visibility?.place?.sourceId]),
+      ...facts.flatMap((row) => [
+        row.sourceId,
+        row.subjectSourceId,
+        row.visibility.place?.sourceId,
+      ]),
+    ].filter((id): id is string => id !== undefined && id !== live.sourceId),
+  );
+  for (const { id } of chunks([...sourcesNeeded], (keys) =>
+    db
+      .select({ id: sources.id })
+      .from(sources)
+      .where(and(inArray(sources.id, keys), eq(sources.status, 'connected')))
+      .all(),
+  ))
+    sourcesRead.add(id);
+  const visiblePlace = lastKnownPlaceAccess(db, [
+    ...[...places.values()].map((place) => ({ place, viewer: live.viewer })),
+    ...[...work, ...facts].flatMap(({ visibility }) =>
+      visibility?.viewer === live.viewer && visibility.place
+        ? [{ place: visibility.place, viewer: live.viewer }]
+        : [],
+    ),
+  ]);
+  const visible = (scope: Fact['visibility'] | null) =>
+    scope?.viewer === live.viewer &&
+    (!scope.place ||
+      (sourcesRead.has(scope.place.sourceId) &&
+        visiblePlace(scope.place, live.viewer)));
+  const readable = (f: Fact) =>
+    f.current &&
+    f.assertion.state === 'asserted' &&
+    sourcesRead.has(f.sourceId) &&
+    sourcesRead.has(f.subjectSourceId) &&
+    visible(f.visibility);
+  const item = (native: RecordIdentity) => {
+    const row = workByNative.get(nativeKey(native));
+    return row && sourcesRead.has(row.sourceId) && visible(row.visibility)
+      ? row
+      : undefined;
+  };
+  for (const m of mapped) {
+    if (!sourcesRead.has(m.sourceId)) continue;
+    let target: VisibleTarget | undefined;
+    if (m.kind === 'place') {
+      const row = places.get(m.targetId);
+      if (
+        row?.sourceId === m.sourceId &&
+        knownPlaceType(row) &&
+        visiblePlace(row, live.viewer)
+      )
+        target = {
+          native: row,
+          label: row.name ?? 'Conversation place',
+          refs: [placeMaterial(row)],
+        };
+    } else if (m.kind === 'work_item') {
+      const row = workById.get(m.targetId);
+      if (row?.sourceId === m.sourceId && visible(row.visibility))
+        target = {
+          native: row,
+          label: row.title,
+          refs: [
+            'source-work-item:' + row.id,
+            ...visibilityRefs(row.visibility),
+          ],
+        };
+    } else {
+      const seed = groupingSeeds.get(m.targetId);
+      const row =
+        seed?.subjectSourceId === m.sourceId && factByKey.get(factKey(seed));
+      if (
+        row &&
+        readable(row) &&
+        row.assertion.state === 'asserted' &&
+        row.assertion.value.kind === 'topic-grouping'
+      )
+        target = {
+          native: refOf(row),
+          label: row.assertion.value.name,
+          refs: factRefs(row),
+        };
+    }
+    if (target)
+      append(targets, typedKey(m.kind, target.native), { mapping: m, target });
+  }
+  const links = new Map<string, Map<string, Fact[]>>();
+  const messageFacts = new Map<string, Fact[]>();
+  const placeFacts = new Map<string, Fact[]>();
+  for (const f of facts) {
+    if (
+      f.subjectKind !== 'work-item' ||
+      !readable(f) ||
+      f.assertion.state !== 'asserted'
+    )
+      continue;
+    const value = f.assertion.value;
+    if (value.kind === 'resolved-work-item-reference')
+      append(messageFacts, nativeKey(value.message), f);
+    if (value.kind === 'work-item-discussion')
+      append(placeFacts, nativeKey(value.place), f);
+    if (value.kind === 'work-item-topic-link') {
+      const key = nativeKey(refOf(f));
+      const typed = links.get(key) ?? new Map<string, Fact[]>();
+      append(typed, typedKey(value.targetKind, value.target), f);
+      links.set(key, typed);
+    }
+  }
+  const lookup = (
+    native: RecordIdentity,
+    kind: TopicTarget['kind'],
+    target: RecordIdentity,
+  ) => links.get(nativeKey(native))?.get(typedKey(kind, target)) ?? [];
+  return (byAddress: ReadonlyMap<string, Message[]>) => {
+    const references = new Map<string, typeof sourceReferences.$inferSelect>();
+    const keys = [
+      ...new Set(
+        [...byAddress.values()].flatMap((messages) =>
+          messages
+            .filter((m) => messageFacts.has(nativeKey(m)))
+            .map(({ id }) => id),
+        ),
+      ),
+    ];
+    for (const row of chunks(keys, (ids) =>
+      db
+        .select()
+        .from(sourceReferences)
+        .where(inArray(sourceReferences.messageId, ids))
+        .all(),
+    ))
+      references.set(row.messageId + ':' + row.position, row);
+    const result = new Map<string, MappingInput[]>();
+    for (const [address, messages] of byAddress) {
+      const eligible = messages.filter((m) => !m.deleted && !m.originalMissing);
+      const byPlace = new Map<string, Message[]>();
+      for (const message of eligible) {
+        const key = typedKey('place', placeOf(message));
+        if (targets.has(key)) append(byPlace, key, message);
+      }
+      const paths = pathsFromInputs(
+        eligible,
+        (message) =>
+          [
+            ...(messageFacts.get(nativeKey(message)) ?? []),
+            ...(placeFacts.get(nativeKey(placeOf(message))) ?? []),
+          ].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)),
+        () => true,
+        item,
+        (message, position) => references.get(message.id + ':' + position),
+      );
+      const byTarget = new Map<string, typeof paths>();
+      for (const path of paths) {
+        const keys = new Set([typedKey('work_item', path.native)]);
+        for (const key of links.get(nativeKey(path.native))?.keys() ?? [])
+          keys.add(key);
+        for (const key of keys)
+          if (targets.has(key)) append(byTarget, key, path);
+      }
+      const inputs: { id: string; proofs: MappingInput[] }[] = [];
+      for (const key of [...byPlace.keys(), ...byTarget.keys()])
+        for (const { mapping, target } of targets.get(key) ?? [])
+          inputs.push({
+            id: mapping.id,
+            proofs: mappingInputs(
+              mapping,
+              target,
+              byPlace.get(key) ?? [],
+              byTarget.get(key) ?? [],
+              lookup,
+              item,
+            ),
+          });
+      result.set(
+        address,
+        inputs
+          .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+          .flatMap(({ proofs }) => proofs),
+      );
+    }
+    return result;
+  };
 }

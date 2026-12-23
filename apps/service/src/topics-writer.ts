@@ -1,15 +1,11 @@
-import {
-  routes,
-  validateReply,
-  type ContractReply,
-  type RouteInput,
-} from '@accomplice/contract';
+import { type ContractReply, type RouteInput } from '@accomplice/contract';
 import {
   executeAction,
   type ActionIdentity,
   type ApplicationDatabase,
   type DatabaseTransaction,
   type ReceiptScopes,
+  type ReadDatabase,
 } from '@accomplice/store';
 import { TopicError, type Topics } from '@accomplice/topics';
 import { errorReply } from './actions.js';
@@ -51,36 +47,71 @@ export type TopicRequest =
 
 type Logical = { topicId?: string; mappingId?: string };
 
-export function topicRequest(
+export function performTopicAction(
   database: ApplicationDatabase,
   topics: Topics,
-  request: TopicRequest,
+  request: Extract<TopicRequest, { action: ActionIdentity }>,
   at: number,
   scopes: ReceiptScopes,
 ) {
   try {
-    const reply =
-      'action' in request
-        ? executeAction(
-            database,
-            request.action,
-            () => at,
-            (tx) => write(tx, topics, request, at),
-            (result) => result.body,
-            scopes,
-          )
-        : undefined;
-    if ('action' in request && !reply)
-      return errorReply('idempotency_key_reused');
-    // The receipt commits only opaque result references. This is a fresh,
-    // permission-checked projection on both first delivery and every replay.
-    return database.transaction((tx) => {
-      const result = reply
-        ? resolve(tx, topics, request, reply)
-        : read(tx, topics, request);
-      validateReply(routes[request.route], result);
-      return result;
-    });
+    return (
+      executeAction(
+        database,
+        request.action,
+        () => at,
+        (tx) => write(tx, topics, request, at),
+        (result) => result.body,
+        scopes,
+      ) ?? errorReply('idempotency_key_reused')
+    );
+  } catch (error) {
+    if (error instanceof TopicError) return errorReply(error.code);
+    throw error;
+  }
+}
+
+export function prepareTopicRead(
+  database: ApplicationDatabase,
+  topics: Topics,
+  request: TopicRequest,
+  outcome?: ContractReply,
+) {
+  try {
+    if (request.route === 'getTopic')
+      database.transaction((tx) =>
+        topics.prepareDetail(tx, request.params.topicId),
+      );
+    else if (
+      request.route === 'listConversationTopics' ||
+      (request.route === 'setConversationTopic' && outcome?.status === 200)
+    )
+      database.transaction((tx) =>
+        topics.prepareConversationRead(tx, request.params.address),
+      );
+    else if (outcome && outcome.status < 300 && outcome.status !== 204) {
+      const { topicId, mappingId } = outcome.body as Logical;
+      if (!mappingId && topicId)
+        database.transaction((tx) => topics.prepareDetail(tx, topicId));
+    }
+  } catch (error) {
+    if (!(error instanceof TopicError)) throw error;
+    return errorReply(error.code);
+  }
+}
+
+export function sealTopicRead(
+  db: ReadDatabase,
+  topics: Topics,
+  request: TopicRequest,
+  outcome?: ContractReply,
+) {
+  try {
+    if (outcome)
+      return outcome.status >= 400
+        ? outcome
+        : resolve(db, topics, request, outcome);
+    return read(db, topics, request);
   } catch (error) {
     if (error instanceof TopicError) return errorReply(error.code);
     throw error;
@@ -165,7 +196,7 @@ function write(
 }
 
 function resolve(
-  tx: DatabaseTransaction,
+  db: ReadDatabase,
   topics: Topics,
   req: TopicRequest,
   result: ContractReply,
@@ -174,26 +205,26 @@ function resolve(
   const logical = result.body as Logical;
   if (!logical.topicId) throw new Error('Invalid topic receipt');
   if (req.route === 'setConversationTopic') {
-    const row = topics.catalog.resolve(tx.db, topics.viewer, logical.topicId);
+    const row = topics.catalog.resolve(db, topics.viewer, logical.topicId);
     const decision =
       row &&
       topics
-        .conversationTopics(tx, req.params.address)
+        .readConversationTopics(db, req.params.address)
         .find((item) => item.topicId === row.topicId);
     if (!decision) return errorReply('not_found');
     return { status: result.status, body: decision };
   }
   if (logical.mappingId) {
-    const topic = topics.catalog.resolve(tx.db, topics.viewer, logical.topicId);
+    const topic = topics.catalog.resolve(db, topics.viewer, logical.topicId);
     if (!topic) return errorReply('not_found');
-    const mapping = topics.mappingById(tx.db, topic, logical.mappingId);
+    const mapping = topics.mappingById(db, topic, logical.mappingId);
     if (!mapping) return errorReply('not_found');
     return {
       status: result.status,
       body: { mapping, revision: topic.revision },
     };
   }
-  const detail = topics.detail(tx, logical.topicId, '', 51);
+  const detail = topics.readDetail(db, logical.topicId, '', 51);
   const { items, next } = page(
     detail.assignments,
     50,
@@ -211,7 +242,7 @@ function page<T>(rows: readonly T[], limit: number, id: (item: T) => string) {
 }
 
 function read(
-  tx: DatabaseTransaction,
+  db: ReadDatabase,
   topics: Topics,
   req: TopicRequest,
 ): ContractReply {
@@ -220,7 +251,7 @@ function read(
   switch (req.route) {
     case 'listTopics': {
       const result = page(
-        topics.list(tx, after, limit + 1),
+        topics.readList(db, after, limit + 1),
         limit,
         ({ id }) => id,
       );
@@ -230,7 +261,12 @@ function read(
       };
     }
     case 'getTopic': {
-      const detail = topics.detail(tx, req.params.topicId, after, limit + 1);
+      const detail = topics.readDetail(
+        db,
+        req.params.topicId,
+        after,
+        limit + 1,
+      );
       const result = page(detail.assignments, limit, ({ address }) => address);
       return {
         status: 200,
@@ -239,13 +275,13 @@ function read(
     }
     case 'listTopicMappings': {
       const topic = topics.catalog.resolve(
-        tx.db,
+        db,
         topics.viewer,
         req.params.topicId,
       );
       if (!topic) return errorReply('not_found');
       const result = page(
-        topics.mappingList(tx.db, topic).filter(({ id }) => id > after),
+        topics.mappingList(db, topic).filter(({ id }) => id > after),
         limit,
         ({ id }) => id,
       );
@@ -256,7 +292,7 @@ function read(
     }
     case 'listTopicMappingOptions': {
       const result = page(
-        topics.picker(tx.db, after, limit + 1, req.search),
+        topics.picker(db, after, limit + 1, req.search),
         limit,
         ({ target }) => target.id,
       );
@@ -268,7 +304,9 @@ function read(
     case 'listConversationTopics':
       return {
         status: 200,
-        body: { decisions: topics.conversationTopics(tx, req.params.address) },
+        body: {
+          decisions: topics.readConversationTopics(db, req.params.address),
+        },
       };
   }
 }

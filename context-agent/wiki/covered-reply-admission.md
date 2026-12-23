@@ -77,13 +77,119 @@ input at the 300-second readiness guard. The probe stopped before making a
 covered HTTP request. Neither diagnostic establishes that a valid hold is under
 or over 250 ms, and neither provides a crossover result.
 
-Performance acceptance remains blocked and the gap was brought to the owner.
-The next run needs an independently recreated import state that proves 150
-distinct eligible items with one outstanding ask each before the first covered
-HTTP request, and checks the 150-item response on both fixtures. The same-machine
-baseline, nine cold samples per condition, remaining read and write holds,
-1,000/1,125/1,250 To do sweep, and separate #208-only and mixed #201/#208 save-wait
-tables are still open. Do not accept #208 on the observations above.
+### Round 3 To do
+
+The directory-heavy probe settled the 1,500-person roster and its profile
+refresh queue before importing 200 conversations with 200 messages. The
+scripted ask generator produced one outstanding ask in each of 150 manager
+DMs. A committed SQLite query confirmed all 150 had input judgments before
+any covered HTTP request. The first To do request and nine following requests
+each returned HTTP 200 with 150 distinct items, all on the first offer.
+
+The emitted worker imported synthetic, file-backed data. Fastify injection
+sent the HTTP requests; a separate read-only connection checked committed
+fixture readiness without calling a covered route. The runner used macOS
+arm64, Node 26.13.1 and better-sqlite3 12.10.0. A logical clock made fixture
+jobs due; hold timings used the production monotonic clock. No live Slack
+or model service was called. Times are in ms.
+
+The first conversation-heavy setup committed 1,000 conversation rows and 5,000
+messages, but at the readiness guard only 64 of 100 participant views had
+published. There were 118 distinct outstanding asks and no input-eligible
+items. No covered HTTP request ran on that snapshot, so this is a fixture
+setup failure, not a measured hold.
+
+The staged conversation-heavy rerun settled the 100-person roster first.
+It imported the 150 manager DMs and waited for their input judgments, then
+added 4,850 context messages across 850 other conversations. Committed reads
+confirmed 1,000 conversations, 5,000 messages and exactly 150 distinct
+input items with one outstanding ask each. The first To do request and
+nine following requests each returned HTTP 200 with 150 distinct items,
+all on the first offer.
+
+| To do phase | Directory first | Directory next nine, median / max | Conversation first | Conversation next nine, median / max |
+| --- | ---: | ---: | ---: | ---: |
+| Complete hold | 95.85 | 89.83 / 114.70 | 106.45 | 88.59 / 90.40 |
+| Preparation and commit hooks | 44.64 | 43.96 / 64.66 | 52.85 | 43.78 / 45.19 |
+| Committed seal | 47.94 | 44.80 / 49.29 | 50.07 | 44.26 / 45.64 |
+| Worker validation and encoding | 0.79 | 0.28 / 0.40 | 0.80 | 0.29 / 0.41 |
+| Dispatch to offer | 93.39 | 89.55 / 114.35 | 103.74 | 88.32 / 90.07 |
+| HTTP render | 0.01 | 0.01 / 0.01 | 0.01 | 0.01 / 0.01 |
+| Publication FIFO | 0.36 | 0.06 / 0.07 | 0.38 | 0.07 / 0.08 |
+| Submission | 1.97 | 0.15 / 0.20 | 2.20 | 0.16 / 0.18 |
+| Dispatch to writer release | 93.91 | 89.69 / 114.52 | 104.29 | 88.48 / 90.24 |
+| Mailbox wait (not part of hold) | 38.41 | 15.62 / 62.63 | 472.05 | 4.85 / 17.28 |
+
+A separate staged directory rerun used 1,000 messages across the same 200
+conversations. It also returned all 150 items on the first offer each time:
+107.27 ms on the first read (50.99 ms preparation, 52.99 ms seal), then
+89.30 ms median and 90.85 ms max across nine following holds. This is not
+nine independently recreated cold samples for either workload.
+
+### Round 3 follow-on route holds
+
+These are candidate-only diagnostics after the To do samples on the two staged
+fixtures, not cold-route samples. Each operation submitted on the first offer.
+The populated picker and topic detail use a limit of 50. The mapping selects
+one place; the topic detail scan includes conversations without matches.
+The suggestions sample does not have a completed history window and does not
+replace the full-window suggestions observations above.
+
+| Operation | HTTP status | Directory hold (ms) | Conversation hold (ms) |
+| --- | ---: | ---: | ---: |
+| `getItemAttention` (legacy / extended) | 200 | 2.64 / 2.01 | 2.36 / 2.14 |
+| `getAttentionPolicy` | 200 | 0.44 | 0.34 |
+| `markItemDone` | 200 | 5.08 | 6.61 |
+| `muteItem` | 200 | 5.86 | 5.69 |
+| `openItem` | 200 | 4.03 | 6.44 |
+| `undoAttentionChoice` (Done / Mute) | 200 | 5.87 / 11.76 | 5.75 / 5.51 |
+| `listTopics` | 200 | 0.57 | 0.44 |
+| `getTopic` | 200 | 10.70 | 42.89 |
+| `createTopic` (two writes) | 201 | 17.21 / 14.83 | 51.58 / 47.35 |
+| `updateTopic` | 200 | 11.85 | 43.92 |
+| `archiveTopic` | 200 | 11.82 | 42.70 |
+| `deleteTopic` | 204 | 20.70 | 6.51 |
+| `mergeTopic` | 200 | 13.48 | 45.01 |
+| `listTopicMappings` | 200 | 0.84 | 0.85 |
+| `listTopicMappingOptions` | 200 | 0.99 | 1.88 |
+| `addTopicMapping` | 201 | 3.05 | 3.25 |
+| `updateTopicMapping` | 200 | 2.67 | 2.57 |
+| `deleteTopicMapping` | 204 | 2.28 | 2.28 |
+| `listConversationTopics` | 200 | 2.21 | 2.18 |
+| `setConversationTopic` | 200 | 6.40 | 5.75 |
+| `getProfile` | 200 | 59.83 | 8.64 |
+| `getProfileSuggestions` | 200 | 1.29 | 1.01 |
+| Profile picker (populated / no match) | 200 | 23.57 / 16.19 | 13.73 / 2.03 |
+| `getAccountParticipant` | 200 | 1.48 | 1.42 |
+| `putProfileManager` | 204 | 25.68 | 17.16 |
+| `addProfileVip` | 204 | 18.63 | 9.83 |
+| `removeProfileVip` | 204 | 19.66 | 9.51 |
+| `addImportantPlace` | 204 | 2.11 | 2.40 |
+| `removeImportantPlace` | 204 | 1.95 | 1.89 |
+
+For topic writes that return detail, the complete hold includes the commit
+and synchronous hooks in preparation, then the committed detail in the seal:
+
+| Write with detail | Directory hold / prepare / seal (ms) | Conversation hold / prepare / seal (ms) |
+| --- | ---: | ---: |
+| `createTopic` | 17.21 / 6.49 / 10.20; 14.83 / 5.68 / 8.91 | 51.58 / 6.99 / 43.98; 47.35 / 5.64 / 41.45 |
+| `updateTopic` | 11.85 / 2.41 / 9.16 | 43.92 / 2.36 / 41.22 |
+| `archiveTopic` | 11.82 / 2.05 / 9.51 | 42.70 / 2.12 / 40.30 |
+| `mergeTopic` | 13.48 / 4.14 / 9.02 | 45.01 / 4.01 / 40.70 |
+
+### Round 3 crossover attempt
+
+The first sweep setup committed 1,000 outstanding asks on distinct
+conversations, but only eight had input judgments at the 225-second
+readiness guard. The probe stopped before any To do HTTP request, and it did
+not advance to 1,125 or 1,250 items. There is no measured crossover or
+observed handoff failure from that run. Fixture readiness is not a hold.
+
+Performance acceptance remains blocked. Round 3 asked the owner explicitly
+whether to keep the gate or authorize deferral. No deferral is recorded.
+The same-machine baseline, nine independently recreated cold samples and the
+full settled route matrix, 1,000/1,125/1,250 To do sweep, and separate
+#208-only and mixed #201/#208 save-wait tables are still open.
 
 ## Behavioral verification
 
@@ -116,6 +222,10 @@ not a successful verification bootstrap.
 The round 2 focused run passed 11 emitted service tests (onboarding and the
 Attention, Topics, and action source suites) and 17 unit tests (covered HTTP,
 reservations, and participant membership). The service type check passed.
+
+Round 3 reran the same focused groups: all 11 emitted service tests and all
+17 unit tests passed, and the service type check passed. `pnpm verify` again
+stopped at dependency setup with the same store-lock error.
 
 The round 1 final focused run passed 38 service tests across nine files, and the
 emitted database-client suite passed eight additional tests. The Properties,

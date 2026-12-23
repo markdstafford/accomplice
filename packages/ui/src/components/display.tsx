@@ -1,4 +1,4 @@
-import { CircleAlert, CircleCheck } from 'lucide-react';
+import { CircleAlert, CircleCheck, Info } from 'lucide-react';
 import type { ComponentPropsWithRef, ReactNode } from 'react';
 import { Button } from './buttons.tsx';
 import { Icon } from './keys.tsx';
@@ -278,6 +278,12 @@ export function Chip({
   );
 }
 
+const stateMarks = {
+  empty: { tone: 'ok', icon: CircleCheck },
+  waiting: { tone: 'plain', icon: Info },
+  error: { tone: 'danger', icon: CircleAlert },
+} as const;
+
 type StatePaneAction = {
   label: string;
   onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
@@ -290,15 +296,16 @@ export function StatePane({
   action,
   secondaryAction,
 }: {
-  kind: 'empty' | 'error';
+  /** `waiting` is an empty state that is not good news: something is missing. */
+  kind: 'empty' | 'waiting' | 'error';
   title: string;
   detail: string;
   action?: StatePaneAction;
   secondaryAction?: StatePaneAction;
 }) {
   return (
-    <div className="ac-ui-state" data-tone={kind === 'empty' ? 'ok' : 'danger'}>
-      <Icon icon={kind === 'empty' ? CircleCheck : CircleAlert} />
+    <div className="ac-ui-state" data-tone={stateMarks[kind].tone}>
+      <Icon icon={stateMarks[kind].icon} />
       <strong>{title}</strong>
       <p>{detail}</p>
       {action && <Button onClick={action.onClick}>{action.label}</Button>}

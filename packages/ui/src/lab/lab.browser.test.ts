@@ -2217,8 +2217,7 @@ test('the full-size compact shell matches the pane-relative alignment reference'
           (top) => top - shell.top,
         ),
         previewRightMargin: content.right - preview.right,
-        searchCenterDelta:
-          centerX(rect('[role="searchbox"]')) - centerX(content),
+        searchCenterDelta: centerX(rect('[type="search"]')) - centerX(content),
         titleCenterDelta: centerY(title) - centerY(rect('header button')),
         titleStyle: [
           style.fontSize,

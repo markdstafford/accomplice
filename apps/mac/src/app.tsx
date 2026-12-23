@@ -222,7 +222,11 @@ export function App({
   const [previewShares, setPreviewShares] = useState<
     ReadonlyMap<string, number>
   >(() => new Map());
-  const { warning, record: recordSource } = useSourceHealth(
+  const {
+    warning,
+    importing,
+    record: recordSource,
+  } = useSourceHealth(
     state.phase === 'ready' && state.healthy && rendered.status !== 'held'
       ? state.session
       : undefined,
@@ -562,6 +566,7 @@ export function App({
               )
             }
             warning={warning?.detail}
+            importing={importing}
             settingsActive={settingsActive || firstRun}
             heading={heading}
             list={conversationList}

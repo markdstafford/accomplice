@@ -78,6 +78,7 @@ export {
 } from './components/overlays.tsx';
 export type { OverlayProps } from './components/overlays.tsx';
 export { Toast, ToastStack } from './components/toast.tsx';
+export type { Notice } from './components/toast.tsx';
 
 export {
   CenterPane,
@@ -151,6 +152,8 @@ export {
   PreviewMessage,
   PreviewProperties,
   ViewChips,
+  ViewSwitcher,
+  fittingChips,
   ViewSettingsPanel,
   ViewSettingLink,
   ViewSettingRow,

@@ -9,6 +9,7 @@ import {
   RowList,
   spokenKeys,
   type RowMotionPlayback,
+  type Notice,
 } from '@accomplice/ui';
 import {
   Fragment,
@@ -76,6 +77,7 @@ export function resolveSelection(
 
 export function ScratchList({
   view,
+  notice,
   motion,
   motionPreferenceKey,
   motionLayout,
@@ -101,6 +103,7 @@ export function ScratchList({
   motionPreferenceKey: string;
   motionLayout: string;
   suspended?: boolean;
+  notice?: Notice | undefined;
   retainPreview?: boolean;
   selectFirstVersion?: number;
   list: RefObject<HTMLDivElement | null>;
@@ -372,6 +375,7 @@ export function ScratchList({
     live,
     session,
     controller: attention,
+    notice,
     active: !suspended,
     retainPreview: !!retainPreview,
     lingering: !!heldRow,

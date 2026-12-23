@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, test } from 'vitest';
 import { UndoMarker } from './buttons.tsx';
-import { FeedbackSlot, FeedbackSurface } from './live-view.tsx';
+import { FeedbackSlot, FeedbackSurface, fittingChips } from './live-view.tsx';
 import { TriageCompletion, TriagePanel } from './triage.tsx';
 import { OverlayScope } from './overlays.tsx';
 
@@ -75,4 +75,13 @@ test('a result affecting two visible slots renders one accessible marker at the 
   expect(html.indexOf('Undo')).toBeGreaterThan(
     html.indexOf('data-feedback-slot="first"'),
   );
+});
+
+test.each([
+  ['all fit', [40, 60, 30, 80], 2, 260, [0, 1, 2, 3]],
+  ['the current view stays first', [40, 60, 30, 80], 2, 180, [0, 2]],
+  ['only the current view', [40, 60, 30, 80], 1, 160, [1]],
+  ['none', [40, 60, 30, 80], 1, 100, []],
+] as const)('chips by room: %s', (_, widths, current, room, shown) => {
+  expect([...fittingChips(widths, current, 12, room)].sort()).toEqual(shown);
 });

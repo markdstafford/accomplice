@@ -388,7 +388,11 @@ by private workspace manifests. This is inferred package metadata, not a configu
   captures focus before removing a surface. `content-state.tsx` maps safe status copy and owns the
   cancellable 200ms skeleton timer, mounted beside the session-keyed list so credentials do not
   restart a continuous wait. `source-health.ts` owns the bounded session- and view-generation
-  scoped source read and warning classification, not connection recovery. `App` owns the key-by-view
+  scoped source read, warning classification and the `importing` answer, not connection recovery.
+  `content-state.tsx` `emptyState` picks an empty view's message from `importing`, `ai/readiness.ts`
+  (from `GET /v1/ai/routes`, read only while To do is empty) and whether the view had items this session.
+  Unknown stays blank; a failed read keeps the last answer, or the ordinary message if there was none.
+  The shell's own "coming later" notice goes through `useItemActions({ notice })` so one stack draws both. `App` owns the key-by-view
   preview share, the live engine and cache, and the Settings handoff.
 - `eslint.config.mjs` owns the import policy. The Mac imports contract-scope libraries and the shared UI only.
   The service app can compose service and contract libraries. Platform code can import other

@@ -39,6 +39,18 @@ export function sourceWarning(
     };
 }
 
+/** `stopped` is an unfinished import that cannot go on without the user. */
+export type ImportState = 'running' | 'stopped' | 'idle';
+
+export function importState(source: Source | undefined): ImportState {
+  const history = source?.health.history.status;
+  if (!source || (history !== 'loading' && history !== 'not-started'))
+    return 'idle';
+  return source.status === 'connected' && !source.health.accessIssue
+    ? 'running'
+    : 'stopped';
+}
+
 const pollMs = 30_000;
 const timeoutMs = 5_000;
 
@@ -54,8 +66,25 @@ export function useSourceHealth(
     warning: SourceWarning;
   }>();
   const warning = report?.epoch === epoch ? report.warning : undefined;
+  // Unlike a warning, this is not about the view on screen. Keep it through
+  // view changes, so an empty view does not lose its reason while rechecking.
+  const [history, setHistory] = useState<{
+    session: Session;
+    importing: ImportState | null;
+  }>();
+  const importing =
+    history && history.session === session ? history.importing : undefined;
   const record = useCallback(
-    (source: Source | undefined) => {
+    (source: Source | undefined, failed = false) => {
+      if (session)
+        // One failed read does not make the last answer wrong.
+        setHistory((last) =>
+          failed
+            ? last?.session === session
+              ? last
+              : { session, importing: null }
+            : { session, importing: importState(source) },
+        );
       const warning = session && sourceWarning(source, Date.now());
       setReport(warning ? { epoch, warning } : undefined);
     },
@@ -95,7 +124,7 @@ export function useSourceHealth(
           );
           if (!lifetime.signal.aborted) record(result.sources[0]);
         } catch {
-          if (!lifetime.signal.aborted) record(undefined);
+          if (!lifetime.signal.aborted) record(undefined, true);
         } finally {
           reading = false;
         }
@@ -127,5 +156,5 @@ export function useSourceHealth(
     return () => clearTimeout(timer);
   }, [warning]);
 
-  return { warning, record };
+  return { warning, importing, record };
 }

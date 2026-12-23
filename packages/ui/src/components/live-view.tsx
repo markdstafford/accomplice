@@ -4,21 +4,25 @@ import {
   ListFilter,
   ArrowDownUp,
   Layers,
+  ChevronDown,
   ChevronRight,
   BellOff,
   Check,
   Ellipsis,
   ExternalLink,
   ScanLine,
+  Undo2,
 } from 'lucide-react';
 import {
   useCallback,
   useContext,
   useLayoutEffect,
   useRef,
+  useState,
   type ReactNode,
 } from 'react';
-import { Icon } from './keys.tsx';
+import { Icon, KeyCap } from './keys.tsx';
+import { Chip } from './display.tsx';
 import { Button, IconButton } from './buttons.tsx';
 import { Menu, type MenuItem } from './menus.tsx';
 import { restoreFocusWithoutTooltip } from './overlays.tsx';
@@ -30,6 +34,7 @@ export const viewIcons = {
   done: Check,
   mute: BellOff,
   openInSource: ExternalLink,
+  undo: Undo2,
   more: Ellipsis,
 };
 
@@ -43,6 +48,167 @@ export function ViewChips({
   return (
     <nav aria-label={label} className="ac-ui-view-chips">
       {children}
+    </nav>
+  );
+}
+
+/** Room for the disabled search icon, and for the "N more…" chip. */
+const searchMinimum = 40;
+const moreChip = 84;
+
+/**
+ * How many views stay as chips in the space they have. The current view keeps
+ * its chip while any fit. No chips means the menu names the current view.
+ */
+export function fittingChips(
+  widths: readonly number[],
+  current: number,
+  gap: number,
+  room: number,
+): ReadonlySet<number> {
+  const all = widths.map((_, index) => index);
+  const span = (shown: readonly number[]) =>
+    shown.reduce((sum, index) => sum + widths[index]!, 0) +
+    gap * Math.max(0, shown.length - 1);
+  if (span(all) <= room) return new Set(all);
+  const shown: number[] = [];
+  for (const index of current < 0
+    ? all
+    : [current, ...all.filter((i) => i !== current)]) {
+    if (span([...shown, index]) + gap + moreChip > room) break;
+    shown.push(index);
+  }
+  return new Set(shown);
+}
+
+export type ViewSwitcherEntry = {
+  id: string;
+  name: string;
+  unread?: number | undefined;
+};
+
+/**
+ * Moves between views from the toolbar. Chips show where they fit; the rest,
+ * or all of them with `chips` off, are in a menu that lists every view.
+ */
+export function ViewSwitcher({
+  views,
+  current,
+  onSelect,
+  chips = true,
+  label = 'Conversation views',
+}: {
+  views: readonly ViewSwitcherEntry[];
+  current: string | undefined;
+  onSelect: (id: string) => void;
+  chips?: boolean;
+  label?: string;
+}) {
+  const nav = useRef<HTMLElement>(null);
+  const picked = useRef<string | null>(null);
+  const currentIndex = views.findIndex(({ id }) => id === current);
+  const [shown, setShown] = useState<ReadonlySet<number>>(
+    () => new Set(views.keys()),
+  );
+  const content = views
+    .map(({ id, name, unread }) => `${id}:${name}:${unread ?? ''}`)
+    .join('|');
+  useLayoutEffect(() => {
+    const node = nav.current;
+    const bar = node?.closest('.ac-ui-shell-toolbar-content');
+    if (!chips || !node || !bar || typeof ResizeObserver === 'undefined')
+      return;
+    const title = node.closest('.ac-ui-shell-title') ?? node;
+    const actions = bar.querySelector('.ac-ui-shell-actions');
+    const search = bar.querySelector('.ac-ui-shell-search');
+    const slots = [...node.querySelectorAll('[data-view-chip]')];
+    function measure() {
+      const width = bar!.getBoundingClientRect().width;
+      if (width <= 0) return;
+      const inset = getComputedStyle(title);
+      const room =
+        width -
+        parseFloat(inset.paddingInlineStart) -
+        parseFloat(inset.paddingInlineEnd) -
+        (actions?.getBoundingClientRect().width ?? 0) -
+        (search?.getClientRects().length ? searchMinimum : 0);
+      const next = fittingChips(
+        slots.map((slot) => slot.getBoundingClientRect().width),
+        currentIndex,
+        parseFloat(getComputedStyle(node!).columnGap) || 0,
+        room,
+      );
+      setShown((last) =>
+        last.size === next.size && [...next].every((index) => last.has(index))
+          ? last
+          : next,
+      );
+    }
+    measure();
+    const observer = new ResizeObserver(measure);
+    for (const element of [bar, actions, ...slots])
+      if (element) observer.observe(element);
+    return () => observer.disconnect();
+  }, [chips, content, currentIndex]);
+  useLayoutEffect(() => {
+    // A focused chip that no longer fits hands focus to the menu that lists it.
+    const node = nav.current;
+    const menu = node?.querySelector<HTMLElement>(':scope > button');
+    if (menu && node?.querySelector('[data-overflow] :focus'))
+      restoreFocusWithoutTooltip(menu);
+  }, [shown]);
+  const count = chips ? views.filter((_, index) => shown.has(index)).length : 0;
+  const name = views[currentIndex]?.name ?? 'Views';
+  return (
+    <nav ref={nav} aria-label={label} className="ac-ui-view-chips">
+      {chips &&
+        views.map(({ id, name, unread }, index) => (
+          // A chip that does not fit keeps its measured size, out of sight and
+          // out of reach, so widening can bring it back without a redraw.
+          <span
+            key={id}
+            data-view-chip
+            data-overflow={!shown.has(index) || undefined}
+          >
+            <Chip active={id === current} onActivate={() => onSelect(id)}>
+              {name}
+              {!!unread && <KeyCap>{String(unread)}</KeyCap>}
+            </Chip>
+          </span>
+        ))}
+      {count < views.length && (
+        <Menu
+          label="All views"
+          selectionMark="current"
+          trigger={
+            <Button
+              variant="ghost"
+              {...(!count && { 'aria-label': `${name}, switch view` })}
+            >
+              {count ? (
+                `${views.length - count} more…`
+              ) : (
+                <>
+                  <span>{name}</span>
+                  <Icon icon={ChevronDown} />
+                </>
+              )}
+            </Button>
+          }
+          options={views.map(({ id, name }) => ({ value: id, label: name }))}
+          value={current ?? ''}
+          onValueChange={(id) => {
+            picked.current = id;
+          }}
+          onCloseAutoFocus={(event) => {
+            const id = picked.current;
+            picked.current = null;
+            if (!id) return;
+            event.preventDefault();
+            onSelect(id);
+          }}
+        />
+      )}
     </nav>
   );
 }
@@ -201,12 +367,32 @@ export function ViewSettingLink({
 export function ViewSettingsPanel({
   children,
   busy = false,
+  page,
 }: {
   children: ReactNode;
   busy?: boolean;
+  /** Names the open panel. Changing it starts the new panel at its top. */
+  page?: string;
 }) {
+  const fieldset = useRef<HTMLFieldSetElement>(null);
+  const shown = useRef(page);
+  useLayoutEffect(() => {
+    if (shown.current === page) return;
+    shown.current = page;
+    // Either the panel or, inside a list pane, the popover scrolls.
+    for (const node of [
+      fieldset.current,
+      fieldset.current?.closest('.ac-ui-popover'),
+    ])
+      if (node) node.scrollTop = 0;
+    // The control that opened this panel left with the last one.
+    const panel = fieldset.current;
+    if (panel && panel.ownerDocument.activeElement === panel.ownerDocument.body)
+      panel.querySelector<HTMLElement>('button:not(:disabled)')?.focus();
+  }, [page]);
   return (
     <fieldset
+      ref={fieldset}
       className="ac-ui-view-settings"
       disabled={busy}
       aria-busy={busy || undefined}

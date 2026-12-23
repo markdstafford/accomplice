@@ -13,11 +13,14 @@ export type CommandId =
   | 'done'
   | 'mute'
   | 'openInSource'
+  | 'askAboutThis'
   | 'undo'
   | 'triage'
   | 'viewSettings'
   | 'toggleViews'
   | 'togglePreview'
+  | 'chat'
+  | 'searchOrAsk'
   | 'settings'
   | 'shortcuts';
 export type Command = {

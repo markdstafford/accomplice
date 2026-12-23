@@ -2609,7 +2609,7 @@ test('nonmodal overlay yields its focus to Tab or a clicked control, and handles
   resize(900);
   await mount(service);
   const views = toolbarButton('Views');
-  const chat = toolbarButton('Chat');
+  const chat = toolbarButton('Chat is coming later');
   const appSettings = toolbarButton('More');
   act(() => views.click());
   act(() => chat.focus());
@@ -3505,6 +3505,106 @@ test('the browser fixture serves To do, preview pins, and live Done, Mute and Un
   expect(choice('Done').getAttribute('aria-pressed')).toBe('false');
 });
 
+test('an empty To do says what it is waiting for and leads to All', async () => {
+  const fixture = createSettingsFixture();
+  let ready = false;
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const { pathname } = new URL(String(input));
+    const reply = await fixture.fetch(input, init);
+    if (pathname === '/v1/views/local-todo/snapshot')
+      return json({ ...(await reply.json()), items: [], count: 0 });
+    if (pathname === '/v1/ai/routes') {
+      const { items } = (await reply.json()) as { items: object[] };
+      return json({
+        items: items.map((item) => ({
+          ...item,
+          status: ready ? 'ready' : 'needs-setup',
+          reason: ready ? null : 'missing-credential',
+        })),
+      });
+    }
+    return reply;
+  };
+  root = createRoot(host);
+  await act(async () =>
+    root!.render(<App native={fixture.native} fetch={fetch} />),
+  );
+  await tick(100);
+  expect(host.textContent).toContain('To do needs AI');
+  expect(host.textContent).not.toContain('No items yet');
+  ready = true;
+  await tick(30_000);
+  await tick(100);
+  expect(host.textContent).toContain('No items yet');
+  ready = false;
+  await tick(30_000);
+  await tick(100);
+  await click('Show all conversations');
+  await tick(100);
+  expect(heading().textContent).toBe('Conversations');
+  expect(options().length).toBeGreaterThan(0);
+});
+
+test('a view the user emptied says it is clear', async () => {
+  const { native, fetch } = createSettingsFixture();
+  root = createRoot(host);
+  await act(async () => root!.render(<App native={native} fetch={fetch} />));
+  await tick();
+  await click('All conversations');
+  await tick(100);
+  await act(async () =>
+    [...host.querySelectorAll<HTMLButtonElement>('.ac-ui-chip')]
+      .find((chip) => chip.textContent?.startsWith('Catch up'))!
+      .click(),
+  );
+  await tick(100);
+  expect(options().length).toBeGreaterThan(0);
+  for (let left = 8; left && options().length; left--) {
+    act(() => list().focus());
+    await press('e');
+    await tick(100);
+  }
+  await tick(6000);
+  expect(host.textContent).toContain('Catch up is clear');
+  expect(host.textContent).not.toContain('No items yet');
+});
+
+test('unbuilt shortcuts say so and typing in search never reaches a conversation', async () => {
+  const { native, fetch } = createSettingsFixture();
+  const writes: string[] = [];
+  root = createRoot(host);
+  await act(async () =>
+    root!.render(
+      <App
+        native={native}
+        fetch={(input, init) => {
+          if (init?.method && init.method !== 'GET')
+            writes.push(new URL(String(input)).pathname);
+          return fetch(input, init);
+        }}
+      />,
+    ),
+  );
+  await tick();
+  act(() => list().focus());
+  await press('a');
+  expect(document.querySelector('.ac-ui-toast')?.textContent).toContain(
+    'coming later',
+  );
+  const search = host.querySelector<HTMLInputElement>('[type="search"]')!;
+  expect(search.readOnly).toBe(true);
+  expect(search.getAttribute('aria-disabled')).toBe('true');
+  expect(search.getAttribute('aria-label')).toContain('coming later');
+  act(() => search.focus());
+  const before = selection();
+  writes.length = 0;
+  for (const key of 'team juke [].') await press(key, search);
+  expect(writes).toEqual([]);
+  expect(selection()).toBe(before);
+  expect(host.querySelector('[aria-label="Triage item"]')).toBeNull();
+  expect(heading().textContent).toBe('To do');
+});
+
 test('grouped occurrences share one decision and select the next distinct row', async () => {
   const { native, fetch, viewFixture } = createSettingsFixture();
   viewFixture(new URL('http://localhost/v1/views/local-todo'), {
@@ -3578,7 +3678,8 @@ test('triage keeps the original To do queue, replaces decisions, and returns to 
   await key('j');
   const tally = host.querySelector('section[aria-label="Triage tally"]');
   expect(tally?.textContent).toContain('0 done · 1 muted · 2 not decided');
-  expect(tally?.querySelectorAll('button')).toHaveLength(1);
+  // Undo for the last decision has its own place, apart from the one exit.
+  expect(tally?.querySelectorAll(':scope > .ac-ui-button')).toHaveLength(1);
   await commandZ();
   expect(triage()?.textContent).toContain('1 of 3');
   expect(

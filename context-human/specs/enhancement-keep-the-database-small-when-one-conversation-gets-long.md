@@ -39,7 +39,7 @@ None. This is a backend change. Keep conversation, preview, view and attention r
 
 - `packages/conversations/src/identity/{storage,mutations,grouping}.ts` and `units/placement.ts` — distinguish current membership writes, property invalidation and durable history; reuse a unit ID on a proven extension.
 - Colocated tests under `packages/conversations/src/` — cover history, unit identity, replay, resume and stored growth. Reuse existing attention and view fixtures for their own choices if the conversation fixture cannot exercise them.
-- **Part B only, pending explicit approval:** `units/placement.ts`, `maintenance.ts` and `conversations.ts` for bounded end extensions; `grouping/{inputs,writer}.ts` for the synchronous part wake; `schema/conversations.ts` and `packages/store/migrations/0044_conversation_membership_extension_indexes.sql` for the two required proof indexes. `0044` is the next number at the pinned baseline; use the next available number if it is taken before implementation.
+- **Part B:** `units/placement.ts`, `maintenance.ts` and `conversations.ts` for bounded end extensions; `grouping/{inputs,writer}.ts` for the synchronous part wake; `schema/conversations.ts` and `packages/store/migrations/0044_conversation_membership_extension_indexes.sql` for the two required proof indexes. `0044` is the next number at the pinned baseline; use the next available number if it is taken before implementation.
 - `tools/reingestion/` — record or add a repeatable synthetic CommonRecords driver for both delivery orders; keep the made-up Slack rehearsal for the import check.
 - `context-agent/decisions/conversation-member-history.md` and `context-agent/wiki/{code-map,conversations,clean-reingestion}.md` — record the amended history contract, changed wiring and measured growth. Leave the frozen parent spec unchanged.
 
@@ -97,9 +97,9 @@ Going from 1,500 to 6,000 messages is 4× the input. Part A should write 1,500 a
 
 This is a forecast, not a timing result. With the extra history rows removed, the operator's 500→1,000 run still took 8.6→31.5 s newest first and 3.9→10.8 s oldest first, versus 13.5→49.0 s and 8.5→34.0 s on main. In the history-only experiment at 800, `recordAssignments` used 57% of newest-first CPU. Reusing the unit helps that cost but does not solve the remaining growth.
 
-#### Part B — Separately approve a bounded end-extension path
+#### Part B — A bounded end-extension path
 
-**Recommendation for human review:** approve Part A and explicitly approve Part B **including its two-index migration** to pursue #204's processor-time requirement. Part A alone is a storage improvement, not completion of #204. Part B is a narrow extension path, not a general placement rewrite. If the owner approves only Part A, run the full measurement and documentation tasks against Part A alone and leave #204 open. Do not add the migration in that case.
+**In scope.** Parts A and B, including the two-index migration, are both required and ship together in #204. Part A alone does not complete the issue. Part B is a narrow extension path, not a general placement rewrite.
 
 **Risks and how to catch them:**
 
@@ -121,9 +121,10 @@ The bounded path replaces whole-cohort structural work with indexed lookups and 
 
 - **Cheap deterministic tests:** use fresh file-backed synthetic fixtures in `packages/conversations`, for example 64 and 256 one-minute messages in both orders. Assert exact membership and first-placement counts, zero same-conversation member-history rows, and current unit count and ID continuity. Measure page count × page size after the same checkpoint/close procedure; subtract a matching empty fixture baseline and allow a small fixed page-allocation allowance above four times the smaller byte increment. Do not assert seconds in CI. For Part B, check query plans and count rows examined or materialized and full-path calls so a whole-unit scan cannot hide behind unchanged stored row counts.
 - **Reference parity:** capture canonical outputs from pinned main `53672ef` with the same synthetic inputs and fixed clock. Compare partitions by source message membership, unit kind and thread root for newest first, oldest first, fixed shuffled, and interrupted/resumed input. Ignore newly allocated opaque IDs across independent histories; compare identity continuity, address resolutions and choices within each history. Exercise equal and sub-millisecond over-gap boundaries, bridges, edit/delete/reflow, thread-root extraction, provisional classification and constraint conflicts. Reopen after a committed import boundary, redeliver the last page, and force a failure before commit to verify rollback of source, placement, history, routing and job obligations.
+- **Two-path comparison:** run the same seeded, generated message sequences twice, once with the end-extension path available and once with every message forced through `place()`, using a test-only seam. Cover channels and DMs, with appends, prepends, interior inserts, bridges, exact-gap and just-over-gap times, ties, thread replies before and after their root, edits and deletes. After every message, compare partitions, unit kind and key, shared-conversation continuity, first-placement and move rows, parent facts and the set of dirtied work. Print the seed on failure, and assert that the generated sequences take both paths. Keep it a fast unit test.
 - **Reader regressions:** open a file produced with old-style rows, record the three production reader answers, then extend it using the new writer. For Part B, also verify that index migration alone changes no rows or reader answers before intake resumes. Verify earlier results and old rows are unchanged, and new placements and moves answer correctly. Exercise saved links, join, split, Done, Mute, the saved-view pin and Undo after additions at each end, with an access withdrawal and a post-choice ask. Keep #201 conversation-read tests, including withdrawal cases, unchanged and passing. Add no slow test to integration shard 1; do not move shards, raise budgets, add retries or add sleeps. Run `pnpm verify` before completion and report any groups that could not run, with reasons.
-- **Host measurement:** in fresh dedicated synthetic folders, use the same one-minute messages, host, Node build, options and one-message-per-transaction driver on pinned main and the approved candidate. Sort the accepted CommonRecords stream by source time descending or ascending; drive oldest first through the writer hook, not reversed Slack paging or direct SQL. Report member-history rows, checkpointed database size and user+system CPU at 1,500 and 6,000, separately for each order and phase. Measure the baseline only at 1,500. Extrapolate baseline rows from the quadratic count (18,003,000 for the pure 6,000-message fixture) and baseline bytes and CPU from measured trends. Document the method, label the three 6,000 baseline values as extrapolated, and never run that baseline case. Measure both candidate sizes and compare actual growth with 4× input; identify whether the candidate is Part A or Parts A+B.
-- **Service check and cleanup:** pair the controlled measurements with the `rehearse.mjs --one-conversation` made-up Slack newest-first import and a fixture delivering the ascending stream via live intake. Report the job settings, extra rehearsal records, and CPU through settlement with synthetic inputs only. Never use real profiles, real Slack or providers, or `switch.sh`. Stop fixture services and delete their dedicated folders afterward. Update `clean-reingestion.md` even if only Part A lands: report measured and extrapolated values, how to repeat them, and separate guidance for size and processor time. Replace the square-of-length warning only where results justify it. The operator repeats the measurement on the host before the trial reimport.
+- **Host measurement:** in fresh dedicated synthetic folders, use the same one-minute messages, host, Node build, options and one-message-per-transaction driver on pinned main and the approved candidate. Sort the accepted CommonRecords stream by source time descending or ascending; drive oldest first through the writer hook, not reversed Slack paging or direct SQL. Report member-history rows, checkpointed database size and user+system CPU at 1,500 and 6,000, separately for each order and phase. Measure the baseline only at 1,500. Extrapolate baseline rows from the quadratic count (18,003,000 for the pure 6,000-message fixture) and baseline bytes and CPU from measured trends. Document the method, label the three 6,000 baseline values as extrapolated, and never run that baseline case. Measure both candidate sizes and compare actual growth with 4× input.
+- **Service check and cleanup:** pair the controlled measurements with the `rehearse.mjs --one-conversation` made-up Slack newest-first import and a fixture delivering the ascending stream via live intake. Report the job settings, extra rehearsal records, and CPU through settlement with synthetic inputs only. Never use real profiles, real Slack or providers, or `switch.sh`. Stop fixture services and delete their dedicated folders afterward. Update `clean-reingestion.md`: report measured and extrapolated values, how to repeat them, and separate guidance for size and processor time. Replace the square-of-length warning only where results justify it. The operator repeats the measurement on the host before the trial reimport.
 
 ## Task list
 
@@ -163,13 +164,13 @@ The bounded path replaces whole-cohort structural work with indexed lookups and 
       - [ ] Resumed and uninterrupted partitions match pinned main; failed intake and redelivery leave no duplicate placement or lost obligation.
     - **Dependencies**: Retain unit identity on simple extensions.
 
-- [ ] **Story: Make end-extension processor time proportional — Part B, only with explicit approval including its migration**
+- [ ] **Story: Make end-extension processor time proportional — Part B**
   - [ ] **Task: Add the extension proof indexes**
     - **Description**: Add the two specified composite indexes in the `conversation_membership_extension_indexes` migration and Drizzle schema.
     - **Acceptance criteria**:
       - [ ] Fresh and upgraded databases have both indexes; the migration preserves existing rows and reader results on a populated old-format fixture.
       - [ ] Index creation is the only data-store change; no repair or history rewrite runs.
-    - **Dependencies**: Explicit Part B approval including its migration at spec review.
+    - **Dependencies**: Retain unit identity on simple extensions.
   - [ ] **Task: Prove eligibility with indexed lookups**
     - **Description**: Add the exact-end, single-unit and single-conversation preflight before full placement reads.
     - **Acceptance criteria**:
@@ -185,11 +186,11 @@ The bounded path replaces whole-cohort structural work with indexed lookups and 
 
 - [ ] **Story: Verify the approved scope before trial reimport**
   - [ ] **Task: Measure both delivery orders on the host**
-    - **Description**: Execute the synthetic measurement matrix for the approved candidate, profile normal service work separately, and clean up rehearsal folders. Run this task whether or not Part B is approved.
+    - **Description**: Execute the synthetic measurement matrix for the approved candidate, profile normal service work separately, and clean up rehearsal folders.
     - **Acceptance criteria**:
       - [ ] The 1,500 baseline and both candidate sizes have row, file-size and CPU measurements per order. The 6,000 baseline is extrapolated only and labeled with its method.
       - [ ] The report compares growth with 4× input and distinguishes import, live and controlled results. A Part A-only result is reported as a storage improvement with #204 still open. A Parts A+B result does not close #204 if either storage or CPU misses the criterion.
-    - **Dependencies**: Verify storage growth and restart parity. If Part B is approved, also Commit the bounded placement and preserve wakes; otherwise proceed on Part A alone.
+    - **Dependencies**: Verify storage growth and restart parity; Commit the bounded placement and preserve wakes.
   - [ ] **Task: Record the decision and verify the change**
     - **Description**: Record why replay no longer needs unchanged member rows, update the three agent wiki pages for the approved scope, and run repository verification.
     - **Acceptance criteria**:

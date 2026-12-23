@@ -113,9 +113,12 @@
 
 Migration 0046 keeps old revisions as history, advances the selected embedding
 route and builds a new space for `unit:v2` and `topic:v2`. It preserves model,
-dimension and artifact identity. Grouping and topic-row headers retain their prior
-shape with `someone: ` on meaningful lines only. Empty targets settle without a
-model or vector table write. Topic definitions use just their authored text.
+dimension and artifact identity. On fresh databases, the space list still includes
+both discarded seed spaces; the v2 space takes its creation time from its new
+defining revision, not the seed timestamp. Grouping and topic-row headers retain
+their prior shape with `someone: ` on meaningful lines only. Empty targets settle
+without a model or vector table write. Topic definitions use just their authored
+text.
 
 The opt-in Experiment 9 checker and local test reproduce the **archived v1** recipe.
 They do not measure v2 quality. Normal verification does not read the owner's corpus.

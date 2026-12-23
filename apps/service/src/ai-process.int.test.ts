@@ -404,9 +404,8 @@ test('emitted service parks a fixture without an attempt, rotates and resumes, a
     ['pending-download', 'model-file-missing'],
   ]);
   const profiles = (await client.listAiProfiles({})).items;
-  expect(profiles.find((p) => p.id === 'local')?.current).toMatchObject(
-    defaultLocal,
-  );
+  const local = profiles.find((p) => p.id === 'local')!.current;
+  expect(local).toMatchObject(defaultLocal);
   expect(
     profiles.filter((p) => p.kind === 'language').map((p) => p.current.model),
   ).toEqual(pendingModels);
@@ -418,9 +417,15 @@ test('emitted service parks a fixture without an attempt, rotates and resumes, a
       status: 'discarded',
     },
     {
+      id: 'space:default-f16',
+      definingRevisionId: 'local:2',
+      createdAtMs: 0,
+      status: 'discarded',
+    },
+    {
       id: 'space:normalized-v2:local',
       definingRevisionId: 'local:normalized-v2:local:2',
-      createdAtMs: 0,
+      createdAtMs: local.createdAtMs,
       status: 'building',
     },
   ]);

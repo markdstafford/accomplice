@@ -153,17 +153,7 @@ export function participantHandlers(
             search: query.search,
           },
           reply,
-          (body) => {
-            const page = body as {
-              participants: unknown[];
-              nextCursor: string | null;
-            };
-            return {
-              ...page,
-              nextCursor:
-                page.nextCursor === null ? null : token(page.nextCursor),
-            };
-          },
+          (body) => ({ ...body, nextCursor: token(body.nextCursor) }),
         );
         return reply.sent ? undefined : result;
       }

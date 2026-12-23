@@ -1,3 +1,4 @@
+import { sourceMaterialPermissions } from '@accomplice/sources';
 import type { ItemSignals } from './signals/types.js';
 import { modelBodiesCurrent } from './asks/inputs.js';
 import { materialSnapshotAccessible } from '@accomplice/properties';
@@ -58,6 +59,7 @@ import { AttentionActions } from './actions/commands.js';
 import { lastOpenedAt } from './actions/last-opened.js';
 import {
   captureScope,
+  readScope,
   rowKey,
   rowScope,
   scopeVersion,
@@ -66,6 +68,7 @@ import {
 } from './actions/scopes.js';
 import {
   attentionEffective as projections,
+  attentionScopeState,
   attentionEffectiveSupport as effectiveSupport,
   type Snapshot,
 } from './actions/schema.js';
@@ -1182,13 +1185,19 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     return { itemId, members: ids, detail, support: proof };
   }
 
-  #read(tx: DatabaseTransaction, binding: ConversationBinding, itemId: string) {
+  #read(
+    tx: DatabaseTransaction,
+    binding: ConversationBinding,
+    itemId: string,
+    seal = false,
+  ) {
     const scope = captureScope(tx, this.properties, binding, itemId);
     if (!scope) return;
     const prior = this.#effectiveStored(tx.db, binding, itemId);
     if (
       prior &&
-      prior.detail.scopeVersion === scopeVersion(tx.db, binding, scope)
+      prior.detail.scopeVersion === scopeVersion(tx.db, binding, scope) &&
+      (!seal || this.#sameScope(tx.db, binding, scope))
     )
       return prior;
     updateScope(tx, binding, itemId, scope.ids, new Set());
@@ -1202,10 +1211,47 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     return detail && (extended ? detail : legacyAttention(detail));
   }
 
-  todo(tx: DatabaseTransaction): AttentionTodo {
+  prepareRead(tx: DatabaseTransaction, itemId: string) {
     const binding = currentConversationBinding(tx.db);
-    if (!binding) return { items: [] };
-    const projected = tx.db
+    if (binding) this.#read(tx, binding, itemId, true);
+  }
+
+  sealRead(db: ReadDatabase, itemId: string, extended = false) {
+    const binding = currentConversationBinding(db);
+    if (!binding) return;
+    const row = this.#seal(db, binding, itemId);
+    if (!row) return;
+    const mayRead = sourceMaterialPermissions(
+      db,
+      binding,
+      row.support.map(({ materialRef }) => materialRef),
+    );
+    if (row.support.every(({ materialRef }) => mayRead(materialRef)))
+      return extended ? row.detail : legacyAttention(row.detail);
+  }
+
+  #seal(db: ReadDatabase, binding: ConversationBinding, itemId: string) {
+    const scope = readScope(db, this.properties, binding, itemId);
+    if (!scope) return;
+    const row = this.#effectiveStored(db, binding, itemId);
+    if (!row || row.detail.scopeVersion !== scopeVersion(db, binding, scope))
+      return;
+    if (this.#sameScope(db, binding, scope)) return row;
+  }
+
+  #sameScope(db: ReadDatabase, binding: ConversationBinding, scope: Scope) {
+    const saved = db
+      .select({ members: attentionScopeState.members })
+      .from(attentionScopeState)
+      .where(rowScope(attentionScopeState, binding, scope.itemId))
+      .get();
+    return (
+      !!saved && JSON.stringify(saved.members) === JSON.stringify(scope.ids)
+    );
+  }
+
+  #todoCandidates(db: ReadDatabase, binding: ConversationBinding) {
+    const projected = db
       .select({ itemId: projections.itemId })
       .from(projections)
       .where(
@@ -1219,7 +1265,7 @@ export class AttentionJudgments implements ConversationProjectionObserver {
     // Upgrade: computed rows predating the effective projection are still
     // candidates until they are first projected. A projected row never
     // competes with its raw input rating.
-    const legacy = tx.db
+    const legacy = db
       .select({ itemId: judgments.itemId })
       .from(judgments)
       .leftJoin(
@@ -1238,18 +1284,62 @@ export class AttentionJudgments implements ConversationProjectionObserver {
         ),
       )
       .all();
-    const items = [...projected, ...legacy]
-      .sort((a, b) =>
-        a.itemId === b.itemId ? 0 : a.itemId < b.itemId ? -1 : 1,
-      )
-      .flatMap(({ itemId }) => {
-        const current = this.#read(tx, binding, itemId);
+    return [...projected, ...legacy].sort((a, b) =>
+      a.itemId === b.itemId ? 0 : a.itemId < b.itemId ? -1 : 1,
+    );
+  }
+
+  prepareTodo(tx: DatabaseTransaction) {
+    const binding = currentConversationBinding(tx.db);
+    if (binding)
+      for (const { itemId } of this.#todoCandidates(tx.db, binding))
+        this.#read(tx, binding, itemId, true);
+  }
+
+  sealTodo(db: ReadDatabase): AttentionTodo {
+    const binding = currentConversationBinding(db);
+    if (!binding) return { items: [] };
+    const candidates = this.#todoCandidates(db, binding).flatMap(
+      ({ itemId }) => this.#seal(db, binding, itemId) ?? [],
+    );
+    const mayRead = sourceMaterialPermissions(
+      db,
+      binding,
+      candidates.flatMap(({ support }) =>
+        support.map(({ materialRef }) => materialRef),
+      ),
+    );
+    return {
+      items: candidates.flatMap((row) => {
+        if (!row.support.every(({ materialRef }) => mayRead(materialRef)))
+          return [];
+        return (
+          todoMember(legacyAttention(row.detail), row.oldestAskSince) ?? []
+        );
+      }),
+    };
+  }
+
+  todo(tx: DatabaseTransaction): AttentionTodo {
+    const binding = currentConversationBinding(tx.db);
+    if (!binding) return { items: [] };
+    return this.#todo(tx.db, binding, (id) => this.#read(tx, binding, id));
+  }
+
+  #todo(
+    db: ReadDatabase,
+    binding: ConversationBinding,
+    read: (id: string) => typeof projections.$inferSelect | undefined,
+  ): AttentionTodo {
+    return {
+      items: this.#todoCandidates(db, binding).flatMap(({ itemId }) => {
+        const current = read(itemId);
         const item =
           current &&
           todoMember(legacyAttention(current.detail), current.oldestAskSince);
         return item ? [item] : [];
-      });
-    return { items };
+      }),
+    };
   }
 
   routeChanged(tx: DatabaseTransaction) {

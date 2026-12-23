@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { and, eq, type Column } from 'drizzle-orm';
 import {
-  captureConversationPermission,
+  readConversationPermission,
   currentConversationBinding,
   currentConversationScopeMessages,
   currentConversationRow,
@@ -37,16 +37,25 @@ export function captureScope(
   binding: ConversationBinding,
   itemId: string,
 ) {
+  return readScope(tx.db, properties, binding, itemId);
+}
+
+export function readScope(
+  db: ReadDatabase,
+  properties: Properties,
+  binding: ConversationBinding,
+  itemId: string,
+) {
   const address = itemId.slice(2);
-  const row = currentConversationRow(tx.db, binding, address);
+  const row = currentConversationRow(db, binding, address);
   if (!row) return;
-  const readable = currentConversationScopeMessages(tx.db, binding, address);
+  const readable = currentConversationScopeMessages(db, binding, address);
   if (!readable.length) return;
   try {
     const refs = new Set(readable.flatMap(({ support }) => support));
     const support = [
-      ...captureConversationPermission(tx, properties, binding, row),
-      ...[...refs].map((ref) => properties.captureLastKnownMaterial(tx, ref)),
+      ...readConversationPermission(db, properties, binding, row),
+      ...[...refs].map((ref) => properties.captureLastKnownEvidence(db, ref)),
     ];
     return {
       itemId,

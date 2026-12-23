@@ -384,3 +384,95 @@ test('a reference-only place is not a channel option or mapping target even with
     f.db.close();
   }
 });
+
+test('sparse topic paging matches single-row decisions and skips an inaccessible lookahead', () => {
+  const f = fixture();
+  try {
+    const reasons = post(f, 'CPROOF', 'off-row proof');
+    const matching = post(f, 'CMAPPED', 'mapped content');
+    const other = post(f, 'COTHER', 'not mapped');
+    const ids = Array.from({ length: 130 }, (_, i) =>
+      String(i).padStart(3, '0'),
+    );
+    const messages = ids.map((_address, i) =>
+      i === 14
+        ? matching.message
+        : i === 0
+          ? other.message
+          : post(
+              f,
+              i === 67 || i === 126 ? 'CMAPPED' : 'COTHER',
+              'candidate ' + i,
+            ).message,
+    );
+    const topic = f.db.transaction((tx) => {
+      const topic = f.topics.create(tx, { name: 'Sparse' }, edit(100));
+      putMapping(tx, topic, matching.target);
+      const proof = f.p.captureLastKnownMaterial(
+        tx,
+        'source-message:' + reasons.message.id,
+      );
+      // Different visible rows need independent member messages.
+      for (const [i, address] of ids.entries()) {
+        tx.db
+          .insert(conversationProjectedRows)
+          .values({
+            address,
+            viewer,
+            born: 1,
+            explanations: i === 67 ? [[proof]] : [],
+          })
+          .run();
+        tx.db
+          .insert(conversationProjectedMembers)
+          .values({
+            address,
+            viewer,
+            messageId: messages[i]!.id,
+            ordinal: 0,
+          })
+          .run();
+      }
+      return topic;
+    });
+    const compare = (after: string) =>
+      f.db.readCommitted((db) => {
+        const live = binding(db)!;
+        const expected = ids
+          .filter((address) => address > after)
+          .flatMap((address) =>
+            f.topics.membership
+              .decisions(db, 'local', address, live)
+              .filter(
+                ({ topicId, belongs }) => topicId === topic.topicId && belongs,
+              )
+              .map((decision) => ({ address, decision })),
+          );
+        const actual = f.topics.membership.assigned(
+          db,
+          'local',
+          topic,
+          live,
+          after,
+          2,
+        );
+        expect(
+          actual.map(({ address, decision }) => ({ address, decision })),
+        ).toEqual(expected.slice(0, 2));
+        return actual.map(({ address, label }) => [address, label]);
+      });
+    expect(compare('')).toEqual([
+      ['014', 'mapped content'],
+      ['067', 'candidate 67'],
+    ]);
+    f.db.transaction(({ db }) =>
+      db.run(
+        sql`UPDATE source_place_access SET visible=0 WHERE place='CPROOF'`,
+      ),
+    );
+    expect(compare('014')).toEqual([['126', 'candidate 126']]);
+    expect(compare('126')).toEqual([]);
+  } finally {
+    f.db.close();
+  }
+});

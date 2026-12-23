@@ -72,6 +72,7 @@ export class ApplicationDatabase {
     private readonly now: () => number = Date.now,
     private readonly options: {
       beforeWrite?: () => () => void;
+      fixtureRawWrite?: true;
       readonly?: boolean;
       fileMustExist?: boolean;
     } = {},
@@ -140,6 +141,36 @@ export class ApplicationDatabase {
   markRollbackOnly(tx: DatabaseTransaction): void {
     this.requireTransaction(tx);
     this.#scope!.rollbackOnly = true;
+  }
+
+  /** Only synthetic writer fixtures may simulate a commit without app hooks. */
+  fixtureWrite<T>(fn: (db: WriteDatabase) => Synchronous<T>): T {
+    if (
+      !this.options.fixtureRawWrite ||
+      this.options.readonly ||
+      this.#closed ||
+      this.#scope ||
+      this.#reading
+    )
+      throw new Error('Raw fixture write unavailable');
+    assertSynchronousCallback(fn);
+    const release = this.options.beforeWrite?.();
+    let live = true;
+    try {
+      const db = this.#scopedDatabase(() => {
+        if (!live) throw new Error('Expected a live fixture scope');
+      });
+      return this.#sqlite
+        .transaction(() => {
+          const result = fn(db);
+          assertSynchronousResult(result);
+          return result;
+        })
+        .immediate();
+    } finally {
+      live = false;
+      release?.();
+    }
   }
 
   transaction<T>(fn: (tx: DatabaseTransaction) => Synchronous<T>): T {

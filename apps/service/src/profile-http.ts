@@ -1,104 +1,23 @@
-import {
-  routes,
-  validateReply,
-  type ContractReply,
-  type ErrorCode,
-} from '@accomplice/contract';
-import {
-  readLogHead,
-  readViewReadFence,
-  type CommittedReader,
-} from '@accomplice/store';
-import { currentConversationBinding } from '@accomplice/conversations';
-import { participantAccountAllowed } from '@accomplice/participants';
-import { slackAccessOpen } from '@accomplice/sources';
+import type { ContractReply, ErrorCode } from '@accomplice/contract';
 import type { FastifyReply } from 'fastify';
 import { actionIdentity, type InFlightActions } from './actions.js';
-import { StorageUnavailable } from './database-client.js';
+import type { CoveredHttp } from './covered-http.js';
 import type { Input } from './http-contract.js';
-import type { PublicationPermit } from './live/permit.js';
-import type { ProfileRequest, ProfileResponse } from './profile-writer.js';
+import type { ProfileRequest } from './profile-writer.js';
 
 type Route = Exclude<
   ProfileRequest['route'],
   'listParticipants' | 'getAccountParticipant'
 >;
 export class ProfileHttp {
-  constructor(
-    private readonly reader: Pick<CommittedReader, 'readCommitted'>,
-    private readonly permit: PublicationPermit,
-    private readonly worker: {
-      profileRequest(input: ProfileRequest): Promise<ProfileResponse>;
-    },
-  ) {}
+  constructor(private readonly covered: CoveredHttp) {}
 
-  async publish(
-    input: ProfileRequest,
+  publish(
+    request: ProfileRequest,
     reply: FastifyReply,
-    map?: (body: unknown) => unknown,
+    map?: (body: Record<string, unknown> & { nextCursor: string }) => unknown,
   ): Promise<ContractReply> {
-    for (let i = 0; i < 3; i++) {
-      if (
-        input.route === 'getAccountParticipant' &&
-        (reply.raw.destroyed || reply.raw.writableEnded)
-      )
-        return { status: 204 };
-      const result = await this.worker.profileRequest(input);
-      if (
-        input.route === 'getAccountParticipant' &&
-        (reply.raw.destroyed || reply.raw.writableEnded)
-      )
-        return { status: 204 };
-      const body = validateReply(routes[input.route], {
-        ...result.reply,
-        body:
-          map && result.reply.status === 200
-            ? map(result.reply.body)
-            : result.reply.body,
-      });
-      if (result.reply.status >= 400) return result.reply;
-      const rendered = JSON.stringify(body);
-      const admitted = await this.permit.run(() => {
-        if (reply.raw.destroyed || reply.raw.writableEnded) return true;
-        const current = this.reader.readCommitted((db) => {
-          if (input.route !== 'getAccountParticipant')
-            return readLogHead(db).head === result.head;
-          const stamp = result.identityFence;
-          if (!stamp) return false;
-          const { databaseId, head, revision } = readViewReadFence(db);
-          if (
-            stamp.databaseId !== databaseId ||
-            stamp.head !== head ||
-            stamp.revision !== revision
-          )
-            return false;
-          const binding = currentConversationBinding(db);
-          return (
-            binding?.sourceId === stamp.sourceId &&
-            binding.viewer === stamp.viewer &&
-            slackAccessOpen(db, stamp.sourceId) &&
-            participantAccountAllowed(
-              db,
-              stamp.sourceId,
-              stamp.viewer,
-              input.accountId,
-            )
-          );
-        });
-        if (!current) return false;
-        reply.hijack();
-        reply.raw.writeHead(result.reply.status, {
-          'Cache-Control': 'no-store',
-          ...(rendered === undefined
-            ? {}
-            : { 'Content-Type': 'application/json; charset=utf-8' }),
-        });
-        reply.raw.end(rendered);
-        return true;
-      });
-      if (admitted) return result.reply;
-    }
-    throw new StorageUnavailable();
+    return this.covered.publish({ family: 'profile', request }, reply, map);
   }
 }
 

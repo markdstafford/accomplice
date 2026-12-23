@@ -7,18 +7,17 @@ import {
 import {
   currentConversationBinding,
   currentConversationPlace,
+  currentConversationPlaces,
 } from '@accomplice/conversations';
 import {
   listImportantPlaceIds,
   type AttentionJudgments,
 } from '@accomplice/attention';
 import type { Participants } from '@accomplice/participants';
-import { slackAccessOpen } from '@accomplice/sources';
+import { slackAccessAt, slackLiveState } from '@accomplice/sources';
 import type { Topics } from '@accomplice/topics';
 import {
   executeAction,
-  readLogHead,
-  readViewReadFence,
   type ActionIdentity,
   type ApplicationDatabase,
   type DatabaseTransaction,
@@ -26,6 +25,8 @@ import {
   type ReceiptScopes,
 } from '@accomplice/store';
 import { errorReply } from './actions.js';
+import { eq } from 'drizzle-orm';
+import type { CoveredOffer } from './database-protocol.js';
 import { suggestProfile } from './profile-suggestions.js';
 
 type PersonEdit = 'putProfileManager' | 'addProfileVip' | 'removeProfileVip';
@@ -46,14 +47,7 @@ export type ProfileRequest =
       at: number;
     }
   | { route: PlaceEdit; placeId: string; action: ActionIdentity; at: number };
-export type ProfileResponse = {
-  reply: ContractReply;
-  head: number;
-  identityFence?: ReturnType<typeof readViewReadFence> & {
-    sourceId: string;
-    viewer: string;
-  };
-};
+type ProfileAction = Extract<ProfileRequest, { action: ActionIdentity }>;
 
 export class ProfileWriter {
   constructor(
@@ -78,60 +72,87 @@ export class ProfileWriter {
     ) => void,
   ) {}
 
-  handle(request: ProfileRequest): ProfileResponse {
-    if (request.route === 'getAccountParticipant')
-      return this.db.readCommitted((db) => {
-        const stamp = readViewReadFence(db);
+  seal(
+    db: ReadDatabase,
+    request: ProfileRequest,
+    outcome?: ContractReply,
+  ): {
+    reply: ContractReply;
+    gate?: CoveredOffer['gate'];
+  } {
+    switch (request.route) {
+      case 'getAccountParticipant': {
         const binding = currentConversationBinding(db);
-        if (binding && slackAccessOpen(db, binding.sourceId)) {
+        if (binding) {
           const { sourceId, viewer } = binding;
-          const body = this.people.identityForAccount(
-            db,
-            sourceId,
-            viewer,
-            request.accountId,
-          );
-          if (body)
-            return {
-              reply: { status: 200, body },
-              head: stamp.head,
-              identityFence: { ...stamp, sourceId, viewer },
-            };
-        }
-        return { reply: errorReply('not_found'), head: stamp.head };
-      });
-    if (request.route === 'listParticipants')
-      return this.db.readCommitted((db) => {
-        const { participants, next } = currentConversationBinding(db)
-          ? this.people.listVisible(db, request.after, request.limit, {
-              search: request.search,
+          const gate = db
+            .select({
+              held: slackLiveState.held,
+              opening: slackLiveState.opening,
+              confirmed: slackLiveState.confirmed,
+              confirmedMono: slackLiveState.confirmedMono,
             })
+            .from(slackLiveState)
+            .where(eq(slackLiveState.sourceId, sourceId))
+            .get();
+          if (
+            slackAccessAt(
+              gate,
+              Date.now(),
+              Number(process.hrtime.bigint() / 1_000_000n),
+            )
+          ) {
+            const body = this.people.identityForAccount(
+              db,
+              sourceId,
+              viewer,
+              request.accountId,
+            );
+            if (body)
+              return { reply: { status: 200, body }, ...(gate && { gate }) };
+          }
+        }
+        return { reply: errorReply('not_found') };
+      }
+      case 'listParticipants': {
+        const { participants, next } = currentConversationBinding(db)
+          ? this.people.listProfilePeople(
+              db,
+              request.after,
+              request.limit,
+              request.search,
+            )
           : { participants: [], next: null };
         return {
           reply: { status: 200, body: { participants, nextCursor: next } },
-          head: readLogHead(db).head,
         };
-      });
-    if (!('action' in request)) {
-      if (request.route === 'getProfile')
-        return this.db.readCommitted((db) => ({
-          reply: { status: 200, body: this.#read(db) },
-          head: readLogHead(db).head,
-        }));
-      const started = performance.now();
-      try {
-        const result = this.db.readCommitted((db) => ({
-          reply: { status: 200, body: suggestProfile(db, this.people) },
-          head: readLogHead(db).head,
-        }));
-        this.observeSuggestions('read', performance.now() - started);
-        return result;
-      } catch (error) {
-        this.observeSuggestions('failed', performance.now() - started);
-        throw error;
       }
+      case 'getProfile':
+        return { reply: { status: 200, body: this.#read(db) } };
+      case 'getProfileSuggestions': {
+        const started = performance.now();
+        try {
+          const body = suggestProfile(db, this.people);
+          this.observeSuggestions('read', performance.now() - started);
+          return { reply: { status: 200, body } };
+        } catch (error) {
+          this.observeSuggestions('failed', performance.now() - started);
+          throw error;
+        }
+      }
+      default:
+        if (!outcome) throw new Error('Missing profile action outcome');
+        return {
+          reply:
+            outcome.status === 204
+              ? (this.#authorize(db, request) ?? outcome)
+              : outcome,
+        };
     }
-    const reply =
+  }
+
+  perform(request: ProfileAction): ContractReply {
+    return (
       executeAction(
         this.db,
         request.action,
@@ -174,30 +195,29 @@ export class ProfileWriter {
         (reply) => validateReply(routes[request.route], reply),
         this.receipts,
         true,
-        ({ db }) => {
-          const binding = currentConversationBinding(db);
-          if (!binding) return errorReply('not_found');
-          if ('placeId' in request) {
-            const place = currentConversationPlace(
-              db,
-              binding,
-              request.placeId,
-              'opaque',
-            );
-            if (!place) return errorReply('not_found');
-            if (place.kind !== 'channel' && place.kind !== 'private-channel')
-              return errorReply('invalid_request');
-          } else {
-            const problem = this.people.profilePersonError(
-              db,
-              request.participantId,
-            );
-            if (problem) return errorReply(problem);
-          }
-          return undefined;
-        },
-      ) ?? errorReply('idempotency_key_reused');
-    return { reply, head: this.db.readCommitted((db) => readLogHead(db).head) };
+        ({ db }) => this.#authorize(db, request),
+      ) ?? errorReply('idempotency_key_reused')
+    );
+  }
+
+  #authorize(db: ReadDatabase, request: ProfileAction) {
+    const binding = currentConversationBinding(db);
+    if (!binding) return errorReply('not_found');
+    if ('placeId' in request) {
+      const place = currentConversationPlace(
+        db,
+        binding,
+        request.placeId,
+        'opaque',
+      );
+      if (!place) return errorReply('not_found');
+      if (place.kind !== 'channel' && place.kind !== 'private-channel')
+        return errorReply('invalid_request');
+    } else {
+      const problem = this.people.profilePersonError(db, request.participantId);
+      if (problem) return errorReply(problem);
+    }
+    return undefined;
   }
 
   #read(db: ReadDatabase): Profile {
@@ -238,8 +258,20 @@ export class ProfileWriter {
             : (managerLabel?.origin ?? 'source'),
         };
     }
-    for (const placeId of listImportantPlaceIds(db, binding.viewer)) {
-      const place = currentConversationPlace(db, binding, placeId, 'opaque');
+    const ids = listImportantPlaceIds(db, binding.viewer);
+    const places = new Map<
+      string,
+      ReturnType<typeof currentConversationPlaces>[number]
+    >();
+    for (let i = 0; i < ids.length; i += 512)
+      for (const place of currentConversationPlaces(
+        db,
+        binding,
+        ids.slice(i, i + 512),
+      ))
+        places.set(place.id, place);
+    for (const placeId of ids) {
+      const place = places.get(placeId);
       if (
         place &&
         (place.kind === 'channel' || place.kind === 'private-channel')

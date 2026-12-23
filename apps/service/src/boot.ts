@@ -1,3 +1,4 @@
+import { CoveredHttp } from './covered-http.js';
 import {
   installedBrowseAllowed,
   persistPreparationBlocker,
@@ -107,6 +108,7 @@ export async function boot(
   let reader: CommittedReader | undefined;
   let live: LiveTransport | undefined;
   let worker: DatabaseWorker | undefined;
+  let covered: CoveredHttp | undefined;
   let conversations: ConversationHttp | undefined;
   let sources: SourceCoordinator | undefined;
   let slackLive: SlackLiveCoordinator | undefined;
@@ -155,6 +157,7 @@ export async function boot(
   function stop(): void {
     stopping = true;
     conversations?.beginDrain();
+    covered?.beginDrain();
     sources?.beginDrain();
     void slackLive?.close();
     managedSecrets?.beginDrain();
@@ -358,9 +361,10 @@ export async function boot(
             app.log,
           );
           deps.views = new ViewsHttp(worker);
-          deps.attention = new AttentionHttp(reader, permit, worker);
-          deps.profile = new ProfileHttp(reader, permit, worker);
-          deps.topics = new TopicsHttp(reader, permit, worker, accessSecret);
+          covered = new CoveredHttp(permit, worker, app.log);
+          deps.attention = new AttentionHttp(covered);
+          deps.profile = new ProfileHttp(covered);
+          deps.topics = new TopicsHttp(covered, accessSecret);
           deps.live = live = new LiveTransport(
             reader,
             permit,
@@ -469,6 +473,7 @@ export async function boot(
   } finally {
     // Order is intentional: cancel protected reads, drain HTTP, then close the writer.
     conversations?.beginDrain();
+    covered?.beginDrain();
     sources?.beginDrain();
     ai?.close();
     managedSecrets?.beginDrain();

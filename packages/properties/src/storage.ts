@@ -9,6 +9,7 @@ import {
   eq,
   exists,
   getTableColumns,
+  inArray,
   ne,
   or,
   placeholder,
@@ -251,6 +252,13 @@ function slotData(
       ),
     )
     .all();
+  return dataFromRows(row, support);
+}
+
+function dataFromRows(
+  row: typeof provenanceRows.$inferSelect,
+  support: Support[],
+) {
   return {
     ...(row.details !== null && support.length === row.supportCount
       ? { details: row.details as OriginDetails }
@@ -379,6 +387,24 @@ export function load(
       ),
     )
     .get();
+  return snapshot(
+    addr,
+    row,
+    (slot) => slotData(db, addr, row!.valueVersion, slot),
+    only,
+  );
+}
+
+function snapshot(
+  addr: Address,
+  row:
+    | typeof sharedValues.$inferSelect
+    | typeof personalValues.$inferSelect
+    | undefined,
+  data: (slot: SlotName) => Pick<Slot, 'details' | 'support'>,
+  only?: SlotName,
+): Snapshot {
+  const { def } = addr;
   if (!row)
     return { version: 0, sequence: null, base: pending('never-computed') };
   const base: Slot =
@@ -394,7 +420,7 @@ export function load(
           stale: row.stale,
           suppressed: row.baseSuppressed,
           computedAt: row.computedAt,
-          ...slotData(db, addr, row.valueVersion, 'base'),
+          ...data('base'),
         };
   return {
     version: row.valueVersion,
@@ -418,11 +444,116 @@ export function load(
                 ? { note: row.userNote }
                 : {}),
             },
-            ...slotData(db, addr, row.valueVersion, 'correction'),
+            ...data('correction'),
           },
         }
       : {}),
   };
+}
+
+/** Read one property's slots for a set of items. Join support and provenance only at
+ * the current slot version, retaining the single-slot primary-key support order. */
+export function loadMany(db: ReadDatabase, addresses: readonly Address[]) {
+  const result = new Map<string, Snapshot>();
+  const edges = new Map<string, { base: Support[]; correction: Support[] }>();
+  for (let i = 0; i < addresses.length; i += 512) {
+    const chunk = addresses.slice(i, i + 512);
+    const { def } = chunk[0]!;
+    const table = def.scope === 'shared' ? sharedValues : personalValues;
+    const rows = db
+      .select()
+      .from(table)
+      .where(
+        and(
+          eq(table.itemKind, def.itemKind),
+          eq(table.name, def.name),
+          inArray(
+            table.itemId,
+            chunk.map(({ item }) => item.itemId),
+          ),
+        ),
+      )
+      .all();
+    const byId = new Map(rows.map((row) => [row.itemId, row]));
+    const byRef = new Map(
+      chunk.map((addr) => [addr.key, byId.get(addr.item.itemId)]),
+    );
+    const provenance = new Map<string, typeof provenanceRows.$inferSelect>();
+    const support = new Map<string, Support[]>();
+    const slotKey = (ref: string, slot: SlotName) => ref + '/' + slot;
+    const keys = [...byRef.keys()];
+    for (const row of db
+      .select()
+      .from(provenanceRows)
+      .where(
+        and(
+          eq(provenanceRows.scope, def.scope),
+          inArray(provenanceRows.propertyRef, keys),
+        ),
+      )
+      .all()) {
+      if (row.valueVersion === byRef.get(row.propertyRef)?.valueVersion)
+        provenance.set(slotKey(row.propertyRef, row.slot), row);
+    }
+    for (const row of db
+      .select()
+      .from(supportRows)
+      .where(
+        and(
+          eq(supportRows.scope, def.scope),
+          inArray(supportRows.propertyRef, keys),
+        ),
+      )
+      .orderBy(
+        supportRows.materialRef,
+        supportRows.role,
+        supportRows.observedVersion,
+        supportRows.accessEpoch,
+      )
+      .all()) {
+      const {
+        propertyRef,
+        slot,
+        valueVersion,
+        materialRef,
+        role,
+        observedVersion,
+        accessEpoch,
+        contentVersion,
+      } = row;
+      if (valueVersion !== byRef.get(propertyRef)?.valueVersion) continue;
+      const key = slotKey(propertyRef, slot);
+      const edges = support.get(key) ?? [];
+      edges.push({
+        materialRef,
+        role,
+        observedVersion,
+        accessEpoch,
+        contentVersion,
+      });
+      support.set(key, edges);
+    }
+    for (const addr of chunk) {
+      const row = byRef.get(addr.key);
+      if (!row) continue;
+      edges.set(addr.key, {
+        base: support.get(slotKey(addr.key, 'base')) ?? [],
+        correction: support.get(slotKey(addr.key, 'correction')) ?? [],
+      });
+      result.set(
+        addr.key,
+        snapshot(addr, row, (slot) => {
+          const key = slotKey(addr.key, slot);
+          const provenanceRow = provenance.get(key);
+          return provenanceRow?.origin ===
+            (slot === 'base' ? def.origin : 'user')
+            ? dataFromRows(provenanceRow, support.get(key) ?? [])
+            : { support: [] };
+        }),
+      );
+    }
+  }
+  return { values: result, edges };
 }
 
 export function* loadViewSlot(

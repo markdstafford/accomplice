@@ -40,7 +40,11 @@ export {
   conversationMembership,
 } from './schema/conversations.js';
 
-export { captureProof, captureLastKnownProof } from './identity/proof.js';
+export {
+  captureProof,
+  captureLastKnownProof,
+  lastKnownProofs,
+} from './identity/proof.js';
 export { componentOf } from './identity/grouping.js';
 
 export {
@@ -63,8 +67,10 @@ export {
   currentConversationPage,
   currentConversationPlace,
   currentConversationPlaces,
+  projectedConversationScope,
   currentConversationHistoryImport,
   captureConversationPermission,
+  readConversationPermission,
   type ConversationBinding,
 } from './visibility/read-port.js';
 // Internal service fixture wiring; not a published service diagnostic.

@@ -11,7 +11,7 @@ import {
 } from '@accomplice/sources';
 import type { ReadDatabase } from '@accomplice/store';
 import { alias } from 'drizzle-orm/sqlite-core';
-import { and, between, eq } from 'drizzle-orm';
+import { and, between, eq, placeholder, sql } from 'drizzle-orm';
 
 const parent = alias(sourceMessages, 'suggestion_parent');
 
@@ -43,7 +43,7 @@ export function suggestProfile(
   if (!run) return result;
 
   const people = participants
-    .profilePeople(db)
+    .profilePeople(db, false)
     .filter((p) => p.kind === 'person' && !p.self);
   const candidate = new Map(
     people.flatMap((p) => p.aliases.map((native) => [native, p] as const)),
@@ -103,71 +103,98 @@ export function suggestProfile(
       and(
         eq(sourceMessages.sourceId, sourceId),
         eq(sourceMessages.deleted, false),
-        between(sourceMessages.sourceTime, run.from, run.to),
+        between(sourceMessages.sourceTime, placeholder('at'), run.to),
+        sql`(${sourceMessages.sourceTime}, ${sourceMessages.id}) >
+          (${placeholder('at')}, ${placeholder('id')})`,
       ),
     )
     .orderBy(sourceMessages.sourceTime, sourceMessages.id)
-    .all()
-    .map(({ type, referenceOnly, ...message }) => ({
-      ...message,
-      kind: knownPlaceType({ type, referenceOnly }),
-    }));
+    .limit(512)
+    .prepare();
 
-  // DM metadata is preferred. Older local records may only have a visible
-  // author's message to identify the peer; don't guess from names or text.
-  const dmPeers = new Map<string, Set<string>>();
-  for (const m of messages) {
-    if (
-      m.kind !== 'dm' ||
-      m.author?.sourceId !== sourceId ||
-      !candidate.has(m.author.identifier)
-    )
-      continue;
-    const peers = dmPeers.get(m.placeId) ?? new Set<string>();
-    peers.add(m.author.identifier);
-    dmPeers.set(m.placeId, peers);
-  }
-
-  for (const message of messages) {
-    const own =
-      message.author?.sourceId === sourceId &&
-      message.author.identifier === viewer;
-    const mentions = message.mentions
-      .filter(({ kind }) => kind === 'user')
-      .map(({ identifier }) => identifier);
-    if (own) {
-      const peopleMentioned = new Set(mentions);
-      if (message.replyTo?.sourceId === sourceId)
-        peopleMentioned.add(message.replyTo.identifier);
-      if (message.kind === 'dm') {
-        const peers = dmPeers.get(message.placeId);
-        const peer =
-          message.dmPeer ??
-          (peers?.size === 1 ? peers.values().next().value : undefined);
-        if (peer) peopleMentioned.add(peer);
+  // A DM without explicit metadata can receive inferred scores only after
+  // the full history window names exactly one visible native peer. Keep counts,
+  // not all the messages that preceded discovery of that peer.
+  const inferred = new Map<
+    string,
+    {
+      peers: Set<string>;
+      own: number;
+      already: Map<string, number>;
+    }
+  >();
+  let anchor = { at: run.from, id: '' };
+  for (;;) {
+    const batch = messages.all(anchor);
+    for (const message of batch) {
+      anchor = { at: message.at, id: message.id };
+      result.history.from ??= message.at;
+      result.history.to = message.at;
+      result.history.messagesConsidered++;
+      const kind = knownPlaceType(message);
+      const own =
+        message.author?.sourceId === sourceId &&
+        message.author.identifier === viewer;
+      const mentions = message.mentions
+        .filter(({ kind }) => kind === 'user')
+        .map(({ identifier }) => identifier);
+      const dm =
+        kind === 'dm' && message.dmPeer === null
+          ? (inferred.get(message.placeId) ?? {
+              peers: new Set<string>(),
+              own: 0,
+              already: new Map<string, number>(),
+            })
+          : undefined;
+      if (dm) {
+        inferred.set(message.placeId, dm);
+        if (
+          message.author?.sourceId === sourceId &&
+          candidate.has(message.author.identifier)
+        )
+          dm.peers.add(message.author.identifier);
       }
-      const ids = new Set(
-        [...peopleMentioned].map((key) => candidate.get(key)?.id),
-      );
-      for (const id of ids)
-        if (id) peopleScores.set(id, (peopleScores.get(id) ?? 0) + 1);
+      if (own) {
+        const peopleMentioned = new Set(mentions);
+        if (message.replyTo?.sourceId === sourceId)
+          peopleMentioned.add(message.replyTo.identifier);
+        if (kind === 'dm' && message.dmPeer)
+          peopleMentioned.add(message.dmPeer);
+        const ids = new Set(
+          [...peopleMentioned].map((key) => candidate.get(key)?.id),
+        );
+        if (dm) dm.own++;
+        for (const id of ids) {
+          if (!id) continue;
+          peopleScores.set(id, (peopleScores.get(id) ?? 0) + 1);
+          if (dm) dm.already.set(id, (dm.already.get(id) ?? 0) + 1);
+        }
+      }
+      if (
+        (own || mentions.includes(viewer)) &&
+        (kind === 'channel' || kind === 'private-channel')
+      ) {
+        const { placeId, name } = message;
+        const row = channels.get(placeId) ?? {
+          placeId,
+          sourceId,
+          name: name ?? 'Slack channel',
+          score: 0,
+          own: 0,
+        };
+        row.score++;
+        if (own) row.own++;
+        channels.set(placeId, row);
+      }
     }
-    if (
-      (own || mentions.includes(viewer)) &&
-      (message.kind === 'channel' || message.kind === 'private-channel')
-    ) {
-      const { placeId, name } = message;
-      const row = channels.get(placeId) ?? {
-        placeId,
-        sourceId,
-        name: name ?? 'Slack channel',
-        score: 0,
-        own: 0,
-      };
-      row.score++;
-      if (own) row.own++;
-      channels.set(placeId, row);
-    }
+    if (batch.length < 512) break;
+  }
+  for (const { peers, own, already } of inferred.values()) {
+    const peer = peers.size === 1 ? peers.values().next().value : undefined;
+    const id = peer && candidate.get(peer)?.id;
+    if (!id) continue;
+    const extra = own - (already.get(id) ?? 0);
+    if (extra) peopleScores.set(id, (peopleScores.get(id) ?? 0) + extra);
   }
   const ascending = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
   result.people = people
@@ -195,8 +222,5 @@ export function suggestProfile(
     .sort((a, b) => b.own - a.own || ascending(a.placeId, b.placeId))
     .slice(0, 5)
     .map(({ placeId, sourceId, name }) => ({ placeId, sourceId, name }));
-  result.history.from = messages[0]?.at ?? null;
-  result.history.to = messages.at(-1)?.at ?? null;
-  result.history.messagesConsidered = messages.length;
   return result;
 }

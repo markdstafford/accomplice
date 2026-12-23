@@ -60,6 +60,12 @@ const { buildApp } = (await import(
 const { DatabaseWorker } = (await import(
   /* @vite-ignore */ dist('database-client.js')
 )) as typeof import('../database-client.js');
+const { CoveredHttp } = (await import(
+  /* @vite-ignore */ dist('covered-http.js')
+)) as typeof import('../covered-http.js');
+const { ProfileHttp } = (await import(
+  /* @vite-ignore */ dist('profile-http.js')
+)) as typeof import('../profile-http.js');
 const { PublicationPermit } = (await import(
   /* @vite-ignore */ dist('live/permit.js')
 )) as typeof import('../live/permit.js');
@@ -227,6 +233,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     pauseConversationSeed = false,
     afterConversationRead,
     afterConversationOffer,
+    afterCoveredOffer,
     groupingFetch,
     generatedProvider,
     teamRuntime,
@@ -246,6 +253,12 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     afterConversationOffer?: (
       reservation: ConversationReservation,
       last: boolean,
+    ) => Promise<void>;
+    afterCoveredOffer?: (
+      input: import('../database-protocol.js').CoveredRequest,
+      reservation: ConversationReservation,
+      last: boolean,
+      offer: import('../database-protocol.js').CoveredOffer,
     ) => Promise<void>;
     groupingFetch?: AiFetch;
     generatedProvider?: typeof fetch;
@@ -370,6 +383,33 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       reader &&
       new AiHttp(database, secrets, reader, generatedProvider, permit, claude);
     if (teamAi) await teamAi.recoverSubscription(bearer);
+    const covered =
+      permit &&
+      new CoveredHttp(
+        permit,
+        {
+          covered(...args) {
+            const result = database.covered(...args);
+            const [input, reservation, last] = args;
+            return {
+              ...result,
+              offer: result.offer.then(async (offer) => {
+                if (offer)
+                  await afterCoveredOffer?.(input, reservation, last, offer);
+                return offer;
+              }),
+            };
+          },
+        },
+        {
+          debug(fields) {
+            if (logLevel === 'debug') logs.push(JSON.stringify(fields));
+          },
+          warn(fields) {
+            logs.push(JSON.stringify(fields));
+          },
+        },
+      );
     const app = buildApp({
       ...(teamAi
         ? { ai: teamAi }
@@ -378,14 +418,9 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
           : {}),
       ...(reader && permit
         ? {
-            topics: new TopicsHttp(reader, permit, database, bearer),
-            attention: new AttentionHttp(reader, permit, {
-              async attention(request) {
-                const result = await database.attention(request);
-                await afterConversationRead?.();
-                return result;
-              },
-            }),
+            topics: new TopicsHttp(covered!, bearer),
+            attention: new AttentionHttp(covered!),
+            profile: new ProfileHttp(covered!),
             conversations: new ConversationHttp(
               permit,
               {
@@ -427,6 +462,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
     const stop = async () => {
       if (closed) return;
       closed = true;
+      covered?.beginDrain();
       sources.beginDrain();
       secrets.beginDrain();
       liveTransport?.closeStreams();
@@ -475,7 +511,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
           },
         })
       : undefined;
-    const request = async (
+    const requestRaw = async (
       url: string,
       method: 'POST' | 'GET' | 'PUT' | 'PATCH' | 'DELETE' = 'GET',
       payload?: object,
@@ -497,6 +533,10 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       });
       checkSafe(response.body);
       expect(response.headers['cache-control']).toBe('no-store');
+      return response;
+    };
+    const request = async (...args: Parameters<typeof requestRaw>) => {
+      const response = await requestRaw(...args);
       return {
         status: response.statusCode,
         body: response.body ? response.json<unknown>() : undefined,
@@ -520,6 +560,7 @@ async function fixture(realtime = false, { unmigrated = false } = {}) {
       bearer: bearer.toString('base64url'),
       stop,
       request,
+      requestRaw,
       list,
     };
   }

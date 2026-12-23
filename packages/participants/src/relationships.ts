@@ -11,6 +11,7 @@ import {
   bindingMaterial,
   bindingAllowed,
   canReadFact,
+  factAccess,
   nativeKey,
   type Account,
   type Binding,
@@ -94,7 +95,7 @@ export function directoryObservations(
     list.push(observation);
     labels.set(id, list);
   };
-  const facts = db
+  const loaded = db
     .select()
     .from(sourceEvidence)
     .where(
@@ -116,13 +117,14 @@ export function directoryObservations(
           : undefined,
       ),
     )
-    .all()
-    .filter(
-      (fact) =>
-        fact.assertion.state === 'asserted' &&
-        fact.visibility.viewer === viewer &&
-        canReadFact(db, fact, binding),
-    );
+    .all();
+  const readable = factAccess(db, binding, loaded);
+  const facts = loaded.filter(
+    (fact) =>
+      fact.assertion.state === 'asserted' &&
+      fact.visibility.viewer === viewer &&
+      readable(fact),
+  );
   const selection = facts.find(
     (fact) =>
       fact.subjectIdentifier === viewer &&

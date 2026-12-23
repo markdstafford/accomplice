@@ -1,19 +1,12 @@
 import type { FastifyReply } from 'fastify';
 import type { ConversationSelector } from '@accomplice/contract';
 import { StorageUnavailable, type DatabaseWorker } from './database-client.js';
-import {
-  PublicationUnavailable,
-  type PublicationPermit,
-} from './live/permit.js';
+import type { PublicationPermit } from './live/permit.js';
+import { socketOpen, submitReservation } from './reserved-publication.js';
 import {
   ConversationReservation,
   conversationNow,
 } from './conversation-reservation.js';
-
-const headers = {
-  'Cache-Control': 'no-store',
-  'Content-Type': 'application/json; charset=utf-8',
-};
 
 export class ConversationHttp {
   readonly #draining = new AbortController();
@@ -43,10 +36,7 @@ export class ConversationHttp {
       this.#draining.signal,
     ]);
     const close = () => disconnected.abort();
-    const open = () =>
-      !reply.raw.destroyed &&
-      !reply.raw.writableEnded &&
-      !reply.raw.socket?.destroyed;
+    const open = () => socketOpen(reply);
     reply.raw.once('close', close);
     let reason = 'projection_unavailable';
     let phases = {};
@@ -76,45 +66,16 @@ export class ConversationHttp {
             checkingStoredAt,
             ...durations
           } = result.timings;
-          let claimedAt: number | undefined;
-          let submittedAt: number | undefined;
-          const expiry = new AbortController();
-          const timer = setTimeout(
-            () => expiry.abort(),
-            Math.ceil(reservation.remaining()),
+          const { outcome, claimedAt, submittedAt } = await submitReservation(
+            this.permit,
+            reservation,
+            reply,
+            result.status,
+            result.body,
+            signal,
           );
-          let outcome: 'submitted' | 'lost' | 'closed';
-          try {
-            outcome = await this.permit.run(
-              () => {
-                if (!open() || signal.aborted) return 'closed' as const;
-                if (!reservation.claim()) return 'lost' as const;
-                claimedAt = conversationNow();
-                try {
-                  reply.hijack();
-                  reply.raw.writeHead(result.status, headers);
-                  reply.raw.end(result.body);
-                  submittedAt = conversationNow();
-                } catch {
-                  // Never append an error or repeat bytes once submission starts.
-                  reply.raw.destroy();
-                  return 'closed' as const;
-                }
-                return 'submitted' as const;
-              },
-              AbortSignal.any([signal, expiry.signal]),
-            );
-            reason = 'handoff_expired';
-          } catch (error) {
-            if (!(error instanceof PublicationUnavailable)) throw error;
-            reason =
-              reservation.remaining() > 0
-                ? 'permit_unavailable'
-                : 'handoff_expired';
-            outcome = 'lost';
-          } finally {
-            clearTimeout(timer);
-          }
+          reason =
+            outcome === 'permit_unavailable' ? outcome : 'handoff_expired';
           const finished = conversationNow();
           phases = {
             ...durations,

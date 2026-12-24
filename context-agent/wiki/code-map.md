@@ -5,6 +5,10 @@
 
 ## Visual regression checks
 
+- `apps/mac/src/live/scroll-anchor.tsx` captures list occurrence and preview message
+  positions before React changes either pane. Restoration uses only opaque IDs
+  and offsets, not selection or document caches. `mac-shell.tsx` keeps an admitted
+  settings definition through a same-view hold and serializes saves by session and view.
 - `apps/mac/src/settings/browser.int.test.ts` mounts the real App with synthetic transports.
   Check Browse with the active chip, overflow, pane controls, pointer and keyboard selection,
   first-run actions and coverage spacing here. The UI gallery's full-size reference uses a plain title.
@@ -12,6 +16,9 @@
   its accessible name can start with `Unread:` and change after it is opened.
   It centers the option before clicking to establish a nonzero list offset even if the row
   is already fully visible.
+  The Catch up continuity case finds its chip within Conversation views by name prefix
+  because the unread badge contributes to its accessible name. The listbox is named
+  Conversations, not after the active view.
   Browse checks the message clock's `datetime` inside the Messages list, not the timeline's
   civil date. The Appearance sample compares clock geometry in Settings content coordinates:
   Tab can scroll the clock into view without moving it in the layout.
@@ -157,6 +164,12 @@ by private workspace manifests. This is inferred package metadata, not a configu
 
 ## Markdown content contract
 
+- `packages/store/src/preview-content-changes.ts` finalizes scoped hard preview
+  markers only after proving same-commit coverage. `apps/service/src/live/replay.ts`
+  attaches `purge: true` to the already-covered event, or sends the existing early
+  global notice for uncovered inputs. `apps/mac/src/live/{reducer,use-live-view,item-actions}.ts(x)`
+  separates immediately observed purges, committed invalidations and display identity.
+  See [preview freshness and placement order](../decisions/preview-freshness-and-placement-order.md).
 - `apps/mac/src/live/read-only-markdown.tsx` adapts the shared dialect to React:
   exact decoded destinations, safe node projection, document-local boundary and memo.
   Its prose pass recognizes standalone shortcodes without treating times or
@@ -217,7 +230,7 @@ by private workspace manifests. This is inferred package metadata, not a configu
   with a separate main-only capability. No production GitHub opener exists.
 - The UI timeline owns the flat list, civil-day and clock formatting, turn
   boundaries and inline slots. Each list item has a `message-<encoded message id>`
-  anchor for #163; no open-position or scroll restoration behavior is implemented.
+  anchor for same-preview scroll restoration.
   Settings and the design lab reuse the presentation. See
   [timeline verification](preview-reference-verification.md#reading-timeline-issue-160).
 
@@ -704,7 +717,11 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   the resumable prefix phases used only by background refresh. Migration 0033 adds private
   `conversation_replay.work_progress`; `visibility/projection.ts` prepares observer inputs
   and applies changed-only batches at final publication.
-  `visibility/properties.ts` owns the five rule projections and their dependency index.
+  `visibility/properties.ts` owns the five rule projections and diffs their reverse keys.
+  `conversations.ts` publishes those rules from the final, indexed readable cohort before
+  view observers run; the message metadata read in `visibility/read-port.ts` doesn't load
+  bodies. Compact row/collection/place/author/target/witness evidence is backed by exact
+  reverse loss routes. Placement itself does not revoke an entire neighborhood.
   `links/` admits direct citations and maintains proof on source changes. The package's
   `schema/` exports tables to the store migration glob. Migration 0013 adds formation;
   0014 adds the durable replay basis so ordinary catch-up reads only the suffix.
@@ -713,17 +730,25 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `conversation.membership.changed`, `conversation.merged`, `conversation.split`,
   `conversation.link.changed`, and `conversation.visibility.changed`.
   Durable `conversations.reflow` and `conversations.refresh` jobs use identifier-only work.
+  The latter has a separate `:rules` obligation carrying a binding and committed address
+  cursor: at most four placements per turn, normal dirty-ref reconciliation, no shared
+  readiness hold. Legacy slots can remain pending while a grouping is active.
   Slack liveness updates health without writing conversation history. The source issue hook
   in `live/intake.ts` reports real permission loss separately.
   `sources/source-prefix-rebuild.int.test.ts` uses the emitted development worker's
   private permit-hold trace to check each rebuild turn, the separately measured
-  settle commit, and stop/restart. The timed overlap is ungated. On later
+  settle commit, and stop/restart. The witness edit dirties the old merged row
+  before the terminal publication. The ungated overlap samples after that
+  separate reconcile, while the old publication is still current. On later
   samples the snapshot polls first if it has not yet crossed publication.
   A first read at the terminal head can wait for reconciliation and return
-  fresh data but cannot prove a crossing. A separate case parks only
-  `views.reconcile` admission. The shutdown probe
-  takes the canonical Accomplice directory under the fixture account home
-  and the fixture's data directory directly (the `ACCOMPLICE_DATA_DIR` override).
+  fresh data but cannot prove a crossing. The fixture hold parks
+  `views.reconcile` only after a committed pending handoff, not the earlier
+  witness-edit work. The witness's edit timestamp stays below the separate
+  Catch up filter now that the writer publishes Last activity eagerly. The
+  shutdown probe takes the canonical Accomplice directory under the fixture
+  account home and the fixture's data directory directly (the
+  `ACCOMPLICE_DATA_DIR` override).
   See [the #100 proof](live-stream.md#prefix-rebuild-publication-100).
 - `apps/service/src/database-client.ts` queues one detail turn at a time in the
   worker mailbox. `database-worker.ts` runs mutable projection, lets commit hooks
@@ -1031,7 +1056,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `packages/conversations/src/generated/recipe.test.ts` tests wire bounds and
   validation. `conversations.test.ts` covers fake-clock coalescing, staleness, access
   and search. `apps/service/src/sources/source-generated.int.test.ts` checks the emitted
-  Slack-to-broker-to-API path. See the [operating notes](conversations.md#generated-properties).
+  Slack-to-broker-to-API path. Its metadata-only rename checks both guarded
+  generated recipe commits and requires the structural row clock and Lifecycle
+  evidence commit count to stay unchanged.
+  See the [operating notes](conversations.md#generated-properties).
 
 Initial Slack message pages mark their transaction in `CommonRecords`. Placement
 records the marker in its history delta; the debounced `conversations.refresh`
@@ -1241,9 +1269,15 @@ job and foreground replay reconcile generated work from that suffix. The separat
   runs a model or fetches Slack.
 - `packages/views/src/projection.ts` seeds the saved definitions and owns the
   zero-debounce writer job, dirty refs, readiness fence and predecessor edit
-  script. `schema/views.ts` owns distinct membership (migration 0026) and derived
-  group/occurrence placement (0027). The writer commits both placements and identifier-only
-  obligations against current owner inputs, and schedules one keyed calendar boundary for
+  script. Ordinary distinct reconciliation removes all dirty rows and reinserts
+  admitted changes by binary search over committed placements; a denied probe
+  triggers a fenced rebuild. `schema/views.ts` owns distinct membership (migration 0026)
+  and derived group/occurrence placement (0027). The writer commits both placements and
+  identifier-only obligations against current owner inputs. The dirty queue has disjoint keys for item
+  refs, broad group work, and individual heading IDs. Revisions describe unsettled work,
+  not the number of distinct inputs. Same-bucket moves use the distinct script and the
+  Mac reorders admitted group refs at the marker. The writer
+  schedules one keyed calendar boundary for
   date-grouped views. `grouping.test.ts` and `projection.test.ts` exercise grouping,
   decision/arrival reconciliation, and daylight-saving, zone and restart behavior.
   `readViewLag` reports which views are behind and the recent change kinds, for the transport's
@@ -1284,13 +1318,23 @@ job and foreground replay reconcile generated work from that suffix. The separat
   Its emitted-service and writer fixtures in `apps/service/src/sources/` trace
   reader admission and distinguish nonterminal rebuild turns from final publication.
 - `apps/service/src/view-writer.ts` wires transactional ref invalidations and
-  authorized conversation transfers and coalesced reference invalidations.
+  authorized conversation transfers. Sources and Participants expose owner pre-write
+  hooks. The view writer compares the same authorized heading read after derived
+  writes and queues only changed heading IDs. Names stay out of the log. Topic
+  invalidation and actual denial retain their broad proof or fence.
+  Pure place metadata doesn't reflow placement or advance the structural row clock.
+  The Places rule refreshes exact proof without an item display notice when its
+  authorized IDs and access haven't changed.
   `view-reads.ts` proves current group records and reads the saved zone and supported
   Properties, Attention and Lifecycle values and builds viewer-safe rows.
   Its catalog uses shared owner definitions, normalized without starting a
-  Properties writer or any computers. A grouped conversation rule can materialize an unread
-  row's values from keyed current membership via `Conversations.materializeViewRules`;
-  the read-only publication path never computes or writes them.
+  Properties writer or any computers. Group selection never fills rule slots synchronously.
+  `views.groups-changed` carries private affected refs and group IDs, and explicitly
+  marks heading-only replacements. `live/replay.ts` coalesces
+  the range before `attention-live.ts` proves final replacements via `view-reads.ts`.
+  The read-only worker batches affected property slots/support, checks all transmitted refs
+  against current visibility, and re-derives reference headings from authorized witnesses.
+  Broad changes and REST keep their full derivation; a missing private record fails closed.
   `attention-live.ts` is also the built-in view provider; it resolves directory,
   row, group and transition payloads under the existing live permit. `views-http.ts`
   admits the worker's preview only if the read head still matches. The worker
@@ -1308,6 +1352,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   agreement at the marker in the in-memory Query cache. `occurrences.ts` expands grouped
   placements and reconciles selection by occurrence and then distinct item. `scratch-list.tsx`
   controls list selection, Catch up linger and focus, including the hidden list during triage.
+  Through a hold it keeps opaque selection intent, not old rows; `item-actions.tsx` re-admits
+  an off-view preview. Only a previously opened Catch up item can add a local, uncounted
+  occurrence after that authorized read.
   A selection version resets the first visible occurrence on triage exit.
   The toolbar’s More menu hands off to settings after the dropdown releases focus.
   At launch the first populated built-in view takes focus only if the document body still

@@ -68,6 +68,7 @@ type Failure = {
 };
 type PreviewValue = {
   stamp: string;
+  documentStamp: string;
   preview: ItemPreview;
   profileEpoch: number | undefined;
 };
@@ -190,9 +191,12 @@ export function useItemActions({
   visibleSlots,
   interaction,
   selectionRevision,
+  dwellIntent,
+  requireDwellIntent = false,
   previousOrder,
   triage,
   onPreviewFocusFallback,
+  onPreviewUnavailable,
   notice,
 }: {
   live: Live | undefined;
@@ -211,9 +215,12 @@ export function useItemActions({
   onResult: (result: SurfaceResult) => void;
   interaction: { current: number };
   selectionRevision: { current: number };
+  dwellIntent?: number | undefined;
+  requireDwellIntent?: boolean;
   previousOrder: { current: readonly Occurrence[] };
   triage?: { unavailable: (ref: ItemRef) => void };
   onPreviewFocusFallback?: () => void;
+  onPreviewUnavailable?: (ref: ItemRef) => void;
   /** The shell's own notice, stacked with these so neither covers the other. */
   notice?: Notice | undefined;
   visibleSlots: () => readonly Slot[];
@@ -234,6 +241,7 @@ export function useItemActions({
   );
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const opened = useRef<string | undefined>(undefined);
+  const consumedDwell = useRef<number | undefined>(undefined);
   const binding =
     (active || (retainPreview && preview)) &&
     live &&
@@ -255,31 +263,48 @@ export function useItemActions({
   const preset = live?.projection.directory?.views.find(
     (v) => v.definition.id === live.viewId,
   );
-  const stamp =
+  const purgeAt = key ? live?.previewPurges?.get(key) : undefined;
+  const previewHeld =
+    live?.previewHeld ||
+    (purgeAt !== undefined &&
+      purgeAt > (live?.projection.invalidations?.get(key!) ?? -1));
+  const documentStamp =
     selection +
-    ':' +
-    (key ? (live?.projection.invalidations?.get(key) ?? '') : '') +
     ':' +
     (key ? (live?.withdrawnAt.get(key) ?? '') : '') +
     ':' +
     (live?.previewContentAt ?? '') +
     ':' +
+    (purgeAt ?? '');
+  const stamp =
+    documentStamp +
+    ':' +
+    (key ? (live?.projection.invalidations?.get(key) ?? '') : '') +
+    ':' +
     JSON.stringify(preset?.definition.pinnedPreviewProperties) +
     ':' +
     reload;
   const current =
-    preview?.stamp === stamp && selection && shown && live && !live.previewHeld
+    preview?.documentStamp === documentStamp &&
+    selection &&
+    shown &&
+    live &&
+    !previewHeld
       ? preview.preview
       : undefined;
+  // Retaining the document is presentation only, not permission to act.
+  const fresh = preview?.stamp === stamp ? current : undefined;
   const profileEpoch =
     timeline?.profile.held === false ? timeline.profile.epoch : undefined;
   useLayoutEffect(() => {
     setPreview((value) =>
-      value?.stamp === stamp && !live?.previewHeld ? value : undefined,
+      value?.documentStamp === documentStamp && !previewHeld
+        ? value
+        : undefined,
     );
-  }, [stamp, live?.previewHeld]);
+  }, [documentStamp, previewHeld]);
   const documentScope = current
-    ? JSON.stringify([stamp, current.marker])
+    ? JSON.stringify([documentStamp, current.marker])
     : undefined;
   useLayoutEffect(() => setLinkFailure(undefined), [documentScope]);
   const latest = useRef({
@@ -291,6 +316,7 @@ export function useItemActions({
     active,
     current,
     onResult,
+    onPreviewUnavailable,
     readPreviewAccess,
     openMarkdownLink,
   });
@@ -318,6 +344,7 @@ export function useItemActions({
       active,
       current,
       onResult,
+      onPreviewUnavailable,
       readPreviewAccess,
       openMarkdownLink,
     };
@@ -376,7 +403,7 @@ export function useItemActions({
   }, [session, binding]);
 
   useEffect(() => {
-    if (!selection || !live || live.previewHeld || !session || !row || !shown)
+    if (!selection || !live || previewHeld || !session || !row || !shown)
       return;
     const controller = new AbortController();
     const profile = timeline?.profile.read();
@@ -390,8 +417,11 @@ export function useItemActions({
       })
       .then((detail) => {
         const view = latest.current.live;
+        const access = key ? readPreviewAccess?.(key) : undefined;
         const barrier = Math.max(
           view?.previewContentAt ?? -1,
+          access?.invalidatedAt ?? -1,
+          purgeAt ?? -1,
           (key ? view?.projection.invalidations?.get(key) : undefined) ?? -1,
           (key ? view?.withdrawnAt.get(key) : undefined) ?? -1,
         );
@@ -402,22 +432,31 @@ export function useItemActions({
           detail.itemRef.id === id &&
           detail.itemRef.kind === row.itemRef.kind &&
           view?.marker &&
-          !view.previewHeld &&
+          (!readPreviewAccess || !!access) &&
           itemReadIsCurrent(
             detail.marker,
             view.marker,
             barrier < 0 ? undefined : barrier,
           )
         ) {
-          setPreview({ stamp, preview: detail, profileEpoch: admittedEpoch });
+          setPreview({
+            stamp,
+            documentStamp,
+            preview: detail,
+            profileEpoch: admittedEpoch,
+          });
           setPreviewFailed(undefined);
         }
       })
       .catch((error: unknown) => {
         if (!controller.signal.aborted && latest.current.stamp === stamp) {
-          if (error instanceof ApiError && error.code === 'not_found') {
+          if (
+            error instanceof ApiError &&
+            (error.status === 404 || error.status === 403)
+          ) {
             setPreview(undefined);
             triage?.unavailable(row.itemRef);
+            latest.current.onPreviewUnavailable?.(row.itemRef);
           } else setPreviewFailed(stamp);
         }
       });
@@ -428,7 +467,7 @@ export function useItemActions({
     selection,
     shown,
     live?.viewId,
-    live?.previewHeld,
+    previewHeld,
     row?.itemRef.id,
     choiceRead,
     profileEpoch,
@@ -452,6 +491,7 @@ export function useItemActions({
       !session ||
       !live ||
       !controller?.surfaceIsCurrent(live.viewId, live.generation) ||
+      (readPreviewAccess && !readPreviewAccess(k)) ||
       (reason === 'dwell' &&
         (!latest.current.shown || latest.current.stamp !== stamp)) ||
       opened.current === token ||
@@ -459,6 +499,7 @@ export function useItemActions({
     )
       return;
     opened.current = token;
+    consumedDwell.current = dwellIntent;
     void session.client
       .openItem({
         params: { id: target.itemRef.id },
@@ -477,7 +518,7 @@ export function useItemActions({
   }
   function choiceFor(target: ViewRow): Action | undefined {
     const k = itemKey(target.itemRef);
-    const detail = k === key ? current : undefined;
+    const detail = k === key ? fresh : undefined;
     const projected = live?.projection.items.find(
       (r) => itemKey(r.itemRef) === k,
     )?.action;
@@ -510,7 +551,9 @@ export function useItemActions({
       !shown ||
       !isForeground ||
       threshold === undefined ||
-      !current ||
+      !fresh ||
+      (requireDwellIntent &&
+        (dwellIntent === undefined || consumedDwell.current === dwellIntent)) ||
       action?.checking
     )
       return;
@@ -526,7 +569,9 @@ export function useItemActions({
     shown,
     isForeground,
     threshold,
-    !!current,
+    !!fresh,
+    dwellIntent,
+    requireDwellIntent,
     action?.checking,
   ]);
 
@@ -696,7 +741,19 @@ export function useItemActions({
   function choose(target: ViewRow, kind: Choice, via: Via) {
     const k = itemKey(target.itemRef);
     const action = choiceFor(target);
-    if (!safe(k) || !action || !controller) return;
+    const access = readPreviewAccess?.(k);
+    if (
+      !safe(k) ||
+      !action ||
+      !controller ||
+      (readPreviewAccess &&
+        (!access ||
+          access.contentAt !== live?.previewContentAt ||
+          access.invalidatedAt !== live?.projection.invalidations?.get(k) ||
+          access.withdrawnAt !== live?.withdrawnAt.get(k))) ||
+      (via === 'preview' && !linkIsCurrent())
+    )
+      return;
     const origin = {
       ref: target.itemRef,
       ...(triage ? {} : { occurrence: occurrenceKey(target) }),
@@ -718,7 +775,12 @@ export function useItemActions({
     );
   }
   function undo(id: string | undefined, via: Via) {
-    if (id && binding && latest.current.active)
+    if (
+      id &&
+      binding &&
+      latest.current.active &&
+      (via !== 'preview' || linkIsCurrent())
+    )
       controller?.undo(id, via, surface(undefined, 'undo'));
   }
   const matchingFailure =
@@ -736,8 +798,8 @@ export function useItemActions({
       return;
     const open = async () => {
       const detail =
-        target.itemRef.id === current?.itemRef.id
-          ? current
+        target.itemRef.id === fresh?.itemRef.id
+          ? fresh
           : await session.client.getItemPreview({
               params: { id: target.itemRef.id },
               query: { view: live.viewId },
@@ -745,14 +807,22 @@ export function useItemActions({
       const link = detail.links[0];
       const view = latest.current.live;
       const k = itemKey(target.itemRef);
+      const access = readPreviewAccess?.(k);
       if (
         !link ||
         !safe(k) ||
         !view?.marker ||
+        (readPreviewAccess && !access) ||
         !itemReadIsCurrent(
           detail.marker,
-          view.marker,
-          view.projection.invalidations?.get(k) ?? view.withdrawnAt.get(k),
+          access?.marker ?? view.marker,
+          Math.max(
+            access?.invalidatedAt ?? -1,
+            access?.contentAt ?? -1,
+            access?.withdrawnAt ?? -1,
+            view.projection.invalidations?.get(k) ?? -1,
+            view.withdrawnAt.get(k) ?? -1,
+          ),
         )
       )
         return;
@@ -760,6 +830,7 @@ export function useItemActions({
       if (
         detail.attention &&
         safe(itemKey(target.itemRef)) &&
+        (k !== key || latest.current.stamp === stamp) &&
         (!triage || latest.current.stamp === stamp)
       )
         writeOpen(target, detail.attention.scopeVersion, 'opened');
@@ -838,8 +909,8 @@ export function useItemActions({
             : { checked: action?.activeChoice?.kind === id }),
           disabled:
             id === 'openInSource'
-              ? !openSource || !current.links.length
-              : busy || !scope,
+              ? !fresh || !openSource || !current.links.length
+              : !fresh || busy || !scope,
           onSelect: () =>
             id === 'openInSource'
               ? openInSource(row)
@@ -849,7 +920,7 @@ export function useItemActions({
   function linkIsCurrent() {
     const displayed = latest.current;
     if (
-      !current ||
+      !fresh ||
       !live ||
       !session ||
       !key ||
@@ -880,7 +951,7 @@ export function useItemActions({
       now.withdrawnAt ?? -1,
     );
     return itemReadIsCurrent(
-      current.marker,
+      fresh.marker,
       now.marker,
       barrier < 0 ? undefined : barrier,
     );
@@ -1016,6 +1087,7 @@ export function useItemActions({
       />
     ) : undefined;
   return {
+    admittedPreview: fresh,
     preview: current,
     menu,
     previewNode,

@@ -1,4 +1,4 @@
-import { and, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   blocked,
@@ -315,6 +315,7 @@ export class GeneratedJobs {
     changed: ReadonlySet<string>,
     retired: ReadonlySet<string>,
     permissionChanges: ReadonlySet<string>,
+    placeMetadataOnly?: ReadonlySet<string>,
   ) {
     for (const sourceId of permissionChanges)
       this.properties.materialAccessLost(tx, [sourceMaterial(sourceId)]);
@@ -336,28 +337,13 @@ export class GeneratedJobs {
         .all())
         touched.add(id);
     for (const id of touched) {
-      const revision = this.#row(tx, id, sourceId, true);
+      // A place record still carries its own version into generated proof.
+      // Refresh its work without advancing an unchanged row's structural clock.
+      const advance =
+        permissionChanges.has(sourceId) || !placeMetadataOnly?.has(id);
+      const revision = this.#row(tx, id, sourceId, advance);
       for (const task of generatedTasks) this.#enqueue(tx, task, id, revision);
     }
-  }
-
-  forMessages(db: ReadDatabase, viewer: string, ids: readonly string[]) {
-    const addresses = new Set<string>();
-    const unique = [...new Set(ids)];
-    for (let offset = 0; offset < unique.length; offset += 500)
-      for (const { id } of db
-        .select({ id: members.address })
-        .from(members)
-        .where(
-          and(
-            eq(members.viewer, viewer),
-            inArray(members.messageId, unique.slice(offset, offset + 500)),
-          ),
-        )
-        .groupBy(members.address)
-        .all())
-        addresses.add(id);
-    return [...addresses];
   }
 
   forPlace(

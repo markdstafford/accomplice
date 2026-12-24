@@ -290,6 +290,13 @@ export function modelFixture(
       Date.now(),
       viewer,
     );
+    // Formation now publishes Participants eagerly. The fake author lookup
+    // names these people, so give their reference targets current fixture proof.
+    for (const id of [self, peer]) {
+      const material = 'participant:' + id;
+      properties.materialAccessGained(tx, [material]);
+      properties.materialChanged(tx, material, 1);
+    }
     judgments?.seed(tx);
   });
   const version = { kind: 'original', observation: 1 } as const;

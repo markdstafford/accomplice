@@ -27,6 +27,7 @@ import {
 import type { ChangeRow, ReadDatabase } from '@accomplice/store';
 import {
   authorizedGroups,
+  authorizedGroupReplacements,
   conversationViewReads,
   liveCatalog,
   viewRow,
@@ -200,6 +201,129 @@ export const attentionLive: LiveProvider = {
         withdrawal: ({ subjectId }) =>
           rowId.test(subjectId) ? item(subjectId) : undefined,
         structure,
+        projectGroups(changes, range, views) {
+          const batches = new Map<
+            string,
+            {
+              refs: Set<string>;
+              groups: Set<string>;
+              basis: string;
+              property: string;
+              full: boolean;
+              position: number;
+            }
+          >();
+          const ids = (value: unknown, pattern: RegExp): value is string[] =>
+            Array.isArray(value) &&
+            value.every((id) => typeof id === 'string' && pattern.test(id)) &&
+            new Set(value).size === value.length;
+          for (const { data, position, subjectId, viewHints } of changes) {
+            check();
+            const {
+              view,
+              replacements,
+              affectedRefs,
+              headings,
+              removed,
+              proof,
+              property,
+              basis,
+            } = data;
+            if (
+              typeof view !== 'string' ||
+              view !== subjectId ||
+              viewHints?.length !== 1 ||
+              viewHints[0] !== view
+            )
+              throw new UnsafeProjection();
+            if (!views.has(view)) continue;
+            const group = /^g-[A-Za-z0-9_-]{43}$/;
+            if (
+              !ids(replacements, group) ||
+              !ids(removed, group) ||
+              !ids(affectedRefs, rowId) ||
+              !ids(headings, group) ||
+              headings.some((id) => !replacements.includes(id)) ||
+              replacements.some((id) => removed.includes(id)) ||
+              typeof property !== 'string' ||
+              typeof basis !== 'string' ||
+              (proof === 'full'
+                ? !!removed.length ||
+                  !!affectedRefs.length ||
+                  !!headings.length ||
+                  property !== 'unscoped'
+                : proof !== 'scoped' ||
+                  (!affectedRefs.length &&
+                    (!headings.length ||
+                      headings.length !== replacements.length ||
+                      removed.length !== 0)) ||
+                  (headings.length > 0 &&
+                    liveCatalog.get(property)?.kind !== 'reference') ||
+                  (!replacements.length && !removed.length))
+            )
+              throw new UnsafeProjection();
+
+            const batch = batches.get(view) ?? {
+              refs: new Set(),
+              groups: new Set(),
+              basis,
+              property,
+              full: false,
+              position,
+            };
+            batch.full ||=
+              proof === 'full' ||
+              batch.basis !== basis ||
+              batch.property !== property;
+            batch.position = position;
+            for (const id of affectedRefs) batch.refs.add(id);
+            for (const id of [...replacements, ...removed])
+              batch.groups.add(id);
+            batches.set(view, batch);
+          }
+          for (const { kind, subjectId, data } of range) {
+            check();
+            if (kind !== viewChange || typeof data.view !== 'string') continue;
+            const batch = batches.get(data.view);
+            if (!batch) continue;
+            if (data.event === 'settings') batch.full = true;
+            if (
+              ['enter', 'leave', 'opened', 'field'].includes(String(data.event))
+            ) {
+              if (!rowId.test(subjectId)) throw new UnsafeProjection();
+              batch.refs.add(subjectId);
+            }
+          }
+          return [...batches].map(([viewId, batch]) => {
+            provePlacements();
+            directory();
+            const view = definition(viewId);
+            if (!batch.full && view.group !== batch.property)
+              throw new UnsafeProjection();
+            const records = batch.full ? groupRecords(viewId) : undefined;
+            const result = batch.full
+              ? {
+                  order: records?.map(({ id }) => id) ?? null,
+                  replacements: records ?? [],
+                }
+              : authorizedGroupReplacements(
+                  db,
+                  view,
+                  ports,
+                  batch,
+                  check,
+                  () => {
+                    throw new UnsafeProjection();
+                  },
+                );
+            return {
+              type: 'view-groups' as const,
+              viewId,
+              position: batch.position,
+              ...result,
+            };
+          });
+        },
         project: (change, views) => {
           const { kind, subjectId, data, position } = change;
           const builtIn = viewIds.some((id) => views.has(id));
@@ -241,25 +365,6 @@ export const attentionLive: LiveProvider = {
                 });
             }
             return events;
-          }
-          if (kind === viewGroupsChanged && builtIn) {
-            const { view, replacements } = data;
-            if (typeof view !== 'string' || !Array.isArray(replacements))
-              throw new UnsafeProjection();
-            if (!views.has(view)) return [];
-            provePlacements();
-            const changed = new Set(replacements);
-            const records = groupRecords(view);
-            return [
-              {
-                type: 'view-groups',
-                viewId: view,
-                position,
-                order: records?.map(({ id }) => id) ?? null,
-                replacements:
-                  records?.filter(({ id }) => changed.has(id)) ?? [],
-              },
-            ];
           }
           if (kind === viewChange && builtIn) {
             const { view, event, after } = data;

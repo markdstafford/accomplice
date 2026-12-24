@@ -269,6 +269,37 @@ export function currentConversationMessages(
     .map((message) => describe(binding, message));
 }
 
+/** Only the columns used for rule publication, in committed structural order.
+ * Keep denied members in this read so a partially valid old placement can't
+ * be mistaken for a freshly published smaller cohort. */
+export function currentConversationRuleMembers(
+  db: ReadDatabase,
+  binding: ConversationBinding,
+  address: string,
+) {
+  return db
+    .select({
+      id: sourceMessages.id,
+      sourceId: sourceMessages.sourceId,
+      placeId: sourceMessages.placeId,
+      timestamp: sourceMessages.timestamp,
+      sourceTime: sourceMessages.sourceTime,
+      edited: sourceMessages.edited,
+      deleted: sourceMessages.deleted,
+      author: sourceMessages.author,
+      readable: sourcePlaceAccess.visible,
+      revision: sql<string>`json_extract(${sourceMessages.sourceVersion}, '$.kind')`,
+    })
+    .from(members)
+    .innerJoin(sourceMessages, eq(sourceMessages.id, members.messageId))
+    .leftJoin(sourcePlaceAccess, placePermission(binding))
+    .where(
+      and(eq(members.viewer, binding.viewer), eq(members.address, address)),
+    )
+    .orderBy(members.ordinal)
+    .all();
+}
+
 /** Reuse the indexed lookups, not their results, within one view read scope. */
 export function currentConversationViewLookups(
   db: ReadDatabase,

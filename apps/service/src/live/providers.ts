@@ -71,6 +71,11 @@ export interface VisibilityProjection {
   structure?(
     row: ChangeRow,
   ): { refs: readonly ItemRef[]; retired: readonly ItemRef[] } | undefined;
+  projectGroups?(
+    changes: readonly ChangeRow[],
+    range: readonly ChangeRow[],
+    views: ReadonlySet<string>,
+  ): readonly Extract<StreamEvent, { type: 'view-groups' }>[];
   project(row: ChangeRow, views: ReadonlySet<string>): readonly OrdinaryEvent[];
 }
 
@@ -216,6 +221,17 @@ export class LiveProviders {
       structure: (row: ChangeRow) => {
         const provider = kinds.get(row.subjectKind);
         return provider && read(provider).visibility.structure?.(row);
+      },
+      projectGroups: (
+        changes: readonly ChangeRow[],
+        range: readonly ChangeRow[],
+        views: ReadonlySet<string>,
+      ) => {
+        if (!changes.length) return [];
+        const provider = kinds.get('conversation');
+        const scope = provider && read(provider).visibility;
+        if (!scope?.projectGroups) throw new UnsafeProjection();
+        return scope.projectGroups(changes, range, views);
       },
       project: (row: ChangeRow, views: ReadonlySet<string>) => {
         const provider = this.#kinds.get(row.subjectKind);

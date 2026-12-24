@@ -329,6 +329,12 @@ export class Participants {
   ): void {
     this.#authorObservers.push(observe);
   }
+  readonly #nameObservers: ((tx: DatabaseTransaction, id: string) => void)[] =
+    [];
+  /** Observe the pre-write basis; the observer compares the final authorized name. */
+  beforeNameWrite(observe: (tx: DatabaseTransaction, id: string) => void) {
+    this.#nameObservers.push(observe);
+  }
   #authorsChanged(tx: DatabaseTransaction, accounts: Account[]): void {
     if (!accounts.length) return;
     const refs = accounts.map(({ sourceId, identifier }) => ({
@@ -1736,6 +1742,7 @@ export class Participants {
           (input) => input.materialRef === recordRef,
         )
       ) {
+        for (const observe of this.#nameObservers) observe(tx, view.id);
         this.properties.writeSourceValue(
           tx,
           target,

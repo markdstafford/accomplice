@@ -1,6 +1,6 @@
 ---
 created: 2026-11-30
-last_updated: 2026-12-17
+last_updated: 2026-12-23
 status: active
 roadmap: foundation
 ---
@@ -31,7 +31,8 @@ system (`context-agent/wiki/design-system.md`).
 - **Readable for everyone.** Text and controls meet WCAG AA contrast in every theme, including ones the
   user imports.
 - **Say what is true, and what is safe.** A message names what happened, what the user can do, and, when
-  something failed, what was not lost.
+  something failed, what was not lost. Controls for features that aren't built yet are unavailable and
+  say "coming later".
 
 ## The window
 
@@ -63,6 +64,8 @@ To do and pinned views open from the left column with a plain title. Browsing al
 the views of that collection as chips in the toolbar. Each chip carries the view's unread count. When
 there are more views than fit, the last chip opens a menu listing every view, with search, reordering,
 pinning, and a way to create one.
+
+When the left column is hidden, the user can open any view from the toolbar.
 
 The view settings menu lets the user name and pin a view, choose and order row properties, choose
 what shows when a conversation is open, and set filters, sorting and grouping. Each setting opens a
@@ -131,8 +134,9 @@ the first two still show as done, and the shortcut hint has moved to the second.
 
 Each state says what is true and what happens next, with at most one button.
 
-- **Empty.** Centered in the content area, with the preview hidden. It is the one state that is good
-  news.
+- **Empty.** Centered in the content area, with the preview hidden. The message says why the view is
+  empty: Slack is still importing, the import stopped, To do needs AI, or there are no items. Only the
+  last shows a check mark.
 - **Loading.** Placeholder rows and a placeholder preview, shown only if loading takes more than a
   moment.
 - **A view failed to load, or the service is not running.** These share one layout, centered with the

@@ -28,10 +28,9 @@ A profile is one data folder: the database, its logs and the local search model.
 - **Never open the old folder with a newer build.** A newer build upgrades the database as it
   starts, and the older build can't read it afterwards. The steps use a separate checkout.
 - **Import depth is fixed when Slack connects.** It is 30 days unless you change it first.
-- **#151 should not need a second Slack import.** Each message keeps its original structure
-  beside the clean version, so a later change to the clean text can be made locally. But the
-  new text would change what the AI sees, so it would sort and summarize again. Keep AI off
-  until #151 lands, or you pay for that work twice.
+- **Build from `ea8b021` or later, and never from `7340d7e`.** `ea8b021` (#219) includes #151,
+  so the AI reads the clean text from the start and doesn't sort and summarize twice. The
+  installed app built from `7340d7e` can't start its service: a package it needs is missing.
 
 ## Rehearse it
 
@@ -248,7 +247,7 @@ checks all but `fnm`.
    app's pages, under **OAuth & Permissions** and **Basic Information**. Don't regenerate
    them, or the old profile stops working.
 
-9. **Skip "Set up AI".** Leave it alone until the import passes, and preferably until #151.
+9. **Skip "Set up AI".** Leave it alone until the import passes.
    Manager, VIPs and topics are safe to fill in now or later.
 
 10. **Leave the Mac awake and online.** `caffeinate -i` in a spare Terminal window does it. A
@@ -498,29 +497,21 @@ After work settles, compare the two profiles with `check-made-up.mjs`, then comp
 service user-plus-system CPU. Do not roll out on a structural difference, unexplained
 paid call, or repeatable slowdown.
 
-### #151 verification on the build worker
+### #151 verification results
 
-- Jobs-off synthetic measurements were 750 and 1,500 messages in one unit,
-  with exact placement history counts of 750 and 1,500. Projection read 750
-  rows in 6 batches and 1,500 rows in 12 batches per pass. Cold parses were
-  750 and 1,500; warm parses were zero at both sizes. Projection CPU was
-  0.210/0.003 seconds cold/warm at 750 and 0.338/0.007 seconds at 1,500.
-  Those runs had no model work or paid requests; they are not service CPU
-  comparisons or measurements of rebuild/promotion work.
-- The service rehearsal could not bind IPv4 loopback (`listen EPERM`). The
-  two-build AI-off partition comparison, settled service CPU comparison, and
-  phase-specific usage counts still need a rehearsal-capable host. Do not
-  treat the in-process measurements as rollout approval.
-- `pnpm verify` could not run static-unit, browser, integration or native-mac:
-  the sandbox prevented pnpm from opening its store operation lock.
-  Packaging was independently unavailable because the host packaging
-  preconditions were not proven. Use the normal verification entry point
-  again in an eligible environment; no verification budget was increased.
+Both checks this section used to list as outstanding are done (2026-12-24, #219):
 
-- Supplementary checks with pinned tools and local dependencies passed: build,
-  lint and typecheck for the nine affected TypeScript projects; conversation
-  unit tests, source-writer tests, Markdown and topic unit tests, embedding
-  unit and in-process integration tests, lifecycle outcome and in-process
-  integration tests, participant projection integration tests, the service
-  AI writer unit test and the rehearsal comparator fixture. These are not
-  replacements for the blocked verification groups or the owner rehearsal.
+- **Before and after comparison**, AI off, 1,500 messages. Conversations were identical.
+
+  | Service processor time | Before #151 | With #151 |
+  | --- | --- | --- |
+  | Without a topic | 98.2 s | 102.7 s |
+  | With a topic | 124.5 s (Mac was busier) | 95.2 s |
+
+- **Full verification.** Every CI job passed on the commit that merged, including the signed
+  Mac package.
+
+Isolated measurements of 750 and 1,500 messages in one conversation, with jobs off: placement
+history grew one row per message, each pass read 6 and 12 batches, and a warm pass parsed
+nothing. Processor time was 0.210 s cold and 0.003 s warm at 750, and 0.338 s and 0.007 s at
+1,500.

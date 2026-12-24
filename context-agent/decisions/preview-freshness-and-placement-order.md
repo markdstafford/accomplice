@@ -142,3 +142,32 @@ action authority, and using the input revision delta as a count of distinct refs
   integration, and native-mac checks were not run. The operator owns the Chromium reading
   and interaction cases, and the matched mixed, 1,500-message, and roughly
   1,000-conversation import/save/open and replay-headroom comparisons.
+
+## Host acceptance for #213
+
+Measured by the operator on `02fc678` against `ea8b021`, with invented data and AI off, on the
+same Mac. These results replace the open questions in the rounds above.
+
+| Processor time unless noted | Before | After |
+| --- | --- | --- |
+| Import, 614 mixed messages, 60 s after the last change | 32.0 s | 33.8 s |
+| Import, 1,714 messages with one 1,495-message conversation | 105.4 s | 84.9 s |
+| Import, 3,334 messages in 1,051 conversations | 195.4 s | 186.6 s |
+| Save, mixed store, ungrouped | 181 ms (no dates) | 177 ms |
+| Save, mixed store, grouped by Places | 1,096 ms | 229 ms |
+| Save, 1,051 rows, grouped by Places | 4,019 ms | 361 ms |
+| List updated after a save, 1,051 rows, grouped (elapsed) | 4,076 ms | 178 ms |
+| Save in the 1,495-message conversation | 4,449 ms | 3,747 ms |
+| Open All, mixed store (elapsed) | 53 ms | 52 ms |
+| Open All, mixed store, grouped by Places (elapsed) | 157 ms | 74 ms |
+
+- An old store of 1,052 conversations filled in 83 s (80 s of processor time) while grouped by
+  Places, with no list reload. The sandbox's ten budget reloads did not reproduce on the host.
+- In a real browser at about 110 and 1,050 rows, the list, selection and reading position held
+  through arrivals, bursts, edits, renames and replies. Deleting a conversation's only message
+  takes one snapshot, then restores the same position.
+- Leaving a channel removed its rows, text and values without opening another conversation.
+- The database is larger because dates are now stored after import: 93.5 MB against 68.2 MB at
+  1,051 conversations.
+- One more list render follows an edit or a rename: about 170 ms at 1,050 rows. `previewPurges`
+  changes for every purged item, not only the open one.

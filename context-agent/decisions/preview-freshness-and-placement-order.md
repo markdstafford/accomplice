@@ -100,3 +100,45 @@ action authority, and using the input revision delta as a count of distinct refs
   `avvio` tarball. Static-unit, browser, integration, and native-mac are unverified
   through the launcher. The direct Mac browser fixture built, but Chromium's Mach
   service registration was denied; all 49 browser tests were skipped.
+
+## Host pause follow-up for #213
+
+- Ordinary distinct reconciliation now removes the complete dirty set before
+  inserting current members by binary search. The 100- and 1,000-row fixtures
+  check entry, departure, adjacent moves and unread flags against a full rebuild,
+  and bound owner row reads by the number of dirty refs and binary-search probes.
+  The fill stays at four addresses per turn, and replay still uses the 25 ms guard.
+- The opt-in fill measurement starts after the grouping save and mid-fill arrival
+  settle. It reports thread CPU separately for fill handlers, view reconcile
+  handlers and replay under the permit; total writer hold also includes unrelated
+  writes. It checks both streams at settled heads, reports the view, log range,
+  and budget versus other replay rejection for every snapshot, and requires zero.
+- The local 1,000-row run filled every row and recovered the lost lease, but failed
+  the zero-snapshot assertion: grouped All requested 10 snapshots in 250 samples;
+  the unrelated flat Catch up requested none in 250 samples. All ten were
+  `not-replayable` from the 25 ms budget check, not an unsafe proof. Thread CPU
+  after the grouping and arrival settled was 90.31 s: fill handlers used 6.45 s
+  (45.27 ms max), reconcile handlers 78.05 s (457.38 ms max), and replay 4.71 s
+  (26.11 ms max). Across 2,497 transactions the writer was held for 85.17 s
+  total and at most 504.48 ms. This is not a like-for-like comparison with the
+  round 3 figures because the sampling window and cadence changed. The sandbox
+  result and the operator's built-service experiment differ; do not treat the
+  live performance premise as verified. No further tuning or budget changes.
+- The paused candidate's Attention unit failures came from the synthetic author
+  lookup naming participant targets without granting them property evidence.
+  The fixture now grants just those targets so eager Participants publication
+  uses the existing access checks; no production authorization changed.
+  The full Attention unit suite passed (196 tests), as did Views unit (16),
+  service replay unit (13), and the default 12-row fill case. Type checks
+  for all three projects and formatting checks for the changed code passed.
+- The operator's separate built-service profile on 1,052 stored conversations
+  filled 100 rows in 45.5 s before the insertion change and 424 in 50.4 s after,
+  using 48 s and 39 s of processor time respectively. The operator saw no
+  sweep-driven reloads in flat All, Places, or Message count. Those numbers are
+  the operator's experiment, not a rerun or a matched import/save/open comparison.
+- Full verification remains with Autocatalyst on the host. The sandbox's
+  `pnpm verify` reached static-unit setup, but its private dependency install
+  could not resolve registry DNS and was stopped. It ran no checks; browser,
+  integration, and native-mac checks were not run. The operator owns the Chromium reading
+  and interaction cases, and the matched mixed, 1,500-message, and roughly
+  1,000-conversation import/save/open and replay-headroom comparisons.

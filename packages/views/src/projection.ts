@@ -918,11 +918,14 @@ export class ViewProjectionWriter {
       let next: Member[];
       if (!rebuild && !dirty.length) {
         next = before;
-      } else if (ordinary) {
-        const target = { itemKind: 'conversation', itemId: ordinary };
-        const admitted = member(view, target, cached, this.ports.catalog);
-        next = before.filter(({ itemId }) => itemId !== ordinary);
-        if (admitted) {
+      } else if (!rebuild) {
+        // Remove all dirty refs before probing so each comparison uses a
+        // current position, including when several refs move together.
+        next = before.filter(({ itemId }) => !dirtyIds.has(itemId));
+        for (const { itemId } of dirty) {
+          const target = { itemKind: 'conversation', itemId };
+          const admitted = member(view, target, cached, this.ports.catalog);
+          if (!admitted) continue;
           let low = 0;
           let high = next.length;
           while (low < high) {
@@ -946,16 +949,7 @@ export class ViewProjectionWriter {
           next.splice(low, 0, { ...target, unread: admitted.unread });
         }
       } else {
-        const refs = rebuild
-          ? this.ports.refs(tx.db)
-          : [
-              ...before.filter(({ itemId }) => !dirtyIds.has(itemId)),
-              ...dirty.map(({ itemId }) => ({
-                itemKind: 'conversation',
-                itemId,
-              })),
-            ];
-        next = Array.from(refs)
+        next = Array.from(this.ports.refs(tx.db))
           .flatMap((ref) => {
             const found = member(view, ref, cached, this.ports.catalog);
             return found ? [found] : [];

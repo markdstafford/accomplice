@@ -35,17 +35,28 @@ import { encodeMarker } from './live/marker.js';
 import { RestBody } from './live/rest-body.js';
 import { prepareConversationRead } from './view-rest.js';
 
-function fixture(withParticipants = false, writerHolds?: number[]) {
+type FillMeasurement = {
+  writerHolds: number[];
+  fillMs: number[];
+  reconcileMs: number[];
+};
+
+function threadCpuMs(start: ReturnType<typeof process.threadCpuUsage>) {
+  const usage = process.threadCpuUsage(start);
+  return (usage.user + usage.system) / 1000;
+}
+
+function fixture(withParticipants = false, measurement?: FillMeasurement) {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(Date.UTC(2026, 11, 20));
   const db = new ApplicationDatabase(
     ':memory:',
     Date.now,
-    writerHolds && {
+    measurement && {
       beforeWrite: () => {
         const start = performance.now();
         return () => {
-          writerHolds.push(performance.now() - start);
+          measurement.writerHolds.push(performance.now() - start);
         };
       },
     },
@@ -62,6 +73,36 @@ function fixture(withParticipants = false, writerHolds?: number[]) {
     },
     log: (event) => jobEvents.push(event),
   });
+  if (measurement) {
+    const define = jobs.defineJobType.bind(jobs);
+    vi.spyOn(jobs, 'defineJobType').mockImplementation((definition) => {
+      if (
+        definition.type !== 'conversations.refresh' &&
+        definition.type !== 'views.reconcile'
+      )
+        return define(definition);
+      define({
+        ...definition,
+        handler(ctx, payload) {
+          const samples =
+            definition.type === 'views.reconcile'
+              ? measurement.reconcileMs
+              : ctx.job.key === 'conversations.refresh:rules'
+                ? measurement.fillMs
+                : undefined;
+          if (!samples) return definition.handler(ctx, payload);
+          // Both handlers publish synchronously, including lease checks and
+          // commit hooks. Keep their work separate from other writer holds.
+          const start = process.threadCpuUsage();
+          try {
+            return definition.handler(ctx, payload);
+          } finally {
+            samples.push(threadCpuMs(start));
+          }
+        },
+      });
+    });
+  }
   const tick = (ms = 251) => vi.advanceTimersByTimeAsync(ms);
   db.migrate();
   registerSourceChanges(db);
@@ -784,8 +825,12 @@ test(
 async function legacyFill() {
   const measure = process.env.ACCOMPLICE_MEASURE_FILL === '1';
   const size = measure ? 1000 : 12;
-  const writerHolds: number[] = [];
-  const f = fixture(false, measure ? writerHolds : undefined);
+  const measurement: FillMeasurement = {
+    writerHolds: [],
+    fillMs: [],
+    reconcileMs: [],
+  };
+  const f = fixture(false, measure ? measurement : undefined);
   const {
     db,
     jobs,
@@ -837,8 +882,6 @@ async function legacyFill() {
       for (const ref of legacy)
         f.legacyMessageCount(tx, { itemId: ref.itemId }, { pending: true });
     });
-    writerHolds.length = 0;
-    const started = process.threadCpuUsage();
     jobs.start();
     const filled = () =>
       db.read(
@@ -919,6 +962,9 @@ async function legacyFill() {
       },
     );
     const paused = bookmark();
+    let eventCursor = f.jobEvents.length;
+    for (const samples of Object.values(measurement)) samples.length = 0;
+    const started = process.threadCpuUsage();
     await tick(260);
     expect(f.jobEvents).toContainEqual(
       expect.objectContaining({
@@ -934,22 +980,41 @@ async function legacyFill() {
       // Samples are independent: a rejection doesn't stop measurement or
       // imply that a live reader admitted that checkpoint.
       const permit = new PublicationPermit();
-      let maxReplayMs = 0;
-      let replayCPU = 0;
-      let snapshots = 0;
+      const replayMs: number[] = [];
+      const snapshots: {
+        view: string;
+        after: number;
+        head: number;
+        reason: NonNullable<ReturnType<typeof replay>['reason']>;
+        cause: 'work-budget' | 'unsafe-replay';
+      }[] = [];
       let checkpoint = paused;
       const advanced = new Set<string>();
-      for (let turn = 0; turn < size / 4 + 12; turn++) {
-        await tick(252);
+      // Step by less than the 250 ms continuation interval so we can sample
+      // each settled fill turn. An unsettled publication isn't a checkpoint.
+      for (let turn = 0; turn < (size / 4) * 3 + 30; turn++) {
+        await tick(100);
         const head = bookmark();
-        if (head.position === checkpoint.position) continue;
+        if (
+          head.position === checkpoint.position ||
+          !db.read((db) => viewSettled(db, viewOwner))
+        )
+          continue;
+        expect(
+          f.jobEvents
+            .slice(eventCursor)
+            .filter(
+              ({ event, key, outcome }) =>
+                event === 'commit' &&
+                key === 'conversations.refresh:rules' &&
+                outcome === 'committed-current',
+            ).length,
+        ).toBeLessThanOrEqual(1);
+        eventCursor = f.jobEvents.length;
         for (const view of ['local-all', 'local-catch-up'])
           await permit.run(() => {
             const cpu = process.threadCpuUsage();
-            const elapsed = () => {
-              const usage = process.threadCpuUsage(cpu);
-              return (usage.user + usage.system) / 1000;
-            };
+            let budgetExceeded = false;
             const batch = db.read((db) =>
               renderBatch(
                 db,
@@ -959,33 +1024,50 @@ async function legacyFill() {
                 false,
                 10_000,
                 () => {
-                  if (elapsed() >= 25) throw new WorkBudgetExceeded();
+                  if (threadCpuMs(cpu) >= 25) {
+                    budgetExceeded = true;
+                    throw new WorkBudgetExceeded();
+                  }
                 },
               ),
             );
-            if (batch.reason) snapshots++;
-            else if (batch.data.includes('"type":"caught-up"'))
+            replayMs.push(threadCpuMs(cpu));
+            if (batch.reason)
+              snapshots.push({
+                view,
+                after: checkpoint.position,
+                head: batch.head,
+                reason: batch.reason,
+                cause: budgetExceeded ? 'work-budget' : 'unsafe-replay',
+              });
+            else {
+              expect(batch.head).toBe(head.position);
+              expect(batch.data).toContain('"type":"caught-up"');
               advanced.add(view);
-            maxReplayMs = Math.max(maxReplayMs, elapsed());
-            replayCPU += elapsed();
+            }
           });
         checkpoint = head;
       }
-      const cpu = process.threadCpuUsage(started);
+      const totals = (samples: number[]) => ({
+        samples: samples.length,
+        totalMs: samples.reduce((a, b) => a + b, 0),
+        maxMs: Math.max(0, ...samples),
+      });
       console.info(
         JSON.stringify({
           size,
           label: 'legacy-fill',
-          cpuMs: (cpu.user + cpu.system) / 1000,
-          writerTransactions: writerHolds.length,
-          writerHoldMs: writerHolds.reduce((a, b) => a + b, 0),
-          maxWriterHoldMs: Math.max(...writerHolds),
-          replayCPU,
-          maxReplayMs,
+          cpuMs: threadCpuMs(started),
+          writerHold: totals(measurement.writerHolds),
+          fillCpu: totals(measurement.fillMs),
+          reconcileCpu: totals(measurement.reconcileMs),
+          replayCpu: totals(replayMs),
           snapshots,
         }),
       );
       expect(filled()).toBe(size);
+      expect(checkpoint).toEqual(bookmark());
+      expect(snapshots).toEqual([]);
       expect(advanced).toEqual(new Set(['local-all', 'local-catch-up']));
     } else {
       await tick(3000);

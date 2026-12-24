@@ -319,6 +319,102 @@ test('the writer settles one item with multiple occurrences, including after a p
   }
 });
 
+test.each([100, 1000])(
+  'a four-ref reconcile matches a full rebuild while probing only sort neighbors (%i rows)',
+  async (size) => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const db = new ApplicationDatabase(':memory:');
+    db.migrate();
+    const jobs = new Jobs(db, { clock });
+    const rows = Array.from({ length: size + 1 }, (_, index) => ({
+      ref: { itemKind: 'conversation', itemId: 'row-' + index },
+      visible: index < size,
+      suppressed: false,
+      activity: index,
+      unread: index % 2 === 1,
+    }));
+    const byId = new Map(rows.map((row) => [row.ref.itemId, row]));
+    const refs = vi.fn(() => rows.map(({ ref }) => ref));
+    const read = vi.fn((ref: ItemRef) => {
+      const row = byId.get(ref.itemId)!;
+      return {
+        ref,
+        suppressed: row.suppressed,
+        choice: null,
+        value: (name: string) => {
+          if (name === 'lastActivityAt') return known(row.activity);
+          if (name === 'hasActivitySinceOpened') return known(row.unread);
+          if (name === 'attention') return known('watch');
+          return pending();
+        },
+      };
+    });
+    const writer = new ViewProjectionWriter(db, jobs, {
+      catalog,
+      refs,
+      read: () => ({
+        read,
+        visible: ({ itemId }) => byId.get(itemId)!.visible,
+      }),
+    });
+    const settle = async () => {
+      await vi.advanceTimersByTimeAsync(100);
+      expect(db.read((db) => viewSettled(db, viewOwner))).toBe(true);
+    };
+    const placements = () =>
+      db.read((db) => viewIds.map((id) => viewMembers(db, id)));
+    const entering = rows[size]!;
+    const leaving = rows[size / 2]!;
+    const movingUp = rows[1]!;
+    const movingDown = rows[size - 2]!;
+    jobs.start();
+    try {
+      await settle();
+      refs.mockClear();
+      read.mockClear();
+      db.transaction((tx) => {
+        entering.visible = true;
+        entering.unread = true;
+        leaving.suppressed = true;
+        movingUp.activity = movingDown.activity = size / 2;
+        movingUp.unread = false;
+        movingDown.unread = true;
+        for (const { ref } of [entering, leaving, movingDown, movingUp])
+          writer.changed(tx, ref.itemId, false, false);
+      });
+      await settle();
+      expect(refs).not.toHaveBeenCalled();
+      // Four dirty reads plus at most one binary search per admitted ref per
+      // view. Moving refs that were already inserted may also be probed.
+      expect(read.mock.calls.length).toBeLessThanOrEqual(
+        4 + 3 * viewIds.length * Math.ceil(Math.log2(size + 1)),
+      );
+      const ordinary = placements();
+      const all = ordinary[viewIds.indexOf('local-all')]!;
+      expect(all).toHaveLength(size);
+      expect(all[0]).toMatchObject({ ...entering.ref, unread: true });
+      expect(all).not.toContainEqual(expect.objectContaining(leaving.ref));
+      const moved = all.findIndex(
+        ({ itemId }) => itemId === movingUp.ref.itemId,
+      );
+      expect(all.slice(moved, moved + 2)).toMatchObject([
+        { ...movingUp.ref, unread: false },
+        { ...movingDown.ref, unread: true },
+      ]);
+
+      read.mockClear();
+      db.transaction((tx) => writer.sourceChanged(tx));
+      await settle();
+      expect(placements()).toEqual(ordinary);
+      expect(read).toHaveBeenCalledTimes(size + 1);
+    } finally {
+      await stop(jobs);
+      db.close();
+      vi.useRealTimers();
+    }
+  },
+);
+
 test('a durable calendar job moves date groups at local midnight and recomputes after an offline day', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   const folder = mkdtempSync(join(tmpdir(), 'grouped-views-calendar-'));

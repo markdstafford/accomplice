@@ -1257,9 +1257,11 @@ job and foreground replay reconcile generated work from that suffix. The separat
   runs a model or fetches Slack.
 - `packages/views/src/projection.ts` seeds the saved definitions and owns the
   zero-debounce writer job, dirty refs, readiness fence and predecessor edit
-  script. `schema/views.ts` owns distinct membership (migration 0026) and derived
-  group/occurrence placement (0027). The writer commits both placements and identifier-only
-  obligations against current owner inputs. The dirty queue has disjoint keys for item
+  script. Ordinary distinct reconciliation removes all dirty rows and reinserts
+  admitted changes by binary search over committed placements; a denied probe
+  triggers a fenced rebuild. `schema/views.ts` owns distinct membership (migration 0026)
+  and derived group/occurrence placement (0027). The writer commits both placements and
+  identifier-only obligations against current owner inputs. The dirty queue has disjoint keys for item
   refs, broad group work, and individual heading IDs. Revisions describe unsettled work,
   not the number of distinct inputs. Same-bucket moves use the distinct script and the
   Mac reorders admitted group refs at the marker. The writer

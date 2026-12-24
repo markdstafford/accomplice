@@ -390,6 +390,9 @@ importers:
       '@accomplice/properties':
         specifier: workspace:*
         version: link:../properties
+      '@accomplice/sources':
+        specifier: workspace:*
+        version: link:../sources
       '@accomplice/store':
         specifier: workspace:*
         version: link:../store
@@ -399,10 +402,6 @@ importers:
       zod:
         specifier: 4.4.3
         version: 4.4.3
-    devDependencies:
-      '@accomplice/sources':
-        specifier: workspace:*
-        version: link:../sources
 
   packages/contract:
     dependencies:

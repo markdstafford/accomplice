@@ -15,6 +15,7 @@ import {
 import {
   logRequiresResnapshot,
   previewContentChange,
+  previewItemPurge,
   readLogHead,
   readLogRange,
   type ReadDatabase,
@@ -231,6 +232,25 @@ export function renderBatch(
       deniedUntilEnter.set(refKey(ref), row.position);
     }
     const withdrawnRefs = new Set(deniedUntilEnter.keys());
+    const purges = new Map<string, Set<string>>();
+    if (builtIn)
+      for (const row of rows) {
+        check();
+        if (row.kind !== previewItemPurge) continue;
+        const { coveredAt } = row.data;
+        if (typeof coveredAt !== 'string' || !/^p-[1-9]\d*$/.test(coveredAt))
+          throw new UnsafeProjection();
+        const position = Number(coveredAt.slice(2));
+        if (
+          position <= after ||
+          position >= row.position ||
+          row.subjectKind !== 'preview-content'
+        )
+          throw new UnsafeProjection();
+        const refs = purges.get(coveredAt) ?? new Set<string>();
+        refs.add(row.subjectId);
+        purges.set(coveredAt, refs);
+      }
 
     const ordinary: string[] = [];
     const prefix: string[] = contentPrefix ? [contentPrefix] : [];
@@ -251,7 +271,12 @@ export function renderBatch(
       Extract<StreamEvent, { type: 'view-directory' }>['directory'] | undefined;
     for (const row of rows) {
       check();
-      if (row.withdrawal || row.kind === previewContentChange) continue;
+      if (
+        row.withdrawal ||
+        row.kind === previewContentChange ||
+        row.kind === previewItemPurge
+      )
+        continue;
       for (const event of scope.project(row, views)) {
         check();
         if (
@@ -319,6 +344,12 @@ export function renderBatch(
             ...event,
             replacements: [...replacements.values()],
           });
+        } else if (
+          event.type === 'preview-invalidated' &&
+          !event.retired &&
+          purges.get('p-' + row.position)?.has(event.itemRef.id)
+        ) {
+          append({ ...event, purge: true }, ordinary);
         } else append(event, ordinary);
         firstOrdinary = Math.min(firstOrdinary, event.position);
       }

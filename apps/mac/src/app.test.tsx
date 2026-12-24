@@ -43,7 +43,7 @@ import { createClientCache } from './live/cache.js';
 import { attemptMs } from './connection/controller.js';
 import { sourceWarning } from './shell/source-health.js';
 import type { ConnectionInfo } from './connection/native.js';
-import type { ViewState } from './live/reducer.js';
+import { itemKey, type ViewState } from './live/reducer.js';
 
 const parseMarkdownBody = vi.hoisted(() => vi.fn());
 vi.mock('@accomplice/markdown', async (load) => {
@@ -266,6 +266,7 @@ test('a current built-in preview dwells only after settings arrive, lingers on o
   };
   await mount(service, true, undefined, viewId);
   await send(service, caught(1, checkpoint(1)));
+  await act(async () => (options()[0] as HTMLElement).click());
   act(() => list().focus());
   expect(host.textContent).toContain('Authorized preview');
   await tick(1000);
@@ -298,7 +299,7 @@ test('a current built-in preview dwells only after settings arrive, lingers on o
     early: true,
   });
   expect(options()).toHaveLength(1);
-  expect(selection()).toBe('Unread: Conversation b');
+  expect(selection()).toBeUndefined();
   await act(async () => late.resolve(preview('Withdrawn late preview', 2)));
   expect(host.textContent).not.toContain('Withdrawn late preview');
   expect(host.textContent).not.toContain('Conversation a');
@@ -3873,6 +3874,44 @@ test('pinning a view updates the sidebar without removing collection chips', asy
   expect(catchUpChip()).toBeDefined();
 });
 
+test('an ambiguous snapshot hold hides rows and preview but keeps the same View settings control', async () => {
+  const { native, fetch, viewFixture } = createSettingsFixture();
+  root = createRoot(host);
+  await act(async () =>
+    root!.render(
+      <App native={native} fetch={fetch} initialViewId="local-all" />,
+    ),
+  );
+  await tick();
+  await act(async () => (options()[1] as HTMLElement).click());
+  const selected = selection();
+  const title = preview()?.querySelector('h2')?.textContent;
+  expect(selected).toBeTruthy();
+  expect(title).toBeTruthy();
+  await chooseMore('View settings');
+  await act(async () =>
+    [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')]
+      .find((element) => element.textContent?.startsWith('Properties'))!
+      .click(),
+  );
+  const field = () =>
+    document.querySelector<HTMLInputElement>('[role="dialog"] input');
+  const focused = field()!;
+  expect(focused).not.toBeNull();
+  act(() => focused.focus());
+  await act(async () => viewFixture.holdAll());
+  expect(options()).toHaveLength(0);
+  expect(preview()?.querySelector('h2') ?? null).toBeNull();
+  expect(field()).toBe(focused);
+  expect(document.activeElement).toBe(focused);
+  await act(async () => viewFixture.releaseAll());
+  await tick(100);
+  expect(selection()).toBe(selected);
+  expect(preview()?.querySelector('h2')?.textContent).toBe(title);
+  expect(field()).toBe(focused);
+  expect(document.activeElement).toBe(focused);
+});
+
 test('the Settings browser fixture connects through the real client and loads each editable section', async () => {
   const failedOnce = new Set<string>();
   const { native, fetch, openNativeSettings } = createSettingsFixture(
@@ -4487,7 +4526,12 @@ test('list and triage distinguish every wire body state and preserve message met
   expect(open).toHaveBeenCalledExactlyOnceWith('https://example.test/guide');
 });
 
-test('a content notice purges only the selected preview, waits for caught-up and rejects a late reply', async () => {
+test.each(['global', 'item'] as const)(
+  'a %s preview purge waits for caught-up and rejects a late reply',
+  exercisePreviewPurge,
+);
+
+async function exercisePreviewPurge(mode: 'global' | 'item') {
   const service = new Fixture();
   const cache = createClientCache();
   const nativeReply = deferred<void>();
@@ -4505,6 +4549,19 @@ test('a content notice purges only the selected preview, waits for caught-up and
     ...row('r-' + 'a'.repeat(43), 0, 'Release conversation'),
     itemRef: { kind: 'conversation', id: 'r-' + 'a'.repeat(43) },
   };
+  const second = {
+    ...row('r-' + 'b'.repeat(43), 1, 'Other conversation'),
+    itemRef: { kind: 'conversation', id: 'r-' + 'b'.repeat(43) },
+  };
+  const invalidate = (position: number, purge = true) =>
+    mode === 'global'
+      ? { type: 'preview-content-invalidated' as const, position }
+      : {
+          type: 'preview-invalidated' as const,
+          itemRef: first.itemRef,
+          position,
+          ...(purge ? { purge: true as const } : {}),
+        };
   const checkpoint = (position: number) =>
     marker.parse(
       btoa(JSON.stringify([1, 'test-database', position])).replace(/=+$/, ''),
@@ -4550,7 +4607,11 @@ test('a content notice purges only the selected preview, waits for caught-up and
   service.fetch = async (input, init) => {
     const path = new URL(String(input)).pathname;
     if (path === '/v1/views/' + viewId + '/snapshot')
-      return json({ ...snapshot([first]), viewId, marker: checkpoint(1) });
+      return json({
+        ...snapshot(mode === 'global' ? [first] : [first, second]),
+        viewId,
+        marker: checkpoint(1),
+      });
     if (path === '/v1/items/' + first.itemRef.id + '/preview') {
       reads.push(init?.signal);
       if (reads.length === 1)
@@ -4566,10 +4627,18 @@ test('a content notice purges only the selected preview, waits for caught-up and
   parseMarkdownBody.mockClear();
   await mount(service, true, cache, viewId);
   await send(service, caught(1, checkpoint(1)));
-  expect(options()).toHaveLength(1);
+  const rowCount = mode === 'global' ? 1 : 2;
+  expect(options()).toHaveLength(rowCount);
   await act(async () => (options()[0] as HTMLElement).click());
   expect(parseMarkdownBody).toHaveBeenCalledTimes(1);
   expect(preview()?.textContent).toContain('@Private Mira');
+  if (mode === 'item')
+    await send(service, {
+      type: 'preview-invalidated',
+      itemRef: second.itemRef,
+      position: 2,
+      purge: true,
+    });
   await send(service, caught(2, checkpoint(2)));
   expect(reads).toHaveLength(1);
   expect(parseMarkdownBody).toHaveBeenCalledTimes(1);
@@ -4605,11 +4674,12 @@ test('a content notice purges only the selected preview, waits for caught-up and
   // commits. Exercise the still-connected old trigger in that interval.
   let raced = false;
   const unsubscribe = cache.getQueryCache().subscribe(({ query }) => {
-    if (
-      raced ||
-      (query.state.data as ViewState | undefined)?.previewContentAt !== 3
-    )
-      return;
+    const state = query.state.data as ViewState | undefined;
+    const barrier =
+      mode === 'global'
+        ? state?.previewContentAt
+        : state?.previewPurges?.get(itemKey(first.itemRef));
+    if (raced || barrier !== 3) return;
     raced = true;
     expect(link.isConnected).toBe(true);
     expect(
@@ -4622,7 +4692,7 @@ test('a content notice purges only the selected preview, waits for caught-up and
     placeMention.click();
   });
   try {
-    await send(service, { type: 'preview-content-invalidated', position: 3 });
+    await send(service, invalidate(3));
   } finally {
     unsubscribe();
   }
@@ -4639,7 +4709,7 @@ test('a content notice purges only the selected preview, waits for caught-up and
   expect(host.innerHTML).not.toContain(url);
   expect(host.innerHTML).not.toContain(placeUrl);
   expect(host.textContent).not.toMatch(/Release handbook|Private Mira/);
-  expect(options()).toHaveLength(1);
+  expect(options()).toHaveLength(rowCount);
   await act(async () =>
     nativeReply.reject(new Error('synthetic launcher error')),
   );
@@ -4647,7 +4717,7 @@ test('a content notice purges only the selected preview, waits for caught-up and
 
   await send(service, caught(3, checkpoint(3)));
   expect(reads).toHaveLength(2);
-  await send(service, { type: 'preview-content-invalidated', position: 4 });
+  await send(service, invalidate(4));
   expect(reads[1]?.aborted).toBe(true);
   await act(async () =>
     pending.resolve(
@@ -4659,7 +4729,14 @@ test('a content notice purges only the selected preview, waits for caught-up and
   await send(service, caught(4, checkpoint(4)));
   expect(preview()?.textContent).toContain('Ask @someone in #channel');
   expect(reads).toHaveLength(3);
-  await send(service, { type: 'preview-content-invalidated', position: 4 });
+  await send(service, invalidate(4));
   expect(reads).toHaveLength(3);
-  expect(options()).toHaveLength(1);
-});
+  expect(options()).toHaveLength(rowCount);
+  if (mode === 'item') {
+    const message = preview()!.querySelector('#message-one');
+    await send(service, invalidate(5, false));
+    await send(service, caught(5, checkpoint(5)));
+    expect(preview()!.querySelector('#message-one')).toBe(message);
+    expect(reads).toHaveLength(4);
+  }
+}

@@ -5,6 +5,10 @@
 
 ## Visual regression checks
 
+- `apps/mac/src/live/scroll-anchor.tsx` captures list occurrence and preview message
+  positions before React changes either pane. Restoration uses only opaque IDs
+  and offsets, not selection or document caches. `mac-shell.tsx` keeps an admitted
+  settings definition through a same-view hold and serializes saves by session and view.
 - `apps/mac/src/settings/browser.int.test.ts` mounts the real App with synthetic transports.
   Check Browse with the active chip, overflow, pane controls, pointer and keyboard selection,
   first-run actions and coverage spacing here. The UI gallery's full-size reference uses a plain title.
@@ -157,6 +161,12 @@ by private workspace manifests. This is inferred package metadata, not a configu
 
 ## Markdown content contract
 
+- `packages/store/src/preview-content-changes.ts` finalizes scoped hard preview
+  markers only after proving same-commit coverage. `apps/service/src/live/replay.ts`
+  attaches `purge: true` to the already-covered event, or sends the existing early
+  global notice for uncovered inputs. `apps/mac/src/live/{reducer,use-live-view,item-actions}.ts(x)`
+  separates immediately observed purges, committed invalidations and display identity.
+  See [preview freshness and placement order](../decisions/preview-freshness-and-placement-order.md).
 - `apps/mac/src/live/read-only-markdown.tsx` adapts the shared dialect to React:
   exact decoded destinations, safe node projection, document-local boundary and memo.
   Its prose pass recognizes standalone shortcodes without treating times or
@@ -217,7 +227,7 @@ by private workspace manifests. This is inferred package metadata, not a configu
   with a separate main-only capability. No production GitHub opener exists.
 - The UI timeline owns the flat list, civil-day and clock formatting, turn
   boundaries and inline slots. Each list item has a `message-<encoded message id>`
-  anchor for #163; no open-position or scroll restoration behavior is implemented.
+  anchor for same-preview scroll restoration.
   Settings and the design lab reuse the presentation. See
   [timeline verification](preview-reference-verification.md#reading-timeline-issue-160).
 
@@ -703,7 +713,7 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   the resumable prefix phases used only by background refresh. Migration 0033 adds private
   `conversation_replay.work_progress`; `visibility/projection.ts` prepares observer inputs
   and applies changed-only batches at final publication.
-  `visibility/properties.ts` owns the five rule projections and their dependency index.
+  `visibility/properties.ts` owns the five rule projections and diffs their reverse keys.
   `links/` admits direct citations and maintains proof on source changes. The package's
   `schema/` exports tables to the store migration glob. Migration 0013 adds formation;
   0014 adds the durable replay basis so ordinary catch-up reads only the suffix.
@@ -1242,7 +1252,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   zero-debounce writer job, dirty refs, readiness fence and predecessor edit
   script. `schema/views.ts` owns distinct membership (migration 0026) and derived
   group/occurrence placement (0027). The writer commits both placements and identifier-only
-  obligations against current owner inputs, and schedules one keyed calendar boundary for
+  obligations against current owner inputs. Same-bucket moves use the distinct script and
+  the Mac reorders each admitted group's refs at the acknowledged marker. The writer
+  schedules one keyed calendar boundary for
   date-grouped views. `grouping.test.ts` and `projection.test.ts` exercise grouping,
   decision/arrival reconciliation, and daylight-saving, zone and restart behavior.
   `readViewLag` reports which views are behind and the recent change kinds, for the transport's

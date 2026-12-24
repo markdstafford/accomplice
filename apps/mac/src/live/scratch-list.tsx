@@ -57,6 +57,7 @@ import {
 } from './attention-actions.js';
 import { useRowMotion } from '../motion/row-motion.js';
 import type { TimelineEnvironment } from './conversation-timeline.js';
+import { ScrollAnchor } from './scroll-anchor.js';
 
 export function resolveSelection(
   selected: string | undefined,
@@ -91,6 +92,7 @@ export function ScratchList({
   shortcuts,
   session,
   previewShown,
+  previewPort,
   openSource,
   openMarkdownLink,
   timeline,
@@ -112,6 +114,7 @@ export function ScratchList({
   shortcuts?: ShortcutOverrides;
   session?: Session | undefined;
   previewShown?: boolean;
+  previewPort?: RefObject<HTMLElement | null>;
   openSource?: ((url: string) => Promise<void>) | undefined;
   openMarkdownLink?: ((url: string) => Promise<void>) | undefined;
   timeline?: TimelineEnvironment | undefined;
@@ -153,7 +156,9 @@ export function ScratchList({
     item: string;
     generation: number;
   }>();
+  const admitted = useRef(false);
   if (version !== selectFirstVersion) {
+    admitted.current = false;
     setVersion(selectFirstVersion);
     setSelected(undefined);
     setLingering(undefined);
@@ -161,6 +166,11 @@ export function ScratchList({
     setDecided(undefined);
   }
   const interaction = useRef(0);
+  const [openIntent, setOpenIntent] = useState<{
+    item: string;
+    revision: number;
+  }>();
+  const held = useRef(false);
   const restoreFocus = useRef(false);
   const layer = useRef<HTMLDivElement | null>(null);
   const id = useId();
@@ -263,11 +273,19 @@ export function ScratchList({
           pending.intent,
         )
       : undefined;
+  const withdrawn = !!(
+    selectedItem &&
+    live?.withdrawnAt.get(selectedItem) !==
+      previousAccess.current?.get(selectedItem)
+  );
   const active =
     occurrences &&
     (reconciled ||
-      pickOccurrence(selected, previous.current, occurrences) ||
-      (live?.projection.directory && selected === undefined
+      (live?.viewId === 'scratch' || (!held.current && !withdrawn)
+        ? pickOccurrence(selected, previous.current, occurrences)
+        : (occurrences.find(({ key }) => key === selected)?.key ??
+          occurrences.find(({ item }) => item === selectedItem)?.key)) ||
+      (live?.projection.directory && selected === undefined && !admitted.current
         ? occurrences[0]?.key
         : undefined));
   const selectedRow = rows?.find((row) => keyFor(row) === active);
@@ -275,9 +293,13 @@ export function ScratchList({
   const preset = live?.projection.directory?.views.find(
     (v) => v.definition.id === live.viewId,
   );
-  const choose = (key: string | undefined) => {
+  const choose = (key: string | undefined, deliberate = true) => {
     if (key !== active) selectionRevision.current++;
     interaction.current++;
+    const item =
+      deliberate &&
+      occurrences?.find((occurrence) => occurrence.key === key)?.item;
+    setOpenIntent(item ? { item, revision: interaction.current } : undefined);
     setSelectionIntent(undefined);
     setSelected(key);
     if (key !== selected) setLingering(undefined);
@@ -355,7 +377,10 @@ export function ScratchList({
       (intent === 'return' && present) ||
       (intent !== 'return' && (!present || committed))
     ) {
-      choose(actedOccurrence(origin, order, committedOccurrences, intent));
+      choose(
+        actedOccurrence(origin, order, committedOccurrences, intent),
+        false,
+      );
     } else if (intent !== 'return' || affected.includes(item)) {
       setSelectionIntent({
         origin,
@@ -393,6 +418,11 @@ export function ScratchList({
     readPreviewAccess,
     interaction,
     selectionRevision,
+    dwellIntent:
+      openIntent?.item === (selectedRow && itemKey(selectedRow.itemRef))
+        ? openIntent?.revision
+        : undefined,
+    requireDwellIntent: true,
     previousOrder: previous,
     onResult: accept,
     visibleSlots: () => {
@@ -465,12 +495,15 @@ export function ScratchList({
 
   useLayoutEffect(() => {
     if (!keys || !rows) {
+      held.current = true;
       previousRows.current = [];
-      previousAccess.current = undefined;
       setLingering(undefined);
+      setOpenIntent(undefined);
       setSelectionIntent(undefined);
       return;
     }
+    held.current = false;
+    if (active !== undefined) admitted.current = true;
     previousRows.current = rows;
     previousAccess.current = live?.withdrawnAt;
     if (heldRow && lingering !== heldRow) setLingering(heldRow);
@@ -495,12 +528,18 @@ export function ScratchList({
       }
     }
   });
+  const scrolledIntent = useRef(0);
   useLayoutEffect(() => {
-    if (active !== undefined && list.current === document.activeElement)
+    if (
+      scrolledIntent.current !== interaction.current &&
+      active !== undefined &&
+      list.current === document.activeElement
+    )
       document
         .getElementById(optionId(active))
         ?.scrollIntoView?.({ block: 'nearest' });
-  }, [active, live, list, optionId]);
+    scrolledIntent.current = interaction.current;
+  });
 
   const failedIndex = actions.failure
     ? (occurrences?.findIndex(({ item }) => item === actions.failure?.key) ??
@@ -539,7 +578,18 @@ export function ScratchList({
     };
   });
 
-  if (!live || !keys || !rows) return null;
+  const pane = (children?: ReactNode) => (
+    <ScrollAnchor scope="list" port={() => list.current} kind="list">
+      <ScrollAnchor
+        scope={selectedRow ? itemKey(selectedRow.itemRef) : selectedItem}
+        port={() => previewPort?.current ?? null}
+        kind="preview"
+      >
+        {children}
+      </ScrollAnchor>
+    </ScrollAnchor>
+  );
+  if (!live || !keys || !rows) return pane();
   const empty = keys.length === 0;
   const slots = actions.markers
     .filter((entry) => entry.slot !== undefined)
@@ -634,7 +684,7 @@ export function ScratchList({
     else if (!unmatchedLinger || index !== heldIndex)
       ungrouped.push(renderOption(row, index));
   }
-  return renderPanes(
+  const contents = renderPanes(
     <FeedbackSurface
       visibleSlots={slots.map(({ id }) => id)}
       feedback={slots.map(({ id, content }) => ({
@@ -722,4 +772,5 @@ export function ScratchList({
     selectedRow ? title(selectedRow.fields.title) : undefined,
     actions.previewNode,
   );
+  return pane(contents);
 }

@@ -982,22 +982,30 @@ export class ViewProjectionWriter {
       }
       if (view.group) {
         const prior = new Map(
-          previousGroups.map(({ id, items }) => [id, items]),
+          previousGroups.map(({ id, items }) => [id, new Set(items.map(key))]),
         );
-        // Reference labels aren't persisted or reconstructible at old markers.
-        // A refresh makes the current names obligations even if the order stayed put.
-        const refreshNames =
-          this.ports.catalog.get(view.group)?.kind === 'reference';
+        // Every dirty ref advances input at least once. Group-only inputs
+        // (including reference headings and calendar/settings changes) add
+        // their own increment. If we can't account for all increments, keep
+        // the conservative full refresh; don't assume headings stayed put.
+        const full = rebuild || state.input - state.applied !== dirtyIds.size;
         const replacements = placements
-          .filter(
-            ({ id, items }) =>
-              rebuild ||
-              refreshNames ||
-              JSON.stringify(prior.get(id)) !== JSON.stringify(items),
-          )
+          .filter(({ id, items }) => {
+            const before = prior.get(id);
+            return (
+              full ||
+              before?.size !== items.length ||
+              items.some((ref) => !before.has(key(ref)))
+            );
+          })
           .map(({ id }) => id);
-        // A grouped empty view still needs order [] when grouping is installed.
-        this.#logGroups(tx, row.id, replacements);
+        const orderChanged =
+          previousGroups.length !== placements.length ||
+          placements.some(({ id }, i) => id !== previousGroups[i]?.id);
+        // Distinct moves determine within-bucket order. Publish group records
+        // only for membership, order of buckets, or a possible heading change.
+        if (full || orderChanged || replacements.length)
+          this.#logGroups(tx, row.id, replacements);
       }
       if (oldUnread !== newUnread || before.length !== next.length)
         this.#log(tx, row.id, row.id, 'count');

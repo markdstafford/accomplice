@@ -1030,6 +1030,35 @@ test('keep the earliest identity, freeze an unread-intermediate cohort, and reso
   ).toEqual([b1, b2].sort());
 });
 
+test('recomputing rules adds only new reverse inputs for an appended member', () => {
+  const f = fixture();
+  f.channel('A');
+  const first = f.write(message('A', '10.000000'));
+  const address = f.address(first);
+  expect(f.read(address)).toMatchObject({
+    kind: 'row',
+    row: { properties: { messageCount: { value: 1 } } },
+  });
+  f.db.transaction(({ db }) => {
+    db.run(
+      sql`CREATE TEMP TABLE input_writes (operation TEXT, dependency TEXT)`,
+    );
+    db.run(sql`CREATE TEMP TRIGGER track_input_insert AFTER INSERT ON conversation_property_inputs
+      BEGIN INSERT INTO input_writes VALUES ('insert', NEW.dependency); END`);
+    db.run(sql`CREATE TEMP TRIGGER track_input_delete AFTER DELETE ON conversation_property_inputs
+      BEGIN INSERT INTO input_writes VALUES ('delete', OLD.dependency); END`);
+  });
+  const appended = f.write(message('A', '11.000000'));
+  expect(f.address(appended)).toBe(address);
+  expect(f.read(address)).toMatchObject({
+    kind: 'row',
+    row: { properties: { messageCount: { value: 2 } } },
+  });
+  expect(f.db.read((db) => db.all(sql`SELECT * FROM input_writes`))).toEqual([
+    { operation: 'insert', dependency: appended },
+  ]);
+});
+
 test('a hidden proof cannot combine public rows; gain/revoke does not widen a captured scope', () => {
   const f = fixture();
   f.channel('A');

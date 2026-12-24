@@ -18,6 +18,8 @@ import {
   readViewLag,
   ViewProjectionWriter,
   viewMembers,
+  viewChange,
+  viewGroupsChanged,
   viewIds,
   viewOwner,
   viewSettled,
@@ -216,6 +218,7 @@ test('the writer settles one item with multiple occurrences, including after a p
     ['docs', 'Docs'],
   ]);
   const suppressed = new Set<string>();
+  const activity = new Map([['third', 100]]);
   const rows = [first, second];
   const writer = new ViewProjectionWriter(db, jobs, {
     catalog,
@@ -232,7 +235,7 @@ test('the writer settles one item with multiple occurrences, including after a p
           if (name === 'hasActivitySinceOpened') return known(true);
           if (name === 'attention') return known('input');
           if (name === 'lastActivityAt')
-            return known(lastActivity + (ref.itemId === 'third' ? 100 : 0));
+            return known(lastActivity + (activity.get(ref.itemId) ?? 0));
           return pending();
         },
       }),
@@ -264,6 +267,31 @@ test('the writer settles one item with multiple occurrences, including after a p
     expect(db.read((db) => viewSettled(db, viewOwner))).toBe(true);
     expect(db.read(readLogHead).head).toBe(beforePin + 1);
     expect(groups()).toEqual(initial);
+    const beforeMove = db.changeLog.head();
+    db.transaction((tx) => {
+      activity.set('second', 50);
+      writer.changed(tx, 'second', false, false);
+    });
+    await settle();
+    expect(items()).toEqual(['second', 'first']);
+    expect(groups()[1]?.items).toEqual([second, first]);
+    const moveEvents = db.changeLog.readAfter(beforeMove, 100);
+    expect(moveEvents.filter(({ kind }) => kind === viewGroupsChanged)).toEqual(
+      [],
+    );
+    expect(
+      moveEvents
+        .filter(
+          ({ kind, data }) =>
+            kind === viewChange && data.view === id && data.event === 'move',
+        )
+        .map(({ subjectId }) => subjectId),
+    ).toEqual(['second']);
+    db.transaction((tx) => {
+      activity.delete('second');
+      writer.changed(tx, 'second', false, false);
+    });
+    await settle();
     db.transaction((tx) => {
       names.set('docs', 'Z documentation');
       writer.referenceChanged(tx, 'topic');

@@ -303,15 +303,31 @@ export class ConversationProperties {
           set: cache,
         })
         .run();
-      tx.db
-        .delete(conversationPropertyInputs)
-        .where(eq(conversationPropertyInputs.itemId, itemId))
-        .run();
-      for (const dependency of dependencies)
+      const stored = new Set(
         tx.db
-          .insert(conversationPropertyInputs)
-          .values({ itemId, dependency })
-          .run();
+          .select({ key: conversationPropertyInputs.dependency })
+          .from(conversationPropertyInputs)
+          .where(eq(conversationPropertyInputs.itemId, itemId))
+          .all()
+          .map(({ key }) => key),
+      );
+      for (const dependency of stored)
+        if (!dependencies.has(dependency))
+          tx.db
+            .delete(conversationPropertyInputs)
+            .where(
+              and(
+                eq(conversationPropertyInputs.itemId, itemId),
+                eq(conversationPropertyInputs.dependency, dependency),
+              ),
+            )
+            .run();
+      for (const dependency of dependencies)
+        if (!stored.has(dependency))
+          tx.db
+            .insert(conversationPropertyInputs)
+            .values({ itemId, dependency })
+            .run();
       this.properties.materialAccessGained(tx, [collection(itemId)]);
       this.properties.materialChanged(tx, collection(itemId), version);
     }

@@ -37,6 +37,7 @@ export interface ViewState {
   readonly working: Projection;
   /** Content-free barriers survive retry, including for refs outside this view. */
   readonly withdrawnAt: ReadonlyMap<string, number>;
+  readonly previewPurges?: ReadonlyMap<string, number>;
   readonly previewContentAt?: number;
   readonly previewHeld?: boolean;
   readonly ordinaryPosition: number;
@@ -81,7 +82,7 @@ export function commitViewBatch(state: ViewState, event: CaughtUp): ViewState {
   const committed =
     state.viewId === 'scratch'
       ? { ...state.working, items: scratchOrder(state.working.items) }
-      : state.working;
+      : orderGroupOccurrences(state.working);
   validateGroups(state.viewId, committed);
   return resetViewBatch({
     ...state,
@@ -92,6 +93,29 @@ export function commitViewBatch(state: ViewState, event: CaughtUp): ViewState {
       ? { previewHeld: false }
       : {}),
   });
+}
+
+function orderGroupOccurrences(projection: Projection): Projection {
+  if (!projection.groups) return projection;
+  const indexes = new Map(
+    projection.items.map(({ itemRef }, index) => [itemKey(itemRef), index]),
+  );
+  const index = (ref: ItemRef) => indexes.get(itemKey(ref)) ?? -1;
+  let changed = false;
+  const groups = projection.groups.map((group) => {
+    if (
+      group.items.every(
+        (ref, i) => i === 0 || index(group.items[i - 1]!) < index(ref),
+      )
+    )
+      return group;
+    changed = true;
+    return {
+      ...group,
+      items: group.items.slice().sort((a, b) => index(a) - index(b)),
+    };
+  });
+  return changed ? { ...projection, groups } : projection;
 }
 
 function scratchOrder(items: readonly ViewRow[]): readonly ViewRow[] {
@@ -246,6 +270,11 @@ export function applyViewEvent(
   seen.set(key, new Set(previous).add(fingerprint));
   return {
     ...state,
+    ...(event.type === 'preview-invalidated' &&
+      event.purge &&
+      event.position > (state.previewPurges?.get(key) ?? -1) && {
+        previewPurges: new Map(state.previewPurges).set(key, event.position),
+      }),
     ordinaryPosition: event.position,
     seen,
     working: applyOrdinary(state.working, event, index),

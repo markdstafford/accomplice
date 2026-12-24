@@ -3,6 +3,7 @@ import type { ApplicationDatabase } from './database.js';
 import type { ChangeRow } from './change-log.js';
 
 export const previewContentChange = 'preview-content-invalidated';
+export const previewItemPurge = 'preview-item-purge';
 
 // TEMP triggers and tables never write the keys to the database or the log.
 // SQLite rolls this bookkeeping back with the originating write.
@@ -92,14 +93,48 @@ export function trackPreviewContentChanges(
   itemCoverage: (change: Omit<ChangeRow, 'committedAt'>) => readonly string[],
 ) {
   database.changeLog.registerKind(previewContentChange, {});
+  database.changeLog.registerKind(previewItemPurge, { coveredAt: 'id' });
   database.transaction(({ db }) => {
     db.run(
       sql`CREATE TEMP TABLE preview_content_changed (
-        message_id TEXT PRIMARY KEY NOT NULL, former_item TEXT
+        message_id TEXT PRIMARY KEY NOT NULL, former_item TEXT, hard INTEGER NOT NULL
       ) WITHOUT ROWID`,
     );
+    db.run(sql`CREATE TEMP TABLE preview_content_added (
+      message_id TEXT PRIMARY KEY NOT NULL
+    ) WITHOUT ROWID`);
     db.run(
       sql`CREATE TEMP TABLE preview_content_covered (item_id TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID`,
+    );
+    // A new pair on a pre-existing source row can repair missing content; it
+    // is not proof of an additive message. Remember actual source inserts.
+    const mark = (key: string, hard: string) => `
+      INSERT INTO preview_content_changed VALUES (${key}, CASE WHEN ${hard} THEN (
+        SELECT 'r-' || member.address FROM slack_connections AS binding
+        JOIN conversation_projected_members AS member ON member.viewer = binding.slack_user_id
+        WHERE member.message_id = ${key}
+        LIMIT 1
+      ) END, ${hard}) ON CONFLICT DO UPDATE SET
+        former_item = coalesce(preview_content_changed.former_item, excluded.former_item),
+        hard = max(preview_content_changed.hard, excluded.hard);`;
+    db.run(sql`CREATE TEMP TRIGGER preview_content_message_insert
+      AFTER INSERT ON main.source_messages WHEN NEW.deleted = 0 AND NOT EXISTS (
+        SELECT 1 FROM slack_connections AS binding
+        JOIN conversation_projected_members AS member ON member.viewer = binding.slack_user_id
+        WHERE member.message_id = NEW.id
+      )
+      BEGIN INSERT INTO preview_content_added VALUES (NEW.id) ON CONFLICT DO NOTHING; END`);
+    db.run(
+      sql.raw(`CREATE TEMP TRIGGER preview_content_message_edit
+      AFTER UPDATE ON main.source_messages
+      WHEN OLD.edited IS NOT NEW.edited OR OLD.deleted IS NOT NEW.deleted
+        OR OLD.original_missing IS NOT NEW.original_missing
+      BEGIN ${mark('NEW.id', '1')} END`),
+    );
+    db.run(
+      sql.raw(`CREATE TEMP TRIGGER preview_content_message_delete
+      BEFORE DELETE ON main.source_messages
+      BEGIN ${mark('OLD.id', '1')} END`),
     );
     for (const [table, columns, relevant] of definitions) {
       for (const operation of ['INSERT', 'DELETE', 'UPDATE'] as const) {
@@ -124,13 +159,6 @@ export function trackPreviewContentChanges(
             OR (NEW.material_ref GLOB '${labelKey}' AND OLD.current_version IS NOT NEW.current_version)`;
         if (relevant)
           when.push(rows.map((row) => '(' + relevant(row) + ')').join(' OR '));
-        const mark = (key: string) => `
-          INSERT INTO preview_content_changed VALUES (${key}, (
-            SELECT 'r-' || member.address FROM slack_connections AS binding
-            JOIN conversation_projected_members AS member ON member.viewer = binding.slack_user_id
-            WHERE member.message_id = ${key}
-            LIMIT 1
-          )) ON CONFLICT DO NOTHING;`;
         db.run(
           sql.raw(`
           CREATE TEMP TRIGGER preview_content_${table}_${operation.toLowerCase()}
@@ -139,8 +167,17 @@ export function trackPreviewContentChanges(
           BEGIN
             ${
               table === 'source_message_bodies'
-                ? rows.map((row) => mark(row + '.message_id')).join('\n')
-                : "INSERT INTO preview_content_changed VALUES ('', NULL) ON CONFLICT DO NOTHING;"
+                ? rows
+                    .map((row) =>
+                      mark(
+                        row + '.message_id',
+                        operation === 'INSERT'
+                          ? 'NOT EXISTS (SELECT 1 FROM preview_content_added WHERE message_id = NEW.message_id)'
+                          : '1',
+                      ),
+                    )
+                    .join('\n')
+                : "INSERT INTO preview_content_changed VALUES ('', NULL, 1) ON CONFLICT DO NOTHING;"
             }
           END;`),
         );
@@ -153,23 +190,28 @@ export function trackPreviewContentChanges(
         AFTER ${operation} ON main.material_source_gate
         WHEN ${gateChanges[operation]}
         BEGIN
-          INSERT INTO preview_content_changed VALUES ('', NULL) ON CONFLICT DO NOTHING;
+          INSERT INTO preview_content_changed VALUES ('', NULL, 1) ON CONFLICT DO NOTHING;
         END;`),
       );
   });
   database.finalizeChanges((tx, entries) => {
     const db = tx.db;
+    if (db.get(sql`SELECT 1 FROM temp.preview_content_added LIMIT 1`))
+      db.run(sql`DELETE FROM temp.preview_content_added`);
     if (!db.get(sql`SELECT 1 FROM temp.preview_content_changed LIMIT 1`))
       return;
     let notify = !!db.get(
       sql`SELECT 1 FROM temp.preview_content_changed WHERE message_id = ''`,
     );
     if (!notify) {
+      const coverage = new Map<string, number>();
       for (const change of entries)
         for (const itemId of itemCoverage(change))
-          db.run(
-            sql`INSERT INTO temp.preview_content_covered VALUES (${itemId}) ON CONFLICT DO NOTHING`,
-          );
+          coverage.set(itemId, change.position);
+      for (const itemId of coverage.keys())
+        db.run(
+          sql`INSERT INTO temp.preview_content_covered VALUES (${itemId})`,
+        );
       notify = !!db.get(sql`
         SELECT 1 FROM temp.preview_content_changed AS changed
         WHERE (changed.former_item IS NOT NULL AND NOT EXISTS (
@@ -185,6 +227,34 @@ export function trackPreviewContentChanges(
         LIMIT 1
       `);
       db.run(sql`DELETE FROM temp.preview_content_covered`);
+      if (!notify)
+        for (const { itemId } of db.all<{ itemId: string }>(sql`
+          SELECT former_item AS itemId FROM temp.preview_content_changed
+          WHERE former_item IS NOT NULL
+          UNION
+          SELECT 'r-' || member.address AS itemId
+          FROM temp.preview_content_changed AS changed
+          CROSS JOIN slack_connections AS binding
+          JOIN conversation_projected_members AS member ON member.viewer = binding.slack_user_id
+            AND member.message_id = changed.message_id
+          WHERE changed.hard OR EXISTS (
+            SELECT 1 FROM conversation_projected_members AS tail
+            WHERE tail.viewer = member.viewer AND tail.address = member.address
+              AND tail.ordinal > member.ordinal
+              AND NOT EXISTS (
+                SELECT 1 FROM temp.preview_content_changed AS fresh
+                WHERE fresh.message_id = tail.message_id AND NOT fresh.hard AND fresh.former_item IS NULL
+              )
+          )
+        `)) {
+          tx.recordChange({
+            kind: previewItemPurge,
+            subjectId: itemId,
+            subjectKind: 'preview-content',
+            viewHints: [...builtInViews],
+            data: { coveredAt: 'p-' + coverage.get(itemId)! },
+          });
+        }
     }
     db.run(sql`DELETE FROM temp.preview_content_changed`);
     if (notify)

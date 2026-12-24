@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useId,
   useLayoutEffect,
   useRef,
@@ -146,9 +147,8 @@ export function MacShell({
     view.status === 'live'
       ? directory?.find((p) => p.definition.id === view.viewId)
       : undefined;
-  // A withdrawal clears the projection's directory until the view catches up.
-  // Keep the same view's definition through that gap so an open View settings
-  // panel survives; any other change still drops it.
+  // An admitted definition is panel state, not authority for any rows.
+  // Keep the same view's controls mounted while its data is held back.
   const sessionId = connection.session?.id;
   const [kept, setKept] = useState<{
     session: typeof sessionId;
@@ -158,10 +158,10 @@ export function MacShell({
     setKept({ session: sessionId, preset: livePreset });
   const preset =
     livePreset ??
-    (view.status === 'live' &&
-    !directory &&
-    kept?.session === sessionId &&
-    kept?.preset.definition.id === view.viewId
+    ((view.status !== 'live' || !directory) &&
+    kept &&
+    kept.session === sessionId &&
+    kept.preset.definition.id === viewIdentity
       ? kept.preset
       : undefined);
   const viewToken = preset?.definition.id;
@@ -253,28 +253,31 @@ export function MacShell({
   const [savingSettings, setSavingSettings] = useState<string>();
   const savedSession = useRef(connection.session);
   const activeView = useRef(viewToken);
-  const saving = useRef(new Map<string, { nextWidth?: ViewPatch }>());
+  const saving = useRef(new Map<string, ViewPatch[]>());
   savedSession.current = connection.session;
   activeView.current = viewToken;
   useLayoutEffect(() => {
     setDraft(undefined);
     setViewMenu(false);
     setSaveFailure(undefined);
-  }, [viewToken, connection.session?.id]);
+  }, [viewIdentity, connection.session?.id]);
+  useLayoutEffect(() => {
+    if (view.status === 'live' && directory && !livePreset) setViewMenu(false);
+  }, [view.status, directory, livePreset]);
   function patch(patch: ViewPatch) {
     const session = connection.session;
     if (!session || !viewToken) return;
     const key = session.id + ':' + viewToken;
     const inFlight = saving.current.get(key);
     if (inFlight) {
-      if (patch.previewWidth !== undefined) inFlight.nextWidth = patch;
+      inFlight.push(patch);
       return;
     }
-    const queue: { nextWidth?: ViewPatch } = {};
+    const queue: ViewPatch[] = [patch];
     saving.current.set(key, queue);
     setSavingSettings(viewToken);
     const save = async () => {
-      let intent: ViewPatch | undefined = patch;
+      let intent = queue.shift();
       while (intent && savedSession.current === session) {
         const current = () =>
           savedSession.current === session && activeView.current === viewToken;
@@ -287,8 +290,7 @@ export function MacShell({
         } catch {
           if (current()) setSaveFailure({ id: viewToken, patch: intent });
         }
-        intent = queue.nextWidth;
-        delete queue.nextWidth;
+        intent = queue.shift();
       }
       saving.current.delete(key);
       if (savedSession.current === session)
@@ -318,6 +320,11 @@ export function MacShell({
   const previewId = useId();
   const [previewShown, setPreviewShown] = useState(true);
   const [preview, setPreview] = useState<HTMLElement | null>(null);
+  const previewPort = useRef<HTMLElement | null>(null);
+  const attachPreview = useCallback((node: HTMLElement | null) => {
+    previewPort.current = node;
+    setPreview(node);
+  }, []);
   const [listPane, setListPane] = useState<HTMLDivElement | null>(null);
   const movement = useRef<((delta: 1 | -1) => void) | null>(null);
   const warningHadFocus = useRef(false);
@@ -826,6 +833,7 @@ export function MacShell({
             key={`${connection.session?.id}:${viewIdentity ?? ''}`}
             session={connection.session}
             previewShown={previewShown}
+            previewPort={previewPort}
             openSource={openSource}
             openMarkdownLink={openMarkdownLink}
             timeline={timeline}
@@ -875,7 +883,7 @@ export function MacShell({
                     state.kind === 'empty' && title === undefined ? null : (
                       <PreviewPane
                         id={previewId}
-                        ref={setPreview}
+                        ref={attachPreview}
                         tabIndex={0}
                         aria-label="Preview"
                       >

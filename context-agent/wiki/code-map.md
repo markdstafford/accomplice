@@ -73,7 +73,7 @@
   installs into the private pnpm store before Nx selection. Host Rust uses direct pinned
   binaries; only CI can provision a toolchain.
 - `ci-comparison.mjs` publishes GitHub's comparison; `ci.mjs` checks the workflow context
-  before reaching CI signing. Linux runs static, browser and a six-way Vitest integration
+  before reaching CI signing. Linux runs static, browser and an eight-way Vitest integration
   matrix in parallel with the Mac job. The required Common checks status depends on every
   Linux job. The Mac uses the uncached service `test-native-smoke` target and reserves
   its full service rerun for nightly/manual/explicit full verification. `parity.test.mjs`

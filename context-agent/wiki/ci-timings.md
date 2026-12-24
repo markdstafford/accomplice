@@ -7,7 +7,7 @@ most **1,000 s** alone.
 ## Where the baseline comes from
 
 - **The nightly full run.** `ci.yml`'s schedule (`0 10 * * *`, 10:00 UTC daily) runs every
-  group in bootstrap mode: static, browser, every integration shard (six since #182, four before) over every project,
+  group in bootstrap mode: static, browser, every integration shard (eight since #221, six since #182, four before) over every project,
   and the Mac job's full service rerun. A manual `workflow_dispatch` run is the same.
   PR runs select affected tests and main pushes skip browser and integration, so only these
   runs are comparable with each other.
@@ -163,6 +163,10 @@ hosted runners, before:
 - **After:** six hosted runs took 134 to 245 s (median 226) with the same read counts. The longest daily
   wait measured was 109 s.
 
-So `solo` is gone and the file packs like any other. The record is the median of runs 51629058496,
+So `solo` is gone and the file packs like any other. That alone did not shorten the slowest shard: three
+full runs (51646836875, attempts 1 to 3) had slowest shards of 446, 495 and 558 s, although all six were
+planned at 329 s. Slow runners stretch a whole shard by about 1.5 times, so the shards had to be smaller.
+There are now eight, planned at 242 to 275 s. `ai-process` (275 s) sets the floor; a ninth would
+not help until that file is split. The record is the median of runs 51629058496,
 51491748792, 51427754166, 51387635993 and 51383179632, except the deep file, which is the median of the
 six measurements (run 51645777267).

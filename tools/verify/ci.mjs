@@ -13,8 +13,8 @@ import { result, root, verify } from './verify.mjs';
 
 const integrationShard = (name, env) => {
   const shard = env.VERIFY_INTEGRATION_SHARD;
-  if (shard && (name !== 'integration' || !/^[1-6]\/6$/.test(shard)))
-    throw new Error('expected integration shard 1/6 through 6/6');
+  if (shard && (name !== 'integration' || !/^[1-8]\/8$/.test(shard)))
+    throw new Error('expected integration shard 1/8 through 8/8');
   return shard || undefined;
 };
 

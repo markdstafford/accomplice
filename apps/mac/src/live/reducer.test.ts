@@ -193,6 +193,25 @@ test('partial replay cannot resurrect a purge and replays legitimate re-entry on
   ).toEqual(commit);
 });
 
+test('withdrawal supersedes an item purge before legitimate re-entry', () => {
+  const initial = installViewSnapshot(snapshot([row('a', 1)]));
+  const purged = applyViewEvent(initial, {
+    type: 'preview-invalidated',
+    position: 7,
+    itemRef: ref('a'),
+    purge: true,
+  });
+  expect(purged.previewPurges?.get(itemKey(ref('a')))).toBe(7);
+  const dropped = applyViewEvent(purged, withdrawn(8, ref('a')));
+  expect(dropped.withdrawnAt.get(itemKey(ref('a')))).toBe(8);
+  const restored = commitViewBatch(
+    applyViewEvent(dropped, entered(9, row('a', 1))),
+    { type: 'caught-up', position: 9, marker: initial.marker },
+  );
+  expect(restored.committed.items).toEqual([row('a', 1)]);
+  expect(restored.previewPurges?.has(itemKey(ref('a')))).toBe(false);
+});
+
 test('off-view withdrawal leaves the count alone and a replacement snapshot clears barriers', () => {
   const initial = installViewSnapshot(snapshot([row('a', 1)]));
   const outside = ref('a', 'other');

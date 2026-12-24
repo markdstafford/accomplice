@@ -104,6 +104,16 @@ const hash = (prefix: string, identity: unknown[]) =>
   prefix +
   '-' +
   createHash('sha256').update(JSON.stringify(identity)).digest('base64url');
+/** Date-group publications are only reusable within their writer calendar day. */
+export const groupingBasis = (
+  definition: PropertyDefinition | undefined,
+  now: number,
+  zone: string,
+) =>
+  definition?.kind === 'date'
+    ? hash('d', [zone, calendar(zone)(now).day])
+    : 'fixed';
+
 export const groupId = (property: string, bucket: unknown[]) =>
   hash('g', [property, ...bucket]);
 export const occurrenceId = (group: string, item: ItemRef) =>

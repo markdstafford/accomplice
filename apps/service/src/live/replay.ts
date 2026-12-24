@@ -3,6 +3,7 @@ import {
   topologyChange,
   viewAccessLost,
   viewFence,
+  viewGroupsChanged,
   viewIds,
 } from '@accomplice/views';
 import {
@@ -267,6 +268,7 @@ export function renderBatch(
       string,
       Extract<StreamEvent, { type: 'view-groups' }>
     >();
+    const groupChanges: typeof rows = [];
     let directory:
       Extract<StreamEvent, { type: 'view-directory' }>['directory'] | undefined;
     for (const row of rows) {
@@ -277,6 +279,11 @@ export function renderBatch(
         row.kind === previewItemPurge
       )
         continue;
+      if (builtIn && row.kind === viewGroupsChanged) {
+        groupChanges.push(row);
+        firstOrdinary = Math.min(firstOrdinary, row.position);
+        continue;
+      }
       for (const event of scope.project(row, views)) {
         check();
         if (
@@ -353,6 +360,11 @@ export function renderBatch(
         } else append(event, ordinary);
         firstOrdinary = Math.min(firstOrdinary, event.position);
       }
+    }
+    for (const event of scope.projectGroups(groupChanges, rows, views)) {
+      if (groups.has(event.viewId) || !views.has(event.viewId))
+        throw new UnsafeProjection();
+      groups.set(event.viewId, event);
     }
     const seen = new Set<string>();
     for (const { ref, position } of logged) {

@@ -140,7 +140,9 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
   const denied = new Set<string>();
   let allSnapshots = 0;
   let viewWrites = 0;
-  let replacement: { promise: Promise<void>; release: () => void } | undefined;
+  let replacement:
+    | { view: BuiltinViewKey; promise: Promise<void>; release: () => void }
+    | undefined;
   const watching = new Set([rows[3]!.itemRef.id]);
   const choices = new Map<
     string,
@@ -403,7 +405,7 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
           groups: groupsFor(key),
         });
       };
-      return key === 'all' && replacement
+      return replacement?.view === key
         ? replacement.promise.then(respond)
         : respond();
     }
@@ -519,6 +521,18 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
       });
     }
   }
+  function holdView(view: BuiltinViewKey) {
+    let release!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    replacement = { view, promise, release };
+    for (const { key, send } of subscribers)
+      if (key === view)
+        send([
+          { type: 'snapshot-required', position, reason: 'not-replayable' },
+        ]);
+  }
   return Object.assign(handle, {
     breakthrough: (index: number) => {
       breakthrough.add(rows[index]!.itemRef.id);
@@ -529,18 +543,8 @@ export function createLiveViewsFixture(extraTodoRows = 0) {
       for (const { send } of subscribers)
         send([{ type: 'heartbeat', position }]);
     },
-    holdAll: () => {
-      let release!: () => void;
-      const promise = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      replacement = { promise, release };
-      for (const { key, send } of subscribers)
-        if (key === 'all')
-          send([
-            { type: 'snapshot-required', position, reason: 'not-replayable' },
-          ]);
-    },
+    holdAll: () => holdView('all'),
+    holdView,
     releaseAll: () => {
       replacement?.release();
       replacement = undefined;

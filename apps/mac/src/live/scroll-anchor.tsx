@@ -26,24 +26,24 @@ const points = (port: HTMLElement, kind: Props['kind']) =>
  * opaque identities while content is held; never keep old DOM or select a row
  * in order to restore a position.
  */
-export class ScrollAnchor extends Component<Props, object, Anchor | undefined> {
+export class ScrollAnchor extends Component<Props, object, Anchor | null> {
   held: Anchor | undefined;
 
-  getSnapshotBeforeUpdate(before: Props): Anchor | undefined {
+  getSnapshotBeforeUpdate(before: Props): Anchor | null {
     if (before.scope !== this.props.scope || !before.scope) {
       this.held = undefined;
-      return;
+      return null;
     }
     const port = before.port();
     const old = port && points(port, before.kind);
-    if (!old?.length || !port) return this.held;
+    if (!old?.length || !port) return this.held ?? null;
     if (!port.scrollTop && before.kind === 'list') return 'top';
     const edge = port.getBoundingClientRect().top;
     // Rows and messages are in document order, including multi-valued rows.
     const index = old.findIndex(
       ({ node }) => node.getBoundingClientRect().bottom > edge,
     );
-    if (index < 0) return this.held;
+    if (index < 0) return this.held ?? null;
     return {
       order: old.map(({ id, item }) => ({ id, item })),
       index,
@@ -51,12 +51,8 @@ export class ScrollAnchor extends Component<Props, object, Anchor | undefined> {
     };
   }
 
-  componentDidUpdate(
-    _before: Props,
-    _state: object,
-    anchor: Anchor | undefined,
-  ) {
-    this.held = anchor;
+  componentDidUpdate(_before: Props, _state: object, anchor: Anchor | null) {
+    this.held = anchor ?? undefined;
     const port = this.props.port();
     if (!anchor || !port) return;
     const next = points(port, this.props.kind);

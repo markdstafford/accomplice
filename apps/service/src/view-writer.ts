@@ -5,7 +5,6 @@ import {
 } from '@accomplice/store';
 import type { Jobs } from '@accomplice/jobs';
 import {
-  conversationRuleProperties,
   currentConversationPublication,
   type Conversations,
 } from '@accomplice/conversations';
@@ -26,10 +25,6 @@ import {
   visibleConversationRefs,
 } from './view-reads.js';
 
-const groupRules = new Set<string>(
-  conversationRuleProperties.map(({ name }) => name),
-);
-
 export function attachConversationViews(
   db: ApplicationDatabase,
   jobs: Jobs,
@@ -44,18 +39,6 @@ export function attachConversationViews(
     zone: viewTimeZone,
     publicationPosition: currentConversationPublication,
     ...(holdReconcile && { holdReconcile }),
-    prepareGroups(tx, property, refs, reads) {
-      if (!groupRules.has(property)) return false;
-      let refreshed = false;
-      for (const ref of refs) {
-        const value = reads.read(ref).value(property);
-        if ((value.state === 'pending' || value.stale) && reads.visible(ref))
-          refreshed =
-            formation.materializeViewRules(tx, ref.itemId.slice(2)) ||
-            refreshed;
-      }
-      return refreshed;
-    },
   });
   db.changeLog.onRecord((tx, change) => {
     if (

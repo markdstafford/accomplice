@@ -714,6 +714,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `conversation_replay.work_progress`; `visibility/projection.ts` prepares observer inputs
   and applies changed-only batches at final publication.
   `visibility/properties.ts` owns the five rule projections and diffs their reverse keys.
+  `conversations.ts` publishes those rules from the final, indexed readable cohort before
+  view observers run; the message metadata read in `visibility/read-port.ts` doesn't load
+  bodies. Compact row/collection/place/author/target/witness evidence is backed by exact
+  reverse loss routes. Placement itself does not revoke an entire neighborhood.
   `links/` admits direct citations and maintains proof on source changes. The package's
   `schema/` exports tables to the store migration glob. Migration 0013 adds formation;
   0014 adds the durable replay basis so ordinary catch-up reads only the suffix.
@@ -722,6 +726,9 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   `conversation.membership.changed`, `conversation.merged`, `conversation.split`,
   `conversation.link.changed`, and `conversation.visibility.changed`.
   Durable `conversations.reflow` and `conversations.refresh` jobs use identifier-only work.
+  The latter has a separate `:rules` obligation carrying a binding and committed address
+  cursor: at most four placements per turn, normal dirty-ref reconciliation, no shared
+  readiness hold. Legacy slots can remain pending while a grouping is active.
   Slack liveness updates health without writing conversation history. The source issue hook
   in `live/intake.ts` reports real permission loss separately.
   `sources/source-prefix-rebuild.int.test.ts` uses the emitted development worker's
@@ -1299,9 +1306,12 @@ job and foreground replay reconcile generated work from that suffix. The separat
   `view-reads.ts` proves current group records and reads the saved zone and supported
   Properties, Attention and Lifecycle values and builds viewer-safe rows.
   Its catalog uses shared owner definitions, normalized without starting a
-  Properties writer or any computers. A grouped conversation rule can materialize an unread
-  row's values from keyed current membership via `Conversations.materializeViewRules`;
-  the read-only publication path never computes or writes them.
+  Properties writer or any computers. Group selection never fills rule slots synchronously.
+  `views.groups-changed` carries private affected refs and group IDs. `live/replay.ts` coalesces
+  the range before `attention-live.ts` proves final replacements via `view-reads.ts`.
+  The read-only worker batches affected property slots/support, checks all transmitted refs
+  against current visibility, and re-derives reference headings from authorized witnesses.
+  Broad changes and REST keep their full derivation; a missing private record fails closed.
   `attention-live.ts` is also the built-in view provider; it resolves directory,
   row, group and transition payloads under the existing live permit. `views-http.ts`
   admits the worker's preview only if the read head still matches. The worker
@@ -1319,6 +1329,9 @@ job and foreground replay reconcile generated work from that suffix. The separat
   agreement at the marker in the in-memory Query cache. `occurrences.ts` expands grouped
   placements and reconciles selection by occurrence and then distinct item. `scratch-list.tsx`
   controls list selection, Catch up linger and focus, including the hidden list during triage.
+  Through a hold it keeps opaque selection intent, not old rows; `item-actions.tsx` re-admits
+  an off-view preview. Only a previously opened Catch up item can add a local, uncounted
+  occurrence after that authorized read.
   A selection version resets the first visible occurrence on triage exit.
   The toolbar’s More menu hands off to settings after the dropdown releases focus.
   At launch the first populated built-in view takes focus only if the document body still

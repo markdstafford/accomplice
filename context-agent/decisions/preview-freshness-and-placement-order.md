@@ -13,23 +13,41 @@ superseded_by: null
 - The Mac applies hard item and global barriers immediately. A soft invalidation can retain the displayed document but can no longer authorize actions against that read. Scroll anchors contain only opaque identities and geometry, not old rows or text.
 - A dirty-ref increment and a broad group invalidation are separate writer inputs. Unaccounted increments keep the existing complete recheck for names or definition changes. A pure within-bucket move doesn't replace the group's membership; the client reorders those admitted occurrences at the marker.
 
-**Constraints:** Don't use this test of writer inputs as proof for incremental group replacement. REST and live replacements still re-derive complete groups. Per-message property support still applies; only the existing reverse keys are diffed.
+**Constraints:** Replay may reuse committed group membership only for a scoped, contiguous
+range at a settled projection. Capture and send share the publication permit. A date grouping
+must still match its writer calendar day and zone, and reference headings require current
+authorized names. Broad invalidations and the paced REST path still re-derive groups.
+Same-view recovery keeps opaque selection intent; only a fresh item read can re-admit an
+off-view preview, and only a previously opened Catch up item gains a local occurrence.
 
 **Rejected:** Treating every pair insert as append, pulsing the global preview notice for an item already covered in the same commit, and letting retained display text confer action authority.
 
-## Build verification for #213
+## Round 2 verification for #213
 
-- Focused in-process checks pass for coverage and replay (13), projection (4),
-  conversation loss and reverse-key changes (4), and Mac shell/live state (95).
-  Mac and service type checks and OpenAPI compatibility pass.
-- `pnpm verify` could not start static-unit, browser, integration, or native-mac:
-  the pinned pnpm needs a writable store-operation lock directory and its private
-  store cannot fetch missing dependencies under the sandbox. Packaging was not
-  selected. The direct browser probe built the fixture but Chromium could not
-  register its Mach service; no browser assertions ran.
-- Do not treat this as acceptance of #213. Eager publication, loss/refresh
-  separation, the resumable fill, and bounded proof of large replacement groups
-  remain open. Neither the 160/1,500 write-count parity nor the 25 ms under-permit
-  budget was measured on the required fixtures. Live replacements and REST still
-  take their original proof paths. Same-view recovery restores a surviving
-  selection, but does not yet re-admit a selected item that is out of view.
+- The AI-off fixture checks both page orders for 107 conversations in flat All, an edit
+  that changes its position, and a readable tombstone that keeps structural count and
+  original time. Rule-write fixtures count reverse keys, material clocks, support,
+  provenance, values and change-log writes for appends and prepends at 160 and 1,500
+  members, separating repeated and new author refs. These are rule-publication counts,
+  not counts of changes to the formation ledger or projected member ordinals. The counts
+  match at 24 row writes with an existing author and 40 with a new author, in both directions.
+- The 100/1,000-row writer/replay fixtures confirm one batched property input on a birth
+  and a finite bucket transfer, and no such input for the in-bucket reorder. They check
+  replacement groups against full derivation. A local thread-CPU sample under the same
+  permit, including frame encoding, was 4.3/9.7 ms for birth, 4.1/9.5 ms for transfer,
+  and 3.7/3.0 ms for reorder (100/1,000). A second sample under concurrent test load
+  measured 7.5/19.7, 6.3/19.9, and 4.2/3.7 ms respectively. These are seeded samples, not a
+  matched import, writer-hold, full sweep, browser, or network comparison.
+- The fill fixture parks after four rows, saves a grouping while the fill is pending,
+  reads a separate flat subscription, REST and directory, then forces a lease expiry
+  inside the next write. The cursor rolls back with the values and the job resumes.
+- `pnpm verify` did not reach any verification group. With the pinned pnpm on PATH,
+  dependency setup couldn't open the store-operation lock under the sandbox. Providing
+  a writable runtime directory let setup begin but the private install stalled; it was
+  canceled. Static-unit, browser, integration and native-mac were not run by this
+  command; packaging was not selected. The direct browser fixture built but Chromium
+  couldn't register its Mach service, so no browser assertions ran.
+- Do not treat these samples as full acceptance of #213. The matched mixed/long-store
+  processor, save and open comparisons and the browser/coverage matrix still need a
+  runnable host. Reference heading changes still take the safe broad path when the
+  writer cannot identify only the changed target.

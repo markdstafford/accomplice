@@ -1,4 +1,4 @@
-import { and, count, eq, asc, gt, sql } from 'drizzle-orm';
+import { and, count, eq, asc, gt, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { blocked, type Jobs } from '@accomplice/jobs';
 import {
@@ -19,7 +19,7 @@ import {
 import { builtinDefinition, builtinKeys, type Catalog } from './catalog.js';
 import { definitionSchema } from './model.js';
 import { member, type ViewReadPort } from './membership.js';
-import { groupItems, nextLocalDay } from './grouping.js';
+import { groupingBasis, groupItems, nextLocalDay } from './grouping.js';
 import { order } from './order.js';
 import {
   dirtyViewRefs,
@@ -167,7 +167,11 @@ export const viewOccurrencePage = (
     .orderBy(viewGroupMembership.ordinal)
     .limit(readPageSize)
     .all();
-export function groupedPlacements(db: ReadDatabase, viewId: string) {
+export function groupedPlacements(
+  db: ReadDatabase,
+  viewId: string,
+  replacements?: ReadonlySet<string>,
+) {
   const placements = db
     .select({
       groupId: viewGroupMembership.groupId,
@@ -183,7 +187,12 @@ export function groupedPlacements(db: ReadDatabase, viewId: string) {
         eq(membership.itemId, viewGroupMembership.itemId),
       ),
     )
-    .where(eq(viewGroupMembership.viewId, viewId))
+    .where(
+      and(
+        eq(viewGroupMembership.viewId, viewId),
+        replacements && inArray(viewGroupMembership.groupId, [...replacements]),
+      ),
+    )
     .orderBy(asc(membership.ordinal))
     .all();
   const byGroup = new Map<string, ItemRef[]>();
@@ -200,6 +209,29 @@ export function groupedPlacements(db: ReadDatabase, viewId: string) {
     .all()
     .map(({ groupId: id }) => ({ id, items: byGroup.get(id) ?? [] }));
 }
+
+/** The ref index is also needed for changed refs now outside a replacement. */
+export function viewBuckets(
+  db: ReadDatabase,
+  viewId: string,
+  itemIds: readonly string[],
+) {
+  return db
+    .select({
+      itemId: viewGroupMembership.itemId,
+      groupId: viewGroupMembership.groupId,
+    })
+    .from(viewGroupMembership)
+    .where(
+      and(
+        eq(viewGroupMembership.viewId, viewId),
+        eq(viewGroupMembership.itemKind, 'conversation'),
+        inArray(viewGroupMembership.itemId, [...itemIds]),
+      ),
+    )
+    .all();
+}
+
 export const viewSettled = (db: ReadDatabase, ownerId: string) =>
   db
     .select({ id: projectionState.viewId })
@@ -320,12 +352,6 @@ interface Ports {
   catalog: Catalog;
   read(db: ReadDatabase): ViewReadPort;
   refs(db: ReadDatabase): Iterable<ItemRef>;
-  prepareGroups?(
-    tx: DatabaseTransaction,
-    property: string,
-    refs: readonly ItemRef[],
-    read: ViewReadPort,
-  ): boolean;
   zone?(db: ReadDatabase): string;
   now?(): number;
   holdReconcile?(): string | undefined;
@@ -383,6 +409,11 @@ export class ViewProjectionWriter {
     database.changeLog.registerKind(viewGroupsChanged, {
       view: 'id',
       replacements: 'ids',
+      affectedRefs: 'ids',
+      removed: 'ids',
+      basis: 'id',
+      property: 'id',
+      proof: ['full', 'scoped'],
     });
     database.changeLog.registerKind(topologyChange, {
       transition: ['merge', 'split'],
@@ -748,13 +779,31 @@ export class ViewProjectionWriter {
       data: { view, event, after },
     });
   }
-  #logGroups(tx: DatabaseTransaction, view: string, replacements: string[]) {
+  #logGroups(
+    tx: DatabaseTransaction,
+    view: string,
+    replacements: string[],
+    proof?: {
+      property: string;
+      basis: string;
+      affectedRefs: string[];
+      removed: string[];
+    },
+  ) {
     tx.recordChange({
       kind: viewGroupsChanged,
       subjectKind: 'conversation',
       subjectId: view,
       viewHints: [view],
-      data: { view, replacements },
+      data: {
+        view,
+        replacements,
+        proof: proof ? 'scoped' : 'full',
+        property: proof?.property ?? 'unscoped',
+        basis: proof?.basis ?? 'fixed',
+        affectedRefs: proof?.affectedRefs ?? [],
+        removed: proof?.removed ?? [],
+      },
     });
   }
   #reconcile(tx: DatabaseTransaction, payload: Payload) {
@@ -774,7 +823,6 @@ export class ViewProjectionWriter {
       readViewHandoff(tx.db, this.ports.publicationPosition);
     if (handoff?.state === 'pending') {
       this.#atCommitTail(tx, () => {
-        // Rule materialization by this very job can enqueue another pass.
         // Carry the proof only across this lease-checked reconciliation,
         // never across an independent invalidation transaction.
         this.#recordHandoff(
@@ -941,16 +989,12 @@ export class ViewProjectionWriter {
         for (const { ref, kind, after } of script)
           this.#log(tx, row.id, ref.itemId, kind, after);
       }
-      const groupReads =
-        view.group && this.ports.prepareGroups?.(tx, view.group, next, cached)
-          ? this.ports.read(tx.db)
-          : cached;
       const groups = view.group
         ? groupItems({
             catalog: this.ports.catalog,
             property: view.group,
             itemKind: view.itemKind,
-            items: next.map((ref) => groupReads.read(ref)),
+            items: next.map((ref) => cached.read(ref)),
             referenceName: (ref) => port.referenceName?.(ref),
             now,
             zone,
@@ -1004,8 +1048,26 @@ export class ViewProjectionWriter {
           placements.some(({ id }, i) => id !== previousGroups[i]?.id);
         // Distinct moves determine within-bucket order. Publish group records
         // only for membership, order of buckets, or a possible heading change.
-        if (full || orderChanged || replacements.length)
-          this.#logGroups(tx, row.id, replacements);
+        if (full || orderChanged || replacements.length) {
+          const current = new Set(placements.map(({ id }) => id));
+          this.#logGroups(
+            tx,
+            row.id,
+            replacements,
+            full
+              ? undefined
+              : {
+                  property: view.group,
+                  basis: groupingBasis(
+                    this.ports.catalog.get(view.group),
+                    now,
+                    zone,
+                  ),
+                  affectedRefs: [...dirtyIds],
+                  removed: [...prior.keys()].filter((id) => !current.has(id)),
+                },
+          );
+        }
       }
       if (oldUnread !== newUnread || before.length !== next.length)
         this.#log(tx, row.id, row.id, 'count');

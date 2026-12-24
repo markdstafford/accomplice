@@ -810,6 +810,13 @@ export class Properties {
     const batch = readMaterials(db, refs);
     return {
       capture: (ref: string) => captureExternal(db, ref, false, true, batch),
+      /** Distinguish a known withdrawal from material never acquired. */
+      revoked: (ref: string) => {
+        const row = batch.material(ref);
+        return (
+          !!row && (row.deleted || (!row.accessible && row.accessEpoch > 0))
+        );
+      },
       current: (entry: MaterialEvidence) => {
         const row = batch.material(entry.materialRef);
         return (
@@ -856,41 +863,12 @@ export class Properties {
           return [item.itemId, { effective: value, computed: value }];
         }),
       );
-    const slots = loadMany(db, addresses);
-    const refs = new Set<string>();
-    const visibility = (item: ItemRef) => this.#visibility(item);
-    for (const addr of addresses) {
-      refs.add(addr.key);
-      refs.add(visibility(addr.item));
-      const record = slots.edges.get(addr.key);
-      for (const edges of [record?.base, record?.correction])
-        for (const edge of edges ?? []) refs.add(edge.materialRef);
-    }
-    const material = readMaterials(db, refs);
-    const ignoreSourceGate = this.#lastKnownKinds.has(itemKind);
-    return new Map(
-      addresses.map((addr) => {
-        const effective = readSlotValue(
-          db,
-          addr,
-          visibility,
-          false,
-          ignoreSourceGate,
-          { slots, material },
-        );
-        return [
-          addr.item.itemId,
-          {
-            effective,
-            computed: includeComputed
-              ? readSlotValue(db, addr, visibility, true, ignoreSourceGate, {
-                  slots,
-                  material,
-                })
-              : effective,
-          },
-        ];
-      }),
+    return readStoredSlots(
+      db,
+      addresses,
+      (item) => this.#visibility(item),
+      this.#lastKnownKinds.has(itemKind),
+      includeComputed,
     );
   }
 
@@ -1659,6 +1637,66 @@ export function readStoredProperty(
     visibility,
     false,
     lastKnown,
+  );
+}
+
+function readStoredSlots(
+  db: ReadDatabase,
+  addresses: Address[],
+  visibility: (item: ItemRef) => string,
+  ignoreSourceGate: boolean,
+  includeComputed: boolean,
+) {
+  const slots = loadMany(db, addresses);
+  const refs = new Set<string>();
+  for (const addr of addresses) {
+    refs.add(addr.key);
+    refs.add(visibility(addr.item));
+    const record = slots.edges.get(addr.key);
+    for (const edges of [record?.base, record?.correction])
+      for (const edge of edges ?? []) refs.add(edge.materialRef);
+  }
+  const material = readMaterials(db, refs);
+  return new Map(
+    addresses.map((addr) => {
+      const effective = readSlotValue(
+        db,
+        addr,
+        visibility,
+        false,
+        ignoreSourceGate,
+        { slots, material },
+      );
+      return [
+        addr.item.itemId,
+        {
+          effective,
+          computed: includeComputed
+            ? readSlotValue(db, addr, visibility, true, ignoreSourceGate, {
+                slots,
+                material,
+              })
+            : effective,
+        },
+      ];
+    }),
+  );
+}
+
+/** The read-only worker batches precisely the same slot and authority checks. */
+export function readStoredProperties(
+  db: ReadDatabase,
+  items: readonly ItemRef[],
+  def: Address['def'],
+  visibility: (item: ItemRef) => string,
+  lastKnown: boolean,
+) {
+  return readStoredSlots(
+    db,
+    items.map((item) => ({ item, def, key: propertyKey(item, def.name) })),
+    visibility,
+    lastKnown,
+    false,
   );
 }
 

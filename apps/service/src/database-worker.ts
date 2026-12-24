@@ -324,6 +324,7 @@ async function start({
     const { embeddings } = vectorWork;
     const properties = new Properties(db, jobs, {
       onMaterialLost: (tx, refs, deletion) => {
+        conversations?.ruleMaterialLost(tx, refs);
         attention?.materialLost(tx, refs, deletion);
         policyJudgments?.materialLost(tx, refs);
       },
@@ -1061,12 +1062,13 @@ async function start({
       tx: DatabaseTransaction,
       visible: boolean,
       restart: boolean,
+      replaced = false,
     ) => {
       invalidateProfile(tx);
       viewWriter.sourceChanged(tx);
       participants.bindingChanged(tx, visible);
       const source = readSlackSource(tx.db);
-      if (source) conversations.bindingChanged(tx, source.id);
+      if (source) conversations.bindingChanged(tx, source.id, replaced);
       if (visible && directory) directory.configure(tx, restart);
     };
     const reconciliation =
@@ -1674,7 +1676,12 @@ async function start({
                 writeSourceHealth(tx, source.id, source.health, now, {
                   connectionChanged: true,
                 });
-                bindingChange(tx, true, true);
+                bindingChange(
+                  tx,
+                  true,
+                  true,
+                  source.identity.slackUserId !== command.viewer,
+                );
               });
               value = null;
             } else if (command.kind === 'after-outcome') {

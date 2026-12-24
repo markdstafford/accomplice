@@ -145,9 +145,12 @@ function withdraw(state: ViewState, event: Withdrawal): ViewState {
   if (keys.size === 0) return state;
   const withdrawnAt = new Map(state.withdrawnAt);
   const seen = new Map(state.seen);
+  const previewPurges = state.previewPurges && new Map(state.previewPurges);
   for (const key of keys) {
     withdrawnAt.set(key, event.position);
     seen.delete(key);
+    if ((previewPurges?.get(key) ?? Infinity) <= event.position)
+      previewPurges?.delete(key);
   }
   const remaining = (projection: Projection) =>
     projection.items.filter((row) => !keys.has(itemKey(row.itemRef)));
@@ -194,6 +197,7 @@ function withdraw(state: ViewState, event: Withdrawal): ViewState {
   return {
     ...state,
     withdrawnAt,
+    ...(previewPurges && { previewPurges }),
     seen,
     committed: purge(state.committed, committed),
     working: purge(state.working, working),

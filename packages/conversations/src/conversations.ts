@@ -1,4 +1,4 @@
-import { eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, eq, gt, inArray, sql } from 'drizzle-orm';
 import {
   readSlackSource,
   placeAccessEvidence,
@@ -57,6 +57,7 @@ import { OutcomeGrouping } from './grouping/writer.js';
 import type { GroupingJudge, GroupingVectors } from './grouping/ports.js';
 import { Maintenance } from './maintenance.js';
 import {
+  conversationProjectedMembers,
   conversationHistory,
   conversationHistoryMembers,
   conversationMembership,
@@ -68,6 +69,7 @@ import {
   ConversationProperties,
   summary,
   type AuthorLookup,
+  type RuleMessage,
 } from './visibility/properties.js';
 import {
   clearRebuild,
@@ -95,7 +97,7 @@ import {
   currentConversationHistoryImport as importing,
   currentConversationPage,
   conversationProjectionHold,
-  currentConversationMessages,
+  currentConversationRuleMembers,
   currentConversationRow,
   projectedConversationScope,
 } from './visibility/read-port.js';
@@ -113,6 +115,12 @@ export class ConversationUnavailable extends Error {
 
 const refresh = 'conversations.refresh';
 const refreshKey = refresh + ':installation';
+const sweepKey = refresh + ':rules';
+const sweepPayload = z.strictObject({
+  sourceId: z.string(),
+  viewer: z.string(),
+  after: z.string(),
+});
 const importInProgress = 'conversations-history-import';
 // Let the import's final receipts and immediate Originals requests settle.
 const importQuietMs = 2_000;
@@ -194,6 +202,8 @@ export class Conversations {
     DatabaseTransaction,
     {
       topology: boolean;
+      rules: Set<string>;
+      proofLoss: Set<string>;
       messages: Set<string>;
       askMessages: Set<string>;
       bodyMessages: Set<string>;
@@ -238,7 +248,7 @@ export class Conversations {
         grouping.judge,
         now,
         (tx, ids) => {
-          this.#projection.invalidate(tx, ids);
+          this.#refreshRules(tx, ids);
           this.#schedule(tx);
         },
         grouping.vectors,
@@ -249,7 +259,6 @@ export class Conversations {
       config,
       jobs,
       now,
-      (tx, dependencies) => this.#projection.invalidate(tx, dependencies),
       (tx, topology, imported) => this.#schedule(tx, topology, imported),
       (tx, ids) => this.grouping?.unitsDirty(tx, ids),
       (tx) => {
@@ -260,13 +269,14 @@ export class Conversations {
     );
     jobs.defineJobType({
       type: refresh,
-      payload: z.strictObject({}),
+      payload: z.strictObject({ sweep: sweepPayload.optional() }),
       priorityClass: 'background',
       retry: { kind: 'safe', maxAttempts: 5, baseDelayMs: 1000 },
       onLeaseExpired: 'reclaim',
       debounceMs: 250,
       maxWaitMs: 2_000,
-      handler: (ctx) => this.#refresh(ctx),
+      handler: (ctx, { sweep }) =>
+        sweep ? this.#sweep(ctx, sweep) : this.#refresh(ctx),
     });
     if (generated)
       this.#generated = new GeneratedJobs(
@@ -279,6 +289,58 @@ export class Conversations {
         generated,
       );
     records.onProjectionChange((tx, change) => this.#change(tx, change));
+  }
+
+  #sweep(ctx: JobContext, cursor: z.output<typeof sweepPayload>) {
+    ctx.commitIfCurrent(guards, (tx) => {
+      const binding = currentConversationBinding(tx.db);
+      if (
+        !binding ||
+        binding.sourceId !== cursor.sourceId ||
+        binding.viewer !== cursor.viewer
+      )
+        return;
+      // Page committed addresses, not raw messages, and never alter shared
+      // readiness. Property publications use the normal view dirty-ref path.
+      const rows = currentConversationPage(tx.db, binding, cursor.after, 4);
+      for (const { address } of rows)
+        if (this.#projection.needsRefresh(tx.db, address))
+          this.materializeViewRules(tx, address);
+      if (rows.length === 4)
+        return continueWith({ sweep: { ...cursor, after: rows[3]!.address } });
+    });
+  }
+
+  #scheduleSweep(tx: DatabaseTransaction) {
+    const binding = currentConversationBinding(tx.db);
+    if (
+      !binding ||
+      !currentConversationPage(tx.db, binding, '', 1).length ||
+      this.jobs.hasObligation(tx, sweepKey, true, (input) => {
+        const parsed = sweepPayload.safeParse(
+          typeof input === 'object' && input && 'sweep' in input
+            ? input.sweep
+            : undefined,
+        );
+        return (
+          parsed.success &&
+          parsed.data.sourceId === binding.sourceId &&
+          parsed.data.viewer === binding.viewer
+        );
+      })
+    )
+      return;
+    this.jobs.enqueue(tx, {
+      type: refresh,
+      key: sweepKey,
+      payload: {
+        sweep: {
+          sourceId: binding.sourceId,
+          viewer: binding.viewer,
+          after: '',
+        },
+      },
+    });
   }
 
   #refresh(ctx: JobContext) {
@@ -396,6 +458,7 @@ export class Conversations {
   }
 
   resumeProjection(tx: DatabaseTransaction): void {
+    this.#scheduleSweep(tx);
     const binding = currentConversationBinding(tx.db);
     if (
       binding &&
@@ -412,16 +475,26 @@ export class Conversations {
   }
 
   /** Stored source permission changed, independently of connector liveness. */
-  bindingChanged(tx: DatabaseTransaction, sourceId: string): void {
+  bindingChanged(
+    tx: DatabaseTransaction,
+    sourceId: string,
+    replaced = false,
+  ): void {
     clearRebuild(tx);
-    this.#collect(tx)?.permissions.add(sourceId);
+    const binding = currentConversationBinding(tx.db);
+    const lost = replaced || !binding || binding.sourceId !== sourceId;
+    if (lost) this.#collect(tx).permissions.add(sourceId);
     const source = readSlackSource(tx.db);
     this.grouping?.accessChanged(
       tx,
       { sourceId },
       source?.status === 'connected' && !source.health.accessIssue,
     );
-    this.#projection.invalidate(tx, [sourceId]);
+    if (lost) this.#withdrawRules(tx, [sourceId], true);
+    if (binding) {
+      if (replaced) this.jobs.retireUnclaimed(tx, sweepKey);
+      this.#scheduleSweep(tx);
+    }
     this.#schedule(tx);
   }
 
@@ -429,20 +502,20 @@ export class Conversations {
     tx: DatabaseTransaction,
     refs: readonly RecordIdentity[],
   ): void {
-    this.#projection.invalidate(tx, refs.map(authorKey));
+    this.#refreshRules(tx, refs.map(authorKey));
     this.grouping?.authorsChanged(tx, refs);
     const changes = this.#collect(tx);
-    if (changes)
-      for (const ref of refs) changes.authors.set(authorKey(ref), ref);
+    for (const ref of refs) changes.authors.set(authorKey(ref), ref);
   }
 
   #collect(tx: DatabaseTransaction) {
     const generated = this.#generated;
-    if (!generated) return;
     let changes = this.#generation.get(tx);
     if (changes) return changes;
     changes = {
       topology: false,
+      rules: new Set(),
+      proofLoss: new Set(),
       messages: new Set(),
       askMessages: new Set(),
       bodyMessages: new Set(),
@@ -456,7 +529,6 @@ export class Conversations {
     const { messages, authors, places, permissions } = changes;
     const state = changes;
     this.db.beforeCommit(tx, () => {
-      this.#generation.delete(tx);
       const changed = new Set<string>();
       const asksChanged = new Set<string>();
       const bodyOnly = new Set<string>();
@@ -474,7 +546,7 @@ export class Conversations {
         // without changing shared membership. Re-admit that visible slice.
         if (!topology)
           for (const id of messages) {
-            if (generated.forMessages(tx.db, viewer, [id]).length) continue;
+            if (this.#forMessages(tx.db, viewer, [id]).size) continue;
             const message = tx.db
               .select({
                 sourceId: sourceMessages.sourceId,
@@ -510,7 +582,8 @@ export class Conversations {
         if (
           topology &&
           !permissions.size &&
-          (!importing(tx.db) || acceptedOwnReply())
+          (!importing(tx.db) || acceptedOwnReply()) &&
+          (generated || this.#observers.length > 0)
         )
           project(
             tx,
@@ -524,30 +597,30 @@ export class Conversations {
                 asksChanged.add(row.id);
               }
               for (const row of removed) retired.add(row.id);
-              for (const id of generated.forMessages(tx.db, viewer, imported)) {
+              for (const id of this.#forMessages(tx.db, viewer, imported)) {
                 changed.add(id);
                 asksChanged.add(id);
               }
             },
           );
-        for (const id of generated.forMessages(tx.db, viewer, [...messages]))
+        for (const id of this.#forMessages(tx.db, viewer, [...messages]))
           changed.add(id);
-        for (const id of generated.forMessages(tx.db, viewer, [
+        for (const id of this.#forMessages(tx.db, viewer, [
           ...state.askMessages,
         ]))
           asksChanged.add(id);
         for (const ref of authors.values())
-          for (const id of generated.forAuthor(tx.db, viewer, ref)) {
+          for (const id of generated?.forAuthor(tx.db, viewer, ref) ?? []) {
             if (!changed.has(id)) identityOnly.add(id);
             changed.add(id);
             asksChanged.add(id);
           }
         for (const ref of places.values())
-          for (const id of generated.forPlace(tx.db, viewer, ref))
+          for (const id of generated?.forPlace(tx.db, viewer, ref) ?? [])
             if (!changed.has(id)) placeMetadataOnly.add(id);
       }
       if (source && state.bodyMessages.size) {
-        for (const address of generated.forMessages(
+        for (const address of this.#forMessages(
           tx.db,
           source.identity.slackUserId,
           [...state.bodyMessages],
@@ -561,7 +634,15 @@ export class Conversations {
       for (const observer of this.#observers)
         observer.admitNewMessages(tx, state.newMessages, reshaped);
       for (const id of placeMetadataOnly) changed.add(id);
-      generated.reconcile(tx, changed, retired, permissions);
+      generated?.reconcile(tx, changed, retired, permissions);
+      const binding = currentConversationBinding(tx.db);
+      if (binding) {
+        for (const id of new Set([...changed, ...state.rules]))
+          if (!retired.has(id) && (!state.proofLoss.has(id) || changed.has(id)))
+            this.materializeViewRules(tx, id);
+      }
+      for (const id of retired) this.#projection.retire(tx, id);
+      this.#generation.delete(tx);
       for (const observer of this.#observers)
         observer.reconcile(tx, {
           changed,
@@ -621,7 +702,10 @@ export class Conversations {
           input.previousAuthor,
           simplePart && partId(simplePart.unit, simplePart.anchor),
         );
-        this.#projection.invalidate(tx, [messageRef(message.id)]);
+        // A deleted member can also be the join witness for another row.
+        if (message.deleted)
+          this.#withdrawRules(tx, [messageRef(message.id)], true);
+        else if (!imported) this.#refreshRules(tx, [messageRef(message.id)]);
         if (!imported) {
           const changes = this.#collect(tx);
           if (changes) {
@@ -659,6 +743,9 @@ export class Conversations {
           .from(sourcePlaces)
           .where(eq(sourcePlaces.id, input.id))
           .get()!;
+        this.#refreshRules(tx, [
+          placeKey({ sourceId: place.sourceId, placeId: place.identifier }),
+        ]);
         if (input.groupingPlaceChanged) {
           this.groupingMaterialChanged(tx, 'source-place:' + input.id);
           this.grouping?.placeMetadataChanged(tx, place);
@@ -731,7 +818,7 @@ export class Conversations {
         });
         if (previous) {
           retireLinkProof(tx, previous, this.now());
-          this.#projection.invalidate(tx, [previous]);
+          this.#withdrawRules(tx, [previous], true);
         }
         this.#schedule(tx);
         break;
@@ -750,7 +837,10 @@ export class Conversations {
             this.grouping?.invalidate(tx, evidenceMaterial(ref), {
               denied: true,
             });
-        this.#projection.invalidate(tx, [key]);
+        if (input.viewer === currentConversationBinding(tx.db)?.viewer) {
+          if (input.visible) this.#refreshRules(tx, [key]);
+          else this.#withdrawRules(tx, [key], true);
+        }
         this.#schedule(tx);
         break;
       }
@@ -779,6 +869,8 @@ export class Conversations {
     ref: string,
     denied = false,
   ): void {
+    if (denied) this.#withdrawRules(tx, [ref]);
+    else this.#refreshRules(tx, [ref]);
     if (!this.grouping?.hasDependencies(tx.db, ref)) return;
     this.grouping.invalidate(tx, ref, { denied });
     recordOperation(
@@ -824,7 +916,6 @@ export class Conversations {
         judgment,
       );
       this.grouping?.placementsChanged(tx, inputs);
-      this.#projection.invalidate(tx, inputs);
       this.#schedule(tx);
       return id;
     });
@@ -849,7 +940,6 @@ export class Conversations {
         judgment,
       );
       this.grouping?.placementsChanged(tx, inputs);
-      this.#projection.invalidate(tx, inputs);
       this.#schedule(tx);
       return result;
     });
@@ -897,20 +987,84 @@ export class Conversations {
     this.#collect(tx)?.bodyMessages.add(messageId);
   }
 
+  #forMessages(db: ReadDatabase, viewer: string, ids: readonly string[]) {
+    const addresses = new Set<string>();
+    for (let offset = 0; offset < ids.length; offset += 500)
+      for (const { address } of db
+        .select({ address: conversationProjectedMembers.address })
+        .from(conversationProjectedMembers)
+        .where(
+          and(
+            eq(conversationProjectedMembers.viewer, viewer),
+            inArray(
+              conversationProjectedMembers.messageId,
+              ids.slice(offset, offset + 500),
+            ),
+          ),
+        )
+        .groupBy(conversationProjectedMembers.address)
+        .all())
+        addresses.add(address);
+    return addresses;
+  }
+
+  #refreshRules(tx: DatabaseTransaction, dependencies: readonly string[]) {
+    const affected = this.#projection.affected(tx.db, dependencies);
+    if (affected.length) {
+      const changes = this.#collect(tx);
+      for (const address of affected) changes.rules.add(address);
+    }
+  }
+
+  #withdrawRules(
+    tx: DatabaseTransaction,
+    dependencies: readonly string[],
+    proofLoss = false,
+  ) {
+    const affected = this.#projection.affected(tx.db, dependencies);
+    this.#projection.withdraw(tx, affected);
+    if (proofLoss && affected.length) {
+      const changes = this.#collect(tx);
+      for (const address of affected) changes.proofLoss.add(address);
+    }
+  }
+
+  /** Losses without a record event also invalidate property consumers.
+   * Source messages are classified by their accepted record event. */
+  ruleMaterialLost(tx: DatabaseTransaction, refs: readonly string[]) {
+    const dependencies = refs.flatMap((ref) => {
+      if (ref.startsWith('conversation-message-structure:'))
+        return [ref.slice('conversation-message-structure:'.length)];
+      if (ref.startsWith('conversation-')) return [];
+      const id = messageIdOf(ref);
+      if (id) {
+        const stored = tx.db
+          .select({ sourceVersion: sourceMessages.sourceVersion })
+          .from(sourceMessages)
+          .where(eq(sourceMessages.id, id))
+          .get();
+        return stored?.sourceVersion.kind === 'deleted' ? [ref] : [ref, id];
+      }
+      return [ref];
+    });
+    this.#withdrawRules(tx, dependencies, true);
+  }
+
   #projectionObserver(
     tx: DatabaseTransaction,
     viewer: string,
     early: boolean,
-  ): ProjectionChanges | undefined {
+  ): ProjectionChanges {
     const generated = this.#generated;
-    if (!generated) return;
     return (changed, retired, imported, reshaped, transfers, growth) => {
       const touched = new Set([
         ...changed.map(({ id }) => id),
-        ...generated.forMessages(tx.db, viewer, imported),
+        ...this.#forMessages(tx.db, viewer, imported),
       ]);
       const dropped = new Set(retired.map(({ id }) => id));
-      if (!early) generated.reconcile(tx, touched, dropped, new Set());
+      if (!early) generated?.reconcile(tx, touched, dropped, new Set());
+      for (const id of dropped) this.#projection.retire(tx, id);
+      for (const id of touched) this.materializeViewRules(tx, id);
       for (const observer of this.#observers)
         if (!early || observer.observeImportPrefix)
           observer.reconcile(tx, {
@@ -958,22 +1112,52 @@ export class Conversations {
     const placement =
       binding && currentConversationRow(tx.db, binding, address);
     if (!binding || !placement) return false;
-    const visible = currentConversationMessages(tx.db, binding, address);
-    if (!visible.some((message) => !message.deleted)) return false;
+    if (
+      placement.explanations
+        .flat()
+        .some(
+          (input) =>
+            !captureLastKnownProof(
+              tx.db,
+              this.properties,
+              binding.viewer,
+              input,
+            ),
+        )
+    ) {
+      this.#projection.withdraw(tx, [address]);
+      return false;
+    }
+    const visible = currentConversationRuleMembers(tx.db, binding, address);
+    if (
+      !visible.length ||
+      visible.some(
+        (member) =>
+          !member.readable ||
+          member.sourceId !== binding.sourceId ||
+          member.revision === 'inferred-deleted',
+      )
+    )
+      return false;
+    const live = visible.flatMap(({ id, deleted }) =>
+      deleted ? [] : [messageRef(id)],
+    );
+    const access = this.properties.lastKnownMaterials(tx.db, live);
+    if (live.some(access.revoked)) return false;
     const row: Row = {
       id: address,
       born: placement.born,
       members: visible.map(({ id }) => id),
       explanations: placement.explanations,
     };
-    this.#publishRules(tx, row, this.#messages(tx.db, row), binding.viewer);
+    this.#publishRules(tx, row, visible, binding.viewer);
     return true;
   }
 
   #publishRules(
     tx: DatabaseTransaction,
     row: Row,
-    messages: StoredMessage[],
+    messages: RuleMessage[],
     viewer: string,
   ) {
     // Track the entire shared lineage's potential proof dependencies in the
@@ -981,7 +1165,19 @@ export class Conversations {
     const ids = tx.db
       .selectDistinct({ id: conversationMembership.conversationId })
       .from(conversationMembership)
-      .where(inArray(conversationMembership.messageId, row.members))
+      .innerJoin(
+        conversationProjectedMembers,
+        eq(
+          conversationProjectedMembers.messageId,
+          conversationMembership.messageId,
+        ),
+      )
+      .where(
+        and(
+          eq(conversationProjectedMembers.viewer, viewer),
+          eq(conversationProjectedMembers.address, row.id),
+        ),
+      )
       .all()
       .map(({ id }) => id);
     const edges = activeEdges(tx.db, ids);
@@ -1005,12 +1201,12 @@ export class Conversations {
       .from(sourceMessages)
       .where(inArray(sourceMessages.id, proofIds))
       .all()
-      .flatMap((message) => [placeKey(message), messageRef(message.id)]);
+      .map(placeKey);
     for (const edge of edges)
       for (const { materialRef } of edge.proof.flat()) {
+        dependencies.push(materialRef);
         const proof = currentGroupingFact(tx.db, materialRef);
         if (proof) {
-          dependencies.push(materialRef);
           if (proof.placeId !== null)
             dependencies.push(
               placeKey({ sourceId: proof.sourceId, placeId: proof.placeId }),
@@ -1024,7 +1220,8 @@ export class Conversations {
     const rows = this.#current(tx, viewer);
     const found = destinations(tx.db, address, viewer, rows);
     const row = found.length === 1 ? found[0] : undefined;
-    if (row) this.#publishRules(tx, row, this.#messages(tx.db, row), viewer);
+    if (row && !this.materializeViewRules(tx, row.id))
+      throw new PropertyAccessError();
     return { rows, found, row };
   }
 
@@ -1065,7 +1262,17 @@ export class Conversations {
     }
     const row = found[0]!;
     const messages = this.#messages(db, row);
-    const properties = this.#projection.read(db, row.id);
+    const properties = this.#projection.read(
+      db,
+      row.id,
+      new Set(
+        row.explanations
+          .flat()
+          .flatMap(({ disclose, materialRef }) =>
+            disclose === false ? [materialRef] : [],
+          ),
+      ),
+    );
     const stats = summary(row.id, messages);
     if (
       properties.messageCount.state !== 'set' ||

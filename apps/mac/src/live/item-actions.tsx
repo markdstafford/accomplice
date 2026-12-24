@@ -196,6 +196,7 @@ export function useItemActions({
   previousOrder,
   triage,
   onPreviewFocusFallback,
+  onPreviewUnavailable,
   notice,
 }: {
   live: Live | undefined;
@@ -219,6 +220,7 @@ export function useItemActions({
   previousOrder: { current: readonly Occurrence[] };
   triage?: { unavailable: (ref: ItemRef) => void };
   onPreviewFocusFallback?: () => void;
+  onPreviewUnavailable?: (ref: ItemRef) => void;
   /** The shell's own notice, stacked with these so neither covers the other. */
   notice?: Notice | undefined;
   visibleSlots: () => readonly Slot[];
@@ -314,6 +316,7 @@ export function useItemActions({
     active,
     current,
     onResult,
+    onPreviewUnavailable,
     readPreviewAccess,
     openMarkdownLink,
   });
@@ -341,6 +344,7 @@ export function useItemActions({
       active,
       current,
       onResult,
+      onPreviewUnavailable,
       readPreviewAccess,
       openMarkdownLink,
     };
@@ -452,6 +456,7 @@ export function useItemActions({
           ) {
             setPreview(undefined);
             triage?.unavailable(row.itemRef);
+            latest.current.onPreviewUnavailable?.(row.itemRef);
           } else setPreviewFailed(stamp);
         }
       });
@@ -1082,6 +1087,7 @@ export function useItemActions({
       />
     ) : undefined;
   return {
+    admittedPreview: fresh,
     preview: current,
     menu,
     previewNode,

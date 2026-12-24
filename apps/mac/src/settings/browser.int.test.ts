@@ -2043,6 +2043,54 @@ test('All keeps its list, selection, preview and scroll until coverage is held',
   }
 });
 
+test('Catch up keeps the opened reader through successive settings snapshots', async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1280, height: 800 },
+    reducedMotion: 'reduce',
+  });
+  page.setDefaultTimeout(5000);
+  try {
+    await open(page, 'light', 'compact', 'inter');
+    await page.evaluate(() => window.viewFixture.watch(1));
+    await button(page, 'All conversations').click();
+    await button(page, 'Catch up').click();
+    const list = page.getByRole('listbox', { name: 'Catch up' });
+    const chosen = list.getByRole('option').filter({
+      has: page.getByText('Read rollout digest', { exact: true }),
+    });
+    await chosen.click();
+    await page.waitForFunction(() => window.viewFixture.opened(3));
+    await button(page, 'More').click();
+    await page.getByRole('menuitem', { name: 'View settings' }).click();
+    const pin = page.getByRole('switch', { name: 'Pin to sidebar' });
+    for (const state of ['true', 'false']) {
+      await pin.click();
+      await page.waitForFunction(
+        (expected) =>
+          document
+            .querySelector('[aria-label="Pin to sidebar"]')
+            ?.getAttribute('aria-checked') === expected,
+        state,
+      );
+      await page.evaluate(() => window.viewFixture.holdView('catch-up'));
+      await chosen.waitFor({ state: 'hidden' });
+      await page.evaluate(() => window.viewFixture.releaseAll());
+      await chosen.waitFor();
+      expect(await chosen.getAttribute('aria-selected')).toBe('true');
+      expect(
+        await page
+          .getByRole('heading', { name: 'Read rollout digest' })
+          .count(),
+      ).toBe(1);
+      expect(await page.evaluate(() => window.viewFixture.opened(1))).toBe(
+        false,
+      );
+    }
+  } finally {
+    await page.close();
+  }
+});
+
 test.each([1280, 1024, 760, 390])(
   'every view is reachable with the left column hidden at %s px',
   async (width) => {

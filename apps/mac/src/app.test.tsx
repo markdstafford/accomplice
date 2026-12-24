@@ -3874,6 +3874,47 @@ test('pinning a view updates the sidebar without removing collection chips', asy
   expect(catchUpChip()).toBeDefined();
 });
 
+test('successive Catch up settings snapshots re-admit the same opened item', async () => {
+  const { native, fetch, viewFixture } = createSettingsFixture();
+  viewFixture.watch(1);
+  root = createRoot(host);
+  await act(async () =>
+    root!.render(
+      <App native={native} fetch={fetch} initialViewId="local-catch-up" />,
+    ),
+  );
+  await tick();
+  const selected = options().find((item) =>
+    item.textContent?.includes('Read rollout digest'),
+  )!;
+  await act(async () => (selected as HTMLElement).click());
+  await tick(1500);
+  expect(viewFixture.opened(3)).toBe(true);
+  expect(viewFixture.opened(1)).toBe(false);
+  expect(selection()).toContain('Read rollout digest');
+  await chooseMore('View settings');
+  const pin = () =>
+    document.querySelector<HTMLButtonElement>(
+      'button[role="switch"][aria-label="Pin to sidebar"]',
+    )!;
+  for (const value of ['true', 'false']) {
+    await act(async () => pin().click());
+    expect(pin().getAttribute('aria-checked')).toBe(value);
+    await act(async () => viewFixture.holdView('catch-up'));
+    expect(options()).toHaveLength(0);
+    expect(preview()?.querySelector('h2') ?? null).toBeNull();
+    await act(async () => viewFixture.releaseAll());
+    await tick(100);
+    expect(selection()).toContain('Read rollout digest');
+    expect(preview()?.querySelector('h2')?.textContent).toBe(
+      'Read rollout digest',
+    );
+    expect(count()?.textContent).toBe('0 unread | 1 total');
+    expect(pin().getAttribute('aria-checked')).toBe(value);
+    expect(viewFixture.opened(1)).toBe(false);
+  }
+});
+
 test('an ambiguous snapshot hold hides rows and preview but keeps the same View settings control', async () => {
   const { native, fetch, viewFixture } = createSettingsFixture();
   root = createRoot(host);
@@ -4527,7 +4568,7 @@ test('list and triage distinguish every wire body state and preserve message met
 });
 
 test.each(['global', 'item'] as const)(
-  'a %s preview purge waits for caught-up and rejects a late reply',
+  'a %s preview purge hides content immediately and waits to refetch',
   exercisePreviewPurge,
 );
 

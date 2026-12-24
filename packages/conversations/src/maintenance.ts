@@ -37,10 +37,6 @@ export class Maintenance {
     private config: ConfigurationStore,
     private jobs: Jobs,
     private now: () => number,
-    private invalidate: (
-      tx: DatabaseTransaction,
-      dependencies: string[],
-    ) => void,
     private dirty: (
       tx: DatabaseTransaction,
       topology: boolean,
@@ -186,7 +182,6 @@ export class Maintenance {
         tuning,
         revision,
         this.now(),
-        this.invalidate,
         undefined,
         changed,
         this.unitsChanged,
@@ -199,7 +194,6 @@ export class Maintenance {
       tuning,
       revision,
       this.now(),
-      this.invalidate,
       changed,
       undefined,
       this.unitsChanged,

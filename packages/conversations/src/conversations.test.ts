@@ -125,7 +125,9 @@ function fixture(
           }
         : {}),
   );
-  const properties = new Properties(db, jobs);
+  const properties = new Properties(db, jobs, {
+    onMaterialLost: (tx, refs) => conversations?.ruleMaterialLost(tx, refs),
+  });
   const records = new CommonRecords(db, properties, jobs);
   properties.registerItemKind(
     'participant',
@@ -611,7 +613,7 @@ test.each([17, 8128])(
   },
 );
 
-test('place-only invalidation matches full placement, including hidden proof dependencies', () => {
+test('ordinary growth leaves other rows alone, but losing a place revokes its dependent rows', () => {
   for (const enabled of [true, false]) {
     const f = fixture();
     const proof = vi.spyOn(extension, 'closedUncutOwner');
@@ -620,10 +622,11 @@ test('place-only invalidation matches full placement, including hidden proof dep
       f.channel(place);
     const placed = f.write(message('GROW', '100.000000'));
     const unrelated = f.write(message('UNRELATED', '100.000000'));
+    const placePeer = f.write(message('GROW', '4000.000000'));
     const other = f.write(message('OTHER', '100.000000'));
     const hidden = f.write(message('HIDDEN', '100.000000'));
     // This separate joined row uses the extended place as a hidden proof
-    // input, not as a visible member. Both paths must invalidate it too.
+    // input, not as a visible member. Ordinary growth must not invalidate it.
     f.conversations.merge(
       [f.conversation(other), f.conversation(hidden)],
       [
@@ -635,7 +638,7 @@ test('place-only invalidation matches full placement, including hidden proof dep
       ],
     );
     f.access('HIDDEN', false, 2);
-    const addresses = [placed, unrelated, other].map(f.address);
+    const addresses = [placed, unrelated, other, placePeer].map(f.address);
     for (const address of addresses) expect(f.read(address).kind).toBe('row');
     const dirty = () =>
       f.db.read((db) =>
@@ -651,11 +654,12 @@ test('place-only invalidation matches full placement, including hidden proof dep
     const ids = addresses.map((address) => 'r-' + address);
     expect(dirty().filter((id) => ids.includes(id))).toEqual([]);
     f.write(message('GROW', '101.000000'));
-    expect(dirty().filter((id) => ids.includes(id))).toEqual(
-      [ids[0], ids[2]].sort(),
-    );
+    expect(dirty().filter((id) => ids.includes(id))).toEqual([]);
     expect(f.read(addresses[0]!).kind).toBe('row');
     f.access('GROW', false, 2);
+    expect(dirty().filter((id) => ids.includes(id))).toEqual(
+      [ids[0], ids[2], ids[3]].sort(),
+    );
     expect(f.read(addresses[0]!).kind).toBe('not_found');
     proof.mockRestore();
   }
@@ -1058,6 +1062,186 @@ test('recomputing rules adds only new reverse inputs for an appended member', ()
     { operation: 'insert', dependency: appended },
   ]);
 });
+
+test('deleting a separate join witness withdraws the joined values in the accepting write', () => {
+  const f = fixture();
+  for (const place of ['LEFT', 'RIGHT', 'WITNESS']) f.channel(place);
+  const left = f.write(message('LEFT', '1.000000'));
+  const right = f.write(message('RIGHT', '2.000000'));
+  const witness = message('WITNESS', '3.000000');
+  const id = f.write(witness);
+  const a = f.conversation(left);
+  const b = f.conversation(right);
+  f.conversations.merge([a, b], [{ left: a, right: b, bundles: f.proof(id) }]);
+  const joined = f.address(left);
+  expect(f.address(right)).toBe(joined);
+  const value = () =>
+    f.db.read((db) =>
+      f.properties.readValue(
+        db,
+        {
+          itemKind: 'conversation',
+          itemId: 'r-' + joined,
+        },
+        'messageCount',
+      ),
+    );
+  expect(value()).toMatchObject({ state: 'set', value: 2 });
+  f.write({
+    ...witness,
+    sourceVersion: { kind: 'deleted' },
+    markup: undefined,
+  });
+  expect(value()).toMatchObject({
+    state: 'pending',
+    pendingReason: 'withdrawn',
+  });
+  expect(f.address(left)).not.toBe(f.address(right));
+});
+
+test('member material denial still withdraws compact conversation values', () => {
+  const f = fixture();
+  f.channel('A');
+  const member = f.write(message('A', '1.000000'));
+  const peer = f.write(message('A', '2.000000'));
+  const address = f.address(member);
+  const item = { itemKind: 'conversation', itemId: 'r-' + address };
+  f.db.transaction((tx) =>
+    f.properties.materialAccessLost(tx, ['source-message:' + member]),
+  );
+  expect(
+    f.db.read((db) => f.properties.readValue(db, item, 'startedAt')),
+  ).toMatchObject({ state: 'pending', pendingReason: 'withdrawn' });
+  expect(
+    f.db.transaction((tx) => f.conversations.materializeViewRules(tx, address)),
+  ).toBe(false);
+  expect(f.address(peer)).toBe(address);
+});
+
+test.each([
+  ['append', false],
+  ['append', true],
+  ['prepend', false],
+  ['prepend', true],
+] as const)(
+  '%s has constant rule-publication writes at 160 and 1,500 members (new author: %s)',
+  (direction, newAuthor) => {
+    const measures = [160, 1500].map((size) => {
+      const f = fixture(
+        ':memory:',
+        true,
+        true,
+        now,
+        undefined,
+        undefined,
+        (_, ref) => ({
+          id: ref.identifier,
+          kind: 'person',
+          material: ['source-account:' + ref.identifier],
+        }),
+      );
+      f.channel('LONG');
+      const first = f.write(
+        { ...message('LONG', '10.000000'), author: identity('account-a') },
+        null,
+      );
+      const address = f.address(first);
+      // Populate the indexed membership directly: this test counts only
+      // rule-publication writes, not the separate formation ledger.
+      const put = (
+        tx: DatabaseTransaction,
+        second: number,
+        ordinal: number,
+        author: string,
+      ) => {
+        const db = tx.db;
+        const anchor = db
+          .select()
+          .from(sourceMessages)
+          .where(eq(sourceMessages.id, first))
+          .get()!;
+        const timestamp = second.toFixed(6);
+        const id = 'synthetic-member-' + second;
+        db.insert(sourceMessages)
+          .values({
+            ...anchor,
+            id,
+            author: identity(author),
+            timestamp,
+            identifier: 'LONG/' + timestamp,
+            sourceTime: second * 1000,
+          })
+          .run();
+        db.insert(conversationProjectedMembers)
+          .values({ viewer, address, messageId: id, ordinal })
+          .run();
+      };
+      f.db.transaction((tx) => {
+        for (const author of ['account-a', 'account-b']) {
+          const ref = 'source-account:' + author;
+          f.properties.materialAccessGained(tx, [ref]);
+          f.properties.materialChanged(tx, ref, 1);
+        }
+        for (let i = 1; i < size; i++) put(tx, i + 10, i, 'account-a');
+        expect(f.conversations.materializeViewRules(tx, address)).toBe(true);
+      });
+      f.db.transaction(({ db }) => {
+        db.run(sql`CREATE TEMP TABLE counted_writes (table_name TEXT)`);
+        for (const table of [
+          'conversation_property_rows',
+          'conversation_property_inputs',
+          'material_state',
+          'property_values_shared',
+          'property_provenance',
+          'supporting_material',
+          'change_log',
+        ])
+          for (const kind of ['INSERT', 'UPDATE', 'DELETE']) {
+            // Names come only from these test-local literals.
+            db.run(
+              sql.raw(`CREATE TEMP TRIGGER count_${kind}_${table}
+              AFTER ${kind} ON ${table}
+              BEGIN INSERT INTO counted_writes VALUES ('${table}'); END`),
+            );
+          }
+      });
+      f.db.transaction((tx) => {
+        if (direction === 'prepend')
+          tx.db
+            .update(conversationProjectedMembers)
+            .set({ ordinal: sql`${conversationProjectedMembers.ordinal} + 1` })
+            .where(eq(conversationProjectedMembers.address, address))
+            .run();
+        put(
+          tx,
+          direction === 'append' ? size + 10 : 9,
+          direction === 'append' ? size : 0,
+          newAuthor ? 'account-b' : 'account-a',
+        );
+        expect(f.conversations.materializeViewRules(tx, address)).toBe(true);
+      });
+      expect(
+        f.db.read((db) =>
+          f.properties.readValue(
+            db,
+            { itemKind: 'conversation', itemId: 'r-' + address },
+            'messageCount',
+          ),
+        ),
+      ).toMatchObject({ state: 'set', value: size + 1 });
+      return f.db.read((db) =>
+        db.all(sql`SELECT table_name, count(*) AS writes
+        FROM counted_writes GROUP BY table_name ORDER BY table_name`),
+      );
+    });
+    expect(measures[0]?.length).toBeGreaterThan(4);
+    expect(measures[1]).toEqual(measures[0]);
+    if (process.env.ACCOMPLICE_MEASURE_GROUPS === '1')
+      console.info(
+        JSON.stringify({ direction, newAuthor, writes: measures[0] }),
+      );
+  },
+);
 
 test('a hidden proof cannot combine public rows; gain/revoke does not widen a captured scope', () => {
   const f = fixture();

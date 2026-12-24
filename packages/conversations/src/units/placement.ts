@@ -252,7 +252,6 @@ export function place(
   gaps: Gaps,
   revision: number,
   now: number,
-  invalidate: (tx: DatabaseTransaction, dependencies: string[]) => void,
   changed?: string,
   exclude?: string,
   unitsChanged?: (tx: DatabaseTransaction, ids: string[]) => void,
@@ -329,11 +328,6 @@ export function place(
           ...(imported ? { imported: true } : {}),
         },
       );
-      // Every raw member-ID dependency recorded by rule publication comes
-      // with its place key (including tombstones). Other/hidden proof inputs
-      // use namespaced material refs, not raw member IDs. Thus the place
-      // lookup dirties the same rows as place + all prior cohort members.
-      invalidate(tx, [placeKey(changedMessage)]);
       recordMembership(tx, operation, {
         messageId: changedMessage.id,
         unitId: unit.id,
@@ -591,8 +585,6 @@ export function place(
           : {}),
       },
     );
-    if (changedGroups.length || tuningChanged)
-      invalidate(tx, [placeKey({ sourceId, placeId }), ...affectedMembers]);
     recordAssignments(
       tx,
       operation,

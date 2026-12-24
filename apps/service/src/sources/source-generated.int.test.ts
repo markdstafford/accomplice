@@ -642,14 +642,20 @@ async function settleRecipes(
   w: Walkthrough,
   address: string,
   previous: readonly number[],
+  scope: 'all' | 'generated' = 'all',
 ) {
   await w.advanceWork(61_100);
-  await w.wait(
-    'all three recipe obligations reached guarded publication',
-    () =>
-      recipeCommits(w, address).every((count, i) => count > previous[i]!) ||
-      undefined,
+  const commits = await w.wait(
+    scope + ' recipe obligations reached guarded publication',
+    () => {
+      const current = recipeCommits(w, address);
+      const expected = scope === 'all' ? current : current.slice(0, 2);
+      return expected.every((count, i) => count > previous[i]!)
+        ? current
+        : undefined;
+    },
   );
+  if (scope === 'generated') expect(commits[2]).toBe(previous[2]);
 }
 
 test('unused place metadata and omitted directory resolution are independent zero-call refreshes', async () => {
@@ -767,8 +773,10 @@ test('unused place metadata and omitted directory resolution are independent zer
       },
     ],
   });
-  expect(rowClock(w, address)).toBeGreaterThan(row);
-  await settleRecipes(w, address, previous);
+  // A rename revalidates the two generated recipes. Outcome evidence depends
+  // on place access, not its caption, and the structural row is unchanged.
+  expect(rowClock(w, address)).toBe(row);
+  await settleRecipes(w, address, previous, 'generated');
   expect(recipeCounts(generated, evidence)).toEqual([1, 1, 1]);
 
   row = rowClock(w, address);

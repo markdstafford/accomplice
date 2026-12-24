@@ -188,6 +188,7 @@ export type ConversationFixture =
       id: string;
       visible: boolean;
     }
+  /** Arm a hold at the next qualified terminal publication, or release it. */
   | { kind: 'rebuild-reconcile'; held: boolean }
   | { kind: 'topic-gate'; held: boolean }
   | { kind: 'topic-binding'; viewer: string }

@@ -2,7 +2,7 @@ import type { ReferenceLookup } from '@accomplice/conversations';
 import { teamSplitPending } from './ai-subscription.js';
 import { attachConversationViews } from './view-writer.js';
 import { readLogHead } from '@accomplice/store';
-import { viewOwner, viewSettled } from '@accomplice/views';
+import { readViewHandoff, viewOwner, viewSettled } from '@accomplice/views';
 import {
   Attention,
   AttentionJudgments,
@@ -39,6 +39,7 @@ import {
   Conversations,
   ConversationUnavailable,
   conversationOutputBudget,
+  currentConversationPublication,
   type RebuildWrite,
 } from '@accomplice/conversations';
 import { Participants } from '@accomplice/participants';
@@ -149,6 +150,7 @@ async function start({
       conversationFixture === true &&
       tracePrefixRebuild === true;
     const rebuildReconcileHold = 'fixture-prefix-rebuild-reconcile';
+    let armRebuildReconcileHold = false;
     let holdRebuildReconcile = false;
     let awaitingSettlement = false;
     let tagged: RebuildWrite | undefined;
@@ -168,7 +170,27 @@ async function start({
               const head = terminal
                 ? database?.read(readLogHead).head
                 : undefined;
-              if (terminal) awaitingSettlement = true;
+              if (terminal) {
+                awaitingSettlement = true;
+                // Do not block the separate dirty-ref reconcile from editing
+                // the witness. Hold only after a committed, qualified handoff.
+                if (
+                  armRebuildReconcileHold &&
+                  database?.read((db) => {
+                    const handoff = readViewHandoff(
+                      db,
+                      currentConversationPublication,
+                    );
+                    return (
+                      handoff?.state === 'pending' &&
+                      handoff.publication === 'p-' + head
+                    );
+                  })
+                ) {
+                  armRebuildReconcileHold = false;
+                  holdRebuildReconcile = true;
+                }
+              }
               send({
                 type: 'rebuild_trace',
                 trace: {
@@ -1539,9 +1561,11 @@ async function start({
             } else if (command.kind === 'rebuild-reconcile') {
               if (!traceRebuild)
                 throw new Error('Rebuild reconcile fixture unavailable');
-              holdRebuildReconcile = command.held;
-              if (!command.held)
+              armRebuildReconcileHold = command.held;
+              if (!command.held) {
+                holdRebuildReconcile = false;
                 db.transaction((tx) => jobs.unblock(tx, rebuildReconcileHold));
+              }
               value = null;
             } else if (command.kind === 'grouping-inputs') {
               value = db.transaction((tx) => {

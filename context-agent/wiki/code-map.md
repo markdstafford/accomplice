@@ -737,13 +737,18 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   in `live/intake.ts` reports real permission loss separately.
   `sources/source-prefix-rebuild.int.test.ts` uses the emitted development worker's
   private permit-hold trace to check each rebuild turn, the separately measured
-  settle commit, and stop/restart. The timed overlap is ungated. On later
+  settle commit, and stop/restart. The witness edit dirties the old merged row
+  before the terminal publication. The ungated overlap samples after that
+  separate reconcile, while the old publication is still current. On later
   samples the snapshot polls first if it has not yet crossed publication.
   A first read at the terminal head can wait for reconciliation and return
-  fresh data but cannot prove a crossing. A separate case parks only
-  `views.reconcile` admission. The shutdown probe
-  takes the canonical Accomplice directory under the fixture account home
-  and the fixture's data directory directly (the `ACCOMPLICE_DATA_DIR` override).
+  fresh data but cannot prove a crossing. The fixture hold parks
+  `views.reconcile` only after a committed pending handoff, not the earlier
+  witness-edit work. The witness's edit timestamp stays below the separate
+  Catch up filter now that the writer publishes Last activity eagerly. The
+  shutdown probe takes the canonical Accomplice directory under the fixture
+  account home and the fixture's data directory directly (the
+  `ACCOMPLICE_DATA_DIR` override).
   See [the #100 proof](live-stream.md#prefix-rebuild-publication-100).
 - `apps/service/src/database-client.ts` queues one detail turn at a time in the
   worker mailbox. `database-worker.ts` runs mutable projection, lets commit hooks
@@ -1051,7 +1056,10 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
 - `packages/conversations/src/generated/recipe.test.ts` tests wire bounds and
   validation. `conversations.test.ts` covers fake-clock coalescing, staleness, access
   and search. `apps/service/src/sources/source-generated.int.test.ts` checks the emitted
-  Slack-to-broker-to-API path. See the [operating notes](conversations.md#generated-properties).
+  Slack-to-broker-to-API path. Its metadata-only rename checks both guarded
+  generated recipe commits and requires the structural row clock and Lifecycle
+  evidence commit count to stay unchanged.
+  See the [operating notes](conversations.md#generated-properties).
 
 Initial Slack message pages mark their transaction in `CommonRecords`. Placement
 records the marker in its history delta; the debounced `conversations.refresh`

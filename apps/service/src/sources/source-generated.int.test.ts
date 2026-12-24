@@ -165,7 +165,7 @@ test.each([false, true])(
       const body = JSON.parse(String(init?.body));
       const prompt = body.messages[0].content as string;
       let content: unknown;
-      if (prompt.startsWith('grouping-split:v1')) {
+      if (prompt.startsWith('grouping-split:v2')) {
         const reviewed = JSON.parse(
           prompt.split('\nREVIEWED\n')[1]!.split('\n')[0]!,
         ) as { id: string }[];
@@ -174,7 +174,7 @@ test.each([false, true])(
             { messageIds: reviewed.map(({ id }) => id), outcome: 'Rollout' },
           ],
         };
-      } else if (prompt.startsWith('grouping-pair:v1')) {
+      } else if (prompt.startsWith('grouping-pair:v2')) {
         content = {
           relation: 'neither',
           confidence: 'high',

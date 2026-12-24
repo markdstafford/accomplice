@@ -44,6 +44,14 @@ export function reduceBases(
   };
 }
 
+/** Judgment bookkeeping stays in storage. The public contract rejects it. */
+function publicBasis(basis: (typeof bases.$inferSelect)['basis']): TopicBasis {
+  const provenance = { ...basis.provenance };
+  delete provenance.recipe;
+  delete provenance.inputFingerprint;
+  return { ...basis, provenance };
+}
+
 function choiceBases(
   picked: readonly { choice: typeof choices.$inferSelect; message: string }[],
   add: (topicId: string, basis: TopicBasis) => void,
@@ -161,7 +169,7 @@ export class Membership {
         !this.p.materialSnapshotCurrent(db, b.support)
       )
         continue;
-      append(b.topicId, b.basis);
+      append(b.topicId, publicBasis(b.basis));
     }
     const decisions = [...all.entries()]
       .sort(([a], [b]) => a.localeCompare(b))
@@ -501,7 +509,7 @@ export class Membership {
             (edge) => material.current(edge) && modelAccess(edge.materialRef),
           )
         )
-          available.push(model.basis);
+          available.push(publicBasis(model.basis));
         const decision = reduceBases(available);
         if (!decision.belongs) continue;
         const message = messages.find(

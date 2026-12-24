@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest';
 import { eq, sql } from 'drizzle-orm';
+import { topicDecision } from '@accomplice/contract';
 import {
   conversationProjectedMembers,
   conversationProjectedRows,
@@ -31,6 +32,7 @@ import {
   topicEmbeddingVersions,
 } from '../schema/topics.js';
 import { Topics } from '../topics.js';
+import { captureConversation } from './rows.js';
 import { saveBasis } from './storage.js';
 
 const viewer = 'UOWNER';
@@ -103,6 +105,7 @@ function post(
   channel: string,
   id: string,
   linkTo?: RecordIdentity,
+  markdown?: string,
 ) {
   const place = { sourceId, identifier: channel };
   const sourceVersion = { kind: 'snapshot', sequence: 1 } as const;
@@ -130,6 +133,14 @@ function post(
         timestamp: '1.00',
         sourceTime: 1_000,
         sourceVersion: { kind: 'original' },
+        ...(markdown === undefined
+          ? {}
+          : {
+              body: {
+                original: {},
+                normalize: () => ({ markdown, context: {}, translation: {} }),
+              },
+            }),
         markup: {
           text: id,
           mentions: [],
@@ -186,7 +197,7 @@ test('a reference to a message in a mapped channel does not carry the mapping to
   }
 });
 
-test('ranking requires complete same-space scores and independently rechecks topic input access', () => {
+test('ranking requires complete same-space scores but does not depend on roster access', () => {
   const f = fixture();
   try {
     const { message } = post(f, 'CLAUNCH', 'Rollout');
@@ -226,16 +237,9 @@ test('ranking requires complete same-space scores and independently rechecks top
     expect(rank()?.scores).toEqual(new Map());
     const ranked = new Map([[candidate.topicId, 0.75]]);
     scores.mockReturnValue(ranked);
-    expect(rank()).toMatchObject({
-      scores: ranked,
-      support: expect.arrayContaining([
-        expect.objectContaining({ materialRef: sam.material[0] }),
-      ]),
-    });
+    expect(rank()).toMatchObject({ scores: ranked, support: [] });
     f.db.transaction((tx) => f.p.materialAccessLost(tx, sam.material));
-    // Even if the embedding cache has a numerical result, a denied input
-    // cannot contribute its vector or its provenance to the assignment.
-    expect(rank()).toBeUndefined();
+    expect(rank()).toMatchObject({ scores: ranked, support: [] });
   } finally {
     f.db.close();
   }
@@ -300,8 +304,8 @@ test('rename updates the blank-description recipe but only semantics edits inval
       const ref = { kind: 'topic' as const, id: renamed.topicId };
       const input = f.embeddings.inputs.read(tx.db, ref);
       expect(
-        input.status === 'permitted' && recipeText(input.fields, 'topic:v1'),
-      ).toBe('Launch plan\nSam');
+        input.status === 'permitted' && recipeText(input.fields, 'topic:v2'),
+      ).toBe('Launch plan');
       expect(renamed).toMatchObject({
         semanticsRevision: 1,
         embeddingRevision: 2,
@@ -380,6 +384,58 @@ test('a reference-only place is not a channel option or mapping target even with
     );
     expect(options).toEqual([{ target, label: 'Discovered' }]);
     expect(admitted?.native).toMatchObject(place);
+  } finally {
+    f.db.close();
+  }
+});
+
+test('a bare external link covers the topic judge but not the vector, and placeholders cover neither', () => {
+  const f = fixture();
+  try {
+    const link = post(
+      f,
+      'C1',
+      'quoted',
+      undefined,
+      '<https://example.test/pull/42>',
+    ).message;
+    const mention = post(
+      f,
+      'C2',
+      'mention',
+      undefined,
+      '[private](accomplice://accounts/opaque)',
+    ).message;
+    const work = post(
+      f,
+      'C3',
+      'work',
+      undefined,
+      '[Fix checkout timeout](https://example.test/42)',
+    ).message;
+    f.db.readCommitted((db) => {
+      const judge = captureConversation(
+        db,
+        f.p,
+        [],
+        [link, mention, work],
+        'judge',
+      );
+      expect(judge.coverage).toEqual([link.id, work.id]);
+      expect(judge.text).toContain('<https://example.test/pull/42>');
+      expect(judge.text).not.toContain('private');
+      const vector = captureConversation(
+        db,
+        f.p,
+        [],
+        [link, mention, work],
+        'vector',
+      );
+      expect(vector.coverage).toEqual([work.id]);
+      expect(vector.text).toBe(
+        'Conversation in : \nsomeone: Fix checkout timeout',
+      );
+    });
   } finally {
     f.db.close();
   }
@@ -476,3 +532,149 @@ test('sparse topic paging matches single-row decisions and skips an inaccessible
     f.db.close();
   }
 });
+
+/** One row that a topic holds by mapping or by model judgment. `permit` puts an
+ * account permit in the row's proof, or in the judgment's support. */
+function heldRow(
+  f: ReturnType<typeof fixture>,
+  by: 'mapping' | 'model',
+  permit?: 'proof' | 'support',
+) {
+  const held = post(f, 'CHELD', 'held content');
+  return f.db.transaction((tx) => {
+    const topic = f.topics.create(tx, { name: 'Held' }, edit(100));
+    if (by === 'mapping') putMapping(tx, topic, held.target);
+    const account = f.records.account(
+      tx,
+      {
+        sourceId,
+        identifier: 'UPEER',
+        kind: 'person',
+        name: 'Peer',
+        sourceVersion: { kind: 'snapshot', sequence: 1 },
+      },
+      100,
+    );
+    const ref = 'participant-account-access:' + account.id;
+    f.p.bindSourceMaterial(tx, ref, sourceId);
+    f.p.materialChanged(tx, ref, 1);
+    f.p.materialAccessGained(tx, [ref]);
+    const evidence = f.p.captureLastKnownMaterial(tx, ref);
+    tx.db
+      .insert(conversationProjectedRows)
+      .values({
+        address: 'held',
+        viewer,
+        born: 1,
+        explanations: permit === 'proof' ? [[evidence]] : [],
+      })
+      .run();
+    tx.db
+      .insert(conversationProjectedMembers)
+      .values({
+        address: 'held',
+        viewer,
+        messageId: held.message.id,
+        ordinal: 0,
+      })
+      .run();
+    if (by === 'model')
+      saveBasis(tx, {
+        viewer: 'local',
+        topicId: topic.topicId,
+        address: 'held',
+        originKey: 'model',
+        born: 1,
+        producerRevision: 1,
+        support: permit === 'support' ? [evidence] : [],
+        basis: {
+          kind: 'model',
+          positive: true,
+          stale: false,
+          originalTopicId: topic.topicId,
+          coveredMessageIds: [held.message.id],
+          citedMessageIds: [held.message.id],
+          reason: 'About it',
+          provenance: {
+            origin: 'model',
+            task: 'topic-assignment',
+            provider: 'fixture',
+            profileId: 'fast',
+            model: 'fast',
+            profileRevision: 1,
+            at: 101,
+            recipe: 'topic-assignment:v2',
+            inputFingerprint: 'fixture-fingerprint',
+          },
+        },
+      });
+    const read = () =>
+      f.db.readCommitted((db) => {
+        const live = binding(db)!;
+        const { membership } = f.topics;
+        return {
+          single: membership.decisions(db, 'local', 'held', live),
+          page: membership
+            .assigned(db, 'local', topic, live, '', 5)
+            .map(({ decision }) => decision),
+        };
+      });
+    return { accountId: account.id, ref, read };
+  });
+}
+
+test('a topic page returns model decisions the public contract accepts', () => {
+  const f = fixture();
+  try {
+    const { single, page } = heldRow(f, 'model').read();
+    expect(page).toHaveLength(1);
+    expect(page).toEqual(single);
+    expect(topicDecision.parse(page[0])).toEqual(page[0]);
+  } finally {
+    f.db.close();
+  }
+});
+
+test('a topic page admits a row proved by a current account permit only', () => {
+  const f = fixture();
+  try {
+    const { ref, read } = heldRow(f, 'mapping', 'proof');
+    const before = read();
+    expect(before.page).toHaveLength(1);
+    expect(before.page).toEqual(before.single);
+    f.db.transaction((tx) => f.p.materialAccessLost(tx, [ref]));
+    expect(read()).toEqual({ single: [], page: [] });
+    // Regained access has a new epoch, so the old proof stays invalid.
+    f.db.transaction((tx) => f.p.materialAccessGained(tx, [ref]));
+    expect(read()).toEqual({ single: [], page: [] });
+  } finally {
+    f.db.close();
+  }
+});
+
+// The page also checks raw grants for model support. The single read relies on
+// the material clock, which the projector moves with the denial.
+test.each(['local', viewer])(
+  'a topic page drops an account permit denied for %s before its clock moves',
+  (denied) => {
+    for (const [by, permit] of [
+      ['mapping', 'proof'],
+      ['model', 'support'],
+    ] as const) {
+      const f = fixture();
+      try {
+        const { accountId, read } = heldRow(f, by, permit);
+        expect(read().page).toHaveLength(1);
+        f.db.transaction((tx) =>
+          f.records.accountAccess(tx, accountId, denied, false, {
+            kind: 'snapshot',
+            sequence: 1,
+          }),
+        );
+        expect(read().page).toEqual([]);
+      } finally {
+        f.db.close();
+      }
+    }
+  },
+);

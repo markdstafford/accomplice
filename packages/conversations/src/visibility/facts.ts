@@ -17,6 +17,7 @@ export interface MessageFact extends Structure {
 }
 export interface SupportFact {
   metadata?: true;
+  accessEpoch?: number;
   ref: string;
   sourceId: string;
   placeId: string | null;

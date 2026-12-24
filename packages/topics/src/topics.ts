@@ -1,7 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { and, eq, isNull, inArray } from 'drizzle-orm';
 import { z } from 'zod';
-import type { TopicBasis } from '@accomplice/contract';
 import {
   conversationProjectionHold,
   projectedConversationScope,
@@ -67,6 +66,7 @@ import {
 } from './assignment/rows.js';
 import {
   judgePrompt,
+  recipe,
   judgment,
   selectCandidates,
   task,
@@ -195,8 +195,6 @@ export class Topics implements ConversationProjectionObserver {
         properties,
         options.viewer,
         this.catalog,
-        options.author,
-        options.person,
       );
     for (const kind of [
       'topic.membership.added',
@@ -320,6 +318,7 @@ export class Topics implements ConversationProjectionObserver {
       reshaped,
       permissions,
       placeMetadataOnly,
+      identityOnly,
       deferRefresh,
     }: Parameters<ConversationProjectionObserver['reconcile']>[1],
   ) {
@@ -336,6 +335,16 @@ export class Topics implements ConversationProjectionObserver {
         !reshaped.has(address)
       )
         continue;
+      if (
+        identityOnly?.has(address) &&
+        live &&
+        !retired.has(address) &&
+        !reshaped.has(address)
+      ) {
+        if (this.membership.publish(tx, this.viewer, address, live, true))
+          this.#enqueueIfDue(tx, live, address);
+        continue;
+      }
       if (retired.has(address))
         this.jobs.retireUnclaimed(
           tx,
@@ -345,20 +354,25 @@ export class Topics implements ConversationProjectionObserver {
         eq(bases.viewer, this.viewer),
         eq(bases.address, address),
       );
-      tx.db
-        .delete(evaluations)
-        .where(
-          and(
-            eq(evaluations.viewer, this.viewer),
-            eq(evaluations.address, address),
-          ),
-        )
-        .run();
+      if (retired.has(address) || reshaped.has(address))
+        tx.db
+          .delete(evaluations)
+          .where(
+            and(
+              eq(evaluations.viewer, this.viewer),
+              eq(evaluations.address, address),
+            ),
+          )
+          .run();
+      this.vectors?.rowChanged(tx, address, retired.has(address));
       if (retired.has(address) || reshaped.has(address))
         tx.db.delete(bases).where(key).run();
-      else this.#pruneOrStale(tx, address, live);
+      else {
+        const next = live && this.#evaluation(tx.db, live, address);
+        if (next && this.#wasEvaluated(tx.db, address, next)) continue;
+        this.#pruneOrStale(tx, address, live);
+      }
       this.membership.publish(tx, this.viewer, address, live);
-      this.vectors?.rowChanged(tx, address, retired.has(address));
       if (live && !retired.has(address) && !deferRefresh)
         this.#enqueueIfDue(tx, live, address);
     }
@@ -455,16 +469,11 @@ export class Topics implements ConversationProjectionObserver {
 
   peopleChanged(tx: DatabaseTransaction) {
     if (!this.#hasTopics(tx.db)) return;
-    let changed = false;
     for (const topic of this.#candidates(tx.db, this.viewer)) {
       const revision = this.catalog.refreshPeople(tx, topic);
       if (!revision) continue;
-      changed = true;
       this.#edit(tx, revision);
-      this.#publishKnown(tx, revision, true);
-      this.vectors?.topicChanged(tx, topic.topicId, 'reconsider');
     }
-    if (changed) this.#scan(tx);
   }
 
   permissionChanged(tx: DatabaseTransaction) {
@@ -924,26 +933,13 @@ export class Topics implements ConversationProjectionObserver {
     const captured = captureConversation(
       db,
       this.properties,
-      live,
       input.topology,
       input.messages,
-      this.options.author,
-      this.options.person,
+      'judge',
     );
-    const candidates = selected.map((topic) => ({
-      topic,
-      people: this.catalog.people(db, topic),
-    }));
-    const labels = candidates.map(({ topic, people }) => ({
-      topic,
-      names: people.map(({ name }) => name),
-    }));
     const semanticSupport = permit(db, this.properties, [
       ...captured.support.map((e) => e.materialRef),
-      ...candidates.flatMap(({ topic, people }) => [
-        semanticsMaterial(topic.topicId),
-        ...people.flatMap((person) => person.material),
-      ]),
+      ...selected.map((topic) => semanticsMaterial(topic.topicId)),
     ]);
     if (!semanticSupport) return;
     const support = permit(db, this.properties, [
@@ -955,17 +951,20 @@ export class Topics implements ConversationProjectionObserver {
     const ids = selected.map(({ topicId }) => topicId);
     // A ranking refresh with the same ordered candidates does not change the
     // question. Keep the original result's full support checks independent.
-    // Topic names are display-only until an independent reconsideration.
+    const prompt =
+      ids.length && captured.text
+        ? judgePrompt(selected, captured.text, captured.coverage)
+        : null;
     const fingerprint = createHash('sha256')
       .update(
         JSON.stringify([
-          1, // Evaluation identity format.
+          recipe,
           live,
           topology,
           ids,
           captured.coverage,
-          captured.text,
-          labels.map(({ names }) => names),
+          prompt,
+          captured.missing,
           semanticSupport.sort((a, b) =>
             a.materialRef.localeCompare(b.materialRef),
           ),
@@ -980,10 +979,7 @@ export class Topics implements ConversationProjectionObserver {
       candidates: ids,
       coverage: captured.coverage,
       support,
-      prompt:
-        ids.length && captured.text && captured.coverage.length
-          ? judgePrompt(labels, captured.text, captured.coverage)
-          : null,
+      prompt,
     };
   }
 
@@ -1018,6 +1014,8 @@ export class Topics implements ConversationProjectionObserver {
         (b) =>
           b.born === next.born &&
           !b.basis.stale &&
+          b.basis.provenance.recipe === recipe &&
+          b.basis.provenance.inputFingerprint === next.fingerprint &&
           this.properties.materialSnapshotAccessible(db, b.support, {
             lastKnown: true,
           }) &&
@@ -1054,6 +1052,10 @@ export class Topics implements ConversationProjectionObserver {
       const next = live && this.#evaluation(tx.db, live, data.address);
       if (!live || !next || this.#wasEvaluated(tx.db, data.address, next))
         return;
+      if (data.fingerprint && data.fingerprint !== next.fingerprint) {
+        this.#enqueueIfDue(tx, live, data.address);
+        return;
+      }
       if (!next.prompt) {
         this.#evaluated(tx, data.address, next);
         return;
@@ -1098,9 +1100,8 @@ export class Topics implements ConversationProjectionObserver {
         );
       },
       inputsUnchanged: (db: ReadDatabase) =>
-        JSON.stringify(
-          rowMessages(db, snapshot.live, data.address).map(({ id }) => id),
-        ) === JSON.stringify(snapshot.topology),
+        this.#evaluation(db, snapshot.live, data.address)?.fingerprint ===
+        snapshot.fingerprint,
     };
     const heldReason = this.database.readCommitted(guards.dispatchBlock);
     if (heldReason) return blocked(heldReason);
@@ -1119,6 +1120,7 @@ export class Topics implements ConversationProjectionObserver {
     const value = judgment.parse(result.value);
     if (!validate(value)) throw new Error('Topic assignment rejected');
     job.commitIfCurrent(guards, (tx, { stale }) => {
+      if (stale) return;
       const decisions = this.membership.decisions(
         tx.db,
         this.viewer,
@@ -1134,7 +1136,7 @@ export class Topics implements ConversationProjectionObserver {
       for (const item of value.judgments) {
         if (fixed.has(item.topicId)) continue;
         const model = result.provenance;
-        const basis: TopicBasis = {
+        const basis: (typeof bases.$inferInsert)['basis'] = {
           kind: 'model',
           positive: item.belongs,
           stale,
@@ -1145,6 +1147,8 @@ export class Topics implements ConversationProjectionObserver {
           provenance: {
             origin: 'model',
             task,
+            recipe,
+            inputFingerprint: snapshot.fingerprint,
             provider: model.provider,
             model: model.model,
             profileId: model.profileId,
@@ -1159,7 +1163,7 @@ export class Topics implements ConversationProjectionObserver {
           originKey: 'model',
           basis,
           support: snapshot.support,
-          producerRevision: 1,
+          producerRevision: 2,
           born: snapshot.born,
         };
         saveBasis(tx, row);

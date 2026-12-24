@@ -633,6 +633,7 @@ test('topic mappings require authoritative cross-source work-item and account ev
         message,
         {
           ...message,
+          normalizedMarkdown: 'Customer escalation',
           markup: { ...message.markup!, text: 'Customer escalation' },
         },
         4,

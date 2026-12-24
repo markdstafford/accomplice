@@ -96,16 +96,14 @@ it('omits a blank description without omitting the other permitted judge inputs'
     judgePrompt(
       [
         {
-          topic: { topicId: a, name: 'Launch', description: '' },
-          names: ['Sam'],
+          topicId: a,
+          name: 'Launch',
+          description: '',
         },
         {
-          topic: {
-            topicId: b,
-            name: 'Docs',
-            description: 'Reference material',
-          },
-          names: [],
+          topicId: b,
+          name: 'Docs',
+          description: 'Reference material',
         },
       ],
       'Rollout',
@@ -116,8 +114,8 @@ it('omits a blank description without omitting the other permitted judge inputs'
   );
   expect(wire).toEqual({
     topics: [
-      { id: a, name: 'Launch', people: ['Sam'] },
-      { id: b, name: 'Docs', description: 'Reference material', people: [] },
+      { id: a, name: 'Launch' },
+      { id: b, name: 'Docs', description: 'Reference material' },
     ],
     conversation: 'Rollout',
     messageIds: [m],

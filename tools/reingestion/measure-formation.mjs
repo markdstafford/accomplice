@@ -8,11 +8,13 @@ import {
   registerConversationTuning,
 } from '../../packages/conversations/dist/index.js';
 import { Jobs } from '../../packages/jobs/dist/index.js';
+import { projectModelBody } from '../../packages/markdown/dist/index.js';
 import { Properties } from '../../packages/properties/dist/index.js';
 import {
   CommonRecords,
   initialHealth,
   registerSourceChanges,
+  readModelBodies,
   writeSlackConnection,
   writeSourceHealth,
 } from '../../packages/sources/dist/index.js';
@@ -130,7 +132,7 @@ try {
           parent: null,
           sourceVersion: { kind: 'original', observation: 1 },
           markup: {
-            text: 'synthetic',
+            text: 'synthetic ' + offset,
             mentions: [],
             links: [],
             references: [],
@@ -151,6 +153,32 @@ try {
   }
   const { user, system } = process.cpuUsage(cpu);
   report = db.read((reader) => {
+    const ids = reader
+      .all(
+        'SELECT message_id AS id FROM conversation_membership ORDER BY message_id',
+      )
+      .map(({ id }) => id);
+    const seen = new Map();
+    const measures = [];
+    for (const phase of ['cold', 'warm']) {
+      const started = process.cpuUsage();
+      const bodies = readModelBodies(reader, ids);
+      let misses = 0;
+      for (const markdown of bodies.values()) {
+        const value = projectModelBody(markdown);
+        if (seen.get(markdown) !== value) misses++;
+        seen.set(markdown, value);
+      }
+      const delta = process.cpuUsage(started);
+      measures.push({
+        phase,
+        bodyReads: bodies.size,
+        bodyReadBatches: Math.ceil(ids.length / 128),
+        markdownParses: misses,
+        cacheMisses: misses,
+        cpuSeconds: (delta.user + delta.system) / 1e6,
+      });
+    }
     // Use public read methods and constant SQL; no synthetic source rows are
     // seeded directly. These counts are outside the timed intake.
     const total = (table) => reader.get('SELECT COUNT(*) AS n FROM ' + table).n;
@@ -159,6 +187,8 @@ try {
       messages: total('conversation_membership'),
       units: total('conversation_units'),
       historyMembers: total('conversation_history_members'),
+      projection: measures,
+      paidCalls: 0,
       cpuSeconds: (user + system) / 1e6,
     };
   });

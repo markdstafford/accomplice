@@ -46,6 +46,8 @@ export function lastKnownPlaceAccess(
     permits.has(JSON.stringify([place.sourceId, viewer, place.identifier]));
 }
 
+const accountPermit = 'participant-account-access:';
+
 /** Raw record grants supplement projection material clocks. A private edit may
  * withdraw the grant without changing a clock or triggering projection hooks. */
 export function sourceMaterialPermissions(
@@ -85,42 +87,47 @@ export function sourceMaterialPermissions(
     scopes.set(ref, { place, viewer });
   }
   const accounts = new Map<string, boolean>();
-  read(
-    'source-account:',
-    (ids) =>
-      db
-        .select({
-          id: sourceAccounts.id,
-          sourceId: sourceAccounts.sourceId,
-          viewer: sourceAccountAccess.viewer,
-          permit: sourceAccountAccess.visible,
-        })
-        .from(sourceAccounts)
-        .leftJoin(
-          sourceAccountAccess,
-          and(
-            eq(sourceAccountAccess.accountId, sourceAccounts.id),
-            inArray(sourceAccountAccess.viewer, [
-              ...new Set(['local', viewer]),
-            ]),
-          ),
-        )
-        .where(inArray(sourceAccounts.id, ids))
-        .all(),
-    (row) => {
-      const key = 'source-account:' + row.id;
-      const admit =
-        row.sourceId === sourceId
-          ? row.permit !== false
-          : row.permit === true && row.viewer === 'local';
-      const result =
-        row.sourceId === sourceId
-          ? (accounts.get(key) ?? true) && admit
-          : (accounts.get(key) ?? false) || admit;
-      accounts.set(key, result);
-      scopes.set(key, result);
-    },
-  );
+  // Account permits stand in for the account itself in model support, so both
+  // need the grant. A permit also honors the viewer's own denial elsewhere.
+  const denied = new Set<string>();
+  for (const prefix of ['source-account:', accountPermit])
+    read(
+      prefix,
+      (ids) =>
+        db
+          .select({
+            id: sourceAccounts.id,
+            sourceId: sourceAccounts.sourceId,
+            viewer: sourceAccountAccess.viewer,
+            permit: sourceAccountAccess.visible,
+          })
+          .from(sourceAccounts)
+          .leftJoin(
+            sourceAccountAccess,
+            and(
+              eq(sourceAccountAccess.accountId, sourceAccounts.id),
+              inArray(sourceAccountAccess.viewer, [
+                ...new Set(['local', viewer]),
+              ]),
+            ),
+          )
+          .where(inArray(sourceAccounts.id, ids))
+          .all(),
+      (row) => {
+        const key = prefix + row.id;
+        if (prefix === accountPermit && row.permit === false) denied.add(key);
+        const admit =
+          row.sourceId === sourceId
+            ? row.permit !== false
+            : row.permit === true && row.viewer === 'local';
+        const result =
+          row.sourceId === sourceId
+            ? (accounts.get(key) ?? true) && admit
+            : (accounts.get(key) ?? false) || admit;
+        accounts.set(key, result);
+        scopes.set(key, result && !denied.has(key));
+      },
+    );
   read(
     'source-message:',
     (ids) =>

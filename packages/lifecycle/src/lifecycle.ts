@@ -10,6 +10,7 @@ import {
   type ConversationProjectionObserver,
 } from '@accomplice/conversations';
 import { blocked, continueWith, type Jobs } from '@accomplice/jobs';
+import { modelRecipeFingerprint } from '@accomplice/properties';
 import type {
   MaterialEvidence,
   Properties,
@@ -42,11 +43,13 @@ import { Recovery, sourceHold } from './fidelity/recovery.js';
 import { captureInputs, permitted, type Binding } from './inputs.js';
 import {
   refresh,
+  outcomeEvidenceTask,
   registerOutcomeJob,
   type OutcomeGenerator,
 } from './outcome-job.js';
 import { projectLifecycle } from './projection.js';
 import { lifecycleRows as metadata } from './schema/lifecycle.js';
+import { captureRecipe, outcomeInputBasis, recipeVersion } from './recipe.js';
 import { sourceChanged } from './source-changes.js';
 import { lifecycleState } from './state.js';
 import { evidenceSchema, outcomeStatus, type OutcomeStatus } from './status.js';
@@ -348,7 +351,11 @@ export class Lifecycle implements ConversationProjectionObserver {
     }
     if (!live) return;
     this.#source(tx, live.sourceId);
-    const touched = new Set(changes.changed);
+    const touched = new Set(
+      [...changes.changed].filter(
+        (address) => !changes.placeMetadataOnly?.has(address),
+      ),
+    );
     if (changes.permissions.has(live.sourceId)) this.seed(tx);
     if (changes.deferRefresh && touched.size) {
       let bulk = this.#bulk.get(tx);
@@ -374,9 +381,53 @@ export class Lifecycle implements ConversationProjectionObserver {
         this.#evidence.reset(tx, rowItemId(address));
         this.#evaluate(tx, address);
       }
-      if (!changes.deferRefresh || changes.reshaped.has(address))
+      if (
+        (!changes.deferRefresh || changes.reshaped.has(address)) &&
+        (!changes.identityOnly?.has(address) ||
+          !this.#identityUnchanged(tx, live, address))
+      )
         this.#refresh(tx, live, address, true);
     }
+  }
+
+  #identityUnchanged(tx: DatabaseTransaction, live: Binding, address: string) {
+    const { entries, missing } = captureInputs(
+      tx,
+      this.properties,
+      live,
+      address,
+      this.options.author,
+    );
+    const value = this.properties.readValue(tx, item(address), names.evidence);
+    if (!entries.length) return value.state !== 'set';
+    const details = value.provenance?.details;
+    if (
+      value.state !== 'set' ||
+      value.stale ||
+      !details ||
+      !('inputsRead' in details) ||
+      !details.inputFingerprint
+    )
+      return false;
+    const upstream = this.options.generatedOutcome
+      ? this.properties.readValue(tx, item(address), 'outcome')
+      : undefined;
+    const current = captureRecipe(
+      entries,
+      details.witnessSelector,
+      upstream?.state === 'set' && typeof upstream.value === 'string'
+        ? upstream.value
+        : undefined,
+    );
+    return (
+      modelRecipeFingerprint(
+        outcomeEvidenceTask,
+        recipeVersion,
+        details,
+        current.prompt,
+        outcomeInputBasis(missing, current.support),
+      ) === details.inputFingerprint
+    );
   }
 
   #enqueue(tx: DatabaseTransaction, address: string, revision?: number) {

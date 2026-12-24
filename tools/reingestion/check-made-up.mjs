@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { madeUpWorkspace } from './made-up-slack.mjs';
 import { rehearsalOf } from './service.mjs';
+import { firstDifference, structure } from './compare-structure.mjs';
 
 const profiles = process.argv.slice(2);
 if (!profiles.length || profiles.length > 2 || !profiles.every(rehearsalOf)) {
@@ -56,8 +57,9 @@ function read(profile) {
         (address) => names.get(address) ?? (unknown++, '<unknown>'),
       )
       .trim();
+  const placement = profiles.length === 2 ? structure(db) : [];
   db.close();
-  return { rows, unknown };
+  return { rows, unknown, placement };
 }
 
 const results = profiles.map(read);
@@ -134,6 +136,12 @@ profiles.forEach((profile, n) => {
 });
 
 if (results[1]) {
+  const moved = firstDifference(results[0].placement, results[1].placement);
+  check(
+    'AI-off partitions, ordered units/parts and native parents match',
+    !moved,
+    moved,
+  );
   const digest = ({ rows }) =>
     createHash('sha256')
       .update(

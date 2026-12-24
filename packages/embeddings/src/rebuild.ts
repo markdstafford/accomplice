@@ -1,9 +1,9 @@
 import {
   activeSpaces,
   embeddingSettings,
+  selectEmbeddingRevision,
   embeddingSpaces,
   revisionById,
-  selectEmbeddingRevision,
 } from '@accomplice/ai';
 import {
   readLogHead,
@@ -177,12 +177,11 @@ export class Rebuilds {
         row.phase === 'catching-up' && row.processed < readLogHead(tx.db).head
       );
     }
-    if (row.phase === 'catching-up' && !this.#uncovered(tx.db, row)) {
+    if (row.phase === 'catching-up') {
       const building = activeSpaces(tx.db).find(
         (space) => space.id === spaceId && space.status === 'building',
       );
-      if (building && selectEmbeddingRevision(tx.db, spaceId))
-        return this.#tail(tx, building, row, jobId);
+      if (building) return this.#tail(tx, building, row, jobId);
     }
     return false;
   }
@@ -376,14 +375,33 @@ export class Rebuilds {
     this.#save(tx, row);
     if (row.processed !== head || row.replay !== null) return true;
 
+    // Coverage (including empty entries) is independent of model readiness.
+    // Replacing the serving space still requires a usable vector route.
     if (
-      this.#uncovered(tx.db, row) ||
       !this.storage.vectorEnabled ||
       !selectEmbeddingRevision(tx.db, space.id)
     )
       return false;
+    if (this.#uncovered(tx.db, row)) {
+      // Enumeration may have settled the empty inputs before the model
+      // became usable. Resume the uncovered ledger without rebaselining.
+      for (const target of tx.db
+        .select()
+        .from(targets)
+        .where(
+          and(
+            eq(targets.spaceId, row.spaceId),
+            eq(targets.epoch, row.epoch),
+            eq(targets.covered, false),
+          ),
+        )
+        .orderBy(targets.kind, targets.id)
+        .limit(this.options.pageSize)
+        .all())
+        this.queue(tx, space.id, target, exceptRunningId);
+      return false;
+    }
     this.options.log?.('fence-check');
-    this.storage.ensure(tx.db, space.id, this.#dimension(tx.db, space.id));
     const serving = activeSpaces(tx.db).find(
       ({ status }) => status === 'serving',
     );

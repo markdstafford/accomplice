@@ -815,7 +815,7 @@ test('merge and split clear settlement rather than letting it follow an address'
   );
 });
 
-test('the cap admits a continuous burst and an in-flight snapshot commits stale with a successor', async () => {
+test('the cap admits a continuous burst and rejects an obsolete result before the successor', async () => {
   workClock();
   let release!: () => void;
   const first = new Promise<void>((resolve) => {
@@ -844,7 +844,7 @@ test('the cap admits a continuous burst and an in-flight snapshot commits stale 
     release();
     await vi.advanceTimersByTimeAsync(1);
     expect(f.read(address)).toMatchObject({
-      outcomeStatus: set('unachieved', true),
+      outcomeStatus: pending,
     });
     await f.settle();
     expect(f.read(address)).toMatchObject({

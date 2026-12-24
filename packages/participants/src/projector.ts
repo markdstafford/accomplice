@@ -648,6 +648,28 @@ export class Participants {
     this.properties.materialChanged(tx, ref, 1);
     this.properties.materialAccessGained(tx, [ref]);
   }
+  #accountPermit(tx: DatabaseTransaction, account: Account) {
+    const binding = readSlackSource(tx.db);
+    if (!canReadAccount(tx.db, account, binding)) return;
+    const denied =
+      binding &&
+      tx.db
+        .select({ id: sourceAccountAccess.accountId })
+        .from(sourceAccountAccess)
+        .where(
+          and(
+            eq(sourceAccountAccess.accountId, account.id),
+            eq(sourceAccountAccess.viewer, binding.identity.slackUserId),
+            eq(sourceAccountAccess.visible, false),
+          ),
+        )
+        .get();
+    if (denied) return;
+    const ref = accountPermitMaterial(account.id);
+    this.properties.bindSourceMaterial(tx, ref, account.sourceId);
+    this.#ensureMaterial(tx, ref);
+  }
+
   #ensureSingleton(
     tx: DatabaseTransaction,
     account: Account,
@@ -687,6 +709,7 @@ export class Participants {
         .where(eq(participants.id, shared.participantId))
         .run();
     }
+    this.#accountPermit(tx, account);
     if (!createView || !canReadAccount(db, account)) return;
     const old = db
       .select()
@@ -792,6 +815,18 @@ export class Participants {
           this.properties.materialAccessLost(tx, [
             accountPermitMaterial(change.id),
           ]);
+        if (
+          change.visible &&
+          (change.viewer === localViewer ||
+            change.viewer === readSlackSource(tx.db)?.identity.slackUserId)
+        ) {
+          const account = tx.db
+            .select()
+            .from(sourceAccounts)
+            .where(eq(sourceAccounts.id, change.id))
+            .get();
+          if (account) this.#accountPermit(tx, account);
+        }
         if (change.viewer === localViewer) {
           const account = tx.db
             .select()
@@ -1596,6 +1631,25 @@ export class Participants {
         ...accounts.map(({ id }) => accountMaterial(id)),
         ...identity.graph.facts.flatMap(factRefs),
       ],
+    };
+  }
+
+  /** Label-free identity edges use the existing exact-account access permits.
+   * Keep the native account keys separately for author-indexed work. */
+  visibleIdentityAuthor(db: ReadDatabase, ref: RecordIdentity, viewer: string) {
+    const author = this.visibleAuthor(db, ref, viewer);
+    if (!author) return;
+    const accounts = author.material.flatMap((key) =>
+      key.startsWith('source-account:') ? [key.slice(15)] : [],
+    );
+    return {
+      ...author,
+      accounts,
+      material: author.material.map((key) =>
+        key.startsWith('source-account:')
+          ? accountPermitMaterial(key.slice(15))
+          : key,
+      ),
     };
   }
 

@@ -48,7 +48,15 @@ export function encodeGeneratedExcerpt(
         .replace(/!?\[(?:\\.|[^\]\r\n])*\]\([^\r\n)]*$/u, 'reference')
         .replace(/<(?:accomplice:|ac-ref:)[^\s>]*$/iu, 'reference')
     : excerpt;
-  const tree = parseMarkdown(source);
+  return encodeGeneratedTree(parseMarkdown(source), offer, source, partial);
+}
+
+export function encodeGeneratedTree(
+  tree: Root,
+  offer: (target: ReferenceTarget) => string | undefined,
+  source = '',
+  partial = false,
+): string {
   // Truncating a closing backtick can turn part of a literal example into a
   // parsed link. Be conservative after unpaired, unescaped ticks in a cut body.
   let referenceEnd = source.length;

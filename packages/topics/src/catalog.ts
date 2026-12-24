@@ -305,7 +305,7 @@ export class TopicCatalog {
       JSON.stringify([...fields.peopleIds].sort()) !==
         JSON.stringify(this.#peopleIds(tx.db, row));
     const semantics = peopleChanged || description !== row.description;
-    const embedding = semantics || name !== row.name;
+    const embedding = description !== row.description || name !== row.name;
     const weightsChanged =
       status !== row.status ||
       (fields.weightOverride !== undefined &&
@@ -315,7 +315,7 @@ export class TopicCatalog {
           fields.relationship.some(
             (label) => !before.relationship.includes(label),
           )));
-    if (!embedding && !weightsChanged)
+    if (!semantics && !embedding && !weightsChanged)
       return { row, semantics, embedding, weightsChanged };
     this.#apply(tx, row, fields, edit);
     const saved = tx.db
@@ -367,28 +367,12 @@ export class TopicCatalog {
       this.#peopleIds(tx.db, row),
     );
     if (peopleFingerprint === row.peopleFingerprint) return;
-    const saved = tx.db
+    return tx.db
       .update(topics)
-      .set({
-        peopleFingerprint,
-        semanticsRevision: row.semanticsRevision + 1,
-        embeddingRevision: row.embeddingRevision + 1,
-      })
+      .set({ peopleFingerprint })
       .where(key(row.viewer, row.topicId))
       .returning()
       .get();
-    this.p.materialChanged(
-      tx,
-      semanticsMaterial(row.topicId),
-      saved.semanticsRevision,
-    );
-    this.p.materialChanged(
-      tx,
-      embeddingMaterial(row.topicId),
-      saved.embeddingRevision,
-    );
-    tx.db.delete(bases).where(owner(bases, row)).run();
-    return saved;
   }
 
   bump(tx: DatabaseTransaction, row: Topic, at: number) {

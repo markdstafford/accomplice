@@ -21,6 +21,14 @@ import { afterEach, beforeEach, expect, test } from 'vitest';
 import { renderDefaultAdoption } from './default-adoption.js';
 
 // A synthetic digest proves the migration gate, not a publisher identity or runtime readiness.
+const v1Local = {
+  ...defaultLocal,
+  settings: {
+    ...defaultLocal.settings,
+    unitRecipeId: 'unit:v1',
+    topicRecipeId: 'topic:v1',
+  },
+};
 const fixtureDigest = '12'.repeat(32);
 const fixtureChecksum = 'sha256:' + fixtureDigest;
 const migrations = new URL('../../../store/migrations/', import.meta.url);
@@ -115,7 +123,7 @@ test.each(['fresh', 'upgraded'])(
         profileId: 'local',
         revisionNumber: 2,
         model: defaultLocal.model,
-        settings: defaultLocal.settings,
+        settings: v1Local.settings,
         target: { ...defaultLocal.target, checksum: fixtureChecksum },
       });
       expect(spaceMembership(db, 'local:2')).toMatchObject({
@@ -153,7 +161,7 @@ test.each(['fresh', 'upgraded'])(
         ),
       ).toEqual({ current_revision_id: 'local:2' });
       const pinned = revisionById(db, 'local:2')!;
-      expect(pinned).toMatchObject(defaultLocal);
+      expect(pinned).toMatchObject(v1Local);
       expect(pinned.target).toMatchObject({
         checksum:
           'sha256:421a27e58d165478cc7acb984a688c2aa41404968b0203e7cd743ece44c54340',

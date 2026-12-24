@@ -137,6 +137,7 @@ function materialAuthority(
   return {
     readable,
     version,
+    epoch: evidence?.accessEpoch,
     stamp: JSON.stringify([fact, scope, access?.epoch, readable, evidence]),
   };
 }
@@ -183,8 +184,14 @@ function* proofDenied(
   let lost = false;
   for (const bundle of proof) {
     if (!bundle.length) return unproved();
-    for (const { materialRef } of bundle) {
-      if (!authority(materialRef).readable) lost = true;
+    for (const { materialRef, accessEpoch } of bundle) {
+      const current = authority(materialRef);
+      if (
+        !current.readable ||
+        (materialRef.startsWith('participant-account-access:') &&
+          current.epoch !== accessEpoch)
+      )
+        lost = true;
       yield;
     }
   }
@@ -481,7 +488,11 @@ function* reconstruct(
     const entry = sideInput(db(), ref, p);
     if (entry && (entry.kind === 'facts' || entry.kind === 'proofs')) {
       const fact = decode(entry) as VisibleFact;
-      if (current.version === fact.version) side.set(ref, fact);
+      if (
+        current.version === fact.version &&
+        (!('accessEpoch' in fact) || current.epoch === fact.accessEpoch)
+      )
+        side.set(ref, fact);
     }
     yield;
   }

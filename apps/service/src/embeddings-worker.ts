@@ -20,7 +20,10 @@ import {
   normalized,
 } from '@accomplice/embeddings';
 import { continueWith, type Jobs } from '@accomplice/jobs';
-import { materialEvidenceCurrent } from '@accomplice/properties';
+import {
+  materialEvidenceCurrent,
+  materialSnapshotAccessible,
+} from '@accomplice/properties';
 import type {
   ApplicationDatabase,
   DatabaseTransaction,
@@ -58,12 +61,16 @@ export function composeEmbeddings(
     log,
     ...(published && { published }),
     download: () => local.download,
-    checkSupport: (db, edge) =>
-      materialEvidenceCurrent(db, {
+    checkSupport: (db, edge) => {
+      const proof = {
         materialRef: edge.kind + ':' + edge.id,
         observedVersion: edge.version,
         accessEpoch: edge.accessEpoch,
-      }),
+      };
+      return edge.kind === 'source-message'
+        ? materialSnapshotAccessible(db, [proof], { lastKnown: true })
+        : materialEvidenceCurrent(db, proof);
+    },
     compute: async (ctx, revision, text, guards, payload) => {
       if (revision.target.kind === 'remote') {
         // The broker reserves one owning claim and credential generation per

@@ -2,7 +2,6 @@ import type { Disposition, DomainGuards, JobContext } from '@accomplice/jobs';
 import type { MaterialEvidence } from '@accomplice/properties';
 import type { DatabaseTransaction, ReadDatabase } from '@accomplice/store';
 import type { z } from 'zod';
-import type { PromptSide } from '../judge/prompt.js';
 
 export type GroupingProvenance = {
   task: string;
@@ -30,11 +29,6 @@ export interface GroupingJudge {
         rejectPlacement?: (tx: DatabaseTransaction) => void;
       }
   >;
-}
-export interface UnitEmbeddingSnapshot {
-  version: number;
-  side: PromptSide;
-  support: MaterialEvidence[];
 }
 export type VectorPair =
   | { status: 'pending' | 'none' }

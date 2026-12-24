@@ -16,7 +16,7 @@
       "dependsOn": ["^build"],
       "options": {
         "cwd": "packages/embeddings",
-        "command": "vitest run --config ../../vitest.config.ts --mode local-model src/experiment9.local.test.ts",
+        "command": "vitest run --config ../../vitest.config.ts --mode local-model src/archive/experiment9/experiment9.local.test.ts",
         "env": { "NX_NO_CLOUD": "true" }
       }
     }

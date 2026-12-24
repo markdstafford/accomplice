@@ -10,11 +10,11 @@ test('embedding identity binds dimensions, each recipe, model file, checksum, an
     { ...defaultLocal, settings: { ...defaultLocal.settings, dimension: 512 } },
     {
       ...defaultLocal,
-      settings: { ...defaultLocal.settings, unitRecipeId: 'unit:v2' },
+      settings: { ...defaultLocal.settings, unitRecipeId: 'unit:v1' },
     },
     {
       ...defaultLocal,
-      settings: { ...defaultLocal.settings, topicRecipeId: 'topic:v2' },
+      settings: { ...defaultLocal.settings, topicRecipeId: 'topic:v1' },
     },
     {
       ...defaultLocal,

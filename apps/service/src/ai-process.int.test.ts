@@ -243,7 +243,7 @@ test('emitted embedding status uses common guards without contacting the publish
     serving: null,
     pendingReason: 'no-serving-space',
     rebuild: {
-      spaceId: 'space:default-f16',
+      spaceId: 'space:normalized-v2:local',
       profileId: 'local',
       model: defaultLocal.model,
       phase: 'enumerating',
@@ -404,9 +404,8 @@ test('emitted service parks a fixture without an attempt, rotates and resumes, a
     ['pending-download', 'model-file-missing'],
   ]);
   const profiles = (await client.listAiProfiles({})).items;
-  expect(profiles.find((p) => p.id === 'local')?.current).toMatchObject(
-    defaultLocal,
-  );
+  const local = profiles.find((p) => p.id === 'local')!.current;
+  expect(local).toMatchObject(defaultLocal);
   expect(
     profiles.filter((p) => p.kind === 'language').map((p) => p.current.model),
   ).toEqual(pendingModels);
@@ -421,6 +420,12 @@ test('emitted service parks a fixture without an attempt, rotates and resumes, a
       id: 'space:default-f16',
       definingRevisionId: 'local:2',
       createdAtMs: 0,
+      status: 'discarded',
+    },
+    {
+      id: 'space:normalized-v2:local',
+      definingRevisionId: 'local:normalized-v2:local:2',
+      createdAtMs: local.createdAtMs,
       status: 'building',
     },
   ]);
@@ -620,7 +625,7 @@ test('space confirmation is fenced by revisions; reactivation uses a fresh revis
     setup.migrate();
     setup.transaction(({ db }) =>
       db.run(sql`UPDATE embedding_spaces SET status = 'serving'
-        WHERE id = 'space:default-f16'`),
+        WHERE id = 'space:normalized-v2:local'`),
     );
   } finally {
     setup.close();
@@ -665,7 +670,7 @@ test('space confirmation is fenced by revisions; reactivation uses a fresh revis
   const previewB = await confirmation(change(b.id, 0, 'preview-b'));
   expect(previewB.impact).toMatchObject({
     kind: 'start-build',
-    servingSpaceId: 'space:default-f16',
+    servingSpaceId: 'space:normalized-v2:local',
     buildingSpaceId: null,
   });
   expect(countReceipts()).toBe(receipts);
@@ -700,7 +705,7 @@ test('space confirmation is fenced by revisions; reactivation uses a fresh revis
     spaces.map((space) => [space.definingRevisionId, space.status]),
   ).toEqual(
     expect.arrayContaining([
-      ['local:2', 'serving'],
+      ['local:normalized-v2:local:2', 'serving'],
       [b.current.id, 'discarded'],
       [newC.current.id, 'building'],
     ]),
@@ -745,7 +750,7 @@ test('space confirmation is fenced by revisions; reactivation uses a fresh revis
   const reader = openCommittedReader(join(directory, 'db.sqlite'));
   try {
     reader.readCommitted((db) => {
-      expect(acceptsResultFrom(db, 'local:2')).toBe(true);
+      expect(acceptsResultFrom(db, 'local:normalized-v2:local:2')).toBe(true);
       expect(acceptsResultFrom(db, current.revisionId)).toBe(true);
       expect(acceptsResultFrom(db, b.current.id)).toBe(false);
       expect(acceptsResultFrom(db, newC.current.id)).toBe(false);
@@ -753,7 +758,7 @@ test('space confirmation is fenced by revisions; reactivation uses a fresh revis
     });
     await change('local', 3, 'cancel', cancel.embeddingConfirmation);
     reader.readCommitted((db) => {
-      expect(acceptsResultFrom(db, 'local:2')).toBe(true);
+      expect(acceptsResultFrom(db, 'local:normalized-v2:local:2')).toBe(true);
       expect(acceptsResultFrom(db, current.revisionId)).toBe(false);
     });
   } finally {
@@ -764,7 +769,7 @@ test('space confirmation is fenced by revisions; reactivation uses a fresh revis
     (await client.listAiEmbeddingSpaces({})).items.filter((space) =>
       ['serving', 'building'].includes(space.status),
     ),
-  ).toMatchObject([{ id: 'space:default-f16', status: 'serving' }]);
+  ).toMatchObject([{ id: 'space:normalized-v2:local', status: 'serving' }]);
   const spaceEvents = db((db) =>
     db
       .prepare(
@@ -879,7 +884,7 @@ test('endpoint and route writes reject invalid configuration and seed replay pre
   const key = db((db) =>
     db
       .prepare(
-        "SELECT identity_key FROM embedding_spaces WHERE id = 'space:default-f16'",
+        "SELECT identity_key FROM embedding_spaces WHERE id = 'space:normalized-v2:local'",
       )
       .pluck()
       .get(),

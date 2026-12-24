@@ -158,8 +158,9 @@ export async function openAttentionEvaluation() {
       ) {
         const page = roster.slice(index, index + assignmentTuning.candidateCap);
         const request = page.map(({ id, name, description }) => ({
-          topic: { topicId: topicId(id), name, description },
-          names: [],
+          topicId: topicId(id),
+          name,
+          description,
         }));
         const outcome = await broker.run(
           'topic-assignment',
@@ -168,7 +169,7 @@ export async function openAttentionEvaluation() {
           (value) =>
             validateTopicAssignment(
               value,
-              request.map(({ topic }) => topic.topicId),
+              request.map(({ topicId }) => topicId),
               ids,
             ),
         );

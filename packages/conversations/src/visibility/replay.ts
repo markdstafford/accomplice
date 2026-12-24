@@ -251,7 +251,7 @@ function* nextRowSteps(
     const admitted: Edge['proof'] = [];
     for (const bundle of proof) {
       let complete = true;
-      for (const { materialRef, observedVersion } of bundle) {
+      for (const { materialRef, observedVersion, accessEpoch } of bundle) {
         if (paced && (++work & 127) === 0) yield;
         const id = messageIdOf(materialRef);
         const fact = id
@@ -261,6 +261,7 @@ function* nextRowSteps(
           !fact ||
           fact.deletion !== 'none' ||
           fact.version !== observedVersion ||
+          ('accessEpoch' in fact && fact.accessEpoch !== accessEpoch) ||
           !proofCurrent(materialRef) ||
           ('viewer' in fact && fact.viewer !== viewer) ||
           !readable(fact)
@@ -882,9 +883,11 @@ function freeze(
 function currentSupport(db: ReadDatabase, fact: SupportFact) {
   if (fact.ref.startsWith('source-evidence:') && !fact.metadata) return true;
   try {
+    const current = readMaterialEvidence(db, fact.ref, false, true);
     return (
-      readMaterialEvidence(db, fact.ref, false, true).observedVersion ===
-      fact.version
+      current.observedVersion === fact.version &&
+      (fact.accessEpoch === undefined ||
+        current.accessEpoch === fact.accessEpoch)
     );
   } catch (error) {
     if (!(error instanceof PropertyAccessError)) throw error;
@@ -1554,7 +1557,12 @@ function servingInputs(db: ReadDatabase, work: RebuildWork, authority: Facts) {
     }
     try {
       const actual = readMaterialEvidence(db, ref, false, true);
-      if (actual.observedVersion === fact.version) permitted.add(ref);
+      if (
+        actual.observedVersion === fact.version &&
+        (fact.accessEpoch === undefined ||
+          actual.accessEpoch === fact.accessEpoch)
+      )
+        permitted.add(ref);
       evidence.push(actual);
     } catch (error) {
       if (!(error instanceof PropertyAccessError)) throw error;

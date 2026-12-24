@@ -23,8 +23,8 @@ export const defaultLocal = {
   model: 'Qwen3-Embedding-0.6B',
   settings: {
     dimension: defaultEmbeddingModel.dimension,
-    unitRecipeId: 'unit:v1',
-    topicRecipeId: 'topic:v1',
+    unitRecipeId: 'unit:v2',
+    topicRecipeId: 'topic:v2',
   },
 } as const;
 export const defaultRoutes = tasks.map((task) => ({

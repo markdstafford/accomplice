@@ -14,7 +14,7 @@ import { EntryStorage } from './storage.js';
 import { Rebuilds } from './rebuild.js';
 import { similar } from './similarity.js';
 
-const B = 'space:default-f16';
+const B = 'space:normalized-v2:local';
 const A = 'space:old';
 const input = (id: string) => ({ kind: 'unit' as const, id });
 const ids = Array.from(
@@ -100,9 +100,9 @@ test.each([true, false])(
           sql`CREATE TABLE sample (id TEXT, version INTEGER, pos INTEGER, PRIMARY KEY(id, pos))`,
         );
         db.run(sql`UPDATE ai_target_checks SET status = 'valid', reason = NULL, validator_version = 'fixture'
-        WHERE revision_id = 'local:2'`);
+        WHERE revision_id = 'local:normalized-v2:local:2'`);
         db.run(sql`INSERT INTO ai_profile_revisions (id, profile_id, revision_number, name, model, target, settings, created_at_ms)
-        SELECT 'local:fixture-old', profile_id, 3, name, 'old-model', target, settings, 0 FROM ai_profile_revisions WHERE id = 'local:2'`);
+        SELECT 'local:fixture-old', profile_id, 4, name, 'old-model', target, settings, 0 FROM ai_profile_revisions WHERE id = 'local:normalized-v2:local:2'`);
         db.run(sql`INSERT INTO embedding_spaces (id, identity_key, defining_revision_id, status, created_at_ms)
         VALUES (${A}, 'older-space', 'local:fixture-old', 'serving', 0)`);
         db.run(
@@ -140,7 +140,7 @@ test.each([true, false])(
         storage.put(
           tx.db,
           B,
-          'local:2',
+          'local:normalized-v2:local:2',
           { ...input(id), version },
           [],
           null,
@@ -173,7 +173,7 @@ test.each([true, false])(
         db.readCommitted(
           (db) => selectRevision(db, job, 'embedding', B).revision?.id,
         ),
-      ).toBe('local:2');
+      ).toBe('local:normalized-v2:local:2');
       expect(
         db.readCommitted(
           (db) => selectRevision(db, job, 'embedding', A).revision?.id,
@@ -229,7 +229,7 @@ test.each([true, false])(
       expect(
         events.filter((event) => event === 'fence-check').length,
       ).toBeLessThanOrEqual(4);
-      expect(ensure).toHaveBeenCalledTimes(1);
+      expect(ensure).not.toHaveBeenCalled();
       producer(ids[0]!);
       expect(lookup()).toMatchObject({ status: 'ready', spaceId: B });
     } finally {

@@ -356,7 +356,7 @@ describe('writer-owned model spending', () => {
       });
       f.db.transaction((tx) => {
         tx.db.run(
-          sql`UPDATE embedding_spaces SET status = 'retired' WHERE id = 'space:default-f16'`,
+          sql`UPDATE embedding_spaces SET status = 'retired' WHERE id = 'space:normalized-v2:local'`,
         );
         for (let i = 0; i < 1000; i++)
           tx.db
@@ -365,9 +365,9 @@ describe('writer-owned model spending', () => {
               id: 'retired-' + i,
               logicalKey: 'retired-' + i,
               jobKey: 'embed:' + i,
-              spaceId: 'space:default-f16',
+              spaceId: 'space:normalized-v2:local',
               task: 'embedding',
-              revisionId: 'local:2',
+              revisionId: 'local:normalized-v2:local:2',
               reservations: 2,
               stop: 'schema-mismatch',
             })

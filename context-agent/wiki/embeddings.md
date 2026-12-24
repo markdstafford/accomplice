@@ -5,9 +5,12 @@
   reports ready before allowing extension loading and reconciliation to start.
   Until then, status is a readable pending snapshot and embedding claims park
   without touching vector tables. The startup reconciliation releases those claims.
-  Optional startup does not schedule a rebuild until its profile is usable
-  and sqlite-vec is loaded. A fresh build reports `enumerating` with no replay
-  position in the meantime. In `database-client.int.test.ts`, rejection of a
+  Optional startup can settle actual empty v2 inputs without the profile or
+  sqlite-vec. With no targets and an unavailable profile or storage, it does not
+  start a fresh ledger: status stays `enumerating` with no replay position.
+  Publishing a serving space still requires its profile and sqlite-vec to be
+  usable; an unavailable empty index must not advance live replay markers.
+  In `database-client.int.test.ts`, rejection of a
   tiny invalid model file proves optional startup ran without making the
   profile usable. See
   [optional embedding startup](../decisions/embedding-startup.md).
@@ -105,3 +108,20 @@
   A missing manifest is an incomplete local gate, not a pass. Only
   `data/lab/experiment9-check.json` may contain pair details. Record content-free
   aggregate gate results here only after a real run.
+
+## Normalized recipe cutover
+
+Migration 0046 keeps old revisions as history, advances the selected embedding
+route and builds a new space for `unit:v2` and `topic:v2`. It preserves model,
+dimension and artifact identity. On fresh databases, the space list still includes
+both discarded seed spaces; the v2 revision and space take their creation time from
+the revision they replace. Offline restore migrates a backup copy again and compares
+every row with the live store, so a migration must never write the clock or a random
+value: 0046 once did, and restore failed with `authority_changed` whenever a second
+had passed. Grouping and topic-row headers retain
+their prior shape with `someone: ` on meaningful lines only. Empty targets settle
+without a model or vector table write. Topic definitions use just their authored
+text.
+
+The opt-in Experiment 9 checker and local test reproduce the **archived v1** recipe.
+They do not measure v2 quality. Normal verification does not read the owner's corpus.

@@ -59,6 +59,11 @@
 - `tools/quarantine/{registry,setup,report}.mjs` validate project-local entries, skip
   matching required cases and replay them separately in `.github/workflows/quarantine.yml`.
   `tools/verify/quarantine.test.mjs` checks registry validation and automatic expiry.
+- `tools/verify/runtime-dependencies.mjs` finds runtime imports that a shipped package doesn't
+  list in `dependencies`. It starts at `apps/service` and follows declared workspace packages,
+  like the bundle does, and reads emitted JavaScript so type-only imports don't count. Its test
+  runs in the static group on every PR, because the packaging job usually isn't selected (#218).
+  Run it directly, with an optional checkout path, to list problems.
 
 - `tools/verify/verify.mjs` dispatches the stable registry in `groups.mjs`. The same group
   functions serve the public CLI, detached candidate setup/check, and the private CI entry

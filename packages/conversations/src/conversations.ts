@@ -634,7 +634,13 @@ export class Conversations {
       for (const observer of this.#observers)
         observer.admitNewMessages(tx, state.newMessages, reshaped);
       for (const id of placeMetadataOnly) changed.add(id);
-      generated?.reconcile(tx, changed, retired, permissions);
+      generated?.reconcile(
+        tx,
+        changed,
+        retired,
+        permissions,
+        placeMetadataOnly,
+      );
       const binding = currentConversationBinding(tx.db);
       if (binding) {
         for (const id of new Set([...changed, ...state.rules]))
@@ -750,7 +756,10 @@ export class Conversations {
           this.groupingMaterialChanged(tx, 'source-place:' + input.id);
           this.grouping?.placeMetadataChanged(tx, place);
         }
-        this.#maintenance.place(tx, place.sourceId, place.identifier);
+        // A rename or archive does not change the kind read by placement.
+        // Keep the metadata/model and rule-proof updates, without reflowing it.
+        if (input.placementPlaceChanged)
+          this.#maintenance.place(tx, place.sourceId, place.identifier);
         this.#collect(tx)?.places.set(
           placeKey({ sourceId: place.sourceId, placeId: place.identifier }),
           {

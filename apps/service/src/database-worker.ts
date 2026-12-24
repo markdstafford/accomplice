@@ -959,15 +959,13 @@ async function start({
       )
         asks.profileChanged(tx, viewer);
     });
-    const viewWriter = attachConversationViews(
-      db,
-      jobs,
-      formation,
-      records,
-      traceRebuild
-        ? () => (holdRebuildReconcile ? rebuildReconcileHold : undefined)
-        : undefined,
-    );
+    const viewWriter = attachConversationViews(db, jobs, formation, records, {
+      participants,
+      ...(traceRebuild && {
+        holdReconcile: () =>
+          holdRebuildReconcile ? rebuildReconcileHold : undefined,
+      }),
+    });
     formation.initialize();
     registerDeadAudit(
       db,

@@ -6,6 +6,7 @@ import { Jobs, type JobEvent } from '@accomplice/jobs';
 import { routes, streamEvent } from '@accomplice/contract';
 import * as propertyReads from '@accomplice/properties';
 import { Properties } from '@accomplice/properties';
+import { Participants } from '@accomplice/participants';
 import {
   CommonRecords,
   initialHealth,
@@ -17,6 +18,7 @@ import {
 import {
   ApplicationDatabase,
   readLogHead,
+  readLogRange,
   type DatabaseTransaction,
   ConfigurationStore,
   NamespaceRegistry,
@@ -33,10 +35,21 @@ import { encodeMarker } from './live/marker.js';
 import { RestBody } from './live/rest-body.js';
 import { prepareConversationRead } from './view-rest.js';
 
-function fixture() {
+function fixture(withParticipants = false, writerHolds?: number[]) {
   vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
   vi.setSystemTime(Date.UTC(2026, 11, 20));
-  const db = new ApplicationDatabase(':memory:');
+  const db = new ApplicationDatabase(
+    ':memory:',
+    Date.now,
+    writerHolds && {
+      beforeWrite: () => {
+        const start = performance.now();
+        return () => {
+          writerHolds.push(performance.now() - start);
+        };
+      },
+    },
+  );
   let jobOffset = 0;
   const jobEvents: JobEvent[] = [];
   const jobs = new Jobs(db, {
@@ -56,10 +69,14 @@ function fixture() {
     onMaterialLost: (tx, refs) => formation.ruleMaterialLost(tx, refs),
   });
   const records = new CommonRecords(db, properties, jobs);
-  properties.registerItemKind(
-    'participant',
-    ({ itemId }) => 'source-account:' + itemId,
-  );
+  const participants = withParticipants
+    ? new Participants(db, properties, jobs, records)
+    : undefined;
+  if (!participants)
+    properties.registerItemKind(
+      'participant',
+      ({ itemId }) => 'source-account:' + itemId,
+    );
   const namespaces = new NamespaceRegistry();
   registerConversationTuning(namespaces);
   const formation = new Conversations(
@@ -68,7 +85,7 @@ function fixture() {
     records,
     properties,
     new ConfigurationStore(db, namespaces),
-    () => undefined,
+    (db, ref, viewer) => participants?.visibleIdentityAuthor(db, ref, viewer),
     Date.now,
     undefined,
     {
@@ -83,7 +100,13 @@ function fixture() {
     'conversation',
     'messageCount',
   );
-  const writer = attachConversationViews(db, jobs, formation, records);
+  const writer = attachConversationViews(
+    db,
+    jobs,
+    formation,
+    records,
+    participants ? { participants } : {},
+  );
   formation.initialize();
   properties.seal();
 
@@ -108,6 +131,7 @@ function fixture() {
       false,
     );
     writeSourceHealth(tx, sourceId, initialHealth(Date.now()), Date.now());
+    participants?.bindingChanged(tx, true);
     records.access(
       tx,
       { place, viewer, sourceVersion, visible: true },
@@ -294,13 +318,15 @@ test.each(['forward', 'reverse'])(
 );
 
 test.each([
-  { size: 100, lossAfterBirth: false },
-  { size: 1000, lossAfterBirth: false },
-  { size: 1000, lossAfterBirth: true },
+  { size: 100, lossAfterBirth: false, reference: undefined },
+  { size: 1000, lossAfterBirth: false, reference: undefined },
+  { size: 1000, lossAfterBirth: true, reference: undefined },
+  { size: 1000, lossAfterBirth: false, reference: 'places' },
+  { size: 1000, lossAfterBirth: false, reference: 'participants' },
 ])(
-  '$size dense rows replay ordinary groups (retained loss after birth: $lossAfterBirth)',
-  async ({ size, lossAfterBirth }) => {
-    const f = fixture();
+  '$size dense rows replay ordinary groups (retained loss: $lossAfterBirth, headings: $reference)',
+  async ({ size, lossAfterBirth, reference }) => {
+    const f = fixture(reference === 'participants');
     const { db, jobs, records, writer, viewer, tick, original, markup, place } =
       f;
     const viewId = 'local-all';
@@ -367,6 +393,44 @@ test.each([
       return frame!;
     };
 
+    const person = { sourceId: f.sourceId, identifier: 'UAUTHOR' };
+    const accountVersion = (sequence: number) =>
+      ({ kind: 'snapshot', sequence }) as const;
+    const account = (
+      tx: DatabaseTransaction,
+      name: string,
+      sequence: number,
+      deactivated = false,
+    ) =>
+      records.account(
+        tx,
+        {
+          ...person,
+          handle: name,
+          kind: 'person',
+          sourceVersion: accountVersion(sequence),
+          deactivated,
+        },
+        Date.now(),
+      );
+    const room = (
+      tx: DatabaseTransaction,
+      name: string,
+      sequence: number,
+      archived = false,
+    ) =>
+      records.place(
+        tx,
+        {
+          ...place,
+          type: 'channel',
+          name,
+          sourceVersion: accountVersion(sequence),
+          archived,
+        },
+        Date.now(),
+        viewer,
+      );
     const witnessPlace = { ...place, identifier: 'CWITNESS' };
     const verifyLoss = async (checkpoint: ReturnType<typeof stamp>) => {
       const deny = () =>
@@ -406,6 +470,11 @@ test.each([
       await tick();
       type Tx = DatabaseTransaction;
       const address = (row: number) => row.toString(36).padStart(43, '0');
+      const personId =
+        reference === 'participants'
+          ? db.transaction((tx) => account(tx, 'First author', 1)).id
+          : undefined;
+      if (personId) await tick();
       const add = (
         tx: Tx,
         row: number,
@@ -418,9 +487,10 @@ test.each([
         const ts = second.toFixed(6);
         tx.db.run(sql`INSERT INTO source_messages
           (id, source_id, identifier, source_version, material_version, place_id, timestamp,
-            source_time_ms, text, mentions, links, reactions, attachment_names, deleted, original_missing)
+            source_time_ms, text, mentions, links, reactions, attachment_names, deleted, original_missing, author)
           VALUES (${id}, ${location.sourceId}, ${location.identifier + '/' + ts}, ${JSON.stringify(original)},
-            1, ${location.identifier}, ${ts}, ${second * 1000}, ${markup.text}, '[]', '[]', '[]', '[]', 0, 0)`);
+            1, ${location.identifier}, ${ts}, ${second * 1000}, ${markup.text}, '[]', '[]', '[]', '[]', 0, 0,
+            ${personId ? JSON.stringify(person) : null})`);
         if (!ordinal)
           tx.db.run(sql`INSERT INTO conversation_projected_rows
           VALUES (${viewer}, ${address(row)}, ${row}, '[]')`);
@@ -457,16 +527,37 @@ test.each([
       // one fixture write, without one formation/reconcile job per seed row.
       await tick();
       db.transaction((tx) => {
+        if (reference === 'places') {
+          for (let i = 1; i <= size; i++) {
+            const message = f.message(i * 3600);
+            records.message(
+              tx,
+              {
+                ...message,
+                markup,
+                sourceVersion: original,
+                ...(i === 2 && {
+                  identifier: witnessPlace.identifier + '/' + message.timestamp,
+                  place: witnessPlace,
+                }),
+              },
+              Date.now(),
+              viewer,
+            );
+          }
+          return;
+        }
         for (let i = 1; i <= size; i++)
           add(tx, i, i * 3600, i === 2 ? witnessPlace : place, 0, false);
         const { db } = tx;
         db.run(sql`INSERT INTO material_state (material_ref, current_version, accessible)
           SELECT 'conversation-row:r-' || address, 1, 1 FROM conversation_projected_rows`);
-        for (const property of [
-          'messageCount',
-          'startedAt',
-          'lastActivityAt',
-        ]) {
+        if (reference)
+          for (let i = 1; i <= size; i++)
+            expect(f.formation.materializeViewRules(tx, address(i))).toBe(true);
+        for (const property of reference
+          ? []
+          : ['messageCount', 'startedAt', 'lastActivityAt']) {
           db.run(sql`INSERT INTO property_values_shared
             (item_kind, item_id, property_name, state, value_json, value_version, computed_at, computation_seq)
             SELECT 'conversation', 'r-' || member.address, ${property}, 'set',
@@ -490,6 +581,75 @@ test.each([
       await tick();
       expect(db.read((db) => viewMembers(db, viewId))).toHaveLength(size);
 
+      if (reference) {
+        await group(reference);
+        const original = personId ? 'First author' : 'Room';
+        const renamed = personId ? 'Renamed author' : 'Z renamed room';
+        const write = personId ? account : room;
+        let before = stamp();
+        db.transaction((tx) => write(tx, original, 2, true));
+        await tick();
+        const unchanged = apply(before);
+        expect(unchanged.reason).toBeUndefined();
+        expect(events(unchanged).some((e) => e.type === 'view-groups')).toBe(
+          false,
+        );
+
+        before = stamp();
+        db.transaction((tx) => write(tx, renamed, 3));
+        await tick();
+        const entries = db.read((db) =>
+          readLogRange(db, before.position, readLogHead(db).head),
+        );
+        const proof = entries.filter((e) => e.kind === 'views.groups-changed');
+        expect(proof).toHaveLength(1);
+        expect(proof[0]?.data).toMatchObject({
+          proof: 'scoped',
+          affectedRefs: [],
+          headings: [expect.stringMatching(/^g-/)],
+        });
+        expect(JSON.stringify(entries)).not.toContain(original);
+        expect(JSON.stringify(entries)).not.toContain(renamed);
+        const reads = vi.spyOn(propertyReads, 'readStoredProperty');
+        const replay = apply(before);
+        const groupReads = reads.mock.calls.filter(
+          ([, ref, definition]) =>
+            ref.itemKind === 'conversation' && definition.name === reference,
+        );
+        expect(groupReads).toHaveLength(1);
+        expect(comparison(replay).replacements).toMatchObject([
+          { label: renamed, count: personId ? size : size - 1 },
+        ]);
+        await measure(reference + '-rename', before);
+
+        db.transaction((tx) => {
+          if (personId)
+            records.accountAccess(
+              tx,
+              personId,
+              viewer,
+              false,
+              accountVersion(4),
+            );
+          else
+            records.access(
+              tx,
+              {
+                place,
+                viewer,
+                visible: false,
+                sourceVersion: accountVersion(4),
+              },
+              Date.now(),
+            );
+        });
+        await tick();
+        const denied = apply(before);
+        expect(denied.reason).toBe('not-replayable');
+        expect(denied.data).not.toContain(renamed);
+        return;
+      }
+
       await group('messageCount');
       let before = stamp();
       const reads = vi.spyOn(propertyReads, 'readStoredProperties');
@@ -509,7 +669,9 @@ test.each([
       await group('lastActivityAt');
       before = stamp();
       reads.mockClear();
-      db.transaction((tx) => add(tx, 1, Date.now() / 1000, place, 1));
+      db.transaction((tx) => add(tx, 1, Date.now() / 1000 - 2, place, 1));
+      db.transaction((tx) => add(tx, 1, Date.now() / 1000 - 1, place, 2));
+      expect(db.read((db) => viewSettled(db, viewOwner))).toBe(false);
       await tick();
       const transfer = apply(before);
       expect(reads.mock.calls.map(([, refs]) => refs.length)).toEqual([1]);
@@ -542,6 +704,28 @@ test.each([
       expect(reads).not.toHaveBeenCalled();
       await measure('reorder', before);
 
+      before = stamp();
+      for (const offset of [6, 7])
+        db.transaction((tx) => {
+          tx.db
+            .run(sql`UPDATE source_messages SET edited = ${((size + offset) * 3600).toFixed(6)}
+            WHERE id = 'member-6-0'`);
+          expect(f.formation.materializeViewRules(tx, address(6))).toBe(true);
+        });
+      expect(db.read((db) => viewSettled(db, viewOwner))).toBe(false);
+      reads.mockClear();
+      await tick();
+      const repeatedReorder = apply(before);
+      expect(repeatedReorder.reason).toBeUndefined();
+      expect(
+        events(repeatedReorder).filter((e) => e.type === 'view-moved'),
+      ).toHaveLength(1);
+      expect(
+        events(repeatedReorder).some((e) => e.type === 'view-groups'),
+      ).toBe(false);
+      expect(reads).not.toHaveBeenCalled();
+      await measure('two-commit-reorder', before);
+
       const clock = Date.now();
       vi.setSystemTime(clock + 86_400_000);
       expect(apply(transferStart).reason).toBe('not-replayable');
@@ -570,16 +754,38 @@ test.each([
         );
       });
 
+      if (size === 100) {
+        const broad = stamp();
+        db.transaction((tx) => writer.zoneChanged(tx));
+        await tick();
+        expect(comparison(apply(broad)).replacements).toHaveLength(2);
+        const changes = db.read((db) =>
+          readLogRange(db, broad.position, readLogHead(db).head),
+        );
+        expect(
+          changes.find(({ kind }) => kind === 'views.groups-changed')?.data,
+        ).toMatchObject({ proof: 'full', affectedRefs: [], headings: [] });
+      }
       await verifyLoss(transferStart);
     } finally {
       vi.restoreAllMocks();
       await f.close();
     }
   },
+  120_000,
 );
 
-test('legacy fill commits four rows at a time and keeps unrelated reads live across a lost lease', async () => {
-  const f = fixture();
+test(
+  'legacy fill commits four rows at a time and keeps unrelated reads live across a lost lease',
+  legacyFill,
+  process.env.ACCOMPLICE_MEASURE_FILL === '1' ? 600_000 : 30_000,
+);
+
+async function legacyFill() {
+  const measure = process.env.ACCOMPLICE_MEASURE_FILL === '1';
+  const size = measure ? 1000 : 12;
+  const writerHolds: number[] = [];
+  const f = fixture(false, measure ? writerHolds : undefined);
   const {
     db,
     jobs,
@@ -613,7 +819,7 @@ test('legacy fill commits four rows at a time and keeps unrelated reads live acr
     );
   try {
     db.transaction((tx) => {
-      for (let i = 1; i <= 12; i++)
+      for (let i = 1; i <= size; i++)
         records.message(
           tx,
           { ...message(i * 3600), markup, sourceVersion: original },
@@ -626,11 +832,13 @@ test('legacy fill commits four rows at a time and keeps unrelated reads live acr
         sql`SELECT 'r-' || address AS itemId FROM conversation_projected_rows`,
       ),
     );
-    expect(legacy).toHaveLength(12);
+    expect(legacy).toHaveLength(size);
     db.transaction((tx) => {
       for (const ref of legacy)
         f.legacyMessageCount(tx, { itemId: ref.itemId }, { pending: true });
     });
+    writerHolds.length = 0;
+    const started = process.threadCpuUsage();
     jobs.start();
     const filled = () =>
       db.read(
@@ -659,7 +867,7 @@ test('legacy fill commits four rows at a time and keeps unrelated reads live acr
       records.message(
         tx,
         {
-          ...message(13 * 3600),
+          ...message((size + 1) * 3600),
           markup,
           sourceVersion: original,
         },
@@ -697,7 +905,7 @@ test('legacy fill commits four rows at a time and keeps unrelated reads live acr
         expect(
           snapshot.directory?.views.find(({ key }) => key === 'all')?.counts
             .total,
-        ).toBe(13);
+        ).toBe(size + 1);
         break;
       }
     });
@@ -720,15 +928,76 @@ test('legacy fill commits four rows at a time and keeps unrelated reads live acr
         outcome: 'rejected-lease',
       }),
     );
-    await tick(3000);
-    expect(filled()).toBe(12);
-    for (const view of ['local-all', 'local-catch-up']) {
-      const batch = replay(view, paused);
-      expect(batch.reason).toBeUndefined();
-      expect(batch.data).toContain('"type":"caught-up"');
+    if (measure) {
+      // Sample each normal publication after the interruption, not a single
+      // replay of the entire backfill. Use the injected job clock, not sleeps.
+      // Samples are independent: a rejection doesn't stop measurement or
+      // imply that a live reader admitted that checkpoint.
+      const permit = new PublicationPermit();
+      let maxReplayMs = 0;
+      let replayCPU = 0;
+      let snapshots = 0;
+      let checkpoint = paused;
+      const advanced = new Set<string>();
+      for (let turn = 0; turn < size / 4 + 12; turn++) {
+        await tick(252);
+        const head = bookmark();
+        if (head.position === checkpoint.position) continue;
+        for (const view of ['local-all', 'local-catch-up'])
+          await permit.run(() => {
+            const cpu = process.threadCpuUsage();
+            const elapsed = () => {
+              const usage = process.threadCpuUsage(cpu);
+              return (usage.user + usage.system) / 1000;
+            };
+            const batch = db.read((db) =>
+              renderBatch(
+                db,
+                providers,
+                new Set([view]),
+                checkpoint,
+                false,
+                10_000,
+                () => {
+                  if (elapsed() >= 25) throw new WorkBudgetExceeded();
+                },
+              ),
+            );
+            if (batch.reason) snapshots++;
+            else if (batch.data.includes('"type":"caught-up"'))
+              advanced.add(view);
+            maxReplayMs = Math.max(maxReplayMs, elapsed());
+            replayCPU += elapsed();
+          });
+        checkpoint = head;
+      }
+      const cpu = process.threadCpuUsage(started);
+      console.info(
+        JSON.stringify({
+          size,
+          label: 'legacy-fill',
+          cpuMs: (cpu.user + cpu.system) / 1000,
+          writerTransactions: writerHolds.length,
+          writerHoldMs: writerHolds.reduce((a, b) => a + b, 0),
+          maxWriterHoldMs: Math.max(...writerHolds),
+          replayCPU,
+          maxReplayMs,
+          snapshots,
+        }),
+      );
+      expect(filled()).toBe(size);
+      expect(advanced).toEqual(new Set(['local-all', 'local-catch-up']));
+    } else {
+      await tick(3000);
+      expect(filled()).toBe(size);
+      for (const view of ['local-all', 'local-catch-up']) {
+        const batch = replay(view, paused);
+        expect(batch.reason).toBeUndefined();
+        expect(batch.data).toContain('"type":"caught-up"');
+      }
     }
   } finally {
     vi.restoreAllMocks();
     await f.close();
   }
-});
+}

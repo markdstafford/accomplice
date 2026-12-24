@@ -163,6 +163,7 @@ export class Properties {
     string,
     (db: ReadDatabase, item: ItemRef) => PropertyValue
   >();
+  readonly #quietReferenceProofs = new Set<string>();
   #reacting = false;
 
   constructor(
@@ -238,6 +239,7 @@ export class Properties {
     itemKind: string,
     name: string,
     allowCorrection = false,
+    { quietReferenceProofRefresh = false } = {},
   ) {
     this.#definitions.assertOpen();
     const definition = this.#definitions.get(itemKind, name);
@@ -248,6 +250,18 @@ export class Properties {
     )
       throw new TypeError('Expected an owner-projected rule');
     const lastKnown = this.#lastKnownKinds.has(itemKind);
+    if (quietReferenceProofRefresh) {
+      if (
+        !lastKnown ||
+        allowCorrection ||
+        definition.kind !== 'reference' ||
+        !definition.staleUsableForViewOps
+      )
+        throw new TypeError(
+          'Expected a last-known reference rule without corrections',
+        );
+      this.#quietReferenceProofs.add(propertyJobType(itemKind, name));
+    }
     return (
       tx: DatabaseTransaction,
       item: Omit<ItemRef, 'itemKind'>,
@@ -1264,6 +1278,15 @@ export class Properties {
       effectiveIdentity(old) !== effectiveIdentity(updated);
     const contentVersion = propertyClock(db, addr.key).contentVersion!;
     const version = nextVersion(old.version);
+    // A direct record version can change without changing reference IDs or
+    // their authority (e.g. a channel is renamed). Still advance the exact
+    // proof and notify value observers, but distinguish it from a new input.
+    const sameReference =
+      !withdrawals &&
+      this.#quietReferenceProofs.has(
+        propertyJobType(addr.item.itemKind, addr.def.name),
+      ) &&
+      sameReferenceAuthority(old.base, updated.base);
     this.#atomic(tx, () => {
       save(
         db,
@@ -1274,7 +1297,12 @@ export class Properties {
       const value = this.#refreshProjection(tx, addr);
       if (withdrawals) withdrawals.push(addr);
       else {
-        this.#notify(tx, addr, false);
+        this.#notify(
+          tx,
+          addr,
+          false,
+          sameReference && value.state !== 'pending',
+        );
         if (contentChanged)
           this.#invalidateDirect(
             tx,
@@ -1300,21 +1328,27 @@ export class Properties {
     this.#index.rebuild(tx, addr, version, value, validatedMarkdown);
     return value;
   }
-  #notify(tx: DatabaseTransaction, addr: Address, withdrawal: boolean): void {
+  #notify(
+    tx: DatabaseTransaction,
+    addr: Address,
+    withdrawal: boolean,
+    proofOnly = false,
+  ): void {
     const { itemKind, itemId } = addr.item;
     const name = addr.def.name;
-    tx.recordChange({
-      kind: 'property.changed',
-      subjectKind: itemKind,
-      subjectId: itemId,
-      data: { name },
-      viewHints: [],
-      withdrawal,
-      // A partial withdrawal can leave the row visible. Force a safe
-      // resnapshot instead of dropping that continuing row until an enter.
-      requiresResnapshot:
-        withdrawal && this.#batchMembers.has(propertyJobType(itemKind, name)),
-    });
+    if (!proofOnly)
+      tx.recordChange({
+        kind: 'property.changed',
+        subjectKind: itemKind,
+        subjectId: itemId,
+        data: { name },
+        viewHints: [],
+        withdrawal,
+        // A partial withdrawal can leave the row visible. Force a safe
+        // resnapshot instead of dropping that continuing row until an enter.
+        requiresResnapshot:
+          withdrawal && this.#batchMembers.has(propertyJobType(itemKind, name)),
+      });
     const handlers = this.#handlers.get(propertyJobType(itemKind, name));
     if (!handlers) return;
     this.#reacting = true;
@@ -1492,6 +1526,40 @@ export class Properties {
     this.options.onMaterialLost?.(tx, work, deletion);
     for (const ref of work) this.options.onMaterialChanged?.(tx, ref);
   }
+}
+
+function sameReferenceAuthority(before: Slot, after: Slot) {
+  if (
+    before.suppressed ||
+    !before.details ||
+    before.state.state === 'pending' ||
+    (before.state !== after.state &&
+      JSON.stringify(before.state) !== JSON.stringify(after.state))
+  )
+    return false;
+  if (before.support === after.support) return true;
+  // The new slot must also pass the ordinary read check. Version-only
+  // changes don't affect the old slot's access with the same evidence.
+  const authority = (slot: Slot) =>
+    slot.support
+      .map(
+        ({
+          materialRef,
+          role,
+          accessEpoch,
+          sourceGateGeneration,
+          visibilityEpoch,
+        }) =>
+          JSON.stringify([
+            materialRef,
+            role,
+            accessEpoch,
+            sourceGateGeneration,
+            visibilityEpoch,
+          ]),
+      )
+      .sort();
+  return JSON.stringify(authority(before)) === JSON.stringify(authority(after));
 }
 
 function slotAccessible(

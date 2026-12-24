@@ -124,6 +124,26 @@ export function attentionViewValue(
       return pending();
   }
 }
+function referenceName(
+  db: ReadDatabase,
+  binding: ReturnType<typeof currentConversationBinding>,
+  ref: ItemRef,
+) {
+  if (!binding) return;
+  if (ref.itemKind === 'source-place')
+    return (
+      currentConversationPlace(db, binding, ref.itemId, 'opaque')?.name ??
+      undefined
+    );
+  const def = viewReferenceNames.get(ref.itemKind);
+  const result = def && readStoredProperty(db, ref, def, viewMaterial, true);
+  if (result?.state === 'set' && typeof result.value === 'string')
+    return result.value;
+  return;
+}
+export function authorizedReferenceName(db: ReadDatabase, ref: ItemRef) {
+  return referenceName(db, currentConversationBinding(db), ref);
+}
 export function conversationViewReads(db: ReadDatabase) {
   const binding = currentConversationBinding(db);
   const lookups = binding && currentConversationViewLookups(db, binding);
@@ -199,19 +219,6 @@ export function conversationViewReads(db: ReadDatabase) {
   const firstText = (id: string) => lookups?.firstText(id.slice(2));
   const witness = (id: string) =>
     binding && currentConversationMessage(db, binding, id);
-  const referenceName = (ref: ItemRef) => {
-    if (!binding) return;
-    if (ref.itemKind === 'source-place')
-      return (
-        currentConversationPlace(db, binding, ref.itemId, 'opaque')?.name ??
-        undefined
-      );
-    const def = viewReferenceNames.get(ref.itemKind);
-    const result = def && readStoredProperty(db, ref, def, viewMaterial, true);
-    if (result?.state === 'set' && typeof result.value === 'string')
-      return result.value;
-    return;
-  };
   return {
     visible,
     accessUnavailable,
@@ -220,7 +227,7 @@ export function conversationViewReads(db: ReadDatabase) {
     place,
     firstText,
     witness,
-    referenceName,
+    referenceName: (ref: ItemRef) => referenceName(db, binding, ref),
   };
 }
 /**

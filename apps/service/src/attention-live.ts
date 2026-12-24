@@ -223,6 +223,7 @@ export const attentionLive: LiveProvider = {
               view,
               replacements,
               affectedRefs,
+              headings,
               removed,
               proof,
               property,
@@ -241,15 +242,23 @@ export const attentionLive: LiveProvider = {
               !ids(replacements, group) ||
               !ids(removed, group) ||
               !ids(affectedRefs, rowId) ||
+              !ids(headings, group) ||
+              headings.some((id) => !replacements.includes(id)) ||
               replacements.some((id) => removed.includes(id)) ||
               typeof property !== 'string' ||
               typeof basis !== 'string' ||
               (proof === 'full'
                 ? !!removed.length ||
                   !!affectedRefs.length ||
+                  !!headings.length ||
                   property !== 'unscoped'
                 : proof !== 'scoped' ||
-                  !affectedRefs.length ||
+                  (!affectedRefs.length &&
+                    (!headings.length ||
+                      headings.length !== replacements.length ||
+                      removed.length !== 0)) ||
+                  (headings.length > 0 &&
+                    liveCatalog.get(property)?.kind !== 'reference') ||
                   (!replacements.length && !removed.length))
             )
               throw new UnsafeProjection();

@@ -19,7 +19,12 @@ import {
 import { builtinDefinition, builtinKeys, type Catalog } from './catalog.js';
 import { definitionSchema } from './model.js';
 import { member, type ViewReadPort } from './membership.js';
-import { groupingBasis, groupItems, nextLocalDay } from './grouping.js';
+import {
+  groupId,
+  groupingBasis,
+  groupItems,
+  nextLocalDay,
+} from './grouping.js';
 import { order } from './order.js';
 import {
   dirtyViewRefs,
@@ -46,6 +51,9 @@ const prefixPending = 'views.prefix-pending';
 const prefixSettled = 'views.prefix-settled';
 const prefixSuperseded = 'views.prefix-superseded';
 const privateSubject = 'view-handoff';
+// Reserved keys in the existing dirty queue, never item refs or job payloads.
+const groupInputPrefix = '@groups:';
+const allGroups = '*';
 
 function inputToken(db: ReadDatabase) {
   const rows = db
@@ -291,7 +299,11 @@ export function readViewLag(db: ReadDatabase) {
       .orderBy(projectionState.viewId)
       .all()
       .filter(({ ready, input, applied }) => !ready || input !== applied),
-    dirtyItems: db.select({ count: count() }).from(dirtyViewRefs).get()!.count,
+    dirtyItems: db
+      .select({ count: count() })
+      .from(dirtyViewRefs)
+      .where(sql`${dirtyViewRefs.itemId} NOT GLOB ${groupInputPrefix + '*'}`)
+      .get()!.count,
     head,
     /** Newest first, with consecutive rows of one kind counted together. */
     recent,
@@ -410,6 +422,7 @@ export class ViewProjectionWriter {
       view: 'id',
       replacements: 'ids',
       affectedRefs: 'ids',
+      headings: 'ids',
       removed: 'ids',
       basis: 'id',
       property: 'id',
@@ -589,7 +602,35 @@ export class ViewProjectionWriter {
       data: {},
     });
   }
-  #invalidateGroups(tx: DatabaseTransaction, viewId: string) {
+  referenceHeadingChanged(tx: DatabaseTransaction, target: ItemRef) {
+    for (const row of savedViews(tx.db, viewOwner)) {
+      const property = savedDefinition(row).group;
+      const def = this.ports.catalog.get(property ?? '');
+      if (
+        property &&
+        def?.kind === 'reference' &&
+        def.targetKind === target.itemKind
+      )
+        this.#invalidateGroups(
+          tx,
+          row.id,
+          groupId(property, ['reference', target.itemKind, target.itemId]),
+        );
+    }
+  }
+  #invalidateGroups(
+    tx: DatabaseTransaction,
+    viewId: string,
+    group = allGroups,
+  ) {
+    tx.db
+      .insert(dirtyViewRefs)
+      .values({
+        itemId: groupInputPrefix + viewId + ':' + group,
+        opened: false,
+      })
+      .onConflictDoNothing()
+      .run();
     tx.db
       .update(projectionState)
       .set({ input: sql`${projectionState.input} + 1` })
@@ -787,6 +828,7 @@ export class ViewProjectionWriter {
       property: string;
       basis: string;
       affectedRefs: string[];
+      headings: string[];
       removed: string[];
     },
   ) {
@@ -802,12 +844,26 @@ export class ViewProjectionWriter {
         property: proof?.property ?? 'unscoped',
         basis: proof?.basis ?? 'fixed',
         affectedRefs: proof?.affectedRefs ?? [],
+        headings: proof?.headings ?? [],
         removed: proof?.removed ?? [],
       },
     });
   }
   #reconcile(tx: DatabaseTransaction, payload: Payload) {
-    const dirty = tx.db.select().from(dirtyViewRefs).all();
+    const dirty = [];
+    const groupsByView = new Map<string, Set<string>>();
+    for (const entry of tx.db.select().from(dirtyViewRefs).all()) {
+      if (!entry.itemId.startsWith(groupInputPrefix)) {
+        dirty.push(entry);
+        continue;
+      }
+      const [view, group] = entry.itemId
+        .slice(groupInputPrefix.length)
+        .split(':');
+      const groups = groupsByView.get(view!) ?? new Set<string>();
+      groups.add(group!);
+      groupsByView.set(view!, groups);
+    }
     if (
       payload.ref &&
       (!dirty.some((ref) => ref.itemId === payload.ref) ||
@@ -1026,34 +1082,50 @@ export class ViewProjectionWriter {
       }
       if (view.group) {
         const prior = new Map(
-          previousGroups.map(({ id, items }) => [id, new Set(items.map(key))]),
+          previousGroups.map(({ id, items }) => [id, items]),
         );
-        // Every dirty ref advances input at least once. Group-only inputs
-        // (including reference headings and calendar/settings changes) add
-        // their own increment. If we can't account for all increments, keep
-        // the conservative full refresh; don't assume headings stayed put.
-        const full = rebuild || state.input - state.applied !== dirtyIds.size;
-        const replacements = placements
-          .filter(({ id, items }) => {
-            const before = prior.get(id);
-            return (
-              full ||
-              before?.size !== items.length ||
-              items.some((ref) => !before.has(key(ref)))
-            );
-          })
-          .map(({ id }) => id);
+        const headings = groupsByView.get(row.id);
+        const current = new Set(placements.map(({ id }) => id));
+        const affected = new Set(dirtyIds);
+        const moved = new Set<string>();
+        const replacements = placements.flatMap(({ id, items }) => {
+          const before = new Set(prior.get(id)?.map(({ itemId }) => itemId));
+          let changed = false;
+          for (const { itemId } of items)
+            if (!before.delete(itemId)) {
+              changed = true;
+              moved.add(itemId);
+              if (headings?.has(id)) affected.add(itemId);
+            }
+          for (const itemId of before) {
+            moved.add(itemId);
+            if (headings?.has(id)) affected.add(itemId);
+          }
+          return changed || before.size || headings?.has(id) ? [id] : [];
+        });
+        const removed = [...prior.keys()].filter((id) => !current.has(id));
+        for (const id of removed)
+          for (const { itemId } of prior.get(id)!) {
+            moved.add(itemId);
+            if (headings?.has(id)) affected.add(itemId);
+          }
+        // A heading can appear or become empty without a row write. In that
+        // case include the refs moved between that bucket and pending. Other
+        // unexplained moves (e.g. an overdue calendar job) need full proof.
+        const full =
+          rebuild ||
+          headings?.has(allGroups) === true ||
+          [...moved].some((id) => !affected.has(id));
         const orderChanged =
           previousGroups.length !== placements.length ||
           placements.some(({ id }, i) => id !== previousGroups[i]?.id);
         // Distinct moves determine within-bucket order. Publish group records
         // only for membership, order of buckets, or a possible heading change.
         if (full || orderChanged || replacements.length) {
-          const current = new Set(placements.map(({ id }) => id));
           this.#logGroups(
             tx,
             row.id,
-            replacements,
+            full ? [...current] : replacements,
             full
               ? undefined
               : {
@@ -1063,8 +1135,9 @@ export class ViewProjectionWriter {
                     now,
                     zone,
                   ),
-                  affectedRefs: [...dirtyIds],
-                  removed: [...prior.keys()].filter((id) => !current.has(id)),
+                  affectedRefs: [...affected],
+                  headings: replacements.filter((id) => headings?.has(id)),
+                  removed,
                 },
           );
         }

@@ -361,6 +361,7 @@ type MessageGroupingChange = {
   messageInputChanged?: boolean;
   authorKindChanged?: RecordIdentity;
   groupingPlaceChanged?: boolean;
+  placementPlaceChanged?: boolean;
   removedReferences?: readonly ReferenceTarget[];
   previousAuthor?: RecordIdentity;
   previousVisibility?: z.infer<typeof recordVisibility> | undefined;
@@ -563,6 +564,16 @@ export class CommonRecords {
     project: (tx: DatabaseTransaction, change: RecordProjectionChange) => void,
   ): void {
     this.#projections.push(project);
+  }
+  readonly #placeHeadingObservers: ((
+    tx: DatabaseTransaction,
+    id: string,
+  ) => void)[] = [];
+  /** Observe the pre-write basis; the observer compares the final authorized name. */
+  beforePlaceHeadingWrite(
+    observe: (tx: DatabaseTransaction, id: string) => void,
+  ) {
+    this.#placeHeadingObservers.push(observe);
   }
   #project(tx: DatabaseTransaction, change: RecordProjectionChange): void {
     for (const project of this.#projections) project(tx, change);
@@ -1808,6 +1819,12 @@ export class CommonRecords {
           externallyShared: row.externallyShared,
         });
       if (changed) row.materialVersion++;
+      if (
+        before?.name !== row.name ||
+        before?.type !== row.type ||
+        before?.removed !== row.removed
+      )
+        for (const observe of this.#placeHeadingObservers) observe(tx, row.id);
       tx.db
         .insert(sourcePlaces)
         .values(row)
@@ -1827,6 +1844,11 @@ export class CommonRecords {
           getPlaceAccess(tx.db, next, viewer)?.visible === true,
           false,
           {
+            placementPlaceChanged:
+              !before ||
+              before.type !== row.type ||
+              before.referenceOnly !== row.referenceOnly ||
+              before.removed !== row.removed,
             groupingPlaceChanged:
               !before ||
               before.type !== row.type ||
@@ -1854,6 +1876,17 @@ export class CommonRecords {
         compareSourceVersion(sourceVersion, before.sourceVersion) <= 0
       )
         return;
+      const stored =
+        before?.visible !== visible
+          ? tx.db
+              .select()
+              .from(sourcePlaces)
+              .where(find(sourcePlaces, place))
+              .get()
+          : undefined;
+      if (visible && !before?.visible && stored)
+        for (const observe of this.#placeHeadingObservers)
+          observe(tx, stored.id);
       const row = {
         sourceId: place.sourceId,
         place: place.identifier,
@@ -1892,11 +1925,6 @@ export class CommonRecords {
         .filter((fact) => fact.assertion.state === 'asserted')
         .map((fact) => fact.id);
       const materials = scoped.map(evidenceMaterial);
-      const stored = tx.db
-        .select()
-        .from(sourcePlaces)
-        .where(find(sourcePlaces, place))
-        .get();
       if (visible) {
         const matching = (
           visibility:

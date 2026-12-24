@@ -1259,8 +1259,10 @@ job and foreground replay reconcile generated work from that suffix. The separat
   zero-debounce writer job, dirty refs, readiness fence and predecessor edit
   script. `schema/views.ts` owns distinct membership (migration 0026) and derived
   group/occurrence placement (0027). The writer commits both placements and identifier-only
-  obligations against current owner inputs. Same-bucket moves use the distinct script and
-  the Mac reorders each admitted group's refs at the acknowledged marker. The writer
+  obligations against current owner inputs. The dirty queue has disjoint keys for item
+  refs, broad group work, and individual heading IDs. Revisions describe unsettled work,
+  not the number of distinct inputs. Same-bucket moves use the distinct script and the
+  Mac reorders admitted group refs at the marker. The writer
   schedules one keyed calendar boundary for
   date-grouped views. `grouping.test.ts` and `projection.test.ts` exercise grouping,
   decision/arrival reconciliation, and daylight-saving, zone and restart behavior.
@@ -1302,12 +1304,19 @@ job and foreground replay reconcile generated work from that suffix. The separat
   Its emitted-service and writer fixtures in `apps/service/src/sources/` trace
   reader admission and distinguish nonterminal rebuild turns from final publication.
 - `apps/service/src/view-writer.ts` wires transactional ref invalidations and
-  authorized conversation transfers and coalesced reference invalidations.
+  authorized conversation transfers. Sources and Participants expose owner pre-write
+  hooks. The view writer compares the same authorized heading read after derived
+  writes and queues only changed heading IDs. Names stay out of the log. Topic
+  invalidation and actual denial retain their broad proof or fence.
+  Pure place metadata doesn't reflow placement or advance the structural row clock.
+  The Places rule refreshes exact proof without an item display notice when its
+  authorized IDs and access haven't changed.
   `view-reads.ts` proves current group records and reads the saved zone and supported
   Properties, Attention and Lifecycle values and builds viewer-safe rows.
   Its catalog uses shared owner definitions, normalized without starting a
   Properties writer or any computers. Group selection never fills rule slots synchronously.
-  `views.groups-changed` carries private affected refs and group IDs. `live/replay.ts` coalesces
+  `views.groups-changed` carries private affected refs and group IDs, and explicitly
+  marks heading-only replacements. `live/replay.ts` coalesces
   the range before `attention-live.ts` proves final replacements via `view-reads.ts`.
   The read-only worker batches affected property slots/support, checks all transmitted refs
   against current visibility, and re-derives reference headings from authorized witnesses.

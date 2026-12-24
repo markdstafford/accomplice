@@ -167,7 +167,12 @@ export class ConversationProperties {
     });
     for (const definition of conversationRuleProperties)
       properties.defineProperty(definition);
-    this.#places = properties.registerRuleProjection(kind, 'places');
+    // Place access changes still withdraw. The owner publishes changed names
+    // independently, so an exact proof refresh with the same authorized
+    // targets needn't announce a per-conversation display change.
+    this.#places = properties.registerRuleProjection(kind, 'places', false, {
+      quietReferenceProofRefresh: true,
+    });
     this.#participants = properties.registerRuleProjection(
       kind,
       'participants',

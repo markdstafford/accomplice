@@ -315,6 +315,7 @@ export class GeneratedJobs {
     changed: ReadonlySet<string>,
     retired: ReadonlySet<string>,
     permissionChanges: ReadonlySet<string>,
+    placeMetadataOnly?: ReadonlySet<string>,
   ) {
     for (const sourceId of permissionChanges)
       this.properties.materialAccessLost(tx, [sourceMaterial(sourceId)]);
@@ -336,7 +337,11 @@ export class GeneratedJobs {
         .all())
         touched.add(id);
     for (const id of touched) {
-      const revision = this.#row(tx, id, sourceId, true);
+      // A place record still carries its own version into generated proof.
+      // Refresh its work without advancing an unchanged row's structural clock.
+      const advance =
+        permissionChanges.has(sourceId) || !placeMetadataOnly?.has(id);
+      const revision = this.#row(tx, id, sourceId, advance);
       for (const task of generatedTasks) this.#enqueue(tx, task, id, revision);
     }
   }

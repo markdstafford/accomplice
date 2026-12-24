@@ -1,5 +1,5 @@
 // Split from source-reconciliation.int.test.ts (#182) so the hosted shards can
-// balance it: this one case is about half of that file's time. Unchanged.
+// balance it: this one case was about half of that file's time.
 import { randomUUID } from 'node:crypto';
 import Sqlite from 'better-sqlite3';
 import { waitFor } from '../wait-for.test-support.js';
@@ -45,6 +45,30 @@ test('deep_targets_older_threads_and_reuses_recent_history', async () => {
     workspace.messages.set(place.id, rows);
     for (const root of rows.slice(0, 2))
       workspace.threads.set(place.id + '/' + root.ts, [root]);
+  }
+  const setup = new Sqlite(f.filename);
+  try {
+    // The daily case needs each place's messages and thread hints, not 3,600
+    // reads of days that hold none. Import every day that has a message and
+    // record the empty ones as read, with the proof reconciliation continues from.
+    setup.exec(`CREATE TRIGGER test_skip_empty_days AFTER INSERT ON slack_history_page
+      WHEN NEW.phase='history' AND NOT EXISTS (
+        SELECT 1 FROM slack_history_run r
+        JOIN json_each('${JSON.stringify(rows.map((row) => Number(row.ts) * 1000))}') m
+          ON m.value>=r.window_ms AND m.value<r.window_to_ms
+        WHERE r.id=NEW.run_id
+      ) BEGIN
+        UPDATE slack_history_page SET state='covered', history_proof=(
+          SELECT json_object('binding', l.binding, 'epoch', a.epoch,
+            'from', r.window_ms, 'to', r.window_to_ms, 'admitted', NEW.created_at_ms)
+          FROM slack_history_run r
+          JOIN slack_live_state l ON l.source_id=r.source_id
+          JOIN source_place_access a ON a.source_id=r.source_id AND a.place=NEW.place_id
+          WHERE r.id=NEW.run_id
+        ) WHERE id=NEW.id;
+      END;`);
+  } finally {
+    setup.close();
   }
   const initial = await f.restart({
     history: true,
@@ -161,7 +185,12 @@ test('deep_targets_older_threads_and_reuses_recent_history', async () => {
     edited: { ts: slackTime(start) },
   };
   workspace.messages.set('C0', [edited, ...rows.slice(1)]);
-  for (const place of workspace.places) {
+  // Every selected thread is still read. Saving a reply is what takes time, so
+  // only every third place has new ones, across the reused and sampled places.
+  const replied = workspace.places.filter((_, i) => i % 3 === 0);
+  const newReplies = replied.length * 2;
+  expect(newReplies).toBe(80);
+  for (const place of replied) {
     for (const [i, root] of rows.slice(0, 2).entries()) {
       workspace.threads.set(place.id + '/' + root.ts, [
         place.id === 'C0' && i === 0 ? edited : root,
@@ -209,7 +238,7 @@ test('deep_targets_older_threads_and_reuses_recent_history', async () => {
   const older = status.older;
   expect(older.edits.phase).toBe('complete');
   expect(older.replies.phase).toBe('complete');
-  expect(status.recovered.count).toBe(recoveredBefore + 240);
+  expect(status.recovered.count).toBe(recoveredBefore + newReplies);
   expect(older.edits.selected).toBe(120);
   expect(older.replies.selected).toBe(240);
   expect(sampled.size).toBe(90);
@@ -243,5 +272,5 @@ test('deep_targets_older_threads_and_reuses_recent_history', async () => {
         JOIN source_message_bodies b ON b.message_id=m.id
         WHERE m.text='Older reply' AND b.markdown='Older reply'`,
     ),
-  ).toEqual([{ n: 240 }]);
+  ).toEqual([{ n: newReplies }]);
 }, 720_000);

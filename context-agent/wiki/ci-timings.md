@@ -7,7 +7,7 @@ most **1,000 s** alone.
 ## Where the baseline comes from
 
 - **The nightly full run.** `ci.yml`'s schedule (`0 10 * * *`, 10:00 UTC daily) runs every
-  group in bootstrap mode: static, browser, every integration shard (six since #182, four before) over every project,
+  group in bootstrap mode: static, browser, every integration shard (eight since #221, six since #182, four before) over every project,
   and the Mac job's full service rerun. A manual `workflow_dispatch` run is the same.
   PR runs select affected tests and main pushes skip browser and integration, so only these
   runs are comparable with each other.
@@ -142,3 +142,31 @@ falls from 514 to 457 s in the worst run (50966715880). There `source-reconcilia
 that. It now leads shard 2, so watch shard 2 rather than shard 3.
 
 Skip PR runs that covered fewer files when refreshing: they select only affected projects.
+
+## Shorter deep reconciliation case, 2026-12-24
+
+`deep_targets…` took 271 to 489 s on hosted runners and had a shard to itself. Timed by part on
+hosted runners, before:
+
+| Part | Time | What it does |
+| --- | --- | --- |
+| First import | 107–164 s | 3,840 history reads, nearly all of days with no messages |
+| Restart gap | 27–51 s | Unchanged |
+| Daily cycle | 167–263 s | 447 history and 240 reply reads. Its wait gives up at 300 s |
+
+- **Import:** a trigger records a day as read, with proof, when no fixture message falls in it. Every
+  place's messages, thread hints and checkpoints still come through the normal import (480 reads).
+- **Daily cycle:** about 1 s per recovered reply, and only about 0.1 s per other read. Over
+  half of that is view reconciliation checking every member again when several conversations are
+  dirty. New replies are now in every third place (80, not 240). All 240 threads and 90 edit
+  windows are still read once each and asserted.
+- **After:** six hosted runs took 134 to 245 s (median 226) with the same read counts. The longest daily
+  wait measured was 109 s.
+
+So `solo` is gone and the file packs like any other. That alone did not shorten the slowest shard: three
+full runs (51646836875, attempts 1 to 3) had slowest shards of 446, 495 and 558 s, although all six were
+planned at 329 s. Slow runners stretch a whole shard by about 1.5 times, so the shards had to be smaller.
+There are now eight, planned at 242 to 275 s. `ai-process` (275 s) sets the floor; a ninth would
+not help until that file is split. The record is the median of runs 51629058496,
+51491748792, 51427754166, 51387635993 and 51383179632, except the deep file, which is the median of the
+six measurements (run 51645777267).

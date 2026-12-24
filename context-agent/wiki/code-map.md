@@ -54,8 +54,8 @@
 
 - `vitest.config.ts` assigns discovered integration files with `tools/verify/shards.mjs`,
   which packs the recorded hosted seconds in `tools/verify/integration-durations.json` and
-  keeps the reserved scale cases apart; `shardFor` plans every project's files together and gives
-  the `solo` deep reconciliation file a hosted shard alone. `tools/verify/timings.mjs` reads a run's
+  keeps the reserved scale cases apart; `shardFor` plans every project's files together.
+  `tools/verify/timings.mjs` reads a run's
   `timings-*` artifacts and refreshes that record (`--write`); see
   [CI timings](ci-timings.md). `tools/verify/parity.test.mjs` checks the real partition.
 - `.github/workflows/speed.yml` builds two revisions. `tools/speed/compare.mjs` applies
@@ -77,7 +77,7 @@
   installs into the private pnpm store before Nx selection. Host Rust uses direct pinned
   binaries; only CI can provision a toolchain.
 - `ci-comparison.mjs` publishes GitHub's comparison; `ci.mjs` checks the workflow context
-  before reaching CI signing. Linux runs static, browser and a six-way Vitest integration
+  before reaching CI signing. Linux runs static, browser and an eight-way Vitest integration
   matrix in parallel with the Mac job. The required Common checks status depends on every
   Linux job. The Mac uses the uncached service `test-native-smoke` target and reserves
   its full service rerun for nightly/manual/explicit full verification. `parity.test.mjs`
@@ -652,7 +652,8 @@ See [commands](commands.md), [service storage and local API](service-storage.md)
   but imports three: a trigger records the others' pages as read, with proof. Without the proof,
   every place is reread from the start. Wait for the first import separately
   from the first frozen read; the two have different workloads. The 120-place daily
-  fixture steps the clock between reconciliation Jobs claims using committed SQLite
+  fixture imports only the days that hold messages and puts new replies in every third place.
+  It steps the clock between reconciliation Jobs claims using committed SQLite
   state and reads Sources once the cycle settles. Polling Sources on every step queues
   projection work on the same writer. The worker's development-only clock can expire a
   reconciliation slice without expiring its Jobs claim.

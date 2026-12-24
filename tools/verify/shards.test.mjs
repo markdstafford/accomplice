@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { apart, planShards, shardFor, solo, soloFrom } from './shards.mjs';
+import { apart, planShards, shardFor } from './shards.mjs';
 import { integrationSeconds, median } from './timings.mjs';
 
 const at = (name) => 'apps/service/src/' + name + '.int.test.ts';
@@ -104,25 +104,7 @@ test('timing records map project files to repository paths for shard planning', 
   assert.equal(median(seconds['apps/service/src/main.int.test.ts']), 76);
 });
 
-test('a solo file runs alone from soloFrom shards and is packed normally below', () => {
-  const seconds = {
-    'a.ts': 100,
-    'b.ts': 90,
-    'c.ts': 80,
-    'd.ts': 70,
-    'e.ts': 60,
-  };
-  const options = { seconds, conflicts: [], alone: ['e.ts'] };
-  const files = Object.keys(seconds);
-  const wide = planShards(files, soloFrom, options);
-  const own = wide.find((bin) => bin.files.includes('e.ts'));
-  assert.deepEqual(own.files, ['e.ts']);
-  const narrow = planShards(files, 2, options);
-  assert.ok(narrow.find((bin) => bin.files.includes('e.ts')).files.length > 1);
-  assert.equal(solo.length, 1);
-});
-
-test('projects planned separately still leave a solo file its shard alone', () => {
+test('projects planned separately still share one plan', () => {
   const seconds = {
     'a/x.ts': 300,
     'a/y.ts': 100,
@@ -130,17 +112,18 @@ test('projects planned separately still leave a solo file its shard alone', () =
     'b/w.ts': 80,
     'b/v.ts': 70,
   };
-  const options = { seconds, conflicts: [], alone: ['a/x.ts'] };
+  const options = { seconds, conflicts: [] };
   const projects = [
     ['a/x.ts', 'a/y.ts'],
     ['b/z.ts', 'b/w.ts', 'b/v.ts'],
   ];
+  const plan = planShards(Object.keys(seconds), 3, options);
   const seen = [];
-  for (let index = 1; index <= soloFrom; index++) {
+  for (let index = 1; index <= 3; index++) {
     const shard = projects.flatMap((files) =>
-      shardFor(files, index, soloFrom, options),
+      shardFor(files, index, 3, options),
     );
-    if (shard.includes('a/x.ts')) assert.deepEqual(shard, ['a/x.ts']);
+    assert.deepEqual(shard.sort(), [...plan[index - 1].files].sort());
     seen.push(...shard);
   }
   assert.deepEqual(seen.sort(), projects.flat().sort());
